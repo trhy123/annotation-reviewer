@@ -1,0 +1,60 @@
+name: Build release bundles
+
+on:
+  workflow_dispatch:
+    inputs:
+      windows_worker_flavor:
+        description: Windows DetectionWorker flavor
+        required: true
+        default: cuda
+        type: choice
+        options: [cuda, cpu]
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+
+permissions:
+  contents: read
+
+jobs:
+  windows-amd64:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Build Windows suite
+        shell: pwsh
+        run: |
+          $flavor = "${{ github.event.inputs.windows_worker_flavor }}"
+          if ([string]::IsNullOrWhiteSpace($flavor)) { $flavor = "cuda" }
+          python build_release.py --target windows --arch amd64 --worker-flavor $flavor --clean --archive
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AnnotationReviewer-Windows-amd64
+          path: release/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Build macOS Apple Silicon suite
+        run: python build_release.py --target macos --arch arm64 --worker-flavor native --clean --archive
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AnnotationReviewer-macOS-arm64
+          path: release/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
