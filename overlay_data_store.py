@@ -1,0 +1,1213 @@
+from __future__ import annotations
+
+import hashlib
+import math
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Mapping, Sequence
+
+import numpy as np
+import pandas as pd
+
+
+CLASS_OTHER = np.uint8(0)
+CLASS_BEE = np.uint8(1)
+CLASS_HORNET = np.uint8(2)
+
+FLAG_DETECTED = np.uint16(1 << 0)
+FLAG_INTERPOLATED = np.uint16(1 << 1)
+FLAG_FIRST = np.uint16(1 << 2)
+FLAG_LAST = np.uint16(1 << 3)
+FLAG_MATCHED = np.uint16(1 << 4)
+FLAG_MERGE_ORIGINAL = np.uint16(1 << 5)
+FLAG_MERGE_FINAL = np.uint16(1 << 6)
+FLAG_SELECTED = np.uint16(1 << 7)
+FLAG_MANUAL = np.uint16(1 << 8)
+
+
+def uid_hash(value: Any) -> np.uint64:
+    raw = str(value or "").encode("utf-8", errors="replace")
+    return np.uint64(int.from_bytes(hashlib.blake2b(raw, digest_size=8).digest(), "little"))
+
+
+def _numeric_array(
+    frame: pd.DataFrame,
+    column: str,
+    *,
+    dtype: np.dtype[Any],
+    default: float | int = 0,
+) -> np.ndarray:
+    if column not in frame.columns:
+        return np.full(len(frame), default, dtype=dtype)
+    values = pd.to_numeric(frame[column], errors="coerce").fillna(default)
+    return values.to_numpy(dtype=dtype, copy=True)
+
+
+def _string_array(frame: pd.DataFrame, column: str) -> np.ndarray:
+    if column not in frame.columns:
+        return np.full(len(frame), "", dtype=object)
+    return frame[column].fillna("").astype(str).to_numpy(dtype=object, copy=True)
+
+
+def _class_codes(values: np.ndarray) -> np.ndarray:
+    normalized = np.char.lower(np.char.strip(values.astype(str)))
+    out = np.zeros(len(values), dtype=np.uint8)
+    out[normalized == "bee"] = CLASS_BEE
+    out[normalized == "hornet"] = CLASS_HORNET
+    return out
+
+
+def _rgba(value: Sequence[int] | None, fallback: tuple[int, int, int, int]) -> np.ndarray:
+    if value is None:
+        return np.asarray(fallback, dtype=np.uint8)
+    parts = list(value)
+    if len(parts) < 3:
+        return np.asarray(fallback, dtype=np.uint8)
+    if len(parts) < 4:
+        parts.append(fallback[3])
+    return np.asarray([max(0, min(255, int(part))) for part in parts[:4]], dtype=np.uint8)
+
+
+def _display_track_ids(track_ids: np.ndarray) -> tuple[str, ...]:
+    labels: list[str] = []
+    for track_id in track_ids.tolist():
+        value = int(track_id)
+        labels.append(f"{value:03d}" if 0 <= value < 1_000_000 else str(value))
+    return tuple(labels)
+
+
+@dataclass(frozen=True, slots=True)
+class OverlayStyle:
+    marker_mode: str = "box"
+    box_width: float = 1.0
+    point_size: float = 7.0
+    point_fill: bool = False
+    point_fill_use_id: bool = True
+    point_fill_rgba: tuple[int, int, int, int] = (255, 255, 0, 150)
+    show_ids: bool = True
+    show_confidence: bool = False
+    id_font_size: float = 12.0
+    id_font_weight: int = 500
+    id_outline_width: float = 1.0
+    id_outline_rgba: tuple[int, int, int, int] = (0, 0, 0, 255)
+    bee_rgba: tuple[int, int, int, int] = (35, 210, 80, 255)
+    hornet_rgba: tuple[int, int, int, int] = (255, 220, 0, 255)
+    interpolated_rgba: tuple[int, int, int, int] = (70, 130, 255, 255)
+    other_rgba: tuple[int, int, int, int] = (255, 255, 255, 255)
+    selected_alpha: int = 72
+    id_colors: Mapping[int, tuple[int, int, int]] = field(default_factory=dict)
+
+    def cache_key(self) -> tuple[Any, ...]:
+        return (
+            self.marker_mode,
+            round(float(self.box_width), 3),
+            round(float(self.point_size), 3),
+            bool(self.point_fill),
+            bool(self.point_fill_use_id),
+            tuple(self.point_fill_rgba),
+            bool(self.show_ids),
+            bool(self.show_confidence),
+            round(float(self.id_font_size), 3),
+            int(self.id_font_weight),
+            round(float(self.id_outline_width), 3),
+            tuple(self.id_outline_rgba),
+            tuple(self.bee_rgba),
+            tuple(self.hornet_rgba),
+            tuple(self.interpolated_rgba),
+            tuple(self.other_rgba),
+            int(self.selected_alpha),
+            tuple(sorted((int(key), tuple(value)) for key, value in self.id_colors.items())),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class TextInstance:
+    x: float
+    y: float
+    text: str
+    rgba: tuple[int, int, int, int]
+    size: float
+    weight: int = 500
+    outline_rgba: tuple[int, int, int, int] = (0, 0, 0, 255)
+    outline_width: float = 1.0
+    screen_offset_x: float = 0.0
+    screen_offset_y: float = 0.0
+    screen_space: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class FrameOverlayPacket:
+    frame_id: int
+    generation: int
+    revision: int
+    image_size: tuple[int, int]
+    rects: np.ndarray
+    centers: np.ndarray
+    colors: np.ndarray
+    diagonal_colors: np.ndarray
+    widths: np.ndarray
+    flags: np.ndarray
+    track_ids: np.ndarray
+    class_codes: np.ndarray
+    uid_hashes: np.ndarray
+    confidences: np.ndarray
+    marker_mode: str = "box"
+    point_size: float = 7.0
+    point_fill_colors: np.ndarray = field(default_factory=lambda: np.empty((0, 4), dtype=np.uint8))
+    selected_alpha: int = 72
+    text: tuple[TextInstance, ...] = ()
+    manual_points: np.ndarray = field(default_factory=lambda: np.empty((0, 2), dtype=np.float32))
+    manual_colors: np.ndarray = field(default_factory=lambda: np.empty((0, 4), dtype=np.uint8))
+    manual_sizes: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.float32))
+    manual_shapes: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.uint8))
+    manual_flags: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.uint16))
+    trail_segments: np.ndarray = field(default_factory=lambda: np.empty((0, 4), dtype=np.float32))
+    trail_colors: np.ndarray = field(default_factory=lambda: np.empty((0, 4), dtype=np.uint8))
+    trail_widths: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.float32))
+    trail_styles: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.uint8))
+    trail_screen_space: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.uint8))
+    cache_bytes: int = 0
+
+    @property
+    def empty(self) -> bool:
+        return (
+            self.rects.size == 0
+            and self.manual_points.size == 0
+            and self.trail_segments.size == 0
+            and not self.text
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class AutoOverlayLayer:
+    """Selection-independent automatic annotation geometry and text for one frame."""
+
+    frame_id: int
+    revision: int
+    rects: np.ndarray
+    centers: np.ndarray
+    colors: np.ndarray
+    widths: np.ndarray
+    flags: np.ndarray
+    track_ids: np.ndarray
+    class_codes: np.ndarray
+    uid_hashes: np.ndarray
+    confidences: np.ndarray
+    text: tuple[TextInstance, ...] = ()
+    cache_bytes: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class OverlaySnapshot:
+    revision: int
+    min_frame: int
+    max_frame: int
+    frame_offsets: np.ndarray
+    xywh: np.ndarray
+    track_ids: np.ndarray
+    class_codes: np.ndarray
+    confidences: np.ndarray
+    flags: np.ndarray
+    uid_hashes: np.ndarray
+    frame_ids: np.ndarray
+
+    def bounds(self, frame_id: int) -> tuple[int, int]:
+        if frame_id < self.min_frame or frame_id > self.max_frame:
+            return 0, 0
+        offset = int(frame_id - self.min_frame)
+        return int(self.frame_offsets[offset]), int(self.frame_offsets[offset + 1])
+
+
+@dataclass(frozen=True, slots=True)
+class ManualOverlaySnapshot:
+    revision: int
+    min_frame: int
+    max_frame: int
+    frame_offsets: np.ndarray
+    frame_ids: np.ndarray
+    xy: np.ndarray
+    class_codes: np.ndarray
+    names: tuple[str, ...]
+    point_orders: np.ndarray
+
+    def bounds(self, frame_id: int) -> tuple[int, int]:
+        if frame_id < self.min_frame or frame_id > self.max_frame:
+            return 0, 0
+        offset = int(frame_id - self.min_frame)
+        return int(self.frame_offsets[offset]), int(self.frame_offsets[offset + 1])
+
+
+class PacketLruCache:
+    def __init__(self, max_bytes: int = 256 * 1024 * 1024):
+        self.max_bytes = max(0, int(max_bytes))
+        self._bytes = 0
+        self._items: OrderedDict[tuple[Any, ...], Any] = OrderedDict()
+        self._lock = threading.RLock()
+        self._hits = 0
+        self._misses = 0
+        self._puts = 0
+        self._evictions = 0
+        self._invalidations = 0
+        self._kind_hits: dict[str, int] = {}
+        self._kind_misses: dict[str, int] = {}
+        self._kind_puts: dict[str, int] = {}
+
+    @staticmethod
+    def _kind(key: tuple[Any, ...]) -> str:
+        return str(key[0]) if key else "unknown"
+
+    @property
+    def current_bytes(self) -> int:
+        with self._lock:
+            return int(self._bytes)
+
+    def set_limit(self, max_bytes: int) -> None:
+        with self._lock:
+            self.max_bytes = max(0, int(max_bytes))
+            self._trim()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._invalidations += len(self._items)
+            self._items.clear()
+            self._bytes = 0
+
+    def get(self, key: tuple[Any, ...]) -> Any | None:
+        with self._lock:
+            packet = self._items.pop(key, None)
+            if packet is not None:
+                self._items[key] = packet
+                self._hits += 1
+                kind = self._kind(key)
+                self._kind_hits[kind] = int(self._kind_hits.get(kind, 0)) + 1
+            else:
+                self._misses += 1
+                kind = self._kind(key)
+                self._kind_misses[kind] = int(self._kind_misses.get(kind, 0)) + 1
+            return packet
+
+    def put(self, key: tuple[Any, ...], packet: Any) -> None:
+        if self.max_bytes <= 0:
+            return
+        with self._lock:
+            self._puts += 1
+            kind = self._kind(key)
+            self._kind_puts[kind] = int(self._kind_puts.get(kind, 0)) + 1
+            previous = self._items.pop(key, None)
+            if previous is not None:
+                self._bytes -= int(previous.cache_bytes)
+            self._items[key] = packet
+            self._bytes += int(packet.cache_bytes)
+            self._trim()
+
+    def invalidate_frames(self, frame_ids: Iterable[int]) -> None:
+        wanted = {int(value) for value in frame_ids}
+        if not wanted:
+            return
+        with self._lock:
+            for key in list(self._items):
+                if len(key) > 2 and int(key[2]) in wanted:
+                    packet = self._items.pop(key)
+                    self._bytes -= int(packet.cache_bytes)
+                    self._invalidations += 1
+
+    def stats(self, *, reset: bool = False) -> dict[str, int]:
+        with self._lock:
+            result = {
+                "entries": int(len(self._items)),
+                "bytes": int(self._bytes),
+                "limit_bytes": int(self.max_bytes),
+                "hits": int(self._hits),
+                "misses": int(self._misses),
+                "puts": int(self._puts),
+                "evictions": int(self._evictions),
+                "invalidations": int(self._invalidations),
+                "auto_base_hits": int(self._kind_hits.get("auto-base", 0)),
+                "auto_base_misses": int(self._kind_misses.get("auto-base", 0)),
+                "auto_base_puts": int(self._kind_puts.get("auto-base", 0)),
+                "packet_hits": int(self._kind_hits.get("packet", 0)),
+                "packet_misses": int(self._kind_misses.get("packet", 0)),
+                "packet_puts": int(self._kind_puts.get("packet", 0)),
+            }
+            if reset:
+                self._hits = 0
+                self._misses = 0
+                self._puts = 0
+                self._evictions = 0
+                self._invalidations = 0
+                self._kind_hits.clear()
+                self._kind_misses.clear()
+                self._kind_puts.clear()
+            return result
+
+    def _trim(self) -> None:
+        while self._items and self._bytes > self.max_bytes:
+            _, packet = self._items.popitem(last=False)
+            self._bytes -= int(packet.cache_bytes)
+            self._evictions += 1
+
+
+class OverlayDataStore:
+    """Thread-safe, compact annotation snapshot used by preview and export."""
+
+    def __init__(self, *, packet_cache_bytes: int = 256 * 1024 * 1024):
+        self._snapshot: OverlaySnapshot | None = None
+        self._manual_snapshot: ManualOverlaySnapshot | None = None
+        self._lock = threading.RLock()
+        self.packet_cache = PacketLruCache(packet_cache_bytes)
+        self._dirty_layers: dict[str, int] = {
+            "auto": 0,
+            "manual": 0,
+            "match": 0,
+            "selection": 0,
+            "static": 0,
+            "hud": 0,
+            "trail": 0,
+        }
+
+    @property
+    def revision(self) -> int:
+        with self._lock:
+            return int(self._snapshot.revision) if self._snapshot is not None else -1
+
+    @property
+    def snapshot(self) -> OverlaySnapshot | None:
+        with self._lock:
+            return self._snapshot
+
+    @property
+    def layer_versions(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._dirty_layers)
+
+    def invalidate(self, *layers: str, frame_ids: Iterable[int] | None = None) -> None:
+        with self._lock:
+            names = layers or tuple(self._dirty_layers)
+            for name in names:
+                self._dirty_layers[name] = int(self._dirty_layers.get(name, 0)) + 1
+            if frame_ids is None:
+                self.packet_cache.clear()
+            else:
+                self.packet_cache.invalidate_frames(frame_ids)
+
+    def rebuild(self, frame: pd.DataFrame, *, revision: int) -> OverlaySnapshot:
+        snapshot = self.compile_dataframe(frame, revision=revision)
+        self.install_snapshot(snapshot)
+        return snapshot
+
+    def install_snapshot(
+        self,
+        snapshot: OverlaySnapshot,
+        manual_snapshot: ManualOverlaySnapshot | None = None,
+    ) -> None:
+        with self._lock:
+            self._snapshot = snapshot
+            if manual_snapshot is not None:
+                self._manual_snapshot = manual_snapshot
+            self._dirty_layers["auto"] += 1
+            if manual_snapshot is not None:
+                self._dirty_layers["manual"] += 1
+            self.packet_cache.clear()
+
+    def install_manual_snapshot(self, snapshot: ManualOverlaySnapshot) -> None:
+        with self._lock:
+            self._manual_snapshot = snapshot
+            self._dirty_layers["manual"] += 1
+            self.packet_cache.clear()
+
+    def snapshot_revision(self) -> int:
+        with self._lock:
+            return int(self._snapshot.revision) if self._snapshot is not None else -1
+
+    def manual_snapshot_revision(self) -> int:
+        with self._lock:
+            return (
+                int(self._manual_snapshot.revision)
+                if self._manual_snapshot is not None
+                else -1
+            )
+
+    def frame_class_counts(self, frame_id: int) -> tuple[int, int]:
+        with self._lock:
+            snapshot = self._snapshot
+            if snapshot is None:
+                return 0, 0
+            start, end = snapshot.bounds(int(frame_id))
+            classes = snapshot.class_codes[start:end]
+        return (
+            int(np.count_nonzero(classes == CLASS_BEE)),
+            int(np.count_nonzero(classes == CLASS_HORNET)),
+        )
+
+    @staticmethod
+    def compile_manual_points(
+        points_by_frame: Mapping[int, Sequence[Mapping[str, Any]]] | None,
+        *,
+        revision: int,
+    ) -> ManualOverlaySnapshot:
+        rows: list[tuple[int, float, float, int, str, int]] = []
+        for raw_frame_id, points in dict(points_by_frame or {}).items():
+            try:
+                frame_id = max(1, int(raw_frame_id))
+            except Exception:
+                continue
+            for point in points or ():
+                try:
+                    x = float(point.get("x", math.nan))
+                    y = float(point.get("y", math.nan))
+                except Exception:
+                    continue
+                if not (math.isfinite(x) and math.isfinite(y)):
+                    continue
+                cls = str(point.get("class", "") or "").strip().lower()
+                class_code = int(
+                    CLASS_BEE
+                    if cls == "bee"
+                    else CLASS_HORNET
+                    if cls == "hornet"
+                    else CLASS_OTHER
+                )
+                name = str(
+                    point.get("manual_track_name")
+                    or point.get("track_name")
+                    or point.get("name")
+                    or ""
+                ).strip()
+                try:
+                    point_order = int(round(float(point.get("point_order", -1))))
+                except Exception:
+                    point_order = -1
+                rows.append((frame_id, x, y, class_code, name, point_order))
+        if not rows:
+            return ManualOverlaySnapshot(
+                revision=int(revision),
+                min_frame=1,
+                max_frame=1,
+                frame_offsets=np.asarray([0, 0], dtype=np.int64),
+                frame_ids=np.empty((0,), dtype=np.int32),
+                xy=np.empty((0, 2), dtype=np.float32),
+                class_codes=np.empty((0,), dtype=np.uint8),
+                names=(),
+                point_orders=np.empty((0,), dtype=np.int32),
+            )
+        rows.sort(key=lambda row: (row[0], row[4], row[5]))
+        frame_ids = np.fromiter((row[0] for row in rows), dtype=np.int32, count=len(rows))
+        xy = np.asarray([(row[1], row[2]) for row in rows], dtype=np.float32)
+        class_codes = np.fromiter((row[3] for row in rows), dtype=np.uint8, count=len(rows))
+        names = tuple(row[4] for row in rows)
+        point_orders = np.fromiter((row[5] for row in rows), dtype=np.int32, count=len(rows))
+        min_frame = max(1, int(frame_ids.min(initial=1)))
+        max_frame = max(min_frame, int(frame_ids.max(initial=min_frame)))
+        relative = frame_ids.astype(np.int64) - min_frame
+        counts = np.bincount(relative, minlength=max_frame - min_frame + 1)
+        frame_offsets = np.empty(len(counts) + 1, dtype=np.int64)
+        frame_offsets[0] = 0
+        np.cumsum(counts, out=frame_offsets[1:])
+        return ManualOverlaySnapshot(
+            revision=int(revision),
+            min_frame=min_frame,
+            max_frame=max_frame,
+            frame_offsets=np.ascontiguousarray(frame_offsets),
+            frame_ids=np.ascontiguousarray(frame_ids),
+            xy=np.ascontiguousarray(xy),
+            class_codes=np.ascontiguousarray(class_codes),
+            names=names,
+            point_orders=np.ascontiguousarray(point_orders),
+        )
+
+    @staticmethod
+    def compile_dataframe(frame: pd.DataFrame, *, revision: int) -> OverlaySnapshot:
+        if frame is None or frame.empty:
+            empty = np.empty((0,), dtype=np.int32)
+            return OverlaySnapshot(
+                revision=int(revision),
+                min_frame=1,
+                max_frame=1,
+                frame_offsets=np.asarray([0, 0], dtype=np.int64),
+                xywh=np.empty((0, 4), dtype=np.float32),
+                track_ids=empty,
+                class_codes=np.empty((0,), dtype=np.uint8),
+                confidences=np.empty((0,), dtype=np.float32),
+                flags=np.empty((0,), dtype=np.uint16),
+                uid_hashes=np.empty((0,), dtype=np.uint64),
+                frame_ids=empty,
+            )
+
+        keep = np.ones(len(frame), dtype=bool)
+        if "analysis_keep" in frame.columns:
+            keep = pd.to_numeric(frame["analysis_keep"], errors="coerce").fillna(1).astype(int).eq(1).to_numpy()
+        data = frame.loc[keep].copy()
+        frame_ids = _numeric_array(data, "frame", dtype=np.int32, default=1)
+        order = np.lexsort(
+            (
+                _numeric_array(data, "x", dtype=np.float32),
+                _numeric_array(data, "track_id", dtype=np.int32, default=-1),
+                frame_ids,
+            )
+        )
+        frame_ids = np.ascontiguousarray(frame_ids[order])
+        xywh = np.column_stack(
+            [
+                _numeric_array(data, "x", dtype=np.float32),
+                _numeric_array(data, "y", dtype=np.float32),
+                _numeric_array(data, "w", dtype=np.float32),
+                _numeric_array(data, "h", dtype=np.float32),
+            ]
+        )[order]
+        track_ids = _numeric_array(data, "track_id", dtype=np.int32, default=-1)[order]
+        class_codes = _class_codes(_string_array(data, "class"))[order]
+        confidences = _numeric_array(data, "confidence", dtype=np.float32, default=math.nan)[order]
+        detected = _numeric_array(data, "detected", dtype=np.int16, default=0)[order]
+        first = _numeric_array(data, "is_first_frame", dtype=np.int16, default=0)[order]
+        last = _numeric_array(data, "is_last_frame", dtype=np.int16, default=0)[order]
+        source = np.char.lower(_string_array(data, "source").astype(str))[order]
+        position_source = np.char.lower(_string_array(data, "position_source").astype(str))[order]
+        manual_status = np.char.lower(_string_array(data, "manual_match_status").astype(str))[order]
+        flags = np.zeros(len(data), dtype=np.uint16)
+        flags[detected != 0] |= FLAG_DETECTED
+        flags[np.char.find(source, "interp") >= 0] |= FLAG_INTERPOLATED
+        flags[np.char.find(position_source, "interp") >= 0] |= FLAG_INTERPOLATED
+        flags[first != 0] |= FLAG_FIRST
+        flags[last != 0] |= FLAG_LAST
+        flags[np.char.startswith(manual_status, "matched")] |= FLAG_MATCHED
+        flags[np.char.find(source, "manual_merge") >= 0] |= FLAG_MERGE_FINAL
+        uid_values = _string_array(data, "_review_uid")[order]
+        uid_hashes = np.fromiter((uid_hash(value) for value in uid_values), dtype=np.uint64, count=len(uid_values))
+
+        min_frame = max(1, int(frame_ids.min(initial=1)))
+        max_frame = max(min_frame, int(frame_ids.max(initial=min_frame)))
+        relative = np.clip(frame_ids.astype(np.int64) - min_frame, 0, max_frame - min_frame)
+        counts = np.bincount(relative, minlength=max_frame - min_frame + 1)
+        frame_offsets = np.empty(len(counts) + 1, dtype=np.int64)
+        frame_offsets[0] = 0
+        np.cumsum(counts, out=frame_offsets[1:])
+        return OverlaySnapshot(
+            revision=int(revision),
+            min_frame=min_frame,
+            max_frame=max_frame,
+            frame_offsets=np.ascontiguousarray(frame_offsets),
+            xywh=np.ascontiguousarray(xywh, dtype=np.float32),
+            track_ids=np.ascontiguousarray(track_ids, dtype=np.int32),
+            class_codes=np.ascontiguousarray(class_codes, dtype=np.uint8),
+            confidences=np.ascontiguousarray(confidences, dtype=np.float32),
+            flags=np.ascontiguousarray(flags, dtype=np.uint16),
+            uid_hashes=np.ascontiguousarray(uid_hashes, dtype=np.uint64),
+            frame_ids=np.ascontiguousarray(frame_ids, dtype=np.int32),
+        )
+
+    def build_packet(
+        self,
+        frame_id: int,
+        *,
+        generation: int,
+        image_size: tuple[int, int],
+        style: OverlayStyle,
+        selected_uid_hashes: Iterable[int] = (),
+        selected_track_ids: Iterable[int] = (),
+        dynamic_items: Sequence[Mapping[str, Any]] = (),
+        manual_points: Sequence[Mapping[str, Any]] | None = None,
+        selected_manual_keys: Iterable[tuple[str, int | None, int | None]] = (),
+        manual_id_colors: Mapping[str, Sequence[int]] | None = None,
+        trails: Sequence[Mapping[str, Any]] = (),
+        trail_geometry: Any | None = None,
+        use_snapshot: bool = True,
+        matched_uid_colors: Mapping[int, Sequence[int]] | None = None,
+    ) -> FrameOverlayPacket:
+        with self._lock:
+            snapshot = self._snapshot
+            manual_snapshot = self._manual_snapshot
+            layer_key = tuple(sorted(self._dirty_layers.items()))
+        selected = frozenset(int(value) for value in selected_uid_hashes)
+        selected_tracks = frozenset(int(value) for value in selected_track_ids)
+        selected_manual = frozenset(
+            (
+                str(name),
+                -1 if frame is None else int(frame),
+                -1 if order is None else int(order),
+            )
+            for name, frame, order in selected_manual_keys
+        )
+        manual_colors = {
+            str(name): tuple(max(0, min(255, int(part))) for part in list(color)[:3])
+            for name, color in dict(manual_id_colors or {}).items()
+        }
+        match_colors = {
+            int(key): tuple(int(part) for part in list(value)[:4])
+            for key, value in dict(matched_uid_colors or {}).items()
+        }
+        has_precompiled_trails = bool(
+            trail_geometry is not None
+            and int(len(getattr(trail_geometry, "segments", ()))) > 0
+        )
+        cache_key = (
+            "packet",
+            snapshot.revision if snapshot is not None else -1,
+            int(frame_id),
+            style.cache_key(),
+            selected,
+            selected_tracks,
+            layer_key,
+            len(dynamic_items),
+            -1 if manual_points is None else len(manual_points),
+            selected_manual,
+            tuple(sorted(manual_colors.items())),
+            len(trails),
+            int(len(getattr(trail_geometry, "segments", ()))) if trail_geometry is not None else 0,
+            tuple(int(value) for value in image_size),
+            bool(use_snapshot),
+            tuple(sorted(match_colors.items())),
+        )
+        packet_cacheable = bool(
+            use_snapshot
+            and not dynamic_items
+            and manual_points is None
+            and not trails
+            and not has_precompiled_trails
+        )
+        if packet_cacheable:
+            cached = self.packet_cache.get(cache_key)
+            if isinstance(cached, FrameOverlayPacket):
+                return FrameOverlayPacket(
+                    **{name: getattr(cached, name) for name in cached.__dataclass_fields__ if name != "generation"},
+                    generation=int(generation),
+                )
+
+        auto_layer: AutoOverlayLayer | None = None
+        if snapshot is None or not use_snapshot:
+            base_xywh = np.empty((0, 4), dtype=np.float32)
+            track_ids = np.empty((0,), dtype=np.int32)
+            classes = np.empty((0,), dtype=np.uint8)
+            confidences = np.empty((0,), dtype=np.float32)
+            flags = np.empty((0,), dtype=np.uint16)
+            hashes = np.empty((0,), dtype=np.uint64)
+            revision = -1
+        elif not dynamic_items:
+            auto_key = (
+                "auto-base",
+                int(snapshot.revision),
+                int(frame_id),
+                style.cache_key(),
+                int(dict(layer_key).get("auto", 0)),
+            )
+            cached_layer = self.packet_cache.get(auto_key)
+            if isinstance(cached_layer, AutoOverlayLayer):
+                auto_layer = cached_layer
+            else:
+                auto_layer = build_auto_overlay_layer(snapshot, int(frame_id), style)
+                self.packet_cache.put(auto_key, auto_layer)
+            base_xywh = np.empty((0, 4), dtype=np.float32)
+            track_ids = auto_layer.track_ids
+            classes = auto_layer.class_codes
+            confidences = auto_layer.confidences
+            flags = auto_layer.flags.copy()
+            hashes = auto_layer.uid_hashes
+            revision = auto_layer.revision
+        else:
+            start, end = snapshot.bounds(int(frame_id))
+            base_xywh = snapshot.xywh[start:end]
+            track_ids = snapshot.track_ids[start:end]
+            classes = snapshot.class_codes[start:end]
+            confidences = snapshot.confidences[start:end]
+            flags = snapshot.flags[start:end].copy()
+            hashes = snapshot.uid_hashes[start:end]
+            revision = snapshot.revision
+
+        if selected and hashes.size:
+            flags[np.isin(hashes, np.fromiter(selected, dtype=np.uint64))] |= FLAG_SELECTED
+        if selected_tracks and track_ids.size:
+            flags[
+                np.isin(
+                    track_ids,
+                    np.fromiter(selected_tracks, dtype=np.int32),
+                )
+            ] |= FLAG_SELECTED
+        if match_colors and hashes.size:
+            matched_hashes = np.fromiter(match_colors, dtype=np.uint64)
+            flags[np.isin(hashes, matched_hashes)] |= FLAG_MATCHED
+
+        if dynamic_items:
+            dyn = records_to_arrays(dynamic_items)
+            base_xywh = np.concatenate((base_xywh, dyn["xywh"]), axis=0)
+            track_ids = np.concatenate((track_ids, dyn["track_ids"]))
+            classes = np.concatenate((classes, dyn["class_codes"]))
+            confidences = np.concatenate((confidences, dyn["confidences"]))
+            flags = np.concatenate((flags, dyn["flags"]))
+            hashes = np.concatenate((hashes, dyn["uid_hashes"]))
+
+        if auto_layer is not None:
+            centers = auto_layer.centers
+            rects = auto_layer.rects
+            colors = auto_layer.colors
+            widths = auto_layer.widths.copy()
+            text: list[TextInstance] = list(auto_layer.text)
+        else:
+            centers = np.ascontiguousarray(base_xywh[:, :2], dtype=np.float32)
+            rects = np.empty_like(base_xywh, dtype=np.float32)
+            if base_xywh.size:
+                rects[:, 0] = base_xywh[:, 0] - base_xywh[:, 2] * 0.5
+                rects[:, 1] = base_xywh[:, 1] - base_xywh[:, 3] * 0.5
+                rects[:, 2] = base_xywh[:, 0] + base_xywh[:, 2] * 0.5
+                rects[:, 3] = base_xywh[:, 1] + base_xywh[:, 3] * 0.5
+            colors = colors_for_annotations(classes, flags, style)
+            widths = np.full(len(rects), max(0.0, float(style.box_width)), dtype=np.float32)
+            widths[(flags & FLAG_MERGE_FINAL) != 0] *= 1.5
+            text = build_auto_text_instances(
+                rects,
+                track_ids,
+                confidences,
+                flags,
+                colors,
+                style,
+            )
+        diagonal_colors = colors.copy()
+        if match_colors and hashes.size:
+            for matched_hash, raw_color in match_colors.items():
+                rgba = list(raw_color)
+                if len(rgba) < 4:
+                    rgba.append(255)
+                diagonal_colors[hashes == np.uint64(matched_hash)] = np.asarray(rgba[:4], dtype=np.uint8)
+        widths[(flags & FLAG_SELECTED) != 0] = np.maximum(widths[(flags & FLAG_SELECTED) != 0], 3.0)
+        point_fill_colors = np.zeros((len(rects), 4), dtype=np.uint8)
+        if style.point_fill and len(rects):
+            fill_alpha = max(0, min(255, int(style.point_fill_rgba[3])))
+            if style.point_fill_use_id:
+                for index, track_id in enumerate(track_ids.tolist()):
+                    rgb = style.id_colors.get(int(track_id))
+                    if rgb is None:
+                        rgb = deterministic_track_rgb(int(track_id))
+                    point_fill_colors[index] = np.asarray(
+                        (int(rgb[0]), int(rgb[1]), int(rgb[2]), fill_alpha),
+                        dtype=np.uint8,
+                    )
+            else:
+                point_fill_colors[:] = np.asarray(style.point_fill_rgba, dtype=np.uint8)
+
+        if manual_points is None and manual_snapshot is not None:
+            manual_xy, manual_rgba, manual_sizes, manual_shapes, manual_flags, manual_text = pack_manual_snapshot(
+                manual_snapshot,
+                int(frame_id),
+                style=style,
+                selected_keys=selected_manual,
+                id_colors=manual_colors,
+            )
+        else:
+            manual_xy, manual_rgba, manual_sizes, manual_shapes, manual_flags, manual_text = pack_manual_points(
+                manual_points or (),
+                style=style,
+            )
+        text.extend(manual_text)
+        if trail_geometry is None:
+            trail_xy, trail_rgba, trail_widths = pack_trails(trails)
+            trail_styles = np.zeros(len(trail_xy), dtype=np.uint8)
+        else:
+            trail_xy = np.ascontiguousarray(
+                getattr(trail_geometry, "segments", np.empty((0, 4))),
+                dtype=np.float32,
+            ).reshape((-1, 4))
+            trail_rgba = np.ascontiguousarray(
+                getattr(trail_geometry, "colors", np.empty((0, 4))),
+                dtype=np.uint8,
+            ).reshape((-1, 4))
+            trail_widths = np.ascontiguousarray(
+                getattr(trail_geometry, "widths", np.empty((0,))),
+                dtype=np.float32,
+            )
+            trail_styles = np.ascontiguousarray(
+                getattr(trail_geometry, "styles", np.zeros(len(trail_xy))),
+                dtype=np.uint8,
+            )
+            if not (
+                len(trail_xy)
+                == len(trail_rgba)
+                == len(trail_widths)
+                == len(trail_styles)
+            ):
+                raise ValueError("Precompiled Trail geometry arrays have inconsistent lengths.")
+        cache_bytes = sum(
+            array.nbytes
+            for array in (
+                rects,
+                centers,
+                colors,
+                diagonal_colors,
+                widths,
+                flags,
+                track_ids,
+                classes,
+                hashes,
+                confidences,
+                point_fill_colors,
+                manual_xy,
+                manual_rgba,
+                manual_sizes,
+                manual_shapes,
+                manual_flags,
+                trail_xy,
+                trail_rgba,
+                trail_widths,
+                trail_styles,
+            )
+        ) + sum(len(item.text.encode("utf-8")) + 64 for item in text)
+        packet = FrameOverlayPacket(
+            frame_id=int(frame_id),
+            generation=int(generation),
+            revision=int(revision),
+            image_size=(max(1, int(image_size[0])), max(1, int(image_size[1]))),
+            rects=np.ascontiguousarray(rects, dtype=np.float32),
+            centers=centers,
+            colors=np.ascontiguousarray(colors, dtype=np.uint8),
+            diagonal_colors=np.ascontiguousarray(diagonal_colors, dtype=np.uint8),
+            widths=np.ascontiguousarray(widths, dtype=np.float32),
+            flags=np.ascontiguousarray(flags, dtype=np.uint16),
+            track_ids=np.ascontiguousarray(track_ids, dtype=np.int32),
+            class_codes=np.ascontiguousarray(classes, dtype=np.uint8),
+            uid_hashes=np.ascontiguousarray(hashes, dtype=np.uint64),
+            confidences=np.ascontiguousarray(confidences, dtype=np.float32),
+            marker_mode=str(style.marker_mode),
+            point_size=float(style.point_size),
+            point_fill_colors=np.ascontiguousarray(point_fill_colors, dtype=np.uint8),
+            selected_alpha=max(0, min(255, int(style.selected_alpha))),
+            text=tuple(text),
+            manual_points=manual_xy,
+            manual_colors=manual_rgba,
+            manual_sizes=manual_sizes,
+            manual_shapes=manual_shapes,
+            manual_flags=manual_flags,
+            trail_segments=trail_xy,
+            trail_colors=trail_rgba,
+            trail_widths=trail_widths,
+            trail_styles=trail_styles,
+            cache_bytes=int(cache_bytes),
+        )
+        if packet_cacheable:
+            self.packet_cache.put(cache_key, packet)
+        return packet
+
+
+def build_auto_text_instances(
+    rects: np.ndarray,
+    track_ids: np.ndarray,
+    confidences: np.ndarray,
+    flags: np.ndarray,
+    colors: np.ndarray,
+    style: OverlayStyle,
+) -> list[TextInstance]:
+    text: list[TextInstance] = []
+    if style.show_ids and len(track_ids):
+        labels = _display_track_ids(track_ids)
+        for index, label in enumerate(labels):
+            tid = int(track_ids[index])
+            rgb = style.id_colors.get(tid)
+            if rgb is None:
+                rgb = deterministic_track_rgb(tid)
+            text.append(
+                TextInstance(
+                    x=float(rects[index, 0]),
+                    y=float(rects[index, 3]),
+                    text=label,
+                    rgba=(int(rgb[0]), int(rgb[1]), int(rgb[2]), 255),
+                    size=float(style.id_font_size),
+                    weight=int(style.id_font_weight),
+                    outline_rgba=tuple(int(value) for value in style.id_outline_rgba),
+                    outline_width=float(style.id_outline_width),
+                    screen_offset_y=16.0,
+                )
+            )
+    if style.show_confidence and len(track_ids):
+        for index, confidence in enumerate(confidences.tolist()):
+            if not math.isfinite(float(confidence)) or not (int(flags[index]) & int(FLAG_DETECTED)):
+                continue
+            color = colors[index]
+            text.append(
+                TextInstance(
+                    x=float(rects[index, 0]),
+                    y=float(rects[index, 1]),
+                    text=f"{float(confidence):.2f}%",
+                    rgba=tuple(int(value) for value in color),
+                    size=max(8.0, float(style.id_font_size) * 0.82),
+                    weight=400,
+                    outline_rgba=tuple(int(value) for value in style.id_outline_rgba),
+                    outline_width=max(0.0, float(style.id_outline_width) * 0.75),
+                    screen_offset_y=-3.0,
+                )
+            )
+    return text
+
+
+def build_auto_overlay_layer(
+    snapshot: OverlaySnapshot,
+    frame_id: int,
+    style: OverlayStyle,
+) -> AutoOverlayLayer:
+    start, end = snapshot.bounds(int(frame_id))
+    xywh = snapshot.xywh[start:end]
+    track_ids = snapshot.track_ids[start:end]
+    classes = snapshot.class_codes[start:end]
+    confidences = snapshot.confidences[start:end]
+    flags = snapshot.flags[start:end]
+    hashes = snapshot.uid_hashes[start:end]
+    centers = np.ascontiguousarray(xywh[:, :2], dtype=np.float32)
+    rects = np.empty_like(xywh, dtype=np.float32)
+    if xywh.size:
+        rects[:, 0] = xywh[:, 0] - xywh[:, 2] * 0.5
+        rects[:, 1] = xywh[:, 1] - xywh[:, 3] * 0.5
+        rects[:, 2] = xywh[:, 0] + xywh[:, 2] * 0.5
+        rects[:, 3] = xywh[:, 1] + xywh[:, 3] * 0.5
+    colors = colors_for_annotations(classes, flags, style)
+    widths = np.full(len(rects), max(0.0, float(style.box_width)), dtype=np.float32)
+    widths[(flags & FLAG_MERGE_FINAL) != 0] *= 1.5
+    text = tuple(
+        build_auto_text_instances(
+            rects,
+            track_ids,
+            confidences,
+            flags,
+            colors,
+            style,
+        )
+    )
+    cache_bytes = sum(
+        array.nbytes
+        for array in (
+            rects,
+            centers,
+            colors,
+            widths,
+            flags,
+            track_ids,
+            classes,
+            hashes,
+            confidences,
+        )
+    ) + sum(len(item.text.encode("utf-8")) + 64 for item in text)
+    return AutoOverlayLayer(
+        frame_id=int(frame_id),
+        revision=int(snapshot.revision),
+        rects=np.ascontiguousarray(rects, dtype=np.float32),
+        centers=centers,
+        colors=np.ascontiguousarray(colors, dtype=np.uint8),
+        widths=np.ascontiguousarray(widths, dtype=np.float32),
+        flags=np.ascontiguousarray(flags, dtype=np.uint16),
+        track_ids=np.ascontiguousarray(track_ids, dtype=np.int32),
+        class_codes=np.ascontiguousarray(classes, dtype=np.uint8),
+        uid_hashes=np.ascontiguousarray(hashes, dtype=np.uint64),
+        confidences=np.ascontiguousarray(confidences, dtype=np.float32),
+        text=text,
+        cache_bytes=int(cache_bytes),
+    )
+
+
+def deterministic_track_rgb(track_id: int) -> tuple[int, int, int]:
+    # Match reviewer_render._generate_color exactly. The legacy function emits
+    # BGR for OpenCV, while retained OpenGL packets need RGB.
+    rng = np.random.default_rng(int(track_id) * 9973 + 17)
+    bgr = tuple(int(value) for value in rng.integers(70, 255, size=3))
+    return bgr[2], bgr[1], bgr[0]
+
+
+def colors_for_annotations(classes: np.ndarray, flags: np.ndarray, style: OverlayStyle) -> np.ndarray:
+    colors = np.tile(_rgba(style.other_rgba, (255, 255, 255, 255)), (len(classes), 1))
+    colors[classes == CLASS_BEE] = _rgba(style.bee_rgba, (35, 210, 80, 255))
+    colors[classes == CLASS_HORNET] = _rgba(style.hornet_rgba, (255, 220, 0, 255))
+    interpolated = (flags & FLAG_INTERPOLATED) != 0
+    colors[interpolated & (classes != CLASS_HORNET)] = _rgba(style.interpolated_rgba, (70, 130, 255, 255))
+    original = (flags & FLAG_MERGE_ORIGINAL) != 0
+    colors[original] = np.asarray((0, 0, 0, 255), dtype=np.uint8)
+    return np.ascontiguousarray(colors, dtype=np.uint8)
+
+
+def records_to_arrays(items: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarray]:
+    xywh = np.empty((len(items), 4), dtype=np.float32)
+    track_ids = np.empty((len(items),), dtype=np.int32)
+    class_codes = np.empty((len(items),), dtype=np.uint8)
+    confidences = np.empty((len(items),), dtype=np.float32)
+    flags = np.zeros((len(items),), dtype=np.uint16)
+    hashes = np.empty((len(items),), dtype=np.uint64)
+    for index, item in enumerate(items):
+        xywh[index] = (
+            float(item.get("x", 0.0) or 0.0),
+            float(item.get("y", 0.0) or 0.0),
+            float(item.get("w", 0.0) or 0.0),
+            float(item.get("h", 0.0) or 0.0),
+        )
+        try:
+            track_ids[index] = int(round(float(item.get("track_id", -1))))
+        except Exception:
+            track_ids[index] = -1
+        cls = str(item.get("class", "") or "").strip().lower()
+        class_codes[index] = CLASS_BEE if cls == "bee" else CLASS_HORNET if cls == "hornet" else CLASS_OTHER
+        try:
+            confidences[index] = float(item.get("confidence", math.nan))
+        except Exception:
+            confidences[index] = math.nan
+        if bool(item.get("detected", False)):
+            flags[index] |= FLAG_DETECTED
+        source = f"{item.get('source', '')} {item.get('position_source', '')}".lower()
+        if "interp" in source:
+            flags[index] |= FLAG_INTERPOLATED
+        if bool(item.get("is_first_frame", False)):
+            flags[index] |= FLAG_FIRST
+        if bool(item.get("is_last_frame", False)):
+            flags[index] |= FLAG_LAST
+        status = str(item.get("manual_match_status", "") or "").strip().lower()
+        if status.startswith("matched") or status == "manual_hornet":
+            flags[index] |= FLAG_MATCHED
+        if bool(item.get("merge_original_preview", False)):
+            flags[index] |= FLAG_MERGE_ORIGINAL
+        if bool(item.get("merge_final_preview", False)):
+            flags[index] |= FLAG_MERGE_FINAL
+        hashes[index] = uid_hash(item.get("_review_uid") or item.get("row_uid"))
+    return {
+        "xywh": xywh,
+        "track_ids": track_ids,
+        "class_codes": class_codes,
+        "confidences": confidences,
+        "flags": flags,
+        "uid_hashes": hashes,
+    }
+
+
+def pack_manual_points(
+    points: Sequence[Mapping[str, Any]],
+    *,
+    style: OverlayStyle,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[TextInstance]]:
+    xy = np.empty((len(points), 2), dtype=np.float32)
+    colors = np.empty((len(points), 4), dtype=np.uint8)
+    sizes = np.full((len(points),), max(24.0, float(style.point_size) * 2.0), dtype=np.float32)
+    shapes = np.zeros((len(points),), dtype=np.uint8)
+    flags = np.zeros((len(points),), dtype=np.uint16)
+    text: list[TextInstance] = []
+    for index, point in enumerate(points):
+        xy[index] = (float(point.get("x", 0.0) or 0.0), float(point.get("y", 0.0) or 0.0))
+        cls = str(point.get("class", "") or "").strip().lower()
+        raw_color = point.get("color")
+        if isinstance(raw_color, (tuple, list)) and len(raw_color) >= 3:
+            rgb = tuple(int(value) for value in raw_color[:3])
+        else:
+            identity = str(point.get("manual_track_name") or point.get("track_name") or "")
+            stable = int.from_bytes(hashlib.blake2b(identity.encode("utf-8"), digest_size=4).digest(), "little")
+            rgb = deterministic_track_rgb(stable)
+        colors[index] = np.asarray((*rgb, 255), dtype=np.uint8)
+        shapes[index] = 1 if cls == "hornet" else 0
+        if bool(point.get("selected", False)):
+            flags[index] |= np.uint16(FLAG_SELECTED)
+        if style.show_ids:
+            label = str(point.get("manual_track_name") or point.get("track_name") or "").strip()
+            if label:
+                text.append(
+                    TextInstance(
+                        x=float(xy[index, 0]),
+                        y=float(xy[index, 1]),
+                        text=label,
+                        rgba=tuple(int(value) for value in colors[index]),
+                        size=float(style.id_font_size),
+                        weight=int(style.id_font_weight),
+                        outline_rgba=tuple(int(value) for value in style.id_outline_rgba),
+                        outline_width=float(style.id_outline_width),
+                        screen_offset_x=8.0,
+                        screen_offset_y=-8.0,
+                    )
+                )
+    return xy, colors, sizes, shapes, flags, text
+
+
+def pack_manual_snapshot(
+    snapshot: ManualOverlaySnapshot,
+    frame_id: int,
+    *,
+    style: OverlayStyle,
+    selected_keys: frozenset[tuple[str, int, int]] = frozenset(),
+    id_colors: Mapping[str, tuple[int, ...]] | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[TextInstance]]:
+    start, end = snapshot.bounds(int(frame_id))
+    if start >= end:
+        return (
+            np.empty((0, 2), dtype=np.float32),
+            np.empty((0, 4), dtype=np.uint8),
+            np.empty((0,), dtype=np.float32),
+            np.empty((0,), dtype=np.uint8),
+            np.empty((0,), dtype=np.uint16),
+            [],
+        )
+    xy = np.ascontiguousarray(snapshot.xy[start:end], dtype=np.float32)
+    classes = snapshot.class_codes[start:end]
+    names = snapshot.names[start:end]
+    orders = snapshot.point_orders[start:end]
+    count = int(end - start)
+    colors = np.empty((count, 4), dtype=np.uint8)
+    sizes = np.full((count,), max(24.0, float(style.point_size) * 2.0), dtype=np.float32)
+    shapes = np.where(classes == CLASS_HORNET, 1, 0).astype(np.uint8, copy=False)
+    flags = np.zeros((count,), dtype=np.uint16)
+    text: list[TextInstance] = []
+    color_map = dict(id_colors or {})
+    for index, name in enumerate(names):
+        rgb = color_map.get(str(name))
+        if rgb is None or len(rgb) < 3:
+            stable = int.from_bytes(
+                hashlib.blake2b(str(name).encode("utf-8"), digest_size=4).digest(),
+                "little",
+            )
+            rgb = deterministic_track_rgb(stable)
+        colors[index] = np.asarray(
+            (int(rgb[0]), int(rgb[1]), int(rgb[2]), 255),
+            dtype=np.uint8,
+        )
+        key = (str(name), int(frame_id), int(orders[index]))
+        if (
+            key in selected_keys
+            or (str(name), -1, -1) in selected_keys
+            or (str(name), int(frame_id), -1) in selected_keys
+        ):
+            flags[index] |= np.uint16(FLAG_SELECTED)
+        if style.show_ids and str(name):
+            text.append(
+                TextInstance(
+                    x=float(xy[index, 0]),
+                    y=float(xy[index, 1]),
+                    text=str(name),
+                    rgba=tuple(int(value) for value in colors[index]),
+                    size=float(style.id_font_size),
+                    weight=int(style.id_font_weight),
+                    outline_rgba=tuple(int(value) for value in style.id_outline_rgba),
+                    outline_width=float(style.id_outline_width),
+                    screen_offset_x=8.0,
+                    screen_offset_y=-8.0,
+                )
+            )
+    return (
+        xy,
+        np.ascontiguousarray(colors),
+        np.ascontiguousarray(sizes),
+        np.ascontiguousarray(shapes),
+        np.ascontiguousarray(flags),
+        text,
+    )
+
+
+def pack_trails(
+    trails: Sequence[Mapping[str, Any]],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    segments: list[tuple[float, float, float, float]] = []
+    colors: list[tuple[int, int, int, int]] = []
+    widths: list[float] = []
+    for trail in trails:
+        points = trail.get("points", ())
+        if not isinstance(points, Sequence) or len(points) < 2:
+            continue
+        alpha = max(0, min(255, int(trail.get("alpha", 120) or 0)))
+        raw_color = trail.get("color", (255, 255, 255))
+        rgb = tuple(int(value) for value in list(raw_color)[:3])
+        width = max(0.0, float(trail.get("thickness", 1.0) or 0.0))
+        if alpha <= 0 or width <= 0:
+            continue
+        for left, right in zip(points[:-1], points[1:]):
+            segments.append((float(left[0]), float(left[1]), float(right[0]), float(right[1])))
+            colors.append((rgb[0], rgb[1], rgb[2], alpha))
+            widths.append(width)
+    return (
+        np.ascontiguousarray(segments, dtype=np.float32).reshape((-1, 4)),
+        np.ascontiguousarray(colors, dtype=np.uint8).reshape((-1, 4)),
+        np.ascontiguousarray(widths, dtype=np.float32),
+    )

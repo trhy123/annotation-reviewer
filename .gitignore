@@ -1,0 +1,12 @@
+.build-envs/
+build-output/
+release/
+__pycache__/
+*.py[cod]
+*.pt
+*.pth
+*.engine
+*.onnx
+runtime/
+detection_results/
+settings.ini

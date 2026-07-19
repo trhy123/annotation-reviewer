@@ -1,0 +1,1752 @@
+from __future__ import annotations
+
+import math
+import re
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable
+
+import numpy as np
+import pandas as pd
+
+
+PROJECT_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = PROJECT_DIR.parent.parent
+DEFAULT_BOUTLIST_PATH = SCRIPT_DIR / "boutlist.csv"
+
+REQUIRED_COLUMNS = ["frame", "track_id", "class", "detected", "confidence", "x", "y", "w", "h"]
+REVIEW_COLUMNS = ["review_edit_status", "review_edit_time", "review_edit_op", "review_edit_note"]
+INTERNAL_COLUMNS = ["_review_uid", "_source_row_index"]
+VIDEO_EXTENSIONS = {
+    ".avi",
+    ".mp4",
+    ".mov",
+    ".mkv",
+    ".wmv",
+    ".m4v",
+    ".mts",
+    ".m2ts",
+    ".ts",
+    ".mpg",
+    ".mpeg",
+    ".webm",
+    ".flv",
+    ".asf",
+    ".3gp",
+    ".vob",
+}
+
+
+def safe_float(value: Any, default: float = math.nan) -> float:
+    try:
+        if value is None:
+            return default
+        if isinstance(value, str) and not value.strip():
+            return default
+        out = float(value)
+        return out if math.isfinite(out) else default
+    except Exception:
+        return default
+
+
+def safe_int(value: Any, default: int | None = None) -> int | None:
+    value_f = safe_float(value, math.nan)
+    if not math.isfinite(value_f):
+        return default
+    return int(round(value_f))
+
+
+def clean_id_text(value: Any) -> str:
+    value_i = safe_int(value, None)
+    if value_i is None:
+        return ""
+    return str(int(value_i))
+
+
+def display_track_id(value: Any) -> str:
+    value_i = safe_int(value, None)
+    if value_i is None:
+        return str(value)
+    if 0 <= value_i < 1_000_000:
+        return f"{value_i:03d}"
+    return str(value_i)
+
+
+def timestamp() -> str:
+    return time.strftime("%Y%m%d_%H%M%S")
+
+
+def ensure_required_columns(df: pd.DataFrame) -> None:
+    missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
+    if missing:
+        raise ValueError("CSV is missing required columns: " + ", ".join(missing))
+
+
+def normalize_core_columns(df: pd.DataFrame) -> pd.DataFrame:
+    out = df.copy()
+    for col in ["frame", "track_id", "raw_track_id", "detected", "confidence", "x", "y", "w", "h", "x1", "y1", "x2", "y2", "area"]:
+        if col in out.columns:
+            out[col] = pd.to_numeric(out[col], errors="coerce")
+    if "class" in out.columns:
+        out["class"] = out["class"].astype(str).str.strip().str.lower()
+    if "state" in out.columns:
+        out["state"] = out["state"].fillna("active").astype(str)
+    if "analysis_keep" in out.columns:
+        out["analysis_keep"] = pd.to_numeric(out["analysis_keep"], errors="coerce").fillna(1).astype(int)
+    return out
+
+
+def parse_frame_ranges(
+    text: str,
+    *,
+    min_frame: int,
+    max_frame: int,
+    default_start: int | None = None,
+    default_end: int | None = None,
+) -> list[tuple[int, int]]:
+    text = (text or "").strip()
+    min_frame = int(min_frame)
+    max_frame = max(int(max_frame), min_frame)
+    if default_start is None:
+        default_start = min_frame
+    if default_end is None:
+        default_end = max_frame
+    if not text:
+        return [(max(min_frame, int(default_start)), min(max_frame, int(default_end)))]
+
+    ranges: list[tuple[int, int]] = []
+    for raw_part in text.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        if re.fullmatch(r"-\d+\s*-\s*\d+", part):
+            # Be forgiving when a normal range accidentally gets an extra
+            # leading '-' from editing/pasting, e.g. "-9-3940".
+            part = part[1:].strip()
+        if re.fullmatch(r"\d+", part):
+            start = end = int(part)
+        else:
+            match = re.fullmatch(r"(\d*)\s*-\s*(\d*)", part)
+            if not match:
+                raise ValueError(f"Invalid frame range segment: {part}")
+            left, right = match.groups()
+            start = int(left) if left else min_frame
+            end = int(right) if right else max_frame
+        if start > end:
+            start, end = end, start
+        start = max(min_frame, start)
+        end = min(max_frame, end)
+        if start <= end:
+            ranges.append((start, end))
+    if not ranges:
+        raise ValueError("No valid frame range was parsed.")
+    return ranges
+
+
+def ranges_to_text(ranges: Iterable[tuple[int, int]]) -> str:
+    parts: list[str] = []
+    for start, end in ranges:
+        start_i = int(start)
+        end_i = int(end)
+        parts.append(str(start_i) if start_i == end_i else f"{start_i}-{end_i}")
+    return ", ".join(parts)
+
+
+def contiguous_ranges(values: Iterable[Any]) -> list[tuple[int, int]]:
+    frames = sorted({int(v) for v in values if safe_int(v, None) is not None})
+    if not frames:
+        return []
+    ranges: list[tuple[int, int]] = []
+    start = prev = frames[0]
+    for frame in frames[1:]:
+        if frame == prev + 1:
+            prev = frame
+            continue
+        ranges.append((start, prev))
+        start = prev = frame
+    ranges.append((start, prev))
+    return ranges
+
+
+def mask_for_ranges(frame_series: pd.Series, ranges: Iterable[tuple[int, int]]) -> pd.Series:
+    numeric = pd.to_numeric(frame_series, errors="coerce")
+    mask = pd.Series(False, index=frame_series.index)
+    for start, end in ranges:
+        mask |= numeric.between(int(start), int(end), inclusive="both")
+    return mask
+
+
+def bool_keep_mask(df: pd.DataFrame) -> pd.Series:
+    if "analysis_keep" not in df.columns:
+        return pd.Series(True, index=df.index)
+    keep = pd.to_numeric(df["analysis_keep"], errors="coerce").fillna(1).astype(int)
+    return keep.eq(1)
+
+
+def infer_bout_id_from_csv(csv_path: Path, df: pd.DataFrame | None = None) -> str:
+    if df is not None and "bout_id" in df.columns:
+        values = df["bout_id"].dropna().astype(str).str.strip()
+        values = values[values.ne("")]
+        if not values.empty:
+            return values.iloc[0]
+    stem = csv_path.stem
+    for suffix in ["_detections_manual_merged", "_detections"]:
+        if suffix in stem:
+            return stem.split(suffix)[0]
+    return stem
+
+
+def read_boutlist(path: Path = DEFAULT_BOUTLIST_PATH) -> pd.DataFrame:
+    if not path.exists():
+        return pd.DataFrame()
+    df = pd.read_csv(path, encoding="utf-8-sig")
+    unnamed = [col for col in df.columns if str(col).startswith("Unnamed")]
+    if unnamed:
+        df = df.drop(columns=unnamed)
+    return df
+
+
+def find_bout_metadata(csv_path: Path, df: pd.DataFrame | None = None, boutlist_path: Path = DEFAULT_BOUTLIST_PATH) -> dict[str, Any]:
+    boutlist = read_boutlist(boutlist_path)
+    if boutlist.empty:
+        return {}
+    csv_name = csv_path.name
+    csv_stem = csv_path.stem
+    source_name = csv_name.replace("_manual_merged.csv", ".csv")
+    source_stem = csv_stem.replace("_manual_merged", "")
+    bout_id = infer_bout_id_from_csv(csv_path, df)
+
+    candidates = pd.Series(False, index=boutlist.index)
+    if "detection_csv" in boutlist.columns:
+        det = boutlist["detection_csv"].astype(str)
+        candidates |= det.eq(csv_name) | det.eq(source_name)
+        candidates |= det.str.replace(".csv", "", regex=False).eq(csv_stem)
+        candidates |= det.str.replace(".csv", "", regex=False).eq(source_stem)
+    if "bout_id" in boutlist.columns and bout_id:
+        candidates |= boutlist["bout_id"].astype(str).eq(bout_id)
+    matched = boutlist[candidates]
+    if matched.empty:
+        return {}
+    row = matched.iloc[0].to_dict()
+    return {str(k): v for k, v in row.items()}
+
+
+@dataclass
+class EditCommand:
+    op: str
+    params: dict[str, Any] = field(default_factory=dict)
+    created_at: str = field(default_factory=timestamp)
+    note: str = ""
+
+    def describe(self) -> str:
+        body = ", ".join(f"{key}={value}" for key, value in self.params.items())
+        return f"{self.created_at} {self.op}: {body}".strip()
+
+
+class AnnotationSession:
+    def __init__(self, boutlist_path: Path = DEFAULT_BOUTLIST_PATH):
+        self.boutlist_path = Path(boutlist_path)
+        self.video_path: Path | None = None
+        self.csv_path: Path | None = None
+        self.base_df = pd.DataFrame()
+        self.working_df = pd.DataFrame()
+        self.commands: list[EditCommand] = []
+        self.redo_commands: list[EditCommand] = []
+        self.metadata: dict[str, Any] = {}
+        self.original_columns: list[str] = []
+        self.total_frames = 1
+        self.fps = 25.0
+        self.width = 0
+        self.height = 0
+        self.base_scale_px_per_cm = 0.0
+        self.scale_px_per_cm = 0.0
+        self.analysis_start_frame: int | None = None
+        self.analysis_end_frame: int | None = None
+        self.capture_frame: int | None = None
+        self.hive_x_px: float | None = None
+        self.hive_y_px: float | None = None
+        self.working_analysis_start_frame: int | None = None
+        self.working_analysis_end_frame: int | None = None
+        self.working_capture_frame: int | None = None
+        self.working_hive_x_px: float | None = None
+        self.working_hive_y_px: float | None = None
+        self.dirty = False
+        self.manual_merge_applied = False
+
+    @property
+    def min_frame(self) -> int:
+        if self.working_df.empty:
+            return 1
+        value = safe_int(pd.to_numeric(self.working_df["frame"], errors="coerce").min(), 1)
+        return max(1, int(value or 1))
+
+    @property
+    def max_frame(self) -> int:
+        candidates = [self.total_frames]
+        if not self.working_df.empty:
+            candidates.append(safe_int(pd.to_numeric(self.working_df["frame"], errors="coerce").max(), 1) or 1)
+        if self.working_capture_frame:
+            candidates.append(int(self.working_capture_frame))
+        return max(1, *(int(v) for v in candidates if v))
+
+    def effective_analysis_end(self) -> int | None:
+        if self.working_analysis_end_frame and self.working_analysis_end_frame > 0:
+            return self.working_analysis_end_frame
+        if self.working_capture_frame and self.working_capture_frame > 0:
+            return self.working_capture_frame
+        return None
+
+    def load_csv(self, csv_path: str | Path) -> None:
+        path = Path(csv_path)
+        df = pd.read_csv(path, encoding="utf-8-sig")
+        ensure_required_columns(df)
+        df = normalize_core_columns(df)
+        df = df[df["frame"].notna()].copy()
+        df["frame"] = pd.to_numeric(df["frame"], errors="coerce").round().astype(int)
+        self.csv_path = path
+        self.base_df = df.reset_index(drop=True)
+        self.original_columns = list(df.columns)
+        self.metadata = find_bout_metadata(path, df, self.boutlist_path)
+        self._load_metadata_values()
+        self.commands = []
+        self.redo_commands = []
+        self.manual_merge_applied = False
+        self.rebuild()
+
+    def _load_metadata_values(self) -> None:
+        meta = self.metadata
+        self.base_scale_px_per_cm = safe_float(meta.get("scale_px_per_cm"), 0.0)
+        self.scale_px_per_cm = self.base_scale_px_per_cm
+        self.analysis_start_frame = safe_int(meta.get("analysis_start_frame"), None)
+        self.analysis_end_frame = safe_int(meta.get("analysis_end_frame"), None)
+        if self.analysis_end_frame is not None and self.analysis_end_frame <= 0:
+            self.analysis_end_frame = None
+        self.capture_frame = safe_int(meta.get("capture_frame"), None)
+        self.hive_x_px = safe_float(meta.get("nest_x_px"), math.nan)
+        self.hive_y_px = safe_float(meta.get("nest_y_px"), math.nan)
+        if not math.isfinite(self.hive_x_px):
+            self.hive_x_px = None
+        if not math.isfinite(self.hive_y_px):
+            self.hive_y_px = None
+        meta_fps = safe_float(meta.get("fps"), math.nan)
+        if math.isfinite(meta_fps) and meta_fps > 0:
+            self.fps = meta_fps
+        self.working_analysis_start_frame = self.analysis_start_frame
+        self.working_analysis_end_frame = self.analysis_end_frame
+        self.working_capture_frame = self.capture_frame
+        self.working_hive_x_px = self.hive_x_px
+        self.working_hive_y_px = self.hive_y_px
+
+    def resolve_video_path_from_metadata(self) -> Path | None:
+        value = str(self.metadata.get("origin_video_file", "")).strip()
+        if value:
+            path = Path(value)
+            if path.exists():
+                return path
+        return None
+
+    def set_video_info(self, video_path: str | Path, *, fps: float, total_frames: int, width: int, height: int) -> None:
+        self.video_path = Path(video_path)
+        self.fps = float(fps) if fps and fps > 0 else self.fps
+        self.total_frames = max(1, int(total_frames or 1))
+        self.width = int(width or self.width or 0)
+        self.height = int(height or self.height or 0)
+
+    def video_info(self) -> dict[str, Any]:
+        return {
+            "video_path": str(self.video_path) if self.video_path else "",
+            "video_name": self.video_path.stem if self.video_path else "video",
+            "fps": self.fps,
+            "total_frames": self.total_frames,
+            "width": self.width,
+            "height": self.height,
+            "scale": self.scale_px_per_cm,
+            "has_scale": bool(self.scale_px_per_cm > 0),
+            "analysis_start_frame": self.working_analysis_start_frame,
+            "analysis_end_frame": self.working_analysis_end_frame,
+            "capture_frame": self.working_capture_frame,
+            "hive_x_px": self.working_hive_x_px,
+            "hive_y_px": self.working_hive_y_px,
+        }
+
+    def rebuild(self) -> None:
+        if self.base_df.empty:
+            self.working_df = pd.DataFrame()
+            self.working_analysis_start_frame = self.analysis_start_frame
+            self.working_analysis_end_frame = self.analysis_end_frame
+            self.working_capture_frame = self.capture_frame
+            self.working_hive_x_px = self.hive_x_px
+            self.working_hive_y_px = self.hive_y_px
+            self.scale_px_per_cm = self.base_scale_px_per_cm
+            for command in self.commands:
+                if command.op in {"set_window", "set_capture", "set_hive", "set_scale"}:
+                    self._apply_command(self.working_df, command)
+            self.dirty = bool(self.commands) or bool(self.manual_merge_applied)
+            return
+        df = self.base_df.copy().reset_index(drop=True)
+        for col in REVIEW_COLUMNS:
+            if col not in df.columns:
+                df[col] = ""
+        if "_source_row_index" not in df.columns:
+            df["_source_row_index"] = np.arange(len(df), dtype=int)
+        else:
+            source_index = pd.to_numeric(df["_source_row_index"], errors="coerce")
+            missing_source = source_index.isna()
+            source_index.loc[missing_source] = np.arange(len(df), dtype=int)[missing_source.to_numpy()]
+            df["_source_row_index"] = source_index.astype(int)
+        if "_review_uid" not in df.columns:
+            df["_review_uid"] = ["orig:" + str(i) for i in range(len(df))]
+        else:
+            review_uid = df["_review_uid"].fillna("").astype(str)
+            missing_uid = review_uid.str.strip().eq("")
+            if missing_uid.any():
+                fallback = pd.Series(["orig:" + str(i) for i in range(len(df))], index=df.index)
+                review_uid.loc[missing_uid] = fallback.loc[missing_uid]
+            df["_review_uid"] = review_uid
+        self.working_analysis_start_frame = self.analysis_start_frame
+        self.working_analysis_end_frame = self.analysis_end_frame
+        self.working_capture_frame = self.capture_frame
+        self.working_hive_x_px = self.hive_x_px
+        self.working_hive_y_px = self.hive_y_px
+        self.scale_px_per_cm = self.base_scale_px_per_cm
+        for command in self.commands:
+            df = self._apply_command(df, command)
+        self.working_df = self.recompute_derived(df).reset_index(drop=True)
+        self.dirty = bool(self.commands) or bool(self.manual_merge_applied)
+
+    def replace_with_merged_dataframe(self, df: pd.DataFrame, *, manual_merge: bool = False) -> None:
+        """Replace the current editable table with an externally merged table."""
+        if df is None or df.empty:
+            raise ValueError("Merged dataframe is empty.")
+        out = normalize_core_columns(df.copy())
+        if "frame" in out.columns:
+            out = out[out["frame"].notna()].copy()
+            out["frame"] = pd.to_numeric(out["frame"], errors="coerce").round().astype(int)
+        self.base_df = out.reset_index(drop=True)
+        self.original_columns = [col for col in self.original_columns if col in self.base_df.columns] + [
+            col for col in self.base_df.columns if col not in self.original_columns
+        ]
+        self.commands = []
+        self.redo_commands = []
+        self.manual_merge_applied = bool(manual_merge)
+        self.rebuild()
+        self.dirty = True
+
+    def preview_command(self, command: EditCommand) -> str:
+        df = self.working_df.copy()
+        affected = self._affected_mask(df, command)
+        count = int(affected.sum()) if affected is not None else 0
+        frames = []
+        if affected is not None and count:
+            frames = list(pd.to_numeric(df.loc[affected, "frame"], errors="coerce").dropna().astype(int))
+        frame_text = ranges_to_text(contiguous_ranges(frames)) if frames else "none"
+        if command.op == "set_window":
+            return f"Set analysis window to start={command.params.get('start_frame')} end={command.params.get('end_frame')}."
+        if command.op == "set_capture":
+            return f"Set capture frame to {command.params.get('capture_frame')}."
+        if command.op == "set_hive":
+            return f"Set hive point to x={command.params.get('x')} y={command.params.get('y')}."
+        if command.op == "set_scale":
+            return f"Set scale to {safe_float(command.params.get('scale_px_per_cm'), 0.0):g} px/cm."
+        if command.op == "interpolate":
+            anchors = command.params.get("anchors", [])
+            frames = [safe_int(a.get("frame"), None) for a in anchors]
+            frames = [f for f in frames if f is not None]
+            gap_ranges = command.params.get("gap_ranges", [])
+            if gap_ranges:
+                return f"Interpolate ID {command.params.get('track_id')} across gaps {ranges_to_text(gap_ranges)}."
+            return f"Interpolate ID {command.params.get('track_id')} across frames {min(frames) if frames else '?'}-{max(frames) if frames else '?'}."
+        if command.op == "swap_range":
+            ranges = command.params.get("ranges", [])
+            id_a = command.params.get("id_a")
+            id_b = command.params.get("id_b")
+            return f"Swap IDs {id_a} and {id_b} on frames {ranges_to_text(ranges)}; {count} row(s) will change."
+        if command.op == "add":
+            ranges = command.params.get("ranges", [])
+            new_count = sum((int(e) - int(s) + 1) for s, e in ranges)
+            return f"Add {new_count} row(s) on frames {ranges_to_text(ranges)}."
+        return f"{command.op} will affect {count} row(s), frames: {frame_text}."
+
+    def add_command(self, command: EditCommand) -> None:
+        self.commands.append(command)
+        self.redo_commands = []
+        self.rebuild()
+
+    def undo(self) -> EditCommand | None:
+        if not self.commands:
+            return None
+        command = self.commands.pop()
+        self.redo_commands.append(command)
+        self.rebuild()
+        return command
+
+    def redo(self) -> EditCommand | None:
+        if not self.redo_commands:
+            return None
+        command = self.redo_commands.pop()
+        self.commands.append(command)
+        self.rebuild()
+        return command
+
+    def make_ranges(self, text: str, *, current_frame: int | None = None, default_all: bool = False) -> list[tuple[int, int]]:
+        if default_all:
+            default_start, default_end = self.min_frame, self.max_frame
+        else:
+            frame = int(current_frame or self.min_frame)
+            default_start = default_end = frame
+        return parse_frame_ranges(
+            text,
+            min_frame=self.min_frame,
+            max_frame=self.max_frame,
+            default_start=default_start,
+            default_end=default_end,
+        )
+
+    def next_available_track_id(self) -> int:
+        if self.working_df.empty or "track_id" not in self.working_df.columns:
+            return 1
+        values = pd.to_numeric(self.working_df["track_id"], errors="coerce").dropna()
+        if values.empty:
+            return 1
+        return int(values.max()) + 1
+
+    def frame_rows(self, frame_id: int, *, drawable_only: bool = False) -> pd.DataFrame:
+        if self.working_df.empty:
+            return pd.DataFrame()
+        rows = self.working_df[pd.to_numeric(self.working_df["frame"], errors="coerce").astype("Int64").eq(int(frame_id))].copy()
+        if drawable_only:
+            rows = rows[bool_keep_mask(rows)].copy()
+        return rows.sort_values(["track_id", "class", "x", "y"], na_position="last")
+
+    def track_frames(self, track_id: Any, *, kept_only: bool = True) -> list[int]:
+        if self.working_df.empty:
+            return []
+        tid = safe_int(track_id, None)
+        if tid is None:
+            return []
+        mask = pd.to_numeric(self.working_df["track_id"], errors="coerce").eq(tid)
+        if kept_only:
+            mask &= bool_keep_mask(self.working_df)
+        frames = pd.to_numeric(self.working_df.loc[mask, "frame"], errors="coerce").dropna().astype(int)
+        return sorted(set(frames.tolist()))
+
+    def track_rows(self, track_id: Any, *, kept_only: bool = False) -> pd.DataFrame:
+        if self.working_df.empty:
+            return pd.DataFrame()
+        tid = safe_int(track_id, None)
+        if tid is None:
+            return pd.DataFrame()
+        mask = pd.to_numeric(self.working_df["track_id"], errors="coerce").eq(tid)
+        if kept_only:
+            mask &= bool_keep_mask(self.working_df)
+        rows = self.working_df.loc[mask].copy()
+        return rows.sort_values(["frame", "x", "y"], na_position="last")
+
+    def interpolation_gap_plan(
+        self,
+        track_id: Any,
+        start_frame: int,
+        end_frame: int,
+    ) -> tuple[list[dict[str, float]], list[tuple[int, int]]]:
+        """Return local endpoints for every bounded gap touched by a rough frame span."""
+        rows = self.track_rows(track_id, kept_only=True)
+        if rows.empty:
+            return [], []
+
+        geometry = ["x", "y", "w", "h"]
+        work = rows.copy()
+        work["_interp_frame"] = pd.to_numeric(work.get("frame"), errors="coerce")
+        for column in geometry:
+            work[f"_interp_{column}"] = pd.to_numeric(work.get(column), errors="coerce")
+        required = ["_interp_frame"] + [f"_interp_{column}" for column in geometry]
+        work = work.dropna(subset=required)
+        if work.empty:
+            return [], []
+
+        work["_interp_frame"] = work["_interp_frame"].round().astype(int)
+        work["_interp_detected"] = (
+            pd.to_numeric(work["detected"], errors="coerce").fillna(0)
+            if "detected" in work.columns
+            else 0
+        )
+        work["_interp_confidence"] = (
+            pd.to_numeric(work["confidence"], errors="coerce").fillna(-math.inf)
+            if "confidence" in work.columns
+            else -math.inf
+        )
+        work = work.sort_values(
+            ["_interp_frame", "_interp_detected", "_interp_confidence"],
+            ascending=[True, False, False],
+            kind="mergesort",
+        ).drop_duplicates("_interp_frame", keep="first")
+
+        selected_start, selected_end = sorted((int(start_frame), int(end_frame)))
+        endpoint_rows: dict[int, pd.Series] = {}
+        gap_ranges: list[tuple[int, int]] = []
+        previous: pd.Series | None = None
+        for _, row in work.sort_values("_interp_frame", kind="mergesort").iterrows():
+            if previous is not None:
+                left_frame = int(previous["_interp_frame"])
+                right_frame = int(row["_interp_frame"])
+                if right_frame > left_frame + 1:
+                    gap_start = left_frame + 1
+                    gap_end = right_frame - 1
+                    if gap_end >= selected_start and gap_start <= selected_end:
+                        gap_ranges.append((gap_start, gap_end))
+                        endpoint_rows[left_frame] = previous
+                        endpoint_rows[right_frame] = row
+            previous = row
+
+        anchors = [
+            {
+                "frame": int(frame),
+                **{
+                    column: float(row[f"_interp_{column}"])
+                    for column in geometry
+                },
+            }
+            for frame, row in sorted(endpoint_rows.items())
+        ]
+        return anchors, gap_ranges
+
+    def track_summary(self, track_id: Any) -> dict[str, Any]:
+        frames = self.track_frames(track_id)
+        tid = safe_int(track_id, None)
+        rows = self.working_df[pd.to_numeric(self.working_df.get("track_id"), errors="coerce").eq(tid)].copy() if tid is not None else pd.DataFrame()
+        classes = sorted(set(rows.get("class", pd.Series(dtype=str)).dropna().astype(str).tolist())) if not rows.empty else []
+        ranges = contiguous_ranges(frames)
+        analysis_start = self.working_analysis_start_frame
+        analysis_end = self.effective_analysis_end()
+        crosses_window = False
+        if frames and (analysis_start is not None or analysis_end is not None):
+            crosses_window = any((analysis_start is not None and f < analysis_start) or (analysis_end is not None and f > analysis_end) for f in frames)
+        return {
+            "track_id": tid,
+            "display_id": display_track_id(tid),
+            "frame_count": len(frames),
+            "ranges": ranges,
+            "ranges_text": ranges_to_text(ranges),
+            "classes": ", ".join(classes),
+            "has_gap": len(ranges) > 1,
+            "crosses_analysis_window": crosses_window,
+        }
+
+    def hit_test(self, frame_id: int, x_px: int, y_px: int) -> list[dict[str, Any]]:
+        rows = self.frame_rows(frame_id, drawable_only=True)
+        if rows.empty:
+            return []
+        hits: list[dict[str, Any]] = []
+        for idx, row in rows.iterrows():
+            x = safe_float(row.get("x"), math.nan)
+            y = safe_float(row.get("y"), math.nan)
+            w = safe_float(row.get("w"), math.nan)
+            h = safe_float(row.get("h"), math.nan)
+            if not all(math.isfinite(v) for v in [x, y, w, h]):
+                continue
+            left, right = x - w / 2.0, x + w / 2.0
+            top, bottom = y - h / 2.0, y + h / 2.0
+            if left <= x_px <= right and top <= y_px <= bottom:
+                hits.append(
+                    {
+                        "index": int(idx),
+                        "uid": str(row.get("_review_uid")),
+                        "track_id": safe_int(row.get("track_id"), -1),
+                        "area": float(w * h),
+                        "center": (float(x), float(y)),
+                    }
+                )
+        return sorted(hits, key=lambda item: (float(item["area"]), abs(item["center"][0] - x_px) + abs(item["center"][1] - y_px)))
+
+    def row_by_uid(self, uid: str) -> pd.Series | None:
+        if not uid or self.working_df.empty or "_review_uid" not in self.working_df.columns:
+            return None
+        rows = self.working_df[self.working_df["_review_uid"].astype(str).eq(str(uid))]
+        if rows.empty:
+            return None
+        return rows.iloc[0]
+
+    def neighbor_uid(self, selected_uid: str, direction: str, frame_id: int) -> str | None:
+        selected = self.row_by_uid(selected_uid)
+        if selected is None:
+            return None
+        sx = safe_float(selected.get("x"))
+        sy = safe_float(selected.get("y"))
+        candidates = self.frame_rows(frame_id, drawable_only=True)
+        candidates = candidates[candidates["_review_uid"].astype(str).ne(str(selected_uid))]
+        best_uid = None
+        best_score = math.inf
+        fallback_uid = None
+        fallback_score = math.inf
+        for _, row in candidates.iterrows():
+            x = safe_float(row.get("x"))
+            y = safe_float(row.get("y"))
+            dx = x - sx
+            dy = y - sy
+            if direction == "left" and dx >= 0:
+                continue
+            if direction == "right" and dx <= 0:
+                continue
+            if direction == "up" and dy >= 0:
+                continue
+            if direction == "down" and dy <= 0:
+                continue
+            primary = abs(dx) if direction in {"left", "right"} else abs(dy)
+            secondary = abs(dy) if direction in {"left", "right"} else abs(dx)
+            distance = math.hypot(dx, dy)
+            if distance < fallback_score:
+                fallback_score = distance
+                fallback_uid = str(row.get("_review_uid"))
+            # Prefer boxes in a local cone around the requested direction,
+            # otherwise fall back to the nearest item in that half-plane.
+            if secondary > max(60.0, primary * 1.5):
+                continue
+            score = primary + secondary * 0.35
+            if score < best_score:
+                best_score = score
+                best_uid = str(row.get("_review_uid"))
+        return best_uid or fallback_uid
+
+    def _affected_mask(self, df: pd.DataFrame, command: EditCommand) -> pd.Series | None:
+        op = command.op
+        params = command.params
+        if op in {"delete", "class", "merge", "split", "set_id", "update_box", "swap_range"}:
+            ranges = params.get("ranges") or [(self.min_frame, self.max_frame)]
+            mask = mask_for_ranges(df["frame"], ranges)
+            if op == "swap_range":
+                id_a = safe_int(params.get("id_a"), None)
+                id_b = safe_int(params.get("id_b"), None)
+                if id_a is None or id_b is None:
+                    return pd.Series(False, index=df.index)
+                ids = pd.to_numeric(df["track_id"], errors="coerce")
+                return mask & (ids.eq(id_a) | ids.eq(id_b))
+            if op == "merge":
+                source_id = safe_int(params.get("source_id"), None)
+                if source_id is None:
+                    return pd.Series(False, index=df.index)
+                return mask & pd.to_numeric(df["track_id"], errors="coerce").eq(source_id)
+            track_id = safe_int(params.get("track_id"), None)
+            if track_id is not None:
+                mask &= pd.to_numeric(df["track_id"], errors="coerce").eq(track_id)
+            uid = params.get("uid")
+            if uid:
+                mask &= df.get("_review_uid", pd.Series("", index=df.index)).astype(str).eq(str(uid))
+            return mask
+        return None
+
+    def _apply_command(self, df: pd.DataFrame, command: EditCommand) -> pd.DataFrame:
+        op = command.op
+        params = command.params
+        out = df.copy()
+        edit_time = command.created_at
+        if op == "delete":
+            mask = self._affected_mask(out, command)
+            return out.loc[~mask].copy() if mask is not None else out
+        if op == "class":
+            mask = self._affected_mask(out, command)
+            if mask is not None and mask.any():
+                new_class = str(params.get("class", "")).strip().lower()
+                out.loc[mask, "class"] = new_class
+                self._mark_rows(out, mask, edit_time, "class", command.note)
+            return out
+        if op == "merge":
+            return self._apply_merge(out, command)
+        if op == "split":
+            mask = self._affected_mask(out, command)
+            new_id = safe_int(params.get("new_id"), None)
+            if new_id is None:
+                values = pd.to_numeric(out["track_id"], errors="coerce").dropna()
+                new_id = int(values.max()) + 1 if not values.empty else 1
+            if mask is not None and mask.any():
+                out.loc[mask, "track_id"] = int(new_id)
+                self._mark_rows(out, mask, edit_time, "split", command.note)
+            return out
+        if op == "set_id":
+            mask = self._affected_mask(out, command)
+            new_id = safe_int(params.get("new_id"), None)
+            if mask is not None and mask.any() and new_id is not None:
+                out.loc[mask, "track_id"] = int(new_id)
+                self._mark_rows(out, mask, edit_time, "set_id", command.note)
+            return out
+        if op == "swap_rows":
+            uid_a = str(params.get("uid_a", ""))
+            uid_b = str(params.get("uid_b", ""))
+            if not uid_a or not uid_b or uid_a == uid_b or "_review_uid" not in out.columns:
+                return out
+            mask_a = out["_review_uid"].astype(str).eq(uid_a)
+            mask_b = out["_review_uid"].astype(str).eq(uid_b)
+            if mask_a.sum() != 1 or mask_b.sum() != 1:
+                return out
+            a_idx = out.index[mask_a][0]
+            b_idx = out.index[mask_b][0]
+            a_id = out.at[a_idx, "track_id"]
+            b_id = out.at[b_idx, "track_id"]
+            out.at[a_idx, "track_id"] = b_id
+            out.at[b_idx, "track_id"] = a_id
+            self._mark_rows(out, mask_a | mask_b, edit_time, "swap_rows", command.note)
+            return out
+        if op == "swap_range":
+            mask = self._affected_mask(out, command)
+            id_a = safe_int(params.get("id_a"), None)
+            id_b = safe_int(params.get("id_b"), None)
+            if mask is not None and mask.any() and id_a is not None and id_b is not None and id_a != id_b:
+                track_values = pd.to_numeric(out.loc[mask, "track_id"], errors="coerce")
+                mask_a = mask.copy()
+                mask_b = mask.copy()
+                mask_a.loc[mask] = track_values.eq(id_a).to_numpy()
+                mask_b.loc[mask] = track_values.eq(id_b).to_numpy()
+                out.loc[mask_a, "track_id"] = int(id_b)
+                out.loc[mask_b, "track_id"] = int(id_a)
+                self._mark_rows(out, mask, edit_time, "swap_range", command.note)
+            return out
+        if op == "update_box":
+            mask = self._affected_mask(out, command)
+            box = params.get("box", {})
+            if mask is not None and mask.any():
+                for col in ["x", "y", "w", "h"]:
+                    if col in box and safe_float(box[col], math.nan) == safe_float(box[col], math.nan):
+                        out.loc[mask, col] = float(box[col])
+                self._mark_rows(out, mask, edit_time, "update_box", command.note)
+            return out
+        if op == "add":
+            return self._apply_add(out, command)
+        if op == "interpolate":
+            return self._apply_interpolate(out, command)
+        if op == "set_window":
+            self.working_analysis_start_frame = safe_int(params.get("start_frame"), None)
+            self.working_analysis_end_frame = safe_int(params.get("end_frame"), None)
+            if self.working_analysis_end_frame is not None and self.working_analysis_end_frame <= 0:
+                self.working_analysis_end_frame = None
+            return out
+        if op == "set_capture":
+            self.working_capture_frame = safe_int(params.get("capture_frame"), None)
+            return out
+        if op == "set_hive":
+            x = safe_float(params.get("x"), math.nan)
+            y = safe_float(params.get("y"), math.nan)
+            self.working_hive_x_px = x if math.isfinite(x) else None
+            self.working_hive_y_px = y if math.isfinite(y) else None
+            return out
+        if op == "set_scale":
+            scale = safe_float(params.get("scale_px_per_cm"), math.nan)
+            if math.isfinite(scale) and scale > 0:
+                self.scale_px_per_cm = float(scale)
+            return out
+        return out
+
+    def _mark_rows(self, df: pd.DataFrame, mask: pd.Series, edit_time: str, op: str, note: str) -> None:
+        for col in REVIEW_COLUMNS:
+            if col not in df.columns:
+                df[col] = ""
+        df.loc[mask, "review_edit_status"] = "edited"
+        df.loc[mask, "review_edit_time"] = edit_time
+        df.loc[mask, "review_edit_op"] = op
+        df.loc[mask, "review_edit_note"] = note
+
+    @staticmethod
+    def _row_is_interpolated(row: pd.Series) -> bool:
+        numeric_flags = [safe_int(row.get(key), 0) or 0 for key in ["interpolated", "is_interpolated"]]
+        source = str(row.get("source", "")).strip().lower()
+        state = str(row.get("state", "")).strip().lower()
+        position_source = str(row.get("position_source", "")).strip().lower()
+        return any(numeric_flags) or "interp" in source or "interp" in state or "interp" in position_source
+
+    def _apply_merge(self, df: pd.DataFrame, command: EditCommand) -> pd.DataFrame:
+        """Merge IDs with identical collision handling in live and replay paths."""
+        out = df.copy()
+        source_id = safe_int(command.params.get("source_id"), None)
+        target_id = safe_int(command.params.get("target_id"), None)
+        if source_id is None or target_id is None or source_id == target_id or out.empty:
+            return out
+
+        ranges = command.params.get("ranges") or [(self.min_frame, self.max_frame)]
+        frame_values = pd.to_numeric(out.get("frame", pd.Series(index=out.index, dtype=float)), errors="coerce")
+        range_mask = pd.Series(False, index=out.index)
+        for start, end in ranges:
+            start_i, end_i = sorted((int(start), int(end)))
+            range_mask |= frame_values.between(start_i, end_i, inclusive="both")
+        track_values = pd.to_numeric(out.get("track_id", pd.Series(index=out.index, dtype=float)), errors="coerce")
+        source_idx = out.index[range_mask & track_values.eq(source_id)]
+        target_idx = out.index[range_mask & track_values.eq(target_id)]
+        if source_idx.empty:
+            return out
+
+        source_frames = frame_values.loc[source_idx]
+        target_frames = frame_values.loc[target_idx]
+        drop_rows: set[Any] = set()
+        common_frames = set(source_frames.dropna().round().astype(int)) & set(target_frames.dropna().round().astype(int))
+        for frame in common_frames:
+            source_at_frame = source_frames.index[source_frames.round().eq(frame)]
+            target_at_frame = target_frames.index[target_frames.round().eq(frame)]
+            source_interp = {idx: self._row_is_interpolated(out.loc[idx]) for idx in source_at_frame}
+            target_interp = {idx: self._row_is_interpolated(out.loc[idx]) for idx in target_at_frame}
+            if any(not value for value in target_interp.values()):
+                drop_rows.update(idx for idx, value in source_interp.items() if value)
+            if any(not value for value in source_interp.values()):
+                drop_rows.update(idx for idx, value in target_interp.items() if value)
+        if drop_rows:
+            out = out.drop(index=list(drop_rows)).copy()
+
+        frame_values = pd.to_numeric(out.get("frame", pd.Series(index=out.index, dtype=float)), errors="coerce")
+        range_mask = pd.Series(False, index=out.index)
+        for start, end in ranges:
+            start_i, end_i = sorted((int(start), int(end)))
+            range_mask |= frame_values.between(start_i, end_i, inclusive="both")
+        source_mask = range_mask & pd.to_numeric(out["track_id"], errors="coerce").eq(source_id)
+        if source_mask.any():
+            out.loc[source_mask, "track_id"] = int(target_id)
+            self._mark_rows(out, source_mask, command.created_at, "merge", command.note)
+        interpolate_anchors = list(command.params.get("interpolate_anchors") or [])
+        if len(interpolate_anchors) >= 2:
+            interpolation_command = EditCommand(
+                "interpolate",
+                {
+                    "track_id": int(target_id),
+                    "anchors": interpolate_anchors,
+                    "gap_ranges": list(command.params.get("interpolate_gap_ranges") or []),
+                    "override_existing": False,
+                },
+                created_at=command.created_at,
+                note=command.note or "interpolate between merged IDs",
+            )
+            out = self._apply_interpolate(out, interpolation_command)
+        return out
+
+    @staticmethod
+    def _clear_match_metadata(row: dict[str, Any]) -> None:
+        exact_columns = {
+            "auto_track_id",
+            "auto_raw_track_id",
+            "det_row_id",
+            "detection_track_id",
+            "detection_raw_track_id",
+            "match_distance_px",
+            "match_status",
+            "merge_position_mode",
+            "position_source_policy",
+        }
+        for column in list(row):
+            lower = str(column).lower()
+            if lower in exact_columns or lower.startswith("manual_") or lower.startswith("matched"):
+                row[column] = 0 if lower in {"matched", "manual_input_interpolated"} else ""
+
+    def _apply_add(self, df: pd.DataFrame, command: EditCommand) -> pd.DataFrame:
+        params = command.params
+        ranges = params.get("ranges") or [(self.min_frame, self.min_frame)]
+        track_id = safe_int(params.get("track_id"), None)
+        if track_id is None:
+            values = pd.to_numeric(df["track_id"], errors="coerce").dropna()
+            track_id = int(values.max()) + 1 if not values.empty else 1
+        class_name = str(params.get("class", "bee")).strip().lower() or "bee"
+        box = params.get("box", {})
+        x = safe_float(box.get("x"), math.nan)
+        y = safe_float(box.get("y"), math.nan)
+        w = safe_float(box.get("w"), math.nan)
+        h = safe_float(box.get("h"), math.nan)
+        if not all(math.isfinite(v) for v in [x, y, w, h]):
+            raise ValueError("Add command requires numeric x,y,w,h.")
+        rows: list[dict[str, Any]] = []
+        template = df.iloc[0].to_dict() if not df.empty else {col: "" for col in self.original_columns}
+        for start, end in ranges:
+            for frame in range(int(start), int(end) + 1):
+                row = dict(template)
+                for col in self.original_columns + REVIEW_COLUMNS + INTERNAL_COLUMNS:
+                    row.setdefault(col, "")
+                row["frame"] = int(frame)
+                row["track_id"] = int(track_id)
+                if "raw_track_id" in row:
+                    row["raw_track_id"] = int(track_id)
+                row["class"] = class_name
+                row["detected"] = 0
+                row["source"] = "manual_edit"
+                row["state"] = "active"
+                row["confidence"] = np.nan
+                row["x"] = float(x)
+                row["y"] = float(y)
+                row["w"] = float(w)
+                row["h"] = float(h)
+                if "analysis_keep" in row:
+                    row["analysis_keep"] = 1
+                if "position_source" in row:
+                    row["position_source"] = "manual_edit"
+                row["review_edit_status"] = "added"
+                row["review_edit_time"] = command.created_at
+                row["review_edit_op"] = "add"
+                row["review_edit_note"] = command.note
+                row["_source_row_index"] = -1
+                row["_review_uid"] = f"add:{command.created_at}:{frame}:{track_id}:{len(rows)}"
+                rows.append(row)
+        if not rows:
+            return df
+        return pd.concat([df, pd.DataFrame(rows)], ignore_index=True, sort=False)
+
+    def _apply_interpolate(self, df: pd.DataFrame, command: EditCommand) -> pd.DataFrame:
+        params = command.params
+        track_id = safe_int(params.get("track_id"), None)
+        anchors_raw = params.get("anchors", [])
+        override_existing = bool(params.get("override_existing", False))
+        if track_id is None or not anchors_raw:
+            return df
+
+        anchor_map: dict[int, dict[str, float]] = {}
+        for anchor in anchors_raw:
+            frame = safe_int(anchor.get("frame"), None)
+            if frame is None:
+                continue
+            box = {col: safe_float(anchor.get(col), math.nan) for col in ["x", "y", "w", "h"]}
+            if all(math.isfinite(v) for v in box.values()):
+                anchor_map[int(frame)] = box
+        if len(anchor_map) < 2:
+            return df
+
+        out = df.copy()
+        # Interpolation routinely produces fractional pixel geometry.  CSVs
+        # loaded from integer-only detections may keep these columns as int64,
+        # which newer pandas versions refuse to update with floats.
+        for column in ("x", "y", "w", "h", "x1", "y1", "x2", "y2", "area", "x_cm", "y_cm"):
+            if column in out.columns and not pd.api.types.is_float_dtype(out[column].dtype):
+                out[column] = pd.to_numeric(out[column], errors="coerce").astype(float)
+        tid_mask = pd.to_numeric(out["track_id"], errors="coerce").eq(track_id)
+        existing = out.loc[tid_mask].copy()
+        visible_existing = existing.loc[bool_keep_mask(existing)].copy()
+        first_frame = min(anchor_map)
+        last_frame = max(anchor_map)
+        in_span = visible_existing[pd.to_numeric(visible_existing["frame"], errors="coerce").between(first_frame, last_frame, inclusive="both")]
+
+        points: dict[int, dict[str, float]] = dict(anchor_map)
+        ordered_frames = sorted(points)
+        if len(ordered_frames) < 2:
+            return out
+
+        template = existing.iloc[0].to_dict() if not existing.empty else (out.iloc[0].to_dict() if not out.empty else {col: "" for col in self.original_columns})
+        added_rows: list[dict[str, Any]] = []
+        for left, right in zip(ordered_frames[:-1], ordered_frames[1:]):
+            if right <= left:
+                continue
+            left_box = points[left]
+            right_box = points[right]
+            for frame in range(left + 1, right):
+                ratio = (frame - left) / float(right - left)
+                box = {col: float(left_box[col] + (right_box[col] - left_box[col]) * ratio) for col in ["x", "y", "w", "h"]}
+                mask = tid_mask & pd.to_numeric(out["frame"], errors="coerce").eq(frame)
+                if mask.any():
+                    if not override_existing:
+                        continue
+                    for col, value in box.items():
+                        out.loc[mask, col] = value
+                    if "analysis_keep" in out.columns:
+                        out.loc[mask, "analysis_keep"] = 1
+                    if "detected" in out.columns:
+                        out.loc[mask, "detected"] = 0
+                    if "source" in out.columns:
+                        out.loc[mask, "source"] = "manual_interp"
+                    if "position_source" in out.columns:
+                        out.loc[mask, "position_source"] = "manual_interp"
+                    if "state" in out.columns:
+                        out.loc[mask, "state"] = "active"
+                    for column in list(out.columns):
+                        lower = str(column).lower()
+                        if lower.startswith("manual_") or lower.startswith("matched") or lower in {
+                            "auto_track_id", "auto_raw_track_id", "det_row_id", "detection_track_id",
+                            "detection_raw_track_id", "match_distance_px", "match_status",
+                            "merge_position_mode", "position_source_policy",
+                        }:
+                            out.loc[mask, column] = 0 if lower in {"matched", "manual_input_interpolated"} else ""
+                    for column in ["interpolated", "is_interpolated"]:
+                        if column in out.columns:
+                            out.loc[mask, column] = 1
+                    self._mark_rows(out, mask, command.created_at, "interpolate", command.note)
+                else:
+                    row = dict(template)
+                    for col in self.original_columns + REVIEW_COLUMNS + INTERNAL_COLUMNS:
+                        row.setdefault(col, "")
+                    row["frame"] = int(frame)
+                    row["track_id"] = int(track_id)
+                    self._clear_match_metadata(row)
+                    if "raw_track_id" in row:
+                        row["raw_track_id"] = int(track_id)
+                    for col, value in box.items():
+                        row[col] = value
+                    row["detected"] = 0
+                    row["source"] = "manual_interp"
+                    row["state"] = "active"
+                    row["confidence"] = np.nan
+                    if "analysis_keep" in row:
+                        row["analysis_keep"] = 1
+                    if "position_source" in row:
+                        row["position_source"] = "manual_interp"
+                    for column in ["interpolated", "is_interpolated"]:
+                        if column in row:
+                            row[column] = 1
+                    if "matched" in row:
+                        row["matched"] = 0
+                    row["review_edit_status"] = "added"
+                    row["review_edit_time"] = command.created_at
+                    row["review_edit_op"] = "interpolate"
+                    row["review_edit_note"] = command.note
+                    row["_source_row_index"] = -1
+                    row["_review_uid"] = f"interp:{command.created_at}:{frame}:{track_id}:{len(added_rows)}"
+                    added_rows.append(row)
+        if added_rows:
+            out = pd.concat([out, pd.DataFrame(added_rows)], ignore_index=True, sort=False)
+        return out
+
+    def recompute_derived(self, df: pd.DataFrame) -> pd.DataFrame:
+        out = normalize_core_columns(df)
+        for col in ["x", "y", "w", "h"]:
+            out[col] = pd.to_numeric(out[col], errors="coerce")
+        if "x1" in out.columns:
+            out["x1"] = out["x"] - (out["w"] / 2.0)
+        if "y1" in out.columns:
+            out["y1"] = out["y"] - (out["h"] / 2.0)
+        if "x2" in out.columns:
+            out["x2"] = out["x"] + (out["w"] / 2.0)
+        if "y2" in out.columns:
+            out["y2"] = out["y"] + (out["h"] / 2.0)
+        if "area" in out.columns:
+            out["area"] = out["w"] * out["h"]
+        if "x_cm" in out.columns and self.scale_px_per_cm > 0:
+            out["x_cm"] = out["x"] / float(self.scale_px_per_cm)
+        if "y_cm" in out.columns and self.scale_px_per_cm > 0:
+            out["y_cm"] = out["y"] / float(self.scale_px_per_cm)
+        keep = bool_keep_mask(out)
+        kept = out[keep].copy()
+        bee_counts = kept[kept["class"].eq("bee")].groupby("frame").size()
+        hornet_counts = kept[kept["class"].eq("hornet")].groupby("frame").size()
+        if "bee_count" in out.columns:
+            out["bee_count"] = out["frame"].map(bee_counts).fillna(0).astype(int)
+        if "hornet_count" in out.columns:
+            out["hornet_count"] = out["frame"].map(hornet_counts).fillna(0).astype(int)
+        if "is_first_frame" in out.columns:
+            out["is_first_frame"] = 0
+        if "is_last_frame" in out.columns:
+            out["is_last_frame"] = 0
+        if "track_id" in out.columns and not kept.empty:
+            grouped = kept.groupby("track_id", dropna=False)["frame"]
+            first_frames = grouped.transform("min")
+            last_frames = grouped.transform("max")
+            kept_index = kept.index
+            if "is_first_frame" in out.columns:
+                out.loc[kept_index, "is_first_frame"] = (kept["frame"].values == first_frames.values).astype(int)
+            if "is_last_frame" in out.columns:
+                out.loc[kept_index, "is_last_frame"] = (kept["frame"].values == last_frames.values).astype(int)
+        sort_cols = [col for col in ["frame", "track_id", "class", "x", "y"] if col in out.columns]
+        return out.sort_values(sort_cols, na_position="last").reset_index(drop=True)
+
+    def save_edited(self, output_dir: str | Path | None = None) -> tuple[Path, Path, Path | None]:
+        if self.csv_path is None:
+            raise RuntimeError("No CSV has been loaded.")
+        out_dir = Path(output_dir) if output_dir else self.csv_path.parent
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = timestamp()
+        suffix = "manual_merged" if self.manual_merge_applied else "edited"
+        csv_out = out_dir / f"{self.csv_path.stem}_{suffix}_{stamp}.csv"
+        return self.save_edited_as(csv_out)
+
+    def save_edited_as(self, csv_out: str | Path) -> tuple[Path, Path, Path | None]:
+        csv_out = Path(csv_out)
+        out_dir = csv_out.parent
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = timestamp()
+        source_stem = self.csv_path.stem if self.csv_path is not None else csv_out.stem
+        log_out = out_dir / f"{csv_out.stem}_edit_log.txt"
+        patch_out: Path | None = None
+        export = self.working_df.copy()
+        export = export.drop(columns=[col for col in INTERNAL_COLUMNS if col in export.columns])
+        export = export.drop(columns=[col for col in ["camera_motion_active"] if col in export.columns])
+        ordered_cols = [col for col in self.original_columns if col in export.columns]
+        extra_cols = [col for col in export.columns if col not in ordered_cols]
+        export = export[ordered_cols + extra_cols]
+        export.to_csv(csv_out, index=False, encoding="utf-8-sig")
+        with log_out.open("w", encoding="utf-8") as fh:
+            fh.write(f"source_csv={self.csv_path}\n")
+            fh.write(f"edited_csv={csv_out}\n")
+            fh.write(f"manual_merge_applied={int(bool(self.manual_merge_applied))}\n")
+            fh.write(f"command_count={len(self.commands)}\n")
+            fh.write(f"analysis_start_frame={self.working_analysis_start_frame}\n")
+            fh.write(f"analysis_end_frame={self.working_analysis_end_frame}\n\n")
+            fh.write(f"capture_frame={self.working_capture_frame}\n")
+            fh.write(f"hive_x_px={self.working_hive_x_px}\n")
+            fh.write(f"hive_y_px={self.working_hive_y_px}\n\n")
+            for idx, command in enumerate(self.commands, 1):
+                fh.write(f"{idx}. {command.describe()}\n")
+        if self._analysis_window_changed():
+            patch_out = out_dir / f"boutlist_patch_{stamp}.csv"
+            patch = pd.DataFrame(
+                [
+                    {
+                        "bout_id": infer_bout_id_from_csv(self.csv_path or csv_out, self.base_df),
+                        "detection_csv": self.metadata.get("detection_csv", (self.csv_path or csv_out).name),
+                        "source_csv": str(self.csv_path),
+                        "edited_csv": str(csv_out),
+                        "analysis_start_frame": self.working_analysis_start_frame,
+                        "analysis_end_frame": self.working_analysis_end_frame,
+                        "capture_frame": self.working_capture_frame,
+                        "nest_x_px": self.working_hive_x_px,
+                        "nest_y_px": self.working_hive_y_px,
+                        "edit_time": stamp,
+                    }
+                ]
+            )
+            patch.to_csv(patch_out, index=False, encoding="utf-8-sig")
+        self.dirty = False
+        return csv_out, log_out, patch_out
+
+    def _analysis_window_changed(self) -> bool:
+        return (
+            self.working_analysis_start_frame != self.analysis_start_frame
+            or self.working_analysis_end_frame != self.analysis_end_frame
+            or self.working_capture_frame != self.capture_frame
+            or self.working_hive_x_px != self.hive_x_px
+            or self.working_hive_y_px != self.hive_y_px
+        )
+
+
+# Consolidated optimized annotation sessions.
+INCREMENTAL_OPS = {
+    "delete",
+    "class",
+    "merge",
+    "split",
+    "set_id",
+    "update_box",
+    "swap_range",
+    "add",
+    "interpolate",
+    "set_window",
+    "set_capture",
+    "set_hive",
+    "set_scale",
+}
+
+
+class IndexedAnnotationSession(AnnotationSession):
+    """AnnotationSession variant optimized for interactive v4 edits.
+
+    The v1-v3 session rebuilds the full command stack and recomputes all
+    frame details after every edit. v4 keeps the CSV in memory, maintains
+    lightweight frame/track/uid indices, and applies common narrow commands
+    directly to ``working_df``. Structural or risky commands can still fall
+    back to the original full rebuild path.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.frame_index: dict[int, pd.Index] = {}
+        self.track_index: dict[int, pd.Index] = {}
+        self.uid_index: dict[str, Any] = {}
+        self.max_numeric_track_id = 0
+        self.last_incremental = False
+
+    def load_csv(self, csv_path: str) -> None:
+        super().load_csv(csv_path)
+        self.rebuild_indexes()
+
+    def rebuild(self) -> None:
+        super().rebuild()
+        self.rebuild_indexes()
+        self.last_incremental = False
+
+    def rebuild_indexes(self) -> None:
+        self.frame_index = {}
+        self.track_index = {}
+        self.uid_index = {}
+        self.max_numeric_track_id = 0
+        df = self.working_df
+        if df.empty:
+            return
+        if "frame" in df.columns:
+            frames = pd.to_numeric(df["frame"], errors="coerce")
+            valid = frames.notna()
+            if valid.any():
+                grouped = df.loc[valid].groupby(frames.loc[valid].round().astype(int), sort=False).groups
+                self.frame_index = {int(key): pd.Index(value) for key, value in grouped.items()}
+        if "track_id" in df.columns:
+            tracks = pd.to_numeric(df["track_id"], errors="coerce")
+            valid = tracks.notna()
+            if valid.any():
+                rounded = tracks.loc[valid].round().astype(int)
+                grouped = df.loc[valid].groupby(rounded, sort=False).groups
+                self.track_index = {int(key): pd.Index(value) for key, value in grouped.items()}
+                self.max_numeric_track_id = int(rounded.max()) if not rounded.empty else 0
+        if "_review_uid" in df.columns:
+            self.uid_index = {
+                str(uid): idx
+                for idx, uid in df["_review_uid"].dropna().astype(str).items()
+                if str(uid)
+            }
+
+    def _index_for_frames(self, frames: Iterable[int]) -> pd.Index:
+        chunks = [self.frame_index[int(frame)] for frame in frames if int(frame) in self.frame_index]
+        if not chunks:
+            return pd.Index([], dtype="int64")
+        return pd.Index(np.concatenate([chunk.to_numpy() for chunk in chunks])).unique()
+
+    def _index_for_ranges(self, ranges: Iterable[tuple[int, int]] | None) -> pd.Index:
+        ranges = list(ranges or [(self.min_frame, self.max_frame)])
+        chunks: list[np.ndarray] = []
+        for start, end in ranges:
+            start_i = int(start)
+            end_i = int(end)
+            if start_i > end_i:
+                start_i, end_i = end_i, start_i
+            for frame in range(max(self.min_frame, start_i), min(self.max_frame, end_i) + 1):
+                idx = self.frame_index.get(int(frame))
+                if idx is not None and len(idx):
+                    chunks.append(idx.to_numpy())
+        if not chunks:
+            return pd.Index([], dtype="int64")
+        return pd.Index(np.concatenate(chunks)).unique()
+
+    def _index_for_track(self, track_id: Any) -> pd.Index:
+        tid = safe_int(track_id, None)
+        if tid is None:
+            return pd.Index([], dtype="int64")
+        return self.track_index.get(int(tid), pd.Index([], dtype="int64"))
+
+    def affected_index(self, command: EditCommand) -> pd.Index:
+        op = command.op
+        params = command.params
+        if op not in {"delete", "class", "merge", "split", "set_id", "update_box", "swap_range"}:
+            return pd.Index([], dtype="int64")
+        frame_idx = self._index_for_ranges(params.get("ranges") or [(self.min_frame, self.max_frame)])
+        if frame_idx.empty:
+            return frame_idx
+        if op == "swap_range":
+            id_a = safe_int(params.get("id_a"), None)
+            id_b = safe_int(params.get("id_b"), None)
+            if id_a is None or id_b is None:
+                return pd.Index([], dtype="int64")
+            track_idx = self._index_for_track(id_a).union(self._index_for_track(id_b))
+        elif op == "merge":
+            track_idx = self._index_for_track(params.get("source_id"))
+        else:
+            track_idx = self._index_for_track(params.get("track_id"))
+        out = frame_idx.intersection(track_idx)
+        uid = str(params.get("uid", "") or "")
+        if uid:
+            uid_idx = self.uid_index.get(uid)
+            out = out.intersection(pd.Index([uid_idx])) if uid_idx is not None else pd.Index([], dtype="int64")
+        return out
+
+    def _frames_from_index(self, idx: pd.Index) -> set[int]:
+        if idx.empty or self.working_df.empty or "frame" not in self.working_df.columns:
+            return set()
+        frames = pd.to_numeric(self.working_df.loc[idx, "frame"], errors="coerce").dropna().round().astype(int)
+        return set(int(v) for v in frames.tolist())
+
+    def _tracks_from_index(self, idx: pd.Index) -> set[int]:
+        if idx.empty or self.working_df.empty or "track_id" not in self.working_df.columns:
+            return set()
+        tracks = pd.to_numeric(self.working_df.loc[idx, "track_id"], errors="coerce").dropna().round().astype(int)
+        return set(int(v) for v in tracks.tolist())
+
+    def _frames_from_ranges(self, ranges: Iterable[tuple[int, int]] | None) -> set[int]:
+        frames: set[int] = set()
+        for start, end in list(ranges or []):
+            start_i = max(self.min_frame, int(start))
+            end_i = min(self.max_frame, int(end))
+            if start_i > end_i:
+                start_i, end_i = end_i, start_i
+            frames.update(range(start_i, end_i + 1))
+        return frames
+
+    def _mark_index(self, idx: pd.Index, edit_time: str, op: str, note: str) -> None:
+        if idx.empty:
+            return
+        for col in REVIEW_COLUMNS:
+            if col not in self.working_df.columns:
+                self.working_df[col] = ""
+        self.working_df.loc[idx, "review_edit_status"] = "edited"
+        self.working_df.loc[idx, "review_edit_time"] = edit_time
+        self.working_df.loc[idx, "review_edit_op"] = op
+        self.working_df.loc[idx, "review_edit_note"] = note
+
+    def add_command(self, command: EditCommand) -> None:
+        self.commands.append(command)
+        self.redo_commands = []
+        if command.op in INCREMENTAL_OPS and self.apply_incremental(command):
+            self.dirty = bool(self.commands)
+            self.last_incremental = True
+            return
+        self.rebuild()
+
+    def undo(self) -> EditCommand | None:
+        command = super().undo()
+        self.last_incremental = False
+        return command
+
+    def redo(self) -> EditCommand | None:
+        command = super().redo()
+        self.last_incremental = False
+        return command
+
+    def apply_incremental(self, command: EditCommand) -> bool:
+        metadata_ops = {"set_window", "set_capture", "set_hive", "set_scale"}
+        if self.working_df.empty and command.op != "add" and command.op not in metadata_ops:
+            return False
+        op = command.op
+        params = command.params
+        if op == "set_window":
+            self.working_analysis_start_frame = safe_int(params.get("start_frame"), None)
+            self.working_analysis_end_frame = safe_int(params.get("end_frame"), None)
+            if self.working_analysis_end_frame is not None and self.working_analysis_end_frame <= 0:
+                self.working_analysis_end_frame = None
+            return True
+        if op == "set_capture":
+            self.working_capture_frame = safe_int(params.get("capture_frame"), None)
+            return True
+        if op == "set_hive":
+            x = safe_float(params.get("x"), math.nan)
+            y = safe_float(params.get("y"), math.nan)
+            self.working_hive_x_px = x if math.isfinite(x) else None
+            self.working_hive_y_px = y if math.isfinite(y) else None
+            return True
+        if op == "set_scale":
+            scale = safe_float(params.get("scale_px_per_cm"), math.nan)
+            if math.isfinite(scale) and scale > 0:
+                self.scale_px_per_cm = float(scale)
+            return True
+        if op == "add":
+            return self._apply_add_incremental(command)
+        if op == "interpolate":
+            track_id = safe_int(params.get("track_id"), None)
+            anchors = list(params.get("anchors") or [])
+            anchor_frames = [safe_int(anchor.get("frame"), None) for anchor in anchors]
+            anchor_frames = [int(frame) for frame in anchor_frames if frame is not None]
+            if track_id is None or len(anchor_frames) < 2:
+                return True
+            first_frame = min(anchor_frames)
+            last_frame = max(anchor_frames)
+            self.working_df = self._apply_interpolate(self.working_df, command).reset_index(drop=True)
+            self.rebuild_indexes()
+            changed_idx = self._index_for_track(track_id).intersection(
+                self._index_for_frames(range(first_frame, last_frame + 1))
+            )
+            self._recompute_partial(
+                affected_frames=set(range(first_frame, last_frame + 1)),
+                affected_tracks={int(track_id)},
+                changed_idx=changed_idx,
+            )
+            return True
+
+        idx = self.affected_index(command)
+        affected_frames = self._frames_from_index(idx)
+        affected_tracks = self._tracks_from_index(idx)
+        changed_idx = pd.Index(idx)
+
+        if op == "delete":
+            if idx.empty:
+                return True
+            self.working_df = self.working_df.drop(index=idx).copy()
+            self.rebuild_indexes()
+            self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks)
+            return True
+        if op == "class":
+            if not idx.empty:
+                self.working_df.loc[idx, "class"] = str(params.get("class", "")).strip().lower()
+                self._mark_index(idx, command.created_at, "class", command.note)
+                self._recompute_partial(affected_frames=affected_frames, changed_idx=changed_idx)
+            return True
+        if op == "update_box":
+            if not idx.empty:
+                box = params.get("box", {})
+                for col in ["x", "y", "w", "h"]:
+                    if col in box:
+                        value = safe_float(box[col], math.nan)
+                        if math.isfinite(value):
+                            self.working_df.loc[idx, col] = float(value)
+                self._mark_index(idx, command.created_at, "update_box", command.note)
+                self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=changed_idx)
+            return True
+        if op == "merge":
+            target_id = safe_int(params.get("target_id"), None)
+            if target_id is not None and not idx.empty:
+                source_id = safe_int(params.get("source_id"), None)
+                target_idx = self._index_for_track(target_id).intersection(
+                    self._index_for_ranges(params.get("ranges") or [(self.min_frame, self.max_frame)])
+                )
+                affected_frames.update(self._frames_from_index(target_idx))
+                if source_id is not None:
+                    affected_tracks.add(int(source_id))
+                affected_tracks.add(int(target_id))
+                interpolate_anchors = list(params.get("interpolate_anchors") or [])
+                anchor_frames = [
+                    safe_int(anchor.get("frame"), None)
+                    for anchor in interpolate_anchors
+                    if isinstance(anchor, dict)
+                ]
+                anchor_frames = [int(frame) for frame in anchor_frames if frame is not None]
+                if len(anchor_frames) >= 2:
+                    affected_frames.update(range(min(anchor_frames), max(anchor_frames) + 1))
+                self.working_df = self._apply_merge(self.working_df, command)
+                self.rebuild_indexes()
+                changed_idx = self._index_for_track(target_id).intersection(
+                    self._index_for_ranges(params.get("ranges") or [(self.min_frame, self.max_frame)])
+                )
+                self._recompute_partial(
+                    affected_frames=affected_frames,
+                    affected_tracks=affected_tracks,
+                    changed_idx=changed_idx,
+                )
+            return True
+        if op in {"split", "set_id"}:
+            new_id = safe_int(params.get("new_id"), None)
+            if new_id is not None and not idx.empty:
+                affected_tracks.add(int(new_id))
+                self.working_df.loc[idx, "track_id"] = int(new_id)
+                self._mark_index(idx, command.created_at, op, command.note)
+                self.rebuild_indexes()
+                self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=changed_idx)
+            return True
+        if op == "swap_range":
+            id_a = safe_int(params.get("id_a"), None)
+            id_b = safe_int(params.get("id_b"), None)
+            if id_a is not None and id_b is not None and id_a != id_b and not idx.empty:
+                tracks = pd.to_numeric(self.working_df.loc[idx, "track_id"], errors="coerce").round().astype("Int64")
+                idx_a = pd.Index(tracks.index[tracks.eq(id_a).fillna(False)])
+                idx_b = pd.Index(tracks.index[tracks.eq(id_b).fillna(False)])
+                self.working_df.loc[idx_a, "track_id"] = int(id_b)
+                self.working_df.loc[idx_b, "track_id"] = int(id_a)
+                affected_tracks.update({int(id_a), int(id_b)})
+                self._mark_index(idx, command.created_at, "swap_range", command.note)
+                self.rebuild_indexes()
+                self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=changed_idx)
+            return True
+        return False
+
+    def _apply_add_incremental(self, command: EditCommand) -> bool:
+        params = command.params
+        ranges = params.get("ranges") or [(self.min_frame, self.min_frame)]
+        track_id = safe_int(params.get("track_id"), None)
+        if track_id is None:
+            track_id = self.next_available_track_id()
+        affected_frames = self._frames_from_ranges(ranges)
+        affected_tracks = {int(track_id)}
+        self.working_df = self._apply_add(self.working_df, command)
+        self.rebuild_indexes()
+        changed_idx = self._index_for_track(track_id).intersection(self._index_for_frames(affected_frames))
+        self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=changed_idx)
+        return True
+
+    def _recompute_partial(
+        self,
+        *,
+        affected_frames: set[int] | None = None,
+        affected_tracks: set[int] | None = None,
+        changed_idx: pd.Index | None = None,
+    ) -> None:
+        df = self.working_df
+        if df.empty:
+            return
+        affected_frames = set(affected_frames or set())
+        affected_tracks = {int(t) for t in (affected_tracks or set()) if safe_int(t, None) is not None}
+        changed_idx = pd.Index(changed_idx if changed_idx is not None else [])
+        if not changed_idx.empty:
+            present = changed_idx.intersection(df.index)
+            if not present.empty:
+                self._recompute_geometry(present)
+        for frame in affected_frames:
+            self._recompute_frame_counts(int(frame))
+        for track_id in affected_tracks:
+            self._recompute_track_edges(int(track_id))
+
+    def _recompute_geometry(self, idx: pd.Index) -> None:
+        df = self.working_df
+        for column in ("x1", "y1", "x2", "y2", "area", "x_cm", "y_cm"):
+            if column in df.columns and not pd.api.types.is_float_dtype(df[column].dtype):
+                df[column] = pd.to_numeric(df[column], errors="coerce").astype(float)
+        x = pd.to_numeric(df.loc[idx, "x"], errors="coerce") if "x" in df.columns else pd.Series(np.nan, index=idx)
+        y = pd.to_numeric(df.loc[idx, "y"], errors="coerce") if "y" in df.columns else pd.Series(np.nan, index=idx)
+        w = pd.to_numeric(df.loc[idx, "w"], errors="coerce") if "w" in df.columns else pd.Series(np.nan, index=idx)
+        h = pd.to_numeric(df.loc[idx, "h"], errors="coerce") if "h" in df.columns else pd.Series(np.nan, index=idx)
+        if "x1" in df.columns:
+            df.loc[idx, "x1"] = x - w / 2.0
+        if "y1" in df.columns:
+            df.loc[idx, "y1"] = y - h / 2.0
+        if "x2" in df.columns:
+            df.loc[idx, "x2"] = x + w / 2.0
+        if "y2" in df.columns:
+            df.loc[idx, "y2"] = y + h / 2.0
+        if "area" in df.columns:
+            df.loc[idx, "area"] = w * h
+        if "x_cm" in df.columns and self.scale_px_per_cm > 0:
+            df.loc[idx, "x_cm"] = x / float(self.scale_px_per_cm)
+        if "y_cm" in df.columns and self.scale_px_per_cm > 0:
+            df.loc[idx, "y_cm"] = y / float(self.scale_px_per_cm)
+
+    def _recompute_frame_counts(self, frame: int) -> None:
+        df = self.working_df
+        idx = self.frame_index.get(int(frame), pd.Index([], dtype="int64"))
+        if idx.empty:
+            return
+        rows = df.loc[idx]
+        keep = bool_keep_mask(rows)
+        kept = rows.loc[keep]
+        classes = kept.get("class", pd.Series(dtype=str)).astype(str).str.lower()
+        bee_count = int(classes.eq("bee").sum())
+        hornet_count = int(classes.eq("hornet").sum())
+        if "bee_count" in df.columns:
+            df.loc[idx, "bee_count"] = bee_count
+        if "hornet_count" in df.columns:
+            df.loc[idx, "hornet_count"] = hornet_count
+
+    def _recompute_track_edges(self, track_id: int) -> None:
+        df = self.working_df
+        idx = self.track_index.get(int(track_id), pd.Index([], dtype="int64"))
+        if idx.empty:
+            return
+        if "is_first_frame" in df.columns:
+            df.loc[idx, "is_first_frame"] = 0
+        if "is_last_frame" in df.columns:
+            df.loc[idx, "is_last_frame"] = 0
+        rows = df.loc[idx]
+        keep = bool_keep_mask(rows)
+        kept = rows.loc[keep]
+        if kept.empty:
+            return
+        frames = pd.to_numeric(kept["frame"], errors="coerce").dropna().round().astype(int)
+        if frames.empty:
+            return
+        first = int(frames.min())
+        last = int(frames.max())
+        kept_idx = kept.index
+        kept_frames = pd.to_numeric(df.loc[kept_idx, "frame"], errors="coerce").round().astype("Int64")
+        if "is_first_frame" in df.columns:
+            df.loc[kept_idx[kept_frames.eq(first).fillna(False)], "is_first_frame"] = 1
+        if "is_last_frame" in df.columns:
+            df.loc[kept_idx[kept_frames.eq(last).fillna(False)], "is_last_frame"] = 1
+
+    def frame_rows(self, frame_id: int, *, drawable_only: bool = False) -> pd.DataFrame:
+        idx = self.frame_index.get(int(frame_id), pd.Index([], dtype="int64"))
+        if idx.empty:
+            return pd.DataFrame()
+        rows = self.working_df.loc[idx].copy()
+        if drawable_only:
+            rows = rows[bool_keep_mask(rows)].copy()
+        sort_cols = [col for col in ["track_id", "class", "x", "y"] if col in rows.columns]
+        return rows.sort_values(sort_cols, na_position="last") if sort_cols else rows
+
+    def track_frames(self, track_id: Any, *, kept_only: bool = True) -> list[int]:
+        rows = self.track_rows(track_id, kept_only=kept_only)
+        if rows.empty or "frame" not in rows.columns:
+            return []
+        frames = pd.to_numeric(rows["frame"], errors="coerce").dropna().round().astype(int)
+        return sorted(set(int(v) for v in frames.tolist()))
+
+    def track_rows(self, track_id: Any, *, kept_only: bool = False) -> pd.DataFrame:
+        idx = self._index_for_track(track_id)
+        if idx.empty:
+            return pd.DataFrame()
+        rows = self.working_df.loc[idx].copy()
+        if kept_only:
+            rows = rows[bool_keep_mask(rows)].copy()
+        sort_cols = [col for col in ["frame", "x", "y"] if col in rows.columns]
+        return rows.sort_values(sort_cols, na_position="last") if sort_cols else rows
+
+    def row_by_uid(self, uid: str) -> pd.Series | None:
+        idx = self.uid_index.get(str(uid))
+        if idx is None or idx not in self.working_df.index:
+            return None
+        return self.working_df.loc[idx]
+
+    def next_available_track_id(self) -> int:
+        return int(self.max_numeric_track_id) + 1 if self.max_numeric_track_id > 0 else super().next_available_track_id()
+
+    def track_summary(self, track_id: Any) -> dict[str, Any]:
+        rows = self.track_rows(track_id, kept_only=False)
+        tid = safe_int(track_id, None)
+        frames = self.track_frames(track_id)
+        classes = sorted(set(rows.get("class", pd.Series(dtype=str)).dropna().astype(str).tolist())) if not rows.empty else []
+        ranges = contiguous_ranges(frames)
+        analysis_start = self.working_analysis_start_frame
+        analysis_end = self.effective_analysis_end()
+        crosses_window = False
+        if frames and (analysis_start is not None or analysis_end is not None):
+            crosses_window = any((analysis_start is not None and f < analysis_start) or (analysis_end is not None and f > analysis_end) for f in frames)
+        return {
+            "track_id": tid,
+            "display_id": display_track_id(tid),
+            "frame_count": len(frames),
+            "ranges": ranges,
+            "ranges_text": ranges_to_text(ranges),
+            "classes": ", ".join(classes),
+            "has_gap": len(ranges) > 1,
+            "crosses_analysis_window": crosses_window,
+        }
+
+
+class V5AnnotationSession(IndexedAnnotationSession):
+    """v5 edit semantics.
+
+    `swap_range` swaps only identity fields (`track_id` and `class`) for the
+    two IDs in the selected frame range. Other row-level data such as
+    confidence, x/y/w/h, source, and audit fields remain attached to the row.
+    """
+
+    @staticmethod
+    def _dominant_class(values: pd.Series) -> str | None:
+        cleaned = values.dropna().astype(str).str.strip().str.lower()
+        cleaned = cleaned[cleaned.ne("")]
+        if cleaned.empty:
+            return None
+        return str(cleaned.mode().iloc[0])
+
+    def _swap_range_ids_and_classes(self, df: pd.DataFrame, idx: pd.Index, command: EditCommand) -> pd.DataFrame:
+        id_a = safe_int(command.params.get("id_a"), None)
+        id_b = safe_int(command.params.get("id_b"), None)
+        if id_a is None or id_b is None or id_a == id_b or idx.empty:
+            return df
+        out = df
+        track_values = pd.to_numeric(out.loc[idx, "track_id"], errors="coerce")
+        mask_a = pd.Series(False, index=out.index)
+        mask_b = pd.Series(False, index=out.index)
+        mask_a.loc[idx] = track_values.eq(id_a).to_numpy()
+        mask_b.loc[idx] = track_values.eq(id_b).to_numpy()
+        class_a = self._dominant_class(out.loc[mask_a, "class"]) if "class" in out.columns else None
+        class_b = self._dominant_class(out.loc[mask_b, "class"]) if "class" in out.columns else None
+        out.loc[mask_a, "track_id"] = int(id_b)
+        out.loc[mask_b, "track_id"] = int(id_a)
+        if "class" in out.columns:
+            if class_b is not None:
+                out.loc[mask_a, "class"] = class_b
+            if class_a is not None:
+                out.loc[mask_b, "class"] = class_a
+        return out
+
+    def preview_command(self, command: EditCommand) -> str:
+        text = super().preview_command(command)
+        if command.op == "swap_range":
+            return text.replace("Swap IDs", "Swap IDs/classes")
+        return text
+
+    def apply_incremental(self, command: EditCommand) -> bool:
+        if command.op != "swap_range":
+            return super().apply_incremental(command)
+        idx = self.affected_index(command)
+        affected_frames = self._frames_from_index(idx)
+        affected_tracks = self._tracks_from_index(idx)
+        id_a = safe_int(command.params.get("id_a"), None)
+        id_b = safe_int(command.params.get("id_b"), None)
+        if id_a is not None:
+            affected_tracks.add(int(id_a))
+        if id_b is not None:
+            affected_tracks.add(int(id_b))
+        if not idx.empty:
+            self._swap_range_ids_and_classes(self.working_df, idx, command)
+            self._mark_index(idx, command.created_at, "swap_range", command.note)
+            self.rebuild_indexes()
+            self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=idx)
+        return True
+
+    def _apply_command(self, df: pd.DataFrame, command: EditCommand) -> pd.DataFrame:
+        if command.op != "swap_range":
+            return super()._apply_command(df, command)
+        out = df.copy()
+        mask = self._affected_mask(out, command)
+        if mask is None or not mask.any():
+            return out
+        idx = pd.Index(out.index[mask])
+        out = self._swap_range_ids_and_classes(out, idx, command)
+        self._mark_rows(out, mask, command.created_at, "swap_range", command.note)
+        return out
