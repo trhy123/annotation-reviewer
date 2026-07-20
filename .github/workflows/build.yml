@@ -3,58 +3,144 @@ name: Build release bundles
 on:
   workflow_dispatch:
     inputs:
-      windows_worker_flavor:
-        description: Windows DetectionWorker flavor
+      build_windows_cuda:
+        description: Build Windows x64 with CUDA/CPU DetectionWorker
         required: true
-        default: cuda
-        type: choice
-        options: [cuda, cpu]
-  push:
-    branches: [main]
-    paths-ignore: ['**.md']
+        default: true
+        type: boolean
+      build_windows_cpu:
+        description: Build Windows x64 with CPU-only DetectionWorker
+        required: true
+        default: false
+        type: boolean
+      build_macos_arm64:
+        description: Build macOS Apple Silicon (arm64)
+        required: true
+        default: true
+        type: boolean
+      build_macos_intel:
+        description: Build macOS Intel (x86_64)
+        required: true
+        default: false
+        type: boolean
+      build_linux_x64:
+        description: Build Linux x64 CPU version
+        required: true
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  windows-amd64:
+  windows-amd64-cuda:
+    if: ${{ inputs.build_windows_cuda }}
     runs-on: windows-2025
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           architecture: x64
-      - name: Build Windows suite
+      - name: Build Windows x64 CUDA/CPU suite
         shell: pwsh
-        run: |
-          $flavor = "${{ github.event.inputs.windows_worker_flavor }}"
-          if ([string]::IsNullOrWhiteSpace($flavor)) { $flavor = "cuda" }
-          python build_release.py --target windows --arch amd64 --worker-flavor $flavor --clean --archive
-      - uses: actions/upload-artifact@v4
+        run: python build_release.py --target windows --arch amd64 --worker-flavor cuda --clean --archive
+      - uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-Windows-amd64
+          name: AnnotationReviewer-Windows-amd64-CUDA
           path: release/*.zip
           if-no-files-found: error
           compression-level: 0
-          retention-days: 14
+          retention-days: 60
 
-  macos-arm64:
-    runs-on: macos-15
+  windows-amd64-cpu:
+    if: ${{ inputs.build_windows_cpu }}
+    runs-on: windows-2025
     timeout-minutes: 180
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Build Windows x64 CPU-only suite
+        shell: pwsh
+        run: python build_release.py --target windows --arch amd64 --worker-flavor cpu --clean --archive
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AnnotationReviewer-Windows-amd64-CPU
+          path: release/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 60
+
+  macos-arm64:
+    if: ${{ inputs.build_macos_arm64 }}
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           architecture: arm64
       - name: Build macOS Apple Silicon suite
         run: python build_release.py --target macos --arch arm64 --worker-flavor native --clean --archive
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: AnnotationReviewer-macOS-arm64
           path: release/*.zip
           if-no-files-found: error
           compression-level: 0
-          retention-days: 14
+          retention-days: 60
+
+  macos-intel:
+    if: ${{ inputs.build_macos_intel }}
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Build macOS Intel suite
+        run: python build_release.py --target macos --arch amd64 --worker-flavor native --clean --archive
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AnnotationReviewer-macOS-amd64-Intel
+          path: release/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 60
+
+  linux-amd64:
+    if: ${{ inputs.build_linux_x64 }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Build Linux x64 CPU suite
+        run: python build_release.py --target linux --arch amd64 --worker-flavor cpu --clean --archive
+      - uses: actions/upload-artifact@v7
+        with:
+          name: AnnotationReviewer-Linux-amd64-CPU
+          path: release/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 60
