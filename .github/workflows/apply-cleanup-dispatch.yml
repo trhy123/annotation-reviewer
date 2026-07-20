@@ -1,15 +1,13 @@
 name: Internal apply cleanup patch
 
 on:
-  issues:
-    types: [opened, reopened]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   apply:
-    if: github.event.issue.title == '[internal] apply cleanup-legacy-backends'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -32,6 +30,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          git rm .github/patches/cleanup-legacy-backends.patch.gz.b64 .github/workflows/apply-cleanup.yml
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A visualize_annotation_reviewer.py reviewer_render.py gpu_overlay_engine.py
