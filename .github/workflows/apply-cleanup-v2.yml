@@ -1,10 +1,6 @@
 name: Internal cleanup v2
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/cleanup-v2-run'
   issues:
     types: [opened, reopened]
 
@@ -13,7 +9,7 @@ permissions:
 
 jobs:
   apply:
-    if: github.event_name == 'push' || github.event.issue.title == '[internal] apply validated cleanup v2'
+    if: github.event.issue.title == '[internal] apply validated cleanup v2'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -21,11 +17,25 @@ jobs:
           ref: cleanup-legacy-backends
           fetch-depth: 0
 
-      - name: Assemble, apply and validate cleanup
+      - name: Assemble and record payload status
         shell: bash
         run: |
           set -euo pipefail
           cat .github/cleanup-parts/part-* > /tmp/cleanup.patch.gz.b64
+          {
+            echo "bytes=$(wc -c < /tmp/cleanup.patch.gz.b64)"
+            echo "sha256=$(sha256sum /tmp/cleanup.patch.gz.b64 | cut -d' ' -f1)"
+          } > .github/cleanup-status.txt
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .github/cleanup-status.txt
+          git commit -m 'Record cleanup payload status'
+          git push origin HEAD:cleanup-legacy-backends
+
+      - name: Apply and validate cleanup
+        shell: bash
+        run: |
+          set -euo pipefail
           test "$(sha256sum /tmp/cleanup.patch.gz.b64 | cut -d' ' -f1)" = "e1a83da7ab1a7b7783d22cb7d240b340a0318ca3bca885848f1ab757dfbdbaa3"
           base64 --decode /tmp/cleanup.patch.gz.b64 | gzip --decompress > /tmp/cleanup.patch
           test "$(sha256sum /tmp/cleanup.patch | cut -d' ' -f1)" = "4162ef19feff7831a8e7611f8585c07534af71d13c8d014f5eb729a632aa2822"
@@ -45,8 +55,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A visualize_annotation_reviewer.py reviewer_render.py gpu_overlay_engine.py
           git commit -m 'Remove legacy GUI CUDA and mpv_native backends'
           git push origin HEAD:cleanup-legacy-backends
