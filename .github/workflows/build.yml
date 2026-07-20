@@ -49,7 +49,7 @@ jobs:
           architecture: x64
       - name: Build Windows x64 CUDA/CPU suite
         shell: pwsh
-        run: python build_release.py --target windows --arch amd64 --worker-flavor cuda --clean --archive
+        run: python packaging/build_release.py --target windows --arch amd64 --worker-flavor cuda --clean --archive
       - uses: actions/upload-artifact@v7
         with:
           name: AnnotationReviewer-Windows-amd64-CUDA
@@ -70,7 +70,7 @@ jobs:
           architecture: x64
       - name: Build Windows x64 CPU-only suite
         shell: pwsh
-        run: python build_release.py --target windows --arch amd64 --worker-flavor cpu --clean --archive
+        run: python packaging/build_release.py --target windows --arch amd64 --worker-flavor cpu --clean --archive
       - uses: actions/upload-artifact@v7
         with:
           name: AnnotationReviewer-Windows-amd64-CPU
@@ -92,7 +92,7 @@ jobs:
           python-version: '3.12'
           architecture: arm64
       - name: Build macOS Apple Silicon suite
-        run: python build_release.py --target macos --arch arm64 --worker-flavor native --clean --archive
+        run: python packaging/build_release.py --target macos --arch arm64 --worker-flavor native --clean --archive
       - uses: actions/upload-artifact@v7
         with:
           name: AnnotationReviewer-macOS-arm64
@@ -109,7 +109,7 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
       AR_TORCH_VERSION: '2.2.2'
       AR_TORCHVISION_VERSION: '0.17.2'
-      PIP_CONSTRAINT: '${{ github.workspace }}/constraints-macos-intel.txt'
+      PIP_CONSTRAINT: '${{ github.workspace }}/packaging/constraints-macos-intel.txt'
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -117,7 +117,7 @@ jobs:
           python-version: '3.12'
           architecture: x64
       - name: Build macOS Intel suite
-        run: python build_release.py --target macos --arch amd64 --worker-flavor native --clean --archive
+        run: python packaging/build_release.py --target macos --arch amd64 --worker-flavor native --clean --archive
       - uses: actions/upload-artifact@v7
         with:
           name: AnnotationReviewer-macOS-amd64-Intel
@@ -139,7 +139,7 @@ jobs:
           python-version: '3.12'
           architecture: x64
       - name: Build Linux x64 CPU suite
-        run: python build_release.py --target linux --arch amd64 --worker-flavor cpu --clean --archive
+        run: python packaging/build_release.py --target linux --arch amd64 --worker-flavor cpu --clean --archive
       - uses: actions/upload-artifact@v7
         with:
           name: AnnotationReviewer-Linux-amd64-CPU
