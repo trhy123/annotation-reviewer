@@ -19,7 +19,7 @@ on:
         default: true
         type: boolean
       build_macos_intel:
-        description: Build macOS Intel (x86_64)
+        description: Build macOS Intel (x86_64; legacy PyTorch)
         required: true
         default: false
         type: boolean
@@ -107,6 +107,9 @@ jobs:
     timeout-minutes: 180
     env:
       MACOSX_DEPLOYMENT_TARGET: '13.0'
+      AR_TORCH_VERSION: '2.2.2'
+      AR_TORCHVISION_VERSION: '0.17.2'
+      PIP_CONSTRAINT: '${{ github.workspace }}/constraints-macos-intel.txt'
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
