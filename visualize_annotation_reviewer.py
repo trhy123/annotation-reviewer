@@ -195,10 +195,8 @@ from reviewer_render import (
     export_annotated_video,
     rasterize_vector_trails_to_layers,
     render_display_configured_frame,
-    set_gpu_layer_tensor_cache_limit,
     set_trail_alpha_bucket_step,
     track_color,
-    warp_perspective_gpu,
 )
 
 
@@ -390,7 +388,6 @@ def ensure_settings_ini() -> None:
         "playback/random_seek_catchup_frames": "6",
         "playback/max_frame_step": "1",
         "playback/render_mode": "mpv_gl" if sys.platform == "win32" else "cpu_frames",
-        "playback/mpv_path": "mpv.exe" if sys.platform == "win32" else "mpv",
         "playback/libmpv_path": "libmpv-2.dll" if sys.platform == "win32" else "",
         "playback/mpv_gl_step_wait_s": "0.55",
         "playback/mpv_gl_step_retry_count": "0",
@@ -462,7 +459,6 @@ def ensure_settings_ini() -> None:
         "display/trail_after_far_hsv_v": "0",
         "display/trail_after_persistent_ids": "",
         "display/trail_after_all_ids": "0",
-        "display/overlay_render_mode": "cpu",
         "display/overlay_preview_backend": "Qt raster" if sys.platform == "darwin" else "OpenGL",
         "display/overlay_export_backend": "CPU" if sys.platform == "darwin" else "Auto",
         "display/overlay_packet_workers": "0",
@@ -471,14 +467,8 @@ def ensure_settings_ini() -> None:
         "display/overlay_gpu_text": "0" if sys.platform == "darwin" else "1",
         "display/overlay_gpu_geometry": "0" if sys.platform == "darwin" else "1",
         "display/overlay_gpu_trail": "0" if sys.platform == "darwin" else "1",
-        "display/gpu_overlay": "0",
-        "display/gpu_allow_tf32": "1",
-        "display/gpu_trail_raster": "0",
-        "display/gpu_geometry_primitives": "0",
-        "display/gpu_canvas_warp": "0",
         "display/trail_alpha_bucket_step": "16",
         "display/trail_color_bucket_step": "16",
-        "display/gpu_layer_cache_limit": "32",
         "display/overlay_preview_workers": "1",
         "display/overlay_preview_batch": "1",
         "display/overlay_export_batch": "24",
@@ -1324,7 +1314,6 @@ class ZoomVideoCanvas(QOpenGLWidget):
         self._active_camera_anchor_index: int | None = None
         self.video_to_display_matrix: np.ndarray | None = None
         self.display_to_video_matrix: np.ndarray | None = None
-        self.overlay_gpu_enabled = False
         self.gl_overlay_renderer = GlOverlayRenderer()
         self.gl_static_overlay_renderer = GlOverlayRenderer()
         self.gl_video_renderer = GlVideoFrameRenderer()
@@ -2080,7 +2069,6 @@ class ZoomVideoCanvas(QOpenGLWidget):
         camera_motion: dict[str, Any] | None = None,
         camera_marker: dict[str, Any] | None = None,
         show_camera_marker: bool = True,
-        gpu_overlay: bool = False,
         geometry_rasterized: bool = False,
         class_counts: tuple[int, int] | None = None,
         request_update: bool = True,
@@ -2106,7 +2094,6 @@ class ZoomVideoCanvas(QOpenGLWidget):
             self.overlay_camera_marker = None
             self.overlay_camera_markers = []
         self.overlay_show_camera_marker = bool(show_camera_marker)
-        self.overlay_gpu_enabled = bool(gpu_overlay)
         self.overlay_geometry_rasterized = bool(geometry_rasterized)
         self.overlay_show_ids = bool(show_ids)
         self.overlay_show_confidence = bool(show_confidence)
@@ -3481,7 +3468,7 @@ class ManualMatchWorker(QObject):
 
 
 def _export_video_process_entry(payload: dict[str, Any], progress_queue: Any, cancel_event: Any) -> None:
-    """Run export in an isolated process so CUDA/ffmpeg failures do not kill the GUI."""
+    """Run export in an isolated process so renderer or FFmpeg failures do not kill the GUI."""
     try:
         kwargs = dict(payload.get("kwargs", {}))
         kwargs.pop("_run_in_process", None)
@@ -3492,10 +3479,6 @@ def _export_video_process_entry(payload: dict[str, Any], progress_queue: Any, ca
         color_bucket_step = kwargs.pop("_trail_color_bucket_step", None)
         if color_bucket_step is not None:
             os.environ["ANNOTATION_REVIEWER_TRAIL_COLOR_BUCKET_STEP"] = str(max(1, min(64, safe_int(color_bucket_step, 16) or 16)))
-        layer_cache_limit = kwargs.pop("_gpu_layer_cache_limit", None)
-        if layer_cache_limit is not None:
-            set_gpu_layer_tensor_cache_limit(layer_cache_limit)
-            os.environ["ANNOTATION_REVIEWER_GPU_LAYER_CACHE_LIMIT"] = str(max(0, min(512, safe_int(layer_cache_limit, 32) or 0)))
 
         def callback(frame: int, total: int) -> None:
             if cancel_event is not None and cancel_event.is_set():
@@ -3555,10 +3538,6 @@ class VideoExportWorker(QObject):
         color_bucket_step = kwargs.pop("_trail_color_bucket_step", None)
         if color_bucket_step is not None:
             os.environ["ANNOTATION_REVIEWER_TRAIL_COLOR_BUCKET_STEP"] = str(max(1, min(64, safe_int(color_bucket_step, 16) or 16)))
-        layer_cache_limit = kwargs.pop("_gpu_layer_cache_limit", None)
-        if layer_cache_limit is not None:
-            set_gpu_layer_tensor_cache_limit(layer_cache_limit)
-            os.environ["ANNOTATION_REVIEWER_GPU_LAYER_CACHE_LIMIT"] = str(max(0, min(512, safe_int(layer_cache_limit, 32) or 0)))
 
         def callback(frame: int, total: int) -> None:
             if self.cancel_event.is_set():
@@ -4395,9 +4374,7 @@ class MainWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.session = V5AnnotationSession()
         self.cap: cv2.VideoCapture | None = None
-        self.mpv_process: subprocess.Popen | None = None
         self.mpv_gl_renderer: LibMpvOpenGLRenderer | None = None
-        self.mpv_pipe_path = ""
         self.mpv_available = False
         self.mpv_error_reported = False
         self.native_video_zoom_value = 0.0
@@ -4759,25 +4736,14 @@ class MainWindow(QMainWindow):
 
     def preview_overlay_backend(self) -> str:
         combo = getattr(self, "overlay_preview_backend_combo", None)
-        if combo is not None:
-            value = str(combo.currentText()).strip().lower()
-            if value in {
-                "cpu",
-                "qt/cpu",
-                "qt / cpu",
-                "legacy qt/cpu",
-                "qt raster",
-                "qt/qpainter",
-            }:
-                return "cpu"
-            if value in {"opengl", "gl"}:
-                return "opengl"
-            return "auto"
-        legacy = getattr(self, "overlay_render_mode_combo", None)
-        if legacy is None:
+        if combo is None:
             return "cpu"
-        value = str(legacy.currentText()).strip().lower()
-        return "cpu" if value == "cpu" else "opengl"
+        value = str(combo.currentText()).strip().lower()
+        if value in {"cpu", "qt/cpu", "qt / cpu", "legacy qt/cpu", "qt raster", "qt/qpainter"}:
+            return "cpu"
+        if value in {"opengl", "gl"}:
+            return "opengl"
+        return "auto"
 
     def opengl_overlay_requested(self) -> bool:
         if self.overlay_gl_disabled_for_session:
@@ -5515,7 +5481,6 @@ class MainWindow(QMainWindow):
         self.video_stack = QStackedLayout(self.video_container)
         self.video_stack.setStackingMode(QStackedLayout.StackingMode.StackAll)
         self.video_stack.setContentsMargins(0, 0, 0, 0)
-        self.native_video_host = self.create_native_video_host()
         self.canvas = ZoomVideoCanvas()
         self.canvas.mouseVideoMoved.connect(self.update_mouse_coord)
         self.canvas.mouseVideoClicked.connect(self.handle_canvas_click)
@@ -5531,10 +5496,7 @@ class MainWindow(QMainWindow):
         self.canvas.glOverlayMetrics.connect(self.handle_gl_overlay_metrics)
         self.canvas.glVideoFailed.connect(self.handle_gl_video_failure)
         self.canvas.glVideoMetrics.connect(self.handle_gl_video_metrics)
-        self.video_stack.addWidget(self.native_video_host)
         self.video_stack.addWidget(self.canvas)
-        self.video_container.installEventFilter(self)
-        self.native_video_host.hide()
 
         right = self._build_right_panel()
         right.setMinimumWidth(300)
@@ -5590,58 +5552,9 @@ class MainWindow(QMainWindow):
             self.loading_label.hide()
             QApplication.processEvents()
 
-    def create_native_video_host(self) -> QWidget:
-        host = QWidget()
-        host.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-        host.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
-        host.setMouseTracking(True)
-        host.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        host.setStyleSheet("background: black;")
-        host.installEventFilter(self)
-        return host
 
-    def recreate_native_video_host(self) -> None:
-        self.destroy_native_video_host()
-        self.ensure_native_video_host()
-        if hasattr(self, "canvas"):
-            self.show_canvas_surface()
 
-    def destroy_native_video_host(self) -> None:
-        if not hasattr(self, "video_stack"):
-            return
-        old = getattr(self, "native_video_host", None)
-        if old is not None:
-            try:
-                old.removeEventFilter(self)
-            except Exception:
-                pass
-            try:
-                if self.video_stack.indexOf(old) >= 0:
-                    self.video_stack.removeWidget(old)
-            except Exception:
-                pass
-            try:
-                old.hide()
-                old.setParent(None)
-                old.deleteLater()
-            except Exception:
-                pass
-        self.native_video_host = None
 
-    def ensure_native_video_host(self) -> QWidget:
-        host = getattr(self, "native_video_host", None)
-        if host is not None:
-            try:
-                if self.video_stack.indexOf(host) >= 0:
-                    return host
-            except Exception:
-                pass
-            self.destroy_native_video_host()
-        host = self.create_native_video_host()
-        host.hide()
-        self.native_video_host = host
-        self.video_stack.insertWidget(0, host)
-        return host
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         if isinstance(obj, QWidget) and obj in getattr(self, "_undo_focus_snapshots", {}):
@@ -5651,16 +5564,6 @@ class MainWindow(QMainWindow):
                 self._undo_focus_snapshots[obj] = (kind, self.undo_widget_text(obj), snapshot)
             elif event.type() == QEvent.Type.FocusOut:
                 self.commit_focus_undo_if_changed(obj)
-        if obj is getattr(self, "native_video_host", None) and self.mpv_native_window_enabled():
-            if self.handle_native_video_event(event):
-                return True
-        if obj is getattr(self, "video_container", None) and event.type() in {
-            QEvent.Type.Resize,
-            QEvent.Type.Move,
-            QEvent.Type.Show,
-            QEvent.Type.Hide,
-        }:
-            QTimer.singleShot(0, self.sync_native_overlay_geometry)
         return super().eventFilter(obj, event)
 
     def undo_widget_text(self, widget: QWidget) -> str:
@@ -5723,43 +5626,6 @@ class MainWindow(QMainWindow):
                 return label
         return widget.objectName() or widget.__class__.__name__
 
-    def handle_native_video_event(self, event) -> bool:
-        etype = event.type()
-        if etype == QEvent.Type.Wheel:
-            delta = event.angleDelta().y()
-            if delta == 0:
-                return True
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                direction = 1 if delta > 0 else -1
-                self.native_video_zoom_value = max(-4.0, min(4.0, float(self.native_video_zoom_value) + 0.12 * direction))
-                self.mpv_command(["set_property", "video-zoom", float(self.native_video_zoom_value)], tries=2)
-                self.canvas.zoom = math.pow(2.0, float(self.native_video_zoom_value))
-                self.canvas.update()
-            else:
-                self.step_frame(1 if delta < 0 else -1)
-            return True
-        if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.MiddleButton:
-            self._native_middle_drag = True
-            self._native_last_mouse = event.position().toPoint()
-            return True
-        if etype == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.MiddleButton:
-            self._native_middle_drag = False
-            return True
-        if etype == QEvent.Type.MouseMove and getattr(self, "_native_middle_drag", False):
-            pos = event.position().toPoint()
-            last = getattr(self, "_native_last_mouse", pos)
-            delta = pos - last
-            self._native_last_mouse = pos
-            w = max(1, self.native_video_host.width())
-            h = max(1, self.native_video_host.height())
-            pan_gain = 0.8
-            self.native_video_pan_x = max(-3.0, min(3.0, float(self.native_video_pan_x) + float(delta.x()) / float(w) * pan_gain))
-            self.native_video_pan_y = max(-3.0, min(3.0, float(self.native_video_pan_y) + float(delta.y()) / float(h) * pan_gain))
-            self.mpv_command(["set_property", "video-pan-x", float(self.native_video_pan_x)], tries=1)
-            self.mpv_command(["set_property", "video-pan-y", float(self.native_video_pan_y)], tries=1)
-            self.canvas.pan += delta
-            return True
-        return False
 
     def canvas_view_values_for_mpv(self, *, native_window: bool = False) -> tuple[float, float, float]:
         zoom_value = max(-4.0, min(4.0, math.log(max(0.05, float(self.canvas.zoom)), 2.0)))
@@ -5777,25 +5643,19 @@ class MainWindow(QMainWindow):
         return zoom_value, pan_x, pan_y
 
     def sync_player_view_to_canvas(self) -> None:
-        if not self.native_playback_enabled() or not self.mpv_available:
+        if not self.mpv_playback_enabled() or not self.mpv_available or self.mpv_gl_renderer is None:
             return
-        zoom_value, pan_x, pan_y = self.canvas_view_values_for_mpv(native_window=self.mpv_native_window_enabled())
+        zoom_value, pan_x, pan_y = self.canvas_view_values_for_mpv(native_window=False)
         self.native_video_zoom_value = zoom_value
         self.native_video_pan_x = pan_x
         self.native_video_pan_y = pan_y
-        if self.mpv_gl_playback_enabled() and self.mpv_gl_renderer is not None:
-            try:
-                self.mpv_gl_renderer.set_double_property("video-zoom", zoom_value)
-                self.mpv_gl_renderer.set_double_property("video-pan-x", pan_x)
-                self.mpv_gl_renderer.set_double_property("video-pan-y", pan_y)
-                self.canvas.update()
-            except Exception as exc:
-                self.statusBar().showMessage(f"mpv_gl view sync failed: {exc}")
-            return
-        if self.mpv_native_window_enabled():
-            self.mpv_command(["set_property", "video-zoom", float(zoom_value)], tries=1)
-            self.mpv_command(["set_property", "video-pan-x", float(pan_x)], tries=1)
-            self.mpv_command(["set_property", "video-pan-y", float(pan_y)], tries=1)
+        try:
+            self.mpv_gl_renderer.set_double_property("video-zoom", zoom_value)
+            self.mpv_gl_renderer.set_double_property("video-pan-x", pan_x)
+            self.mpv_gl_renderer.set_double_property("video-pan-y", pan_y)
+            self.canvas.update()
+        except Exception as exc:
+            self.statusBar().showMessage(f"mpv_gl view sync failed: {exc}")
 
     def moveEvent(self, event) -> None:  # noqa: N802
         super().moveEvent(event)
@@ -6490,9 +6350,6 @@ class MainWindow(QMainWindow):
         self.render_mode_combo.currentTextChanged.connect(lambda _text: self.apply_render_mode(restart=True))
         self.render_mode_combo.currentTextChanged.connect(lambda _text: self.sync_display_control_states())
         self.decoder_backend_combo.currentTextChanged.connect(lambda _text: self.sync_display_control_states())
-        self.mpv_path_edit = QLineEdit(str(self.settings.value("playback/mpv_path", "mpv")))
-        self.mpv_path_browse_btn = QPushButton("Browse")
-        self.mpv_path_browse_btn.clicked.connect(self.choose_mpv_path)
         self.libmpv_path_edit = QLineEdit(str(self.settings.value("playback/libmpv_path", "")))
         self.libmpv_path_browse_btn = QPushButton("Browse")
         self.libmpv_path_browse_btn.clicked.connect(self.choose_libmpv_path)
@@ -6517,9 +6374,6 @@ class MainWindow(QMainWindow):
         decoder.addWidget(QLabel("libmpv library:"), 5, 0)
         decoder.addWidget(self.libmpv_path_edit, 5, 1, 1, 3)
         decoder.addWidget(self.libmpv_path_browse_btn, 5, 4)
-        decoder.addWidget(QLabel("mpv executable:"), 6, 0)
-        decoder.addWidget(self.mpv_path_edit, 6, 1, 1, 3)
-        decoder.addWidget(self.mpv_path_browse_btn, 6, 4)
         outer.addWidget(decoder_group)
 
         canvas_group = QGroupBox("Camera canvas")
@@ -6564,7 +6418,7 @@ class MainWindow(QMainWindow):
         self.overlay_preview_backend_combo.setToolTip(
             "OpenGL uses the active OpenGL driver (NVIDIA, AMD, or Intel) for retained "
             "geometry and glyph sprites. Qt raster uses the legacy QPainter/OpenCV "
-            "composition path and can optionally accelerate selected heavy layers with CUDA. "
+            "composition path. "
             "Auto prefers OpenGL and asks before falling back."
         )
         self.overlay_preview_backend_combo.currentTextChanged.connect(
@@ -6662,43 +6516,6 @@ class MainWindow(QMainWindow):
             self.setting_bool("display/overlay_gpu_trail", True)
         )
         self.overlay_gpu_trail_check.toggled.connect(lambda _checked: self.refresh_display())
-        # The retained OpenGL renderer is the accelerated preview path. The old
-        # PyTorch/OpenCV-CUDA raster compositor is intentionally removed from the
-        # distributable GUI so torch remains isolated in DetectionWorker.
-        self.overlay_render_mode_combo = QComboBox()
-        self.overlay_render_mode_combo.addItems(["CPU"])
-        self.overlay_render_mode_combo.setCurrentText("CPU")
-        self.overlay_render_mode_combo.setToolTip("Qt/OpenCV CPU raster fallback; retained OpenGL is selected above.")
-        self.overlay_render_mode_combo.setVisible(False)
-        self.gpu_overlay_check = QCheckBox("GPU overlay")
-        self.gpu_overlay_check.setChecked(False)
-        self.gpu_overlay_check.setEnabled(False)
-        self.gpu_overlay_check.setVisible(False)
-        self.gpu_tf32_check = QCheckBox("TF32")
-        self.gpu_tf32_check.setChecked(str(self.settings.value("display/gpu_allow_tf32", "1")).strip().lower() not in {"0", "false", "no", "off"})
-        self.gpu_tf32_check.setToolTip("Allow TensorFloat-32 for CUDA math. Keep enabled on this RTX 5090; disable for older-card compatibility.")
-        self.gpu_tf32_check.toggled.connect(lambda _checked: self.apply_gpu_runtime_settings())
-        self.gpu_tf32_check.setVisible(False)
-        self.gpu_trail_raster_check = QCheckBox("Trails")
-        self.gpu_trail_raster_check.setChecked(False)
-        self.gpu_trail_raster_check.setToolTip("Rasterize trail lines on CUDA when GPU overlay is enabled. If unavailable, an explicit fallback prompt is shown.")
-        self.gpu_trail_raster_check.toggled.connect(lambda _checked: self.invalidate_trail_preview_cache())
-        self.gpu_trail_raster_check.setVisible(False)
-        self.gpu_geometry_check = QCheckBox("Boxes/points")
-        self.gpu_geometry_check.setChecked(False)
-        self.gpu_geometry_check.setToolTip("Rasterize boxes, points, manual/selected/matched markers on CUDA. CPU was faster for this 1080p bout because CUDA needs another full-frame transfer.")
-        self.gpu_geometry_check.toggled.connect(lambda _checked: self.refresh_display())
-        self.gpu_geometry_check.setVisible(False)
-        self.gpu_canvas_warp_check = QCheckBox("Expanded canvas")
-        self.gpu_canvas_warp_check.setChecked(False)
-        self.gpu_canvas_warp_check.setToolTip("Warp expanded camera-motion frames on CUDA. CPU was faster at 1080p; enable only after profiling larger frames.")
-        self.gpu_canvas_warp_check.toggled.connect(lambda _checked: self.refresh_display())
-        self.gpu_canvas_warp_check.setVisible(False)
-        self.gpu_overlay_controls = [
-            self.gpu_trail_raster_check,
-            self.gpu_geometry_check,
-            self.gpu_canvas_warp_check,
-        ]
         self.trail_alpha_bucket_spin = SimpleIntEdit()
         self.trail_alpha_bucket_spin.setRange(1, 64)
         self.trail_alpha_bucket_spin.setValue(max(1, min(64, safe_int(self.settings.value("display/trail_alpha_bucket_step", "16"), 16) or 16)))
@@ -6711,12 +6528,6 @@ class MainWindow(QMainWindow):
         self.trail_color_bucket_spin.setPreferredWidth(34)
         self.trail_color_bucket_spin.setToolTip("Trail color quantization step. 16 is the measured speed/quality default; 1 preserves exact per-sample colors.")
         self.trail_color_bucket_spin.valueChanged.connect(lambda _value: self.apply_trail_color_bucket_setting())
-        self.gpu_layer_cache_limit_spin = SimpleIntEdit()
-        self.gpu_layer_cache_limit_spin.setRange(0, 512)
-        self.gpu_layer_cache_limit_spin.setValue(max(0, min(512, safe_int(self.settings.value("display/gpu_layer_cache_limit", "32"), 32) or 0)))
-        self.gpu_layer_cache_limit_spin.setPreferredWidth(42)
-        self.gpu_layer_cache_limit_spin.setToolTip("Maximum number of pre-rasterized overlay tensors kept on CUDA. It mainly benefits simple/static trails; 32 is the measured default and 0 disables it.")
-        self.gpu_layer_cache_limit_spin.valueChanged.connect(lambda _value: self.apply_gpu_layer_cache_limit_setting())
         self.overlay_preview_workers_spin = SimpleIntEdit()
         self.overlay_preview_workers_spin.setRange(1, max(1, os.cpu_count() or 1))
         overlay_workers = load_overlay_worker_settings(self.settings)
@@ -6772,17 +6583,6 @@ class MainWindow(QMainWindow):
         overlay.addWidget(self.overlay_export_batch_spin, 4, 1)
         overlay.addWidget(QLabel("Export queue:"), 4, 2)
         overlay.addWidget(self.overlay_export_decode_queue_spin, 4, 3)
-        self.overlay_legacy_acceleration_label = QLabel("Qt raster backend:")
-        self.overlay_legacy_acceleration_label.setVisible(False)
-        overlay.addWidget(self.overlay_legacy_acceleration_label, 5, 0)
-        overlay.addWidget(self.overlay_render_mode_combo, 5, 1)
-        overlay.addWidget(self.gpu_tf32_check, 5, 2)
-        self.overlay_cuda_usage_label = QLabel("Use CUDA for:")
-        self.overlay_cuda_usage_label.setVisible(False)
-        overlay.addWidget(self.overlay_cuda_usage_label, 6, 0)
-        overlay.addWidget(self.gpu_canvas_warp_check, 6, 1)
-        overlay.addWidget(self.gpu_geometry_check, 6, 2)
-        overlay.addWidget(self.gpu_trail_raster_check, 6, 3)
         self.overlay_preview_workers_label = QLabel("Preview workers:")
         overlay.addWidget(self.overlay_preview_workers_label, 7, 0)
         overlay.addWidget(self.overlay_preview_workers_spin, 7, 1)
@@ -6795,11 +6595,6 @@ class MainWindow(QMainWindow):
         self.overlay_cache_layers_label = QLabel("Cache trail layers:")
         overlay.addWidget(self.overlay_cache_layers_label, 9, 0)
         overlay.addWidget(self.overlay_cache_layers_check, 9, 1)
-        self.overlay_gpu_layer_cache_limit_label = QLabel("GPU layer cache limit:")
-        self.overlay_gpu_layer_cache_limit_label.setVisible(False)
-        self.gpu_layer_cache_limit_spin.setVisible(False)
-        overlay.addWidget(self.overlay_gpu_layer_cache_limit_label, 9, 2)
-        overlay.addWidget(self.gpu_layer_cache_limit_spin, 9, 3)
         self.overlay_trail_alpha_bucket_label = QLabel("Trail alpha bucket:")
         overlay.addWidget(self.overlay_trail_alpha_bucket_label, 10, 0)
         overlay.addWidget(self.trail_alpha_bucket_spin, 10, 1)
@@ -6809,7 +6604,6 @@ class MainWindow(QMainWindow):
         outer.addWidget(overlay_group)
         self.apply_trail_alpha_bucket_setting(refresh=False)
         self.apply_trail_color_bucket_setting(refresh=False)
-        self.apply_gpu_layer_cache_limit_setting(refresh=False)
 
         others_group = QGroupBox("Others")
         others = QGridLayout(others_group)
@@ -7082,47 +6876,6 @@ class MainWindow(QMainWindow):
     def color_setting(self, color: QColor) -> str:
         return f"{int(color.red())},{int(color.green())},{int(color.blue())}"
 
-    def gpu_overlay_available(self, *, force: bool = False) -> tuple[bool, str]:
-        result = (False, "Legacy GUI CUDA raster compositor is not included; use retained OpenGL or Qt/CPU.")
-        self._gpu_overlay_available_cache = result
-        return result
-
-    def cuda_warp_available(self) -> tuple[bool, str]:
-        return self.gpu_overlay_available()
-
-    def overlay_render_mode_changed(self, text: str) -> None:
-        mode = str(text).strip().lower()
-        use_gpu = mode in {"gpu", "cuda", "auto"}
-        self.gpu_overlay_check.blockSignals(True)
-        self.gpu_overlay_check.setChecked(use_gpu)
-        self.gpu_overlay_check.blockSignals(False)
-        if hasattr(self, "gpu_trail_raster_check"):
-            self.gpu_trail_raster_check.setEnabled(use_gpu)
-        if hasattr(self, "gpu_geometry_check"):
-            self.gpu_geometry_check.setEnabled(use_gpu)
-        if hasattr(self, "gpu_canvas_warp_check"):
-            self.gpu_canvas_warp_check.setEnabled(use_gpu)
-        if hasattr(self, "gpu_tf32_check"):
-            self.gpu_tf32_check.setEnabled(use_gpu)
-        for name in ["overlay_preview_batch_spin", "overlay_export_batch_spin", "overlay_export_decode_queue_spin", "overlay_prefetch_frames_spin", "trail_color_bucket_spin"]:
-            if hasattr(self, name):
-                getattr(self, name).setEnabled(use_gpu)
-        self.apply_gpu_runtime_settings()
-        self._preview_trail_layer_cache_key = None
-        self._preview_trail_layer_cache = []
-        self.gpu_overlay_changed(1 if use_gpu else 0)
-        self.sync_display_control_states()
-
-    def apply_gpu_runtime_settings(self) -> None:
-        allow_tf32 = bool(getattr(self, "gpu_tf32_check", None) is not None and self.gpu_tf32_check.isChecked())
-        os.environ["ANNOTATION_REVIEWER_ALLOW_TF32"] = "1" if allow_tf32 else "0"
-        signature = (bool(allow_tf32),)
-        if getattr(self, "_cuda_runtime_signature", None) != signature:
-            self._cuda_runtime_signature = signature
-            self._gpu_overlay_available_cache = None
-        # Do not touch torch CUDA in the GUI process. Some driver/runtime
-        # combinations crash inside torch.cuda.is_available(); worker-side
-        # render calls configure TF32 after GPU availability has been requested.
 
     def apply_trail_alpha_bucket_setting(self, *, refresh: bool = True) -> None:
         step = max(1, min(64, int(self.trail_alpha_bucket_spin.value()) if hasattr(self, "trail_alpha_bucket_spin") else 16))
@@ -7141,109 +6894,10 @@ class MainWindow(QMainWindow):
         if refresh and not getattr(self, "_loading_display_settings", False):
             self.refresh_display()
 
-    def apply_gpu_layer_cache_limit_setting(self, *, refresh: bool = True) -> None:
-        limit = max(0, min(512, int(self.gpu_layer_cache_limit_spin.value()) if hasattr(self, "gpu_layer_cache_limit_spin") else 32))
-        set_gpu_layer_tensor_cache_limit(limit)
-        os.environ["ANNOTATION_REVIEWER_GPU_LAYER_CACHE_LIMIT"] = str(limit)
-        self._preview_trail_layer_cache_key = None
-        self._preview_trail_layer_cache = []
-        if refresh and not getattr(self, "_loading_display_settings", False):
-            self.refresh_display()
 
-    def set_overlay_render_mode_cpu(self) -> None:
-        if hasattr(self, "overlay_render_mode_combo"):
-            self.overlay_render_mode_combo.blockSignals(True)
-            self.overlay_render_mode_combo.setCurrentText("CPU")
-            self.overlay_render_mode_combo.blockSignals(False)
-        if hasattr(self, "gpu_overlay_check"):
-            self.gpu_overlay_check.blockSignals(True)
-            self.gpu_overlay_check.setChecked(False)
-            self.gpu_overlay_check.blockSignals(False)
-        if hasattr(self, "gpu_trail_raster_check"):
-            self.gpu_trail_raster_check.setEnabled(False)
-        if hasattr(self, "gpu_geometry_check"):
-            self.gpu_geometry_check.setEnabled(False)
-        if hasattr(self, "gpu_canvas_warp_check"):
-            self.gpu_canvas_warp_check.setEnabled(False)
-        if hasattr(self, "gpu_tf32_check"):
-            self.gpu_tf32_check.setEnabled(False)
-        self._preview_trail_layer_cache_key = None
-        self._preview_trail_layer_cache = []
-        self._gpu_overlay_available_cache = None
 
-    def gpu_overlay_changed(self, state: int) -> None:
-        enabled = bool(state)
-        if not enabled:
-            self.refresh_display()
-            return
-        self._gpu_preview_error_reported = False
-        self.begin_loading("Checking GPU overlay...")
-        try:
-            ok, reason = self.gpu_overlay_available(force=True)
-        finally:
-            self.end_loading()
-        if ok:
-            self.statusBar().showMessage(f"GPU overlay enabled: {reason}", 5000)
-            self.refresh_display()
-            return
-        answer = QMessageBox.question(
-            self,
-            "CUDA overlay unavailable",
-            f"{reason}\n\nFall back to CPU overlay and disable GPU overlay?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        self.set_overlay_render_mode_cpu()
-        if answer == QMessageBox.StandardButton.Yes:
-            self.statusBar().showMessage("GPU overlay disabled; CPU overlay will be used.", 5000)
-        else:
-            QMessageBox.information(self, "GPU overlay disabled", "GPU overlay remains disabled because the requested GPU path is unavailable.")
-        self.refresh_display()
 
-    def gpu_overlay_enabled_strict(self, *, prompt: bool = True) -> bool:
-        if not hasattr(self, "gpu_overlay_check") or not self.gpu_overlay_check.isChecked():
-            return False
-        ok, reason = self.gpu_overlay_available()
-        if ok:
-            return True
-        if prompt:
-            answer = QMessageBox.question(
-                self,
-                "CUDA overlay unavailable",
-                f"{reason}\n\nUse CPU overlay for this operation?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if answer == QMessageBox.StandardButton.Yes:
-                self.set_overlay_render_mode_cpu()
-                return False
-        raise RuntimeError(f"GPU overlay is enabled but unavailable: {reason}")
 
-    def preview_gpu_overlay_enabled(self) -> bool:
-        # Retained OpenGL preview never depends on the legacy CUDA raster
-        # compositor. A packet miss or background snapshot build must not
-        # launch the PyTorch CUDA probe while playback is running.
-        if self.opengl_overlay_requested():
-            return False
-        if not hasattr(self, "gpu_overlay_check") or not self.gpu_overlay_check.isChecked():
-            return False
-        ok, reason = self.gpu_overlay_available()
-        if ok:
-            return True
-        if not getattr(self, "_gpu_preview_error_reported", False):
-            self._gpu_preview_error_reported = True
-            answer = QMessageBox.question(
-                self,
-                "CUDA overlay unavailable",
-                f"{reason}\n\nFall back to CPU overlay for preview?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                raise RuntimeError(f"GPU overlay is enabled but unavailable: {reason}")
-            self.statusBar().showMessage(f"GPU overlay disabled for preview: {reason}", 8000)
-            self.set_overlay_render_mode_cpu()
-        return False
 
     def invalidate_trail_preview_cache(self) -> None:
         if hasattr(self, "cancel_vector_trail_prefetch"):
@@ -7441,11 +7095,10 @@ class MainWindow(QMainWindow):
         cache_key = self.idle_layer_cache_key(vector_key, shape)
         if self.idle_layer_cache.get(cache_key, allow_disk=False) is not None:
             return
-        use_gpu_raster = bool(self.preview_gpu_overlay_enabled() and self.gpu_trail_raster_check.isChecked())
         self._idle_layer_future = self._idle_layer_executor.submit(
-            lambda key=cache_key, items=copy.deepcopy(trails), target_shape=shape, workers=max(1, int(self.overlay_preview_workers_spin.value())), gpu=use_gpu_raster: (
+            lambda key=cache_key, items=copy.deepcopy(trails), target_shape=shape, workers=max(1, int(self.overlay_preview_workers_spin.value())): (
                 key,
-                rasterize_vector_trails_to_layers(target_shape, items, workers=workers, use_gpu_raster=gpu),
+                rasterize_vector_trails_to_layers(target_shape, items, workers=workers),
             )
         )
 
@@ -7700,166 +7353,23 @@ class MainWindow(QMainWindow):
         if refresh:
             self.refresh_display()
 
-    def preview_rasterize_trails(self, frame: np.ndarray, trails: list[dict[str, Any]]) -> tuple[np.ndarray, bool]:
-        if frame is None or not trails:
-            return frame, False
-        use_gpu = self.preview_gpu_overlay_enabled()
-        cache_key: tuple[Any, ...] | None = None
-        cache_enabled = bool(getattr(self, "overlay_cache_layers_check", None) is not None and self.overlay_cache_layers_check.isChecked())
-        idle_cache_enabled = bool(cache_enabled and self.idle_layer_cache_enabled())
-        workers = max(1, int(self.overlay_preview_workers_spin.value()) if hasattr(self, "overlay_preview_workers_spin") else 1)
-        use_gpu_raster = bool(use_gpu and getattr(self, "gpu_trail_raster_check", None) is not None and self.gpu_trail_raster_check.isChecked())
-        vector_key = self._vector_trails_frame_cache_key
-        static_simple_trails = bool(isinstance(vector_key, tuple) and vector_key and vector_key[0] == "simple-static")
-        if cache_enabled and not self.camera_expanded_canvas_enabled():
-            cache_key = self.idle_layer_cache_key(vector_key, frame.shape)
-        try:
-            if cache_key is not None and self._preview_trail_layer_cache_key == cache_key:
-                layers = self._preview_trail_layer_cache
-            else:
-                layers = self.idle_layer_cache.get(cache_key, allow_disk=not self.timer.isActive()) if cache_key is not None and idle_cache_enabled else None
-                if layers is None and use_gpu_raster and not static_simple_trails and not idle_cache_enabled:
-                    draw_vector_trails_on_frame(
-                        frame,
-                        trails,
-                        use_gpu=True,
-                        copy=False,
-                        workers=workers,
-                        use_gpu_raster=True,
-                    )
-                    self._preview_trail_layer_cache_key = None
-                    self._preview_trail_layer_cache = []
-                    return frame, True
-                if layers is None:
-                    layers = rasterize_vector_trails_to_layers(
-                        frame.shape,
-                        trails,
-                        workers=workers,
-                        use_gpu_raster=use_gpu_raster,
-                    )
-                if cache_key is not None:
-                    self._preview_trail_layer_cache_key = cache_key
-                    self._preview_trail_layer_cache = layers
-                    if idle_cache_enabled:
-                        self.idle_layer_cache.put(cache_key, layers, persist=not self.timer.isActive())
-            blend_overlay_layers_on_frame(frame, layers, use_gpu=use_gpu, copy=False)
-            return frame, True
-        except RuntimeError as exc:
-            if use_gpu:
-                if not getattr(self, "_gpu_preview_error_reported", False):
-                    self._gpu_preview_error_reported = True
-                    answer = QMessageBox.question(
-                        self,
-                        "GPU trail raster failed",
-                        f"{exc}\n\nFall back to CPU overlay for preview?",
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.Yes,
-                    )
-                    if answer != QMessageBox.StandardButton.Yes:
-                        raise
-                    self.statusBar().showMessage(f"GPU overlay disabled for preview: {exc}", 8000)
-                    self.set_overlay_render_mode_cpu()
-                    self.invalidate_trail_preview_cache()
-                layers = rasterize_vector_trails_to_layers(frame.shape, trails, workers=workers, use_gpu_raster=False)
-                blend_overlay_layers_on_frame(frame, layers, use_gpu=False, copy=False)
-                return frame, True
-            raise
+    def preview_rasterize_trails(self, frame: np.ndarray, trails: list[dict[str, Any]]) -> np.ndarray:
+        if not trails:
+            return frame
+        workers = max(1, safe_int(self.settings.value("display/overlay_preview_workers", "1"), 1) or 1)
+        return draw_vector_trails_on_frame(frame, trails, copy=False, workers=workers)
 
     def preview_rasterize_geometry(
         self,
         frame: np.ndarray,
         frame_id: int,
-        overlay_items: list[dict[str, Any]],
-        manual_points: list[dict[str, Any]],
-        video_info: dict[str, Any],
-        *,
-        playing: bool = False,
+        details: dict[str, Any],
+        display_options: dict[str, Any],
     ) -> tuple[np.ndarray, bool]:
-        if frame is None or (not overlay_items and not manual_points):
-            return frame, False
-        use_gpu = self.preview_gpu_overlay_enabled()
-        if not use_gpu or not (hasattr(self, "gpu_geometry_check") and self.gpu_geometry_check.isChecked()):
-            return frame, False
-        opts = {
-            "gpu_overlay": True,
-            "gpu_primitives": True,
-            "show_ids": False,
-            "show_confidence": False,
-            "show_hud": False,
-            "show_axes": False,
-            "show_camera_hud": False,
-            "show_camera_markers": False,
-            "marker_mode": "point" if self.point_shape_check.isChecked() else ("box" if self.box_shape_check.isChecked() else "none"),
-            "box_thickness": self.box_thickness_spin.value(),
-            "point_size": self.point_size_spin.value(),
-            "point_fill": self.point_fill_check.isChecked(),
-            "point_fill_use_id": self.point_fill_use_id_check.isChecked(),
-            "point_fill_color": self.color_tuple(self.point_fill_color),
-            "point_fill_alpha": self.point_fill_alpha_spin.value(),
-            "id_colors": dict(self.id_color_overrides),
-            "manual_id_colors": self.all_manual_id_colors(),
-            "manual_points_by_frame": {int(frame_id): list(manual_points or [])},
-        }
-        try:
-            rendered = render_display_configured_frame(
-                frame,
-                int(frame_id),
-                {"data": list(overlay_items or []), "bee_count": 0, "hornet_count": 0},
-                video_info,
-                opts,
-            )
-            return rendered, True
-        except RuntimeError as exc:
-            if not getattr(self, "_gpu_preview_error_reported", False):
-                self._gpu_preview_error_reported = True
-                answer = QMessageBox.question(
-                    self,
-                    "GPU geometry overlay failed",
-                    f"{exc}\n\nFall back to CPU overlay for preview?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.Yes,
-                )
-                if answer != QMessageBox.StandardButton.Yes:
-                    raise
-                self.statusBar().showMessage(f"GPU overlay disabled for preview: {exc}", 8000)
-                self.set_overlay_render_mode_cpu()
-            return frame, False
+        return render_display_configured_frame(frame, frame_id, details, self.video_info(), display_options), True
 
     def warp_camera_canvas_frame(self, frame: np.ndarray, matrix: np.ndarray, canvas_size: tuple[int, int]) -> np.ndarray:
-        if not (
-            hasattr(self, "gpu_overlay_check")
-            and self.gpu_overlay_check.isChecked()
-            and hasattr(self, "gpu_canvas_warp_check")
-            and self.gpu_canvas_warp_check.isChecked()
-        ):
-            return cv2.warpPerspective(frame, matrix, canvas_size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
-        ok, reason = self.cuda_warp_available()
-        if not ok:
-            answer = QMessageBox.question(
-                self,
-                "GPU warp unavailable",
-                f"{reason}\n\nFall back to CPU warp and disable GPU overlay?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if answer == QMessageBox.StandardButton.Yes:
-                self.set_overlay_render_mode_cpu()
-                return cv2.warpPerspective(frame, matrix, canvas_size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
-            raise RuntimeError(f"GPU warp requested but unavailable: {reason}")
-        try:
-            return warp_perspective_gpu(frame, matrix, canvas_size)
-        except Exception as exc:
-            answer = QMessageBox.question(
-                self,
-                "GPU warp failed",
-                f"{exc}\n\nFall back to CPU warp and disable GPU overlay?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if answer == QMessageBox.StandardButton.Yes:
-                self.set_overlay_render_mode_cpu()
-                return cv2.warpPerspective(frame, matrix, canvas_size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
-            raise RuntimeError(f"GPU warp failed: {exc}") from exc
+        return cv2.warpPerspective(frame, matrix, canvas_size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
 
     def set_widget_value_quietly(self, widget: QWidget, value: Any) -> None:
         widget.blockSignals(True)
@@ -7915,11 +7425,6 @@ class MainWindow(QMainWindow):
                 (self.auto_open_video_check, "paths/auto_open_video", True),
                 (self.selection_arrow_check, "display/selection_arrow", True),
                 (self.selection_arrow_always_check, "display/selection_arrow_always", False),
-                (self.gpu_overlay_check, "display/gpu_overlay", False),
-                (self.gpu_tf32_check, "display/gpu_allow_tf32", True),
-                (self.gpu_trail_raster_check, "display/gpu_trail_raster", True),
-                (self.gpu_geometry_check, "display/gpu_geometry_primitives", False),
-                (self.gpu_canvas_warp_check, "display/gpu_canvas_warp", False),
                 (self.overlay_cache_layers_check, "display/overlay_cache_layers", True),
                 (self.idle_layer_cache_check, "display/idle_layer_cache", True),
                 (self.overlay_gpu_text_check, "display/overlay_gpu_text", True),
@@ -7963,7 +7468,6 @@ class MainWindow(QMainWindow):
                 (self.ui_info_height_spin, "ui/info_panel_height", 240),
                 (self.trail_alpha_bucket_spin, "display/trail_alpha_bucket_step", 16),
                 (self.trail_color_bucket_spin, "display/trail_color_bucket_step", 16),
-                (self.gpu_layer_cache_limit_spin, "display/gpu_layer_cache_limit", 32),
                 (self.overlay_preview_workers_spin, "display/overlay_preview_workers", 1),
                 (self.overlay_export_workers_spin, "display/overlay_export_workers", 1),
                 (self.overlay_preview_batch_spin, "display/overlay_preview_batch", 1),
@@ -7992,7 +7496,6 @@ class MainWindow(QMainWindow):
                 (self.after_far_hsv_v_edit, "display/trail_after_far_hsv_v", "0"),
                 (self.decoder_ffmpeg_edit, "decoder/ffmpeg_path", "ffmpeg.exe" if os.name == "nt" else "ffmpeg"),
                 (self.decoder_ffprobe_edit, "decoder/ffprobe_path", "ffprobe.exe" if os.name == "nt" else "ffprobe"),
-                (self.mpv_path_edit, "playback/mpv_path", "mpv"),
                 (self.libmpv_path_edit, "playback/libmpv_path", ""),
                 (self.default_boutlist_edit, "paths/default_boutlist", DEFAULT_BOUTLIST_CONFIG),
                 (self.recovery_dir_edit, "paths/recovery_dir", str(DEFAULT_RECOVERY_DIR)),
@@ -8010,18 +7513,12 @@ class MainWindow(QMainWindow):
                 (self.decoder_codec_combo, "decoder/video_codec", "auto"),
                 (self.decoder_seek_combo, "decoder/ffmpeg_seek", "fast"),
                 (self.render_mode_combo, "playback/render_mode", "cpu_frames"),
-                (self.overlay_render_mode_combo, "display/overlay_render_mode", "cpu"),
                 (self.overlay_preview_backend_combo, "display/overlay_preview_backend", "OpenGL"),
                 (self.overlay_export_backend_combo, "display/overlay_export_backend", "Auto"),
             ]
             for widget, key, default in combo_items:
                 value = s.value(key, default)
-                if key == "display/overlay_render_mode":
-                    raw = str(value or default).strip().lower()
-                    if raw == "gpu":
-                        raw = "cuda"
-                    value = {"cuda": "CUDA", "auto": "Auto"}.get(raw, "CPU")
-                elif key == "display/overlay_preview_backend":
+                if key == "display/overlay_preview_backend":
                     raw = str(value or default).strip().lower()
                     value = {
                         "auto": "Auto",
@@ -8032,21 +7529,6 @@ class MainWindow(QMainWindow):
                         "qt raster": "Qt raster",
                     }.get(raw, "Auto")
                 self.set_widget_value_quietly(widget, value)
-            self.gpu_overlay_check.blockSignals(True)
-            self.gpu_overlay_check.setChecked(self.overlay_render_mode_combo.currentText().strip().lower() in {"gpu", "cuda", "auto"})
-            self.gpu_overlay_check.blockSignals(False)
-            for widget in [
-                self.gpu_tf32_check,
-                self.gpu_trail_raster_check,
-                self.gpu_geometry_check,
-                self.gpu_canvas_warp_check,
-                self.overlay_preview_batch_spin,
-                self.overlay_export_batch_spin,
-                self.overlay_export_decode_queue_spin,
-                self.overlay_prefetch_frames_spin,
-            ]:
-                widget.setEnabled(self.gpu_overlay_check.isChecked())
-            self.apply_gpu_runtime_settings()
 
             self.point_fill_color = self.setting_color("display/point_fill_color", QColor(255, 255, 0))
             self.id_outline_color = self.setting_color("display/id_outline_color", QColor(0, 0, 0))
@@ -8076,7 +7558,6 @@ class MainWindow(QMainWindow):
             self.trail_all_ids_changed("after")
             self.normalize_persistent_trail_text(None)
             self.apply_trail_alpha_bucket_setting(refresh=False)
-            self.apply_gpu_layer_cache_limit_setting(refresh=False)
             self.configure_runtime_caches()
             self.reconfigure_overlay_packet_runtime()
         finally:
@@ -8155,25 +7636,13 @@ class MainWindow(QMainWindow):
             "decoder/ffprobe_path": self.decoder_ffprobe_edit.text().strip() or ("ffprobe.exe" if os.name == "nt" else "ffprobe"),
             "decoder/ffmpeg_seek": self.decoder_seek_combo.currentText(),
             "playback/render_mode": self.render_mode_combo.currentText(),
-            "playback/mpv_path": self.mpv_path_edit.text().strip() or "mpv",
             "playback/libmpv_path": self.libmpv_path_edit.text().strip(),
             "paths/default_boutlist": config_path_value(self.default_boutlist_edit.text()),
             "paths/auto_open_video": int(self.auto_open_video_check.isChecked()),
             "display/selection_arrow": int(self.selection_arrow_check.isChecked()),
             "display/selection_arrow_always": int(self.selection_arrow_always_check.isChecked()),
-            "display/overlay_render_mode": (
-                "auto"
-                if self.overlay_render_mode_combo.currentText().strip().lower() == "auto"
-                else ("cuda" if self.overlay_render_mode_combo.currentText().strip().lower() in {"gpu", "cuda"} else "cpu")
-            ),
-            "display/gpu_overlay": int(self.gpu_overlay_check.isChecked()),
-            "display/gpu_allow_tf32": int(self.gpu_tf32_check.isChecked()),
-            "display/gpu_trail_raster": int(self.gpu_trail_raster_check.isChecked()),
-            "display/gpu_geometry_primitives": int(self.gpu_geometry_check.isChecked()),
-            "display/gpu_canvas_warp": int(self.gpu_canvas_warp_check.isChecked()),
             "display/trail_alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()),
             "display/trail_color_bucket_step": int(self.trail_color_bucket_spin.value()),
-            "display/gpu_layer_cache_limit": int(self.gpu_layer_cache_limit_spin.value()),
             "display/overlay_preview_batch": int(self.overlay_preview_batch_spin.value()),
             "display/overlay_export_batch": int(self.overlay_export_batch_spin.value()),
             "display/overlay_export_decode_queue": int(self.overlay_export_decode_queue_spin.value()),
@@ -8342,71 +7811,43 @@ class MainWindow(QMainWindow):
     def sync_display_control_states(self) -> None:
         if not hasattr(self, "ids_check"):
             return
-        preview_legacy = self.preview_overlay_backend() == "cpu"
+        preview_cpu = self.preview_overlay_backend() == "cpu"
         export_backend = (
             self.overlay_export_backend_combo.currentText().strip().lower()
             if hasattr(self, "overlay_export_backend_combo")
             else "auto"
         )
-        legacy_export = export_backend in {"cuda", "cpu"}
-        legacy_controls_enabled = preview_legacy or legacy_export
-        overlay_gpu_enabled = bool(
-            legacy_controls_enabled
-            and hasattr(self, "gpu_overlay_check")
-            and self.gpu_overlay_check.isChecked()
-        )
-        if hasattr(self, "overlay_legacy_acceleration_label"):
-            self.overlay_legacy_acceleration_label.setEnabled(legacy_controls_enabled)
-        if hasattr(self, "overlay_render_mode_combo"):
-            self.overlay_render_mode_combo.setEnabled(legacy_controls_enabled)
-        if hasattr(self, "gpu_tf32_check"):
-            self.gpu_tf32_check.setEnabled(overlay_gpu_enabled)
-        if hasattr(self, "gpu_trail_raster_check"):
-            self.gpu_trail_raster_check.setEnabled(overlay_gpu_enabled)
-        if hasattr(self, "gpu_geometry_check"):
-            self.gpu_geometry_check.setEnabled(overlay_gpu_enabled)
-        if hasattr(self, "gpu_canvas_warp_check"):
-            self.gpu_canvas_warp_check.setEnabled(overlay_gpu_enabled)
-        if hasattr(self, "gpu_layer_cache_limit_spin"):
-            self.gpu_layer_cache_limit_spin.setEnabled(overlay_gpu_enabled)
-        for name in (
-            "overlay_preview_workers_spin",
-            "overlay_preview_batch_spin",
-            "overlay_cache_layers_check",
-        ):
+        cpu_overlay_controls = preview_cpu or export_backend == "cpu"
+        for name in ("overlay_preview_workers_spin", "overlay_preview_batch_spin", "overlay_cache_layers_check"):
             if hasattr(self, name):
-                getattr(self, name).setEnabled(legacy_controls_enabled)
+                getattr(self, name).setEnabled(cpu_overlay_controls)
         trail_controls_enabled = bool(
             (hasattr(self, "overlay_gpu_trail_check") and self.overlay_gpu_trail_check.isChecked())
-            or legacy_controls_enabled
+            or cpu_overlay_controls
         )
         for name in ("overlay_prefetch_frames_spin", "trail_alpha_bucket_spin", "trail_color_bucket_spin"):
             if hasattr(self, name):
                 getattr(self, name).setEnabled(trail_controls_enabled)
         label_states = {
-            "overlay_cuda_usage_label": overlay_gpu_enabled,
-            "overlay_preview_workers_label": legacy_controls_enabled,
-            "overlay_preview_batch_label": legacy_controls_enabled,
+            "overlay_preview_workers_label": cpu_overlay_controls,
+            "overlay_preview_batch_label": cpu_overlay_controls,
             "overlay_trail_prefetch_label": trail_controls_enabled,
-            "overlay_cache_layers_label": legacy_controls_enabled,
-            "overlay_gpu_layer_cache_limit_label": overlay_gpu_enabled,
+            "overlay_cache_layers_label": cpu_overlay_controls,
             "overlay_trail_alpha_bucket_label": trail_controls_enabled,
             "overlay_trail_color_bucket_label": trail_controls_enabled,
         }
         for name, enabled in label_states.items():
             if hasattr(self, name):
                 getattr(self, name).setEnabled(bool(enabled))
+
         ids_enabled = self.ids_check.isChecked()
-        self.set_controls_enabled(
-            [
-                self.ids_while_playing_check,
-                self.id_font_size_spin,
-                self.id_font_weight_spin,
-                self.id_outline_width_spin,
-                self.id_outline_color_btn,
-            ],
-            ids_enabled,
-        )
+        self.set_controls_enabled([
+            self.ids_while_playing_check,
+            self.id_font_size_spin,
+            self.id_font_weight_spin,
+            self.id_outline_width_spin,
+            self.id_outline_color_btn,
+        ], ids_enabled)
         self.confidence_while_playing_check.setEnabled(self.confidence_check.isChecked())
         self.box_thickness_spin.setEnabled(self.box_shape_check.isChecked() or self.point_shape_check.isChecked())
 
@@ -8420,22 +7861,19 @@ class MainWindow(QMainWindow):
         self.point_fill_color_btn.setEnabled(fill_enabled and not id_fill_enabled)
 
         axis_enabled = self.axis_check.isChecked()
-        self.set_controls_enabled(
-            [
-                self.axis_origin_edit,
-                self.set_axis_origin_btn,
-                self.axis_width_spin,
-                self.axis_color_btn,
-                self.axis_outline_width_spin,
-                self.axis_alpha_spin,
-                self.axis_tick_len_spin,
-                self.axis_tick_min_spacing_spin,
-                self.axis_label_font_spin,
-                self.axis_label_color_btn,
-                self.axis_label_outline_spin,
-            ],
-            axis_enabled,
-        )
+        self.set_controls_enabled([
+            self.axis_origin_edit,
+            self.set_axis_origin_btn,
+            self.axis_width_spin,
+            self.axis_color_btn,
+            self.axis_outline_width_spin,
+            self.axis_alpha_spin,
+            self.axis_tick_len_spin,
+            self.axis_tick_min_spacing_spin,
+            self.axis_label_font_spin,
+            self.axis_label_color_btn,
+            self.axis_label_outline_spin,
+        ], axis_enabled)
         self.sync_trail_control_states("before")
         self.sync_trail_control_states("after")
         if hasattr(self, "selection_arrow_always_check"):
@@ -8450,7 +7888,6 @@ class MainWindow(QMainWindow):
             self.render_mode_combo.setEnabled(not expanded_canvas)
         render_mode = self.render_mode_combo.currentText().strip().lower() if hasattr(self, "render_mode_combo") else "cpu_frames"
         cpu_frames = render_mode == "cpu_frames"
-        mpv_native = render_mode == "mpv_native"
         mpv_gl = render_mode == "mpv_gl"
         backend = self.decoder_backend_combo.currentText().strip().lower() if hasattr(self, "decoder_backend_combo") else "opencv"
         ffmpeg_backend = cpu_frames and backend == "ffmpeg"
@@ -8461,8 +7898,6 @@ class MainWindow(QMainWindow):
         self.decoder_seek_combo.setEnabled(ffmpeg_backend)
         self.decoder_ffmpeg_edit.setEnabled(ffmpeg_backend)
         self.decoder_ffmpeg_browse_btn.setEnabled(ffmpeg_backend)
-        self.mpv_path_edit.setEnabled(mpv_native)
-        self.mpv_path_browse_btn.setEnabled(mpv_native)
         self.libmpv_path_edit.setEnabled(mpv_gl)
         self.libmpv_path_browse_btn.setEnabled(mpv_gl)
         self.sync_reverse_playback_state()
@@ -8501,7 +7936,6 @@ class MainWindow(QMainWindow):
                     self.sync_display_control_states()
                     return
             self.stop_mpv_gl_player()
-            self.stop_native_player()
             if hasattr(self, "render_mode_combo"):
                 self.render_mode_combo.blockSignals(True)
                 self.render_mode_combo.setCurrentText("cpu_frames")
@@ -10591,23 +10025,17 @@ class MainWindow(QMainWindow):
         if path:
             self.decoder_ffprobe_edit.setText(path)
 
-    def choose_mpv_path(self) -> None:
-        current = self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else "mpv"
-        file_filter = "Executable (*.exe);;All files (*.*)" if os.name == "nt" else "All files (*)"
-        path, _ = QFileDialog.getOpenFileName(self, "Choose mpv executable", current, file_filter)
-        if path:
-            self.mpv_path_edit.setText(path)
 
     def choose_libmpv_path(self) -> None:
         current = self.libmpv_path_edit.text().strip() if hasattr(self, "libmpv_path_edit") else ""
-        start = current or self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else ""
+        title = "Choose libmpv shared library"
         if sys.platform == "win32":
-            title, file_filter = "Choose libmpv DLL", "libmpv DLL (*.dll);;All files (*.*)"
+            file_filter = "libmpv (*.dll);;All files (*.*)"
         elif sys.platform == "darwin":
-            title, file_filter = "Choose libmpv dynamic library", "libmpv (*.dylib);;All files (*)"
+            file_filter = "libmpv (*.dylib);;All files (*.*)"
         else:
-            title, file_filter = "Choose libmpv shared library", "libmpv (*.so *.so.*);;All files (*)"
-        path, _ = QFileDialog.getOpenFileName(self, title, start, file_filter)
+            file_filter = "libmpv (*.so *.so.*);;All files (*.*)"
+        path, _ = QFileDialog.getOpenFileName(self, title, current, file_filter)
         if path:
             self.libmpv_path_edit.setText(path)
 
@@ -10616,16 +10044,16 @@ class MainWindow(QMainWindow):
             return self.render_mode_combo.currentText().strip().lower()
         return str(self.settings.value("playback/render_mode", "cpu_frames")).strip().lower()
 
-    def native_playback_enabled(self) -> bool:
-        return self.render_mode() in {"mpv_native", "mpv_gl"}
+    def mpv_playback_enabled(self) -> bool:
+        return self.render_mode() == "mpv_gl"
 
     def reverse_playback_active(self) -> bool:
-        return bool(hasattr(self, "reverse_play_check") and self.reverse_play_check.isChecked() and not self.native_playback_enabled())
+        return bool(hasattr(self, "reverse_play_check") and self.reverse_play_check.isChecked() and not self.mpv_playback_enabled())
 
     def sync_reverse_playback_state(self) -> None:
         if not hasattr(self, "reverse_play_check"):
             return
-        native = self.native_playback_enabled()
+        native = self.mpv_playback_enabled()
         self.reverse_play_check.blockSignals(True)
         if native and self.reverse_play_check.isChecked():
             self.reverse_play_check.setChecked(False)
@@ -10637,13 +10065,13 @@ class MainWindow(QMainWindow):
     def reverse_playback_changed(self, _state: int) -> None:
         if not hasattr(self, "reverse_play_check"):
             return
-        if self.native_playback_enabled() and self.reverse_play_check.isChecked():
+        if self.mpv_playback_enabled() and self.reverse_play_check.isChecked():
             self.sync_reverse_playback_state()
             self.statusBar().showMessage("Reverse playback is only available in cpu_frames render mode.")
             return
         self.settings.setValue("playback/reverse", int(self.reverse_play_check.isChecked()))
         self.settings.sync()
-        if self.timer.isActive() and not self.native_playback_enabled():
+        if self.timer.isActive() and not self.mpv_playback_enabled():
             self.play_start_time = time.perf_counter()
             self.play_start_frame = int(self.current_frame)
             self.play_last_target = int(self.current_frame)
@@ -10656,20 +10084,7 @@ class MainWindow(QMainWindow):
     def mpv_gl_playback_enabled(self) -> bool:
         return self.render_mode() == "mpv_gl"
 
-    def mpv_native_window_enabled(self) -> bool:
-        return self.render_mode() == "mpv_native"
 
-    def resolve_mpv_executable(self) -> str | None:
-        text = self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else str(self.settings.value("playback/mpv_path", "mpv"))
-        if not text:
-            text = "mpv"
-        path = Path(text)
-        if path.suffix.lower() in {".dll", ".dylib", ".so"}:
-            return None
-        if path.is_absolute() and path.exists():
-            return str(path)
-        found = shutil.which(text)
-        return found or None
 
     def resolve_libmpv_path(self) -> str | None:
         if sys.platform == "win32":
@@ -10681,7 +10096,6 @@ class MainWindow(QMainWindow):
         else:
             library_names = ["libmpv.so", "libmpv.so.2", "mpv.so"]
             suffixes = {".so"}
-
         text = self.libmpv_path_edit.text().strip() if hasattr(self, "libmpv_path_edit") else str(self.settings.value("playback/libmpv_path", ""))
         candidates: list[Path] = []
         if text:
@@ -10690,17 +10104,6 @@ class MainWindow(QMainWindow):
                 candidates.append(raw)
             elif raw.is_dir():
                 candidates.extend(raw / name for name in library_names)
-        mpv_text = self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else str(self.settings.value("playback/mpv_path", "mpv"))
-        if mpv_text:
-            raw_mpv = Path(mpv_text)
-            if raw_mpv.is_file() or raw_mpv.suffix.lower() == ".exe":
-                candidates.extend(raw_mpv.with_name(name) for name in library_names)
-            elif raw_mpv.is_dir():
-                candidates.extend(raw_mpv / name for name in library_names)
-        found_exe = self.resolve_mpv_executable()
-        if found_exe:
-            exe = Path(found_exe)
-            candidates.extend(exe.with_name(name) for name in library_names)
         for name in ["mpv", "libmpv", "mpv-2", "libmpv-2"]:
             found = ctypes.util.find_library(name)
             if found:
@@ -10718,18 +10121,6 @@ class MainWindow(QMainWindow):
                 continue
         return None
 
-    def mpv_command(self, command: list[Any], *, tries: int = 5) -> bool:
-        if not self.mpv_pipe_path:
-            return False
-        payload = json.dumps({"command": command}, ensure_ascii=False) + "\n"
-        for _ in range(max(1, tries)):
-            try:
-                with open(self.mpv_pipe_path, "w", encoding="utf-8", buffering=1) as pipe:
-                    pipe.write(payload)
-                return True
-            except Exception:
-                time.sleep(0.04)
-        return False
 
     def stop_mpv_gl_player(self) -> None:
         renderer = self.mpv_gl_renderer
@@ -10776,7 +10167,6 @@ class MainWindow(QMainWindow):
             return False
         try:
             self.stop_decode_worker()
-            self.stop_native_player()
             renderer = LibMpvOpenGLRenderer(dll_path)
             self.mpv_gl_renderer = renderer
             self.mpv_available = True
@@ -10794,70 +10184,11 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "libmpv failed", f"Could not start mpv_gl playback:\n{exc}")
             return False
 
-    def sync_native_overlay_geometry(self) -> None:
-        if not getattr(self, "canvas_is_native_overlay", False):
-            return
-        host = getattr(self, "native_video_host", None)
-        if host is None and self.mpv_native_window_enabled():
-            host = self.ensure_native_video_host()
-        if host is not None:
-            self.native_video_host.show()
-            self.video_stack.setCurrentWidget(self.native_video_host)
-        if not self.native_playback_enabled() or not self.isVisible() or self.isMinimized():
-            self.canvas.hide()
-            return
-        if not self.video_container.isVisible():
-            self.canvas.hide()
-            return
-        top_left = self.video_container.mapToGlobal(QPoint(0, 0))
-        size = self.video_container.size()
-        if size.width() <= 0 or size.height() <= 0:
-            self.canvas.hide()
-            return
-        self.canvas.setGeometry(top_left.x(), top_left.y(), size.width(), size.height())
-        self.canvas.show()
-        self.canvas.raise_()
-        self.canvas.update()
 
-    def use_canvas_as_native_overlay(self) -> None:
-        if getattr(self, "canvas_is_native_overlay", False):
-            self.sync_native_overlay_geometry()
-            return
-        if self.video_stack.indexOf(self.canvas) >= 0:
-            self.video_stack.removeWidget(self.canvas)
-        self.canvas.hide()
-        flags = (
-            Qt.WindowType.Tool
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowDoesNotAcceptFocus
-        )
-        self.canvas.setParent(self, flags)
-        self.canvas.set_native_video_mode(True)
-        self.canvas_is_native_overlay = True
-        self.sync_native_overlay_geometry()
 
-    def restore_canvas_from_native_overlay(self) -> None:
-        if not getattr(self, "canvas_is_native_overlay", False):
-            self.canvas.set_native_video_mode(False)
-            self.show_canvas_surface()
-            return
-        self.canvas.hide()
-        self.canvas.set_native_video_mode(False)
-        self.canvas.setParent(self.video_container)
-        self.canvas.setWindowFlags(Qt.WindowType.Widget)
-        if self.video_stack.indexOf(self.canvas) < 0:
-            self.video_stack.addWidget(self.canvas)
-        self.video_stack.setCurrentWidget(self.canvas)
-        self.canvas_is_native_overlay = False
-        self.canvas.show()
-        self.canvas.raise_()
-        self.canvas.update()
 
     def show_canvas_surface(self) -> None:
         if not hasattr(self, "canvas") or not hasattr(self, "video_stack"):
-            return
-        if getattr(self, "canvas_is_native_overlay", False):
-            self.restore_canvas_from_native_overlay()
             return
         if self.canvas.parent() is not self.video_container:
             self.canvas.hide()
@@ -10865,123 +10196,19 @@ class MainWindow(QMainWindow):
             self.canvas.setWindowFlags(Qt.WindowType.Widget)
         if self.video_stack.indexOf(self.canvas) < 0:
             self.video_stack.addWidget(self.canvas)
-        host = getattr(self, "native_video_host", None)
-        if host is not None:
-            host.hide()
-            host.lower()
         self.video_stack.setCurrentWidget(self.canvas)
         self.canvas.show()
         self.canvas.raise_()
         self.video_container.update()
         self.canvas.update()
 
-    def stop_native_player(self) -> None:
-        proc = self.mpv_process
-        self.mpv_process = None
-        self.mpv_pipe_path = ""
-        self.mpv_available = False
-        if proc is not None:
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-                    proc.wait(timeout=1.5)
-            except Exception:
-                pass
-            try:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait(timeout=1.5)
-            except Exception:
-                pass
-        host = getattr(self, "native_video_host", None)
-        if host is not None:
-            host.hide()
-            host.lower()
-            self.video_container.update()
-        if hasattr(self, "canvas"):
-            self.restore_canvas_from_native_overlay()
-            if not self.mpv_native_window_enabled():
-                self.show_canvas_surface()
-        if not self.mpv_native_window_enabled():
-            self.destroy_native_video_host()
-            QApplication.processEvents()
-            self.show_canvas_surface()
 
-    def start_native_player(self, path: Path) -> bool:
-        if self.mpv_gl_playback_enabled():
-            return self.start_mpv_gl_player(path)
-        mpv = self.resolve_mpv_executable()
-        if not mpv:
-            if not self.mpv_error_reported:
-                self.mpv_error_reported = True
-                QMessageBox.warning(self, "mpv not found", "mpv_native render mode needs mpv.exe. Set the mpv path or switch Render to cpu_frames.")
-            return False
-        self.stop_decode_worker()
-        self.ensure_native_video_host()
-        if self.mpv_process is not None and self.mpv_process.poll() is None:
-            self.native_video_host.show()
-            self.video_stack.setCurrentWidget(self.native_video_host)
-            self.canvas.hide()
-            self.native_video_host.setFocus()
-            self.mpv_command(["loadfile", str(path), "replace"], tries=1)
-            self.mpv_command(["set_property", "pause", True], tries=1)
-            self.native_video_zoom_value, self.native_video_pan_x, self.native_video_pan_y = self.canvas_view_values_for_mpv(native_window=True)
-            self._native_middle_drag = False
-            self.mpv_command(["set_property", "video-zoom", float(self.native_video_zoom_value)], tries=1)
-            self.mpv_command(["set_property", "video-pan-x", float(self.native_video_pan_x)], tries=1)
-            self.mpv_command(["set_property", "video-pan-y", float(self.native_video_pan_y)], tries=1)
-            return True
-        pipe_name = f"annotation_reviewer_v19_{os.getpid()}_{int(time.time() * 1000)}"
-        self.mpv_pipe_path = rf"\\.\pipe\{pipe_name}"
-        self.native_video_host.show()
-        self.video_stack.setCurrentWidget(self.native_video_host)
-        self.canvas.hide()
-        self.native_video_host.setFocus()
-        self.native_video_zoom_value, self.native_video_pan_x, self.native_video_pan_y = self.canvas_view_values_for_mpv(native_window=True)
-        self._native_middle_drag = False
-        wid = int(self.native_video_host.winId())
-        cmd = [
-            mpv,
-            "--no-terminal",
-            "--really-quiet",
-            "--idle=yes",
-            "--force-window=yes",
-            "--keep-open=yes",
-            "--pause=yes",
-            "--no-osc",
-            "--osd-level=0",
-            "--osd-on-seek=no",
-            "--cursor-autohide=always",
-            "--hr-seek=yes",
-            "--hr-seek-framedrop=no",
-            "--demuxer-thread=yes",
-            "--vd-lavc-threads=0",
-            "--hwdec=auto-safe",
-            f"--wid={wid}",
-            f"--input-ipc-server={self.mpv_pipe_path}",
-            str(path),
-        ]
-        try:
-            self.sync_native_overlay_geometry()
-            self.mpv_process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **hidden_subprocess_kwargs())
-            self.mpv_available = True
-            self.mpv_error_reported = False
-            self.mpv_command(["set_property", "pause", True])
-            self.mpv_command(["set_property", "video-zoom", float(self.native_video_zoom_value)], tries=1)
-            self.mpv_command(["set_property", "video-pan-x", float(self.native_video_pan_x)], tries=1)
-            self.mpv_command(["set_property", "video-pan-y", float(self.native_video_pan_y)], tries=1)
-            return True
-        except Exception as exc:
-            self.stop_native_player()
-            QMessageBox.warning(self, "mpv failed", f"Could not start mpv native playback:\n{exc}")
-            return False
 
     def apply_render_mode(self, *, restart: bool = False) -> None:
         if not hasattr(self, "canvas"):
             return
         self.sync_reverse_playback_state()
         if self.mpv_gl_playback_enabled():
-            self.stop_native_player()
             self.canvas.set_video_dimensions(int(self.session.width or 1), int(self.session.height or 1))
             self.canvas.set_native_video_mode(self.mpv_gl_renderer is not None)
             if self.mpv_gl_renderer is not None:
@@ -10991,25 +10218,12 @@ class MainWindow(QMainWindow):
                 if self.start_mpv_gl_player(Path(self.session.video_path)):
                     self.schedule_mpv_gl_post_load_seek(int(self.current_frame), update_panels=False)
             return
-        if self.mpv_native_window_enabled():
-            self.stop_mpv_gl_player()
-            self.canvas.set_video_dimensions(int(self.session.width or 1), int(self.session.height or 1))
-            self.ensure_native_video_host()
-            self.native_video_host.show()
-            self.video_stack.setCurrentWidget(self.native_video_host)
-            self.canvas.hide()
-            self.native_video_host.setFocus()
-            if self.session.video_path is not None and (restart or self.mpv_process is None or self.mpv_process.poll() is not None):
-                if self.start_native_player(Path(self.session.video_path)):
-                    self.native_seek_frame(int(self.current_frame))
-        else:
-            self.clear_mpv_gl_pending_seek()
-            self.stop_mpv_gl_player()
-            self.stop_native_player()
-            self.canvas.set_native_video_mode(False)
-            self.show_canvas_surface()
-            if restart and self.session.video_path is not None:
-                self.show_frame(int(self.current_frame), update_panels=False)
+        self.clear_mpv_gl_pending_seek()
+        self.stop_mpv_gl_player()
+        self.canvas.set_native_video_mode(False)
+        self.show_canvas_surface()
+        if restart and self.session.video_path is not None:
+            self.show_frame(int(self.current_frame), update_panels=False)
 
     def set_navigation_widgets_to_frame(self, frame: int) -> None:
         frame_i = max(1, min(int(frame), self.session.max_frame))
@@ -11152,7 +10366,7 @@ class MainWindow(QMainWindow):
         # The poll timer owns retry policy. Scheduling six independent retry
         # timers for every wheel step caused command storms and two-frame
         # flicker when users stepped quickly.
-        self.native_seek_frame(frame_i, delayed_retry=False)
+        self.mpv_seek_frame(frame_i, delayed_retry=False)
         if not self.mpv_gl_seek_poll_timer.isActive():
             self.mpv_gl_seek_poll_timer.start()
 
@@ -11215,7 +10429,7 @@ class MainWindow(QMainWindow):
             if not math.isfinite(retry_wait) or retry_wait <= 0:
                 retry_wait = retry_wait_default
             self.mpv_gl_seek_deadline = time.perf_counter() + max(0.08, float(retry_wait))
-            self.native_seek_frame(frame_i, delayed_retry=False)
+            self.mpv_seek_frame(frame_i, delayed_retry=False)
             return
         self.abort_mpv_gl_pending_seek(
             actual_frame=actual,
@@ -11293,22 +10507,20 @@ class MainWindow(QMainWindow):
             self.refresh_sidebars_after_binding_navigation(snapshot)
             self._binding_navigation_snapshot = None
 
-    def queue_native_seek_retries(self, frame: int) -> None:
+    def queue_mpv_seek_retries(self, frame: int) -> None:
         frame_i = int(frame)
         generation = int(self.mpv_gl_seek_generation)
-
         def retry() -> None:
-            if self.mpv_gl_playback_enabled() and generation != int(self.mpv_gl_seek_generation):
+            if generation != int(self.mpv_gl_seek_generation):
                 return
             pending = self.mpv_gl_pending_frame
             if pending is not None and int(pending) != frame_i:
                 return
             if pending is None and int(self.current_frame) != frame_i:
                 return
-            if not self.native_playback_enabled() or not self.mpv_available:
+            if not self.mpv_playback_enabled() or not self.mpv_available:
                 return
-            self.native_seek_frame(frame_i, delayed_retry=False)
-
+            self.mpv_seek_frame(frame_i, delayed_retry=False)
         for delay_ms in (60, 160, 360, 800, 1400, 2200):
             QTimer.singleShot(delay_ms, retry)
 
@@ -11342,51 +10554,39 @@ class MainWindow(QMainWindow):
             )
         self.begin_mpv_gl_seek(int(target), update_panels=update_panels, step_seek=True)
 
-    def native_seek_frame(self, frame: int, *, delayed_retry: bool = True) -> None:
-        if not self.native_playback_enabled() or not self.mpv_available:
+    def mpv_seek_frame(self, frame: int, *, delayed_retry: bool = True) -> None:
+        if not self.mpv_playback_enabled() or not self.mpv_available or self.mpv_gl_renderer is None:
             return
         fps = safe_float(self.session.fps, 25.0)
         if not math.isfinite(fps) or fps <= 0:
             fps = 25.0
-        if self.mpv_gl_playback_enabled() and self.mpv_gl_renderer is not None:
-            try:
-                self.mpv_gl_renderer.seek_frame(int(frame), fps)
-                if self.mpv_gl_pending_frame is None:
-                    self.canvas.update()
-                    QTimer.singleShot(20, self.canvas.update)
-                    QTimer.singleShot(60, self.canvas.update)
-                    QTimer.singleShot(120, self.canvas.update)
-                if delayed_retry:
-                    self.queue_native_seek_retries(int(frame))
-            except Exception as exc:
-                self.statusBar().showMessage(f"mpv_gl seek failed: {exc}")
-            return
-        seconds = max(0.0, (max(1, int(frame)) - 1) / fps)
-        self.mpv_command(["seek", float(seconds), "absolute+exact"], tries=2)
-        if delayed_retry:
-            self.queue_native_seek_retries(int(frame))
+        try:
+            self.mpv_gl_renderer.seek_frame(int(frame), fps)
+            if self.mpv_gl_pending_frame is None:
+                self.canvas.update()
+                QTimer.singleShot(20, self.canvas.update)
+                QTimer.singleShot(60, self.canvas.update)
+                QTimer.singleShot(120, self.canvas.update)
+            if delayed_retry:
+                self.queue_mpv_seek_retries(int(frame))
+        except Exception as exc:
+            self.statusBar().showMessage(f"mpv_gl seek failed: {exc}")
 
-    def native_set_paused(self, paused: bool) -> None:
-        if self.mpv_gl_playback_enabled() and self.mpv_gl_renderer is not None and self.mpv_available:
+    def mpv_set_paused(self, paused: bool) -> None:
+        if self.mpv_gl_renderer is not None and self.mpv_available:
             try:
                 self.mpv_gl_renderer.set_paused(bool(paused))
                 self.canvas.update()
             except Exception as exc:
                 self.statusBar().showMessage(f"mpv_gl pause failed: {exc}")
-            return
-        if self.mpv_native_window_enabled() and self.mpv_available:
-            self.mpv_command(["set_property", "pause", bool(paused)], tries=2)
 
-    def native_set_speed(self) -> None:
-        if self.mpv_gl_playback_enabled() and self.mpv_gl_renderer is not None and self.mpv_available:
+    def mpv_set_speed(self) -> None:
+        if self.mpv_gl_renderer is not None and self.mpv_available:
             try:
                 self.mpv_gl_renderer.set_speed(float(self.playback_speed()))
                 self.canvas.update()
             except Exception as exc:
                 self.statusBar().showMessage(f"mpv_gl speed failed: {exc}")
-            return
-        if self.mpv_native_window_enabled() and self.mpv_available:
-            self.mpv_command(["set_property", "speed", float(self.playback_speed())], tries=2)
 
     def normalized_csv_keys(self, path: Path, df: pd.DataFrame | None = None) -> set[str]:
         stem = path.stem
@@ -13895,7 +13095,6 @@ class MainWindow(QMainWindow):
             previous_video = self.session.video_path
             self.stop_decode_worker()
             self.stop_mpv_gl_player()
-            self.stop_native_player()
             if self.cap is not None:
                 self.cap.release()
             self.cap = open_video_capture(path)
@@ -13974,7 +13173,6 @@ class MainWindow(QMainWindow):
     def close_current_video(self) -> None:
         self.stop_decode_worker()
         self.stop_mpv_gl_player()
-        self.stop_native_player()
         if self.cap is not None:
             self.cap.release()
         self.cap = None
@@ -14009,7 +13207,6 @@ class MainWindow(QMainWindow):
             return
         self.stop_decode_worker()
         self.stop_mpv_gl_player()
-        self.stop_native_player()
         self.stop_detection_process()
         if self.cap is not None:
             self.cap.release()
@@ -14808,23 +14005,6 @@ class MainWindow(QMainWindow):
         trails_enabled = bool((active_trail_ids or active_manual_names) and (self.trail_before_check.isChecked() or self.trail_after_check.isChecked()))
         if not trails_enabled and not self.id_color_overrides:
             return None
-        gpu_overlay = self.gpu_overlay_enabled_strict(prompt=True)
-        if gpu_overlay:
-            dynamic_modes = []
-            if self.trail_before_check.isChecked() and not self.before_trail_simple_check.isChecked():
-                dynamic_modes.append("Trail before")
-            if self.trail_after_check.isChecked() and not self.after_trail_simple_check.isChecked():
-                dynamic_modes.append("Trail after")
-            if dynamic_modes:
-                raster_mode = "CUDA trail rasterization" if (
-                    hasattr(self, "gpu_trail_raster_check") and self.gpu_trail_raster_check.isChecked()
-                ) else "CPU trail rasterization plus GPU blending"
-                self.statusBar().showMessage(
-                    f"GPU overlay export uses {raster_mode} for "
-                    + ", ".join(dynamic_modes)
-                    + ".",
-                    7000,
-                )
         return {
             "track_ids": set(int(tid) for tid in active_trail_ids),
             "show_before": trails_enabled and self.trail_before_check.isChecked(),
@@ -14833,14 +14013,8 @@ class MainWindow(QMainWindow):
             "after_ids": set(int(tid) for tid in after_ids),
             "manual_before_names": set(str(name) for name in before_manual_names),
             "manual_after_names": set(str(name) for name in after_manual_names),
-            "manual_trail_points": {
-                str(name): self.manual_trail_points_for_name(str(name))
-                for name in sorted(active_manual_names)
-            },
-            "manual_colors": {
-                str(name): self.manual_name_rgb(str(name))
-                for name in sorted(active_manual_names)
-            },
+            "manual_trail_points": {str(name): self.manual_trail_points_for_name(str(name)) for name in sorted(active_manual_names)},
+            "manual_colors": {str(name): self.manual_name_rgb(str(name)) for name in sorted(active_manual_names)},
             "before": {
                 "style": self.display_control_text(self.before_style_edit).strip().lower(),
                 "simple": self.before_trail_simple_check.isChecked(),
@@ -14873,8 +14047,6 @@ class MainWindow(QMainWindow):
             },
             "id_colors": dict(self.id_color_overrides),
             "manual_id_colors": self.all_manual_id_colors(),
-            "gpu_overlay": gpu_overlay,
-            "gpu_rasterize": bool(gpu_overlay and hasattr(self, "gpu_trail_raster_check") and self.gpu_trail_raster_check.isChecked()),
             "alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()) if hasattr(self, "trail_alpha_bucket_spin") else 16,
             "color_bucket_step": int(self.trail_color_bucket_spin.value()) if hasattr(self, "trail_color_bucket_spin") else 16,
             "overlay_export_batch": int(self.overlay_export_batch_spin.value()) if hasattr(self, "overlay_export_batch_spin") else 24,
@@ -14892,24 +14064,7 @@ class MainWindow(QMainWindow):
         if (origin_x is None or origin_y is None) and math.isfinite(hive_x) and math.isfinite(hive_y):
             origin_x, origin_y = float(hive_x), float(hive_y)
         origin = (float(origin_x), float(origin_y)) if origin_x is not None and origin_y is not None else None
-        origin_is_hive = bool(
-            origin is not None
-            and math.isfinite(hive_x)
-            and math.isfinite(hive_y)
-            and abs(float(origin[0]) - float(hive_x)) < 1e-6
-            and abs(float(origin[1]) - float(hive_y)) < 1e-6
-        )
-        gpu_overlay = bool(hasattr(self, "gpu_overlay_check") and self.gpu_overlay_check.isChecked())
-        gpu_primitives = bool(
-            gpu_overlay
-            and hasattr(self, "gpu_geometry_check")
-            and self.gpu_geometry_check.isChecked()
-        )
-        gpu_canvas_warp = bool(
-            gpu_overlay
-            and hasattr(self, "gpu_canvas_warp_check")
-            and self.gpu_canvas_warp_check.isChecked()
-        )
+        origin_is_hive = bool(origin is not None and math.isfinite(hive_x) and math.isfinite(hive_y) and abs(float(origin[0]) - float(hive_x)) < 1e-6 and abs(float(origin[1]) - float(hive_y)) < 1e-6)
         return {
             "show_ids": self.ids_check.isChecked(),
             "show_confidence": self.confidence_check.isChecked(),
@@ -14941,28 +14096,15 @@ class MainWindow(QMainWindow):
                 "label_outline_width": self.axis_label_outline_spin.value(),
             },
             "manual_points_by_frame": self.manual_points_by_frame,
-            "camera_motion_by_frame": {
-                int(frame): self.camera_motion_for_frame(int(frame))
-                for frame in range(1, int(self.session.max_frame or 0) + 1)
-            },
-            "camera_markers_by_frame": {
-                int(frame): self.camera_marker_for_frame(int(frame))
-                for frame in (range(1, int(self.session.max_frame or 0) + 1) if self.camera_motion_keyframes else [])
-            },
+            "camera_motion_by_frame": {int(frame): self.camera_motion_for_frame(int(frame)) for frame in range(1, int(self.session.max_frame or 0) + 1)},
+            "camera_markers_by_frame": {int(frame): self.camera_marker_for_frame(int(frame)) for frame in (range(1, int(self.session.max_frame or 0) + 1) if self.camera_motion_keyframes else [])},
             "show_camera_hud": bool(hasattr(self, "camera_motion_enable_check") and self.camera_motion_enable_check.isChecked() and self.camera_motion_hud_check.isChecked()),
             "show_camera_markers": bool(hasattr(self, "camera_motion_enable_check") and self.camera_motion_enable_check.isChecked() and self.camera_motion_marker_check.isChecked()),
             "expanded_camera_canvas": self.camera_expanded_canvas_enabled(),
-            "overlay_export_backend": (
-                self.overlay_export_backend_combo.currentText()
-                if hasattr(self, "overlay_export_backend_combo")
-                else "Auto"
-            ),
+            "overlay_export_backend": self.overlay_export_backend_combo.currentText() if hasattr(self, "overlay_export_backend_combo") else "Auto",
             "_retained_overlay_style": self.current_overlay_style(playing=False),
             "_retained_trail_config": self.current_trail_render_config(),
             "_retained_match_colors": self.packet_match_colors(),
-            "gpu_overlay": gpu_overlay,
-            "gpu_primitives": gpu_primitives,
-            "gpu_canvas_warp": gpu_canvas_warp,
             "overlay_export_batch": int(self.overlay_export_batch_spin.value()) if hasattr(self, "overlay_export_batch_spin") else 24,
             "overlay_export_decode_queue": int(self.overlay_export_decode_queue_spin.value()) if hasattr(self, "overlay_export_decode_queue_spin") else 2,
             "overlay_preview_batch": int(self.overlay_preview_batch_spin.value()) if hasattr(self, "overlay_preview_batch_spin") else 1,
@@ -15438,7 +14580,7 @@ class MainWindow(QMainWindow):
             profile_phases.append((name, (now - profile_last) * 1000.0))
             profile_last = now
 
-        native = self.native_playback_enabled() and self.mpv_available and not self.camera_expanded_canvas_enabled()
+        native = self.mpv_playback_enabled() and self.mpv_available and not self.camera_expanded_canvas_enabled()
         if self.camera_expanded_canvas_enabled() and getattr(self.canvas, "native_video_mode", False):
             self.canvas.set_native_video_mode(False)
             self.show_canvas_surface()
@@ -15679,7 +14821,6 @@ class MainWindow(QMainWindow):
                 camera_motion=camera_motion,
                 camera_marker=camera_marker,
                 show_camera_marker=hasattr(self, "camera_motion_marker_check") and self.camera_motion_marker_check.isChecked(),
-                gpu_overlay=bool(hasattr(self, "gpu_overlay_check") and self.gpu_overlay_check.isChecked()),
                 geometry_rasterized=geometry_rasterized,
                 class_counts=class_counts,
                 request_update=not gl_path,
@@ -20873,7 +20014,7 @@ class MainWindow(QMainWindow):
         if self.timer.isActive():
             self.timer.stop()
             self.stop_decode_worker()
-            self.native_set_paused(True)
+            self.mpv_set_paused(True)
             self.play_btn.setText("▷")
         target = max(1, min(int(self.current_frame) + int(delta), self.session.max_frame))
         if self.mpv_gl_playback_enabled() and self.mpv_available:
@@ -20881,30 +20022,30 @@ class MainWindow(QMainWindow):
             return
         self.clear_mpv_gl_pending_seek()
         self.show_frame(target, update_panels=True)
-        self.native_seek_frame(int(self.current_frame))
+        self.mpv_seek_frame(int(self.current_frame))
 
     def toggle_play(self) -> None:
         if self.timer.isActive():
             self.timer.stop()
             self.stop_decode_worker()
-            self.native_set_paused(True)
+            self.mpv_set_paused(True)
             self.play_btn.setText("▷")
             self.show_frame(self.current_frame, update_panels=True)
             return
-        if self.native_playback_enabled():
+        if self.mpv_playback_enabled():
             self.clear_mpv_gl_pending_seek()
             if self.session.video_path is None:
                 return
-            if not self.mpv_available and not self.start_native_player(Path(self.session.video_path)):
+            if not self.mpv_available and not self.start_mpv_gl_player(Path(self.session.video_path)):
                 return
-            self.native_seek_frame(int(self.current_frame))
-            self.native_set_speed()
-            self.native_set_paused(False)
+            self.mpv_seek_frame(int(self.current_frame))
+            self.mpv_set_speed()
+            self.mpv_set_paused(False)
         self.play_start_time = time.perf_counter()
         self.play_start_frame = self.current_frame
         self.play_last_target = self.current_frame
         self.play_next_due_time = time.perf_counter() + self.playback_interval_sec()
-        if not self.native_playback_enabled():
+        if not self.mpv_playback_enabled():
             if self.reverse_playback_active():
                 self.stop_decode_worker()
             else:
@@ -20921,8 +20062,8 @@ class MainWindow(QMainWindow):
         self.play_start_frame = frame_i
         self.play_last_target = frame_i
         self.play_next_due_time = time.perf_counter() + self.playback_interval_sec()
-        if self.native_playback_enabled():
-            self.native_seek_frame(frame_i)
+        if self.mpv_playback_enabled():
+            self.mpv_seek_frame(frame_i)
         else:
             if self.reverse_playback_active():
                 self.stop_decode_worker()
@@ -20960,7 +20101,7 @@ class MainWindow(QMainWindow):
             return
         self.clear_mpv_gl_pending_seek()
         self.show_frame(target, update_panels=True)
-        self.native_seek_frame(target)
+        self.mpv_seek_frame(target)
         self.reset_playback_clock(target)
 
     def sync_video_to_frame(self, frame: int, *, update_panels: bool = True) -> None:
@@ -20973,7 +20114,7 @@ class MainWindow(QMainWindow):
             return
         self.clear_mpv_gl_pending_seek()
         self.show_frame(target, update_panels=update_panels)
-        self.native_seek_frame(target)
+        self.mpv_seek_frame(target)
         self.reset_playback_clock(target)
 
     def playback_speed(self) -> float:
@@ -20996,7 +20137,7 @@ class MainWindow(QMainWindow):
     def playback_speed_changed(self, text: str) -> None:
         self.settings.setValue("playback/default_speed", str(text).strip() or "1")
         self.settings.sync()
-        self.native_set_speed()
+        self.mpv_set_speed()
         if self.timer.isActive():
             self.update_play_timer_interval()
             self.play_next_due_time = time.perf_counter() + self.playback_interval_sec()
@@ -21022,13 +20163,13 @@ class MainWindow(QMainWindow):
             max_step = safe_int(self.settings.value("playback/max_frame_step", "1"), 1)
             if max_step is None:
                 max_step = 1
-            if self.native_playback_enabled():
+            if self.mpv_playback_enabled():
                 max_step = 0
             if max_step > 0:
                 target = max(target, int(self.current_frame) - int(max_step)) if reverse else min(target, int(self.current_frame) + int(max_step))
         else:
             target = int(self.current_frame) + direction
-        native_playback = self.native_playback_enabled()
+        native_playback = self.mpv_playback_enabled()
         if native_playback and self.mpv_gl_playback_enabled() and self.mpv_gl_renderer is not None:
             try:
                 mpv_time = self.mpv_gl_renderer.get_double_property("time-pos")
@@ -21068,10 +20209,10 @@ class MainWindow(QMainWindow):
                             release_repaint=False,
                         )
                     self.begin_mpv_gl_seek(loop_frame, update_panels=False)
-                    self.native_set_paused(False)
-                elif self.native_playback_enabled():
-                    self.native_seek_frame(loop_frame)
-                    self.native_set_paused(False)
+                    self.mpv_set_paused(False)
+                elif self.mpv_playback_enabled():
+                    self.mpv_seek_frame(loop_frame)
+                    self.mpv_set_paused(False)
                 elif reverse:
                     self.stop_decode_worker()
                 else:
@@ -21087,7 +20228,7 @@ class MainWindow(QMainWindow):
             self.timer.stop()
             self.stop_decode_worker()
             if self.mpv_gl_playback_enabled() and self.mpv_available:
-                self.native_set_paused(True)
+                self.mpv_set_paused(True)
                 if self.mpv_gl_pending_frame is not None:
                     self.clear_mpv_gl_pending_seek(
                         clear_queued=True,
@@ -21096,13 +20237,13 @@ class MainWindow(QMainWindow):
                 self.begin_mpv_gl_seek(edge_frame, update_panels=True)
                 self.play_btn.setText("▷")
                 return
-            if self.native_playback_enabled():
-                self.native_set_paused(True)
+            if self.mpv_playback_enabled():
+                self.mpv_set_paused(True)
             self.play_btn.setText("▷")
             self.clear_mpv_gl_pending_seek()
             self.show_frame(edge_frame, update_panels=True, sequential_skip=False)
             return
-        if self.native_playback_enabled():
+        if self.mpv_playback_enabled():
             if self.mpv_gl_playback_enabled() and self.mpv_gl_renderer is not None:
                 # mpvFrameReady performs the atomic video/Overlay/HUD commit.
                 # Updating navigation widgets from this timer would expose a
@@ -21337,9 +20478,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Detection worker unavailable", str(exc))
             return None
         proc.setProgram(worker_program)
-        self.apply_gpu_runtime_settings()
         process_env = QProcessEnvironment.systemEnvironment()
-        process_env.insert("ANNOTATION_REVIEWER_ALLOW_TF32", "1" if getattr(self, "gpu_tf32_check", None) is not None and self.gpu_tf32_check.isChecked() else "0")
         proc.setProcessEnvironment(process_env)
         args = [
             *worker_prefix_args,
@@ -21821,7 +20960,6 @@ class MainWindow(QMainWindow):
             "_run_in_process": True,
             "_trail_alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()) if hasattr(self, "trail_alpha_bucket_spin") else 16,
             "_trail_color_bucket_step": int(self.trail_color_bucket_spin.value()) if hasattr(self, "trail_color_bucket_spin") else 16,
-            "_gpu_layer_cache_limit": int(self.gpu_layer_cache_limit_spin.value()) if hasattr(self, "gpu_layer_cache_limit_spin") else 32,
         }
         thread = QThread(self)
         worker = VideoExportWorker(
@@ -21871,26 +21009,6 @@ class MainWindow(QMainWindow):
                         self,
                         "Use CPU export backend?",
                         "The OpenGL export backend failed.\n\n"
-                        "Switch the Export backend to CPU for the next export attempt?\n"
-                        "The failed export is not restarted automatically.",
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.Yes,
-                    )
-                    if answer == QMessageBox.StandardButton.Yes:
-                        self.set_widget_value_quietly(self.overlay_export_backend_combo, "CPU")
-                        self.statusBar().showMessage(
-                            "Export backend changed to CPU. Start Export again when ready.",
-                            8000,
-                        )
-                elif (
-                    "cuda" in lowered
-                    or "gpu overlay" in lowered
-                    or "gpu export" in lowered
-                ) and hasattr(self, "overlay_export_backend_combo"):
-                    answer = QMessageBox.question(
-                        self,
-                        "Use CPU export backend?",
-                        "The CUDA export backend failed.\n\n"
                         "Switch the Export backend to CPU for the next export attempt?\n"
                         "The failed export is not restarted automatically.",
                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -22013,7 +21131,6 @@ class MainWindow(QMainWindow):
                 pass
         self.stop_decode_worker()
         self.stop_mpv_gl_player()
-        self.stop_native_player()
         if self.cap is not None:
             self.cap.release()
             self.cap = None
