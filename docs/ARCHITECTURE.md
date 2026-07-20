@@ -11,13 +11,15 @@ AnnotationReviewer GUI
 DetectionWorker
 ```
 
-The GUI owns video review, annotation display/editing, manual-track matching, CSV operations and export orchestration. `DetectionWorker` owns PyTorch, Ultralytics YOLO, tracking, SciPy/scikit-image processing and device selection. This boundary keeps PyTorch out of the interactive process and isolates inference failures.
+The GUI owns video review, annotation display/editing, manual-track matching, CSV operations and export orchestration. `DetectionWorker` owns PyTorch, Ultralytics YOLO, tracking, SciPy/scikit-image processing and accelerator selection.
+
+This boundary keeps the GUI package smaller and isolates model-loading or accelerator failures from the interactive process.
 
 ## Video backends
 
 ### mpv_gl
 
-`libmpv` decodes video and renders into the Qt OpenGL context. The annotation renderer draws retained OpenGL primitives over the video surface. Windows releases bundle a pinned generic x86-64 `mpv-dev` package and set `playback/libmpv_path` automatically.
+`libmpv` decodes video and renders into the Qt OpenGL context. The annotation renderer draws OpenGL primitives over the retained video surface. Windows releases bundle a pinned generic x86-64 `mpv-dev` package and set `playback/libmpv_path` automatically.
 
 ### cpu_frames
 
@@ -26,31 +28,31 @@ Decoded frames are transferred into application memory. The decoder can be:
 - external FFmpeg;
 - OpenCV `VideoCapture` as a fallback.
 
-This path feeds Qt/OpenCV raster display and export processing without requiring libmpv.
+This path can feed Qt/OpenCV raster display and export processing without requiring libmpv.
 
-The former external `mpv.exe`/named-pipe/window-embedding `mpv_native` implementation has been removed, including its UI and runtime paths.
+### mpv_native
 
-## OpenCV
-
-Both packaging environments install `opencv-python-headless` on Windows, macOS and Linux. The GUI uses it for video-frame fallback, color conversion, geometry transforms and CPU raster work; the worker uses it during decoding and analysis. Qt supplies the application windows, so OpenCV highgui functions are neither required nor packaged.
+The historical external `mpv.exe` window-embedding implementation remains legacy code only and is not exposed as a supported release mode.
 
 ## Annotation rendering
 
 ### OpenGL
 
-The preferred preview path. Boxes, trails, text and other primitives are submitted to the retained OpenGL renderer. It does not require PyTorch.
+The preferred preview path. Boxes, trails, text and other primitives are submitted to the OpenGL renderer. It does not require PyTorch CUDA.
 
 ### Qt/OpenCV CPU
 
 The stable fallback. Overlay pixels and geometry are generated in CPU memory and displayed through Qt raster facilities.
 
-The former GUI PyTorch/OpenCV-CUDA raster compositor has been removed from the source, together with its settings controls and compatibility shim. CUDA in a Windows CUDA release refers only to `DetectionWorker`.
+### Legacy CUDA raster routines
+
+Some source-level routines remain for historical compatibility, but the packaged GUI deliberately excludes PyTorch. They are not exposed as a supported mode. CUDA in the Windows CUDA release refers to the external DetectionWorker.
 
 ## Detection devices
 
-- Windows CUDA worker: CUDA when available, with CPU fallback supported by the same PyTorch build.
+- Windows CUDA worker: CUDA when available, CPU fallback supported by the same PyTorch build.
 - Windows CPU worker: CPU-only PyTorch package.
-- Apple Silicon worker: MPS when available, otherwise CPU.
+- Apple Silicon worker: MPS when supported, otherwise CPU.
 - Intel macOS worker: legacy PyTorch 2.2.2 CPU stack.
 - Linux worker: CPU in the current workflow.
 
@@ -66,15 +68,16 @@ settings.macos.ini
 settings.linux.ini
 ```
 
-The build copies one template as the active `settings.ini`. Runtime paths are resolved relative to the release root unless an absolute path is supplied. The retired `overlay_render_mode`, `gpu_overlay`, `gpu_allow_tf32`, `gpu_trail_raster`, `gpu_geometry_primitives`, `gpu_canvas_warp`, `gpu_layer_cache_limit`, and `playback/mpv_path` keys may remain in user templates but are ignored. The legacy-named `overlay_gpu_text`, `overlay_gpu_geometry`, and `overlay_gpu_trail` keys are still active; they now control retained OpenGL sublayers and do not imply PyTorch/CUDA.
+The build copies one template as the active `settings.ini`. Runtime paths are resolved relative to the release root unless an absolute path is supplied.
 
-Active external-path keys include:
+Important external-path keys:
 
 ```text
 detection/worker_path
 detection/model_path
 decoder/ffmpeg_path
 decoder/ffprobe_path
+playback/mpv_path
 playback/libmpv_path
 export/ffmpeg_path
 ```

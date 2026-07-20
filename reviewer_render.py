@@ -6,6 +6,7 @@ import queue
 import shutil
 import subprocess
 import threading
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -16,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 from reviewer_core import display_track_id, safe_float, safe_int
+from gpu_overlay_engine import global_gpu_overlay_engine
 from gl_export_renderer import (
     OffscreenFrameRequest,
     OffscreenGlCompositor,
@@ -33,14 +35,35 @@ PROJECT_DIR = Path(__file__).resolve().parent
 
 MANUAL_OVERLAY_LABELS = True
 TRAIL_ALPHA_BUCKET_STEP = 16
+_GPU_LAYER_CACHE_LIMIT_DEFAULT = safe_int(os.environ.get("ANNOTATION_REVIEWER_GPU_LAYER_CACHE_LIMIT", "32"), 32)
+if _GPU_LAYER_CACHE_LIMIT_DEFAULT is None:
+    _GPU_LAYER_CACHE_LIMIT_DEFAULT = 32
+GPU_LAYER_TENSOR_CACHE_LIMIT = max(0, min(512, int(_GPU_LAYER_CACHE_LIMIT_DEFAULT)))
+_GPU_LAYER_TENSOR_CACHE: "OrderedDict[tuple[Any, ...], tuple[Any, Any]]" = OrderedDict()
+_GPU_LAYER_TENSOR_CACHE_LOCK = threading.Lock()
+
 
 def set_trail_alpha_bucket_step(step: Any) -> None:
-    """Set trail alpha quantization used by CPU layer renderer."""
+    """Set trail alpha quantization used by CPU/GPU layer renderers."""
     global TRAIL_ALPHA_BUCKET_STEP
     TRAIL_ALPHA_BUCKET_STEP = max(1, min(64, safe_int(step, 16) or 16))
     os.environ["ANNOTATION_REVIEWER_TRAIL_ALPHA_BUCKET_STEP"] = str(TRAIL_ALPHA_BUCKET_STEP)
 
 
+def set_gpu_layer_tensor_cache_limit(limit: Any) -> None:
+    """Limit cached CUDA overlay/mask tensors for pre-rasterized layers."""
+    global GPU_LAYER_TENSOR_CACHE_LIMIT
+    parsed = safe_int(limit, 32)
+    if parsed is None:
+        parsed = 32
+    GPU_LAYER_TENSOR_CACHE_LIMIT = max(0, min(512, int(parsed)))
+    if GPU_LAYER_TENSOR_CACHE_LIMIT <= 0:
+        with _GPU_LAYER_TENSOR_CACHE_LOCK:
+            _GPU_LAYER_TENSOR_CACHE.clear()
+        return
+    with _GPU_LAYER_TENSOR_CACHE_LOCK:
+        while len(_GPU_LAYER_TENSOR_CACHE) > GPU_LAYER_TENSOR_CACHE_LIMIT:
+            _GPU_LAYER_TENSOR_CACHE.popitem(last=False)
 
 
 def _hidden_subprocess_kwargs() -> dict[str, Any]:
@@ -59,6 +82,16 @@ def _hidden_subprocess_kwargs() -> dict[str, Any]:
     return kwargs
 
 
+def _configure_torch_cuda_runtime(torch_mod: Any) -> None:
+    allow_tf32 = str(os.environ.get("ANNOTATION_REVIEWER_ALLOW_TF32", "1")).strip().lower() not in {"0", "false", "no", "off"}
+    try:
+        torch_mod.backends.cuda.matmul.allow_tf32 = allow_tf32
+        torch_mod.backends.cudnn.allow_tf32 = allow_tf32
+        if allow_tf32:
+            torch_mod.backends.cudnn.benchmark = True
+            torch_mod.set_float32_matmul_precision("high")
+    except Exception:
+        pass
 
 
 def _text_value(value: Any) -> str:
@@ -807,8 +840,8 @@ def _styled_line_fragments(
 ) -> list[tuple[tuple[float, float], tuple[float, float], float, bool]]:
     """Return solid line/circle fragments approximating the supported trail styles.
 
-    The CPU renderer delegates styling to OpenCV. This helper produces line capsules
-    and dot circles while
+    The CPU renderer delegates the styling to OpenCV. The CUDA raster path needs
+    explicit primitives, so this produces line capsules and dot circles while
     preserving the same high-level spacing choices as `_draw_cv_line_styled`.
     """
     style = str(style or "solid").lower()
@@ -1113,6 +1146,7 @@ def prepare_simple_trail_overlays(options: dict[str, Any] | None, width: int, he
     simple_cache: dict[str, dict[str, Any]] = {}
     id_colors = prepared.get("id_colors", {})
     manual_colors = prepared.get("manual_colors", {}) or {}
+    use_gpu_raster = bool(prepared.get("gpu_rasterize", False))
     render_workers = max(1, safe_int(prepared.get("render_workers"), 1) or 1)
     for mode in ["before", "after"]:
         mode_options = dict(prepared.get(mode, {}))
@@ -1181,6 +1215,7 @@ def prepare_simple_trail_overlays(options: dict[str, Any] | None, width: int, he
             (int(height), int(width), 3),
             simple_segments,
             workers=render_workers,
+            use_gpu_raster=use_gpu_raster,
         )
         if layers:
             simple_cache[mode] = {"layers": layers}
@@ -1188,13 +1223,136 @@ def prepare_simple_trail_overlays(options: dict[str, Any] | None, width: int, he
     return prepared
 
 
+def _cuda_blend_masked_overlay(frame: np.ndarray, overlay: np.ndarray, mask: np.ndarray, alpha: float) -> None:
+    try:
+        import torch
+        _configure_torch_cuda_runtime(torch)
+        if torch.cuda.is_available():
+            device = torch.device("cuda:0")
+            with torch.inference_mode():
+                frame_t = torch.as_tensor(frame, device=device, dtype=torch.float32)
+                overlay_t = torch.as_tensor(overlay, device=device, dtype=torch.float32)
+                mask_alpha_t = torch.as_tensor(mask, device=device, dtype=torch.float32).div_(255.0).mul_(float(max(0.0, min(1.0, alpha))))
+                out_t = overlay_t.mul(mask_alpha_t.unsqueeze(-1)).add(frame_t.mul(1.0 - mask_alpha_t.unsqueeze(-1)))
+                frame[:] = out_t.clamp_(0, 255).to(torch.uint8).cpu().numpy()
+                return
+    except Exception:
+        pass
+    cuda = getattr(cv2, "cuda", None)
+    cv2_error = ""
+    if cuda is not None and hasattr(cv2, "cuda_GpuMat"):
+        try:
+            device_count = int(cuda.getCudaEnabledDeviceCount())
+            if device_count > 0 and hasattr(cuda, "addWeighted"):
+                gpu_frame = cv2.cuda_GpuMat()
+                gpu_overlay = cv2.cuda_GpuMat()
+                gpu_mask = cv2.cuda_GpuMat()
+                gpu_frame.upload(frame)
+                gpu_overlay.upload(overlay)
+                gpu_mask.upload(mask)
+                blended = cuda.addWeighted(gpu_overlay, float(alpha), gpu_frame, 1.0 - float(alpha), 0.0)
+                blended.copyTo(gpu_frame, gpu_mask)
+                frame[:] = gpu_frame.download()
+                return
+            cv2_error = f"OpenCV CUDA unavailable for blending: devices={device_count}, addWeighted={hasattr(cuda, 'addWeighted')}"
+        except Exception as exc:
+            cv2_error = f"OpenCV CUDA blending failed: {exc}"
+    else:
+        cv2_error = "OpenCV CUDA API is unavailable."
+
+    try:
+        import torch
+    except Exception as exc:
+        raise RuntimeError(f"GPU overlay requested, but neither OpenCV CUDA nor PyTorch CUDA is usable. {cv2_error}; torch import failed: {exc}") from exc
+    try:
+        _configure_torch_cuda_runtime(torch)
+        if not torch.cuda.is_available():
+            raise RuntimeError("torch.cuda.is_available() is false")
+        device = torch.device("cuda:0")
+        frame_t = torch.as_tensor(frame, device=device, dtype=torch.float32)
+        overlay_t = torch.as_tensor(overlay, device=device, dtype=torch.float32)
+        mask_alpha_t = torch.as_tensor(mask, device=device, dtype=torch.float32).div_(255.0).mul_(float(max(0.0, min(1.0, alpha))))
+        out_t = overlay_t.mul(mask_alpha_t.unsqueeze(-1)).add(frame_t.mul(1.0 - mask_alpha_t.unsqueeze(-1)))
+        frame[:] = out_t.clamp_(0, 255).to(torch.uint8).cpu().numpy()
+    except Exception as exc:
+        raise RuntimeError(f"GPU overlay blending failed. {cv2_error}; PyTorch CUDA failed: {exc}") from exc
 
 
+def _torch_cuda_blend_layer_batch(frame: np.ndarray, entries: list[tuple[np.ndarray, np.ndarray, float]]) -> None:
+    """Blend many overlay/mask layers with one base-frame upload and one download."""
+    try:
+        import torch
+    except Exception as exc:
+        raise RuntimeError(f"PyTorch import failed: {exc}") from exc
+    _configure_torch_cuda_runtime(torch)
+    if not torch.cuda.is_available():
+        raise RuntimeError("torch.cuda.is_available() is false")
+    valid_entries: list[tuple[np.ndarray, np.ndarray, float]] = []
+    for overlay, mask, alpha in entries:
+        if overlay is None or mask is None:
+            continue
+        if overlay.shape[:2] != frame.shape[:2] or mask.shape[:2] != frame.shape[:2]:
+            continue
+        alpha_clamped = float(max(0.0, min(1.0, alpha)))
+        if alpha_clamped <= 0.0 or not np.any(mask):
+            continue
+        valid_entries.append((np.ascontiguousarray(overlay), np.ascontiguousarray(mask), alpha_clamped))
+    if not valid_entries:
+        return
+    device = torch.device("cuda:0")
+
+    def layer_cache_key(overlay_np: np.ndarray, mask_np: np.ndarray, alpha: float) -> tuple[Any, ...]:
+        overlay_ptr = int(overlay_np.__array_interface__.get("data", (0,))[0])
+        mask_ptr = int(mask_np.__array_interface__.get("data", (0,))[0])
+        return (
+            overlay_ptr,
+            mask_ptr,
+            tuple(overlay_np.shape),
+            tuple(mask_np.shape),
+            str(overlay_np.dtype),
+            str(mask_np.dtype),
+            int(round(float(alpha) * 255.0)),
+        )
+
+    def gpu_layer_tensors(overlay_np: np.ndarray, mask_np: np.ndarray, alpha: float) -> tuple[Any, Any]:
+        if GPU_LAYER_TENSOR_CACHE_LIMIT <= 0:
+            overlay_t = torch.from_numpy(overlay_np).to(device=device, dtype=torch.float32)
+            mask_alpha_t = torch.from_numpy(mask_np).to(device=device, dtype=torch.float32).div_(255.0).mul_(alpha)
+            return overlay_t, mask_alpha_t
+        key = layer_cache_key(overlay_np, mask_np, alpha)
+        with _GPU_LAYER_TENSOR_CACHE_LOCK:
+            cached = _GPU_LAYER_TENSOR_CACHE.get(key)
+            if cached is not None:
+                _GPU_LAYER_TENSOR_CACHE.move_to_end(key)
+                return cached
+        overlay_t = torch.from_numpy(overlay_np).to(device=device, dtype=torch.float32)
+        mask_alpha_t = torch.from_numpy(mask_np).to(device=device, dtype=torch.float32).div_(255.0).mul_(alpha)
+        with _GPU_LAYER_TENSOR_CACHE_LOCK:
+            cached = _GPU_LAYER_TENSOR_CACHE.get(key)
+            if cached is not None:
+                _GPU_LAYER_TENSOR_CACHE.move_to_end(key)
+                return cached
+            _GPU_LAYER_TENSOR_CACHE[key] = (overlay_t, mask_alpha_t)
+            while len(_GPU_LAYER_TENSOR_CACHE) > GPU_LAYER_TENSOR_CACHE_LIMIT:
+                _GPU_LAYER_TENSOR_CACHE.popitem(last=False)
+        return overlay_t, mask_alpha_t
+
+    try:
+        with torch.inference_mode():
+            frame_t = torch.from_numpy(np.ascontiguousarray(frame)).to(device=device, dtype=torch.float32)
+            for overlay_np, mask_np, alpha in valid_entries:
+                overlay_t, mask_alpha_t = gpu_layer_tensors(overlay_np, mask_np, alpha)
+                frame_t = overlay_t.mul(mask_alpha_t.unsqueeze(-1)).add(frame_t.mul(1.0 - mask_alpha_t.unsqueeze(-1)))
+            frame[:] = frame_t.clamp_(0, 255).to(dtype=torch.uint8).cpu().numpy()
+    except Exception as exc:
+        raise RuntimeError(f"batched PyTorch CUDA overlay blending failed: {exc}") from exc
 
 
-def _blend_masked_overlay(frame: np.ndarray, overlay: np.ndarray, mask: np.ndarray, alpha: float) -> None:
-    """Blend an overlay into a BGR frame on the CPU."""
+def _blend_masked_overlay(frame: np.ndarray, overlay: np.ndarray, mask: np.ndarray, alpha: float, *, use_gpu: bool = False) -> None:
     if overlay.shape[:2] != frame.shape[:2] or mask.shape[:2] != frame.shape[:2]:
+        return
+    if use_gpu:
+        _cuda_blend_masked_overlay(frame, overlay, mask, alpha)
         return
     alpha_mask = (mask.astype(np.float32) / 255.0) * float(max(0.0, min(1.0, alpha)))
     if alpha_mask.max() <= 0:
@@ -1204,6 +1362,32 @@ def _blend_masked_overlay(frame: np.ndarray, overlay: np.ndarray, mask: np.ndarr
     frame[:] = np.clip(overlay_float * alpha_mask[..., None] + frame_float * (1.0 - alpha_mask[..., None]), 0, 255).astype(np.uint8)
 
 
+def _blend_gpu_layer_entries(frame: np.ndarray, entries: list[tuple[np.ndarray, np.ndarray, float]]) -> None:
+    valid_entries: list[tuple[np.ndarray, np.ndarray, float]] = []
+    for overlay, mask, alpha in entries:
+        if overlay is None or mask is None:
+            continue
+        if overlay.shape[:2] != frame.shape[:2] or mask.shape[:2] != frame.shape[:2]:
+            continue
+        alpha_clamped = float(max(0.0, min(1.0, alpha)))
+        if alpha_clamped <= 0.0 or not np.any(mask):
+            continue
+        valid_entries.append((overlay, mask, alpha_clamped))
+    if not valid_entries:
+        return
+    try:
+        _torch_cuda_blend_layer_batch(frame, valid_entries)
+        return
+    except RuntimeError as batch_exc:
+        try:
+            for overlay, mask, alpha in valid_entries:
+                _cuda_blend_masked_overlay(frame, overlay, mask, alpha)
+            return
+        except RuntimeError as per_layer_exc:
+            raise RuntimeError(
+                f"GPU overlay requested, but batched and per-layer GPU blending both failed. "
+                f"Batch error: {batch_exc}; per-layer error: {per_layer_exc}"
+            ) from per_layer_exc
 
 
 def _trail_layer(
@@ -1242,10 +1426,17 @@ def _draw_trail_line_layer(
     _draw_cv_line_styled(mask, p1, p2, 255, thickness, style)
 
 
-def _blend_trail_layers(frame: np.ndarray, layers: dict[int, dict[str, np.ndarray]]) -> None:
+def _blend_trail_layers(frame: np.ndarray, layers: dict[int, dict[str, np.ndarray]], *, use_gpu: bool = False) -> None:
+    if use_gpu:
+        entries: list[tuple[np.ndarray, np.ndarray, float]] = []
+        for alpha_key in sorted(layers):
+            entry = layers[alpha_key]
+            entries.append((entry["overlay"], entry["mask"], float(alpha_key) / 255.0))
+        _blend_gpu_layer_entries(frame, entries)
+        return
     for alpha_key in sorted(layers):
         entry = layers[alpha_key]
-        _blend_masked_overlay(frame, entry["overlay"], entry["mask"], float(alpha_key) / 255.0)
+        _blend_masked_overlay(frame, entry["overlay"], entry["mask"], float(alpha_key) / 255.0, use_gpu=use_gpu)
 
 
 def _rasterize_vector_trails_to_layer_dict(
@@ -1290,8 +1481,214 @@ def _rasterize_vector_trails_to_layer_dict(
     return layers
 
 
+def _rasterize_vector_trails_to_layers_torch_cuda(
+    frame_shape: tuple[int, ...],
+    trails: list[dict[str, Any]] | None,
+) -> list[tuple[np.ndarray, np.ndarray, float]]:
+    if not trails:
+        return []
+    try:
+        import torch
+    except Exception as exc:
+        raise RuntimeError(f"PyTorch is required for GPU trail rasterization: {exc}") from exc
+    _configure_torch_cuda_runtime(torch)
+    if not torch.cuda.is_available():
+        raise RuntimeError("PyTorch CUDA is not available for GPU trail rasterization.")
+    h = int(frame_shape[0])
+    w = int(frame_shape[1])
+    if h <= 0 or w <= 0:
+        return []
+    device = torch.device("cuda:0")
+    layer_map: dict[int, dict[str, Any]] = {}
+    with torch.inference_mode():
+        for segment in trails:
+            alpha_key = _trail_alpha_key_for_segment(segment)
+            if alpha_key is None:
+                continue
+            points = segment.get("points", [])
+            if not isinstance(points, (list, tuple)) or len(points) < 2:
+                continue
+            thickness = max(0, int(round(safe_float(segment.get("thickness"), 1.0))))
+            if thickness <= 0:
+                continue
+            style = str(segment.get("style") or ("dot" if bool(segment.get("dotted", False)) else "solid")).strip().lower()
+            color_bgr = _rgb_to_bgr(segment.get("color", (255, 255, 0)))
+            layer = layer_map.get(alpha_key)
+            if layer is None:
+                layer = {
+                    "overlay": torch.zeros((h, w, 3), device=device, dtype=torch.uint8),
+                    "mask": torch.zeros((h, w), device=device, dtype=torch.uint8),
+                }
+                layer_map[alpha_key] = layer
+            overlay_t = layer["overlay"]
+            mask_t = layer["mask"]
+            color_t = torch.tensor([int(color_bgr[0]), int(color_bgr[1]), int(color_bgr[2])], device=device, dtype=torch.uint8)
+            for left, right in zip(points[:-1], points[1:]):
+                if not isinstance(left, (tuple, list)) or not isinstance(right, (tuple, list)) or len(left) < 2 or len(right) < 2:
+                    continue
+                x1 = safe_float(left[0], math.nan)
+                y1 = safe_float(left[1], math.nan)
+                x2 = safe_float(right[0], math.nan)
+                y2 = safe_float(right[1], math.nan)
+                if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+                    continue
+                for a, b, radius, is_circle in _styled_line_fragments(
+                    (int(round(x1)), int(round(y1))),
+                    (int(round(x2)), int(round(y2))),
+                    thickness,
+                    style,
+                ):
+                    ax, ay = float(a[0]), float(a[1])
+                    bx, by = float(b[0]), float(b[1])
+                    pad = max(2.0, float(radius) + 2.0)
+                    x_min = max(0, int(math.floor(min(ax, bx) - pad)))
+                    x_max = min(w - 1, int(math.ceil(max(ax, bx) + pad)))
+                    y_min = max(0, int(math.floor(min(ay, by) - pad)))
+                    y_max = min(h - 1, int(math.ceil(max(ay, by) + pad)))
+                    if x_min > x_max or y_min > y_max:
+                        continue
+                    yy = torch.arange(y_min, y_max + 1, device=device, dtype=torch.float32).view(-1, 1)
+                    xx = torch.arange(x_min, x_max + 1, device=device, dtype=torch.float32).view(1, -1)
+                    if is_circle or (abs(ax - bx) < 1e-6 and abs(ay - by) < 1e-6):
+                        dist = torch.sqrt((xx - ax).pow(2) + (yy - ay).pow(2))
+                    else:
+                        vx = bx - ax
+                        vy = by - ay
+                        denom = max(vx * vx + vy * vy, 1e-6)
+                        proj = ((xx - ax) * vx + (yy - ay) * vy) / denom
+                        proj = torch.clamp(proj, 0.0, 1.0)
+                        cx = ax + proj * vx
+                        cy = ay + proj * vy
+                        dist = torch.sqrt((xx - cx).pow(2) + (yy - cy).pow(2))
+                    coverage = torch.clamp(float(radius) + 0.75 - dist, 0.0, 1.0)
+                    patch_mask = torch.round(coverage * 255.0).to(torch.uint8)
+                    write = patch_mask > 0
+                    if not bool(write.any()):
+                        continue
+                    mask_patch = mask_t[y_min : y_max + 1, x_min : x_max + 1]
+                    overlay_patch = overlay_t[y_min : y_max + 1, x_min : x_max + 1]
+                    mask_patch[write] = torch.maximum(mask_patch[write], patch_mask[write])
+                    overlay_patch[write] = color_t
+        torch.cuda.synchronize(device)
+        return [
+            (entry["overlay"].cpu().numpy(), entry["mask"].cpu().numpy(), float(alpha_key) / 255.0)
+            for alpha_key, entry in sorted(layer_map.items())
+        ]
 
 
+def _torch_cuda_apply_vector_trails_to_frame(
+    frame: np.ndarray,
+    trails: list[dict[str, Any]] | None,
+) -> None:
+    """Rasterize and blend vector trails on CUDA with one frame upload/download.
+
+    This is the hot path for dynamic preview/export trails. The older helper
+    returns CPU overlay layers so static simple trails can be cached. Dynamic
+    trails change every frame, so returning layers just forces an unnecessary
+    GPU -> CPU -> GPU round trip.
+    """
+    if not trails:
+        return
+    try:
+        import torch
+    except Exception as exc:
+        raise RuntimeError(f"PyTorch is required for direct GPU trail rendering: {exc}") from exc
+    _configure_torch_cuda_runtime(torch)
+    if not torch.cuda.is_available():
+        raise RuntimeError("PyTorch CUDA is not available for direct GPU trail rendering.")
+    h = int(frame.shape[0])
+    w = int(frame.shape[1])
+    if h <= 0 or w <= 0:
+        return
+    device = torch.device("cuda:0")
+    layer_map: dict[int, dict[str, Any]] = {}
+    try:
+        with torch.inference_mode():
+            for segment in trails:
+                alpha_key = _trail_alpha_key_for_segment(segment)
+                if alpha_key is None:
+                    continue
+                points = segment.get("points", [])
+                if not isinstance(points, (list, tuple)) or len(points) < 2:
+                    continue
+                thickness = max(0, int(round(safe_float(segment.get("thickness"), 1.0))))
+                if thickness <= 0:
+                    continue
+                style = str(segment.get("style") or ("dot" if bool(segment.get("dotted", False)) else "solid")).strip().lower()
+                color_bgr = _rgb_to_bgr(segment.get("color", (255, 255, 0)))
+                layer = layer_map.get(alpha_key)
+                if layer is None:
+                    layer = {
+                        "overlay": torch.zeros((h, w, 3), device=device, dtype=torch.uint8),
+                        "mask": torch.zeros((h, w), device=device, dtype=torch.uint8),
+                    }
+                    layer_map[alpha_key] = layer
+                overlay_t = layer["overlay"]
+                mask_t = layer["mask"]
+                color_t = torch.tensor([int(color_bgr[0]), int(color_bgr[1]), int(color_bgr[2])], device=device, dtype=torch.uint8)
+                for left, right in zip(points[:-1], points[1:]):
+                    if not isinstance(left, (tuple, list)) or not isinstance(right, (tuple, list)) or len(left) < 2 or len(right) < 2:
+                        continue
+                    x1 = safe_float(left[0], math.nan)
+                    y1 = safe_float(left[1], math.nan)
+                    x2 = safe_float(right[0], math.nan)
+                    y2 = safe_float(right[1], math.nan)
+                    if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+                        continue
+                    for a, b, radius, is_circle in _styled_line_fragments(
+                        (int(round(x1)), int(round(y1))),
+                        (int(round(x2)), int(round(y2))),
+                        thickness,
+                        style,
+                    ):
+                        ax, ay = float(a[0]), float(a[1])
+                        bx, by = float(b[0]), float(b[1])
+                        pad = max(2.0, float(radius) + 2.0)
+                        x_min = max(0, int(math.floor(min(ax, bx) - pad)))
+                        x_max = min(w - 1, int(math.ceil(max(ax, bx) + pad)))
+                        y_min = max(0, int(math.floor(min(ay, by) - pad)))
+                        y_max = min(h - 1, int(math.ceil(max(ay, by) + pad)))
+                        if x_min > x_max or y_min > y_max:
+                            continue
+                        yy = torch.arange(y_min, y_max + 1, device=device, dtype=torch.float32).view(-1, 1)
+                        xx = torch.arange(x_min, x_max + 1, device=device, dtype=torch.float32).view(1, -1)
+                        if is_circle or (abs(ax - bx) < 1e-6 and abs(ay - by) < 1e-6):
+                            dist = torch.sqrt((xx - ax).pow(2) + (yy - ay).pow(2))
+                        else:
+                            vx = bx - ax
+                            vy = by - ay
+                            denom = max(vx * vx + vy * vy, 1e-6)
+                            proj = ((xx - ax) * vx + (yy - ay) * vy) / denom
+                            proj = torch.clamp(proj, 0.0, 1.0)
+                            cx = ax + proj * vx
+                            cy = ay + proj * vy
+                            dist = torch.sqrt((xx - cx).pow(2) + (yy - cy).pow(2))
+                        coverage = torch.clamp(float(radius) + 0.75 - dist, 0.0, 1.0)
+                        patch_mask = torch.round(coverage * 255.0).to(torch.uint8)
+                        write = patch_mask > 0
+                        if not bool(write.any()):
+                            continue
+                        mask_patch = mask_t[y_min : y_max + 1, x_min : x_max + 1]
+                        overlay_patch = overlay_t[y_min : y_max + 1, x_min : x_max + 1]
+                        mask_patch[write] = torch.maximum(mask_patch[write], patch_mask[write])
+                        overlay_patch[write] = color_t
+
+            if not layer_map:
+                return
+            frame_t = torch.from_numpy(np.ascontiguousarray(frame)).to(device=device, dtype=torch.float32)
+            for alpha_key, entry in sorted(layer_map.items()):
+                alpha = float(alpha_key) / 255.0
+                if alpha <= 0.0:
+                    continue
+                mask_alpha_t = entry["mask"].to(dtype=torch.float32).div_(255.0).mul_(alpha)
+                if not bool((mask_alpha_t > 0).any()):
+                    continue
+                overlay_f = entry["overlay"].to(dtype=torch.float32)
+                frame_t = overlay_f.mul(mask_alpha_t.unsqueeze(-1)).add(frame_t.mul(1.0 - mask_alpha_t.unsqueeze(-1)))
+            frame[:] = frame_t.clamp_(0, 255).to(dtype=torch.uint8).cpu().numpy()
+            torch.cuda.synchronize(device)
+    except Exception as exc:
+        raise RuntimeError(f"direct PyTorch CUDA trail rendering failed: {exc}") from exc
 
 
 def _trail_alpha_key_for_segment(segment: dict[str, Any]) -> int | None:
@@ -1335,14 +1732,26 @@ def rasterize_vector_trails_to_layers(
     trails: list[dict[str, Any]] | None,
     *,
     workers: int = 1,
+    use_gpu_raster: bool = False,
 ) -> list[tuple[np.ndarray, np.ndarray, float]]:
-    """Rasterize vector trail segments into reusable CPU overlay layers."""
+    """Rasterize vector trail segments into reusable overlay/mask/alpha layers.
+
+    This intentionally keeps line drawing separate from blending. Drawing long
+    tracks is the expensive CPU part; once the layer is built, preview/export
+    can reuse it and blend on GPU or CPU without rebuilding the geometry.
+    """
     if not trails:
         return []
+    if use_gpu_raster:
+        return _rasterize_vector_trails_to_layers_torch_cuda(frame_shape, trails)
     worker_count = max(1, min(int(workers or 1), len(trails)))
     if worker_count <= 1 or len(trails) < 4:
         layers = _rasterize_vector_trails_to_layer_dict(frame_shape, trails)
     else:
+        # Keep drawing order deterministic within each alpha layer. Arbitrary
+        # chunking changes overlap order for semi-transparent trails; alpha-layer
+        # groups let independent layers rasterize in parallel without changing
+        # the final compositing model.
         alpha_groups: dict[int, list[dict[str, Any]]] = {}
         for segment in trails:
             alpha_key = _trail_alpha_key_for_segment(segment)
@@ -1355,21 +1764,28 @@ def rasterize_vector_trails_to_layers(
         else:
             with ThreadPoolExecutor(max_workers=min(worker_count, len(groups)), thread_name_prefix="trail-raster") as executor:
                 layers = _merge_trail_layer_dicts(list(executor.map(lambda group: _rasterize_vector_trails_to_layer_dict(frame_shape, group), groups)))
-    return [(entry["overlay"], entry["mask"], float(alpha_key) / 255.0) for alpha_key, entry in sorted(layers.items())]
+    return [
+        (entry["overlay"], entry["mask"], float(alpha_key) / 255.0)
+        for alpha_key, entry in sorted(layers.items())
+    ]
 
 
 def blend_overlay_layers_on_frame(
     frame_bgr: np.ndarray,
     layers: list[tuple[np.ndarray, np.ndarray, float]] | None,
     *,
+    use_gpu: bool = False,
     copy: bool = False,
 ) -> np.ndarray:
-    """Blend pre-rasterized overlay layers into a BGR frame on the CPU."""
+    """Blend pre-rasterized overlay layers into a BGR frame."""
     out = frame_bgr.copy() if copy else frame_bgr
     if not layers:
         return out
+    if use_gpu:
+        _blend_gpu_layer_entries(out, list(layers))
+        return out
     for overlay, mask, alpha in layers:
-        _blend_masked_overlay(out, overlay, mask, alpha)
+        _blend_masked_overlay(out, overlay, mask, alpha, use_gpu=False)
     return out
 
 
@@ -1471,20 +1887,129 @@ def _append_marker_primitive(
         _append_line_primitive(primitives, (cx, cy - half), (cx, cy + half), color, thickness, alpha=alpha)
 
 
+def _torch_cuda_apply_overlay_primitives(frame: np.ndarray, primitives: list[dict[str, Any]]) -> None:
+    if not primitives:
+        return
+    try:
+        global_gpu_overlay_engine().draw_primitives_on_frame(frame, primitives)
+        return
+    except Exception:
+        # Keep the older per-primitive CUDA path as a compatibility fallback for
+        # torch versions without the newer scatter-heavy implementation.
+        pass
+    try:
+        import torch
+    except Exception as exc:
+        raise RuntimeError(f"PyTorch is required for GPU primitive overlay: {exc}") from exc
+    _configure_torch_cuda_runtime(torch)
+    if not torch.cuda.is_available():
+        raise RuntimeError("PyTorch CUDA is not available for GPU primitive overlay.")
+    if frame.ndim != 3 or frame.shape[2] != 3:
+        raise RuntimeError("GPU primitive overlay expects a BGR uint8 image.")
+    h = int(frame.shape[0])
+    w = int(frame.shape[1])
+    if h <= 0 or w <= 0:
+        return
+    device = torch.device("cuda:0")
+    with torch.inference_mode():
+        frame_t = torch.from_numpy(np.ascontiguousarray(frame)).to(device=device, dtype=torch.float32)
+
+        def blend_patch(x_min: int, x_max: int, y_min: int, y_max: int, coverage: Any, color: tuple[int, int, int], alpha: float) -> None:
+            if x_min > x_max or y_min > y_max:
+                return
+            alpha_value = float(max(0.0, min(1.0, alpha)))
+            if alpha_value <= 0.0:
+                return
+            patch_alpha = coverage.clamp_(0.0, 1.0).mul_(alpha_value)
+            if not bool((patch_alpha > 0).any()):
+                return
+            color_t = torch.tensor([int(color[0]), int(color[1]), int(color[2])], device=device, dtype=torch.float32)
+            patch = frame_t[y_min : y_max + 1, x_min : x_max + 1, :]
+            patch.mul_(1.0 - patch_alpha.unsqueeze(-1)).add_(color_t.view(1, 1, 3).mul(patch_alpha.unsqueeze(-1)))
+
+        for primitive in primitives:
+            kind = str(primitive.get("type", "")).lower()
+            color = _primitive_color_bgr(primitive.get("color"), default=(255, 255, 0))
+            alpha = safe_float(primitive.get("alpha"), 1.0)
+            if alpha > 1.0:
+                alpha = alpha / 255.0
+            if kind == "line":
+                p1 = primitive.get("p1", (0, 0))
+                p2 = primitive.get("p2", (0, 0))
+                ax = safe_float(p1[0] if isinstance(p1, (tuple, list)) and len(p1) >= 2 else 0.0, 0.0)
+                ay = safe_float(p1[1] if isinstance(p1, (tuple, list)) and len(p1) >= 2 else 0.0, 0.0)
+                bx = safe_float(p2[0] if isinstance(p2, (tuple, list)) and len(p2) >= 2 else 0.0, 0.0)
+                by = safe_float(p2[1] if isinstance(p2, (tuple, list)) and len(p2) >= 2 else 0.0, 0.0)
+                thickness = max(1.0, safe_float(primitive.get("thickness"), 1.0))
+                radius = max(0.5, thickness / 2.0)
+                pad = radius + 2.0
+                x_min = max(0, int(math.floor(min(ax, bx) - pad)))
+                x_max = min(w - 1, int(math.ceil(max(ax, bx) + pad)))
+                y_min = max(0, int(math.floor(min(ay, by) - pad)))
+                y_max = min(h - 1, int(math.ceil(max(ay, by) + pad)))
+                if x_min > x_max or y_min > y_max:
+                    continue
+                yy = torch.arange(y_min, y_max + 1, device=device, dtype=torch.float32).view(-1, 1)
+                xx = torch.arange(x_min, x_max + 1, device=device, dtype=torch.float32).view(1, -1)
+                vx = bx - ax
+                vy = by - ay
+                denom = max(vx * vx + vy * vy, 1.0e-6)
+                proj = ((xx - ax) * vx + (yy - ay) * vy) / denom
+                proj = torch.clamp(proj, 0.0, 1.0)
+                cx = ax + proj * vx
+                cy = ay + proj * vy
+                dist = torch.sqrt((xx - cx).pow(2) + (yy - cy).pow(2))
+                coverage = torch.clamp(radius + 0.75 - dist, 0.0, 1.0)
+                blend_patch(x_min, x_max, y_min, y_max, coverage, color, alpha)
+            elif kind == "circle":
+                center = primitive.get("center", (0, 0))
+                cx = safe_float(center[0] if isinstance(center, (tuple, list)) and len(center) >= 2 else 0.0, 0.0)
+                cy = safe_float(center[1] if isinstance(center, (tuple, list)) and len(center) >= 2 else 0.0, 0.0)
+                radius = max(0.5, safe_float(primitive.get("radius"), 1.0))
+                thickness = int(round(safe_float(primitive.get("thickness"), -1.0)))
+                if thickness < 0:
+                    outer = radius
+                    inner = -1.0
+                else:
+                    outer = radius + max(0.5, float(thickness) / 2.0)
+                    inner = max(0.0, radius - max(0.5, float(thickness) / 2.0))
+                pad = outer + 2.0
+                x_min = max(0, int(math.floor(cx - pad)))
+                x_max = min(w - 1, int(math.ceil(cx + pad)))
+                y_min = max(0, int(math.floor(cy - pad)))
+                y_max = min(h - 1, int(math.ceil(cy + pad)))
+                if x_min > x_max or y_min > y_max:
+                    continue
+                yy = torch.arange(y_min, y_max + 1, device=device, dtype=torch.float32).view(-1, 1)
+                xx = torch.arange(x_min, x_max + 1, device=device, dtype=torch.float32).view(1, -1)
+                dist = torch.sqrt((xx - cx).pow(2) + (yy - cy).pow(2))
+                outer_cov = torch.clamp(outer + 0.75 - dist, 0.0, 1.0)
+                if inner > 0:
+                    inner_cut = torch.clamp(inner + 0.75 - dist, 0.0, 1.0)
+                    coverage = torch.clamp(outer_cov - inner_cut, 0.0, 1.0)
+                else:
+                    coverage = outer_cov
+                blend_patch(x_min, x_max, y_min, y_max, coverage, color, alpha)
+        frame[:] = frame_t.clamp_(0, 255).to(dtype=torch.uint8).cpu().numpy()
 
 
 def apply_overlay_primitives_on_frame(
     frame_bgr: np.ndarray,
     primitives: list[dict[str, Any]] | None,
+    *,
+    use_gpu: bool = False,
 ) -> None:
     if not primitives:
+        return
+    if use_gpu:
+        _torch_cuda_apply_overlay_primitives(frame_bgr, list(primitives))
         return
     for primitive in primitives:
         kind = str(primitive.get("type", "")).lower()
         color = _primitive_color_bgr(primitive.get("color"), default=(255, 255, 0))
         alpha = safe_float(primitive.get("alpha"), 1.0)
         if alpha > 1.0:
-            alpha /= 255.0
+            alpha = alpha / 255.0
         if kind == "line":
             p1 = tuple(int(v) for v in primitive.get("p1", (0, 0))[:2])
             p2 = tuple(int(v) for v in primitive.get("p2", (0, 0))[:2])
@@ -1510,12 +2035,19 @@ def apply_overlay_primitives_on_frame(
 def apply_overlay_primitives_on_frames_batch(
     frames_bgr: list[np.ndarray],
     primitives_by_frame: list[list[dict[str, Any]]],
+    *,
+    use_gpu: bool = False,
 ) -> list[np.ndarray]:
     if not frames_bgr or not any(primitives_by_frame):
         return frames_bgr
+    if use_gpu:
+        try:
+            return global_gpu_overlay_engine().draw_primitives_on_frames(frames_bgr, primitives_by_frame)
+        except Exception:
+            pass
     for frame, primitives in zip(frames_bgr, primitives_by_frame):
         if primitives:
-            apply_overlay_primitives_on_frame(frame, primitives)
+            apply_overlay_primitives_on_frame(frame, primitives, use_gpu=False)
     return frames_bgr
 
 
@@ -1523,67 +2055,106 @@ def draw_vector_trails_on_frame(
     frame_bgr: np.ndarray,
     trails: list[dict[str, Any]] | None,
     *,
+    use_gpu: bool = False,
     copy: bool = False,
     workers: int = 1,
+    use_gpu_raster: bool = False,
 ) -> np.ndarray:
-    """Rasterize and blend vector trails on the CPU."""
-    layers = rasterize_vector_trails_to_layers(frame_bgr.shape, trails, workers=workers)
-    return blend_overlay_layers_on_frame(frame_bgr, layers, copy=copy)
+    """Rasterize GUI vector-trail segments into the frame and blend by alpha layer.
+
+    The GUI still owns hit-testing, labels, boxes, and interaction overlays. This
+    helper moves the expensive trail compositing path out of QPainter so preview
+    and export can share the same CPU/GPU blending behavior.
+    """
+    if use_gpu and use_gpu_raster:
+        out = frame_bgr.copy() if copy else frame_bgr
+        try:
+            global_gpu_overlay_engine().draw_vector_trails_on_frame(out, trails or [])
+        except Exception:
+            _torch_cuda_apply_vector_trails_to_frame(out, trails)
+        return out
+    layers = rasterize_vector_trails_to_layers(frame_bgr.shape, trails, workers=workers, use_gpu_raster=use_gpu_raster)
+    return blend_overlay_layers_on_frame(frame_bgr, layers, use_gpu=use_gpu, copy=copy)
 
 
 def draw_vector_trails_on_frames_batch(
     frames_bgr: list[np.ndarray],
     trails_by_frame: list[list[dict[str, Any]]],
     *,
+    use_gpu: bool = False,
     workers: int = 1,
+    use_gpu_raster: bool = False,
 ) -> list[np.ndarray]:
-    if not frames_bgr or not any(trails_by_frame):
+    if not frames_bgr:
         return frames_bgr
+    if not any(trails_by_frame):
+        return frames_bgr
+    if use_gpu and use_gpu_raster:
+        try:
+            return global_gpu_overlay_engine().draw_vector_trails_on_frames(frames_bgr, trails_by_frame)
+        except Exception:
+            # Fall through to the deterministic per-frame path; the caller is
+            # still responsible for surfacing GPU fallback decisions.
+            pass
     for frame, trails in zip(frames_bgr, trails_by_frame):
         if trails:
-            draw_vector_trails_on_frame(frame, trails, copy=False, workers=workers)
+            draw_vector_trails_on_frame(
+                frame,
+                trails,
+                use_gpu=use_gpu,
+                copy=False,
+                workers=workers,
+                use_gpu_raster=use_gpu_raster,
+            )
     return frames_bgr
 
 
-def draw_configured_trajectory_trails(frame_bgr: np.ndarray, df: pd.DataFrame, frame_id: int, options: dict[str, Any] | None, *, return_dynamic_trails: bool=False) -> np.ndarray | tuple[np.ndarray, list[dict[str, Any]]]:
+def draw_configured_trajectory_trails(
+    frame_bgr: np.ndarray,
+    df: pd.DataFrame,
+    frame_id: int,
+    options: dict[str, Any] | None,
+    *,
+    return_dynamic_trails: bool = False,
+) -> np.ndarray | tuple[np.ndarray, list[dict[str, Any]]]:
     if not options:
         return (frame_bgr, []) if return_dynamic_trails else frame_bgr
-    before_options = dict(options.get('before', {}))
-    after_options = dict(options.get('after', {}))
-    before_ids_raw = options.get('before_ids', options.get('track_ids', set()))
-    after_ids_raw = options.get('after_ids', options.get('track_ids', set()))
+    before_options = dict(options.get("before", {}))
+    after_options = dict(options.get("after", {}))
+    before_ids_raw = options.get("before_ids", options.get("track_ids", set()))
+    after_ids_raw = options.get("after_ids", options.get("track_ids", set()))
     before_ids = {safe_int(tid, None) for tid in before_ids_raw}
     after_ids = {safe_int(tid, None) for tid in after_ids_raw}
     before_ids = {int(tid) for tid in before_ids if tid is not None}
     after_ids = {int(tid) for tid in after_ids if tid is not None}
     track_ids = before_ids | after_ids
-    before_manual_names = {str(name) for name in options.get('manual_before_names', set()) or set()}
-    after_manual_names = {str(name) for name in options.get('manual_after_names', set()) or set()}
+    before_manual_names = {str(name) for name in (options.get("manual_before_names", set()) or set())}
+    after_manual_names = {str(name) for name in (options.get("manual_after_names", set()) or set())}
     manual_names_all = before_manual_names | after_manual_names
-    show_before = bool(options.get('show_before', False))
-    show_after = bool(options.get('show_after', False))
-    cache = options.get('_trail_cache') if isinstance(options, dict) else None
-    if (df is None or df.empty) and (not cache):
+    show_before = bool(options.get("show_before", False))
+    show_after = bool(options.get("show_after", False))
+    cache = options.get("_trail_cache") if isinstance(options, dict) else None
+    if (df is None or df.empty) and not cache:
         return (frame_bgr, []) if return_dynamic_trails else frame_bgr
-    if not track_ids and (not manual_names_all) or (not show_before and (not show_after)):
+    if (not track_ids and not manual_names_all) or (not show_before and not show_after):
         return (frame_bgr, []) if return_dynamic_trails else frame_bgr
     out = frame_bgr.copy()
     if cache:
-        all_frame_values = [int(f) for f in cache.get('span_values', [])]
+        all_frame_values = [int(f) for f in cache.get("span_values", [])]
         for name in manual_names_all:
-            for group in cache.get('manual_smoothed_points', {}).get(str(name), []):
-                all_frame_values.extend((int(point[0]) for point in group))
+            for group in cache.get("manual_smoothed_points", {}).get(str(name), []):
+                all_frame_values.extend(int(point[0]) for point in group)
         span_start = min(all_frame_values) if all_frame_values else int(frame_id)
         span_end = max(all_frame_values) if all_frame_values else int(frame_id)
         span_den = max(1, span_end - span_start)
         keep = None
         track_numeric = None
     else:
-        frame_numeric = pd.to_numeric(df.get('frame'), errors='coerce')
-        track_numeric = pd.to_numeric(df.get('track_id'), errors='coerce')
+        frame_numeric = pd.to_numeric(df.get("frame"), errors="coerce")
+        track_numeric = pd.to_numeric(df.get("track_id"), errors="coerce")
         keep = pd.Series(True, index=df.index)
-        if 'analysis_keep' in df.columns:
-            keep = pd.to_numeric(df['analysis_keep'], errors='coerce').fillna(1).astype(int).eq(1)
+        if "analysis_keep" in df.columns:
+            keep = pd.to_numeric(df["analysis_keep"], errors="coerce").fillna(1).astype(int).eq(1)
         span_frames = frame_numeric[track_numeric.isin(list(track_ids)) & keep].dropna().astype(int)
         span_start = int(span_frames.min()) if not span_frames.empty else int(frame_id)
         span_end = int(span_frames.max()) if not span_frames.empty else int(frame_id)
@@ -1593,56 +2164,92 @@ def draw_configured_trajectory_trails(frame_bgr: np.ndarray, df: pd.DataFrame, f
     after_values = [int(f) for f in all_frame_values if int(f) > int(frame_id)]
     before_den = max(1.0, float(int(frame_id) - min(before_values))) if before_values else 1.0
     after_den = max(1.0, float(max(after_values) - int(frame_id))) if after_values else 1.0
-    id_colors = options.get('id_colors', {})
-    manual_colors = options.get('manual_colors', {}) or {}
-    legacy_mode_options = {'uniform_colors': bool(options.get('uniform_colors', False)), 'start_color': options.get('start_color', (255, 255, 0)), 'end_color': options.get('end_color', (255, 255, 0)), 'start_alpha': int(options.get('alpha', 150) or 150), 'end_alpha': max(1, int(options.get('alpha', 150) or 150) // 4), 'start_width': int(options.get('thickness', 2) or 2), 'end_width': 1, 'style': 'solid'}
-    simple_overlay_cache = options.get('_simple_trail_overlay_cache', {}) if isinstance(options, dict) else {}
+    id_colors = options.get("id_colors", {})
+    manual_colors = options.get("manual_colors", {}) or {}
+    legacy_mode_options = {
+        "uniform_colors": bool(options.get("uniform_colors", False)),
+        "start_color": options.get("start_color", (255, 255, 0)),
+        "end_color": options.get("end_color", (255, 255, 0)),
+        "start_alpha": int(options.get("alpha", 150) or 150),
+        "end_alpha": max(1, int(options.get("alpha", 150) or 150) // 4),
+        "start_width": int(options.get("thickness", 2) or 2),
+        "end_width": 1,
+        "style": "solid",
+    }
+    simple_overlay_cache = options.get("_simple_trail_overlay_cache", {}) if isinstance(options, dict) else {}
+    use_gpu_overlay = bool(options.get("gpu_overlay", False)) if isinstance(options, dict) else False
     simple_gpu_entries: list[tuple[np.ndarray, np.ndarray, float]] = []
-    for mode, enabled in [('before', show_before), ('after', show_after)]:
+    for mode, enabled in [("before", show_before), ("after", show_after)]:
         entry = simple_overlay_cache.get(mode) if enabled else None
         if entry:
-            layers = entry.get('layers')
+            layers = entry.get("layers")
             if isinstance(layers, list):
-                blend_overlay_layers_on_frame(out, layers, copy=False)
+                if use_gpu_overlay:
+                    simple_gpu_entries.extend(layers)
+                else:
+                    blend_overlay_layers_on_frame(out, layers, use_gpu=False, copy=False)
                 continue
-            overlay = entry.get('overlay')
-            mask = entry.get('mask')
-            alpha = safe_float(entry.get('alpha'), 0.6)
+            overlay = entry.get("overlay")
+            mask = entry.get("mask")
+            alpha = safe_float(entry.get("alpha"), 0.6)
             if overlay is None or mask is None:
                 continue
-            _blend_masked_overlay(out, overlay, mask, alpha)
+            if use_gpu_overlay:
+                simple_gpu_entries.append((overlay, mask, alpha))
+            else:
+                _blend_masked_overlay(out, overlay, mask, alpha, use_gpu=False)
     if simple_gpu_entries:
         _blend_gpu_layer_entries(out, simple_gpu_entries)
     dynamic_trails: list[dict[str, Any]] = []
-    for mode, mode_ids, enabled, mode_options in [('before', before_ids, show_before, before_options or legacy_mode_options), ('after', after_ids, show_after, after_options or {**legacy_mode_options, 'style': 'dot'})]:
-        mode_manual_names = before_manual_names if mode == 'before' else after_manual_names
-        if not enabled or (not mode_ids and (not mode_manual_names)):
+    for mode, mode_ids, enabled, mode_options in [
+        ("before", before_ids, show_before, before_options or legacy_mode_options),
+        ("after", after_ids, show_after, after_options or {**legacy_mode_options, "style": "dot"}),
+    ]:
+        mode_manual_names = before_manual_names if mode == "before" else after_manual_names
+        if not enabled or (not mode_ids and not mode_manual_names):
             continue
-        if bool(mode_options.get('simple', False)) and mode in simple_overlay_cache:
+        if bool(mode_options.get("simple", False)) and mode in simple_overlay_cache:
             continue
-        simple = bool(mode_options.get('simple', False))
-        max_distance = safe_int(mode_options.get('max_frame_distance'), None)
+        simple = bool(mode_options.get("simple", False))
+        max_distance = safe_int(mode_options.get("max_frame_distance"), None)
         total_ids = len(mode_ids)
         for tid in sorted(mode_ids):
-            if cache and (not simple):
-                cached_points = list(cache.get('track_points', {}).get(int(tid), []))
-                table = cache.get('track_segment_tables', {}).get(int(tid))
+            if cache and not simple:
+                cached_points = list(cache.get("track_points", {}).get(int(tid), []))
+                table = cache.get("track_segment_tables", {}).get(int(tid))
                 if cached_points and table:
-                    _append_dynamic_trails_from_segment_table(dynamic_trails, table, track_key=tid, frame_id=int(frame_id), mode=mode, mode_options=mode_options, max_distance=max_distance, first_frame=int(cached_points[0][0]), last_frame=int(cached_points[-1][0]), color_fn=lambda ratio, tid=tid, total_ids=total_ids, mode_options=mode_options: _configured_trail_rgb(tid, ratio, total_ids, mode_options, id_colors))
+                    _append_dynamic_trails_from_segment_table(
+                        dynamic_trails,
+                        table,
+                        track_key=tid,
+                        frame_id=int(frame_id),
+                        mode=mode,
+                        mode_options=mode_options,
+                        max_distance=max_distance,
+                        first_frame=int(cached_points[0][0]),
+                        last_frame=int(cached_points[-1][0]),
+                        color_fn=lambda ratio, tid=tid, total_ids=total_ids, mode_options=mode_options: _configured_trail_rgb(
+                            tid,
+                            ratio,
+                            total_ids,
+                            mode_options,
+                            id_colors,
+                        ),
+                    )
                     continue
             if cache:
-                source_points = cache.get('smoothed_points', {}).get(int(tid), [])
+                source_points = cache.get("smoothed_points", {}).get(int(tid), [])
             else:
                 rows = df[keep & track_numeric.eq(int(tid))].copy()
                 if rows.empty:
                     continue
-                rows['_frame_numeric'] = pd.to_numeric(rows['frame'], errors='coerce')
-                rows = rows.sort_values('_frame_numeric')
+                rows["_frame_numeric"] = pd.to_numeric(rows["frame"], errors="coerce")
+                rows = rows.sort_values("_frame_numeric")
                 points: list[tuple[int, int, int]] = []
                 for _, row in rows.iterrows():
-                    f = safe_int(row.get('frame'), None)
-                    x = safe_int(row.get('x'), None)
-                    y = safe_int(row.get('y'), None)
+                    f = safe_int(row.get("frame"), None)
+                    x = safe_int(row.get("x"), None)
+                    y = safe_int(row.get("y"), None)
                     if f is None or x is None or y is None:
                         continue
                     points.append((int(f), int(x), int(y)))
@@ -1650,7 +2257,15 @@ def draw_configured_trajectory_trails(frame_bgr: np.ndarray, df: pd.DataFrame, f
             if simple:
                 smooth_points = list(source_points)
             else:
-                smooth_points = [point for point in source_points if (point[0] <= frame_id and (max_distance is None or max_distance <= 0 or abs(int(point[0]) - int(frame_id)) <= int(max_distance)) if mode == 'before' else point[0] >= frame_id and (max_distance is None or max_distance <= 0 or abs(int(point[0]) - int(frame_id)) <= int(max_distance)))]
+                smooth_points = [
+                    point
+                    for point in source_points
+                    if (
+                        (point[0] <= frame_id and (max_distance is None or max_distance <= 0 or abs(int(point[0]) - int(frame_id)) <= int(max_distance)))
+                        if mode == "before"
+                        else (point[0] >= frame_id and (max_distance is None or max_distance <= 0 or abs(int(point[0]) - int(frame_id)) <= int(max_distance)))
+                    )
+                ]
             source_past_frames = [int(point[0]) for point in source_points if int(point[0]) <= int(frame_id)]
             source_future_frames = [int(point[0]) for point in source_points if int(point[0]) >= int(frame_id)]
             source_before_den = max(1.0, float(int(frame_id) - min(source_past_frames))) if source_past_frames else 1.0
@@ -1658,42 +2273,66 @@ def draw_configured_trajectory_trails(frame_bgr: np.ndarray, df: pd.DataFrame, f
             for left, right in zip(smooth_points[:-1], smooth_points[1:]):
                 if simple:
                     ratio = 0.0
-                elif bool(mode_options.get('gradient_colors', False)):
-                    if mode == 'before':
+                elif bool(mode_options.get("gradient_colors", False)):
+                    if mode == "before":
                         ratio = max(0.0, min(1.0, (float(frame_id) - max(float(left[0]), float(right[0]))) / source_before_den))
                     else:
                         ratio = max(0.0, min(1.0, (min(float(left[0]), float(right[0])) - float(frame_id)) / source_after_den))
                 else:
                     ratio = max(0.0, min(1.0, ((left[0] + right[0]) / 2.0 - span_start) / float(span_den)))
-                start_alpha = int(mode_options.get('start_alpha', 150) or 150)
-                end_alpha = int(mode_options.get('end_alpha', max(1, start_alpha // 4)) or 1)
-                start_width = safe_float(mode_options.get('start_width', 2), 2.0)
-                end_width = safe_float(mode_options.get('end_width', 1), 1.0)
+                start_alpha = int(mode_options.get("start_alpha", 150) or 150)
+                end_alpha = int(mode_options.get("end_alpha", max(1, start_alpha // 4)) or 1)
+                start_width = safe_float(mode_options.get("start_width", 2), 2.0)
+                end_width = safe_float(mode_options.get("end_width", 1), 1.0)
                 alpha = max(0.02, min(1.0, (start_alpha + (end_alpha - start_alpha) * ratio) / 255.0))
                 thickness_f = max(0.0, float(start_width) + (float(end_width) - float(start_width)) * ratio)
                 if thickness_f <= 0:
                     continue
                 thickness = max(1, int(round(thickness_f)))
                 color = _configured_trail_rgb(tid, ratio, total_ids, mode_options, id_colors)
-                dynamic_trails.append({'track_id': tid, 'points': [(left[1], left[2]), (right[1], right[2])], 'alpha': int(round(alpha * 255.0)), 'thickness': thickness, 'color': color, 'style': str(mode_options.get('style', 'solid'))})
+                dynamic_trails.append(
+                    {
+                        "track_id": tid,
+                        "points": [(left[1], left[2]), (right[1], right[2])],
+                        "alpha": int(round(alpha * 255.0)),
+                        "thickness": thickness,
+                        "color": color,
+                        "style": str(mode_options.get("style", "solid")),
+                        }
+                    )
         for name in sorted(mode_manual_names):
-            if cache and (not simple):
-                cached_points = list(cache.get('manual_points', {}).get(str(name), []))
-                table = cache.get('manual_segment_tables', {}).get(str(name))
+            if cache and not simple:
+                cached_points = list(cache.get("manual_points", {}).get(str(name), []))
+                table = cache.get("manual_segment_tables", {}).get(str(name))
                 if cached_points and table:
-
-                    def manual_color_for_ratio(ratio: float, *, name: str=str(name), mode_options: dict[str, Any]=mode_options) -> tuple[int, int, int]:
-                        if bool(mode_options.get('uniform_colors', False)):
-                            return mode_options.get('start_color', (255, 255, 0))
+                    def manual_color_for_ratio(ratio: float, *, name: str = str(name), mode_options: dict[str, Any] = mode_options) -> tuple[int, int, int]:
+                        if bool(mode_options.get("uniform_colors", False)):
+                            return mode_options.get("start_color", (255, 255, 0))
                         base_rgb = manual_colors.get(name, (255, 255, 0))
                         if not isinstance(base_rgb, (tuple, list)) or len(base_rgb) < 3:
                             base_rgb = (255, 255, 0)
                         base_tuple = (int(base_rgb[0]), int(base_rgb[1]), int(base_rgb[2]))
-                        far_rgb = _rgb_with_hsv_offset(base_tuple, safe_int(mode_options.get('far_hsv_s'), 0) or 0, safe_int(mode_options.get('far_hsv_v'), 0) or 0)
+                        far_rgb = _rgb_with_hsv_offset(
+                            base_tuple,
+                            safe_int(mode_options.get("far_hsv_s"), 0) or 0,
+                            safe_int(mode_options.get("far_hsv_v"), 0) or 0,
+                        )
                         return _interpolate_rgb(base_tuple, far_rgb, ratio)
-                    _append_dynamic_trails_from_segment_table(dynamic_trails, table, track_key=str(name), frame_id=int(frame_id), mode=mode, mode_options=mode_options, max_distance=max_distance, first_frame=int(cached_points[0][0]), last_frame=int(cached_points[-1][0]), color_fn=manual_color_for_ratio)
+
+                    _append_dynamic_trails_from_segment_table(
+                        dynamic_trails,
+                        table,
+                        track_key=str(name),
+                        frame_id=int(frame_id),
+                        mode=mode,
+                        mode_options=mode_options,
+                        max_distance=max_distance,
+                        first_frame=int(cached_points[0][0]),
+                        last_frame=int(cached_points[-1][0]),
+                        color_fn=manual_color_for_ratio,
+                    )
                     continue
-            source_groups = cache.get('manual_smoothed_points', {}).get(str(name), []) if cache else []
+            source_groups = cache.get("manual_smoothed_points", {}).get(str(name), []) if cache else []
             source_frames_for_name = [int(point[0]) for group in source_groups for point in group]
             source_past_frames = [f for f in source_frames_for_name if f <= int(frame_id)]
             source_future_frames = [f for f in source_frames_for_name if f >= int(frame_id)]
@@ -1704,43 +2343,71 @@ def draw_configured_trajectory_trails(frame_bgr: np.ndarray, df: pd.DataFrame, f
             else:
                 smooth_groups = []
                 for source_points in source_groups:
-                    smooth_points = [point for point in source_points if (point[0] <= frame_id and (max_distance is None or max_distance <= 0 or abs(int(point[0]) - int(frame_id)) <= int(max_distance)) if mode == 'before' else point[0] >= frame_id and (max_distance is None or max_distance <= 0 or abs(int(point[0]) - int(frame_id)) <= int(max_distance)))]
+                    smooth_points = [
+                        point
+                        for point in source_points
+                        if (
+                            (point[0] <= frame_id and (max_distance is None or max_distance <= 0 or abs(int(point[0]) - int(frame_id)) <= int(max_distance)))
+                            if mode == "before"
+                            else (point[0] >= frame_id and (max_distance is None or max_distance <= 0 or abs(int(point[0]) - int(frame_id)) <= int(max_distance)))
+                        )
+                    ]
                     if len(smooth_points) >= 2:
                         smooth_groups.append(smooth_points)
             for smooth_points in smooth_groups:
                 for left, right in zip(smooth_points[:-1], smooth_points[1:]):
                     if simple:
                         ratio = 0.0
-                    elif bool(mode_options.get('gradient_colors', False)):
-                        if mode == 'before':
+                    elif bool(mode_options.get("gradient_colors", False)):
+                        if mode == "before":
                             ratio = max(0.0, min(1.0, (float(frame_id) - max(float(left[0]), float(right[0]))) / source_before_den))
                         else:
                             ratio = max(0.0, min(1.0, (min(float(left[0]), float(right[0])) - float(frame_id)) / source_after_den))
                     else:
                         ratio = max(0.0, min(1.0, ((left[0] + right[0]) / 2.0 - span_start) / float(span_den)))
-                    start_alpha = int(mode_options.get('start_alpha', 150) or 150)
-                    end_alpha = int(mode_options.get('end_alpha', max(1, start_alpha // 4)) or 1)
-                    start_width = safe_float(mode_options.get('start_width', 2), 2.0)
-                    end_width = safe_float(mode_options.get('end_width', 1), 1.0)
+                    start_alpha = int(mode_options.get("start_alpha", 150) or 150)
+                    end_alpha = int(mode_options.get("end_alpha", max(1, start_alpha // 4)) or 1)
+                    start_width = safe_float(mode_options.get("start_width", 2), 2.0)
+                    end_width = safe_float(mode_options.get("end_width", 1), 1.0)
                     alpha = max(0.02, min(1.0, (start_alpha + (end_alpha - start_alpha) * ratio) / 255.0))
                     thickness_f = max(0.0, float(start_width) + (float(end_width) - float(start_width)) * ratio)
                     if thickness_f <= 0:
                         continue
                     thickness = max(1, int(round(thickness_f)))
-                    if bool(mode_options.get('uniform_colors', False)):
-                        color = mode_options.get('start_color', (255, 255, 0))
+                    if bool(mode_options.get("uniform_colors", False)):
+                        color = mode_options.get("start_color", (255, 255, 0))
                     else:
                         base_rgb = manual_colors.get(str(name), (255, 255, 0))
                         if not isinstance(base_rgb, (tuple, list)) or len(base_rgb) < 3:
                             base_rgb = (255, 255, 0)
-                        far_rgb = _rgb_with_hsv_offset((int(base_rgb[0]), int(base_rgb[1]), int(base_rgb[2])), safe_int(mode_options.get('far_hsv_s'), 0) or 0, safe_int(mode_options.get('far_hsv_v'), 0) or 0)
+                        far_rgb = _rgb_with_hsv_offset(
+                            (int(base_rgb[0]), int(base_rgb[1]), int(base_rgb[2])),
+                            safe_int(mode_options.get("far_hsv_s"), 0) or 0,
+                            safe_int(mode_options.get("far_hsv_v"), 0) or 0,
+                        )
                         color = _interpolate_rgb((int(base_rgb[0]), int(base_rgb[1]), int(base_rgb[2])), far_rgb, ratio)
-                    dynamic_trails.append({'track_id': str(name), 'points': [(left[1], left[2]), (right[1], right[2])], 'alpha': int(round(alpha * 255.0)), 'thickness': thickness, 'color': color, 'style': str(mode_options.get('style', 'solid'))})
+                    dynamic_trails.append(
+                        {
+                            "track_id": str(name),
+                            "points": [(left[1], left[2]), (right[1], right[2])],
+                            "alpha": int(round(alpha * 255.0)),
+                            "thickness": thickness,
+                            "color": color,
+                            "style": str(mode_options.get("style", "solid")),
+                        }
+                    )
     if dynamic_trails:
         if return_dynamic_trails:
-            return (out, dynamic_trails)
-        workers = max(1, safe_int(options.get('render_workers'), 1) or 1)
-        draw_vector_trails_on_frame(out, dynamic_trails, copy=False, workers=workers)
+            return out, dynamic_trails
+        workers = max(1, safe_int(options.get("render_workers"), 1) or 1)
+        draw_vector_trails_on_frame(
+            out,
+            dynamic_trails,
+            use_gpu=use_gpu_overlay,
+            copy=False,
+            workers=workers,
+            use_gpu_raster=bool(options.get("gpu_rasterize", False)),
+        )
     return (out, []) if return_dynamic_trails else out
 
 
@@ -2114,100 +2781,190 @@ def _augment_gl_export_packet(
     )
 
 
-def render_display_configured_frame(frame_bgr: np.ndarray, frame_id: int, details: dict[str, Any], video_info: dict[str, Any], display_options: dict[str, Any]) -> np.ndarray:
+def render_display_configured_frame(
+    frame_bgr: np.ndarray,
+    frame_id: int,
+    details: dict[str, Any],
+    video_info: dict[str, Any],
+    display_options: dict[str, Any],
+) -> np.ndarray:
     out = frame_bgr.copy()
     _draw_display_axes(out, video_info, display_options)
+    use_gpu_primitives = bool(display_options.get("gpu_primitives", display_options.get("gpu_overlay", False)))
+    defer_gpu_primitives = bool(display_options.get("_defer_gpu_primitives", False)) and use_gpu_primitives
     primitive_items: list[dict[str, Any]] = []
     text_items: list[tuple[str, tuple[int, int], float, tuple[int, int, int], int, float]] = []
-    _draw_manual_points(out, frame_id, display_options)
-    if bool(display_options.get('show_camera_markers', False)):
-        markers_by_frame = display_options.get('camera_markers_by_frame', {}) or {}
+    if use_gpu_primitives:
+        points_by_frame = display_options.get("manual_points_by_frame") or {}
+        manual_points = points_by_frame.get(int(frame_id), points_by_frame.get(str(int(frame_id)), []))
+        manual_show_ids = bool(display_options.get("show_ids", True))
+        for point in manual_points or []:
+            x = safe_int(point.get("x"), None)
+            y = safe_int(point.get("y"), None)
+            if x is None or y is None:
+                continue
+            cls = str(point.get("class", "")).strip().lower()
+            name = str(point.get("name", "")).strip()
+            color = _manual_id_color_bgr(name, display_options)
+            if cls == "hornet":
+                _append_marker_primitive(primitive_items, (x, y), (0, 0, 0), marker="tilted_cross", size=15, thickness=6)
+                _append_marker_primitive(primitive_items, (x, y), (255, 255, 255), marker="tilted_cross", size=13, thickness=4)
+                _append_marker_primitive(primitive_items, (x, y), color, marker="tilted_cross", size=11, thickness=2)
+            else:
+                _append_marker_primitive(primitive_items, (x, y), (0, 0, 0), marker="cross", size=13, thickness=3)
+                _append_marker_primitive(primitive_items, (x, y), color, marker="cross", size=11, thickness=2)
+            if name and manual_show_ids:
+                text_items.append((name[:24], (x + 8, max(12, y - 7)), 0.42, color, 1, 0.40))
+    else:
+        _draw_manual_points(out, frame_id, display_options)
+    if bool(display_options.get("show_camera_markers", False)):
+        markers_by_frame = display_options.get("camera_markers_by_frame", {}) or {}
         markers = markers_by_frame.get(int(frame_id), markers_by_frame.get(str(int(frame_id)), []))
-        _draw_camera_markers(out, markers or [])
-    id_colors = display_options.get('id_colors', {})
-    marker_mode = str(display_options.get('marker_mode', 'box')).lower()
-    if marker_mode not in {'box', 'point', 'none'}:
-        marker_mode = 'box'
-    show_ids = bool(display_options.get('show_ids', True))
-    show_confidence = bool(display_options.get('show_confidence', False))
-    box_thickness_f = safe_float(display_options.get('box_thickness'), 1.0)
+        if use_gpu_primitives:
+            for marker in markers or []:
+                x = safe_float(marker.get("x"), math.nan)
+                y = safe_float(marker.get("y"), math.nan)
+                if not math.isfinite(x) or not math.isfinite(y):
+                    continue
+                px = int(round(x))
+                py = int(round(y))
+                color_bgr = _rgb_to_bgr(marker.get("color", (0, 255, 255)), default=(255, 255, 0))
+                _append_marker_primitive(primitive_items, (px, py), (0, 0, 0), marker="cross", size=26, thickness=4)
+                _append_marker_primitive(primitive_items, (px, py), color_bgr, marker="cross", size=22, thickness=2)
+                label = str(marker.get("label", "Cam anchor")).strip()
+                if label:
+                    text_items.append((label[:24], (px + 10, max(14, py - 8)), 0.45, color_bgr, 1, 0.40))
+        else:
+            _draw_camera_markers(out, markers or [])
+    id_colors = display_options.get("id_colors", {})
+    marker_mode = str(display_options.get("marker_mode", "box")).lower()
+    if marker_mode not in {"box", "point", "none"}:
+        marker_mode = "box"
+    show_ids = bool(display_options.get("show_ids", True))
+    show_confidence = bool(display_options.get("show_confidence", False))
+    box_thickness_f = safe_float(display_options.get("box_thickness"), 1.0)
     box_thickness = max(0, int(round(box_thickness_f)))
-    point_size = max(0.5, safe_float(display_options.get('point_size'), 6.0))
+    point_size = max(0.5, safe_float(display_options.get("point_size"), 6.0))
     point_radius = max(1, int(round(point_size / 2.0)))
-    point_fill = bool(display_options.get('point_fill', True))
-    point_fill_use_id = bool(display_options.get('point_fill_use_id', True))
-    point_fill_color = _rgb_to_bgr(display_options.get('point_fill_color', (255, 255, 0)), default=(0, 255, 255))
-    point_alpha = max(0.0, min(1.0, safe_float(display_options.get('point_fill_alpha'), 150.0) / 255.0))
-    id_font_size = max(1.0, safe_float(display_options.get('id_font_size'), 10.0))
+    point_fill = bool(display_options.get("point_fill", True))
+    point_fill_use_id = bool(display_options.get("point_fill_use_id", True))
+    point_fill_color = _rgb_to_bgr(display_options.get("point_fill_color", (255, 255, 0)), default=(0, 255, 255))
+    point_alpha = max(0.0, min(1.0, safe_float(display_options.get("point_fill_alpha"), 150.0) / 255.0))
+    id_font_size = max(1.0, safe_float(display_options.get("id_font_size"), 10.0))
     id_scale = max(0.25, id_font_size / 18.0)
-    id_weight = max(1, int(round(safe_float(display_options.get('id_font_weight'), 500.0) / 500.0)))
-    id_outline_width = max(1, int(round(safe_float(display_options.get('id_outline_width'), 1.0))))
-    for item in details.get('data', []):
-        x = safe_float(item.get('x'))
-        y = safe_float(item.get('y'))
-        bw = safe_float(item.get('w'))
-        bh = safe_float(item.get('h'))
-        if not all((math.isfinite(v) for v in (x, y, bw, bh))):
+    id_weight = max(1, int(round(safe_float(display_options.get("id_font_weight"), 500.0) / 500.0)))
+    id_outline_width = max(1, int(round(safe_float(display_options.get("id_outline_width"), 1.0))))
+    for item in details.get("data", []):
+        x = safe_float(item.get("x"))
+        y = safe_float(item.get("y"))
+        bw = safe_float(item.get("w"))
+        bh = safe_float(item.get("h"))
+        if not all(math.isfinite(v) for v in (x, y, bw, bh)):
             continue
         left = int(round(x - bw / 2.0))
         top = int(round(y - bh / 2.0))
         right = int(round(x + bw / 2.0))
         bottom = int(round(y + bh / 2.0))
         color = _display_class_color_bgr(item)
-        id_color = _display_id_color_bgr(item.get('track_id'), id_colors)
+        id_color = _display_id_color_bgr(item.get("track_id"), id_colors)
         manual_matched = _manual_match_for_display(item)
-        merge_original = bool(item.get('merge_original_preview', False))
-        merge_final = bool(item.get('merge_final_preview', False))
+        merge_original = bool(item.get("merge_original_preview", False))
+        merge_final = bool(item.get("merge_final_preview", False))
         manual_matched = bool(manual_matched or merge_final)
         item_box_thickness = max(1, int(round(box_thickness_f * (1.5 if merge_final else 1.0)))) if box_thickness > 0 else 0
         item_point_radius = max(1, int(round(point_radius * (1.5 if merge_final else 1.0))))
-        if marker_mode == 'box':
+        if marker_mode == "box":
             if merge_original:
-                cv2.rectangle(out, (left, top), (right, bottom), (0, 0, 0), max(1, box_thickness), cv2.LINE_AA)
+                if use_gpu_primitives:
+                    _append_rect_primitive(primitive_items, left, top, right, bottom, (0, 0, 0), max(1, box_thickness))
+                else:
+                    cv2.rectangle(out, (left, top), (right, bottom), (0, 0, 0), max(1, box_thickness), cv2.LINE_AA)
                 continue
             if box_thickness > 0:
-                if safe_int(item.get('is_first_frame'), 0):
-                    cv2.rectangle(out, (left - 2, top - 2), (right + 2, bottom + 2), (240, 240, 0), max(1, box_thickness), cv2.LINE_AA)
-                if safe_int(item.get('is_last_frame'), 0):
-                    cv2.rectangle(out, (left + 2, top + 2), (right - 2, bottom - 2), (0, 0, 0), max(3, box_thickness + 2), cv2.LINE_AA)
-                cv2.rectangle(out, (left, top), (right, bottom), color, item_box_thickness, cv2.LINE_AA)
+                if safe_int(item.get("is_first_frame"), 0):
+                    if use_gpu_primitives:
+                        _append_rect_primitive(primitive_items, left - 2, top - 2, right + 2, bottom + 2, (240, 240, 0), max(1, box_thickness))
+                    else:
+                        cv2.rectangle(out, (left - 2, top - 2), (right + 2, bottom + 2), (240, 240, 0), max(1, box_thickness), cv2.LINE_AA)
+                if safe_int(item.get("is_last_frame"), 0):
+                    if use_gpu_primitives:
+                        _append_rect_primitive(primitive_items, left + 2, top + 2, right - 2, bottom - 2, (0, 0, 0), max(3, box_thickness + 2))
+                    else:
+                        cv2.rectangle(out, (left + 2, top + 2), (right - 2, bottom - 2), (0, 0, 0), max(3, box_thickness + 2), cv2.LINE_AA)
+                if use_gpu_primitives:
+                    _append_rect_primitive(primitive_items, left, top, right, bottom, color, item_box_thickness)
+                else:
+                    cv2.rectangle(out, (left, top), (right, bottom), color, item_box_thickness, cv2.LINE_AA)
                 if manual_matched:
-                    diagonal_color = color if merge_final else _manual_id_color_bgr(item.get('manual_identity'), display_options)
-                    cv2.line(out, (left, top), (right, bottom), diagonal_color, item_box_thickness, cv2.LINE_AA)
-                    cv2.line(out, (left, bottom), (right, top), diagonal_color, item_box_thickness, cv2.LINE_AA)
-        elif marker_mode == 'point':
+                    diagonal_color = color if merge_final else _manual_id_color_bgr(item.get("manual_identity"), display_options)
+                    if use_gpu_primitives:
+                        _append_line_primitive(primitive_items, (left, top), (right, bottom), diagonal_color, item_box_thickness)
+                        _append_line_primitive(primitive_items, (left, bottom), (right, top), diagonal_color, item_box_thickness)
+                    else:
+                        cv2.line(out, (left, top), (right, bottom), diagonal_color, item_box_thickness, cv2.LINE_AA)
+                        cv2.line(out, (left, bottom), (right, top), diagonal_color, item_box_thickness, cv2.LINE_AA)
+        elif marker_mode == "point":
             cx = int(round(x))
             cy = int(round(y))
             outline_thickness = max(0, box_thickness)
             if merge_original:
-                cv2.circle(out, (cx, cy), point_radius, (0, 0, 0), max(1, outline_thickness), cv2.LINE_AA)
+                if use_gpu_primitives:
+                    _append_circle_primitive(primitive_items, (cx, cy), point_radius, (0, 0, 0), max(1, outline_thickness))
+                else:
+                    cv2.circle(out, (cx, cy), point_radius, (0, 0, 0), max(1, outline_thickness), cv2.LINE_AA)
                 continue
-            if manual_matched and (not merge_final):
-                matched_color = _manual_id_color_bgr(item.get('manual_identity'), display_options)
-                cv2.circle(out, (cx, cy), point_radius + max(4, outline_thickness + 2), matched_color, max(1, outline_thickness + 1), cv2.LINE_AA)
+            if manual_matched and not merge_final:
+                matched_color = _manual_id_color_bgr(item.get("manual_identity"), display_options)
+                if use_gpu_primitives:
+                    _append_circle_primitive(primitive_items, (cx, cy), point_radius + max(4, outline_thickness + 2), matched_color, max(1, outline_thickness + 1))
+                else:
+                    cv2.circle(out, (cx, cy), point_radius + max(4, outline_thickness + 2), matched_color, max(1, outline_thickness + 1), cv2.LINE_AA)
             if point_fill:
                 fill_bgr = id_color if point_fill_use_id else point_fill_color
-                overlay = out.copy()
-                if str(item.get('class', '')).strip().lower() == 'hornet':
-                    cv2.drawMarker(overlay, (cx, cy), fill_bgr, markerType=cv2.MARKER_TILTED_CROSS, markerSize=item_point_radius * 2, thickness=max(1, item_point_radius // 2), line_type=cv2.LINE_AA)
+                if use_gpu_primitives:
+                    if str(item.get("class", "")).strip().lower() == "hornet":
+                        _append_marker_primitive(primitive_items, (cx, cy), fill_bgr, marker="tilted_cross", size=item_point_radius * 2, thickness=max(1, item_point_radius // 2), alpha=point_alpha)
+                    else:
+                        _append_circle_primitive(primitive_items, (cx, cy), item_point_radius, fill_bgr, -1, alpha=point_alpha)
                 else:
-                    cv2.circle(overlay, (cx, cy), item_point_radius, fill_bgr, -1, cv2.LINE_AA)
-                cv2.addWeighted(overlay, point_alpha, out, 1.0 - point_alpha, 0.0, out)
+                    overlay = out.copy()
+                    if str(item.get("class", "")).strip().lower() == "hornet":
+                        cv2.drawMarker(overlay, (cx, cy), fill_bgr, markerType=cv2.MARKER_TILTED_CROSS, markerSize=item_point_radius * 2, thickness=max(1, item_point_radius // 2), line_type=cv2.LINE_AA)
+                    else:
+                        cv2.circle(overlay, (cx, cy), item_point_radius, fill_bgr, -1, cv2.LINE_AA)
+                    cv2.addWeighted(overlay, point_alpha, out, 1.0 - point_alpha, 0.0, out)
             if outline_thickness > 0:
-                if str(item.get('class', '')).strip().lower() == 'hornet':
-                    cv2.drawMarker(out, (cx, cy), color, markerType=cv2.MARKER_TILTED_CROSS, markerSize=item_point_radius * 2, thickness=max(1, item_box_thickness), line_type=cv2.LINE_AA)
+                if str(item.get("class", "")).strip().lower() == "hornet":
+                    if use_gpu_primitives:
+                        _append_marker_primitive(primitive_items, (cx, cy), color, marker="tilted_cross", size=item_point_radius * 2, thickness=max(1, item_box_thickness))
+                    else:
+                        cv2.drawMarker(out, (cx, cy), color, markerType=cv2.MARKER_TILTED_CROSS, markerSize=item_point_radius * 2, thickness=max(1, item_box_thickness), line_type=cv2.LINE_AA)
                 else:
-                    cv2.circle(out, (cx, cy), item_point_radius, color, max(1, item_box_thickness), cv2.LINE_AA)
+                    if use_gpu_primitives:
+                        _append_circle_primitive(primitive_items, (cx, cy), item_point_radius, color, max(1, item_box_thickness))
+                    else:
+                        cv2.circle(out, (cx, cy), item_point_radius, color, max(1, item_box_thickness), cv2.LINE_AA)
         if show_confidence:
-            conf = safe_float(item.get('confidence'))
-            if math.isfinite(conf) and (safe_int(item.get('detected'), 0) or 0) == 1:
-                text_items.append((f'{conf:.2f}%', (left, max(12, top - 3)), 0.45, color, 1, 0.4))
+            conf = safe_float(item.get("confidence"))
+            if math.isfinite(conf) and (safe_int(item.get("detected"), 0) or 0) == 1:
+                text_items.append((f"{conf:.2f}%", (left, max(12, top - 3)), 0.45, color, 1, 0.40))
         if show_ids:
-            text = display_track_id(item.get('track_id'))
-            text_items.append((text, (left, min(out.shape[0] - 5, bottom + int(18 * id_scale))), id_scale, id_color, max(1, id_weight), 0.7 if id_outline_width else 0.0))
+            text = display_track_id(item.get("track_id"))
+            text_items.append((text, (left, min(out.shape[0] - 5, bottom + int(18 * id_scale))), id_scale, id_color, max(1, id_weight), 0.70 if id_outline_width else 0.0))
+    if defer_gpu_primitives:
+        display_options["_deferred_render"] = True
+        display_options["_deferred_primitive_items"] = primitive_items
+        display_options["_deferred_text_items"] = text_items
+        display_options["_deferred_show_hud"] = bool(display_options.get("show_hud", True))
+        display_options["_deferred_show_camera_hud"] = bool(display_options.get("show_camera_hud", False))
+        return out
     if primitive_items:
-        apply_overlay_primitives_on_frame(out, primitive_items)
-    draw_deferred_display_text_and_hud(out, frame_id, details, video_info, {'_deferred_text_items': text_items, '_deferred_show_hud': bool(display_options.get('show_hud', True)), '_deferred_show_camera_hud': bool(display_options.get('show_camera_hud', False))})
+        apply_overlay_primitives_on_frame(out, primitive_items, use_gpu=use_gpu_primitives)
+    draw_deferred_display_text_and_hud(out, frame_id, details, video_info, {
+        "_deferred_text_items": text_items,
+        "_deferred_show_hud": bool(display_options.get("show_hud", True)),
+        "_deferred_show_camera_hud": bool(display_options.get("show_camera_hud", False)),
+    })
     return out
 
 
@@ -2312,15 +3069,100 @@ def prepare_expanded_camera_canvas(display_options: dict[str, Any] | None, width
     if canvas_h % 2:
         canvas_h += 1
     offset = np.array([[1.0, 0.0, -float(min_x)], [0.0, 1.0, -float(min_y)], [0.0, 0.0, 1.0]], dtype=float)
-    return {"width": canvas_w, "height": canvas_h, "matrices": {fid: offset @ inv for fid, inv in inv_by_frame.items()}}
+    return {
+        "width": canvas_w,
+        "height": canvas_h,
+        "matrices": {fid: offset @ inv for fid, inv in inv_by_frame.items()},
+        "use_gpu": bool(display_options.get("gpu_canvas_warp", display_options.get("gpu_overlay", False))),
+    }
 
 
+def _torch_cuda_warp_perspective(frame: np.ndarray, matrix: np.ndarray, dsize: tuple[int, int]) -> np.ndarray:
+    try:
+        import torch
+        import torch.nn.functional as F
+    except Exception as exc:
+        raise RuntimeError(f"PyTorch import failed: {exc}") from exc
+    _configure_torch_cuda_runtime(torch)
+    if not torch.cuda.is_available():
+        raise RuntimeError("torch.cuda.is_available() is false")
+    in_h, in_w = int(frame.shape[0]), int(frame.shape[1])
+    out_w, out_h = int(dsize[0]), int(dsize[1])
+    if in_h <= 0 or in_w <= 0 or out_h <= 0 or out_w <= 0:
+        raise RuntimeError("invalid warpPerspective input/output dimensions")
+    try:
+        inv = np.linalg.inv(np.asarray(matrix, dtype=np.float64))
+    except Exception as exc:
+        raise RuntimeError(f"could not invert perspective matrix: {exc}") from exc
+    device = torch.device("cuda:0")
+    try:
+        with torch.inference_mode():
+            inv_t = torch.as_tensor(inv, dtype=torch.float32, device=device)
+            ys, xs = torch.meshgrid(
+                torch.arange(out_h, dtype=torch.float32, device=device),
+                torch.arange(out_w, dtype=torch.float32, device=device),
+                indexing="ij",
+            )
+            ones = torch.ones_like(xs)
+            dst = torch.stack((xs.reshape(-1), ys.reshape(-1), ones.reshape(-1)), dim=0)
+            src = inv_t @ dst
+            denom = torch.where(src[2].abs() < 1.0e-6, torch.full_like(src[2], 1.0e-6), src[2])
+            sx = src[0] / denom
+            sy = src[1] / denom
+            if in_w > 1:
+                gx = sx / float(in_w - 1) * 2.0 - 1.0
+            else:
+                gx = sx * 0.0
+            if in_h > 1:
+                gy = sy / float(in_h - 1) * 2.0 - 1.0
+            else:
+                gy = sy * 0.0
+            grid = torch.stack((gx, gy), dim=-1).view(1, out_h, out_w, 2)
+            image = torch.from_numpy(np.ascontiguousarray(frame)).to(device=device, dtype=torch.float32)
+            image = image.permute(2, 0, 1).unsqueeze(0)
+            warped = F.grid_sample(image, grid, mode="bilinear", padding_mode="zeros", align_corners=True)
+            return warped.squeeze(0).permute(1, 2, 0).clamp_(0, 255).to(dtype=torch.uint8).cpu().numpy()
+    except Exception as exc:
+        raise RuntimeError(f"PyTorch CUDA warpPerspective failed: {exc}") from exc
 
 
+def _cuda_warp_perspective(frame: np.ndarray, matrix: np.ndarray, dsize: tuple[int, int]) -> np.ndarray:
+    cuda = getattr(cv2, "cuda", None)
+    cv2_error = ""
+    if cuda is not None and hasattr(cv2, "cuda_GpuMat") and hasattr(cuda, "warpPerspective"):
+        try:
+            device_count = int(cuda.getCudaEnabledDeviceCount())
+            if device_count > 0:
+                gpu_frame = cv2.cuda_GpuMat()
+                gpu_frame.upload(frame)
+                warped = cuda.warpPerspective(
+                    gpu_frame,
+                    np.asarray(matrix, dtype=np.float32),
+                    (int(dsize[0]), int(dsize[1])),
+                    flags=cv2.INTER_LINEAR,
+                    borderMode=cv2.BORDER_CONSTANT,
+                    borderValue=(0, 0, 0),
+                )
+                return warped.download()
+            cv2_error = "OpenCV CUDA warpPerspective has no CUDA device."
+        except Exception as exc:
+            cv2_error = f"OpenCV CUDA warpPerspective failed: {exc}"
+    else:
+        cv2_error = "OpenCV CUDA warpPerspective is unavailable."
+    try:
+        return _torch_cuda_warp_perspective(frame, matrix, dsize)
+    except RuntimeError as exc:
+        raise RuntimeError(f"GPU expanded camera canvas warp failed. {cv2_error}; {exc}") from exc
 
 
+def warp_perspective_gpu(frame: np.ndarray, matrix: np.ndarray, dsize: tuple[int, int]) -> np.ndarray:
+    """Warp a frame with the best available CUDA backend, raising on failure."""
+    return _cuda_warp_perspective(frame, matrix, dsize)
 
 
+def warp_perspective_gpu_batch(frames: list[np.ndarray], matrices: list[np.ndarray], dsize: tuple[int, int]) -> list[np.ndarray]:
+    """Warp a same-size frame batch on CUDA for expanded camera canvas export."""
+    return global_gpu_overlay_engine().warp_perspective_frames(frames, matrices, dsize)
 
 
 def apply_expanded_camera_canvas(frame: np.ndarray, fid: int, canvas: dict[str, Any] | None) -> np.ndarray:
@@ -2328,38 +3170,71 @@ def apply_expanded_camera_canvas(frame: np.ndarray, fid: int, canvas: dict[str, 
         return frame
     matrix = np.asarray(canvas.get("matrices", {}).get(int(fid), np.eye(3, dtype=float)), dtype=float)
     dsize = (int(canvas.get("width", frame.shape[1])), int(canvas.get("height", frame.shape[0])))
-    return cv2.warpPerspective(frame, matrix, dsize, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+    if bool(canvas.get("use_gpu", False)):
+        return _cuda_warp_perspective(frame, matrix, dsize)
+    return cv2.warpPerspective(
+        frame,
+        matrix,
+        dsize,
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_CONSTANT,
+        borderValue=(0, 0, 0),
+    )
 
 
-def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info: dict[str, Any], output_path: str | Path, *, encoder: str='libx264', quality: int=26, preset: str | None=None, render_workers: int=1, progress_callback: Callable[[int, int], None] | None=None, trail_options: dict[str, Any] | None=None, display_options: dict[str, Any] | None=None, ffmpeg_path: str | None=None) -> Path:
+def export_annotated_video(
+    video_path: str | Path,
+    df: pd.DataFrame,
+    video_info: dict[str, Any],
+    output_path: str | Path,
+    *,
+    encoder: str = "libx264",
+    quality: int = 26,
+    preset: str | None = None,
+    render_workers: int = 1,
+    progress_callback: Callable[[int, int], None] | None = None,
+    trail_options: dict[str, Any] | None = None,
+    display_options: dict[str, Any] | None = None,
+    ffmpeg_path: str | None = None,
+) -> Path:
     video_path = Path(video_path)
     output_path = Path(output_path)
-    ffmpeg_text = str(ffmpeg_path or '').strip()
-    ffmpeg_exe = ffmpeg_text if ffmpeg_text else shutil.which('ffmpeg')
-    if ffmpeg_exe and (not Path(ffmpeg_exe).exists()):
+    ffmpeg_text = str(ffmpeg_path or "").strip()
+    ffmpeg_exe = ffmpeg_text if ffmpeg_text else shutil.which("ffmpeg")
+    if ffmpeg_exe and not Path(ffmpeg_exe).exists():
         ffmpeg_exe = shutil.which(ffmpeg_exe) or ffmpeg_exe
     if not ffmpeg_exe:
-        raise RuntimeError('ffmpeg was not found on PATH.')
+        raise RuntimeError("ffmpeg was not found on PATH.")
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
-        raise RuntimeError(f'Could not open video: {video_path}')
-    width = int(video_info.get('width') or cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
-    height = int(video_info.get('height') or cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
-    fps = float(video_info.get('fps') or cap.get(cv2.CAP_PROP_FPS) or 25.0)
-    total_frames = int(video_info.get('total_frames') or cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1)
-    export_backend = str((display_options or {}).get('overlay_export_backend', 'Auto')).strip().lower()
-    retained_gl_export = export_backend in {'auto', 'opengl'}
+        raise RuntimeError(f"Could not open video: {video_path}")
+    width = int(video_info.get("width") or cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    height = int(video_info.get("height") or cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    fps = float(video_info.get("fps") or cap.get(cv2.CAP_PROP_FPS) or 25.0)
+    total_frames = int(video_info.get("total_frames") or cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1)
+    export_backend = str(
+        (display_options or {}).get("overlay_export_backend", "Auto")
+    ).strip().lower()
+    retained_gl_export = export_backend in {"auto", "opengl"}
     prepared_trail_options = None
     if not retained_gl_export:
         prepared_trail_options = prepare_configured_trail_options(df, trail_options)
         if prepared_trail_options:
             prepared_trail_options = dict(prepared_trail_options)
-            prepared_trail_options['render_workers'] = max(1, int(render_workers or 1))
-        prepared_trail_options = prepare_simple_trail_overlays(prepared_trail_options, width, height)
-    frame_details_all = {} if retained_gl_export else dataframe_to_frame_details(df, None)
+            prepared_trail_options["render_workers"] = max(1, int(render_workers or 1))
+        prepared_trail_options = prepare_simple_trail_overlays(
+            prepared_trail_options,
+            width,
+            height,
+        )
+    frame_details_all = (
+        {}
+        if retained_gl_export
+        else dataframe_to_frame_details(df, None)
+    )
     expanded_canvas = prepare_expanded_camera_canvas(display_options, width, height, total_frames)
-    output_width = int(expanded_canvas.get('width', width)) if expanded_canvas else int(width)
-    output_height = int(expanded_canvas.get('height', height)) if expanded_canvas else int(height)
+    output_width = int(expanded_canvas.get("width", width)) if expanded_canvas else int(width)
+    output_height = int(expanded_canvas.get("height", height)) if expanded_canvas else int(height)
     retained_overlay_store: OverlayDataStore | None = None
     retained_trail_store: TrailOverlayStore | None = None
     retained_overlay_style: OverlayStyle | None = None
@@ -2369,18 +3244,69 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
     if retained_gl_export:
         try:
             options = dict(display_options or {})
-            retained_overlay_style = options.get('_retained_overlay_style')
+            retained_overlay_style = options.get("_retained_overlay_style")
             if not isinstance(retained_overlay_style, OverlayStyle):
-                retained_overlay_style = OverlayStyle(marker_mode=str(options.get('marker_mode', 'box')), box_width=max(0.0, safe_float(options.get('box_thickness'), 1.0)), point_size=max(0.5, safe_float(options.get('point_size'), 7.0)), show_ids=bool(options.get('show_ids', True)), show_confidence=bool(options.get('show_confidence', False)), id_font_size=max(1.0, safe_float(options.get('id_font_size'), 12.0)), id_font_weight=max(1, safe_int(options.get('id_font_weight'), 500) or 500), id_outline_width=max(0.0, safe_float(options.get('id_outline_width'), 1.0)), id_outline_rgba=(*tuple((int(value) for value in options.get('id_outline_color', (0, 0, 0))[:3])), 255), id_colors=dict(options.get('id_colors', {})))
-            retained_trail_config = options.get('_retained_trail_config')
+                retained_overlay_style = OverlayStyle(
+                    marker_mode=str(options.get("marker_mode", "box")),
+                    box_width=max(0.0, safe_float(options.get("box_thickness"), 1.0)),
+                    point_size=max(0.5, safe_float(options.get("point_size"), 7.0)),
+                    show_ids=bool(options.get("show_ids", True)),
+                    show_confidence=bool(options.get("show_confidence", False)),
+                    id_font_size=max(1.0, safe_float(options.get("id_font_size"), 12.0)),
+                    id_font_weight=max(1, safe_int(options.get("id_font_weight"), 500) or 500),
+                    id_outline_width=max(
+                        0.0,
+                        safe_float(options.get("id_outline_width"), 1.0),
+                    ),
+                    id_outline_rgba=(
+                        *tuple(
+                            int(value)
+                            for value in options.get("id_outline_color", (0, 0, 0))[:3]
+                        ),
+                        255,
+                    ),
+                    id_colors=dict(options.get("id_colors", {})),
+                )
+            retained_trail_config = options.get("_retained_trail_config")
             if not isinstance(retained_trail_config, TrailRenderConfig):
                 retained_trail_config = TrailRenderConfig()
-            retained_match_colors = {int(key): tuple((int(part) for part in list(value)[:4])) for key, value in dict(options.get('_retained_match_colors', {})).items()}
-            retained_overlay_store = OverlayDataStore(packet_cache_bytes=max(16, safe_int(options.get('overlay_packet_cache_mib'), 256) or 256) * 1024 * 1024)
+            retained_match_colors = {
+                int(key): tuple(int(part) for part in list(value)[:4])
+                for key, value in dict(
+                    options.get("_retained_match_colors", {})
+                ).items()
+            }
+            retained_overlay_store = OverlayDataStore(
+                packet_cache_bytes=max(
+                    16,
+                    safe_int(options.get("overlay_packet_cache_mib"), 256) or 256,
+                )
+                * 1024
+                * 1024
+            )
             revision = 1
-            retained_overlay_store.install_snapshot(OverlayDataStore.compile_dataframe(df, revision=revision), OverlayDataStore.compile_manual_points(options.get('manual_points_by_frame') or {}, revision=revision))
-            retained_trail_store = TrailOverlayStore(cache_bytes=max(32, safe_int(options.get('overlay_packet_cache_mib'), 256) or 256) * 1024 * 1024)
-            retained_trail_store.install_snapshot(TrailOverlayStore.compile_sources(df, options.get('manual_points_by_frame') or {}, revision=revision))
+            retained_overlay_store.install_snapshot(
+                OverlayDataStore.compile_dataframe(df, revision=revision),
+                OverlayDataStore.compile_manual_points(
+                    options.get("manual_points_by_frame") or {},
+                    revision=revision,
+                ),
+            )
+            retained_trail_store = TrailOverlayStore(
+                cache_bytes=max(
+                    32,
+                    safe_int(options.get("overlay_packet_cache_mib"), 256) or 256,
+                )
+                * 1024
+                * 1024
+            )
+            retained_trail_store.install_snapshot(
+                TrailOverlayStore.compile_sources(
+                    df,
+                    options.get("manual_points_by_frame") or {},
+                    revision=revision,
+                )
+            )
             gl_compositor = OffscreenGlCompositor((output_width, output_height))
         except Exception as exc:
             if gl_compositor is not None:
@@ -2390,16 +3316,51 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
                     pass
                 gl_compositor = None
             cap.release()
-            raise RuntimeError(f'OpenGL export initialization failed. No fallback was applied. Choose Export backend CPU to retry. Details: {exc}') from exc
+            raise RuntimeError(
+                "OpenGL export initialization failed. No fallback was applied. "
+                "Choose Export backend CPU to retry. "
+                f"Details: {exc}"
+            ) from exc
     encoder_args = []
     encoder_name = str(encoder)
-    preset_text = str(preset or '').strip()
+    preset_text = str(preset or "").strip()
     if preset_text:
-        encoder_args.extend(['-preset', preset_text])
+        encoder_args.extend(["-preset", preset_text])
     encoder_args.extend(ffmpeg_quality_args(encoder_name, int(quality)))
-    ffmpeg_cmd = [ffmpeg_exe, '-y', '-hide_banner', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{output_width}x{output_height}', '-r', str(fps), '-i', '-', '-an', '-c:v', encoder_name, '-threads', '0', *encoder_args, '-pix_fmt', 'yuv420p', str(output_path)]
+    ffmpeg_cmd = [
+        ffmpeg_exe,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "bgr24",
+        "-s",
+        f"{output_width}x{output_height}",
+        "-r",
+        str(fps),
+        "-i",
+        "-",
+        "-an",
+        "-c:v",
+        encoder_name,
+        "-threads",
+        "0",
+        *encoder_args,
+        "-pix_fmt",
+        "yuv420p",
+        str(output_path),
+    ]
     try:
-        proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, **_hidden_subprocess_kwargs())
+        proc = subprocess.Popen(
+            ffmpeg_cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            **_hidden_subprocess_kwargs(),
+        )
     except Exception:
         cap.release()
         if gl_compositor is not None:
@@ -2410,51 +3371,110 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
         raise
     retained_packet_executor: ThreadPoolExecutor | None = None
     if gl_compositor is not None:
-        requested_packet_workers = safe_int((display_options or {}).get('overlay_packet_workers'), 0) or 0
+        requested_packet_workers = safe_int(
+            (display_options or {}).get("overlay_packet_workers"),
+            0,
+        ) or 0
+        # The retained packet builder shares Python text/layout and LRU state.
+        # The v39 real-bout benchmark found one worker faster than 2-4 workers.
         automatic_packet_workers = 1
-        packet_workers = automatic_packet_workers if requested_packet_workers <= 0 else max(1, min(32, int(requested_packet_workers)))
-        retained_packet_executor = ThreadPoolExecutor(max_workers=packet_workers, thread_name_prefix='overlay-export-packet')
+        packet_workers = (
+            automatic_packet_workers
+            if requested_packet_workers <= 0
+            else max(1, min(32, int(requested_packet_workers)))
+        )
+        retained_packet_executor = ThreadPoolExecutor(
+            max_workers=packet_workers,
+            thread_name_prefix="overlay-export-packet",
+        )
     frame_id = 0
 
     def export_details(fid: int) -> dict[str, Any]:
         if retained_overlay_store is not None:
-            bee_count, hornet_count = retained_overlay_store.frame_class_counts(int(fid))
-            details = {'bee_count': int(bee_count), 'hornet_count': int(hornet_count)}
+            bee_count, hornet_count = retained_overlay_store.frame_class_counts(
+                int(fid)
+            )
+            details = {
+                "bee_count": int(bee_count),
+                "hornet_count": int(hornet_count),
+            }
         else:
             details = dict(frame_details_all.get(int(fid), {}))
         if display_options:
-            camera_by_frame = display_options.get('camera_motion_by_frame', {}) or {}
+            camera_by_frame = display_options.get("camera_motion_by_frame", {}) or {}
             camera_motion = camera_by_frame.get(int(fid), camera_by_frame.get(str(int(fid))))
             if isinstance(camera_motion, dict):
-                details['camera_motion'] = dict(camera_motion)
+                details["camera_motion"] = dict(camera_motion)
         return details
 
-    def retained_gl_request(fid: int, frame_bgr: np.ndarray) -> OffscreenFrameRequest:
-        if retained_overlay_store is None or retained_trail_store is None or retained_overlay_style is None or (retained_trail_config is None):
-            raise RuntimeError('The retained OpenGL export stores are unavailable.')
-        trail_geometry = retained_trail_store.build_geometry(fid, retained_trail_config) if retained_trail_config.enabled else None
-        packet = retained_overlay_store.build_packet(fid, generation=fid, image_size=(width, height), style=retained_overlay_style, manual_points=None, trail_geometry=trail_geometry, matched_uid_colors=retained_match_colors)
-        source_to_output = np.asarray(expanded_canvas.get('matrices', {}).get(int(fid), np.eye(3, dtype=float)), dtype=np.float32) if expanded_canvas else None
-        packet = _augment_gl_export_packet(packet, int(fid), export_details(int(fid)), video_info, dict(display_options or {}), (output_width, output_height))
-        return OffscreenFrameRequest(frame_id=int(fid), frame_bgr=frame_bgr, packet=packet, source_to_output=source_to_output)
+    def retained_gl_request(
+        fid: int,
+        frame_bgr: np.ndarray,
+    ) -> OffscreenFrameRequest:
+        if (
+            retained_overlay_store is None
+            or retained_trail_store is None
+            or retained_overlay_style is None
+            or retained_trail_config is None
+        ):
+            raise RuntimeError("The retained OpenGL export stores are unavailable.")
+        trail_geometry = (
+            retained_trail_store.build_geometry(fid, retained_trail_config)
+            if retained_trail_config.enabled
+            else None
+        )
+        packet = retained_overlay_store.build_packet(
+            fid,
+            generation=fid,
+            image_size=(width, height),
+            style=retained_overlay_style,
+            manual_points=None,
+            trail_geometry=trail_geometry,
+            matched_uid_colors=retained_match_colors,
+        )
+        source_to_output = (
+            np.asarray(
+                expanded_canvas.get("matrices", {}).get(
+                    int(fid),
+                    np.eye(3, dtype=float),
+                ),
+                dtype=np.float32,
+            )
+            if expanded_canvas
+            else None
+        )
+        packet = _augment_gl_export_packet(
+            packet,
+            int(fid),
+            export_details(int(fid)),
+            video_info,
+            dict(display_options or {}),
+            (output_width, output_height),
+        )
+        return OffscreenFrameRequest(
+            frame_id=int(fid),
+            frame_bgr=frame_bgr,
+            packet=packet,
+            source_to_output=source_to_output,
+        )
 
     def render_pre_expanded_frame(fid: int, trail_frame: np.ndarray, details: dict[str, Any]) -> np.ndarray:
         if not display_options:
             return trail_frame
         pre_options = dict(display_options)
-        pre_options['show_hud'] = False
-        pre_options['show_camera_hud'] = False
-        pre_options['show_axes'] = False
+        pre_options["show_hud"] = False
+        pre_options["show_camera_hud"] = False
+        pre_options["show_axes"] = False
         return render_display_configured_frame(trail_frame, fid, details, video_info, pre_options)
 
     def finish_expanded_frame(fid: int, rendered: np.ndarray, details: dict[str, Any]) -> np.ndarray:
         if display_options:
-            if bool(display_options.get('show_axes', False)):
+            if bool(display_options.get("show_axes", False)):
                 _draw_display_axes(rendered, video_info, display_options)
-            if bool(display_options.get('show_hud', True)):
+            if bool(display_options.get("show_hud", True)):
                 _draw_display_hud(rendered, fid, details, video_info)
-            if bool(display_options.get('show_camera_hud', False)):
-                _draw_camera_motion_indicator(rendered, details.get('camera_motion', {}) or {}, rendered.shape[1], rendered.shape[0])
+            if bool(display_options.get("show_camera_hud", False)):
+                _draw_camera_motion_indicator(rendered, details.get("camera_motion", {}) or {}, rendered.shape[1], rendered.shape[0])
         return rendered
 
     def final_render_export_frame(fid: int, trail_frame: np.ndarray) -> np.ndarray:
@@ -2465,13 +3485,26 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
                 rendered = apply_expanded_camera_canvas(rendered, fid, expanded_canvas)
                 return finish_expanded_frame(fid, rendered, details)
             return render_display_configured_frame(trail_frame, fid, details, video_info, display_options)
-        return render_annotated_frame(trail_frame, fid, details, video_info, id_color_map=(prepared_trail_options or {}).get('id_colors') if prepared_trail_options else None)
+        return render_annotated_frame(
+            trail_frame,
+            fid,
+            details,
+            video_info,
+            id_color_map=(prepared_trail_options or {}).get("id_colors") if prepared_trail_options else None,
+        )
 
-    def render_display_stage(fid: int, trail_frame: np.ndarray, details: dict[str, Any], options: dict[str, Any]) -> tuple[np.ndarray, list[dict[str, Any]], dict[str, Any]]:
+    def render_display_stage(
+        fid: int,
+        trail_frame: np.ndarray,
+        details: dict[str, Any],
+        options: dict[str, Any],
+    ) -> tuple[np.ndarray, list[dict[str, Any]], dict[str, Any]]:
         stage_options = dict(options)
+        if bool(stage_options.get("gpu_primitives", stage_options.get("gpu_overlay", False))):
+            stage_options["_defer_gpu_primitives"] = True
         rendered = render_display_configured_frame(trail_frame, fid, details, video_info, stage_options)
-        primitives = list(stage_options.get('_deferred_primitive_items', []) or [])
-        return (rendered, primitives, stage_options)
+        primitives = list(stage_options.get("_deferred_primitive_items", []) or [])
+        return rendered, primitives, stage_options
 
     def render_export_frame(fid: int, frame_bgr: np.ndarray) -> np.ndarray:
         trail_frame = draw_configured_trajectory_trails(frame_bgr, df, fid, prepared_trail_options)
@@ -2484,9 +3517,17 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
             return []
         if gl_compositor is not None:
             if retained_packet_executor is None:
-                requests = [retained_gl_request(int(fid), frame) for fid, frame in batch]
+                requests = [
+                    retained_gl_request(int(fid), frame)
+                    for fid, frame in batch
+                ]
             else:
-                requests = list(retained_packet_executor.map(lambda item: retained_gl_request(int(item[0]), item[1]), batch))
+                requests = list(
+                    retained_packet_executor.map(
+                        lambda item: retained_gl_request(int(item[0]), item[1]),
+                        batch,
+                    )
+                )
             rendered = gl_compositor.render_batch(requests)
             return [(int(fid), frame) for fid, frame in rendered]
         staged_frames: list[np.ndarray] = []
@@ -2494,7 +3535,13 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
         staged_ids: list[int] = []
         for fid, frame_bgr in batch:
             if prepared_trail_options:
-                trail_frame, dynamic_trails = draw_configured_trajectory_trails(frame_bgr, df, fid, prepared_trail_options, return_dynamic_trails=True)
+                trail_frame, dynamic_trails = draw_configured_trajectory_trails(
+                    frame_bgr,
+                    df,
+                    fid,
+                    prepared_trail_options,
+                    return_dynamic_trails=True,
+                )
                 staged_frames.append(trail_frame)
                 staged_trails.append(dynamic_trails)
             else:
@@ -2502,7 +3549,13 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
                 staged_trails.append([])
             staged_ids.append(int(fid))
         if any(staged_trails):
-            draw_vector_trails_on_frames_batch(staged_frames, staged_trails, workers=max(1, safe_int((prepared_trail_options or {}).get('render_workers'), 1) or 1))
+            draw_vector_trails_on_frames_batch(
+                staged_frames,
+                staged_trails,
+                use_gpu=bool((prepared_trail_options or {}).get("gpu_overlay", False)),
+                workers=max(1, safe_int((prepared_trail_options or {}).get("render_workers"), 1) or 1),
+                use_gpu_raster=bool((prepared_trail_options or {}).get("gpu_rasterize", False)),
+            )
         if expanded_canvas and display_options:
             details_by_frame = [export_details(fid) for fid in staged_ids]
             pre_frames: list[np.ndarray] = []
@@ -2510,21 +3563,43 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
             pre_options_by_frame: list[dict[str, Any]] = []
             for fid, frame, details in zip(staged_ids, staged_frames, details_by_frame):
                 pre_options = dict(display_options)
-                pre_options['show_hud'] = False
-                pre_options['show_camera_hud'] = False
-                pre_options['show_axes'] = False
+                pre_options["show_hud"] = False
+                pre_options["show_camera_hud"] = False
+                pre_options["show_axes"] = False
                 rendered, primitives, stage_options = render_display_stage(fid, frame, details, pre_options)
                 pre_frames.append(rendered)
                 pre_primitives.append(primitives)
                 pre_options_by_frame.append(stage_options)
-            apply_overlay_primitives_on_frames_batch(pre_frames, pre_primitives)
+            apply_overlay_primitives_on_frames_batch(
+                pre_frames,
+                pre_primitives,
+                use_gpu=bool((display_options or {}).get("gpu_primitives", (display_options or {}).get("gpu_overlay", False))),
+            )
             for frame, fid, details, stage_options in zip(pre_frames, staged_ids, details_by_frame, pre_options_by_frame):
-                if bool(stage_options.get('_deferred_render', False)):
+                if bool(stage_options.get("_deferred_render", False)):
                     draw_deferred_display_text_and_hud(frame, fid, details, video_info, stage_options)
-            matrices = [np.asarray(expanded_canvas.get('matrices', {}).get(int(fid), np.eye(3, dtype=float)), dtype=float) for fid in staged_ids]
-            dsize = (int(expanded_canvas.get('width', output_width)), int(expanded_canvas.get('height', output_height)))
-            warped_frames = [apply_expanded_camera_canvas(frame, fid, expanded_canvas) for fid, frame in zip(staged_ids, pre_frames)]
-            return [(fid, finish_expanded_frame(fid, frame, details)) for fid, frame, details in zip(staged_ids, warped_frames, details_by_frame)]
+            matrices = [
+                np.asarray(expanded_canvas.get("matrices", {}).get(int(fid), np.eye(3, dtype=float)), dtype=float)
+                for fid in staged_ids
+            ]
+            dsize = (int(expanded_canvas.get("width", output_width)), int(expanded_canvas.get("height", output_height)))
+            if bool(expanded_canvas.get("use_gpu", False)) and len(pre_frames) > 1:
+                try:
+                    warped_frames = warp_perspective_gpu_batch(pre_frames, matrices, dsize)
+                except Exception:
+                    warped_frames = [
+                        apply_expanded_camera_canvas(frame, fid, expanded_canvas)
+                        for fid, frame in zip(staged_ids, pre_frames)
+                    ]
+            else:
+                warped_frames = [
+                    apply_expanded_camera_canvas(frame, fid, expanded_canvas)
+                    for fid, frame in zip(staged_ids, pre_frames)
+                ]
+            return [
+                (fid, finish_expanded_frame(fid, frame, details))
+                for fid, frame, details in zip(staged_ids, warped_frames, details_by_frame)
+            ]
         if display_options:
             details_by_frame = [export_details(fid) for fid in staged_ids]
             rendered_frames: list[np.ndarray] = []
@@ -2535,28 +3610,48 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
                 rendered_frames.append(rendered)
                 primitives_by_frame.append(primitives)
                 stage_options_by_frame.append(stage_options)
-            apply_overlay_primitives_on_frames_batch(rendered_frames, primitives_by_frame)
+            apply_overlay_primitives_on_frames_batch(
+                rendered_frames,
+                primitives_by_frame,
+                use_gpu=bool((display_options or {}).get("gpu_primitives", (display_options or {}).get("gpu_overlay", False))),
+            )
             for frame, fid, details, stage_options in zip(rendered_frames, staged_ids, details_by_frame, stage_options_by_frame):
-                if bool(stage_options.get('_deferred_render', False)):
+                if bool(stage_options.get("_deferred_render", False)):
                     draw_deferred_display_text_and_hud(frame, fid, details, video_info, stage_options)
             return list(zip(staged_ids, rendered_frames))
         return [(fid, final_render_export_frame(fid, frame)) for fid, frame in zip(staged_ids, staged_frames)]
 
     def write_frame(fid: int, annotated_frame: np.ndarray) -> None:
         if proc.stdin is None:
-            raise RuntimeError('ffmpeg stdin is not writable.')
+            raise RuntimeError("ffmpeg stdin is not writable.")
         proc.stdin.write(annotated_frame.tobytes())
         if progress_callback:
             progress_callback(fid, total_frames)
+
     try:
         workers = max(1, int(render_workers or 1))
-        batched_export_path = bool(gl_compositor is not None or retained_gl_export)
-        export_batch_size = safe_int((display_options or {}).get('overlay_export_batch') or os.environ.get('ANNOTATION_REVIEWER_EXPORT_BATCH'), 16)
+        gpu_export_path = bool(
+            gl_compositor is not None
+            or retained_gl_export
+            or
+            (prepared_trail_options or {}).get("gpu_overlay", False)
+            or (display_options or {}).get("gpu_overlay", False)
+            or (expanded_canvas and expanded_canvas.get("use_gpu", False))
+        )
+        export_batch_size = safe_int(
+            (display_options or {}).get("overlay_export_batch")
+            or os.environ.get("ANNOTATION_REVIEWER_EXPORT_BATCH"),
+            16,
+        )
         export_batch_size = max(1, min(256, int(export_batch_size or 16)))
-        if batched_export_path and export_batch_size > 1:
-            decode_queue_size = safe_int((display_options or {}).get('overlay_export_decode_queue') or os.environ.get('ANNOTATION_REVIEWER_EXPORT_DECODE_BATCH_QUEUE'), 3)
+        if gpu_export_path and export_batch_size > 1:
+            decode_queue_size = safe_int(
+                (display_options or {}).get("overlay_export_decode_queue")
+                or os.environ.get("ANNOTATION_REVIEWER_EXPORT_DECODE_BATCH_QUEUE"),
+                3,
+            )
             decode_queue_size = max(1, min(8, int(decode_queue_size or 3)))
-            batch_queue: 'queue.Queue[list[tuple[int, np.ndarray]] | None]' = queue.Queue(maxsize=decode_queue_size)
+            batch_queue: "queue.Queue[list[tuple[int, np.ndarray]] | None]" = queue.Queue(maxsize=decode_queue_size)
             decode_errors: list[BaseException] = []
             decode_stop = threading.Event()
 
@@ -2574,7 +3669,7 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
                 try:
                     while not decode_stop.is_set() and frame_id < total_frames:
                         batch: list[tuple[int, np.ndarray]] = []
-                        while len(batch) < export_batch_size and frame_id < total_frames and (not decode_stop.is_set()):
+                        while len(batch) < export_batch_size and frame_id < total_frames and not decode_stop.is_set():
                             ret, frame = cap.read()
                             if not ret:
                                 frame_id = total_frames
@@ -2589,7 +3684,8 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
                     decode_errors.append(exc)
                 finally:
                     put_decoded_batch(None)
-            decoder = threading.Thread(target=decode_batches, name='annotation-export-decode', daemon=True)
+
+            decoder = threading.Thread(target=decode_batches, name="annotation-export-decode", daemon=True)
             decoder.start()
             try:
                 while True:
@@ -2599,7 +3695,7 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
                     for fid, annotated in render_export_batch(batch):
                         write_frame(fid, annotated)
                 if decode_errors:
-                    raise RuntimeError(f'export decode worker failed: {decode_errors[0]}') from decode_errors[0]
+                    raise RuntimeError(f"export decode worker failed: {decode_errors[0]}") from decode_errors[0]
             finally:
                 decode_stop.set()
                 decoder.join(timeout=3.0)
@@ -2611,16 +3707,16 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
                 frame_id += 1
                 write_frame(frame_id, render_export_frame(frame_id, frame))
         else:
-            pending_multiplier_default = 6 if batched_export_path else 3
-            pending_multiplier = safe_int(os.environ.get('ANNOTATION_REVIEWER_EXPORT_PENDING_MULTIPLIER'), pending_multiplier_default)
+            pending_multiplier_default = 6 if gpu_export_path else 3
+            pending_multiplier = safe_int(os.environ.get("ANNOTATION_REVIEWER_EXPORT_PENDING_MULTIPLIER"), pending_multiplier_default)
             pending_multiplier = max(2, min(16, int(pending_multiplier or pending_multiplier_default)))
             max_pending = max(2, workers * pending_multiplier)
             next_to_write = 1
             read_done = False
             pending: dict[int, Any] = {}
-            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='annotation-export') as executor:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="annotation-export") as executor:
                 while next_to_write <= total_frames:
-                    while not read_done and len(pending) < max_pending and (frame_id < total_frames):
+                    while not read_done and len(pending) < max_pending and frame_id < total_frames:
                         ret, frame = cap.read()
                         if not ret:
                             read_done = True
@@ -2636,10 +3732,10 @@ def export_annotated_video(video_path: str | Path, df: pd.DataFrame, video_info:
                         break
         if proc.stdin is not None:
             proc.stdin.close()
-        stderr = proc.stderr.read().decode('utf-8', errors='replace') if proc.stderr else ''
+        stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
         rc = proc.wait()
         if rc != 0:
-            raise RuntimeError(f'ffmpeg failed with code {rc}: {stderr}')
+            raise RuntimeError(f"ffmpeg failed with code {rc}: {stderr}")
     finally:
         cap.release()
         if retained_packet_executor is not None:
