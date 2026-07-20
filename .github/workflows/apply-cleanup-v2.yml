@@ -21,12 +21,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cat .github/cleanup-parts/part-* > /tmp/cleanup.patch.gz.b64
+          : > /tmp/cleanup.patch.gz.b64
+          for n in 00 01 02 03 04; do
+            head -c 9000 ".github/cleanup-parts/part-$n" >> /tmp/cleanup.patch.gz.b64
+          done
+          cat .github/cleanup-parts/part-05 >> /tmp/cleanup.patch.gz.b64
           {
             for f in .github/cleanup-parts/part-*; do
               echo "$(basename "$f") bytes=$(wc -c < "$f") sha256=$(sha256sum "$f" | cut -d' ' -f1)"
             done
-            echo "total bytes=$(wc -c < /tmp/cleanup.patch.gz.b64) sha256=$(sha256sum /tmp/cleanup.patch.gz.b64 | cut -d' ' -f1)"
+            echo "assembled bytes=$(wc -c < /tmp/cleanup.patch.gz.b64) sha256=$(sha256sum /tmp/cleanup.patch.gz.b64 | cut -d' ' -f1)"
           } > .github/cleanup-status.txt
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -38,6 +42,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test "$(wc -c < /tmp/cleanup.patch.gz.b64)" = "53568"
           test "$(sha256sum /tmp/cleanup.patch.gz.b64 | cut -d' ' -f1)" = "e1a83da7ab1a7b7783d22cb7d240b340a0318ca3bca885848f1ab757dfbdbaa3"
           base64 --decode /tmp/cleanup.patch.gz.b64 | gzip --decompress > /tmp/cleanup.patch
           test "$(sha256sum /tmp/cleanup.patch | cut -d' ' -f1)" = "4162ef19feff7831a8e7611f8585c07534af71d13c8d014f5eb729a632aa2822"
