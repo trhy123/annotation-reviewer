@@ -2,7 +2,7 @@ name: Internal apply cleanup patch
 
 on:
   issues:
-    types: [opened]
+    types: [opened, reopened]
 
 permissions:
   contents: write
