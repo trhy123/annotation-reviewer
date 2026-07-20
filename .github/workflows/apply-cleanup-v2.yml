@@ -23,8 +23,10 @@ jobs:
           set -euo pipefail
           cat .github/cleanup-parts/part-* > /tmp/cleanup.patch.gz.b64
           {
-            echo "bytes=$(wc -c < /tmp/cleanup.patch.gz.b64)"
-            echo "sha256=$(sha256sum /tmp/cleanup.patch.gz.b64 | cut -d' ' -f1)"
+            for f in .github/cleanup-parts/part-*; do
+              echo "$(basename "$f") bytes=$(wc -c < "$f") sha256=$(sha256sum "$f" | cut -d' ' -f1)"
+            done
+            echo "total bytes=$(wc -c < /tmp/cleanup.patch.gz.b64) sha256=$(sha256sum /tmp/cleanup.patch.gz.b64 | cut -d' ' -f1)"
           } > .github/cleanup-status.txt
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
