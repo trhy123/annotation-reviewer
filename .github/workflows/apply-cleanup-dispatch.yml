@@ -1,0 +1,39 @@
+name: Internal apply cleanup patch
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.event.issue.title == '[internal] apply cleanup-legacy-backends'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: cleanup-legacy-backends
+          fetch-depth: 0
+
+      - name: Apply and validate patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          base64 --decode .github/patches/cleanup-legacy-backends.patch.gz.b64 | gzip --decompress > /tmp/cleanup.patch
+          git apply --check /tmp/cleanup.patch
+          git apply /tmp/cleanup.patch
+          python -m py_compile visualize_annotation_reviewer.py reviewer_render.py detection_worker.py detection_engine.py
+          ! grep -nE 'mpv_native|gpu_overlay_engine|overlay_render_mode_combo|gpu_overlay_check|gpu_tf32_check|gpu_trail_raster_check|gpu_geometry_check|gpu_canvas_warp_check|gpu_layer_cache_limit_spin|preview_gpu_overlay_enabled|warp_perspective_gpu' visualize_annotation_reviewer.py
+          ! grep -nEi 'torch|cuda|gpu_overlay_engine|warp_perspective_gpu|gpu_layer|gpu_trail|gpu_geometry|gpu_canvas' reviewer_render.py
+
+      - name: Commit to cleanup branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A visualize_annotation_reviewer.py reviewer_render.py gpu_overlay_engine.py
+          git commit -m 'Remove legacy GUI CUDA and mpv_native code'
+          git push origin HEAD:cleanup-legacy-backends
