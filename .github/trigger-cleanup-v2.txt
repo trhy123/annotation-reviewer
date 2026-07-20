@@ -1,1 +1,0 @@
-Trigger is performed by an internal issue event.
