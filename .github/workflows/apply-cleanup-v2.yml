@@ -1,0 +1,48 @@
+name: Internal cleanup v2
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.event.issue.title == '[internal] apply validated cleanup v2'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: cleanup-legacy-backends
+          fetch-depth: 0
+
+      - name: Assemble, apply and validate cleanup
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat .github/cleanup-parts/part-* > /tmp/cleanup.patch.gz.b64
+          test "$(sha256sum /tmp/cleanup.patch.gz.b64 | cut -d' ' -f1)" = "e1a83da7ab1a7b7783d22cb7d240b340a0318ca3bca885848f1ab757dfbdbaa3"
+          base64 --decode /tmp/cleanup.patch.gz.b64 | gzip --decompress > /tmp/cleanup.patch
+          test "$(sha256sum /tmp/cleanup.patch | cut -d' ' -f1)" = "4162ef19feff7831a8e7611f8585c07534af71d13c8d014f5eb729a632aa2822"
+          win_ini_before=$(git hash-object settings.windows.ini)
+          mac_ini_before=$(git hash-object settings.macos.ini)
+          linux_ini_before=$(git hash-object settings.linux.ini)
+          git apply --check /tmp/cleanup.patch
+          git apply /tmp/cleanup.patch
+          python -m py_compile visualize_annotation_reviewer.py reviewer_render.py detection_worker.py detection_engine.py
+          ! grep -nE 'mpv_native|gpu_overlay_engine|overlay_render_mode_combo|gpu_overlay_check|gpu_tf32_check|gpu_trail_raster_check|gpu_geometry_check|gpu_canvas_warp_check|gpu_layer_cache_limit_spin|preview_gpu_overlay_enabled|warp_perspective_gpu' visualize_annotation_reviewer.py
+          ! grep -nEi 'torch|cuda|gpu_overlay_engine|cv2\.cuda|use_gpu|gpu_raster|mpv_native' reviewer_render.py
+          test "$win_ini_before" = "$(git hash-object settings.windows.ini)"
+          test "$mac_ini_before" = "$(git hash-object settings.macos.ini)"
+          test "$linux_ini_before" = "$(git hash-object settings.linux.ini)"
+
+      - name: Commit cleaned source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A visualize_annotation_reviewer.py reviewer_render.py gpu_overlay_engine.py
+          git commit -m 'Remove legacy GUI CUDA and mpv_native backends'
+          git push origin HEAD:cleanup-legacy-backends
