@@ -1,5 +1,0 @@
-# PyTorch stopped publishing macOS x86_64 wheels after the 2.2 release line.
-# NumPy 1.x is retained because these legacy wheels were built before NumPy 2.
-numpy>=1.26,<2
-torch==2.2.2
-torchvision==0.17.2
