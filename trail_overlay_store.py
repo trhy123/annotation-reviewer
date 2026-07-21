@@ -363,6 +363,12 @@ class TrailOverlayStore:
             self._snapshot = snapshot
             self.geometry_cache.clear()
 
+    def clear(self) -> None:
+        """Drop all precompiled trail geometry belonging to the current bout."""
+        with self._lock:
+            self._snapshot = None
+            self.geometry_cache.clear()
+
     @staticmethod
     def compile_sources(
         automatic_frame: pd.DataFrame,

@@ -381,6 +381,15 @@ class OverlayDataStore:
         with self._lock:
             return dict(self._dirty_layers)
 
+    def clear(self) -> None:
+        """Drop every retained annotation snapshot and packet for the current bout."""
+        with self._lock:
+            self._snapshot = None
+            self._manual_snapshot = None
+            for name in tuple(self._dirty_layers):
+                self._dirty_layers[name] = int(self._dirty_layers.get(name, 0)) + 1
+            self.packet_cache.clear()
+
     def invalidate(self, *layers: str, frame_ids: Iterable[int] | None = None) -> None:
         with self._lock:
             names = layers or tuple(self._dirty_layers)
@@ -734,6 +743,13 @@ class OverlayDataStore:
             confidences = np.concatenate((confidences, dyn["confidences"]))
             flags = np.concatenate((flags, dyn["flags"]))
             hashes = np.concatenate((hashes, dyn["uid_hashes"]))
+            order = merge_original_first_order(flags)
+            base_xywh = base_xywh[order]
+            track_ids = track_ids[order]
+            classes = classes[order]
+            confidences = confidences[order]
+            flags = flags[order]
+            hashes = hashes[order]
 
         if auto_layer is not None:
             centers = auto_layer.centers
@@ -767,6 +783,9 @@ class OverlayDataStore:
                 if len(rgba) < 4:
                     rgba.append(255)
                 diagonal_colors[hashes == np.uint64(matched_hash)] = np.asarray(rgba[:4], dtype=np.uint8)
+        merge_original = (flags & FLAG_MERGE_ORIGINAL) != 0
+        flags[merge_original] &= np.uint16(~int(FLAG_SELECTED) & 0xFFFF)
+        widths[merge_original] = np.minimum(widths[merge_original], 1.0)
         widths[(flags & FLAG_SELECTED) != 0] = np.maximum(widths[(flags & FLAG_SELECTED) != 0], 3.0)
         point_fill_colors = np.zeros((len(rects), 4), dtype=np.uint8)
         if style.point_fill and len(rects):
@@ -897,6 +916,8 @@ def build_auto_text_instances(
     if style.show_ids and len(track_ids):
         labels = _display_track_ids(track_ids)
         for index, label in enumerate(labels):
+            if int(flags[index]) & int(FLAG_MERGE_ORIGINAL):
+                continue
             tid = int(track_ids[index])
             rgb = style.id_colors.get(tid)
             if rgb is None:
@@ -916,7 +937,11 @@ def build_auto_text_instances(
             )
     if style.show_confidence and len(track_ids):
         for index, confidence in enumerate(confidences.tolist()):
-            if not math.isfinite(float(confidence)) or not (int(flags[index]) & int(FLAG_DETECTED)):
+            if (
+                int(flags[index]) & int(FLAG_MERGE_ORIGINAL)
+                or not math.isfinite(float(confidence))
+                or not (int(flags[index]) & int(FLAG_DETECTED))
+            ):
                 continue
             color = colors[index]
             text.append(
@@ -941,12 +966,14 @@ def build_auto_overlay_layer(
     style: OverlayStyle,
 ) -> AutoOverlayLayer:
     start, end = snapshot.bounds(int(frame_id))
-    xywh = snapshot.xywh[start:end]
-    track_ids = snapshot.track_ids[start:end]
-    classes = snapshot.class_codes[start:end]
-    confidences = snapshot.confidences[start:end]
     flags = snapshot.flags[start:end]
-    hashes = snapshot.uid_hashes[start:end]
+    order = merge_original_first_order(flags)
+    xywh = snapshot.xywh[start:end][order]
+    track_ids = snapshot.track_ids[start:end][order]
+    classes = snapshot.class_codes[start:end][order]
+    confidences = snapshot.confidences[start:end][order]
+    flags = flags[order]
+    hashes = snapshot.uid_hashes[start:end][order]
     centers = np.ascontiguousarray(xywh[:, :2], dtype=np.float32)
     rects = np.empty_like(xywh, dtype=np.float32)
     if xywh.size:
@@ -956,6 +983,10 @@ def build_auto_overlay_layer(
         rects[:, 3] = xywh[:, 1] + xywh[:, 3] * 0.5
     colors = colors_for_annotations(classes, flags, style)
     widths = np.full(len(rects), max(0.0, float(style.box_width)), dtype=np.float32)
+    widths[(flags & FLAG_MERGE_ORIGINAL) != 0] = np.minimum(
+        widths[(flags & FLAG_MERGE_ORIGINAL) != 0],
+        1.0,
+    )
     widths[(flags & FLAG_MERGE_FINAL) != 0] *= 1.5
     text = tuple(
         build_auto_text_instances(
@@ -996,6 +1027,14 @@ def build_auto_overlay_layer(
         text=text,
         cache_bytes=int(cache_bytes),
     )
+
+
+def merge_original_first_order(flags: np.ndarray) -> np.ndarray:
+    """Return a stable draw order with diagnostic pre-merge rows underneath."""
+    if len(flags) <= 1:
+        return np.arange(len(flags), dtype=np.int64)
+    rank = ((np.asarray(flags, dtype=np.uint16) & FLAG_MERGE_ORIGINAL) == 0).astype(np.uint8)
+    return np.argsort(rank, kind="stable")
 
 
 def deterministic_track_rgb(track_id: int) -> tuple[int, int, int]:

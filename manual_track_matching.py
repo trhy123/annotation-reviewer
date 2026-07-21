@@ -974,6 +974,17 @@ def estimate_global_spatial_offset(
     return 0.0, 0.0, float(np.median(baseline)) if baseline else math.nan, len(offsets)
 
 
+def optional_alignment_metadata_value(metadata: dict[str, Any] | None, key: str) -> float | None:
+    """Return an explicitly supplied finite alignment value, including zero."""
+    if not isinstance(metadata, dict) or key not in metadata:
+        return None
+    raw_value = metadata.get(key)
+    if raw_value is None or not str(raw_value).strip():
+        return None
+    value = safe_float(raw_value, math.nan)
+    return float(value) if math.isfinite(value) else None
+
+
 def prepare_manual_tracks(
     manual_csv_path: Path,
     detection_df: pd.DataFrame,
@@ -1021,17 +1032,43 @@ def prepare_manual_tracks(
     if can_align_to_detection:
         bee_frame_map = build_class_frame_lookup(work, "bee")
         hornet_frame_map = build_class_frame_lookup(work, "hornet")
-        frame_shift, overlap = estimate_global_frame_shift(tracks, bee_frame_map, hornet_frame_map, scale_px_per_cm)
-        dx_px, dy_px, corrected_median, matched_points = estimate_global_spatial_offset(
-            tracks,
-            bee_frame_map,
-            hornet_frame_map,
-            scale_px_per_cm,
-            frame_shift,
-        )
+        fixed_frame = optional_alignment_metadata_value(metadata, "frame_offset")
+        fixed_dx = optional_alignment_metadata_value(metadata, "x_offset")
+        fixed_dy = optional_alignment_metadata_value(metadata, "y_offset")
+
+        if fixed_frame is None:
+            frame_shift, overlap = estimate_global_frame_shift(
+                tracks,
+                bee_frame_map,
+                hornet_frame_map,
+                scale_px_per_cm,
+            )
+        else:
+            frame_shift, overlap = int(round(fixed_frame)), 0
+
+        if fixed_dx is None or fixed_dy is None:
+            estimated_dx, estimated_dy, corrected_median, matched_points = estimate_global_spatial_offset(
+                tracks,
+                bee_frame_map,
+                hornet_frame_map,
+                scale_px_per_cm,
+                frame_shift,
+            )
+            dx_px = estimated_dx if fixed_dx is None else fixed_dx
+            dy_px = estimated_dy if fixed_dy is None else fixed_dy
+        else:
+            # A fully specified alignment is authoritative. Avoid an expensive
+            # nearest-box pass whose result would be discarded.
+            dx_px, dy_px = fixed_dx, fixed_dy
+            corrected_median, matched_points = math.nan, 0
     else:
-        frame_shift, overlap = 0, 0
-        dx_px, dy_px, corrected_median, matched_points = 0.0, 0.0, math.nan, 0
+        fixed_frame = optional_alignment_metadata_value(metadata, "frame_offset")
+        fixed_dx = optional_alignment_metadata_value(metadata, "x_offset")
+        fixed_dy = optional_alignment_metadata_value(metadata, "y_offset")
+        frame_shift, overlap = int(round(fixed_frame or 0.0)), 0
+        dx_px = float(fixed_dx or 0.0)
+        dy_px = float(fixed_dy or 0.0)
+        corrected_median, matched_points = math.nan, 0
     alignment = ManualAlignment(int(frame_shift), float(dx_px), float(dy_px), float(corrected_median), int(max(overlap, matched_points)))
     match_df = match_manual_tracks(work, tracks, alignment, scale_px_per_cm) if compute_match else pd.DataFrame()
     summary_df = summarize_manual_matches(match_df, scale_px_per_cm) if compute_match else pd.DataFrame()

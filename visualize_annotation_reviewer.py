@@ -252,6 +252,215 @@ def boutlist_text_value(value: Any) -> str:
     return text
 
 
+INTEGER_BOUTLIST_FIELDS = {
+    "analysis_start_frame",
+    "analysis_end_frame",
+    "capture_frame",
+    "nest_x_px",
+    "nest_y_px",
+    "trk_capture_frame",
+    "trk_align_first_frame",
+    "trk_align_last_frame",
+    "trk_reverse",
+    "trk_fps",
+    "fps",
+    "frame_offset",
+    "x_offset",
+    "y_offset",
+    "resolution_width",
+    "resolution_height",
+    "video_width",
+    "video_height",
+}
+
+BOUTLIST_PATH_FIELDS = {
+    "detection_csv",
+    "origin_video_file",
+    "manual_track_file",
+    "trk_file",
+}
+
+
+def expand_portable_path(value: Any) -> str:
+    """Expand cross-platform environment variables and ``~`` in a path."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+
+    def replace_windows_variable(match: re.Match[str]) -> str:
+        name = match.group(1)
+        return os.environ.get(name, match.group(0))
+
+    text = re.sub(r"%([^%]+)%", replace_windows_variable, text)
+    text = os.path.expandvars(text)
+    return os.path.expanduser(text)
+
+
+def _portable_path_is_symbolic(text: str) -> bool:
+    stripped = str(text or "").strip()
+    return bool(
+        re.match(r"^%[^%]+%([\\/]|$)", stripped)
+        or re.match(r"^\$[A-Za-z_][A-Za-z0-9_]*(?:[\\/]|$)", stripped)
+        or re.match(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}(?:[\\/]|$)", stripped)
+        or stripped == "~"
+        or stripped.startswith(("~/", "~\\"))
+    )
+
+
+def _portable_relative_path(path_text: str, root_text: str) -> Path | None:
+    """Return a relative path using lexical normalization before resolve().
+
+    On Windows, environment variables can contain an 8.3 short user path while
+    ``Path.resolve()`` or a file dialog returns the long equivalent.  Comparing
+    normalized strings first avoids needlessly persisting a full absolute path.
+    """
+    try:
+        path_abs = os.path.abspath(os.path.normpath(expand_portable_path(path_text)))
+        root_abs = os.path.abspath(os.path.normpath(expand_portable_path(root_text)))
+        path_cmp = os.path.normcase(path_abs)
+        root_cmp = os.path.normcase(root_abs)
+        if os.path.commonpath((path_cmp, root_cmp)) != root_cmp:
+            return None
+        relative_text = os.path.relpath(path_abs, root_abs)
+        return Path() if relative_text == "." else Path(relative_text)
+    except (OSError, ValueError):
+        return None
+
+
+def _portable_path_relative_to_root(path_text: str, root_text: str) -> Path | None:
+    """Return a lexical relative path even when the target is outside *root*.
+
+    Unlike :func:`_portable_relative_path`, this helper intentionally permits
+    ``..`` segments.  It therefore provides a portable project-relative value
+    for any target on the same filesystem volume.  On Windows, ``relpath``
+    raises ``ValueError`` for different drive letters; callers can then fall
+    back to an environment-variable expression or an absolute path.
+    """
+    try:
+        path_abs = os.path.abspath(os.path.normpath(expand_portable_path(path_text)))
+        root_abs = os.path.abspath(os.path.normpath(expand_portable_path(root_text)))
+        relative_text = os.path.relpath(path_abs, root_abs)
+        return Path() if relative_text == "." else Path(relative_text)
+    except (OSError, ValueError):
+        return None
+
+
+def collapse_portable_path(value: Any) -> str:
+    """Collapse an absolute path to a portable stored representation.
+
+    Existing symbolic and relative values are preserved.  Absolute values are
+    stored as a direct project-relative path when already inside the project,
+    otherwise as an environment-variable path when possible, then as a
+    ``..``-containing project-relative path when the target is on the same
+    volume.  A full absolute path is the final fallback only.
+    """
+    raw_text = str(value or "").strip()
+    if not raw_text:
+        return ""
+    # Do not expand and rewrite an existing portable expression or relative path.
+    if _portable_path_is_symbolic(raw_text) or not Path(expand_portable_path(raw_text)).is_absolute():
+        return raw_text
+
+    text = expand_portable_path(raw_text)
+    path = Path(text)
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path.absolute()
+
+    project_relative = _portable_relative_path(str(resolved), str(PROJECT_DIR))
+    if project_relative is not None:
+        return str(project_relative)
+
+    if os.name == "nt":
+        variable_names = ("TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE")
+    else:
+        variable_names = ("TMPDIR", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "HOME")
+    candidates: list[tuple[int, str, Path]] = []
+    for name in variable_names:
+        root_text = os.environ.get(name, "").strip()
+        if not root_text:
+            continue
+        relative = _portable_relative_path(str(resolved), root_text)
+        if relative is None:
+            continue
+        candidates.append((len(os.path.normpath(expand_portable_path(root_text))), name, relative))
+    if candidates:
+        _length, name, relative = max(candidates, key=lambda item: item[0])
+        prefix = f"%{name}%" if os.name == "nt" else f"${name}"
+        return prefix if not str(relative) else str(Path(prefix) / relative)
+
+    # A target outside the application directory can still be represented
+    # portably with ``..`` segments as long as both paths are on the same
+    # filesystem volume.  This is preferred over persisting a machine-specific
+    # absolute path such as E:\\...\\OriginVideos.
+    general_relative = _portable_path_relative_to_root(str(resolved), str(PROJECT_DIR))
+    if general_relative is not None:
+        return str(general_relative)
+    return str(resolved)
+
+
+def canonical_boutlist_value(field: Any, value: Any, boutlist_path: Path | None = None) -> Any:
+    """Return a typed value suitable for Boutlist equality comparisons."""
+    key = str(field or "").strip()
+    text = boutlist_text_value(value)
+    if not text:
+        return None
+    if key in INTEGER_BOUTLIST_FIELDS:
+        numeric = safe_float(text, math.nan)
+        if math.isfinite(numeric):
+            result = int(round(numeric))
+            return int(bool(result)) if key == "trk_reverse" else result
+        return text
+    if key in BOUTLIST_PATH_FIELDS:
+        expanded = Path(expand_portable_path(text))
+        if not expanded.is_absolute() and boutlist_path is not None:
+            expanded = Path(boutlist_path).resolve().parent / expanded
+        try:
+            normalized = str(expanded.resolve())
+        except OSError:
+            normalized = os.path.abspath(str(expanded))
+        return os.path.normcase(os.path.normpath(normalized))
+    numeric = safe_float(text, math.nan)
+    if math.isfinite(numeric):
+        return float(f"{numeric:.12g}")
+    return text
+
+
+def boutlist_display_value(field: Any, value: Any) -> str:
+    canonical = canonical_boutlist_value(field, value)
+    if canonical is None:
+        return ""
+    if isinstance(canonical, bool):
+        return str(int(canonical))
+    if isinstance(canonical, int):
+        return str(canonical)
+    if isinstance(canonical, float):
+        return f"{canonical:.12g}"
+    return str(value).strip()
+
+
+def boutlist_field_text(field: Any, value: Any) -> str:
+    return boutlist_display_value(field, value)
+
+
+def boutlist_path_value(field: Any, value: Any, boutlist_path: Path) -> Any:
+    """Store known file fields portably without changing unrelated cells."""
+    key = str(field or "").strip()
+    text = str(value or "").strip()
+    if key not in BOUTLIST_PATH_FIELDS or not text:
+        return value
+    expanded = Path(os.path.expandvars(text)).expanduser()
+    if not expanded.is_absolute():
+        return text
+    try:
+        resolved = expanded.resolve()
+        relative = resolved.relative_to(Path(boutlist_path).resolve().parent)
+        return str(relative)
+    except (OSError, ValueError):
+        return collapse_portable_path(expanded)
+
+
 def update_boutlist_cells_preserve_text(path: Path, row_idx: int, updates: dict[str, Any]) -> None:
     path = Path(path)
     with path.open("r", encoding="utf-8-sig", newline="") as fh:
@@ -266,7 +475,7 @@ def update_boutlist_cells_preserve_text(path: Path, row_idx: int, updates: dict[
             for row in rows:
                 row[key] = ""
     for key, value in updates.items():
-        rows[row_idx][key] = boutlist_text_value(value)
+        rows[row_idx][key] = boutlist_field_text(key, value)
     with path.open("w", encoding="utf-8-sig", newline="") as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames, lineterminator="\n", extrasaction="ignore")
         writer.writeheader()
@@ -306,26 +515,17 @@ MANUAL_ID_RESERVED_COLORS = (
 
 
 def resolve_config_path(value: Any, fallback: Path) -> Path:
-    text = str(value or "").strip()
+    text = expand_portable_path(value)
     if not text:
         return Path(fallback)
-    path = Path(text)
+    path = Path(text).expanduser()
     if path.is_absolute():
         return path
     return (PROJECT_DIR / path).resolve()
 
 
 def config_path_value(path_text: Any) -> str:
-    text = str(path_text or "").strip()
-    if not text:
-        return ""
-    path = Path(text)
-    if not path.is_absolute():
-        return text
-    try:
-        return os.path.relpath(path.resolve(), PROJECT_DIR)
-    except Exception:
-        return str(path)
+    return collapse_portable_path(path_text)
 
 
 def platform_settings_template_path() -> Path:
@@ -489,8 +689,8 @@ def ensure_settings_ini() -> None:
         "display/idle_layer_cache": "1",
         "display/idle_layer_cache_frames": "4",
         "display/idle_layer_cache_mb": "512",
-        "paths/recovery_dir": str(DEFAULT_RECOVERY_DIR),
-        "paths/overlay_cache_dir": str(DEFAULT_LAYER_CACHE_DIR),
+        "paths/recovery_dir": collapse_portable_path(DEFAULT_RECOVERY_DIR),
+        "paths/overlay_cache_dir": collapse_portable_path(DEFAULT_LAYER_CACHE_DIR),
         "recovery/enabled": "1",
         "camera/enabled": "0",
         "camera/show_anchor": "1",
@@ -4412,13 +4612,34 @@ class MainWindow(QMainWindow):
         self.pending_bout_metadata: dict[str, Any] | None = None
         ensure_settings_ini()
         self.settings = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+        # Migrate runtime-directory settings back to their portable textual form.
+        # Older builds could persist the fully expanded TEMP/project path, which
+        # made settings.ini machine-specific and replaced existing relative paths.
+        for key, default_path in (
+            ("paths/recovery_dir", DEFAULT_RECOVERY_DIR),
+            ("paths/overlay_cache_dir", DEFAULT_LAYER_CACHE_DIR),
+        ):
+            stored_text = str(self.settings.value(key, collapse_portable_path(default_path)) or "").strip()
+            portable_text = collapse_portable_path(runtime_path(stored_text, default_path))
+            if portable_text and portable_text != stored_text:
+                self.settings.setValue(key, portable_text)
+        self.settings.sync()
         self._recovery_restoring = False
         self._recovery_snapshot_pending = False
+        self._recovery_generation = 0
+        self._recovery_scheduled_generation = 0
+        self._recovery_last_reason = ""
         self._recovery_enabled = str(self.settings.value("recovery/enabled", "1")).strip().lower() not in {"0", "false", "no", "off"}
-        recovery_dir = runtime_path(self.settings.value("paths/recovery_dir", str(DEFAULT_RECOVERY_DIR)), DEFAULT_RECOVERY_DIR)
+        recovery_dir = runtime_path(
+            self.settings.value("paths/recovery_dir", collapse_portable_path(DEFAULT_RECOVERY_DIR)),
+            DEFAULT_RECOVERY_DIR,
+        )
         self.recovery_store = SessionRecoveryStore(recovery_dir)
         self._recovery_unclean_session = self.recovery_store.begin_session() if self._recovery_enabled else False
-        cache_dir = runtime_path(self.settings.value("paths/overlay_cache_dir", str(DEFAULT_LAYER_CACHE_DIR)), DEFAULT_LAYER_CACHE_DIR)
+        cache_dir = runtime_path(
+            self.settings.value("paths/overlay_cache_dir", collapse_portable_path(DEFAULT_LAYER_CACHE_DIR)),
+            DEFAULT_LAYER_CACHE_DIR,
+        )
         self.idle_layer_cache = LayerDiskCache(
             cache_dir,
             max_entries=max(0, safe_int(self.settings.value("display/idle_layer_cache_frames", "4"), 4) or 0),
@@ -4501,6 +4722,7 @@ class MainWindow(QMainWindow):
         self._binding_navigation_snapshot: dict[str, Any] | None = None
         self._binding_context_generation = 0
         self._updating_match_position_controls = False
+        self._selected_binding_segment_keys: set[Any] = set()
         self._manual_merge_toggle_snapshot: dict[str, Any] | None = None
         self._binding_selection_change_scheduled = False
         # Exact Binding-table field source.  It remains authoritative until an
@@ -4520,7 +4742,6 @@ class MainWindow(QMainWindow):
         self.camera_anchor_count = 1
         self.active_camera_anchor_index = 0
         self.selected_camera_anchor_index: int | None = None
-        self.use_manual_positions_for_merge = False
         self._manual_rows_cache_key: tuple[Any, ...] | None = None
         self._manual_rows_cache = pd.DataFrame()
         self.temporary_detection_rows_by_frame: dict[int, list[dict[str, Any]]] = {}
@@ -4645,8 +4866,12 @@ class MainWindow(QMainWindow):
         self.idle_layer_timer.setInterval(120)
         self.idle_layer_timer.timeout.connect(self.process_idle_layer_cache)
         self.recovery_timer = QTimer(self)
-        self.recovery_timer.setInterval(20_000)
-        self.recovery_timer.timeout.connect(lambda: self.schedule_recovery_snapshot("periodic"))
+        self.recovery_timer.setInterval(150_000)
+        self.recovery_timer.timeout.connect(lambda: self.flush_recovery_snapshot("periodic"))
+        self.recovery_debounce_timer = QTimer(self)
+        self.recovery_debounce_timer.setSingleShot(True)
+        self.recovery_debounce_timer.setInterval(5_000)
+        self.recovery_debounce_timer.timeout.connect(lambda: self.flush_recovery_snapshot("debounced"))
         if self._recovery_enabled:
             self.recovery_timer.start()
             QTimer.singleShot(350, self.offer_crash_recovery)
@@ -6841,7 +7066,9 @@ class MainWindow(QMainWindow):
         self.recovery_enabled_check = QCheckBox("Recovery")
         self.recovery_enabled_check.setChecked(self._recovery_enabled)
         self.recovery_enabled_check.toggled.connect(self.recovery_settings_changed)
-        self.recovery_dir_edit = QLineEdit(str(self.recovery_store.directory))
+        self.recovery_dir_edit = QLineEdit(
+            str(self.settings.value("paths/recovery_dir", collapse_portable_path(DEFAULT_RECOVERY_DIR)))
+        )
         self.recovery_dir_edit.editingFinished.connect(self.recovery_settings_changed)
         self.recovery_dir_browse_btn = QPushButton("Browse")
         self.recovery_dir_browse_btn.clicked.connect(lambda: self.choose_runtime_directory("recovery"))
@@ -6857,7 +7084,9 @@ class MainWindow(QMainWindow):
         self.idle_layer_cache_check = QCheckBox("Idle layer cache")
         self.idle_layer_cache_check.setChecked(str(self.settings.value("display/idle_layer_cache", "1")).strip().lower() not in {"0", "false", "no", "off"})
         self.idle_layer_cache_check.toggled.connect(self.idle_layer_cache_settings_changed)
-        self.overlay_cache_dir_edit = QLineEdit(str(self.idle_layer_cache.directory))
+        self.overlay_cache_dir_edit = QLineEdit(
+            str(self.settings.value("paths/overlay_cache_dir", collapse_portable_path(DEFAULT_LAYER_CACHE_DIR)))
+        )
         self.overlay_cache_dir_edit.editingFinished.connect(self.idle_layer_cache_settings_changed)
         self.overlay_cache_dir_browse_btn = QPushButton("Browse")
         self.overlay_cache_dir_browse_btn.clicked.connect(lambda: self.choose_runtime_directory("overlay_cache"))
@@ -7262,11 +7491,11 @@ class MainWindow(QMainWindow):
         else:
             edit = self.overlay_cache_dir_edit
             title = "Overlay layer cache directory"
-        initial = edit.text().strip() or str(Path(tempfile.gettempdir()))
+        initial = expand_portable_path(edit.text().strip()) or str(Path(tempfile.gettempdir()))
         chosen = QFileDialog.getExistingDirectory(self, title, initial)
         if not chosen:
             return
-        edit.setText(str(Path(chosen)))
+        edit.setText(collapse_portable_path(chosen))
         if str(target) == "recovery":
             self.recovery_settings_changed()
         else:
@@ -7303,13 +7532,15 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(100, finish_when_ready)
 
     def open_recovery_snapshot(self) -> None:
-        initial_dir = self.recovery_store.manual_directory
+        initial_dir = self.recovery_store.directory
         initial_dir.mkdir(parents=True, exist_ok=True)
         chosen, _filter = QFileDialog.getOpenFileName(
             self,
             "Open recovery snapshot",
             str(initial_dir),
-            "Recovery snapshots (*.pkl *.pickle);;All files (*.*)",
+            "Recovery snapshots (*.manifest.json *.pkl *.pickle);;"
+            "Incremental manifests (*.manifest.json);;"
+            "Manual snapshots (*.pkl *.pickle);;All files (*.*)",
         )
         if not chosen:
             return
@@ -7333,7 +7564,15 @@ class MainWindow(QMainWindow):
 
     def recovery_settings_changed(self, *_args) -> None:
         enabled = bool(self.recovery_enabled_check.isChecked()) if hasattr(self, "recovery_enabled_check") else self._recovery_enabled
-        directory = runtime_path(self.recovery_dir_edit.text() if hasattr(self, "recovery_dir_edit") else str(DEFAULT_RECOVERY_DIR), DEFAULT_RECOVERY_DIR)
+        raw_directory = (
+            self.recovery_dir_edit.text().strip()
+            if hasattr(self, "recovery_dir_edit")
+            else collapse_portable_path(DEFAULT_RECOVERY_DIR)
+        )
+        portable_directory = collapse_portable_path(raw_directory or DEFAULT_RECOVERY_DIR)
+        directory = runtime_path(portable_directory, DEFAULT_RECOVERY_DIR)
+        if hasattr(self, "recovery_dir_edit") and self.recovery_dir_edit.text().strip() != portable_directory:
+            self.recovery_dir_edit.setText(portable_directory)
         if directory != self.recovery_store.directory:
             old_store = self.recovery_store
             self.recovery_store = SessionRecoveryStore(directory)
@@ -7359,7 +7598,15 @@ class MainWindow(QMainWindow):
     def configure_runtime_caches(self) -> None:
         if not hasattr(self, "idle_layer_cache"):
             return
-        cache_dir = runtime_path(self.overlay_cache_dir_edit.text() if hasattr(self, "overlay_cache_dir_edit") else str(DEFAULT_LAYER_CACHE_DIR), DEFAULT_LAYER_CACHE_DIR)
+        raw_cache_dir = (
+            self.overlay_cache_dir_edit.text().strip()
+            if hasattr(self, "overlay_cache_dir_edit")
+            else collapse_portable_path(DEFAULT_LAYER_CACHE_DIR)
+        )
+        portable_cache_dir = collapse_portable_path(raw_cache_dir or DEFAULT_LAYER_CACHE_DIR)
+        cache_dir = runtime_path(portable_cache_dir, DEFAULT_LAYER_CACHE_DIR)
+        if hasattr(self, "overlay_cache_dir_edit") and self.overlay_cache_dir_edit.text().strip() != portable_cache_dir:
+            self.overlay_cache_dir_edit.setText(portable_cache_dir)
         entries = max(0, int(self.idle_layer_cache_frames_spin.value()) if hasattr(self, "idle_layer_cache_frames_spin") else 4)
         max_mb = max(32, int(self.idle_layer_cache_mb_spin.value()) if hasattr(self, "idle_layer_cache_mb_spin") else 512)
         self.idle_layer_cache.configure(cache_dir, max_entries=entries, max_mb=max_mb)
@@ -7514,6 +7761,11 @@ class MainWindow(QMainWindow):
             "current_frame": int(self.current_frame),
             "manual_track_path": str(self.manual_track_path) if self.manual_track_path else "",
             "manual_metadata": copy.deepcopy(self.manual_metadata),
+            "manual_alignment_controls": {
+                "frame_offset": int(self.match_shift_spin.value()) if hasattr(self, "match_shift_spin") else 0,
+                "x_offset": int(self.match_dx_spin.value()) if hasattr(self, "match_dx_spin") else 0,
+                "y_offset": int(self.match_dy_spin.value()) if hasattr(self, "match_dy_spin") else 0,
+            },
             "manual_bundle": copy.deepcopy(self.manual_bundle),
             "manual_points_by_frame": copy.deepcopy(self.manual_points_by_frame),
             "manual_match_df": self.manual_match_df.copy(deep=True),
@@ -7553,37 +7805,150 @@ class MainWindow(QMainWindow):
     def schedule_recovery_snapshot(self, reason: str = "idle") -> None:
         if not self._recovery_enabled or self._recovery_restoring or not hasattr(self, "recovery_store"):
             return
+        self._recovery_generation += 1
+        self._recovery_last_reason = str(reason)
+        if str(reason) == "manual":
+            self.flush_recovery_snapshot("manual")
+            return
+        if hasattr(self, "recovery_debounce_timer"):
+            self.recovery_debounce_timer.start()
+
+    def flush_recovery_snapshot(self, reason: str = "periodic") -> None:
+        if not self._recovery_enabled or self._recovery_restoring or not hasattr(self, "recovery_store"):
+            return
+        generation = int(self._recovery_generation)
+        if generation <= int(self._recovery_scheduled_generation):
+            return
         if self.detection_process is not None and self.detection_process.state() != QProcess.ProcessState.NotRunning:
             return
         try:
-            self.recovery_store.schedule_save(self.recovery_payload(reason))
+            payload_reason = self._recovery_last_reason or str(reason)
+            self.recovery_store.schedule_save(self.recovery_payload(payload_reason))
+            self._recovery_scheduled_generation = generation
             self._recovery_snapshot_pending = True
         except Exception as exc:
             self.statusBar().showMessage(f"Recovery snapshot skipped: {exc}", 5000)
 
+    @staticmethod
+    def recovery_snapshot_label(path: Path) -> str:
+        target = Path(path)
+        bout_id = ""
+        reason = ""
+        created_at = target.stat().st_mtime if target.exists() else time.time()
+        if target.name.endswith(".manifest.json"):
+            try:
+                manifest = json.loads(target.read_text(encoding="utf-8"))
+                bout_id = str(manifest.get("bout_id", "")).strip()
+                reason = str(manifest.get("reason", "")).strip()
+                created_at = float(manifest.get("created_at", created_at))
+            except Exception:
+                pass
+        if not bout_id:
+            bout_id = target.stem.replace("annotation_reviewer_", "").replace("_autosave", "")
+        timestamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(created_at))
+        version = "previous" if ".previous.manifest.json" in target.name else "latest"
+        details = [bout_id or "untitled", timestamp, version]
+        if reason:
+            details.append(reason)
+        return " — ".join(details)
+
     def offer_crash_recovery(self) -> None:
-        if not self._recovery_enabled or not self._recovery_unclean_session or not self.recovery_store.has_snapshot():
+        if not self._recovery_enabled or not self._recovery_unclean_session:
+            return
+        snapshots = self.recovery_store.list_restore_snapshots()
+        if not snapshots:
+            return
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Recover previous session")
+        dialog.setModal(True)
+        dialog.resize(760, 180)
+        layout = QVBoxLayout(dialog)
+        message = QLabel(
+            "A previous Annotation Reviewer session did not close normally. "
+            "Choose a recovery snapshot to restore."
+        )
+        message.setWordWrap(True)
+        layout.addWidget(message)
+        snapshot_combo = QComboBox(dialog)
+        layout.addWidget(snapshot_combo)
+        path_label = QLabel(dialog)
+        path_label.setWordWrap(True)
+        path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(path_label)
+
+        button_row = QHBoxLayout()
+        yes_button = QPushButton("Yes", dialog)
+        delete_button = QPushButton("Delete", dialog)
+        no_button = QPushButton("No", dialog)
+        button_row.addStretch(1)
+        button_row.addWidget(yes_button)
+        button_row.addWidget(delete_button)
+        button_row.addWidget(no_button)
+        layout.addLayout(button_row)
+
+        def selected_path() -> Path | None:
+            data = snapshot_combo.currentData()
+            return Path(str(data)) if data else None
+
+        def update_path_label() -> None:
+            path = selected_path()
+            path_label.setText(str(path) if path is not None else "No recovery snapshots remain.")
+
+        def repopulate(preferred: Path | None = None) -> None:
+            current = preferred or selected_path()
+            available = self.recovery_store.list_restore_snapshots()
+            snapshot_combo.blockSignals(True)
+            snapshot_combo.clear()
+            selected_index = 0
+            for index, path in enumerate(available):
+                snapshot_combo.addItem(self.recovery_snapshot_label(path), str(path))
+                if current is not None and path == current:
+                    selected_index = index
+            if snapshot_combo.count():
+                snapshot_combo.setCurrentIndex(min(selected_index, snapshot_combo.count() - 1))
+            snapshot_combo.blockSignals(False)
+            has_items = snapshot_combo.count() > 0
+            yes_button.setEnabled(has_items)
+            delete_button.setEnabled(has_items)
+            update_path_label()
+
+        def delete_selected() -> None:
+            path = selected_path()
+            if path is None:
+                return
+            try:
+                self.recovery_store.delete_snapshot(path)
+            except Exception as exc:
+                QMessageBox.warning(dialog, "Delete recovery snapshot failed", str(exc))
+                return
+            repopulate()
+
+        snapshot_combo.currentIndexChanged.connect(update_path_label)
+        delete_button.clicked.connect(delete_selected)
+        yes_button.clicked.connect(dialog.accept)
+        no_button.clicked.connect(dialog.reject)
+        repopulate(snapshots[0])
+
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        path = selected_path()
+        if path is None:
             return
         try:
-            payload = self.recovery_store.load()
+            payload = self.recovery_store.load(path)
         except Exception as exc:
             QMessageBox.warning(self, "Recovery snapshot unavailable", str(exc))
             return
-        if payload is None:
-            return
-        answer = QMessageBox.question(
-            self,
-            "Recover previous session",
-            "The previous Annotation Reviewer session did not close normally. Restore its in-memory CSV, Match, Camera, and selection state?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes,
-        )
-        if answer == QMessageBox.StandardButton.Yes:
-            self.restore_recovery_payload(payload)
-        else:
-            self.recovery_store.discard()
+        if payload is not None:
+            self.restore_recovery_payload(payload, discard_source=path)
 
-    def restore_recovery_payload(self, payload: dict[str, Any]) -> None:
+    def restore_recovery_payload(
+        self,
+        payload: dict[str, Any],
+        *,
+        discard_source: Path | None = None,
+    ) -> None:
         restored_session = payload.get("session")
         if not isinstance(restored_session, V5AnnotationSession):
             QMessageBox.warning(self, "Recovery failed", "The snapshot does not contain a valid annotation session.")
@@ -7592,6 +7957,7 @@ class MainWindow(QMainWindow):
         self._recovery_restoring = True
         restored_ok = False
         try:
+            self.reset_loaded_bout_state(refresh_ui=False)
             legacy_rebased = False
             if int(payload.get("session_replay_model", 1)) < 2 and not self.recovery_session_replay_consistent(restored_session):
                 exact = restored_session.working_df.copy(deep=True)
@@ -7653,9 +8019,29 @@ class MainWindow(QMainWindow):
             self.rebuild_manual_match_preview_index()
             self.sync_manual_match_button_state()
             self.set_manual_metadata_controls(self.manual_metadata)
+            alignment_controls = payload.get("manual_alignment_controls")
+            if isinstance(alignment_controls, dict) and hasattr(self, "match_shift_spin"):
+                restored_alignment = ManualAlignment(
+                    frame_shift=int(safe_int(alignment_controls.get("frame_offset"), 0) or 0),
+                    dx_px=float(safe_int(alignment_controls.get("x_offset"), 0) or 0),
+                    dy_px=float(safe_int(alignment_controls.get("y_offset"), 0) or 0),
+                    corrected_median_px=(
+                        self.manual_bundle.alignment.corrected_median_px
+                        if self.manual_bundle is not None
+                        else math.nan
+                    ),
+                    matched_points=(
+                        self.manual_bundle.alignment.matched_points
+                        if self.manual_bundle is not None
+                        else 0
+                    ),
+                )
+                self.set_manual_alignment_controls(restored_alignment)
+                self.store_manual_alignment_metadata(restored_alignment)
             self.sync_camera_motion_controls()
             self.update_manual_match_summary()
             self.update_manual_tables()
+            self.update_point_buttons()
             self.refresh_bounds()
             self.show_frame(self.current_frame, update_panels=True)
             self.update_history_table()
@@ -7671,8 +8057,8 @@ class MainWindow(QMainWindow):
         finally:
             self._recovery_restoring = False
             self.end_loading()
-            if restored_ok:
-                self.recovery_store.discard()
+            if restored_ok and discard_source is not None:
+                self.recovery_store.discard_selected_session(discard_source)
 
     def invalidate_manual_overlay_caches(self, *, refresh: bool = False) -> None:
         self._manual_rows_cache_key = None
@@ -7995,8 +8381,8 @@ class MainWindow(QMainWindow):
                 (self.mpv_path_edit, "playback/mpv_path", "mpv"),
                 (self.libmpv_path_edit, "playback/libmpv_path", ""),
                 (self.default_boutlist_edit, "paths/default_boutlist", DEFAULT_BOUTLIST_CONFIG),
-                (self.recovery_dir_edit, "paths/recovery_dir", str(DEFAULT_RECOVERY_DIR)),
-                (self.overlay_cache_dir_edit, "paths/overlay_cache_dir", str(DEFAULT_LAYER_CACHE_DIR)),
+                (self.recovery_dir_edit, "paths/recovery_dir", collapse_portable_path(DEFAULT_RECOVERY_DIR)),
+                (self.overlay_cache_dir_edit, "paths/overlay_cache_dir", collapse_portable_path(DEFAULT_LAYER_CACHE_DIR)),
             ]
             for widget, key, default in text_items:
                 value = s.value(key, default)
@@ -8190,8 +8576,12 @@ class MainWindow(QMainWindow):
             "display/idle_layer_cache": int(self.idle_layer_cache_check.isChecked()),
             "display/idle_layer_cache_frames": int(self.idle_layer_cache_frames_spin.value()),
             "display/idle_layer_cache_mb": int(self.idle_layer_cache_mb_spin.value()),
-            "paths/recovery_dir": self.recovery_dir_edit.text().strip() or str(DEFAULT_RECOVERY_DIR),
-            "paths/overlay_cache_dir": self.overlay_cache_dir_edit.text().strip() or str(DEFAULT_LAYER_CACHE_DIR),
+            "paths/recovery_dir": collapse_portable_path(
+                self.recovery_dir_edit.text().strip() or DEFAULT_RECOVERY_DIR
+            ),
+            "paths/overlay_cache_dir": collapse_portable_path(
+                self.overlay_cache_dir_edit.text().strip() or DEFAULT_LAYER_CACHE_DIR
+            ),
             "recovery/enabled": int(self.recovery_enabled_check.isChecked()),
             "ui/window_width": int(self.ui_window_width_spin.value()),
             "ui/window_height": int(self.ui_window_height_spin.value()),
@@ -9791,7 +10181,6 @@ class MainWindow(QMainWindow):
         self.match_run_btn.setCheckable(True)
         self.match_confirm_btn = QPushButton("Merge matches")
         self.match_confirm_btn.setCheckable(True)
-        self.match_apply_positions_btn = QPushButton("Apply matches")
         self.match_sync_boutlist_btn = QPushButton("Sync to Boutlist")
         self.match_summary_label = QLabel("No manual track loaded")
         self.match_binding_label = QLabel("Binding: automatic nearest-box path matching plus editable frame/segment overrides")
@@ -9816,7 +10205,6 @@ class MainWindow(QMainWindow):
         self.match_apply_offset_btn.clicked.connect(self.preview_manual_alignment_from_controls)
         self.match_run_btn.clicked.connect(self.toggle_manual_match_preview)
         self.match_confirm_btn.clicked.connect(self.confirm_manual_merge)
-        self.match_apply_positions_btn.clicked.connect(self.apply_manual_positions_to_matches)
         self.match_sync_boutlist_btn.clicked.connect(self.sync_manual_metadata_to_boutlist)
         self.bind_segment_btn.clicked.connect(lambda: self.bind_selected_manual_to_active_auto(segment=True))
         self.bind_frame_btn.clicked.connect(lambda: self.bind_selected_manual_to_active_auto(segment=False))
@@ -9829,7 +10217,6 @@ class MainWindow(QMainWindow):
         self.match_bind_range_edit.editingFinished.connect(self.invalidate_trail_preview_cache)
         self.match_confirm_btn.setEnabled(False)
         self.match_run_btn.setEnabled(False)
-        self.match_apply_positions_btn.setEnabled(False)
         self.match_link_selection_check = QCheckBox("Link selection")
         self.match_link_selection_check.setChecked(True)
         self.match_link_selection_check.toggled.connect(self.match_link_selection_changed)
@@ -9858,7 +10245,6 @@ class MainWindow(QMainWindow):
 
         binding_layout.addWidget(self.match_run_btn, 0, 0, 1, 2)
         binding_layout.addWidget(self.match_confirm_btn, 0, 2, 1, 2)
-        binding_layout.addWidget(self.match_apply_positions_btn, 0, 4, 1, 2)
 
         binding_layout.addWidget(QLabel("ID involved:"), 1, 0)
         binding_layout.addWidget(self.match_bind_ids_edit, 1, 1, 1, 2)
@@ -10138,7 +10524,8 @@ class MainWindow(QMainWindow):
             if path.suffix.lower() == ".csv":
                 self.load_csv(path)
             elif path.suffix.lower() in VIDEO_EXTENSIONS:
-                self.load_video(path)
+                if self.confirm_save_if_dirty("opening another video"):
+                    self.load_video(path, replace_bout=True)
             elif path.suffix.lower() in MANUAL_TRACK_EXTENSIONS:
                 self.open_manual_track_with_metadata_dialog(path)
         event.acceptProposedAction()
@@ -10147,7 +10534,8 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "Open source video", self.remembered_dir("paths/last_video_dir", SCRIPT_DIR), video_file_filter())
         if path:
             self.remember_dir("paths/last_video_dir", path)
-            self.load_video(Path(path))
+            if self.confirm_save_if_dirty("opening another video"):
+                self.load_video(Path(path), replace_bout=True)
 
     def open_csv_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Open annotation CSV", self.remembered_dir("paths/last_csv_dir", DETECTION_RESULTS_DIR), "CSV files (*.csv);;All files (*.*)")
@@ -10185,7 +10573,7 @@ class MainWindow(QMainWindow):
             table = read_boutlist(boutlist_path)
             if table.empty:
                 continue
-            manual_abs = Path(manual_path)
+            manual_abs = Path(os.path.expandvars(str(manual_path))).expanduser()
             try:
                 manual_abs = manual_abs.resolve()
             except Exception:
@@ -10199,7 +10587,7 @@ class MainWindow(QMainWindow):
                     raw_text = str(row.get(column, "")).strip()
                     if not raw_text:
                         continue
-                    raw_path = Path(raw_text)
+                    raw_path = Path(os.path.expandvars(raw_text)).expanduser()
                     path_candidates = [raw_path]
                     if not raw_path.is_absolute():
                         path_candidates.extend([boutlist_path.parent / raw_path, SCRIPT_DIR / raw_path, SCRIPT_DIR / raw_path.name])
@@ -10282,7 +10670,10 @@ class MainWindow(QMainWindow):
             dialog = BoutSelectDialog(table, self)
             if dialog.exec() != QDialog.DialogCode.Accepted or dialog.selected_index is None:
                 return
+            if not self.confirm_save_if_dirty("opening another bout"):
+                return
             row = table.iloc[dialog.selected_index]
+            self.reset_loaded_bout_state(refresh_ui=False)
             self.pending_bout_metadata = row.to_dict()
             video = self.resolve_video_from_boutlist(str(row.get("origin_video_file", "")).strip(), Path(path))
             csv_name = str(row.get("detection_csv", "")).strip()
@@ -10317,7 +10708,7 @@ class MainWindow(QMainWindow):
     def resolve_video_from_boutlist(self, video_name: str, boutlist_path: Path) -> Path | None:
         if not video_name:
             return None
-        raw = Path(video_name)
+        raw = Path(os.path.expandvars(video_name)).expanduser()
         candidates = [raw]
         if not raw.is_absolute():
             candidates.extend([boutlist_path.parent / raw, SCRIPT_DIR / raw, SCRIPT_DIR / raw.name])
@@ -10329,7 +10720,7 @@ class MainWindow(QMainWindow):
     def resolve_csv_from_boutlist(self, csv_name: str, boutlist_path: Path | None = None) -> Path | None:
         if not csv_name:
             return None
-        raw = Path(csv_name)
+        raw = Path(os.path.expandvars(csv_name)).expanduser()
         candidates = [raw]
         if not raw.is_absolute():
             if boutlist_path is not None:
@@ -10347,7 +10738,7 @@ class MainWindow(QMainWindow):
     def resolve_trk_from_boutlist(self, trk_name: str, boutlist_path: Path | None = None) -> Path | None:
         if not trk_name:
             return None
-        raw = Path(trk_name)
+        raw = Path(os.path.expandvars(trk_name)).expanduser()
         candidates = [raw]
         if not raw.is_absolute():
             if boutlist_path is not None:
@@ -10395,7 +10786,13 @@ class MainWindow(QMainWindow):
                 return int(table.index[mask][0])
         return None
 
-    def prompt_update_boutlist_fields(self, fields: dict[str, Any], *, reason: str) -> None:
+    def prompt_update_boutlist_fields(
+        self,
+        fields: dict[str, Any],
+        *,
+        reason: str,
+        notify_no_changes: bool = False,
+    ) -> None:
         path = self.configured_boutlist_path()
         if path is None or not fields:
             return
@@ -10412,14 +10809,22 @@ class MainWindow(QMainWindow):
                 continue
             if key not in table.columns:
                 table[key] = ""
-            old_text = str(table.at[row_idx, key]).strip()
-            new_value: Any = value
-            new_text = boutlist_text_value(new_value).strip()
-            if old_text != new_text:
+            old_value = canonical_boutlist_value(key, table.at[row_idx, key], path)
+            new_value: Any = boutlist_path_value(key, value, path)
+            new_canonical = canonical_boutlist_value(key, new_value, path)
+            if old_value != new_canonical:
                 updates[key] = new_value
         if not updates:
+            message = "No boutlist fields changed."
+            self.statusBar().showMessage(message, 4000)
+            if notify_no_changes:
+                QMessageBox.information(self, "No changes", message)
             return
-        lines = "\n".join(f"{key}: {table.at[row_idx, key]} -> {boutlist_text_value(value)}" for key, value in updates.items())
+        lines = "\n".join(
+            f"{key}: {boutlist_display_value(key, table.at[row_idx, key])} -> "
+            f"{boutlist_display_value(key, value)}"
+            for key, value in updates.items()
+        )
         answer = QMessageBox.question(
             self,
             "Update boutlist?",
@@ -10427,12 +10832,20 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        try:
+            update_boutlist_cells_preserve_text(path, int(row_idx), updates)
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                "Boutlist update failed",
+                f"The annotation file was not affected, but the boutlist could not be updated:\n{exc}",
+            )
+            return
         for key, value in updates.items():
             table.at[row_idx, key] = value
             self.session.metadata[key] = value
             if self.pending_bout_metadata is not None:
                 self.pending_bout_metadata[key] = value
-        update_boutlist_cells_preserve_text(path, int(row_idx), updates)
         self.statusBar().showMessage(f"Updated boutlist: {path.name}")
 
     def current_point_boutlist_fields(self) -> dict[str, Any]:
@@ -10451,7 +10864,11 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Boutlist unavailable", "Set an existing default boutlist in Display > Others first.")
             return
         fields = self.current_point_boutlist_fields()
-        self.prompt_update_boutlist_fields(fields, reason="Sync Start, End, Capture, Hive, and Scale from the Points panel.")
+        self.prompt_update_boutlist_fields(
+            fields,
+            reason="Sync Start, End, Capture, Hive, and Scale from the Points panel.",
+            notify_no_changes=True,
+        )
 
     def sync_points_from_boutlist(self) -> None:
         path = self.configured_boutlist_path()
@@ -10567,6 +10984,9 @@ class MainWindow(QMainWindow):
             "trk_align_last_frame": int(self.match_trk_last_spin.value()),
             "trk_reverse": int(self.match_trk_reverse_check.isChecked()),
             "trk_fps": float(self.match_trk_fps_spin.value()),
+            "frame_offset": int(self.match_shift_spin.value()),
+            "x_offset": int(self.match_dx_spin.value()),
+            "y_offset": int(self.match_dy_spin.value()),
         }
         self.prompt_update_boutlist_fields(fields, reason="Manual-track timing/alignment parameters changed.")
 
@@ -10575,7 +10995,22 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "No manual track", "Load a manual track file first.")
             return
         self.manual_metadata = self.manual_metadata_from_controls({**dict(self.session.metadata), **dict(self.manual_metadata)})
-        self.prompt_update_boutlist_for_manual_metadata()
+        fields = {
+            "capture_frame": int(self.match_capture_spin.value()),
+            "trk_capture_frame": int(self.match_trk_capture_spin.value()),
+            "trk_align_first_frame": int(self.match_trk_first_spin.value()),
+            "trk_align_last_frame": int(self.match_trk_last_spin.value()),
+            "trk_reverse": int(self.match_trk_reverse_check.isChecked()),
+            "trk_fps": float(self.match_trk_fps_spin.value()),
+            "frame_offset": int(self.match_shift_spin.value()),
+            "x_offset": int(self.match_dx_spin.value()),
+            "y_offset": int(self.match_dy_spin.value()),
+        }
+        self.prompt_update_boutlist_fields(
+            fields,
+            reason="Manual-track timing/alignment parameters changed.",
+            notify_no_changes=True,
+        )
 
     def choose_ffmpeg_path(self) -> None:
         current = self.decoder_ffmpeg_edit.text().strip() if hasattr(self, "decoder_ffmpeg_edit") else "ffmpeg"
@@ -11464,8 +11899,8 @@ class MainWindow(QMainWindow):
         for key, value in override_clean.items():
             if key not in csv_meta:
                 continue
-            a = boutlist_text_value(csv_meta.get(key))
-            b = boutlist_text_value(value)
+            a = boutlist_field_text(key, csv_meta.get(key))
+            b = boutlist_field_text(key, value)
             if a and b and a != b:
                 conflicts.append((key, a, b))
         if conflicts:
@@ -11515,6 +11950,7 @@ class MainWindow(QMainWindow):
             self.refresh_bounds()
             self.schedule_overlay_snapshot_rebuild("CSV loaded")
             self.show_frame(max(1, min(self.current_frame, self.session.max_frame)), update_panels=True)
+            self.update_point_buttons()
             self.update_window_title()
             self.statusBar().showMessage(f"Loaded CSV: {path.name} | {self.metadata_summary()}")
             QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("csv-loaded"))
@@ -11559,7 +11995,6 @@ class MainWindow(QMainWindow):
         self.active_manual_frame = None
         self.selected_manual_keys = set()
         self.selected_manual_whole_track_names = set()
-        self.use_manual_positions_for_merge = False
         self._manual_merge_toggle_snapshot = None
         self._manual_rows_cache_key = None
         self._manual_rows_cache = pd.DataFrame()
@@ -11567,7 +12002,6 @@ class MainWindow(QMainWindow):
             self.match_summary_label.setText("No manual track loaded")
             self.match_confirm_btn.setEnabled(False)
             self.match_run_btn.setEnabled(False)
-            self.match_apply_positions_btn.setEnabled(False)
         if hasattr(self, "manual_summary_table"):
             self.update_manual_tables()
         self.update_match_binding_action_state()
@@ -12778,6 +13212,32 @@ class MainWindow(QMainWindow):
             matched_points=(self.manual_bundle.alignment.matched_points if self.manual_bundle else 0),
         )
 
+    def manual_alignment_with_metadata_overrides(
+        self,
+        alignment: ManualAlignment,
+        metadata: dict[str, Any] | None,
+    ) -> ManualAlignment:
+        meta = dict(metadata or {})
+
+        def override(name: str, fallback: float) -> float:
+            if name not in meta or not str(meta.get(name, "")).strip():
+                return fallback
+            value = safe_float(meta.get(name), math.nan)
+            return float(value) if math.isfinite(value) else fallback
+
+        return ManualAlignment(
+            frame_shift=int(round(override("frame_offset", float(alignment.frame_shift)))),
+            dx_px=float(override("x_offset", float(alignment.dx_px))),
+            dy_px=float(override("y_offset", float(alignment.dy_px))),
+            corrected_median_px=float(alignment.corrected_median_px),
+            matched_points=int(alignment.matched_points),
+        )
+
+    def store_manual_alignment_metadata(self, alignment: ManualAlignment) -> None:
+        self.manual_metadata["frame_offset"] = int(alignment.frame_shift)
+        self.manual_metadata["x_offset"] = int(round(alignment.dx_px))
+        self.manual_metadata["y_offset"] = int(round(alignment.dy_px))
+
     def set_manual_alignment_controls(self, alignment: ManualAlignment) -> None:
         if not hasattr(self, "match_shift_spin"):
             return
@@ -12823,7 +13283,12 @@ class MainWindow(QMainWindow):
         self.match_trk_reverse_check.setChecked(self.metadata_bool(meta.get("trk_reverse", 0)))
         self.match_trk_reverse_check.blockSignals(False)
 
-    def manual_metadata_from_controls(self, base: dict[str, Any] | None = None) -> dict[str, Any]:
+    def manual_metadata_from_controls(
+        self,
+        base: dict[str, Any] | None = None,
+        *,
+        include_alignment: bool = True,
+    ) -> dict[str, Any]:
         meta = dict(base or {})
         if hasattr(self, "match_capture_spin"):
             values = {
@@ -12843,6 +13308,10 @@ class MainWindow(QMainWindow):
             else:
                 meta.pop("trk_fps", None)
             meta["trk_reverse"] = int(self.match_trk_reverse_check.isChecked())
+        if include_alignment and hasattr(self, "match_shift_spin"):
+            meta["frame_offset"] = int(self.match_shift_spin.value())
+            meta["x_offset"] = int(self.match_dx_spin.value())
+            meta["y_offset"] = int(self.match_dy_spin.value())
         return meta
 
     def apply_manual_spatial_metadata(self, meta: dict[str, Any]) -> None:
@@ -12893,8 +13362,6 @@ class MainWindow(QMainWindow):
         self.match_run_btn.setEnabled(bool(self.manual_bundle is not None and not merged and not busy))
         self.match_confirm_btn.setChecked(merged)
         self.match_confirm_btn.setEnabled(bool(merged or (preview and has_match and not busy)))
-        if hasattr(self, "match_apply_positions_btn"):
-            self.match_apply_positions_btn.setEnabled(bool(preview and has_match and not merged and not busy))
 
     def manual_prepare_scale(self, meta: dict[str, Any]) -> float:
         scale = safe_float(meta.get("scale_px_per_cm"), self.session.scale_px_per_cm)
@@ -12910,6 +13377,9 @@ class MainWindow(QMainWindow):
             round(safe_float(meta.get("trk_fps"), 0.0), 6),
             safe_int(meta.get("trk_align_first_frame"), None),
             safe_int(meta.get("trk_align_last_frame"), None),
+            safe_int(meta.get("frame_offset"), 0),
+            safe_int(meta.get("x_offset"), 0),
+            safe_int(meta.get("y_offset"), 0),
             round(self.manual_prepare_scale(meta), 6),
             safe_int(meta.get("target_width", meta.get("video_width", meta.get("resolution_width"))), None),
             safe_int(meta.get("target_height", meta.get("video_height", meta.get("resolution_height"))), None),
@@ -12966,10 +13436,14 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "Manual track load failed", str(message))
 
     def finish_manual_prepare(self, path: Path, meta: dict[str, Any], bundle: ManualTrackBundle, *, quiet: bool, update_alignment: bool) -> None:
+        effective_alignment = self.manual_alignment_with_metadata_overrides(bundle.alignment, meta)
+        bundle.alignment = effective_alignment
+        bundle.manual_points_by_frame = manual_points_by_frame(bundle.tracks, effective_alignment)
         self.manual_track_path = Path(path)
         self.manual_metadata = dict(meta)
+        self.store_manual_alignment_metadata(effective_alignment)
         self.manual_bundle = bundle
-        self._manual_bundle_metadata_key = self.manual_metadata_key(meta)
+        self._manual_bundle_metadata_key = self.manual_metadata_key(self.manual_metadata)
         self.manual_match_df = pd.DataFrame()
         self.manual_summary_df = pd.DataFrame()
         self.manual_points_by_frame = bundle.manual_points_by_frame
@@ -12978,7 +13452,7 @@ class MainWindow(QMainWindow):
         self._manual_match_source_revision = -1
         self.invalidate_manual_overlay_caches(refresh=False)
         if update_alignment:
-            self.set_manual_alignment_controls(bundle.alignment)
+            self.set_manual_alignment_controls(effective_alignment)
         self.update_manual_match_summary()
         self.sync_manual_match_button_state()
         self.update_manual_tables()
@@ -13117,6 +13591,8 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        for key in ("frame_offset", "x_offset", "y_offset"):
+            meta.pop(key, None)
         self.push_manual_undo()
         self.manual_metadata = dict(meta)
         self.start_manual_prepare_worker(Path(self.manual_track_path), meta, update_alignment=True, quiet=False)
@@ -13136,7 +13612,10 @@ class MainWindow(QMainWindow):
                 meta.setdefault("video_height", int(self.session.height))
             self.manual_metadata = dict(meta)
             self.set_manual_metadata_controls(self.manual_metadata)
-            meta = self.manual_metadata_from_controls(meta)
+            # Preserve any Boutlist alignment fields in ``meta``. The current
+            # offset widgets may still contain values from the previous load;
+            # finish_manual_prepare() updates them from the effective result.
+            meta = self.manual_metadata_from_controls(meta, include_alignment=False)
             self.manual_metadata = dict(meta)
             self.apply_manual_spatial_metadata(meta)
             self.start_manual_prepare_worker(Path(path), meta, update_alignment=True, quiet=quiet)
@@ -13240,6 +13719,14 @@ class MainWindow(QMainWindow):
         meta = self.manual_metadata_from_controls(meta)
         self.manual_metadata = dict(meta)
         alignment = self.current_manual_alignment()
+        self.store_manual_alignment_metadata(alignment)
+        meta.update(
+            {
+                "frame_offset": int(alignment.frame_shift),
+                "x_offset": int(round(alignment.dx_px)),
+                "y_offset": int(round(alignment.dy_px)),
+            }
+        )
         if record_undo:
             self.push_manual_undo()
         bundle = self.manual_bundle if self._manual_bundle_metadata_key == self.manual_metadata_key(meta) else None
@@ -13279,38 +13766,6 @@ class MainWindow(QMainWindow):
         self.update_slider_marks()
         self.slider.update()
         self.refresh_display()
-
-    def apply_manual_positions_to_matches(self) -> None:
-        if self.manual_match_df.empty:
-            QMessageBox.information(self, "No match preview", "Run Match first.")
-            return
-        self.push_manual_undo()
-        if not self.manual_merge_original_rows_by_frame:
-            self.capture_manual_merge_original_rows()
-        self.use_manual_positions_for_merge = True
-        rows = self.manual_match_df[self.manual_match_df["match_status"].astype(str).str.lower().str.startswith("matched")]
-        changed = 0
-        df = self.session.working_df.copy()
-        for _, match in rows.iterrows():
-            det_row_id = safe_int(match.get("det_row_id"), None)
-            if det_row_id is None or det_row_id < 0 or det_row_id >= len(df):
-                continue
-            idx = df.index[int(det_row_id)]
-            mx = safe_float(match.get("manual_x_aligned_px"), math.nan)
-            my = safe_float(match.get("manual_y_aligned_px"), math.nan)
-            if math.isfinite(mx):
-                df.at[idx, "x"] = float(mx)
-            if math.isfinite(my):
-                df.at[idx, "y"] = float(my)
-            df.at[idx, "position_source"] = "manual_match"
-            df.at[idx, "manual_identity"] = str(match.get("manual_track_name", ""))
-            df.at[idx, "manual_track_name"] = str(match.get("manual_track_name", ""))
-            df.at[idx, "manual_match_status"] = str(match.get("match_status", "matched_manual_position"))
-            changed += 1
-        if changed:
-            self.session.replace_with_merged_dataframe(df, manual_merge=True)
-            self.show_frame(self.current_frame, update_panels=True)
-            self.statusBar().showMessage(f"Applied manual positions to {changed} matched row(s).")
 
     def capture_manual_merge_original_rows(self) -> None:
         self.manual_merge_original_rows_by_frame = {}
@@ -13729,6 +14184,7 @@ class MainWindow(QMainWindow):
         try:
             self.refresh_history_table()
             alignment = self.current_manual_alignment()
+            self.store_manual_alignment_metadata(alignment)
             self._manual_rows_cache_key = None
             self._manual_rows_cache = pd.DataFrame()
             self.manual_points_by_frame = manual_points_by_frame(self.manual_bundle.tracks, alignment)
@@ -13740,7 +14196,6 @@ class MainWindow(QMainWindow):
             self.match_run_btn.setChecked(False)
             self.match_confirm_btn.setChecked(False)
             self.match_confirm_btn.setEnabled(False)
-            self.match_apply_positions_btn.setEnabled(False)
             self.update_manual_match_summary()
             self.update_manual_tables()
             self.refresh_display()
@@ -13778,7 +14233,7 @@ class MainWindow(QMainWindow):
                 alignment,
                 scale_px_per_cm=float(self.session.scale_px_per_cm or safe_float(self.session.metadata.get("scale_px_per_cm"), 0.0) or 0.0),
                 match_df_override=self.manual_match_df if not self.manual_match_df.empty else None,
-                use_manual_positions_for_matches=bool(self.use_manual_positions_for_merge),
+                use_manual_positions_for_matches=False,
             )
             self.manual_match_df = result.match_df
             self.manual_summary_df = result.summary_df
@@ -13889,10 +14344,120 @@ class MainWindow(QMainWindow):
         choice, ok = QInputDialog.getItem(self, "Choose annotation CSV", f"Multiple detection CSVs match:\n{video_path.name}", items, 0, False)
         return Path(choice) if ok and choice else None
 
-    def load_video(self, path: Path, *, refresh: bool = True, auto_open_csv: bool = True) -> None:
+    def reset_loaded_bout_state(self, *, refresh_ui: bool = True) -> None:
+        """Clear every Bout-owned state without changing application settings."""
+        self.stop_decode_worker()
+        self.stop_mpv_gl_player()
+        self.stop_native_player()
+        self.stop_detection_process()
+        if self.cap is not None:
+            self.cap.release()
+        self.cap = None
+
+        # Make results from an in-flight manual/overlay task stale before
+        # clearing data.  The worker may finish, but its old result cannot be
+        # committed to the next Bout.
+        self._annotation_revision += 1
+        self._manual_prepare_context = None
+        self._manual_match_context = None
+        self.overlay_snapshot_generation += 1
+        self.overlay_snapshot_target_revision = -1
+        self.overlay_snapshot_build_revision = -1
+        self.manual_overlay_snapshot_build_revision = -1
+        self.trail_overlay_snapshot_build_revision = -1
+        self.overlay_packet_generation = self.overlay_scheduler.next_generation(discard_pending=True)
+        self.overlay_scheduler.clear_prefetch()
+        self.overlay_data_store.clear()
+        self.trail_overlay_store.clear()
+        self.cancel_idle_layer_cache(clear_memory=True)
+
+        self.session = V5AnnotationSession()
+        self.pending_bout_metadata = None
+        self.current_frame = 1
+        self.last_cap_frame = 0
+        self.last_export_path = None
+        self.frame_cache.clear()
+        self.clear_decode_queue()
+        self.temporary_detection_rows_by_frame.clear()
+        self.latest_detection_partial_csv = None
+
+        self.clear_manual_track_state()
+        self.manual_metadata = {}
+        self.clear_cross_file_undo_history()
+        self.camera_motion_keyframes = {}
+        self.camera_motion_by_frame = {}
+        self.camera_anchor_count = 1
+        self.active_camera_anchor_index = 0
+        self.selected_camera_anchor_index = None
+        self.id_color_overrides.clear()
+        self.manual_id_color_overrides.clear()
+        self.persistent_trail_ids.clear()
+        self.persistent_before_trail_ids.clear()
+        self.persistent_after_trail_ids.clear()
+        self.persistent_before_trail_manual_names.clear()
+        self.persistent_after_trail_manual_names.clear()
+
+        self.release_binding_table_field_source()
+        self._match_linked_auto_ids.clear()
+        self._match_linked_manual_names.clear()
+        self._selected_binding_segment_keys.clear()
+        self.selected_track_ids.clear()
+        self.selected_uids.clear()
+        self.selected_manual_keys.clear()
+        self.selected_manual_whole_track_names.clear()
+        self.active_track_id = None
+        self.active_uid = None
+        self.active_manual_track_name = None
+        self.active_manual_frame = None
+        self.selection_indicator_prefer_manual = False
+        self.clear_selection_indicator()
+        self.cancel_pending_modes()
+
+        for name in (
+            "id_edit",
+            "range_edit",
+            "merge_source_edit",
+            "match_bind_ids_edit",
+            "match_bind_range_edit",
+            "before_persistent_trail_edit",
+            "after_persistent_trail_edit",
+        ):
+            widget = getattr(self, name, None)
+            if widget is None:
+                continue
+            widget.blockSignals(True)
+            widget.clear()
+            widget.blockSignals(False)
+
+        self.canvas.clear_gl_overlay()
+        self.canvas.set_image(QImage())
+        self.canvas.set_video_dimensions(1, 1)
+        self.refresh_bounds()
+        self.update_point_buttons()
+        self.update_manual_match_summary()
+        self.update_manual_tables()
+        self.update_camera_motion_table()
+        self.update_history_table()
+        self.update_slider_marks()
+        self.slider.update()
+        if refresh_ui:
+            self.update_frame_table()
+            self.update_track_table()
+            self.update_file_panel()
+            self.update_window_title()
+
+    def load_video(
+        self,
+        path: Path,
+        *,
+        refresh: bool = True,
+        auto_open_csv: bool = True,
+        replace_bout: bool = False,
+    ) -> None:
+        if replace_bout:
+            self.reset_loaded_bout_state(refresh_ui=False)
         self.begin_loading("Loading video...")
         try:
-            previous_video = self.session.video_path
             self.stop_decode_worker()
             self.stop_mpv_gl_player()
             self.stop_native_player()
@@ -13908,8 +14473,6 @@ class MainWindow(QMainWindow):
             width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
             height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
             self.session.set_video_info(path, fps=fps, total_frames=total, width=width, height=height)
-            if previous_video is None or Path(previous_video) != Path(path):
-                self.clear_cross_file_undo_history()
             self.last_export_path = None
             self.frame_cache.clear()
             self.clear_decode_queue()
@@ -14007,25 +14570,7 @@ class MainWindow(QMainWindow):
     def close_current_bout(self) -> None:
         if not self.confirm_save_if_dirty("closing this bout"):
             return
-        self.stop_decode_worker()
-        self.stop_mpv_gl_player()
-        self.stop_native_player()
-        self.stop_detection_process()
-        if self.cap is not None:
-            self.cap.release()
-        self.cap = None
-        self.session = V5AnnotationSession()
-        self.current_frame = 1
-        self.last_cap_frame = 0
-        self.last_export_path = None
-        self.frame_cache.clear()
-        self.temporary_detection_rows_by_frame.clear()
-        self.clear_manual_track_state()
-        self.clear_selection()
-        self.canvas.set_image(QImage())
-        self.refresh_bounds()
-        self.update_window_title()
-        self.update_file_panel()
+        self.reset_loaded_bout_state(refresh_ui=True)
         self.statusBar().showMessage("Closed current bout")
 
     def rebuild_frame_details(self) -> None:
@@ -16528,7 +17073,6 @@ class MainWindow(QMainWindow):
             "selected_manual_keys": set(self.selected_manual_keys),
             "selected_manual_whole_track_names": set(self.selected_manual_whole_track_names),
             "selected_binding_segment_keys": set(getattr(self, "_selected_binding_segment_keys", set())),
-            "use_manual_positions_for_merge": self.use_manual_positions_for_merge,
             "_manual_rows_cache_key": self._manual_rows_cache_key,
             "_manual_rows_cache": self._manual_rows_cache.copy(deep=True),
             "match_controls": {
@@ -16600,7 +17144,6 @@ class MainWindow(QMainWindow):
         self.selected_manual_keys = set(snapshot.get("selected_manual_keys", set()))
         self.selected_manual_whole_track_names = set(snapshot.get("selected_manual_whole_track_names", set()))
         self._selected_binding_segment_keys = set(snapshot.get("selected_binding_segment_keys", set()))
-        self.use_manual_positions_for_merge = bool(snapshot.get("use_manual_positions_for_merge", False))
         self._manual_rows_cache_key = snapshot.get("_manual_rows_cache_key")
         self._manual_rows_cache = snapshot.get("_manual_rows_cache", pd.DataFrame()).copy(deep=True)
         controls = snapshot.get("match_controls", {})
@@ -16770,7 +17313,6 @@ class MainWindow(QMainWindow):
         self._manual_match_source_revision = -1
         self.match_run_btn.setChecked(False)
         self.match_confirm_btn.setEnabled(False)
-        self.match_apply_positions_btn.setEnabled(False)
         self.invalidate_manual_overlay_caches(refresh=False)
         self.update_manual_match_summary()
         self.update_manual_tables()
@@ -21761,6 +22303,10 @@ class MainWindow(QMainWindow):
             self.session.dirty = False
             self.update_window_title()
             QMessageBox.information(self, "Saved", msg)
+            self.prompt_update_boutlist_fields(
+                {"detection_csv": str(Path(csv_out).resolve())},
+                reason="The edited annotation CSV was saved. Use it as this bout's detection_csv?",
+            )
         except Exception as exc:
             QMessageBox.critical(self, "Save failed", str(exc))
 
