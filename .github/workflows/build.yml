@@ -71,7 +71,6 @@ jobs:
       - name: Build Windows x64 CUDA/CPU suite
         shell: pwsh
         run: python packaging/build_release.py --target windows --arch amd64 --worker-flavor cuda --clean --archive
-
       - name: Split Windows CUDA main program and DetectionWorker
         shell: pwsh
         run: |
@@ -305,7 +304,7 @@ jobs:
 
   publish-prerelease:
     name: Publish GitHub pre-release
-    if: ${{ always() && inputs.publish_prerelease && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    if: ${{ always() && inputs.publish_prerelease && contains(needs.*.result, 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     needs:
       - windows-amd64-cuda
       - windows-amd64-cpu
@@ -324,6 +323,7 @@ jobs:
           path: release-assets
           pattern: AnnotationReviewerSuite-*.zip
           merge-multiple: true
+          skip-decompress: true
 
       - name: Prepare release assets
         shell: bash
