@@ -71,7 +71,7 @@ import cv2
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, QPoint, QPointF, QRectF, Qt, QThread, QTimer, Signal, Slot, qInstallMessageHandler, QProcess, QProcessEnvironment, QSettings
-from PySide6.QtGui import QAction, QColor, QDoubleValidator, QFont, QImage, QIntValidator, QKeySequence, QOpenGLContext, QPainter, QPen, QPolygon
+from PySide6.QtGui import QAction, QColor, QDoubleValidator, QFont, QImage, QIntValidator, QKeySequence, QOpenGLContext, QPainter, QPalette, QPen, QPolygon
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (
     QApplication,
@@ -741,6 +741,7 @@ FILEISH_COLUMN_KEYWORDS = (
 
 TABLE_SOURCE_ROW_ROLE = int(Qt.ItemDataRole.UserRole) + 16
 TABLE_ROW_PAYLOAD_ROLE = int(Qt.ItemDataRole.UserRole) + 20
+TABLE_DUPLICATE_FRAME_ROLE = int(Qt.ItemDataRole.UserRole) + 21
 
 
 def table_column_is_fileish(column_name: Any) -> bool:
@@ -3912,6 +3913,10 @@ class ClipNoEllipsisDelegate(QStyledItemDelegate):
         option.textElideMode = Qt.TextElideMode.ElideNone
 
     def paint(self, painter: QPainter, option, index) -> None:
+        if bool(index.data(TABLE_DUPLICATE_FRAME_ROLE)):
+            duplicate_color = QColor(255, 220, 220)
+            option.palette.setColor(QPalette.ColorRole.Highlight, duplicate_color)
+            option.palette.setColor(QPalette.ColorRole.HighlightedText, QColor(0, 0, 0))
         painter.save()
         painter.setClipRect(option.rect.adjusted(1, 0, -1, 0))
         super().paint(painter, option, index)
@@ -9977,10 +9982,15 @@ class MainWindow(QMainWindow):
         self.merge_btn = QPushButton("Merge")
         self.merge_btn.clicked.connect(self.command_merge)
         self.split_new_id_edit = QLineEdit()
-        self.split_btn = QPushButton("Split ID to New")
+        self.split_btn = QPushButton("Split to")
         self.split_btn.clicked.connect(self.command_split)
-        self.change_id_btn = QPushButton("Change ID to New")
+        self.change_id_btn = QPushButton("Change to")
         self.change_id_btn.clicked.connect(self.command_change_id)
+        self.find_duplicate_id_btn = QPushButton("Find")
+        self.find_duplicate_id_btn.clicked.connect(self.show_duplicate_ids)
+        self.find_duplicate_id_btn.setToolTip(
+            "List IDs that occur more than once in the same frame."
+        )
         self.id_tab_widget = merge_split
         ms.addWidget(QLabel("Range:"), 0, 0)
         ms.addWidget(self.id_scope_all_check, 0, 1)
@@ -9997,8 +10007,10 @@ class MainWindow(QMainWindow):
         ms.addWidget(self.merge_source_color_bar, 2, 3, 1, 2)
         ms.addWidget(QLabel("New ID:"), 3, 0)
         ms.addWidget(self.split_new_id_edit, 3, 1)
-        ms.addWidget(self.change_id_btn, 3, 2, 1, 2)
-        ms.addWidget(self.split_btn, 3, 4, 1, 2)
+        ms.addWidget(self.change_id_btn, 3, 2, 1, 1)
+        ms.addWidget(self.split_btn, 3, 3, 1, 1)
+        ms.addWidget(QLabel("Duplicate ID:"), 3, 4)
+        ms.addWidget(self.find_duplicate_id_btn, 3, 5)
         self.edit_tabs.addTab(merge_split, "ID")
 
         interp = QWidget()
@@ -18737,6 +18749,16 @@ class MainWindow(QMainWindow):
         rows = rows.copy()
         rows["_frame_sort"] = pd.to_numeric(rows.get("frame"), errors="coerce")
         rows = rows.sort_values(["_frame_sort", "track_id"], kind="mergesort")
+        duplicate_frames = {
+            int(frame)
+            for frame in rows.loc[
+                rows["_frame_sort"].duplicated(keep=False) & rows["_frame_sort"].notna(),
+                "_frame_sort",
+            ]
+            .round()
+            .astype(int)
+            .tolist()
+        }
         decorated_rows: list[tuple[str, pd.Series | None, dict[str, Any] | None]] = []
         segments = self.active_track_segments()
         gap_total = sum(1 for segment in segments if str(segment.get("kind")) == "gap")
@@ -18783,6 +18805,9 @@ class MainWindow(QMainWindow):
                 item.setData(Qt.ItemDataRole.UserRole, str(row.get("_review_uid")))
                 item.setData(Qt.ItemDataRole.UserRole + 1, safe_int(row.get("track_id"), None))
                 item.setData(Qt.ItemDataRole.UserRole + 2, safe_int(row.get("frame"), None))
+                if safe_int(row.get("frame"), None) in duplicate_frames:
+                    item.setBackground(QColor(255, 220, 220))
+                    item.setData(TABLE_DUPLICATE_FRAME_ROLE, True)
                 apply_table_item_alignment(item, col)
                 if safe_int(row.get("frame"), None) == self.current_frame and current_item is None:
                     current_item = item
@@ -19957,6 +19982,112 @@ class MainWindow(QMainWindow):
         field_id = safe_int(self.id_edit.text(), None) or self.active_track_id
         return {int(field_id)} if field_id is not None else set()
 
+    def edit_selection_remap_for_command(self, command: EditCommand) -> dict[int, int]:
+        """Return ID replacements that should follow a successful Edit command.
+
+        Most edits retain the same identity.  Commands that explicitly replace
+        one ID with another should move the selection to the resulting ID rather
+        than leave a selected ID that no longer exists.
+        """
+        op = str(getattr(command, "op", "") or "").strip().lower()
+        params = dict(getattr(command, "params", {}) or {})
+        if op == "set_id":
+            source = safe_int(params.get("track_id"), None)
+            target = safe_int(params.get("new_id"), None)
+            if source is not None and target is not None:
+                return {int(source): int(target)}
+        if op == "merge":
+            source = safe_int(params.get("source_id"), None)
+            target = safe_int(params.get("target_id"), None)
+            if source is not None and target is not None:
+                return {int(source): int(target)}
+        return {}
+
+    def capture_edit_selection_state(self) -> dict[str, Any]:
+        """Capture the user's Edit selection before refreshing the model/UI.
+
+        The working dataframe is rebuilt after an Edit command, which can change
+        row UIDs and cause table refreshes to clear the ID field.  Track IDs are
+        the stable user intent, so preserve them independently of row UIDs.
+        """
+        raw_id_text = self.id_edit.text() if hasattr(self, "id_edit") else ""
+        track_ids = {
+            int(tid)
+            for tid in getattr(self, "selected_track_ids", set())
+            if safe_int(tid, None) is not None
+        }
+        # Edit commands may be invoked from a typed ID even when no table/canvas
+        # row is currently selected.  Treat that field as the intended selection.
+        if not track_ids and str(raw_id_text).strip():
+            track_ids.update(int(tid) for tid in self.parse_id_text(raw_id_text))
+        active_track_id = safe_int(getattr(self, "active_track_id", None), None)
+        if active_track_id is None and track_ids:
+            active_track_id = min(track_ids)
+        return {
+            "track_ids": track_ids,
+            "selected_manual_keys": set(getattr(self, "selected_manual_keys", set())),
+            "selected_manual_whole_track_names": set(
+                getattr(self, "selected_manual_whole_track_names", set())
+            ),
+            "active_track_id": active_track_id,
+            "active_manual_track_name": getattr(self, "active_manual_track_name", None),
+            "active_manual_frame": getattr(self, "active_manual_frame", None),
+            "selection_indicator_prefer_manual": bool(
+                getattr(self, "selection_indicator_prefer_manual", False)
+            ),
+            "id_text": str(raw_id_text),
+        }
+
+    def restore_edit_selection_state(
+        self,
+        state: dict[str, Any],
+        *,
+        id_remap: dict[int, int] | None = None,
+    ) -> None:
+        """Restore stable selection state after an Edit and dataframe rebuild."""
+        remap = {int(old): int(new) for old, new in dict(id_remap or {}).items()}
+        track_ids = {
+            remap.get(int(tid), int(tid))
+            for tid in set(state.get("track_ids", set()))
+            if safe_int(tid, None) is not None
+        }
+        active_track_id = safe_int(state.get("active_track_id"), None)
+        if active_track_id is not None:
+            active_track_id = remap.get(int(active_track_id), int(active_track_id))
+        if active_track_id is None and track_ids:
+            active_track_id = min(track_ids)
+
+        self.selected_track_ids = set(track_ids)
+        self.selected_uids = self.selected_uids_for_frame(self.current_frame)
+        self.active_track_id = active_track_id
+        self.active_uid = None
+        if self.active_track_id is not None:
+            row = self.row_for_track_frame(int(self.active_track_id), int(self.current_frame))
+            if row is not None:
+                self.active_uid = str(row.get("_review_uid", "")) or None
+        if self.active_uid is None and self.selected_uids:
+            self.active_uid = next(iter(sorted(self.selected_uids)))
+
+        self.selected_manual_keys = set(state.get("selected_manual_keys", set()))
+        self.selected_manual_whole_track_names = set(
+            state.get("selected_manual_whole_track_names", set())
+        )
+        self.active_manual_track_name = state.get("active_manual_track_name")
+        self.active_manual_frame = state.get("active_manual_frame")
+        self.selection_indicator_prefer_manual = bool(
+            state.get("selection_indicator_prefer_manual", False)
+        )
+        self.track_table_dirty = True
+
+        if self.selected_track_ids or self.selected_manual_keys:
+            self.set_selection_id_edit_text()
+        elif hasattr(self, "id_edit") and str(state.get("id_text", "")).strip():
+            self._id_text_guard = True
+            self.id_edit.blockSignals(True)
+            self.id_edit.setText(str(state.get("id_text", "")))
+            self.id_edit.blockSignals(False)
+            self._id_text_guard = False
+
     def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True, preview_override: str | None = None) -> bool:
         try:
             preview = preview_override if preview_override is not None else self.session.preview_command(command)
@@ -19973,7 +20104,10 @@ class MainWindow(QMainWindow):
         try:
             self.begin_processing()
             self.session.add_command(command)
-            self.after_model_changed(command.describe())
+            self.after_model_changed(
+                command.describe(),
+                selection_remap=self.edit_selection_remap_for_command(command),
+            )
             applied = True
         except Exception as exc:
             QMessageBox.critical(self, "Edit failed", str(exc))
@@ -19997,7 +20131,13 @@ class MainWindow(QMainWindow):
         self.processing_bar.hide()
         QApplication.processEvents()
 
-    def after_model_changed(self, message: str) -> None:
+    def after_model_changed(
+        self,
+        message: str,
+        *,
+        selection_remap: dict[int, int] | None = None,
+    ) -> None:
+        edit_selection_state = self.capture_edit_selection_state()
         self._annotation_revision += 1
         self._manual_match_source_revision = -1
         if bool(getattr(self.session, "manual_merge_applied", False)):
@@ -20029,8 +20169,16 @@ class MainWindow(QMainWindow):
             self.play_btn.setText("▷")
         self.operation_label.setText(message)
         self.refresh_bounds()
+        self.restore_edit_selection_state(edit_selection_state, id_remap=selection_remap)
         self.schedule_overlay_snapshot_rebuild(message)
         self.show_frame(min(self.current_frame, self.session.max_frame), update_panels=True)
+        # Sidebar/table rebuilding can emit selection changes after the dataframe
+        # received new row UIDs.  Reassert the stable ID selection once more, then
+        # refresh the current-frame overlay so selected styling appears immediately.
+        self.restore_edit_selection_state(edit_selection_state, id_remap=selection_remap)
+        self.update_selected_info()
+        self.update_slider_marks()
+        self.refresh_display()
         self.update_history_table()
         self.update_window_title()
         self.statusBar().showMessage(message)
@@ -20169,6 +20317,84 @@ class MainWindow(QMainWindow):
         b_frames = set(self.session.track_frames(int(id_b), kept_only=False)) & frame_set
         return a_frames & b_frames
 
+    def confirm_new_id_reuse(
+        self,
+        source_id: int,
+        new_id: int,
+        ranges: list[tuple[int, int]],
+    ) -> bool:
+        """Warn before reusing an ID that already exists in the edit range."""
+        frame_set = set(self.frames_from_ranges(ranges))
+        existing_frames = set(self.session.track_frames(int(new_id), kept_only=False)) & frame_set
+        if not existing_frames:
+            return True
+        source_frames = set(self.session.track_frames(int(source_id), kept_only=False)) & frame_set
+        overlap_frames = existing_frames & source_frames
+        existing_text = ranges_to_text(contiguous_ranges(existing_frames))
+        overlap_text = ranges_to_text(contiguous_ranges(overlap_frames)) if overlap_frames else "none"
+        message = (
+            f"ID {display_track_id(new_id)} already exists inside the selected Range on frames:\n"
+            f"{existing_text}\n\n"
+            f"It coexists with the current ID {display_track_id(source_id)} on frames:\n"
+            f"{overlap_text}\n\n"
+            "Continuing can create more than one box with the same ID in a single frame, "
+            "which makes later selection, matching and merging ambiguous.\n\nContinue anyway?"
+        )
+        answer = QMessageBox.question(
+            self,
+            "New ID already exists",
+            message,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def duplicate_id_frames(self) -> dict[int, list[int]]:
+        """Return IDs mapped to frames where that ID has multiple rows."""
+        df = self.session.working_df
+        if df.empty or "frame" not in df.columns or "track_id" not in df.columns:
+            return {}
+        work = pd.DataFrame(
+            {
+                "frame": pd.to_numeric(df["frame"], errors="coerce"),
+                "track_id": pd.to_numeric(df["track_id"], errors="coerce"),
+            }
+        ).dropna()
+        if work.empty:
+            return {}
+        work["frame"] = work["frame"].round().astype(int)
+        work["track_id"] = work["track_id"].round().astype(int)
+        counts = work.groupby(["track_id", "frame"], sort=True).size()
+        duplicate_pairs = counts[counts > 1]
+        result: dict[int, list[int]] = {}
+        for track_id, frame in duplicate_pairs.index.tolist():
+            result.setdefault(int(track_id), []).append(int(frame))
+        return {track_id: sorted(set(frames)) for track_id, frames in sorted(result.items())}
+
+    def show_duplicate_ids(self) -> None:
+        duplicates = self.duplicate_id_frames()
+        if not duplicates:
+            QMessageBox.information(self, "Duplicate ID", "No duplicate IDs were found.")
+            return
+        lines = [
+            f"{display_track_id(track_id)} ({ranges_to_text(contiguous_ranges(frames))})"
+            for track_id, frames in duplicates.items()
+        ]
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Duplicate ID")
+        dialog.resize(520, 420)
+        layout = QVBoxLayout(dialog)
+        note = QLabel("IDs appearing more than once in a single frame:")
+        layout.addWidget(note)
+        output = QTextEdit()
+        output.setReadOnly(True)
+        output.setPlainText("\n".join(lines))
+        layout.addWidget(output)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
     def command_merge(self) -> None:
         target_id = safe_int(self.merge_target_edit.text(), None)
         source_id = safe_int(self.merge_source_edit.text(), None)
@@ -20198,7 +20424,10 @@ class MainWindow(QMainWindow):
                 self.begin_processing()
                 self.session.add_command(EditCommand("delete", {"track_id": delete_id, "ranges": contiguous_ranges(overlap)}, note="resolve merge overlap"))
                 self.session.add_command(EditCommand("merge", {"target_id": target_id, "source_id": source_id, "ranges": ranges}))
-                self.after_model_changed(f"merge: {source_id}->{target_id} frames={ranges_to_text(ranges)}")
+                self.after_model_changed(
+                    f"merge: {source_id}->{target_id} frames={ranges_to_text(ranges)}",
+                    selection_remap={int(source_id): int(target_id)},
+                )
             except Exception as exc:
                 QMessageBox.critical(self, "Merge failed", str(exc))
             finally:
@@ -20227,13 +20456,25 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Missing ID", "Select a box or enter an ID.")
             return
         ranges = self.command_ranges_for_track(tid, default_all=False)
-        new_id = safe_int(self.split_new_id_edit.text(), None) or self.session.next_available_track_id()
+        raw_new = self.split_new_id_edit.text().strip()
+        if raw_new:
+            new_id = safe_int(raw_new, None)
+            if new_id is None:
+                QMessageBox.warning(self, "Invalid new ID", "New ID must be numeric.")
+                return
+        else:
+            new_id = self.session.next_available_track_id()
+        if int(new_id) == int(tid):
+            QMessageBox.information(self, "No ID change", "New ID is the same as the current ID.")
+            return
+        if raw_new and not self.confirm_new_id_reuse(int(tid), int(new_id), ranges):
+            return
         self.confirm_and_apply(EditCommand("split", {"track_id": tid, "ranges": ranges, "new_id": new_id}))
 
     def command_change_id(self) -> None:
         tid = self.active_track_id
         raw_new = self.split_new_id_edit.text().strip()
-        new_id = safe_int(raw_new, None)
+        new_id = safe_int(raw_new, None) if raw_new else None
         ranges = self.command_ranges_for_track(tid, default_all=False) if tid is not None else self.current_ranges(default_all=False)
         manual_count = self.manual_selected_row_count(ranges)
         if manual_count and tid is None:
@@ -20258,7 +20499,15 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Missing ID", "Select the ID to change first.")
             return
         if new_id is None:
-            QMessageBox.warning(self, "Missing new ID", "Enter the target ID in the New ID box.")
+            if raw_new:
+                QMessageBox.warning(self, "Invalid new ID", "New ID must be numeric.")
+                return
+            new_id = self.session.next_available_track_id()
+            raw_new = str(int(new_id))
+        if int(new_id) == int(tid):
+            QMessageBox.information(self, "No ID change", "New ID is the same as the current ID.")
+            return
+        if self.split_new_id_edit.text().strip() and not self.confirm_new_id_reuse(int(tid), int(new_id), ranges):
             return
         if manual_count:
             preview = (
@@ -20274,7 +20523,10 @@ class MainWindow(QMainWindow):
             try:
                 self.apply_manual_rename(raw_new, ranges)
                 self.session.add_command(EditCommand("set_id", {"track_id": tid, "ranges": ranges, "new_id": new_id}))
-                self.after_model_changed(f"set_id: {tid}->{new_id} frames={ranges_to_text(ranges)}")
+                self.after_model_changed(
+                    f"set_id: {tid}->{new_id} frames={ranges_to_text(ranges)}",
+                    selection_remap={int(tid): int(new_id)},
+                )
             except Exception as exc:
                 QMessageBox.critical(self, "Edit failed", str(exc))
             finally:
@@ -20305,8 +20557,32 @@ class MainWindow(QMainWindow):
             values[key] = value
         return values
 
+    def change_box_values(self, keys: list[str] | None = None) -> dict[str, float] | None:
+        """Read Change-position fields, defaulting an empty W/H to 30 px.
+
+        The defaults are applied only to the pending edit/preview.  The line
+        edits remain empty so an absent size is still visually distinguishable
+        from a size the user explicitly entered.
+        """
+        widgets = {"x": self.x_edit, "y": self.y_edit, "w": self.w_edit, "h": self.h_edit}
+        keys = keys or ["x", "y", "w", "h"]
+        values: dict[str, float] = {}
+        for key in keys:
+            value = safe_float(widgets[key].text(), math.nan)
+            if key in {"w", "h"} and (not math.isfinite(value) or value <= 0):
+                value = 30.0
+            if not math.isfinite(value):
+                return None
+            values[key] = float(value)
+        return values
+
     def box_text(self, box: dict[str, Any]) -> str:
-        return " ".join(f"{key}={safe_float(box.get(key), math.nan):.0f}" for key in ["x", "y", "w", "h"])
+        parts: list[str] = []
+        for key in ["x", "y", "w", "h"]:
+            value = safe_float(box.get(key), math.nan)
+            if math.isfinite(value):
+                parts.append(f"{key}={value:.0f}")
+        return " ".join(parts)
 
     def clear_pending_draw(self) -> None:
         self.pending_draw_box = None
@@ -20329,8 +20605,12 @@ class MainWindow(QMainWindow):
                 h = 30.0
             return {"x": float(x), "y": float(y), "w": float(w), "h": float(h)}
         box = {key: safe_float(row.get(key), math.nan) for key in ["x", "y", "w", "h"]}
-        if not all(math.isfinite(value) for value in box.values()):
+        if not (math.isfinite(box["x"]) and math.isfinite(box["y"])):
             return None
+        if not math.isfinite(box["w"]) or box["w"] <= 0:
+            box["w"] = 30.0
+        if not math.isfinite(box["h"]) or box["h"] <= 0:
+            box["h"] = 30.0
         return box
 
     def update_change_preview(self, *_args) -> None:
@@ -20346,7 +20626,7 @@ class MainWindow(QMainWindow):
         base = self.current_preview_base_box()
         if base is None:
             return
-        values = self.box_values_no_warning(keys)
+        values = self.change_box_values(keys)
         if values is None:
             return
         preview = dict(base)
@@ -20414,12 +20694,14 @@ class MainWindow(QMainWindow):
         return ok
 
     def command_update_box(self, keys: list[str], *, preview_override: str | None = None) -> bool:
-        box = self.box_values_no_warning(keys)
+        box = self.change_box_values(keys)
         if box is None:
             missing = [
                 key
                 for key, widget in {"x": self.x_edit, "y": self.y_edit, "w": self.w_edit, "h": self.h_edit}.items()
-                if key in keys and not math.isfinite(safe_float(widget.text(), math.nan))
+                if key in keys
+                and key in {"x", "y"}
+                and not math.isfinite(safe_float(widget.text(), math.nan))
             ]
             detail = ", ".join(missing) if missing else "/".join(keys)
             self.statusBar().showMessage(f"No position change: numeric {detail} required.", 5000)
@@ -20429,7 +20711,7 @@ class MainWindow(QMainWindow):
         manual_names = sorted(self.manual_selection_names_for_edit())
         manual_xy_keys = [key for key in keys if key in {"x", "y"}]
         field_tid = safe_int(self.id_edit.text(), None)
-        tid = field_tid or self.active_track_id
+        tid = field_tid if field_tid is not None else self.active_track_id
         auto_target = tid is not None or not manual_count
         if manual_count and not manual_xy_keys and not auto_target:
             self.statusBar().showMessage("No position change: manual points only store x/y; w/h were ignored.", 5000)
@@ -20456,6 +20738,11 @@ class MainWindow(QMainWindow):
                 if not math.isfinite(safe_float(value, math.nan)):
                     widget = {"x": self.x_edit, "y": self.y_edit, "w": self.w_edit, "h": self.h_edit}[key]
                     value = safe_float(widget.text(), math.nan)
+                if key in {"w", "h"} and (
+                    not math.isfinite(safe_float(value, math.nan))
+                    or safe_float(value, math.nan) <= 0
+                ):
+                    value = 30.0
                 if not math.isfinite(safe_float(value, math.nan)):
                     self.statusBar().showMessage(
                         f"No position change: {key} is required to add a box in missing frame(s) {ranges_to_text(contiguous_ranges(missing_frames) or ranges)}.",
@@ -20479,7 +20766,8 @@ class MainWindow(QMainWindow):
                 )
             if manual_count and manual_xy_keys:
                 parts.append(f"Update {manual_count} manual point(s): {', '.join(manual_xy_keys)}")
-            preview_override = "\n".join(parts) + f"\nbox fields: {self.box_text(box)}"
+            preview_box = full_box if full_box is not None else box
+            preview_override = "\n".join(parts) + f"\nbox fields: {self.box_text(preview_box)}"
         if not hasattr(self, "change_confirm_check") or self.change_confirm_check.isChecked():
             answer = QMessageBox.question(self, "Confirm edit", preview_override + "\n\nApply this command?")
             if answer != QMessageBox.StandardButton.Yes:
@@ -20621,7 +20909,7 @@ class MainWindow(QMainWindow):
         if self.change_draw_check.isChecked():
             return self.pending_draw_box is not None
         keys = self.active_change_keys()
-        return bool(keys and self.box_values_no_warning(keys) is not None)
+        return bool(keys and self.change_box_values(keys) is not None)
 
     def set_change_edit_active(self, active: bool) -> None:
         mode = str(self.change_mode_combo.currentData() or "xy")

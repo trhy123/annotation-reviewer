@@ -77,6 +77,21 @@ def timestamp() -> str:
     return time.strftime("%Y%m%d_%H%M%S")
 
 
+def ensure_review_columns_text(df: pd.DataFrame) -> None:
+    """Ensure audit columns can safely receive string edit markers.
+
+    CSVs produced by a Match/Merge pass can contain these columns with only
+    empty values. ``pandas.read_csv`` then infers ``float64`` and a later
+    assignment such as ``"edited"`` raises instead of updating the row. Keep
+    the existing values, but force an object-capable dtype before every edit.
+    """
+    for col in REVIEW_COLUMNS:
+        if col not in df.columns:
+            df[col] = pd.Series("", index=df.index, dtype="object")
+        elif df[col].dtype != object:
+            df[col] = df[col].astype("object")
+
+
 def ensure_required_columns(df: pd.DataFrame) -> None:
     missing = [col for col in REQUIRED_COLUMNS if col not in df.columns]
     if missing:
@@ -200,7 +215,15 @@ def infer_bout_id_from_csv(csv_path: Path, df: pd.DataFrame | None = None) -> st
 def read_boutlist(path: Path = DEFAULT_BOUTLIST_PATH) -> pd.DataFrame:
     if not path.exists():
         return pd.DataFrame()
-    df = pd.read_csv(path, encoding="utf-8-sig")
+    # BoutSelect is a literal view of boutlist.csv. Reading every cell as text
+    # preserves integer spelling, leading zeroes, and original decimal places.
+    df = pd.read_csv(
+        path,
+        encoding="utf-8-sig",
+        dtype=str,
+        keep_default_na=False,
+        na_filter=False,
+    )
     unnamed = [col for col in df.columns if str(col).startswith("Unnamed")]
     if unnamed:
         df = df.drop(columns=unnamed)
@@ -385,9 +408,7 @@ class AnnotationSession:
             self.dirty = bool(self.commands) or bool(self.manual_merge_applied)
             return
         df = self.base_df.copy().reset_index(drop=True)
-        for col in REVIEW_COLUMNS:
-            if col not in df.columns:
-                df[col] = ""
+        ensure_review_columns_text(df)
         if "_source_row_index" not in df.columns:
             df["_source_row_index"] = np.arange(len(df), dtype=int)
         else:
@@ -835,9 +856,7 @@ class AnnotationSession:
         return out
 
     def _mark_rows(self, df: pd.DataFrame, mask: pd.Series, edit_time: str, op: str, note: str) -> None:
-        for col in REVIEW_COLUMNS:
-            if col not in df.columns:
-                df[col] = ""
+        ensure_review_columns_text(df)
         df.loc[mask, "review_edit_status"] = "edited"
         df.loc[mask, "review_edit_time"] = edit_time
         df.loc[mask, "review_edit_op"] = op
@@ -1354,22 +1373,35 @@ class IndexedAnnotationSession(AnnotationSession):
     def _mark_index(self, idx: pd.Index, edit_time: str, op: str, note: str) -> None:
         if idx.empty:
             return
-        for col in REVIEW_COLUMNS:
-            if col not in self.working_df.columns:
-                self.working_df[col] = ""
+        ensure_review_columns_text(self.working_df)
         self.working_df.loc[idx, "review_edit_status"] = "edited"
         self.working_df.loc[idx, "review_edit_time"] = edit_time
         self.working_df.loc[idx, "review_edit_op"] = op
         self.working_df.loc[idx, "review_edit_note"] = note
 
     def add_command(self, command: EditCommand) -> None:
+        previous_redo = list(self.redo_commands)
         self.commands.append(command)
         self.redo_commands = []
-        if command.op in INCREMENTAL_OPS and self.apply_incremental(command):
-            self.dirty = bool(self.commands)
-            self.last_incremental = True
-            return
-        self.rebuild()
+        try:
+            if command.op in INCREMENTAL_OPS and self.apply_incremental(command):
+                self.dirty = bool(self.commands)
+                self.last_incremental = True
+                return
+            self.rebuild()
+        except Exception:
+            # Incremental edits mutate working_df in place. Roll back a failed
+            # command so the data, table and overlay cannot disagree.
+            if self.commands and self.commands[-1] is command:
+                self.commands.pop()
+            else:
+                for index in range(len(self.commands) - 1, -1, -1):
+                    if self.commands[index] is command:
+                        del self.commands[index]
+                        break
+            self.redo_commands = previous_redo
+            self.rebuild()
+            raise
 
     def undo(self) -> EditCommand | None:
         command = super().undo()
