@@ -142,7 +142,3 @@ release/         # 最终目录和压缩包
 - Linux：x86-64，建议 Ubuntu 22.04 或具有相近/更新 glibc 的发行版
 
 不维护 Windows 7、Windows 8.1 或 32 位版本。
-
-## 自动构建
-
-仓库维护者可通过 GitHub Actions 手动生成各平台构建产物。日常使用和本地开发不依赖 GitHub Actions。
