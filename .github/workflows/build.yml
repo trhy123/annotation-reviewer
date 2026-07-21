@@ -28,6 +28,21 @@ on:
         required: true
         default: false
         type: boolean
+      publish_prerelease:
+        description: Publish selected successful builds as a GitHub pre-release
+        required: true
+        default: false
+        type: boolean
+      prerelease_tag:
+        description: Optional pre-release tag; blank uses build-<run number>
+        required: false
+        default: ''
+        type: string
+      prerelease_title:
+        description: Optional pre-release title
+        required: false
+        default: ''
+        type: string
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -35,6 +50,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   windows-amd64-cuda:
@@ -50,12 +66,12 @@ jobs:
       - name: Build Windows x64 CUDA/CPU suite
         shell: pwsh
         run: python packaging/build_release.py --target windows --arch amd64 --worker-flavor cuda --clean --archive
-      - uses: actions/upload-artifact@v7
+      - name: Upload Windows CUDA/CPU ZIP
+        uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-Windows-amd64-CUDA
-          path: release/*.zip
+          path: release/AnnotationReviewerSuite-windows-amd64-cuda.zip
+          archive: false
           if-no-files-found: error
-          compression-level: 0
           retention-days: 60
 
   windows-amd64-cpu:
@@ -71,12 +87,12 @@ jobs:
       - name: Build Windows x64 CPU-only suite
         shell: pwsh
         run: python packaging/build_release.py --target windows --arch amd64 --worker-flavor cpu --clean --archive
-      - uses: actions/upload-artifact@v7
+      - name: Upload Windows CPU ZIP
+        uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-Windows-amd64-CPU
-          path: release/*.zip
+          path: release/AnnotationReviewerSuite-windows-amd64-cpu.zip
+          archive: false
           if-no-files-found: error
-          compression-level: 0
           retention-days: 60
 
   macos-arm64:
@@ -93,12 +109,12 @@ jobs:
           architecture: arm64
       - name: Build macOS Apple Silicon suite
         run: python packaging/build_release.py --target macos --arch arm64 --worker-flavor native --clean --archive
-      - uses: actions/upload-artifact@v7
+      - name: Upload macOS arm64 ZIP
+        uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-macOS-arm64
-          path: release/*.zip
+          path: release/AnnotationReviewerSuite-macos-arm64-native.zip
+          archive: false
           if-no-files-found: error
-          compression-level: 0
           retention-days: 60
 
   macos-intel:
@@ -118,12 +134,12 @@ jobs:
           architecture: x64
       - name: Build macOS Intel suite
         run: python packaging/build_release.py --target macos --arch amd64 --worker-flavor native --clean --archive
-      - uses: actions/upload-artifact@v7
+      - name: Upload macOS Intel ZIP
+        uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-macOS-amd64-Intel
-          path: release/*.zip
+          path: release/AnnotationReviewerSuite-macos-amd64-native.zip
+          archive: false
           if-no-files-found: error
-          compression-level: 0
           retention-days: 60
 
   linux-amd64:
@@ -159,10 +175,95 @@ jobs:
             libxcb-xinerama0
       - name: Build Linux x64 CPU suite
         run: python packaging/build_release.py --target linux --arch amd64 --worker-flavor cpu --clean --archive
-      - uses: actions/upload-artifact@v7
+      - name: Upload Linux ZIP
+        uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-Linux-amd64-CPU
-          path: release/*.zip
+          path: release/AnnotationReviewerSuite-linux-amd64-cpu.zip
+          archive: false
           if-no-files-found: error
-          compression-level: 0
           retention-days: 60
+
+  publish-prerelease:
+    name: Publish GitHub pre-release
+    if: ${{ always() && inputs.publish_prerelease && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    needs:
+      - windows-amd64-cuda
+      - windows-amd64-cpu
+      - macos-arm64
+      - macos-intel
+      - linux-amd64
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download selected build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+          pattern: AnnotationReviewerSuite-*.zip
+          merge-multiple: true
+
+      - name: Publish or update pre-release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.prerelease_tag }}
+          INPUT_TITLE: ${{ inputs.prerelease_title }}
+        run: |
+          set -euo pipefail
+
+          tag="${INPUT_TAG}"
+          if [[ -z "${tag}" ]]; then
+            tag="build-${GITHUB_RUN_NUMBER}"
+          fi
+
+          title="${INPUT_TITLE}"
+          if [[ -z "${title}" ]]; then
+            title="Annotation Reviewer pre-release ${tag}"
+          fi
+
+          mapfile -t assets < <(
+            find release-assets -type f -name 'AnnotationReviewerSuite-*.zip' -print | sort
+          )
+          if (( ${#assets[@]} == 0 )); then
+            echo "No build ZIP files were downloaded; refusing to create an empty pre-release." >&2
+            exit 1
+          fi
+
+          notes=$(cat <<EOF
+          Automated pre-release from workflow run ${GITHUB_RUN_NUMBER}.
+
+          Source branch: ${GITHUB_REF_NAME}
+          Source commit: ${GITHUB_SHA}
+          Included assets: ${#assets[@]}
+          EOF
+          )
+
+          if gh release view "${tag}" >/dev/null 2>&1; then
+            is_prerelease="$(gh release view "${tag}" --json isPrerelease --jq '.isPrerelease')"
+            if [[ "${is_prerelease}" != "true" ]]; then
+              echo "Release ${tag} already exists and is not a pre-release; refusing to overwrite it." >&2
+              exit 1
+            fi
+            gh release edit "${tag}" \
+              --prerelease \
+              --title "${title}" \
+              --notes "${notes}"
+            gh release upload "${tag}" "${assets[@]}" --clobber
+          else
+            gh release create "${tag}" "${assets[@]}" \
+              --target "${GITHUB_SHA}" \
+              --title "${title}" \
+              --notes "${notes}" \
+              --prerelease \
+              --latest=false
+          fi
+
+          {
+            echo "### Pre-release published"
+            echo
+            echo "- Tag: \`${tag}\`"
+            echo "- Assets: ${#assets[@]}"
+            echo "- URL: $(gh release view "${tag}" --json url --jq '.url')"
+          } >> "${GITHUB_STEP_SUMMARY}"
