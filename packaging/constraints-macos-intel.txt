@@ -1,5 +1,7 @@
 # PyTorch stopped publishing macOS x86_64 wheels after the 2.2 release line.
-# NumPy 1.x is retained because these legacy wheels were built before NumPy 2.
+# Keep the complete Intel build on a compatible PyTorch/NumPy/OpenCV stack.
 numpy>=1.26,<2
+opencv-python>=4.10,<4.12
+opencv-python-headless>=4.10,<4.12
 torch==2.2.2
 torchvision==0.17.2
