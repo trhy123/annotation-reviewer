@@ -1,0 +1,46 @@
+name: Import latest source once
+
+on:
+  issues:
+    types: [opened, reopened]
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    if: github.event.issue.title == '[internal] import annotation-reviewer-main-43'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: update-pr1-pr2-recovery-paths
+          fetch-depth: 0
+
+      - name: Download and verify source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 2 -o /tmp/source.zip 'https://at.adobe.com/r5hln6kHrVQvGEHw'
+          echo '759ad98586c5bebfd85b60fc28cf6b61379ee4247dc63684dc1bbb220602f506  /tmp/source.zip' | sha256sum --check --strict
+          rm -rf /tmp/source
+          mkdir -p /tmp/source
+          unzip -q /tmp/source.zip -d /tmp/source
+
+      - name: Replace branch tree and validate
+        shell: bash
+        run: |
+          set -euo pipefail
+          rsync -a --delete --exclude='.git/' /tmp/source/ ./
+          python -m compileall -q .
+          PYTHONPATH=. python -m pytest -q tests/test_session_recovery.py tests/test_manual_alignment_overrides.py
+
+      - name: Commit latest source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m 'Import PR1 and PR2 updates with recovery path fixes'
+          git push origin HEAD:update-pr1-pr2-recovery-paths
