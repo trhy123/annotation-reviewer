@@ -1,15 +1,16 @@
 name: Import latest source once
 
 on:
-  issues:
-    types: [opened, reopened]
+  push:
+    branches: [main]
+    paths:
+      - '.github/import-trigger-main-43'
 
 permissions:
   contents: write
 
 jobs:
   import:
-    if: github.event.issue.title == '[internal] import annotation-reviewer-main-43'
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v6
@@ -21,7 +22,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fL --retry 3 --retry-delay 2 -o /tmp/source.zip 'https://at.adobe.com/r5hln6kHrVQvGEHw'
+          curl -fL --retry 3 --retry-delay 2 -o /tmp/source.zip 'https://platform-cs-va6.adobe.io/content/storage/id/urn:aaid:sc:US:33b89cab-1a5a-4034-b79b-57de9fb7cdfd'
           echo '759ad98586c5bebfd85b60fc28cf6b61379ee4247dc63684dc1bbb220602f506  /tmp/source.zip' | sha256sum --check --strict
           rm -rf /tmp/source
           mkdir -p /tmp/source
