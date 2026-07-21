@@ -381,6 +381,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.prerelease_tag }}
           INPUT_TITLE: ${{ inputs.prerelease_title }}
         run: |
