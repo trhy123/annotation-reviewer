@@ -909,7 +909,12 @@ class ManualBindingModel:
                     "_review_uid",
                     pd.Series("", index=consumed.index),
                 ).fillna("").astype(str).eq(source_uid)
-            elif candidate_auto_id is not None:
+            # Candidate UIDs can become stale after an Edit command or after a
+            # neighbouring Binding transaction consumes/recreates the source
+            # row. If the exact UID no longer exists, repair the lookup from
+            # the displayed automatic ID and frame instead of leaving a
+            # visible Candidate that can no longer be bound.
+            if not bool(consumed_uid.any()) and candidate_auto_id is not None:
                 consumed_tracks = pd.to_numeric(
                     consumed.get(
                         "track_id",
@@ -932,6 +937,13 @@ class ManualBindingModel:
                     ),
                     errors="coerce",
                 ).round().astype("Int64")
+                original_frames = pd.to_numeric(
+                    consumed.get(
+                        "frame",
+                        pd.Series(np.nan, index=consumed.index),
+                    ),
+                    errors="coerce",
+                ).round().astype("Int64")
                 consumed_uid = consumed_tracks.eq(int(candidate_auto_id))
                 detection_frame = _safe_int(
                     candidate.get("detection_frame"),
@@ -942,7 +954,10 @@ class ManualBindingModel:
                     for value in (int(frame), detection_frame)
                     if value is not None
                 }
-                consumed_uid &= consumed_frames.isin(sorted(lookup_frames))
+                consumed_uid &= (
+                    consumed_frames.isin(sorted(lookup_frames))
+                    | original_frames.isin(sorted(lookup_frames))
+                )
             consumed_owners = consumed.get(
                 "_consumed_manual_track",
                 pd.Series("", index=consumed.index),

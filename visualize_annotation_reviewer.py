@@ -140,6 +140,7 @@ from reviewer_core import (
     V5AnnotationSession,
     clean_id_text,
     contiguous_ranges,
+    dataframe_uid_delta,
     display_track_id,
     parse_frame_ranges,
     ranges_to_text,
@@ -4894,6 +4895,12 @@ class MainWindow(QMainWindow):
         self._match_binding_field_context: dict[str, Any] | None = None
         self._binding_table_action_requests: list[dict[str, Any]] = []
         self._binding_table_action_source_active = False
+        self._continuous_change_commands: list[EditCommand] = []
+        self._continuous_change_manual_snapshot_saved = False
+        self._continuous_change_manual_changed = False
+        self._continuous_change_manual_names: set[str] = set()
+        self._continuous_change_frames: set[int] = set()
+        self._continuous_change_messages: list[str] = []
         self.consumed_source_preview_rows_by_frame: dict[int, list[dict[str, Any]]] = {}
         self.manual_worker_thread: QThread | None = None
         self.manual_worker: QObject | None = None
@@ -6403,10 +6410,14 @@ class MainWindow(QMainWindow):
         detail_layout.setContentsMargins(0, 0, 0, 0)
         detail_layout.setSpacing(4)
         jump_row = QHBoxLayout()
-        self.manual_seg_first_btn = QPushButton("|◁ Seg")
-        self.manual_seg_last_btn = QPushButton("Seg ▷|")
-        self.manual_prev_segment_select_btn = QPushButton("Select <<")
-        self.manual_next_segment_select_btn = QPushButton(">> Select")
+        self.manual_seg_first_btn = QPushButton("|◁")
+        self.manual_seg_last_btn = QPushButton("▷|")
+        self.manual_prev_segment_select_btn = QPushButton("<<")
+        self.manual_next_segment_select_btn = QPushButton(">>")
+        self.manual_seg_first_btn.setFixedWidth(32)
+        self.manual_seg_last_btn.setFixedWidth(32)
+        self.manual_prev_segment_select_btn.setFixedWidth(32)
+        self.manual_next_segment_select_btn.setFixedWidth(32)
         self.manual_seg_first_btn.clicked.connect(lambda: self.jump_manual_segment_edge(first=True))
         self.manual_seg_last_btn.clicked.connect(lambda: self.jump_manual_segment_edge(first=False))
         self.manual_prev_segment_select_btn.clicked.connect(lambda: self.select_adjacent_manual_segment(-1))
@@ -6422,8 +6433,8 @@ class MainWindow(QMainWindow):
             self.refresh_manual_binding_table_now
         )
         jump_row.addWidget(self.manual_binding_refresh_btn)
-        self.manual_binding_bands_always_check = QCheckBox("Always show binding bands")
-        self.manual_binding_bands_always_check.setChecked(True)
+        self.manual_binding_bands_always_check = QCheckBox("Retention binding bands")
+        self.manual_binding_bands_always_check.setChecked(False)
         #self.manual_binding_bands_always_check.setMinimumWidth(200)
         self.manual_binding_bands_always_check.toggled.connect(self.update_slider_marks)
         jump_row.addWidget(self.manual_binding_bands_always_check)
@@ -6787,7 +6798,7 @@ class MainWindow(QMainWindow):
         self.update_color_button(self.id_outline_color_btn, self.id_outline_color)
         box.addWidget(QLabel("ID size:"), 4, 0)
         box.addWidget(self.id_font_size_spin, 4, 1)
-        box.addWidget(QLabel("weight:"), 4, 2)
+        box.addWidget(QLabel("weight:"), 4, 2, alignment=Qt.AlignRight)
         box.addWidget(self.id_font_weight_spin, 4, 3)
         box.addWidget(QLabel("outline:"), 5, 0)
         box.addWidget(self.id_outline_width_spin, 5, 1)
@@ -6839,22 +6850,22 @@ class MainWindow(QMainWindow):
         self.axis_label_color_btn.clicked.connect(lambda: self.pick_plain_color("axis_label"))
         self.update_color_button(self.axis_label_color_btn, self.axis_label_color)
         self.axis_label_outline_spin = dspin(0.5, 0.0, 8.0)
-        axis.addWidget(QLabel("Width:"), 2, 0)
-        axis.addWidget(self.axis_width_spin, 2, 1)
-        axis.addWidget(QLabel("Alpha:"), 2, 2)
-        axis.addWidget(self.axis_alpha_spin, 2, 3)
-        axis.addWidget(QLabel("Axis outline:"), 2, 4)
-        axis.addWidget(self.axis_outline_width_spin, 2, 5)
         axis.addWidget(self.axis_color_btn, 0, 1, 1, 2)
-        axis.addWidget(QLabel("Tick gap:"), 3, 0)
-        axis.addWidget(self.axis_tick_min_spacing_spin, 3, 1)
-        axis.addWidget(QLabel("Tick len:"), 3, 2)
-        axis.addWidget(self.axis_tick_len_spin, 3, 3)
-        axis.addWidget(QLabel("Text size:"), 4, 0)
-        axis.addWidget(self.axis_label_font_spin, 4, 1)
-        axis.addWidget(QLabel("Text outline:"), 4, 2)
-        axis.addWidget(self.axis_label_outline_spin, 4, 3)
         axis.addWidget(self.axis_label_color_btn, 0, 3, 1, 3)
+        axis.addWidget(QLabel("Width:"), 2, 0, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_width_spin, 2, 1)
+        axis.addWidget(QLabel("Alpha:"), 2, 2, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_alpha_spin, 2, 3)
+        axis.addWidget(QLabel("Axis outline:"), 2, 4, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_outline_width_spin, 2, 5)
+        axis.addWidget(QLabel("Tick gap:"), 3, 0, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_tick_min_spacing_spin, 3, 1)
+        axis.addWidget(QLabel("Tick len:"), 3, 2, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_tick_len_spin, 3, 3)
+        axis.addWidget(QLabel("Text size:"), 4, 0, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_label_font_spin, 4, 1)
+        axis.addWidget(QLabel("Text outline:"), 4, 2, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_label_outline_spin, 4, 3)
         outer.addWidget(axis_group)
 
         self.before_start_color = QColor(255, 255, 0)
@@ -7322,11 +7333,11 @@ class MainWindow(QMainWindow):
         for widget in [self.ui_window_width_spin, self.ui_window_height_spin, self.ui_right_width_spin, self.ui_info_height_spin]:
             widget.valueChanged.connect(self.apply_ui_geometry_from_controls)
         others.addWidget(QLabel("UI size:"), 0, 0)
-        others.addWidget(QLabel("Right panel W:"), 0, 1)
+        others.addWidget(QLabel("Right panel W:"), 0, 1, alignment=Qt.AlignRight)
         others.addWidget(self.ui_right_width_spin, 0, 2)
-        others.addWidget(QLabel("Info panel H:"), 0, 3)
+        others.addWidget(QLabel("Info panel H:"), 0, 3, alignment=Qt.AlignRight)
         others.addWidget(self.ui_info_height_spin, 0, 4)
-        others.addWidget(QLabel("Window W/H:"), 1, 1)
+        others.addWidget(QLabel("Window W/H:"), 1, 1, alignment=Qt.AlignRight)
         others.addWidget(self.ui_window_width_spin, 1, 2)
         others.addWidget(self.ui_window_height_spin, 1, 3)
         others.addWidget(self.sync_ui_geometry_btn, 1, 4)
@@ -7338,14 +7349,14 @@ class MainWindow(QMainWindow):
         others.addWidget(self.overlay_cache_dir_browse_btn, 3, 4)
         others.addWidget(QLabel("Idle frames:"), 4, 0)
         others.addWidget(self.idle_layer_cache_frames_spin, 4, 1)
-        others.addWidget(QLabel("Cache MB:"), 4, 2)
+        others.addWidget(QLabel("Cache MB:"), 4, 2, alignment=Qt.AlignRight)
         others.addWidget(self.idle_layer_cache_mb_spin, 4, 3)
         others.addWidget(self.clear_layer_cache_btn, 4, 4)
         others.addWidget(self.recovery_enabled_check, 5, 0)
         others.addWidget(self.recovery_dir_edit, 5, 1, 1, 2)
         others.addWidget(self.recovery_dir_browse_btn, 5, 3)
         others.addWidget(self.recovery_snapshot_btn, 5, 4)
-        others.addWidget(QLabel("Manual snapshot:"), 6, 1, 1, 2)
+        others.addWidget(QLabel("Manual snapshot:"), 6, 1, 1, 2, alignment=Qt.AlignRight)
         others.addWidget(self.recovery_save_as_btn, 6, 3)
         others.addWidget(self.recovery_open_btn, 6, 4)
         others.addWidget(QLabel("Boutlist:"), 7, 0)
@@ -7385,6 +7396,9 @@ class MainWindow(QMainWindow):
         simple_check = QCheckBox("simple")
         far_hsv_s = QLineEdit("0")
         far_hsv_v = QLineEdit("0")
+        for edit in [start_alpha, end_alpha, start_width, end_width, frames_spin]:
+            edit.setMaximumWidth(54)
+            edit.textEdited.connect(self.refresh_display)
         for edit in [far_hsv_s, far_hsv_v]:
             edit.setValidator(QIntValidator(-255, 255, edit))
             edit.setMaximumWidth(54)
@@ -7441,16 +7455,8 @@ class MainWindow(QMainWindow):
             self.before_far_hsv_v_edit = far_hsv_v
             self.before_persistent_trail_edit = ids_edit
             self.before_all_trail_btn = all_btn
-            self.pin_trail_btn = pin_btn
-            self.clear_pinned_trail_btn = clear_btn
             self.before_pin_trail_btn = pin_btn
             self.before_clear_trail_btn = clear_btn
-            self.apply_trail_color_all_check = apply_all
-            self.trail_start_color_btn = start_color_btn
-            self.trail_end_color_btn = end_color_btn
-            self.trail_alpha_spin = start_alpha
-            self.trail_width_spin = start_width
-            self.trail_frames_spin = frames_spin
         else:
             self.trail_after_check = enable
             self.after_style_edit = style
@@ -7475,27 +7481,27 @@ class MainWindow(QMainWindow):
         self.update_color_button(end_color_btn, self.before_end_color if which == "before" else self.after_end_color)
 
         layout.addWidget(enable, 0, 0)
-        layout.addWidget(QLabel("Style:"), 0, 1)
+        layout.addWidget(QLabel("Style:"), 0, 1, alignment=Qt.AlignRight)
         layout.addWidget(style, 0, 2)
         layout.addWidget(apply_all, 0, 3, 1, 2)
         layout.addWidget(simple_check, 1, 0)
-        layout.addWidget(QLabel("Frames:"), 1, 1)
+        layout.addWidget(QLabel("Frames:"), 1, 1, alignment=Qt.AlignRight)
         layout.addWidget(frames_spin, 1, 2)
         layout.addWidget(frames_all, 1, 3, 1, 2)
         layout.addWidget(start_color_btn, 2, 0)
-        layout.addWidget(QLabel("alpha:"), 2, 1)
+        layout.addWidget(QLabel("alpha:"), 2, 1, alignment=Qt.AlignRight)
         layout.addWidget(start_alpha, 2, 2)
-        layout.addWidget(QLabel("width:"), 2, 3)
+        layout.addWidget(QLabel("width:"), 2, 3, alignment=Qt.AlignRight)
         layout.addWidget(start_width, 2, 4)
         layout.addWidget(end_color_btn, 3, 0)
-        layout.addWidget(QLabel("alpha:"), 3, 1)
+        layout.addWidget(QLabel("alpha:"), 3, 1, alignment=Qt.AlignRight)
         layout.addWidget(end_alpha, 3, 2)
-        layout.addWidget(QLabel("width:"), 3, 3)
+        layout.addWidget(QLabel("width:"), 3, 3, alignment=Qt.AlignRight)
         layout.addWidget(end_width, 3, 4)
         layout.addWidget(QLabel("far HSV:"), 4, 0)
-        layout.addWidget(QLabel("Saturation:"), 4, 1)
+        layout.addWidget(QLabel("Saturation:"), 4, 1, alignment=Qt.AlignRight)
         layout.addWidget(far_hsv_s, 4, 2)
-        layout.addWidget(QLabel("Value:"), 4, 3)
+        layout.addWidget(QLabel("Value:"), 4, 3, alignment=Qt.AlignRight)
         layout.addWidget(far_hsv_v, 4, 4)
         layout.addWidget(QLabel("Always trail IDs:"), 5, 0)
         layout.addWidget(ids_edit, 5, 1, 1, 4)
@@ -9746,7 +9752,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.profiler_enable_check, 0, 0)
         layout.addWidget(self.profiler_clear_btn, 0, 1)
         layout.addWidget(self.profiler_copy_btn, 0, 2)
-        layout.addWidget(QLabel("Offline batch parameter tests via profile_overlay.py."), 0, 3, 1, 3)
+        layout.addWidget(QLabel("Offline batch parameter tests (via profile_overlay)."), 0, 3, 1, 3)
         layout.addWidget(self.profiler_output, 1, 0, 1, 6)
         layout.setColumnStretch(5, 1)
         return panel
@@ -10014,7 +10020,7 @@ class MainWindow(QMainWindow):
         self.id_edit.editingFinished.connect(self.normalize_id_edit_text)
         self.id_jump_btn = QPushButton("S")
         self.id_jump_btn.clicked.connect(self.jump_select_id)
-        self.clear_id_btn = QPushButton("D")
+        self.clear_id_btn = QPushButton("C")
         self.clear_id_btn.setToolTip("Clear ID selection")
         self.clear_id_btn.clicked.connect(self.clear_selection)
         self.id_jump_btn.setToolTip("Select IDs from the ID field")
@@ -10105,6 +10111,9 @@ class MainWindow(QMainWindow):
         self.change_continuous_check = QCheckBox("Continuous")
         self.change_continuous_check.setChecked(False)
         self.change_continuous_check.toggled.connect(self.change_continuous_toggled)
+        self.change_next_frame_check = QCheckBox("Auto next")
+        self.change_next_frame_check.setChecked(False)
+        self.change_next_frame_check.setEnabled(False)
         self.change_confirm_check = QCheckBox("Confirm")
         self.change_confirm_check.setChecked(True)
         self.add_draw_check = QCheckBox("Draw")
@@ -10141,10 +10150,11 @@ class MainWindow(QMainWindow):
         bg.addWidget(self.change_mode_combo, 1, 1)
         bg.addWidget(self.apply_change_btn, 1, 2)
         bg.addWidget(self.change_continuous_check, 1, 3)
-        bg.addWidget(self.change_confirm_check, 1, 4)
+        bg.addWidget(self.change_next_frame_check, 1, 4)
         bg.addWidget(QLabel("Change class:"), 2, 0)
         bg.addWidget(self.class_combo, 2, 1)
         bg.addWidget(self.class_btn, 2, 2)
+        bg.addWidget(self.change_confirm_check, 2, 3)
         bg.addWidget(self.delete_btn, 2, 4)
         self.apply_change_btn.setToolTip("Enter the selected position-edit mode; while active this button applies the edit.")
         self.add_apply_btn.setToolTip("Add a box using the shared ID field when present; blank ID creates the next unused ID.")
@@ -10155,14 +10165,13 @@ class MainWindow(QMainWindow):
         ms.setContentsMargins(4, 3, 4, 3)
         ms.setHorizontalSpacing(5)
         ms.setVerticalSpacing(3)
-        self.id_scope_all_check = QCheckBox("All")
-        self.id_scope_all_check.setChecked(True)
-        self.id_scope_all_check.stateChanged.connect(lambda _state: self.id_scope_changed("all"))
         self.id_interpolate_between_check = QCheckBox("Interpolate between")
         self.id_interpolate_between_check.setChecked(True)
+        self.id_source_clear_btn = QPushButton("Clear")
+        self.id_source_clear_btn.clicked.connect(self.clear_merge_source_field)
         self.id_pair_select_btn = QPushButton("Select")
         self.id_pair_select_btn.clicked.connect(self.start_id_pair_select)
-        self.id_pair_clear_btn = QPushButton("Clear")
+        self.id_pair_clear_btn = QPushButton("Clear all")
         self.id_pair_clear_btn.clicked.connect(self.clear_id_pair_fields)
         self.merge_target_edit = QLineEdit()
         self.merge_source_edit = QLineEdit()
@@ -10177,9 +10186,9 @@ class MainWindow(QMainWindow):
         self.merge_btn = QPushButton("Merge")
         self.merge_btn.clicked.connect(self.command_merge)
         self.split_new_id_edit = QLineEdit()
-        self.split_btn = QPushButton("Split to")
+        self.split_btn = QPushButton("Split to new")
         self.split_btn.clicked.connect(self.command_split)
-        self.change_id_btn = QPushButton("Change to")
+        self.change_id_btn = QPushButton("Change ID")
         self.change_id_btn.clicked.connect(self.command_change_id)
         self.find_duplicate_id_btn = QPushButton("Find")
         self.find_duplicate_id_btn.clicked.connect(self.show_duplicate_ids)
@@ -10187,24 +10196,23 @@ class MainWindow(QMainWindow):
             "List IDs that occur more than once in the same frame."
         )
         self.id_tab_widget = merge_split
-        ms.addWidget(QLabel("Range:"), 0, 0)
-        ms.addWidget(self.id_scope_all_check, 0, 1)
-        ms.addWidget(self.id_interpolate_between_check, 0, 2, 1, 2)
-        ms.addWidget(self.id_pair_select_btn, 0, 4)
-        ms.addWidget(self.id_pair_clear_btn, 0, 5)
-        ms.addWidget(QLabel("Merge ID:"), 1, 0)
-        ms.addWidget(QLabel("Target:"), 1, 1)
-        ms.addWidget(self.merge_target_edit, 1, 2)
-        ms.addWidget(QLabel("Source:"), 1, 3)
-        ms.addWidget(self.merge_source_edit, 1, 4)
-        ms.addWidget(self.merge_btn, 1, 5)
-        ms.addWidget(self.merge_target_color_bar, 2, 1, 1, 2)
-        ms.addWidget(self.merge_source_color_bar, 2, 3, 1, 2)
-        ms.addWidget(QLabel("New ID:"), 3, 0)
+        ms.addWidget(QLabel("Merge ID:"), 0, 0)
+        ms.addWidget(QLabel("Target: "), 0, 1, alignment=Qt.AlignCenter)
+        ms.addWidget(self.merge_target_edit, 0, 2)
+        ms.addWidget(QLabel("Source: "), 0, 3, alignment=Qt.AlignCenter)
+        ms.addWidget(self.merge_source_edit, 0, 4)
+        ms.addWidget(self.merge_btn, 0, 5)
+        ms.addWidget(self.merge_target_color_bar, 1, 1, 1, 2)
+        ms.addWidget(self.merge_source_color_bar, 1, 3, 1, 2)
+        ms.addWidget(self.id_interpolate_between_check, 2, 1, 1, 2)
+        ms.addWidget(self.id_pair_select_btn, 2, 3)
+        ms.addWidget(self.id_source_clear_btn, 2, 4)
+        ms.addWidget(self.id_pair_clear_btn, 2, 5)
+        ms.addWidget(QLabel("Change ID:"), 3, 0)
         ms.addWidget(self.split_new_id_edit, 3, 1)
         ms.addWidget(self.change_id_btn, 3, 2, 1, 1)
         ms.addWidget(self.split_btn, 3, 3, 1, 1)
-        ms.addWidget(QLabel("Duplicate ID:"), 3, 4)
+        ms.addWidget(QLabel("Duplicate ID:"), 3, 4, alignment=Qt.AlignRight)
         ms.addWidget(self.find_duplicate_id_btn, 3, 5)
         self.edit_tabs.addTab(merge_split, "ID")
 
@@ -10327,7 +10335,7 @@ class MainWindow(QMainWindow):
         pl.addWidget(self.set_end_btn, 1, 1)
         pl.addWidget(self.capture_btn, 1, 2)
         pl.addWidget(self.hive_btn, 1, 3)
-        pl.addWidget(QLabel("Scale (px/cm):"), 2, 0)
+        pl.addWidget(QLabel("Scale (px/cm): "), 2, 0, alignment=Qt.AlignRight)
         pl.addWidget(self.point_scale_edit, 2, 1)
         pl.addWidget(self.apply_point_scale_btn, 2, 2)
         pl.setColumnStretch(4, 1)
@@ -10394,7 +10402,7 @@ class MainWindow(QMainWindow):
         self.match_finalize_track_combo.currentTextChanged.connect(
             self.finalize_track_combo_changed
         )
-        self.match_sync_boutlist_btn = QPushButton("Sync to Boutlist")
+        self.match_sync_to_boutlist_btn = QPushButton("Sync to")
         self.match_summary_label = QLabel("No manual track loaded")
         self.match_binding_label = QLabel("Binding: automatic nearest-box path matching plus editable frame/segment overrides")
         self.match_bind_ids_edit = QLineEdit()
@@ -10418,7 +10426,7 @@ class MainWindow(QMainWindow):
         self.match_run_btn.clicked.connect(self.toggle_manual_match_run)
         self.match_confirm_btn.clicked.connect(self.confirm_manual_merge)
         self.match_reopen_btn.clicked.connect(self.reopen_manual_binding_review)
-        self.match_sync_boutlist_btn.clicked.connect(self.sync_manual_metadata_to_boutlist)
+        self.match_sync_to_boutlist_btn.clicked.connect(self.sync_manual_metadata_to_boutlist)
         self.bind_frame_btn.clicked.connect(self.bind_selected_manual_to_active_auto)
         self.reject_manual_btn.clicked.connect(
             lambda: self.update_manual_binding_state("reject")
@@ -10444,23 +10452,24 @@ class MainWindow(QMainWindow):
         alignment_layout.addWidget(QLabel("Start-End range in trk:"), 0, 1, 1, 2)
         alignment_layout.addWidget(self.match_trk_first_spin, 0, 3)
         alignment_layout.addWidget(self.match_trk_last_spin, 0, 4)
-        alignment_layout.addWidget(QLabel("Fps of trk:"), 0, 5)
+        alignment_layout.addWidget(QLabel("Fps of trk:"), 0, 5, alignment=Qt.AlignRight)
         alignment_layout.addWidget(self.match_trk_fps_spin, 0, 6)
 
         alignment_layout.addWidget(QLabel("Calibration frame (capture) in trk:"), 1, 0, 1, 3)
         alignment_layout.addWidget(self.match_trk_capture_spin, 1, 3)
-        alignment_layout.addWidget(QLabel("align to video"), 1, 4)
+        alignment_layout.addWidget(QLabel("align to video"), 1, 4, alignment=Qt.AlignCenter)
         alignment_layout.addWidget(self.match_capture_spin, 1, 5)
         alignment_layout.addWidget(self.match_trk_reverse_check, 1, 6)
 
         alignment_layout.addWidget(QLabel("x/y offset:"), 2, 0)
         alignment_layout.addWidget(self.match_dx_spin, 2, 1)
         alignment_layout.addWidget(self.match_dy_spin, 2, 2)
-        alignment_layout.addWidget(QLabel("Frame offset:"), 2, 3)
+        alignment_layout.addWidget(QLabel("Frame offset:"), 2, 3, alignment=Qt.AlignRight)
         alignment_layout.addWidget(self.match_shift_spin, 2, 4)
-        alignment_layout.addWidget(self.match_sync_boutlist_btn, 3, 0, 1, 2)
-        alignment_layout.addWidget(self.match_reprepare_btn, 3, 2, 1, 2)
         alignment_layout.addWidget(self.match_apply_offset_btn, 2, 5, 1, 2)
+        alignment_layout.addWidget(QLabel("Boutlist:"), 3, 0)
+        alignment_layout.addWidget(self.match_sync_to_boutlist_btn, 3, 2)
+        alignment_layout.addWidget(self.match_reprepare_btn, 3, 3, 1, 2)
 
         binding_layout.addWidget(self.match_run_btn, 0, 0, 1, 2)
         #binding_layout.addWidget(QLabel("Track:"), 0, 2)
@@ -10468,9 +10477,9 @@ class MainWindow(QMainWindow):
         binding_layout.addWidget(self.match_confirm_btn, 0, 4)
         binding_layout.addWidget(self.match_reopen_btn, 0, 5)
 
-        binding_layout.addWidget(QLabel("ID involved:"), 1, 0)
+        binding_layout.addWidget(QLabel("Involved:  ID:"), 1, 0)
         binding_layout.addWidget(self.match_bind_ids_edit, 1, 1, 1, 2)
-        binding_layout.addWidget(QLabel("Range involved:"), 1, 3)
+        binding_layout.addWidget(QLabel("Range:"), 1, 3, alignment=Qt.AlignCenter)
         binding_layout.addWidget(self.match_bind_range_edit, 1, 4, 1, 2)
 
         binding_layout.addWidget(self.bind_frame_btn, 2, 0)
@@ -10481,8 +10490,9 @@ class MainWindow(QMainWindow):
 
         binding_layout.addWidget(QLabel("Position when conflicting:"), 3, 0, 1, 2)
         binding_layout.addWidget(self.match_position_source_combo, 3, 2)
-        binding_layout.addWidget(QLabel("Transition frames:"), 3, 3, 1, 1)
+        binding_layout.addWidget(QLabel("Transition:"), 3, 3, 1, 1, alignment=Qt.AlignRight)
         binding_layout.addWidget(self.match_transition_frames_spin, 3, 4)
+        binding_layout.addWidget(QLabel("frames."), 3, 5)
 
         binding_layout.setColumnStretch(5, 1)
         outer.addWidget(self.match_binding_label)
@@ -10559,9 +10569,9 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.camera_motion_enable_check, 0, 0)
         layout.addWidget(self.camera_motion_marker_check, 0, 1)
         layout.addWidget(self.camera_motion_hud_check, 0, 2)
-        layout.addWidget(QLabel("HUD scale:"), 0, 3)
+        layout.addWidget(QLabel("HUD scale:"), 0, 3, alignment=Qt.AlignRight)
         layout.addWidget(self.camera_motion_hud_scale_spin, 0, 4)
-        layout.addWidget(QLabel("Threshold:"), 0, 5)
+        layout.addWidget(QLabel("Threshold:"), 0, 5, alignment=Qt.AlignRight)
         layout.addWidget(self.camera_motion_threshold_spin, 0, 6)
 
         layout.addWidget(QLabel("Set anchor:"), 1, 0)
@@ -13688,7 +13698,7 @@ class MainWindow(QMainWindow):
             self.match_dx_spin,
             self.match_dy_spin,
             self.match_shift_spin,
-            self.match_sync_boutlist_btn,
+            self.match_sync_to_boutlist_btn,
             self.match_reprepare_btn,
             self.match_apply_offset_btn,
         ]:
@@ -15123,16 +15133,7 @@ class MainWindow(QMainWindow):
         before: pd.DataFrame,
         after: pd.DataFrame,
     ) -> tuple[list[str], list[dict[str, Any]]]:
-        before_uids = set(before.get("_review_uid", pd.Series(dtype=str)).fillna("").astype(str))
-        after_uids = set(after.get("_review_uid", pd.Series(dtype=str)).fillna("").astype(str))
-        remove_uids = sorted(before_uids - after_uids)
-        add_rows = (
-            after.loc[after["_review_uid"].astype(str).isin(after_uids - before_uids)]
-            .to_dict("records")
-            if "_review_uid" in after.columns
-            else []
-        )
-        return remove_uids, add_rows
+        return dataframe_uid_delta(before, after)
 
     def commit_binding_dataframe(
         self,
@@ -20073,7 +20074,14 @@ class MainWindow(QMainWindow):
             )
         return changed
 
-    def apply_manual_update_points(self, ranges: list[tuple[int, int]], values: dict[str, float]) -> int:
+    def apply_manual_update_points(
+        self,
+        ranges: list[tuple[int, int]],
+        values: dict[str, float],
+        *,
+        record_undo: bool = True,
+        refresh: bool = True,
+    ) -> int:
         if self.manual_bundle is None:
             return 0
         alignment = self.current_manual_alignment()
@@ -20085,7 +20093,7 @@ class MainWindow(QMainWindow):
             mask = self.manual_track_edit_mask(track, ranges)
             if not mask.any():
                 continue
-            if not snapshot_taken:
+            if record_undo and not snapshot_taken:
                 self.push_manual_undo()
                 snapshot_taken = True
             affected_names.update(
@@ -20111,12 +20119,27 @@ class MainWindow(QMainWindow):
                 work.loc[mask, "y_px"] = float(values["y"]) - float(alignment.dy_px)
             self.manual_bundle.tracks[idx] = work
             changed += int(mask.sum())
-        if changed:
+        if changed and refresh:
             self.rebuild_manual_track_views(
                 f"manual position update: {changed} point(s)",
                 affected_manual_names=affected_names,
                 affected_frames=affected_frames,
             )
+        elif changed:
+            self.manual_bundle.tracks = [
+                track.reset_index(drop=True)
+                for track in self.manual_bundle.tracks
+                if not track.empty
+            ]
+            self.manual_bundle.raw_df = pd.concat(
+                self.manual_bundle.tracks,
+                ignore_index=True,
+            ) if self.manual_bundle.tracks else pd.DataFrame()
+            self.manual_points_by_frame = manual_points_by_frame(
+                self.manual_bundle.tracks,
+                self.current_manual_alignment(),
+            )
+            self.invalidate_manual_overlay_caches(refresh=False)
         return changed
 
     def apply_manual_add_points(self, track_name: str, ranges: list[tuple[int, int]], box: dict[str, float], class_name: str) -> int:
@@ -22683,9 +22706,6 @@ class MainWindow(QMainWindow):
             self._range_guard = False
         self.update_selected_info()
 
-    def id_scope_changed(self, mode: str) -> None:
-        self.update_slider_marks()
-
     def clear_id_pair_fields(self) -> None:
         if hasattr(self, "merge_target_edit"):
             self.merge_target_edit.clear()
@@ -22694,7 +22714,14 @@ class MainWindow(QMainWindow):
         self.id_pick_mode = False
         self.id_pick_first = None
         self.update_slider_marks()
-        self.statusBar().showMessage("ID Select cleared.")
+        self.statusBar().showMessage("Merge ID Select cleared.")
+
+    def clear_merge_source_field(self) -> None:
+        self.merge_source_edit.clear()
+        self.id_pick_mode = False
+        self.id_pick_first = None
+        self.update_slider_marks()
+        self.statusBar().showMessage("Merge source ID Select cleared.")
 
     def start_id_pair_select(self) -> None:
         if self.active_track_id is not None:
@@ -22728,7 +22755,6 @@ class MainWindow(QMainWindow):
             else:
                 self.merge_target_edit.setText(str(int(pick["track_id"])))
                 self.merge_source_edit.setText(str(int(first["track_id"])))
-            self.id_scope_all_check.setChecked(True)
             self.id_pick_mode = False
             self.id_pick_first = None
             self.update_slider_marks()
@@ -22737,20 +22763,9 @@ class MainWindow(QMainWindow):
             self.merge_target_edit.setText(str(track_id))
         elif source_id is None:
             self.merge_source_edit.setText(str(track_id))
-        self.id_scope_all_check.setChecked(True)
         self.id_pick_mode = False
         self.id_pick_first = None
         self.update_slider_marks()
-
-    def id_scope_ranges(self, track_id: int | None) -> list[tuple[int, int]] | None:
-        if track_id is None or not hasattr(self, "id_scope_all_check"):
-            return None
-        if not self.id_scope_all_check.isChecked():
-            return None
-        frames = sorted(set(self.session.track_frames(int(track_id), kept_only=False)))
-        if not frames:
-            return [(self.current_frame, self.current_frame)]
-        return contiguous_ranges(frames) if frames else [(self.current_frame, self.current_frame)]
 
     def merge_endpoint_anchor(
         self,
@@ -22804,10 +22819,9 @@ class MainWindow(QMainWindow):
             return [], []
         target_frames = sorted(set(self.session.track_frames(int(target_id), kept_only=True)))
         source_frames = sorted(set(self.session.track_frames(int(source_id), kept_only=True)))
-        if not self.id_scope_all_check.isChecked():
-            frame_set = set(self.frames_from_ranges(ranges))
-            target_frames = sorted(set(target_frames) & frame_set)
-            source_frames = sorted(set(source_frames) & frame_set)
+        frame_set = set(self.frames_from_ranges(ranges))
+        target_frames = sorted(set(target_frames) & frame_set)
+        source_frames = sorted(set(source_frames) & frame_set)
         if not target_frames or not source_frames:
             return [], []
         if target_frames[-1] < source_frames[0]:
@@ -22827,9 +22841,6 @@ class MainWindow(QMainWindow):
         return [left_anchor, right_anchor], [(left_frame + 1, right_frame - 1)]
 
     def command_ranges_for_track(self, track_id: int | None, *, default_all: bool = False) -> list[tuple[int, int]]:
-        scoped = self.id_scope_ranges(track_id) if self.tabs.currentWidget() is not None and self.edit_tabs.currentIndex() == self.edit_tabs.indexOf(self.id_tab_widget) else None
-        if scoped:
-            return scoped
         return self.current_ranges(default_all=default_all)
 
     def jump_select_id(self) -> None:
@@ -23791,6 +23802,10 @@ class MainWindow(QMainWindow):
                 return False
         if not self.prepare_for_annotation_edit():
             return False
+        continuous_batch = bool(
+            self.change_continuous_check.isChecked()
+            and self.apply_change_btn.isChecked()
+        )
         try:
             self.begin_processing()
             old_auto_rows = pd.DataFrame()
@@ -23822,9 +23837,30 @@ class MainWindow(QMainWindow):
                     old_manual_values[key] = values
             changed_manual = 0
             if manual_count and manual_xy_keys:
-                changed_manual = self.apply_manual_update_points(ranges, {key: box[key] for key in manual_xy_keys})
-            for command in commands:
-                self.session.add_command(command)
+                if (
+                    continuous_batch
+                    and not self._continuous_change_manual_snapshot_saved
+                ):
+                    self.push_manual_undo()
+                    self._continuous_change_manual_snapshot_saved = True
+                changed_manual = self.apply_manual_update_points(
+                    ranges,
+                    {key: box[key] for key in manual_xy_keys},
+                    record_undo=not continuous_batch,
+                    refresh=not continuous_batch,
+                )
+            if continuous_batch:
+                for command in commands:
+                    if not self.session.apply_incremental(command):
+                        raise RuntimeError(
+                            f"Continuous edit cannot stage {command.op}."
+                        )
+                    self._continuous_change_commands.append(command)
+                if commands:
+                    self.session.dirty = True
+            else:
+                for command in commands:
+                    self.session.add_command(command)
             status_parts: list[str] = []
             if commands:
                 changed_fields: list[str] = []
@@ -23852,8 +23888,7 @@ class MainWindow(QMainWindow):
                     f"box_apply: ID {display_track_id(tid)} frames={ranges_to_text(ranges)} "
                     + "; ".join(changed_fields)
                 )
-                self.after_model_changed(status_parts[-1])
-            else:
+            elif not continuous_batch:
                 self.update_selected_info()
                 self.show_frame(self.current_frame, update_panels=True)
             if changed_manual:
@@ -23870,6 +23905,26 @@ class MainWindow(QMainWindow):
                     + "; ".join(manual_fields)
                 )
             if status_parts:
+                if continuous_batch:
+                    self._continuous_change_manual_changed |= bool(
+                        changed_manual
+                    )
+                    self._continuous_change_manual_names.update(manual_names)
+                    self._continuous_change_frames.update(target_frames)
+                    self._continuous_change_messages.append(
+                        " | ".join(status_parts)
+                    )
+                    self.refresh_continuous_change_preview()
+                elif commands:
+                    combined = self.combined_change_command(
+                        commands,
+                        manual_names=set(manual_names),
+                        manual_frames=target_frames if changed_manual else set(),
+                    )
+                    self.after_model_changed(
+                        " | ".join(status_parts),
+                        command=combined,
+                    )
                 self.statusBar().showMessage(" | ".join(status_parts), 8000)
                 return True
             self.statusBar().showMessage("No position change: no selected annotation was affected.", 5000)
@@ -23918,9 +23973,99 @@ class MainWindow(QMainWindow):
             widget.clear()
         self.update_change_preview()
 
-    def change_continuous_toggled(self, _checked: bool) -> None:
+    @staticmethod
+    def serialized_edit_command(command: EditCommand) -> dict[str, Any]:
+        return {
+            "op": str(command.op),
+            "params": copy.deepcopy(command.params),
+            "created_at": str(command.created_at),
+            "note": str(command.note or ""),
+        }
+
+    def combined_change_command(
+        self,
+        commands: list[EditCommand],
+        *,
+        manual_names: set[str] | None = None,
+        manual_frames: set[int] | None = None,
+    ) -> EditCommand:
+        frames = set(int(value) for value in (manual_frames or set()))
+        track_ids: set[int] = set()
+        source_uids: set[str] = set()
+        for child in commands:
+            for start, end in child.params.get("ranges", []) or []:
+                frames.update(range(int(start), int(end) + 1))
+            for key in ("track_id", "source_track_id"):
+                value = safe_int(child.params.get(key), None)
+                if value is not None:
+                    track_ids.add(int(value))
+            uid = str(child.params.get("uid", "") or "").strip()
+            if uid:
+                source_uids.add(uid)
+        return EditCommand(
+            "batch_edit",
+            {
+                "commands": [
+                    self.serialized_edit_command(child)
+                    for child in commands
+                ],
+                "ranges": contiguous_ranges(frames),
+                "track_ids": sorted(track_ids),
+                "source_uids": sorted(source_uids),
+                "manual_track_names": sorted(manual_names or set()),
+            },
+            note="continuous position edit",
+        )
+
+    def refresh_continuous_change_preview(self) -> None:
+        self._annotation_revision += 1
+        self.invalidate_manual_overlay_caches(refresh=False)
+        self.schedule_overlay_snapshot_rebuild("continuous-position-preview")
+        self.update_selected_info()
+        self.show_frame(self.current_frame, update_panels=False)
+
+    def finalize_continuous_change(self) -> None:
+        commands = list(self._continuous_change_commands)
+        manual_changed = bool(self._continuous_change_manual_changed)
+        manual_names = set(self._continuous_change_manual_names)
+        manual_frames = set(self._continuous_change_frames)
+        messages = list(self._continuous_change_messages)
+        if not commands and not manual_changed:
+            return
+        combined = self.combined_change_command(
+            commands,
+            manual_names=manual_names,
+            manual_frames=manual_frames,
+        )
+        self._continuous_change_commands = []
+        self._continuous_change_manual_snapshot_saved = False
+        self._continuous_change_manual_changed = False
+        self._continuous_change_manual_names.clear()
+        self._continuous_change_frames.clear()
+        self._continuous_change_messages.clear()
+        if commands:
+            self.session.commit_materialized_command(combined)
+        message = (
+            f"continuous position: {len(messages)} edit(s), "
+            f"frames={ranges_to_text(combined.params.get('ranges', [])) or '-'}"
+        )
+        if manual_changed:
+            self.rebuild_manual_track_views(
+                message,
+                affected_manual_names=manual_names,
+                affected_frames=manual_frames,
+            )
+        if commands:
+            self.after_model_changed(message, command=combined)
+        elif not manual_changed:
+            self.statusBar().showMessage(message, 8000)
+
+    def change_continuous_toggled(self, checked: bool) -> None:
         if hasattr(self, "apply_change_btn") and self.apply_change_btn.isChecked():
             self.set_change_edit_active(False)
+        self.change_next_frame_check.setEnabled(bool(checked))
+        if not checked:
+            self.change_next_frame_check.setChecked(False)
 
     def change_edit_has_input(self) -> bool:
         if self.change_draw_check.isChecked():
@@ -23929,6 +24074,8 @@ class MainWindow(QMainWindow):
         return bool(keys and self.change_box_values(keys) is not None)
 
     def set_change_edit_active(self, active: bool) -> None:
+        if not active:
+            self.finalize_continuous_change()
         mode = str(self.change_mode_combo.currentData() or "xy")
         checks = {
             "xy": self.change_xy_check,
@@ -23960,6 +24107,11 @@ class MainWindow(QMainWindow):
             return False
         ok = bool(self.command_apply_change())
         if ok and self.change_continuous_check.isChecked():
+            if (
+                self.change_next_frame_check.isChecked()
+                and self.current_frame < self.session.max_frame
+            ):
+                self.step_frame(1)
             self.set_change_edit_active(True)
         else:
             self.set_change_edit_active(False)
@@ -25694,6 +25846,7 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentWidget(self.history_table.parentWidget())
 
     def cancel_pending_modes(self) -> None:
+        self.finalize_continuous_change()
         self.id_pick_mode = False
         self.id_pick_first = None
         self.setting_hive = False

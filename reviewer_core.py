@@ -362,6 +362,54 @@ class EditCommand:
         return f"{self.created_at} {self.op}: {body}".strip()
 
 
+def dataframe_uid_delta(
+    before: pd.DataFrame,
+    after: pd.DataFrame,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Return UID removals and replacement rows needed to reach ``after``."""
+
+    def indexed_rows(frame: pd.DataFrame) -> pd.DataFrame:
+        if frame.empty or "_review_uid" not in frame.columns:
+            return frame.iloc[0:0].copy()
+        work = frame.copy()
+        work["_review_uid"] = work["_review_uid"].fillna("").astype(str)
+        work = work.loc[work["_review_uid"].ne("")].drop_duplicates(
+            subset=["_review_uid"],
+            keep="last",
+        )
+        return work.set_index("_review_uid", drop=False)
+
+    before_rows = indexed_rows(before)
+    after_rows = indexed_rows(after)
+    before_uids = set(before_rows.index.astype(str))
+    after_uids = set(after_rows.index.astype(str))
+    changed_uids: set[str] = set()
+    shared_uids = sorted(before_uids & after_uids)
+    if shared_uids:
+        columns = sorted(set(before_rows.columns) | set(after_rows.columns))
+        before_compare = before_rows.reindex(
+            index=shared_uids,
+            columns=columns,
+        )
+        after_compare = after_rows.reindex(
+            index=shared_uids,
+            columns=columns,
+        )
+        equal_values = before_compare.eq(after_compare)
+        equal_values |= before_compare.isna() & after_compare.isna()
+        changed_mask = ~equal_values.all(axis=1)
+        changed_uids = set(changed_mask.index[changed_mask].astype(str))
+    remove_uids = sorted((before_uids - after_uids) | changed_uids)
+    add_uids = (after_uids - before_uids) | changed_uids
+    add_rows = (
+        after.loc[after["_review_uid"].astype(str).isin(add_uids)]
+        .to_dict("records")
+        if "_review_uid" in after.columns
+        else []
+    )
+    return remove_uids, add_rows
+
+
 class AnnotationSession:
     def __init__(self, boutlist_path: Path = DEFAULT_BOUTLIST_PATH):
         self.boutlist_path = Path(boutlist_path)
@@ -836,6 +884,21 @@ class AnnotationSession:
         params = command.params
         out = df.copy()
         edit_time = command.created_at
+        if op == "batch_edit":
+            for child_data in list(params.get("commands", []) or []):
+                if not isinstance(child_data, dict):
+                    continue
+                child = EditCommand(
+                    str(child_data.get("op", "")),
+                    dict(child_data.get("params", {}) or {}),
+                    created_at=str(
+                        child_data.get("created_at", edit_time)
+                    ),
+                    note=str(child_data.get("note", "") or ""),
+                )
+                if child.op:
+                    out = self._apply_command(out, child)
+            return out.reset_index(drop=True)
         if op == "binding_delta":
             remove_uids = {
                 str(value)
@@ -1354,6 +1417,7 @@ class AnnotationSession:
 
 # Consolidated optimized annotation sessions.
 INCREMENTAL_OPS = {
+    "binding_delta",
     "delete",
     "class",
     "merge",
@@ -1534,6 +1598,18 @@ class IndexedAnnotationSession(AnnotationSession):
             self.rebuild()
             raise
 
+    def commit_materialized_command(self, command: EditCommand) -> None:
+        """Record a command whose result is already present in working_df.
+
+        Continuous interactive edits use this to apply narrow updates while
+        the user works, then add one replayable/undoable transaction without
+        applying those updates a second time.
+        """
+        self.commands.append(command)
+        self.redo_commands = []
+        self.dirty = bool(self.commands)
+        self.last_incremental = True
+
     def undo(self) -> EditCommand | None:
         command = super().undo()
         self.last_incremental = False
@@ -1546,10 +1622,86 @@ class IndexedAnnotationSession(AnnotationSession):
 
     def apply_incremental(self, command: EditCommand) -> bool:
         metadata_ops = {"set_window", "set_capture", "set_hive", "set_scale"}
-        if self.working_df.empty and command.op != "add" and command.op not in metadata_ops:
+        if (
+            self.working_df.empty
+            and command.op not in {"add", "binding_delta"}
+            and command.op not in metadata_ops
+        ):
             return False
         op = command.op
         params = command.params
+        if op == "binding_delta":
+            remove_uids = {
+                str(value)
+                for value in params.get("remove_uids", [])
+                if str(value).strip()
+            }
+            removed = self.working_df.iloc[0:0].copy()
+            if remove_uids and "_review_uid" in self.working_df.columns:
+                remove_mask = self.working_df["_review_uid"].astype(str).isin(
+                    remove_uids
+                )
+                removed = self.working_df.loc[remove_mask].copy()
+                self.working_df = self.working_df.loc[~remove_mask].copy()
+
+            add_rows = list(params.get("add_rows", []) or [])
+            added = pd.DataFrame(add_rows)
+            if not added.empty:
+                self.working_df = pd.concat(
+                    [self.working_df, added],
+                    ignore_index=True,
+                    sort=False,
+                )
+            if "_review_uid" in self.working_df.columns:
+                self.working_df = self.working_df.drop_duplicates(
+                    subset=["_review_uid"],
+                    keep="last",
+                )
+            self.working_df = self.working_df.reset_index(drop=True)
+            ensure_review_columns_text(self.working_df)
+
+            affected_frames: set[int] = set()
+            affected_tracks: set[int] = set()
+            for frame in (removed, added):
+                if frame.empty:
+                    continue
+                affected_frames.update(
+                    int(value)
+                    for value in pd.to_numeric(
+                        frame.get("frame", pd.Series(dtype=float)),
+                        errors="coerce",
+                    ).dropna().round().astype(int).tolist()
+                )
+                affected_tracks.update(
+                    int(value)
+                    for value in pd.to_numeric(
+                        frame.get("track_id", pd.Series(dtype=float)),
+                        errors="coerce",
+                    ).dropna().round().astype(int).tolist()
+                )
+
+            self.rebuild_indexes()
+            added_uids = {
+                str(value)
+                for value in added.get(
+                    "_review_uid",
+                    pd.Series(dtype=str),
+                ).dropna().astype(str).tolist()
+                if str(value)
+            }
+            changed_idx = pd.Index(
+                [
+                    self.uid_index[uid]
+                    for uid in added_uids
+                    if uid in self.uid_index
+                ]
+            )
+            self._recompute_partial(
+                affected_frames=affected_frames,
+                affected_tracks=affected_tracks,
+                changed_idx=changed_idx,
+            )
+            return True
         if op == "set_window":
             self.working_analysis_start_frame = safe_int(params.get("start_frame"), None)
             self.working_analysis_end_frame = safe_int(params.get("end_frame"), None)

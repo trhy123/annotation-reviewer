@@ -59,6 +59,30 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.assertEqual(self.window.parse_id_text(self.window.id_edit.text()), {2})
         self.assertFalse(self.window._id_input_user_owned)
 
+    def test_id_tab_uses_shared_range_and_separate_source_clear(self) -> None:
+        self.assertFalse(hasattr(self.window, "id_scope_all_check"))
+        self.assertEqual(self.window.id_source_clear_btn.text(), "Clear")
+        self.assertEqual(self.window.id_pair_clear_btn.text(), "Clear all")
+        self.window.merge_target_edit.setText("1")
+        self.window.merge_source_edit.setText("2")
+
+        self.window.clear_merge_source_field()
+
+        self.assertEqual(self.window.merge_target_edit.text(), "1")
+        self.assertEqual(self.window.merge_source_edit.text(), "")
+
+    def test_next_frame_option_requires_continuous_editing(self) -> None:
+        self.assertFalse(self.window.change_continuous_check.isChecked())
+        self.assertFalse(self.window.change_next_frame_check.isEnabled())
+
+        self.window.change_continuous_check.setChecked(True)
+        self.assertTrue(self.window.change_next_frame_check.isEnabled())
+        self.window.change_next_frame_check.setChecked(True)
+
+        self.window.change_continuous_check.setChecked(False)
+        self.assertFalse(self.window.change_next_frame_check.isEnabled())
+        self.assertFalse(self.window.change_next_frame_check.isChecked())
+
     def test_binding_requests_with_same_pair_are_coalesced(self) -> None:
         requests = self.window.coalesce_binding_action_requests(
             [

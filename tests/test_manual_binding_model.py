@@ -7,6 +7,7 @@ import unittest
 
 from manual_binding_model import INTERNAL_BIND_COLUMNS, ManualBindingModel
 from reviewer_core import (
+    dataframe_uid_delta,
     EditCommand,
     IndexedAnnotationSession,
     restore_persisted_binding_markers,
@@ -311,6 +312,7 @@ class ManualBindingModelTests(unittest.TestCase):
                 },
             )
         )
+        self.assertTrue(session.last_incremental)
         self.assertNotIn("a1", set(session.working_df["_review_uid"]))
         self.assertIn("final:1", set(session.working_df["_review_uid"]))
         session.add_command(
@@ -337,6 +339,116 @@ class ManualBindingModelTests(unittest.TestCase):
         self.assertIn("a1", set(session.working_df["_review_uid"]))
         session.redo()
         self.assertIn("final:1", set(session.working_df["_review_uid"]))
+
+    def test_materialized_batch_edit_undo_redo(self) -> None:
+        session = IndexedAnnotationSession()
+        session.base_df = working_rows()
+        session.original_columns = list(session.base_df.columns)
+        session.rebuild()
+        children = [
+            EditCommand(
+                "update_box",
+                {
+                    "track_id": 1,
+                    "ranges": [(1, 1)],
+                    "box": {"x": 101},
+                },
+            ),
+            EditCommand(
+                "update_box",
+                {
+                    "track_id": 1,
+                    "ranges": [(2, 2)],
+                    "box": {"x": 202},
+                },
+            ),
+        ]
+        for child in children:
+            self.assertTrue(session.apply_incremental(child))
+        session.commit_materialized_command(
+            EditCommand(
+                "batch_edit",
+                {
+                    "commands": [
+                        {
+                            "op": child.op,
+                            "params": child.params,
+                            "created_at": child.created_at,
+                            "note": child.note,
+                        }
+                        for child in children
+                    ],
+                    "ranges": [(1, 2)],
+                    "track_ids": [1],
+                },
+            )
+        )
+        self.assertEqual(
+            list(
+                pd.to_numeric(
+                    session.track_rows(1)["x"],
+                    errors="coerce",
+                ).iloc[:2]
+            ),
+            [101.0, 202.0],
+        )
+        session.undo()
+        self.assertEqual(
+            list(
+                pd.to_numeric(
+                    session.track_rows(1)["x"],
+                    errors="coerce",
+                ).iloc[:2]
+            ),
+            [10.0, 12.0],
+        )
+        session.redo()
+        self.assertEqual(
+            list(
+                pd.to_numeric(
+                    session.track_rows(1)["x"],
+                    errors="coerce",
+                ).iloc[:2]
+            ),
+            [101.0, 202.0],
+        )
+
+    def test_binding_delta_replaces_changed_row_with_same_uid(self) -> None:
+        session = IndexedAnnotationSession()
+        session.base_df = working_rows()
+        session.original_columns = list(session.base_df.columns)
+        session.rebuild()
+        before = session.working_df.copy(deep=True)
+        after = before.copy(deep=True)
+        after.loc[after["_review_uid"].eq("a1"), "x"] = 321.0
+        remove_uids, add_rows = dataframe_uid_delta(
+            before,
+            after,
+        )
+        self.assertEqual(remove_uids, ["a1"])
+        self.assertEqual(
+            [row["_review_uid"] for row in add_rows],
+            ["a1"],
+        )
+        session.add_command(
+            EditCommand(
+                "binding_delta",
+                {
+                    "remove_uids": remove_uids,
+                    "add_rows": add_rows,
+                },
+            )
+        )
+        changed = session.working_df.loc[
+            session.working_df["_review_uid"].eq("a1")
+        ]
+        self.assertEqual(len(changed), 1)
+        self.assertEqual(float(changed.iloc[0]["x"]), 321.0)
+        session.undo()
+        restored = session.working_df.loc[
+            session.working_df["_review_uid"].eq("a1")
+        ]
+        self.assertEqual(float(restored.iloc[0]["x"]), 10.0)
 
     def test_match_candidates_do_not_mutate_formal_rows(self) -> None:
         model = ManualBindingModel()
@@ -1170,6 +1282,43 @@ class ManualBindingModelTests(unittest.TestCase):
             str(model.candidates.iloc[0]["source_uid"]),
             "a1-edited",
         )
+
+    def test_bind_repairs_stale_uid_from_same_owner_consumed_source(self) -> None:
+        model = ManualBindingModel()
+        work = working_rows()
+        candidate = candidates().iloc[[1]].copy()
+        candidate["manual_x_aligned_px"] = pd.Series(
+            [float("nan")],
+            index=candidate.index,
+            dtype=float,
+        )
+        candidate["manual_y_aligned_px"] = pd.Series(
+            [float("nan")],
+            index=candidate.index,
+            dtype=float,
+        )
+        candidate.loc[:, "detection_frame"] = 1
+        current = work.loc[~work["_review_uid"].isin(["a1", "a2"])].copy()
+        model.set_candidates(candidate, current)
+        model.candidates.loc[:, "source_uid"] = "stale-after-bind"
+        consumed = work.loc[work["_review_uid"].eq("a1")].copy()
+        consumed["_consumed_frame"] = 2
+        consumed["_consumed_manual_track"] = "bee-target"
+        consumed["_consumed_transaction_id"] = "bind:previous"
+        model.consumed_sources = consumed
+
+        result = model.bind(
+            current,
+            "bee-target",
+            [2],
+            source_track_id=1,
+        )
+
+        final_row = result.working_df.loc[
+            result.working_df["_bind_derived"].fillna(False).astype(bool)
+        ].iloc[0]
+        self.assertEqual(str(final_row["_bind_source_uid"]), "a1")
+        self.assertEqual(int(final_row["frame"]), 2)
 
     def test_local_match_omission_preserves_resolution_gap_candidate(self) -> None:
         model = ManualBindingModel()
