@@ -21,18 +21,16 @@ import numpy as np
 RUNTIME_ROOT = Path(tempfile.gettempdir()) / "AnnotationReviewerGUI"
 DEFAULT_RECOVERY_DIR = RUNTIME_ROOT / "recovery"
 DEFAULT_LAYER_CACHE_DIR = RUNTIME_ROOT / "overlay_layers"
-RECOVERY_FORMAT = 1
+RECOVERY_FORMAT = 2
 RECOVERY_MANIFEST_FORMAT = 2
 
 _RECOVERY_META_KEYS = {
     "format",
-    "session_replay_model",
     "bout_id",
     "created_at",
     "reason",
 }
 _RECOVERY_HISTORY_KEYS = {
-    "manual_merge_toggle_snapshot",
     "manual_undo_stack",
     "manual_redo_stack",
     "manual_history_entries",
@@ -51,7 +49,7 @@ _RECOVERY_MATCH_KEYS = {
     "manual_match_preview_active",
     "manual_match_source_revision",
     "manual_match_overrides",
-    "manual_merge_original_rows_by_frame",
+    "consumed_source_preview_rows_by_frame",
 }
 _RECOVERY_CAMERA_KEYS = {
     "camera_motion_keyframes",
@@ -256,12 +254,10 @@ class SessionRecoveryStore:
         history = {
             key: payload.get(key)
             for key in _RECOVERY_HISTORY_KEYS
-            if key not in {"manual_undo_stack", "manual_redo_stack", "manual_merge_toggle_snapshot"} and key in payload
+            if key not in {"manual_undo_stack", "manual_redo_stack"} and key in payload
         }
         history["manual_undo_stack"] = self._snapshot_refs(payload.get("manual_undo_stack", []), "undo")
         history["manual_redo_stack"] = self._snapshot_refs(payload.get("manual_redo_stack", []), "redo")
-        toggle = payload.get("manual_merge_toggle_snapshot")
-        history["manual_merge_toggle_snapshot"] = self._snapshot_ref(toggle, "merge-toggle") if toggle is not None else None
         manual = {key: payload.get(key) for key in _RECOVERY_MANUAL_KEYS if key in payload}
         match = {key: payload.get(key) for key in _RECOVERY_MATCH_KEYS if key in payload}
         camera = {key: payload.get(key) for key in _RECOVERY_CAMERA_KEYS if key in payload}
@@ -347,8 +343,6 @@ class SessionRecoveryStore:
                     payload[key] = [self._load_component_ref(target.parent, ref) for ref in value or []]
                 elif key == "manual_redo_stack":
                     payload[key] = [self._load_component_ref(target.parent, ref) for ref in value or []]
-                elif key == "manual_merge_toggle_snapshot":
-                    payload[key] = self._load_component_ref(target.parent, value) if value else None
                 else:
                     payload[key] = value
         if int(payload.get("format", -1)) != RECOVERY_FORMAT:
@@ -388,9 +382,6 @@ class SessionRecoveryStore:
                     history = self._load_component_ref(self.session_directory, history_ref)
                     for key in ("manual_undo_stack", "manual_redo_stack"):
                         nested_refs.extend(history.get(key, []) or [])
-                    toggle = history.get("manual_merge_toggle_snapshot")
-                    if toggle:
-                        nested_refs.append(toggle)
             except Exception:
                 continue
         for ref in nested_refs:

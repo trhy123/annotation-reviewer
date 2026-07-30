@@ -479,8 +479,8 @@ def render_annotated_frame(
         if str(item.get("class", "")) == "hornet":
             box_color = (0, 255, 255)
             thickness = 1
-        elif is_manual_only_position:
-            box_color = (255, 0, 0)
+        elif is_manual_merge_row:
+            box_color = (0, 255, 0)
             thickness = 1
         else:
             box_color = (255, 0, 0) if detected_value == 0 else (0, 255, 0)
@@ -2413,7 +2413,7 @@ def draw_configured_trajectory_trails(
 
 def _display_class_color_bgr(item: dict[str, Any]) -> tuple[int, int, int]:
     cls = str(item.get("class", "")).strip().lower()
-    if bool(item.get("merge_final_preview", False)):
+    if bool(item.get("merge_final_preview", False) or item.get("_bind_derived", False)):
         return (0, 220, 255) if cls == "hornet" else (80, 210, 35)
     detected = safe_int(item.get("detected"), 0) or 0
     source_text = str(item.get("source", "")).strip().lower()
@@ -2869,16 +2869,33 @@ def render_display_configured_frame(
         id_color = _display_id_color_bgr(item.get("track_id"), id_colors)
         manual_matched = _manual_match_for_display(item)
         merge_original = bool(item.get("merge_original_preview", False))
-        merge_final = bool(item.get("merge_final_preview", False))
+        merge_final = bool(
+            item.get("merge_final_preview", False)
+            or item.get("_bind_derived", False)
+        )
         manual_matched = bool(manual_matched or merge_final)
-        item_box_thickness = max(1, int(round(box_thickness_f * (1.5 if merge_final else 1.0)))) if box_thickness > 0 else 0
-        item_point_radius = max(1, int(round(point_radius * (1.5 if merge_final else 1.0))))
+        item_box_thickness = max(
+            1,
+            int(round(box_thickness_f * (2.0 if manual_matched else 1.0))),
+        ) if box_thickness > 0 else 0
+        item_point_radius = max(1, int(round(point_radius * (2.0 if merge_final else 1.0))))
         if marker_mode == "box":
             if merge_original:
                 if use_gpu_primitives:
                     _append_rect_primitive(primitive_items, left, top, right, bottom, (0, 0, 0), max(1, box_thickness))
                 else:
                     cv2.rectangle(out, (left, top), (right, bottom), (0, 0, 0), max(1, box_thickness), cv2.LINE_AA)
+                if show_ids:
+                    text_items.append(
+                        (
+                            display_track_id(item.get("track_id")),
+                            (right + 2, min(out.shape[0] - 5, bottom + int(18 * id_scale))),
+                            id_scale,
+                            (0, 0, 0),
+                            max(1, id_weight),
+                            0.70 if id_outline_width else 0.0,
+                        )
+                    )
                 continue
             if box_thickness > 0:
                 if safe_int(item.get("is_first_frame"), 0):
@@ -2897,12 +2914,17 @@ def render_display_configured_frame(
                     cv2.rectangle(out, (left, top), (right, bottom), color, item_box_thickness, cv2.LINE_AA)
                 if manual_matched:
                     diagonal_color = color if merge_final else _manual_id_color_bgr(item.get("manual_identity"), display_options)
+                    diagonal_thickness = (
+                        item_box_thickness
+                        if merge_final
+                        else max(1, int(round(box_thickness_f * 2.0)))
+                    )
                     if use_gpu_primitives:
-                        _append_line_primitive(primitive_items, (left, top), (right, bottom), diagonal_color, item_box_thickness)
-                        _append_line_primitive(primitive_items, (left, bottom), (right, top), diagonal_color, item_box_thickness)
+                        _append_line_primitive(primitive_items, (left, top), (right, bottom), diagonal_color, diagonal_thickness)
+                        _append_line_primitive(primitive_items, (left, bottom), (right, top), diagonal_color, diagonal_thickness)
                     else:
-                        cv2.line(out, (left, top), (right, bottom), diagonal_color, item_box_thickness, cv2.LINE_AA)
-                        cv2.line(out, (left, bottom), (right, top), diagonal_color, item_box_thickness, cv2.LINE_AA)
+                        cv2.line(out, (left, top), (right, bottom), diagonal_color, diagonal_thickness, cv2.LINE_AA)
+                        cv2.line(out, (left, bottom), (right, top), diagonal_color, diagonal_thickness, cv2.LINE_AA)
         elif marker_mode == "point":
             cx = int(round(x))
             cy = int(round(y))
@@ -2912,6 +2934,17 @@ def render_display_configured_frame(
                     _append_circle_primitive(primitive_items, (cx, cy), point_radius, (0, 0, 0), max(1, outline_thickness))
                 else:
                     cv2.circle(out, (cx, cy), point_radius, (0, 0, 0), max(1, outline_thickness), cv2.LINE_AA)
+                if show_ids:
+                    text_items.append(
+                        (
+                            display_track_id(item.get("track_id")),
+                            (right + 2, min(out.shape[0] - 5, bottom + int(18 * id_scale))),
+                            id_scale,
+                            (0, 0, 0),
+                            max(1, id_weight),
+                            0.70 if id_outline_width else 0.0,
+                        )
+                    )
                 continue
             if manual_matched and not merge_final:
                 matched_color = _manual_id_color_bgr(item.get("manual_identity"), display_options)

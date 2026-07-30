@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 import time
@@ -17,7 +18,25 @@ DEFAULT_BOUTLIST_PATH = SCRIPT_DIR / "boutlist.csv"
 
 REQUIRED_COLUMNS = ["frame", "track_id", "class", "detected", "confidence", "x", "y", "w", "h"]
 REVIEW_COLUMNS = ["review_edit_status", "review_edit_time", "review_edit_op", "review_edit_note"]
-INTERNAL_COLUMNS = ["_review_uid", "_source_row_index"]
+INTERNAL_COLUMNS = [
+    "_review_uid",
+    "_source_row_index",
+    "_bind_transaction_id",
+    "_bind_manual_track",
+    "_bind_source_uid",
+    "_bind_derived",
+    "_bind_manual_only",
+    "_bind_modified",
+    "_bind_revision",
+]
+PERSISTED_BIND_STATE_COLUMNS = [
+    "manual_binding_state",
+    "manual_binding_finalized",
+    "manual_binding_manual_only",
+    "manual_binding_position_source",
+    "manual_track_name",
+    "manual_match_status",
+]
 VIDEO_EXTENSIONS = {
     ".avi",
     ".mp4",
@@ -36,6 +55,82 @@ VIDEO_EXTENSIONS = {
     ".3gp",
     ".vob",
 }
+
+
+def restore_persisted_binding_markers(df: pd.DataFrame) -> pd.DataFrame:
+    """Restore private rendering hints from stable binding columns in a saved CSV."""
+    out = df.copy()
+    final_mask = pd.Series(False, index=out.index)
+    if "manual_binding_state" in out.columns:
+        final_mask |= (
+            out["manual_binding_state"]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .str.lower()
+            .eq("final")
+        )
+    if "manual_match_status" in out.columns:
+        final_mask |= (
+            out["manual_match_status"]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .str.lower()
+            .eq("matched_final")
+        )
+    if not bool(final_mask.any()):
+        return out
+
+    defaults: dict[str, Any] = {
+        "_bind_transaction_id": "",
+        "_bind_manual_track": "",
+        "_bind_source_uid": "",
+        "_bind_derived": False,
+        "_bind_manual_only": False,
+        "_bind_modified": False,
+        "_bind_revision": 0,
+    }
+    for column, default in defaults.items():
+        if column not in out.columns:
+            out[column] = default
+    out.loc[final_mask, "_bind_derived"] = True
+    if "manual_track_name" in out.columns:
+        out.loc[final_mask, "_bind_manual_track"] = (
+            out.loc[final_mask, "manual_track_name"].fillna("").astype(str)
+        )
+    if "manual_binding_manual_only" in out.columns:
+        manual_only = (
+            pd.to_numeric(out["manual_binding_manual_only"], errors="coerce")
+            .fillna(0)
+            .astype(bool)
+        )
+        out.loc[final_mask, "_bind_manual_only"] = manual_only.loc[final_mask]
+
+    # Private transaction columns are intentionally omitted from saved CSVs.
+    # Recreate one stable transaction per manual-track/Final-ID pair so a
+    # reopened result remains Confirmed and reuses its existing Final ID.
+    transaction_ids = out["_bind_transaction_id"].fillna("").astype(str)
+    missing_transaction = final_mask & transaction_ids.str.strip().eq("")
+    if bool(missing_transaction.any()):
+        track_values = out["_bind_manual_track"].fillna("").astype(str)
+        final_ids = pd.to_numeric(
+            out.get("track_id", pd.Series(np.nan, index=out.index)),
+            errors="coerce",
+        ).round().astype("Int64")
+        grouped_keys: dict[tuple[str, int], list[Any]] = {}
+        for index in out.index[missing_transaction]:
+            manual_name = str(track_values.loc[index]).strip()
+            final_id = final_ids.loc[index]
+            if not manual_name or pd.isna(final_id):
+                continue
+            grouped_keys.setdefault((manual_name, int(final_id)), []).append(index)
+        for (manual_name, final_id), indices in grouped_keys.items():
+            digest = hashlib.sha1(
+                f"{manual_name}\0{final_id}".encode("utf-8")
+            ).hexdigest()[:20]
+            out.loc[indices, "_bind_transaction_id"] = f"persisted:{digest}"
+    return out
 
 
 def safe_float(value: Any, default: float = math.nan) -> float:
@@ -295,7 +390,6 @@ class AnnotationSession:
         self.working_hive_x_px: float | None = None
         self.working_hive_y_px: float | None = None
         self.dirty = False
-        self.manual_merge_applied = False
 
     @property
     def min_frame(self) -> int:
@@ -328,13 +422,13 @@ class AnnotationSession:
         df = df[df["frame"].notna()].copy()
         df["frame"] = pd.to_numeric(df["frame"], errors="coerce").round().astype(int)
         self.csv_path = path
-        self.base_df = df.reset_index(drop=True)
         self.original_columns = list(df.columns)
+        df = restore_persisted_binding_markers(df)
+        self.base_df = df.reset_index(drop=True)
         self.metadata = find_bout_metadata(path, df, self.boutlist_path)
         self._load_metadata_values()
         self.commands = []
         self.redo_commands = []
-        self.manual_merge_applied = False
         self.rebuild()
 
     def _load_metadata_values(self) -> None:
@@ -405,7 +499,7 @@ class AnnotationSession:
             for command in self.commands:
                 if command.op in {"set_window", "set_capture", "set_hive", "set_scale"}:
                     self._apply_command(self.working_df, command)
-            self.dirty = bool(self.commands) or bool(self.manual_merge_applied)
+            self.dirty = bool(self.commands)
             return
         df = self.base_df.copy().reset_index(drop=True)
         ensure_review_columns_text(df)
@@ -434,25 +528,7 @@ class AnnotationSession:
         for command in self.commands:
             df = self._apply_command(df, command)
         self.working_df = self.recompute_derived(df).reset_index(drop=True)
-        self.dirty = bool(self.commands) or bool(self.manual_merge_applied)
-
-    def replace_with_merged_dataframe(self, df: pd.DataFrame, *, manual_merge: bool = False) -> None:
-        """Replace the current editable table with an externally merged table."""
-        if df is None or df.empty:
-            raise ValueError("Merged dataframe is empty.")
-        out = normalize_core_columns(df.copy())
-        if "frame" in out.columns:
-            out = out[out["frame"].notna()].copy()
-            out["frame"] = pd.to_numeric(out["frame"], errors="coerce").round().astype(int)
-        self.base_df = out.reset_index(drop=True)
-        self.original_columns = [col for col in self.original_columns if col in self.base_df.columns] + [
-            col for col in self.base_df.columns if col not in self.original_columns
-        ]
-        self.commands = []
-        self.redo_commands = []
-        self.manual_merge_applied = bool(manual_merge)
-        self.rebuild()
-        self.dirty = True
+        self.dirty = bool(self.commands)
 
     def preview_command(self, command: EditCommand) -> str:
         df = self.working_df.copy()
@@ -760,6 +836,24 @@ class AnnotationSession:
         params = command.params
         out = df.copy()
         edit_time = command.created_at
+        if op == "binding_delta":
+            remove_uids = {
+                str(value)
+                for value in params.get("remove_uids", [])
+                if str(value).strip()
+            }
+            if remove_uids and "_review_uid" in out.columns:
+                out = out.loc[~out["_review_uid"].astype(str).isin(remove_uids)].copy()
+            add_rows = list(params.get("add_rows", []) or [])
+            if add_rows:
+                out = pd.concat(
+                    [out, pd.DataFrame(add_rows)],
+                    ignore_index=True,
+                    sort=False,
+                )
+            if "_review_uid" in out.columns:
+                out = out.drop_duplicates(subset=["_review_uid"], keep="last")
+            return out.reset_index(drop=True)
         if op == "delete":
             mask = self._affected_mask(out, command)
             return out.loc[~mask].copy() if mask is not None else out
@@ -861,6 +955,10 @@ class AnnotationSession:
         df.loc[mask, "review_edit_time"] = edit_time
         df.loc[mask, "review_edit_op"] = op
         df.loc[mask, "review_edit_note"] = note
+        if "_bind_derived" in df.columns and "_bind_modified" in df.columns:
+            derived = mask & df["_bind_derived"].fillna(False).astype(bool)
+            if bool(derived.any()):
+                df.loc[derived, "_bind_modified"] = True
 
     @staticmethod
     def _row_is_interpolated(row: pd.Series) -> bool:
@@ -966,6 +1064,16 @@ class AnnotationSession:
             raise ValueError("Add command requires numeric x,y,w,h.")
         rows: list[dict[str, Any]] = []
         template = df.iloc[0].to_dict() if not df.empty else {col: "" for col in self.original_columns}
+        bind_template: dict[str, Any] = {}
+        if not df.empty and "_bind_derived" in df.columns:
+            same_id = pd.to_numeric(df.get("track_id"), errors="coerce").eq(int(track_id))
+            bound_rows = df.loc[same_id & df["_bind_derived"].fillna(False).astype(bool)]
+            if not bound_rows.empty:
+                bind_template = {
+                    column: bound_rows.iloc[-1].get(column)
+                    for column in INTERNAL_COLUMNS
+                    if column.startswith("_bind_") and column in bound_rows.columns
+                }
         for start, end in ranges:
             for frame in range(int(start), int(end) + 1):
                 row = dict(template)
@@ -994,6 +1102,10 @@ class AnnotationSession:
                 row["review_edit_note"] = command.note
                 row["_source_row_index"] = -1
                 row["_review_uid"] = f"add:{command.created_at}:{frame}:{track_id}:{len(rows)}"
+                if bind_template:
+                    row.update(bind_template)
+                    row["_bind_modified"] = True
+                    row["_bind_manual_only"] = True
                 rows.append(row)
         if not rows:
             return df
@@ -1004,6 +1116,11 @@ class AnnotationSession:
         track_id = safe_int(params.get("track_id"), None)
         anchors_raw = params.get("anchors", [])
         override_existing = bool(params.get("override_existing", False))
+        include_anchor_frames = bool(params.get("include_anchor_frames", False))
+        gap_ranges = [
+            tuple(sorted((int(start), int(end))))
+            for start, end in params.get("gap_ranges", [])
+        ]
         if track_id is None or not anchors_raw:
             return df
 
@@ -1039,12 +1156,25 @@ class AnnotationSession:
 
         template = existing.iloc[0].to_dict() if not existing.empty else (out.iloc[0].to_dict() if not out.empty else {col: "" for col in self.original_columns})
         added_rows: list[dict[str, Any]] = []
+
+        def frame_is_requested(frame: int) -> bool:
+            if not gap_ranges:
+                return True
+            return any(
+                int(start) <= int(frame) <= int(end)
+                for start, end in gap_ranges
+            )
+
         for left, right in zip(ordered_frames[:-1], ordered_frames[1:]):
             if right <= left:
                 continue
             left_box = points[left]
             right_box = points[right]
-            for frame in range(left + 1, right):
+            first = left if include_anchor_frames else left + 1
+            stop = right + 1 if include_anchor_frames else right
+            for frame in range(first, stop):
+                if not frame_is_requested(frame):
+                    continue
                 ratio = (frame - left) / float(right - left)
                 box = {col: float(left_box[col] + (right_box[col] - left_box[col]) * ratio) for col in ["x", "y", "w", "h"]}
                 mask = tid_mask & pd.to_numeric(out["frame"], errors="coerce").eq(frame)
@@ -1105,6 +1235,9 @@ class AnnotationSession:
                     row["review_edit_note"] = command.note
                     row["_source_row_index"] = -1
                     row["_review_uid"] = f"interp:{command.created_at}:{frame}:{track_id}:{len(added_rows)}"
+                    if bool(row.get("_bind_derived", False)):
+                        row["_bind_modified"] = True
+                        row["_bind_manual_only"] = True
                     added_rows.append(row)
         if added_rows:
             out = pd.concat([out, pd.DataFrame(added_rows)], ignore_index=True, sort=False)
@@ -1158,8 +1291,7 @@ class AnnotationSession:
         out_dir = Path(output_dir) if output_dir else self.csv_path.parent
         out_dir.mkdir(parents=True, exist_ok=True)
         stamp = timestamp()
-        suffix = "manual_merged" if self.manual_merge_applied else "edited"
-        csv_out = out_dir / f"{self.csv_path.stem}_{suffix}_{stamp}.csv"
+        csv_out = out_dir / f"{self.csv_path.stem}_edited_{stamp}.csv"
         return self.save_edited_as(csv_out)
 
     def save_edited_as(self, csv_out: str | Path) -> tuple[Path, Path, Path | None]:
@@ -1180,7 +1312,6 @@ class AnnotationSession:
         with log_out.open("w", encoding="utf-8") as fh:
             fh.write(f"source_csv={self.csv_path}\n")
             fh.write(f"edited_csv={csv_out}\n")
-            fh.write(f"manual_merge_applied={int(bool(self.manual_merge_applied))}\n")
             fh.write(f"command_count={len(self.commands)}\n")
             fh.write(f"analysis_start_frame={self.working_analysis_start_frame}\n")
             fh.write(f"analysis_end_frame={self.working_analysis_end_frame}\n\n")

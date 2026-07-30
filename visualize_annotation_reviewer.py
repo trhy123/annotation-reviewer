@@ -74,6 +74,7 @@ from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, QPoint, QPointF
 from PySide6.QtGui import QAction, QColor, QDoubleValidator, QFont, QImage, QIntValidator, QKeySequence, QOpenGLContext, QPainter, QPalette, QPen, QPolygon
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QButtonGroup,
     QCheckBox,
@@ -183,12 +184,12 @@ from trail_overlay_store import (
 from manual_track_matching import (
     ManualAlignment,
     ManualTrackBundle,
-    apply_manual_merge,
     infer_manual_track_metadata,
     manual_points_by_frame,
     match_manual_tracks,
     prepare_manual_tracks,
 )
+from manual_binding_model import ManualBindingModel
 from reviewer_render import (
     blend_overlay_layers_on_frame,
     draw_vector_trails_on_frame,
@@ -213,6 +214,30 @@ def _prepare_manual_tracks_in_process(args: tuple[Any, ...]) -> ManualTrackBundl
     )
 
 
+def _attach_match_source_uids(
+    detection_df: pd.DataFrame,
+    match_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """Resolve temporary detector row numbers to stable annotation UIDs."""
+    out = match_df.copy()
+    if out.empty:
+        return out
+    out["source_uid"] = out.get(
+        "source_uid",
+        pd.Series("", index=out.index),
+    ).fillna("").astype(str)
+    if "_review_uid" not in detection_df.columns or "det_row_id" not in out.columns:
+        return out
+    source_uids = detection_df["_review_uid"].fillna("").astype(str).reset_index(drop=True)
+    positions = pd.to_numeric(out["det_row_id"], errors="coerce").round().astype("Int64")
+    unresolved = out["source_uid"].str.strip().eq("") & positions.notna()
+    for index in out.index[unresolved]:
+        position = int(positions.loc[index])
+        if 0 <= position < len(source_uids):
+            out.at[index, "source_uid"] = source_uids.iloc[position]
+    return out
+
+
 def _match_manual_tracks_in_process(args: tuple[Any, ...]) -> tuple[ManualTrackBundle, pd.DataFrame, dict[int, pd.DataFrame]]:
     path, detection_df, metadata, scale_px_per_cm, detection_fps, alignment, bundle = args
     if bundle is None:
@@ -224,8 +249,52 @@ def _match_manual_tracks_in_process(args: tuple[Any, ...]) -> tuple[ManualTrackB
             detection_fps=float(detection_fps or 25.0),
         )
     match_df = match_manual_tracks(detection_df, bundle.tracks, alignment, float(scale_px_per_cm or 0.0))
+    match_df = _attach_match_source_uids(detection_df, match_df)
     points = manual_points_by_frame(bundle.tracks, alignment)
     return bundle, match_df, points
+
+
+def _match_manual_tracks_window(
+    detection_df: pd.DataFrame,
+    manual_tracks: list[pd.DataFrame],
+    alignment: ManualAlignment,
+    scale_px_per_cm: float,
+    manual_track_names: set[str],
+    frames: set[int],
+) -> pd.DataFrame:
+    if not manual_track_names or not frames:
+        return pd.DataFrame()
+    selected_tracks: list[pd.DataFrame] = []
+    for track in manual_tracks:
+        if track.empty:
+            continue
+        names = track.get(
+            "manual_track_name",
+            pd.Series("", index=track.index),
+        ).astype(str)
+        raw_frames = pd.to_numeric(
+            track.get("manual_frame_in_video"),
+            errors="coerce",
+        ).round().astype("Int64")
+        mask = names.isin(manual_track_names) & (raw_frames + int(alignment.frame_shift)).isin(
+            sorted(frames)
+        )
+        if bool(mask.any()):
+            selected_tracks.append(track.loc[mask].copy())
+    if not selected_tracks:
+        return pd.DataFrame()
+    detection_frames = pd.to_numeric(
+        detection_df.get("frame"),
+        errors="coerce",
+    ).round().astype("Int64")
+    detection_subset = detection_df.loc[detection_frames.isin(sorted(frames))].copy()
+    result = match_manual_tracks(
+        detection_subset,
+        selected_tracks,
+        alignment,
+        float(scale_px_per_cm or 0.0),
+    )
+    return _attach_match_source_uids(detection_subset, result)
 
 
 def boutlist_text_value(value: Any) -> str:
@@ -593,7 +662,8 @@ def ensure_settings_ini() -> None:
         "playback/mpv_path": "mpv.exe" if sys.platform == "win32" else "mpv",
         "playback/libmpv_path": "libmpv-2.dll" if sys.platform == "win32" else "",
         "playback/mpv_gl_step_wait_s": "0.55",
-        "playback/mpv_gl_step_retry_count": "0",
+        "playback/mpv_gl_step_retry_count": "2",
+        "playback/mpv_gl_seek_tolerance_frames": "0",
         "playback/mpv_gl_step_retry_wait_s": "0.15",
         "decoder/backend": "ffmpeg",
         "decoder/ffmpeg_path": "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg",
@@ -2444,7 +2514,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
 
     def class_qcolor(self, item: dict[str, Any]) -> QColor:
         cls = str(item.get("class", "")).strip().lower()
-        if bool(item.get("merge_final_preview", False)):
+        if bool(item.get("merge_final_preview", False) or item.get("_bind_derived", False)):
             return QColor(255, 220, 0) if cls == "hornet" else QColor(35, 210, 80)
         detected = safe_int(item.get("detected"), 0) or 0
         source_text = str(item.get("source", "")).strip().lower()
@@ -2482,8 +2552,11 @@ class ZoomVideoCanvas(QOpenGLWidget):
         cls = str(item.get("class", "")).strip().lower()
         center = rect.center()
         merge_original = bool(item.get("merge_original_preview", False))
-        merge_final = bool(item.get("merge_final_preview", False))
-        radius = max(0.5, float(self.overlay_point_size) / 2.0) * (1.5 if merge_final else 1.0)
+        merge_final = bool(
+            item.get("merge_final_preview", False)
+            or item.get("_bind_derived", False)
+        )
+        radius = max(0.5, float(self.overlay_point_size) / 2.0) * (2.0 if merge_final else 1.0)
         outline = self.class_qcolor(item)
         if merge_original:
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -2510,7 +2583,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
             no_pen.setStyle(Qt.PenStyle.NoPen)
             painter.setPen(no_pen)
         else:
-            painter.setPen(QPen(outline, self.overlay_box_thickness * (1.5 if merge_final else 1.0)))
+            painter.setPen(QPen(outline, self.overlay_box_thickness * (2.0 if merge_final else 1.0)))
         if cls == "hornet":
             if self.overlay_box_thickness > 0:
                 painter.drawLine(QPointF(center.x() - radius, center.y() - radius), QPointF(center.x() + radius, center.y() + radius))
@@ -2853,6 +2926,17 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 if selected or not self.overlay_geometry_rasterized:
                     self.draw_marker_symbol(painter, item, rect, selected)
                 if bool(item.get("merge_original_preview", False)):
+                    if self.overlay_show_ids:
+                        self.draw_outlined_text(
+                            painter,
+                            rect.bottomRight().toPoint() + QPoint(2, 16),
+                            display_track_id(item.get("track_id")),
+                            QColor(0, 0, 0),
+                            size=self.overlay_id_font_size,
+                            weight=self.overlay_id_font_weight,
+                            outline=QColor(255, 255, 255, 220),
+                            outline_width=max(0.5, self.overlay_id_outline_width),
+                        )
                     continue
                 if self.overlay_show_ids:
                     id_color = self.track_qcolor(item.get("track_id"))
@@ -2890,12 +2974,26 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     )
                 continue
             merge_original = bool(item.get("merge_original_preview", False))
-            merge_final = bool(item.get("merge_final_preview", False))
+            merge_final = bool(
+                item.get("merge_final_preview", False)
+                or item.get("_bind_derived", False)
+            )
             if merge_original:
                 if not self.overlay_geometry_rasterized:
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.setPen(QPen(QColor(0, 0, 0), max(1.0, self.overlay_box_thickness)))
                     painter.drawRect(rect)
+                    if self.overlay_show_ids:
+                        self.draw_outlined_text(
+                            painter,
+                            rect.bottomRight().toPoint() + QPoint(2, 16),
+                            display_track_id(item.get("track_id")),
+                            QColor(0, 0, 0),
+                            size=self.overlay_id_font_size,
+                            weight=self.overlay_id_font_weight,
+                            outline=QColor(255, 255, 255, 220),
+                            outline_width=max(0.5, self.overlay_id_outline_width),
+                        )
                 continue
             if selected:
                 painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -2932,13 +3030,23 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 painter.setPen(QPen(QColor(0, 0, 0), max(3.0, self.overlay_box_thickness + 2.0)))
                 painter.drawRect(rect.adjusted(2, 2, -2, -2))
             if self.overlay_box_thickness > 0:
-                display_thickness = self.overlay_box_thickness * (1.5 if merge_final else 1.0)
+                manual_status = str(item.get("manual_match_status", "")).strip().lower()
+                manual_matched = bool(
+                    merge_final
+                    or manual_status == "manual_hornet"
+                    or manual_status.startswith("matched")
+                )
+                display_thickness = self.overlay_box_thickness * (2.0 if manual_matched else 1.0)
                 painter.setPen(QPen(color, display_thickness))
                 painter.drawRect(rect)
-                manual_status = str(item.get("manual_match_status", "")).strip().lower()
-                if merge_final or manual_status == "manual_hornet" or manual_status.startswith("matched"):
+                if manual_matched:
                     diagonal_color = color if merge_final else self.manual_identity_color(item, color)
-                    painter.setPen(QPen(diagonal_color, max(1.0, display_thickness)))
+                    diagonal_thickness = (
+                        display_thickness
+                        if merge_final
+                        else max(1.0, self.overlay_box_thickness * 2.0)
+                    )
+                    painter.setPen(QPen(diagonal_color, diagonal_thickness))
                     painter.drawLine(rect.topLeft(), rect.bottomRight())
                     painter.drawLine(rect.bottomLeft(), rect.topRight())
             if self.overlay_show_confidence:
@@ -3679,6 +3787,50 @@ class ManualMatchWorker(QObject):
             self.finished.emit(bundle, match_df, points)
         except Exception as exc:
             self.failed.emit(str(exc))
+
+
+class ManualLocalMatchWorker(QObject):
+    finished = Signal(int, object, object, object)
+    failed = Signal(int, str)
+
+    def __init__(
+        self,
+        generation: int,
+        detection_df: pd.DataFrame,
+        manual_tracks: list[pd.DataFrame],
+        alignment: ManualAlignment,
+        scale_px_per_cm: float,
+        manual_track_names: set[str],
+        frames: set[int],
+    ):
+        super().__init__()
+        self.generation = int(generation)
+        self.detection_df = detection_df.copy()
+        self.manual_tracks = [track.copy() for track in manual_tracks]
+        self.alignment = alignment
+        self.scale_px_per_cm = float(scale_px_per_cm or 0.0)
+        self.manual_track_names = set(manual_track_names)
+        self.frames = set(int(value) for value in frames)
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            result = _match_manual_tracks_window(
+                self.detection_df,
+                self.manual_tracks,
+                self.alignment,
+                self.scale_px_per_cm,
+                self.manual_track_names,
+                self.frames,
+            )
+            self.finished.emit(
+                self.generation,
+                result,
+                set(self.manual_track_names),
+                set(self.frames),
+            )
+        except Exception as exc:
+            self.failed.emit(self.generation, str(exc))
 
 
 def _export_video_process_entry(payload: dict[str, Any], progress_queue: Any, cancel_event: Any) -> None:
@@ -4703,8 +4855,11 @@ class MainWindow(QMainWindow):
         self.manual_points_by_frame: dict[int, list[dict[str, Any]]] = {}
         self.manual_match_df = pd.DataFrame()
         self.manual_summary_df = pd.DataFrame()
+        self.manual_binding_model = ManualBindingModel()
         self.manual_match_preview_uids: set[str] = set()
         self._manual_match_name_by_uid_cache: dict[str, str] = {}
+        self._manual_match_preview_uids_by_frame: dict[int, tuple[str, ...]] = {}
+        self._manual_match_preview_revision = 0
         self.manual_match_overrides: dict[tuple[str, int], dict[str, Any]] = {}
         self.active_manual_track_name: str | None = None
         self.active_manual_frame: int | None = None
@@ -4717,6 +4872,7 @@ class MainWindow(QMainWindow):
         self._history_sequence = 0
         self._match_linked_auto_ids: set[int] = set()
         self._match_linked_manual_names: set[str] = set()
+        self.manual_match_enabled = False
         self.manual_match_preview_active = False
         self._annotation_revision = 0
         self._manual_match_source_revision = -1
@@ -4728,14 +4884,27 @@ class MainWindow(QMainWindow):
         self._binding_context_generation = 0
         self._updating_match_position_controls = False
         self._selected_binding_segment_keys: set[Any] = set()
-        self._manual_merge_toggle_snapshot: dict[str, Any] | None = None
         self._binding_selection_change_scheduled = False
+        self._binding_segments_cache: dict[
+            tuple[frozenset[str] | None, int, int, int, int, int],
+            list[dict[str, Any]],
+        ] = {}
         # Exact Binding-table field source.  It remains authoritative until an
         # explicit edit/selection through another entry point releases it.
         self._match_binding_field_context: dict[str, Any] | None = None
-        self.manual_merge_original_rows_by_frame: dict[int, list[dict[str, Any]]] = {}
+        self._binding_table_action_requests: list[dict[str, Any]] = []
+        self._binding_table_action_source_active = False
+        self.consumed_source_preview_rows_by_frame: dict[int, list[dict[str, Any]]] = {}
         self.manual_worker_thread: QThread | None = None
         self.manual_worker: QObject | None = None
+        self.manual_local_match_thread: QThread | None = None
+        self.manual_local_match_worker: QObject | None = None
+        self._manual_local_match_generation = 0
+        self._manual_local_match_start_revisions: tuple[int, int, int] | None = None
+        self._manual_local_match_pending_frames: set[int] = set()
+        self._manual_local_match_pending_names: set[str] = set()
+        self._manual_local_match_source_revision = -1
+        self._manual_local_match_loading = False
         self._manual_prepare_context: tuple[Path, dict[str, Any], bool, bool] | None = None
         self._manual_match_context: dict[str, Any] | None = None
         self._manual_bundle_metadata_key: tuple[Any, ...] | None = None
@@ -4818,6 +4987,8 @@ class MainWindow(QMainWindow):
         self.mpv_gl_seek_generation = 0
         self.mpv_gl_seek_deadline = 0.0
         self.mpv_gl_seek_retries = 0
+        self.mpv_gl_seek_frame_corrections = 0
+        self.mpv_gl_seek_last_correction_at = 0.0
         self.mpv_gl_pending_is_step = False
         self.mpv_gl_pending_commit_scheduled = False
         self.mpv_gl_pending_started_at = 0.0
@@ -4837,6 +5008,9 @@ class MainWindow(QMainWindow):
         self.id_pick_mode = False
         self.id_pick_first: dict[str, Any] | None = None
         self._id_text_guard = False
+        self._id_input_user_owned = False
+        self._id_input_user_auto_ids: set[int] = set()
+        self._id_input_user_manual_names: set[str] = set()
         self.persistent_trail_ids: set[int] = set()
         self.trail_start_color = QColor(255, 255, 0)
         self.trail_end_color = QColor(140, 70, 0)
@@ -5437,12 +5611,25 @@ class MainWindow(QMainWindow):
             result.append(point)
         return result
 
-    def packet_match_colors(self) -> dict[int, tuple[int, int, int, int]]:
-        if not self.manual_match_preview_uids:
+    def packet_match_colors(
+        self,
+        frame_id: int | None = None,
+        *,
+        manual_colors: dict[str, tuple[int, int, int]] | None = None,
+    ) -> dict[int, tuple[int, int, int, int]]:
+        if frame_id is None:
+            preview_uids: Iterable[str] = self.manual_match_preview_uids
+        else:
+            preview_uids = self._manual_match_preview_uids_by_frame.get(
+                int(frame_id),
+                (),
+            )
+        if not preview_uids:
             return {}
-        manual_colors = self.all_manual_id_colors()
+        if manual_colors is None:
+            manual_colors = self.all_manual_id_colors()
         result: dict[int, tuple[int, int, int, int]] = {}
-        for raw_uid in self.manual_match_preview_uids:
+        for raw_uid in preview_uids:
             name = str(self._manual_match_name_by_uid_cache.get(str(raw_uid), "")).strip()
             rgb = manual_colors.get(name)
             if rgb is None:
@@ -5514,8 +5701,7 @@ class MainWindow(QMainWindow):
             tuple(sorted(int(value) for value in self.selected_track_ids)),
             tuple(sorted(str(value) for value in self.selected_uids)),
             manual_keys,
-            tuple(sorted(str(value) for value in self.manual_match_preview_uids)),
-            bool(getattr(self.session, "manual_merge_applied", False)),
+            int(self._manual_match_preview_revision),
             bool(self.manual_match_preview_active),
             bool(
                 not hasattr(self, "overlay_gpu_geometry_check")
@@ -5578,10 +5764,16 @@ class MainWindow(QMainWindow):
             return
         image_size = (max(1, int(self.session.width or 1)), max(1, int(self.session.height or 1)))
         store = self.overlay_data_store
-        match_colors = self.packet_match_colors()
         selected_tracks = tuple(sorted(int(value) for value in self.selected_track_ids))
         selected_manual = tuple(self.selected_manual_keys)
         manual_colors = self.all_manual_id_colors()
+        match_colors_by_frame = {
+            int(target_frame): self.packet_match_colors(
+                int(target_frame),
+                manual_colors=manual_colors,
+            )
+            for target_frame in frames
+        }
 
         def factory(target_frame: int, packet_generation: int) -> Callable[[], FrameOverlayPacket]:
             return lambda: store.build_packet(
@@ -5601,7 +5793,7 @@ class MainWindow(QMainWindow):
                     if trail_config is not None and trail_config.enabled
                     else None
                 ),
-                matched_uid_colors=match_colors,
+                matched_uid_colors=match_colors_by_frame.get(int(target_frame), {}),
             )
 
         self.overlay_scheduler.prefetch(frames, factory, generation=generation)
@@ -6213,18 +6405,34 @@ class MainWindow(QMainWindow):
         jump_row = QHBoxLayout()
         self.manual_seg_first_btn = QPushButton("|◁ Seg")
         self.manual_seg_last_btn = QPushButton("Seg ▷|")
-        self.manual_prev_segment_select_btn = QPushButton("Select prev")
-        self.manual_next_segment_select_btn = QPushButton("Select next")
+        self.manual_prev_segment_select_btn = QPushButton("Select <<")
+        self.manual_next_segment_select_btn = QPushButton(">> Select")
         self.manual_seg_first_btn.clicked.connect(lambda: self.jump_manual_segment_edge(first=True))
         self.manual_seg_last_btn.clicked.connect(lambda: self.jump_manual_segment_edge(first=False))
         self.manual_prev_segment_select_btn.clicked.connect(lambda: self.select_adjacent_manual_segment(-1))
         self.manual_next_segment_select_btn.clicked.connect(lambda: self.select_adjacent_manual_segment(1))
         for btn in [self.manual_prev_segment_select_btn, self.manual_seg_first_btn, self.manual_seg_last_btn, self.manual_next_segment_select_btn]:
             jump_row.addWidget(btn)
+        self.manual_binding_refresh_btn = QPushButton("↻")
+        self.manual_binding_refresh_btn.setFixedWidth(28)
+        self.manual_binding_refresh_btn.setToolTip(
+            "Refresh the Binding table from the current Match and annotation state."
+        )
+        self.manual_binding_refresh_btn.clicked.connect(
+            self.refresh_manual_binding_table_now
+        )
+        jump_row.addWidget(self.manual_binding_refresh_btn)
         self.manual_binding_bands_always_check = QCheckBox("Always show binding bands")
         self.manual_binding_bands_always_check.setChecked(True)
+        #self.manual_binding_bands_always_check.setMinimumWidth(200)
         self.manual_binding_bands_always_check.toggled.connect(self.update_slider_marks)
         jump_row.addWidget(self.manual_binding_bands_always_check)
+        self.manual_show_matches_check = QCheckBox("Show matched sources")
+        self.manual_show_matches_check.setChecked(True)
+        self.manual_show_matches_check.toggled.connect(
+            self.toggle_manual_match_diagnostics
+        )
+        jump_row.addWidget(self.manual_show_matches_check)
         jump_row.addStretch(1)
         detail_layout.addLayout(jump_row)
 
@@ -6370,8 +6578,7 @@ class MainWindow(QMainWindow):
         self.camera_redo_stack.clear()
         self.manual_history_entries.clear()
         self._history_sequence = 0
-        self.manual_merge_original_rows_by_frame.clear()
-        self._manual_merge_toggle_snapshot = None
+        self.consumed_source_preview_rows_by_frame.clear()
         self._match_linked_auto_ids.clear()
         self._match_linked_manual_names.clear()
         self._annotation_revision += 1
@@ -7718,47 +7925,9 @@ class MainWindow(QMainWindow):
             return Path(self.session.csv_path).stem
         return "untitled"
 
-    @staticmethod
-    def recovery_session_replay_consistent(session: V5AnnotationSession) -> bool:
-        expected = session.working_df.reset_index(drop=True)
-        try:
-            probe = copy.deepcopy(session)
-            probe.rebuild()
-        except Exception:
-            return False
-        rebuilt = probe.working_df.reset_index(drop=True)
-        if expected.shape != rebuilt.shape or set(expected.columns) != set(rebuilt.columns):
-            return False
-        key_columns = [
-            column for column in (
-                "_review_uid", "frame", "track_id", "class", "x", "y", "w", "h",
-                "source", "state", "position_source", "matched_auto_id", "manual_track_name",
-            ) if column in expected.columns
-        ]
-        for column in key_columns:
-            left = expected[column].fillna("<NA>").astype(str)
-            right = rebuilt[column].fillna("<NA>").astype(str)
-            if not left.equals(right):
-                return False
-        return True
-
-    @staticmethod
-    def normalize_legacy_manual_snapshot(snapshot: dict[str, Any]) -> None:
-        working = snapshot.get("session_working_df")
-        if not isinstance(working, pd.DataFrame):
-            return
-        exact = working.copy(deep=True)
-        snapshot["session_base_df"] = exact.copy(deep=True)
-        snapshot["session_commands"] = []
-        snapshot["session_redo_commands"] = []
-        snapshot["session_original_columns"] = [
-            str(column) for column in exact.columns if not str(column).startswith("_")
-        ]
-
     def recovery_payload(self, reason: str) -> dict[str, Any]:
         return {
-            "format": 1,
-            "session_replay_model": 2,
+            "format": 2,
             "bout_id": self.current_recovery_bout_id(),
             "created_at": time.time(),
             "reason": str(reason),
@@ -7774,14 +7943,17 @@ class MainWindow(QMainWindow):
             "manual_bundle": copy.deepcopy(self.manual_bundle),
             "manual_points_by_frame": copy.deepcopy(self.manual_points_by_frame),
             "manual_match_df": self.manual_match_df.copy(deep=True),
+            "manual_binding_model": self.manual_binding_model.to_state(),
             "manual_summary_df": self.manual_summary_df.copy(deep=True),
             "manual_match_preview_uids": set(self.manual_match_preview_uids),
             "manual_match_preview_active": bool(self.manual_match_preview_active),
+            "manual_match_enabled": bool(self.manual_match_enabled),
             "annotation_revision": int(self._annotation_revision),
             "manual_match_source_revision": int(self._manual_match_source_revision),
             "manual_match_overrides": copy.deepcopy(self.manual_match_overrides),
-            "manual_merge_original_rows_by_frame": copy.deepcopy(self.manual_merge_original_rows_by_frame),
-            "manual_merge_toggle_snapshot": copy.deepcopy(getattr(self, "_manual_merge_toggle_snapshot", None)),
+            "consumed_source_preview_rows_by_frame": copy.deepcopy(
+                self.consumed_source_preview_rows_by_frame
+            ),
             "manual_undo_stack": copy.deepcopy(self.manual_undo_stack),
             "manual_redo_stack": copy.deepcopy(self.manual_redo_stack),
             "manual_history_entries": copy.deepcopy(self.manual_history_entries),
@@ -7963,21 +8135,6 @@ class MainWindow(QMainWindow):
         restored_ok = False
         try:
             self.reset_loaded_bout_state(refresh_ui=False)
-            legacy_rebased = False
-            if int(payload.get("session_replay_model", 1)) < 2 and not self.recovery_session_replay_consistent(restored_session):
-                exact = restored_session.working_df.copy(deep=True)
-                restored_session.base_df = exact.copy(deep=True)
-                restored_session.commands = []
-                restored_session.redo_commands = []
-                restored_session.original_columns = [
-                    str(column) for column in exact.columns if not str(column).startswith("_")
-                ]
-                restored_session.working_df = exact
-                for stack_name in ("manual_undo_stack", "manual_redo_stack"):
-                    for snapshot in payload.get(stack_name, []) or []:
-                        if isinstance(snapshot, dict):
-                            self.normalize_legacy_manual_snapshot(snapshot)
-                legacy_rebased = True
             video_path = restored_session.video_path
             if video_path is not None and Path(video_path).exists():
                 self.load_video(Path(video_path), refresh=False, auto_open_csv=False)
@@ -7989,14 +8146,26 @@ class MainWindow(QMainWindow):
             self.manual_bundle = copy.deepcopy(payload.get("manual_bundle"))
             self.manual_points_by_frame = copy.deepcopy(payload.get("manual_points_by_frame", {}))
             self.manual_match_df = payload.get("manual_match_df", pd.DataFrame()).copy(deep=True)
+            self.manual_binding_model = ManualBindingModel.from_state(
+                payload.get("manual_binding_model")
+            )
+            if not self.manual_binding_model.candidates.empty:
+                self.manual_match_df = self.manual_binding_model.candidates.copy()
             self.manual_summary_df = payload.get("manual_summary_df", pd.DataFrame()).copy(deep=True)
             self.manual_match_preview_uids = set(payload.get("manual_match_preview_uids", set()))
             self.manual_match_preview_active = bool(payload.get("manual_match_preview_active", False))
+            self.manual_match_enabled = bool(
+                payload.get(
+                    "manual_match_enabled",
+                    not self.manual_match_df.empty,
+                )
+            )
             self._annotation_revision = int(payload.get("annotation_revision", 0))
             self._manual_match_source_revision = int(payload.get("manual_match_source_revision", -1))
             self.manual_match_overrides = copy.deepcopy(payload.get("manual_match_overrides", {}))
-            self.manual_merge_original_rows_by_frame = copy.deepcopy(payload.get("manual_merge_original_rows_by_frame", {}))
-            self._manual_merge_toggle_snapshot = copy.deepcopy(payload.get("manual_merge_toggle_snapshot"))
+            self.consumed_source_preview_rows_by_frame = copy.deepcopy(
+                payload.get("consumed_source_preview_rows_by_frame", {})
+            )
             self.manual_undo_stack = copy.deepcopy(payload.get("manual_undo_stack", []))
             self.manual_redo_stack = copy.deepcopy(payload.get("manual_redo_stack", []))
             self.manual_history_entries = copy.deepcopy(payload.get("manual_history_entries", []))
@@ -8021,6 +8190,10 @@ class MainWindow(QMainWindow):
             self.active_uid = payload.get("active_uid")
             self._selected_binding_segment_keys = set(payload.get("selected_binding_segment_keys", set()))
             self.session.rebuild_indexes()
+            self.manual_binding_model.reconcile_working_state(
+                self.session.working_df
+            )
+            self.manual_match_df = self.manual_binding_model.candidates.copy()
             self.rebuild_manual_match_preview_index()
             self.sync_manual_match_button_state()
             self.set_manual_metadata_controls(self.manual_metadata)
@@ -8053,8 +8226,6 @@ class MainWindow(QMainWindow):
             self.update_file_panel()
             self.update_window_title()
             recovery_message = "Recovered the previous unclean session. Save the CSV to persist it."
-            if legacy_rebased:
-                recovery_message += " Legacy replay state was normalized to the exact saved dataframe."
             self.statusBar().showMessage(recovery_message, 12000)
             restored_ok = True
         except Exception as exc:
@@ -8066,6 +8237,8 @@ class MainWindow(QMainWindow):
                 self.recovery_store.discard_selected_session(discard_source)
 
     def invalidate_manual_overlay_caches(self, *, refresh: bool = False) -> None:
+        if hasattr(self, "_binding_segments_cache"):
+            self._binding_segments_cache.clear()
         self._manual_rows_cache_key = None
         self._manual_rows_cache = pd.DataFrame()
         self._vector_trail_points_cache_key = None
@@ -9128,8 +9301,10 @@ class MainWindow(QMainWindow):
         ids = pd.to_numeric(self.session.working_df["track_id"], errors="coerce").dropna().astype(int)
         return set(int(tid) for tid in ids.tolist())
 
-    def set_id_edit_text(self, ids: set[int]) -> None:
+    def set_id_edit_text(self, ids: set[int], *, force: bool = False) -> None:
         if not hasattr(self, "id_edit"):
+            return
+        if self._id_input_user_owned and not force:
             return
         self._id_text_guard = True
         self.id_edit.blockSignals(True)
@@ -9146,8 +9321,12 @@ class MainWindow(QMainWindow):
         if getattr(self, "_id_text_guard", False):
             return
         self.release_binding_table_field_source()
+        raw_text = self.id_edit.text()
+        self._id_input_user_owned = True
+        self._id_input_user_auto_ids = set(self.parse_id_text(raw_text))
+        self._id_input_user_manual_names = set(self.parse_manual_id_text(raw_text))
         if hasattr(self, "all_ids_check") and self.all_ids_check.isChecked():
-            ids = self.parse_id_text(self.id_edit.text())
+            ids = self.parse_id_text(raw_text)
             if ids != self.all_track_ids():
                 self.all_ids_check.blockSignals(True)
                 self.all_ids_check.setChecked(False)
@@ -9158,12 +9337,27 @@ class MainWindow(QMainWindow):
             return
         raw_text = self.id_edit.text()
         ids = self.parse_id_text(raw_text) & self.all_track_ids()
+        manual_names = set(self.parse_manual_id_text(raw_text)) & set(
+            self.manual_track_names()
+        )
+        chunks: list[str] = []
         if ids:
-            self.set_id_edit_text(ids)
-        elif self.parse_manual_id_text(raw_text):
-            return
-        else:
-            self.set_id_edit_text(set())
+            chunks.append(self.format_id_set(ids))
+        chunks.extend(sorted(manual_names))
+        normalized = ", ".join(chunks)
+        self._id_text_guard = True
+        self.id_edit.blockSignals(True)
+        try:
+            self.id_edit.setText(normalized)
+        finally:
+            self.id_edit.blockSignals(False)
+            self._id_text_guard = False
+        # editingFinished is only reached for direct user input here. Keep that
+        # ownership after normalization so a later Range edit cannot replace
+        # the ID field with the current programmatic selection.
+        self._id_input_user_owned = True
+        self._id_input_user_auto_ids = set(ids)
+        self._id_input_user_manual_names = set(manual_names)
 
     def all_ids_changed(self) -> None:
         if getattr(self, "_id_text_guard", False):
@@ -9182,7 +9376,8 @@ class MainWindow(QMainWindow):
         self.hive_selected = False
         if hasattr(self, "hive_btn"):
             self.hive_btn.setChecked(False)
-        self.set_id_edit_text(ids)
+        self._id_input_user_owned = False
+        self.set_id_edit_text(ids, force=True)
         self.set_range_to_selected_all()
         self.sync_video_to_frame(self.current_frame, update_panels=True)
 
@@ -10189,10 +10384,16 @@ class MainWindow(QMainWindow):
 
         self.match_reprepare_btn = QPushButton("Auto set offset")
         self.match_apply_offset_btn = QPushButton("Preview points")
-        self.match_run_btn = QPushButton("Preview matches")
+        self.match_run_btn = QPushButton("Match")
         self.match_run_btn.setCheckable(True)
-        self.match_confirm_btn = QPushButton("Merge matches")
+        self.match_confirm_btn = QPushButton("Finalize")
         self.match_confirm_btn.setCheckable(True)
+        self.match_reopen_btn = QPushButton("Reopen")
+        self.match_finalize_track_combo = QComboBox()
+        self.match_finalize_track_combo.setPlaceholderText("Manual track")
+        self.match_finalize_track_combo.currentTextChanged.connect(
+            self.finalize_track_combo_changed
+        )
         self.match_sync_boutlist_btn = QPushButton("Sync to Boutlist")
         self.match_summary_label = QLabel("No manual track loaded")
         self.match_binding_label = QLabel("Binding: automatic nearest-box path matching plus editable frame/segment overrides")
@@ -10201,9 +10402,8 @@ class MainWindow(QMainWindow):
         self.match_bind_range_edit.setPlaceholderText("current frame")
         self.match_bind_ids_edit.textEdited.connect(self.release_binding_table_field_source)
         self.match_bind_range_edit.textEdited.connect(self.release_binding_table_field_source)
-        self.bind_segment_btn = QPushButton("Bind seg")
         self.bind_frame_btn = QPushButton("Bind")
-        self.bind_frame_btn.setCheckable(True)
+        self.reject_manual_btn = QPushButton("Reject")
         self.unbind_manual_btn = QPushButton("Unbind")
         self.ignore_manual_btn = QPushButton("Ignore")
         self.match_position_source_combo = QComboBox()
@@ -10215,13 +10415,20 @@ class MainWindow(QMainWindow):
         self.match_transition_frames_spin.setValue(3)
         self.match_reprepare_btn.clicked.connect(self.reprepare_manual_tracks_from_controls_confirmed)
         self.match_apply_offset_btn.clicked.connect(self.preview_manual_alignment_from_controls)
-        self.match_run_btn.clicked.connect(self.toggle_manual_match_preview)
+        self.match_run_btn.clicked.connect(self.toggle_manual_match_run)
         self.match_confirm_btn.clicked.connect(self.confirm_manual_merge)
+        self.match_reopen_btn.clicked.connect(self.reopen_manual_binding_review)
         self.match_sync_boutlist_btn.clicked.connect(self.sync_manual_metadata_to_boutlist)
-        self.bind_segment_btn.clicked.connect(lambda: self.bind_selected_manual_to_active_auto(segment=True))
-        self.bind_frame_btn.clicked.connect(lambda: self.bind_selected_manual_to_active_auto(segment=False))
-        self.unbind_manual_btn.clicked.connect(lambda: self.set_manual_binding_override("manual_fill"))
-        self.ignore_manual_btn.clicked.connect(lambda: self.set_manual_binding_override("manual_ignore"))
+        self.bind_frame_btn.clicked.connect(self.bind_selected_manual_to_active_auto)
+        self.reject_manual_btn.clicked.connect(
+            lambda: self.update_manual_binding_state("reject")
+        )
+        self.unbind_manual_btn.clicked.connect(
+            lambda: self.update_manual_binding_state("unbind")
+        )
+        self.ignore_manual_btn.clicked.connect(
+            self.toggle_manual_ignore_state
+        )
         self.match_position_source_combo.activated.connect(lambda _index: self.apply_match_position_policy())
         self.match_transition_frames_spin.editingFinished.connect(self.apply_match_position_policy)
         self.match_bind_ids_edit.textChanged.connect(self.update_match_binding_action_state)
@@ -10256,15 +10463,18 @@ class MainWindow(QMainWindow):
         alignment_layout.addWidget(self.match_apply_offset_btn, 2, 5, 1, 2)
 
         binding_layout.addWidget(self.match_run_btn, 0, 0, 1, 2)
-        binding_layout.addWidget(self.match_confirm_btn, 0, 2, 1, 2)
+        #binding_layout.addWidget(QLabel("Track:"), 0, 2)
+        binding_layout.addWidget(self.match_finalize_track_combo, 0, 2, 1, 2)
+        binding_layout.addWidget(self.match_confirm_btn, 0, 4)
+        binding_layout.addWidget(self.match_reopen_btn, 0, 5)
 
         binding_layout.addWidget(QLabel("ID involved:"), 1, 0)
         binding_layout.addWidget(self.match_bind_ids_edit, 1, 1, 1, 2)
         binding_layout.addWidget(QLabel("Range involved:"), 1, 3)
         binding_layout.addWidget(self.match_bind_range_edit, 1, 4, 1, 2)
 
-        binding_layout.addWidget(self.bind_segment_btn, 2, 0)
-        binding_layout.addWidget(self.bind_frame_btn, 2, 1)
+        binding_layout.addWidget(self.bind_frame_btn, 2, 0)
+        binding_layout.addWidget(self.reject_manual_btn, 2, 1)
         binding_layout.addWidget(self.unbind_manual_btn, 2, 2)
         binding_layout.addWidget(self.ignore_manual_btn, 2, 3)
         binding_layout.addWidget(self.match_link_selection_check, 2, 4, 1, 2)
@@ -11472,23 +11682,30 @@ class MainWindow(QMainWindow):
         if hasattr(self, "range_edit") and self.range_should_follow_frame():
             self.set_range_to_current()
 
-    def mpv_gl_frame_from_time(self) -> int | None:
+    def mpv_gl_frame_from_time(self, *, nearest: bool = False) -> int | None:
         if self.mpv_gl_renderer is None:
             return None
         mpv_time = self.mpv_gl_renderer.get_double_property("time-pos")
         fps = safe_float(self.session.fps, 25.0)
         if not math.isfinite(mpv_time) or not math.isfinite(fps) or fps <= 0:
             return None
-        return max(1, min(self.session.max_frame, int(math.floor(max(0.0, mpv_time) * fps)) + 1))
+        frame_position = max(0.0, mpv_time) * fps
+        frame_index = int(round(frame_position)) if nearest else int(
+            math.floor(frame_position + 1e-7)
+        )
+        return max(1, min(self.session.max_frame, frame_index + 1))
 
     def mpv_gl_seek_tolerance(self) -> int:
-        tolerance = safe_int(self.settings.value("playback/mpv_gl_seek_tolerance_frames", "1"), 1)
-        return max(0, int(tolerance or 0))
+        # Exact frame navigation must not accept an adjacent decoded frame as
+        # success. Older settings may still contain the former tolerance of 1.
+        return 0
 
     def handle_mpv_gl_frame_ready(self) -> None:
         if not self.mpv_gl_playback_enabled() or not self.mpv_available or self.mpv_gl_renderer is None:
             return
-        frame_i = self.mpv_gl_frame_from_time()
+        frame_i = self.mpv_gl_frame_from_time(
+            nearest=self.mpv_gl_pending_frame is not None,
+        )
         if frame_i is None:
             return
         pending = self.mpv_gl_pending_frame
@@ -11545,6 +11762,8 @@ class MainWindow(QMainWindow):
         self.mpv_gl_seek_origin_frame = None
         self.mpv_gl_seek_deadline = 0.0
         self.mpv_gl_seek_retries = 0
+        self.mpv_gl_seek_frame_corrections = 0
+        self.mpv_gl_seek_last_correction_at = 0.0
         self.mpv_gl_pending_is_step = False
         self.mpv_gl_pending_commit_scheduled = False
         self.mpv_gl_pending_started_at = 0.0
@@ -11585,6 +11804,8 @@ class MainWindow(QMainWindow):
         self.mpv_gl_pending_frame = frame_i
         self.mpv_gl_pending_update_panels = bool(update_panels)
         self.mpv_gl_seek_retries = 0
+        self.mpv_gl_seek_frame_corrections = 0
+        self.mpv_gl_seek_last_correction_at = 0.0
         self.mpv_gl_pending_is_step = bool(step_seek)
         self.mpv_gl_pending_commit_scheduled = False
         self.mpv_gl_pending_started_at = time.perf_counter()
@@ -11614,7 +11835,7 @@ class MainWindow(QMainWindow):
                 return
             if int(self.current_frame) != frame_i:
                 return
-            actual = self.mpv_gl_frame_from_time()
+            actual = self.mpv_gl_frame_from_time(nearest=True)
             if (
                 actual is not None
                 and abs(int(actual) - int(frame_i)) <= self.mpv_gl_seek_tolerance()
@@ -11639,17 +11860,49 @@ class MainWindow(QMainWindow):
         if not self.mpv_gl_playback_enabled() or not self.mpv_available or self.mpv_gl_renderer is None:
             self.clear_mpv_gl_pending_seek()
             return
-        actual = self.mpv_gl_frame_from_time()
+        actual = self.mpv_gl_frame_from_time(nearest=True)
         ready = actual is not None and abs(int(actual) - int(frame_i)) <= self.mpv_gl_seek_tolerance()
         expired = self.mpv_gl_seek_deadline > 0 and time.perf_counter() >= self.mpv_gl_seek_deadline
         if ready:
             self.finish_mpv_gl_pending_seek(actual)
             return
+        elapsed = (
+            max(0.0, time.perf_counter() - float(self.mpv_gl_pending_started_at))
+            if self.mpv_gl_pending_started_at > 0
+            else 0.0
+        )
+        if (
+            actual is not None
+            and abs(int(actual) - int(frame_i)) == 1
+            and self.mpv_gl_seek_frame_corrections < 2
+            and elapsed >= 0.08
+            and (
+                self.mpv_gl_seek_last_correction_at <= 0
+                or time.perf_counter() - self.mpv_gl_seek_last_correction_at >= 0.08
+            )
+        ):
+            # Some files expose an exact-seek boundary where libmpv repeatedly
+            # resolves the requested timestamp to the adjacent frame. A single
+            # decoded-frame correction is more reliable than submitting the
+            # same absolute timestamp again.
+            try:
+                command = (
+                    "frame-step"
+                    if int(actual) < int(frame_i)
+                    else "frame-back-step"
+                )
+                self.mpv_gl_renderer.command(command)
+                self.mpv_gl_seek_frame_corrections += 1
+                self.mpv_gl_seek_last_correction_at = time.perf_counter()
+                self.mpv_gl_seek_deadline = time.perf_counter() + 0.25
+                return
+            except Exception:
+                pass
         if not expired:
             return
         step_seek = bool(self.mpv_gl_pending_is_step)
         retry_key = "playback/mpv_gl_step_retry_count" if step_seek else "playback/mpv_gl_seek_retry_count"
-        retry_default = 0 if step_seek else 3
+        retry_default = 2 if step_seek else 3
         max_retries = max(0, safe_int(self.settings.value(retry_key, str(retry_default)), retry_default) or 0)
         if self.mpv_gl_seek_retries < max_retries:
             self.mpv_gl_seek_retries += 1
@@ -11680,11 +11933,13 @@ class MainWindow(QMainWindow):
             return
         origin = self.mpv_gl_seek_origin_frame
         update_panels = bool(self.mpv_gl_pending_update_panels)
-        fallback = safe_int(actual_frame, None)
+        # Exact paused navigation must never present an adjacent decoded frame
+        # as if it were the requested target. Retain the last complete frame.
+        fallback = safe_int(origin, None)
         if fallback is None:
-            fallback = safe_int(origin, None)
+            fallback = safe_int(getattr(self.canvas, "overlay_frame_id", None), None)
         if fallback is None:
-            fallback = safe_int(getattr(self.canvas, "overlay_frame_id", None), self.current_frame)
+            fallback = safe_int(actual_frame, self.current_frame)
         fallback = max(1, min(int(fallback or 1), self.session.max_frame))
         self.clear_mpv_gl_pending_seek(clear_queued=True, release_repaint=False)
         self.commit_mpv_gl_frame(
@@ -11693,7 +11948,7 @@ class MainWindow(QMainWindow):
             source="seek-timeout",
         )
         self.statusBar().showMessage(
-            f"{message}; retained actual frame {fallback}.",
+            f"{message}; retained complete frame {fallback}.",
             6000,
         )
 
@@ -11997,17 +12252,19 @@ class MainWindow(QMainWindow):
         self.manual_points_by_frame = {}
         self.manual_match_df = pd.DataFrame()
         self.manual_summary_df = pd.DataFrame()
+        self.manual_binding_model.clear()
         self.clear_manual_match_preview_index()
         self.manual_match_overrides = {}
+        self.manual_match_enabled = False
         self.manual_match_preview_active = False
         self._manual_match_source_revision = -1
-        self.match_run_btn.setChecked(False)
+        if hasattr(self, "manual_show_matches_check"):
+            self.manual_show_matches_check.setChecked(True)
         self.match_confirm_btn.setChecked(False)
         self.active_manual_track_name = None
         self.active_manual_frame = None
         self.selected_manual_keys = set()
         self.selected_manual_whole_track_names = set()
-        self._manual_merge_toggle_snapshot = None
         self._manual_rows_cache_key = None
         self._manual_rows_cache = pd.DataFrame()
         if hasattr(self, "match_summary_label"):
@@ -13366,14 +13623,212 @@ class MainWindow(QMainWindow):
     def sync_manual_match_button_state(self) -> None:
         if not hasattr(self, "match_run_btn"):
             return
-        merged = bool(getattr(self.session, "manual_merge_applied", False))
         busy = self.manual_worker_running()
-        preview = bool(self.manual_match_preview_active)
         has_match = not self.manual_match_df.empty
-        self.match_run_btn.setChecked(bool(merged or preview))
-        self.match_run_btn.setEnabled(bool(self.manual_bundle is not None and not merged and not busy))
-        self.match_confirm_btn.setChecked(merged)
-        self.match_confirm_btn.setEnabled(bool(merged or (preview and has_match and not busy)))
+        self.sync_finalize_track_combo()
+        track_name = self.current_finalize_track_name()
+        locked = bool(
+            track_name
+            and self.manual_binding_model.is_track_finalized(track_name)
+        )
+        modified = bool(
+            track_name
+            and self.manual_binding_model.is_track_modified(track_name)
+        )
+        alignment_locked = bool(self.manual_binding_model.finalized_tracks)
+        self.match_run_btn.blockSignals(True)
+        self.match_run_btn.setChecked(
+            bool(self.manual_match_enabled and has_match)
+        )
+        self.match_run_btn.blockSignals(False)
+        self.match_run_btn.setEnabled(
+            bool(self.manual_bundle is not None and not locked and not busy)
+        )
+        if hasattr(self, "manual_show_matches_check"):
+            self.manual_show_matches_check.setEnabled(
+                bool(self.manual_bundle is not None)
+            )
+        self.match_confirm_btn.setChecked(locked)
+        self.match_confirm_btn.setText(
+            "Recheck" if modified else ("Finalized" if locked else "Finalize")
+        )
+        self.match_confirm_btn.setEnabled(
+            bool(track_name and ((locked and modified) or (not locked and has_match and not busy)))
+        )
+        if hasattr(self, "match_reopen_btn"):
+            self.match_reopen_btn.setEnabled(bool(locked and not busy))
+        names = self.manual_track_names()
+        finalized_count = sum(
+            self.manual_binding_model.is_track_finalized(name) for name in names
+        )
+        if names and finalized_count == len(names):
+            self.match_binding_label.setText("All tracks finalized")
+        else:
+            self.match_binding_label.setText(
+                "Binding: automatic nearest-box path matching plus editable "
+                "frame/range overrides"
+            )
+
+        for widget in [
+            self.bind_frame_btn,
+            self.reject_manual_btn,
+            self.unbind_manual_btn,
+            self.ignore_manual_btn,
+            self.match_position_source_combo,
+            self.match_transition_frames_spin,
+        ]:
+            widget.setEnabled(not locked and not busy)
+        for widget in [
+            self.match_capture_spin,
+            self.match_trk_capture_spin,
+            self.match_trk_first_spin,
+            self.match_trk_last_spin,
+            self.match_trk_fps_spin,
+            self.match_trk_reverse_check,
+            self.match_dx_spin,
+            self.match_dy_spin,
+            self.match_shift_spin,
+            self.match_sync_boutlist_btn,
+            self.match_reprepare_btn,
+            self.match_apply_offset_btn,
+        ]:
+            widget.setEnabled(not alignment_locked and not busy)
+            if alignment_locked:
+                widget.setToolTip(
+                    "Alignment is shared by all manual tracks. Reopen every "
+                    "finalized track before changing it."
+                )
+            else:
+                widget.setToolTip("")
+        self.update_match_binding_action_state()
+
+    def manual_track_names(self) -> list[str]:
+        names: set[str] = set()
+        rows = self.manual_track_rows()
+        if not rows.empty and "manual_track_name" in rows.columns:
+            names.update(
+                str(value).strip()
+                for value in rows["manual_track_name"].dropna().tolist()
+                if str(value).strip()
+            )
+        if self.manual_bundle is not None:
+            for track in self.manual_bundle.tracks:
+                if track.empty or "manual_track_name" not in track.columns:
+                    continue
+                names.update(
+                    str(value).strip()
+                    for value in track["manual_track_name"].dropna().tolist()
+                    if str(value).strip()
+                )
+        candidates = self.manual_binding_model.candidates
+        if not candidates.empty and "manual_track_name" in candidates.columns:
+            names.update(
+                str(value).strip()
+                for value in candidates["manual_track_name"].dropna().tolist()
+                if str(value).strip()
+            )
+        names.update(
+            str(value).strip()
+            for value in self.manual_binding_model.final_id_by_manual
+            if str(value).strip()
+        )
+        names.update(
+            str(value).strip()
+            for value in self.manual_binding_model.finalized_tracks
+            if str(value).strip()
+        )
+        return sorted(names)
+
+    def current_finalize_track_name(self) -> str:
+        if hasattr(self, "match_finalize_track_combo"):
+            value = self.match_finalize_track_combo.currentText().strip()
+            if value:
+                return value
+        return str(self.active_manual_track_name or "").strip()
+
+    def sync_finalize_track_combo(self, preferred: str | None = None) -> None:
+        if not hasattr(self, "match_finalize_track_combo"):
+            return
+        combo = self.match_finalize_track_combo
+        names = self.manual_track_names()
+        target = str(
+            preferred or self.active_manual_track_name or combo.currentText() or ""
+        ).strip()
+        combo.blockSignals(True)
+        try:
+            existing = [combo.itemText(index) for index in range(combo.count())]
+            if existing != names:
+                combo.clear()
+                combo.addItems(names)
+            if target in names:
+                combo.setCurrentText(target)
+            elif names and combo.currentIndex() < 0:
+                combo.setCurrentIndex(0)
+        finally:
+            combo.blockSignals(False)
+
+    def finalize_track_combo_changed(self, track_name: str) -> None:
+        started_loading = int(getattr(self, "_loading_depth", 0)) == 0
+        if started_loading:
+            self.begin_loading("Selecting manual track...")
+            QApplication.processEvents()
+        try:
+            self._finalize_track_combo_changed_impl(track_name)
+        finally:
+            if started_loading:
+                self.end_loading()
+
+    def _finalize_track_combo_changed_impl(self, track_name: str) -> None:
+        name = str(track_name).strip()
+        if not name or name == str(self.active_manual_track_name or ""):
+            self.sync_manual_match_button_state()
+            return
+        rows = self.manual_track_rows(name)
+        self.active_manual_track_name = name
+        self.selected_track_ids = set()
+        self.selected_uids = set()
+        self.active_track_id = None
+        self.active_uid = None
+        self.selected_manual_keys = self.manual_keys_for_names({name})
+        self.selected_manual_whole_track_names = {name}
+        frames = (
+            pd.to_numeric(rows.get("manual_frame_aligned"), errors="coerce")
+            .dropna()
+            .round()
+            .astype(int)
+            .tolist()
+            if not rows.empty
+            else []
+        )
+        target = self.nearest_frame_value(frames, self.current_frame)
+        self.active_manual_frame = int(target) if target is not None else None
+        self.selection_indicator_prefer_manual = True
+        self.set_manual_id_edit_text()
+        self.sync_range_after_id_selection()
+        self.update_manual_tables()
+        self.update_slider_marks()
+        if target is not None and int(target) != int(self.current_frame):
+            self.sync_video_to_frame(int(target), update_panels=True)
+        else:
+            self.refresh_display()
+        self.sync_manual_match_button_state()
+
+    def toggle_manual_match_diagnostics(self, checked: bool | None = None) -> None:
+        if self.manual_match_df.empty:
+            self.clear_manual_match_preview_index()
+            return
+        enabled = bool(checked) if checked is not None else not self.manual_match_preview_active
+        self.manual_match_preview_active = enabled
+        if enabled:
+            self.rebuild_manual_match_preview_index(active=True)
+            self.rebuild_consumed_source_preview_index()
+        else:
+            self.clear_manual_match_preview_index()
+            self.consumed_source_preview_rows_by_frame = {}
+        self.invalidate_manual_overlay_caches(refresh=False)
+        self.update_slider_marks()
+        self.refresh_display()
+        self.sync_manual_match_button_state()
 
     def manual_prepare_scale(self, meta: dict[str, Any]) -> float:
         scale = safe_float(meta.get("scale_px_per_cm"), self.session.scale_px_per_cm)
@@ -13403,6 +13858,287 @@ class MainWindow(QMainWindow):
         self.sync_manual_match_button_state()
         self.update_file_panel()
         self.end_loading()
+
+    def manual_match_detection_df(self) -> pd.DataFrame:
+        work = self.session.working_df
+        if work.empty:
+            return work.copy()
+        # Final rows remain eligible only for their owning manual track. The
+        # matcher enforces that ownership and gives a reasonable same-owner
+        # Final row priority over ordinary candidates.
+        return self.manual_binding_model.ensure_working_columns(work)
+
+    def manual_local_match_running(self) -> bool:
+        return (
+            self.manual_local_match_thread is not None
+            and self.manual_local_match_thread.isRunning()
+        )
+
+    def schedule_local_manual_match(
+        self,
+        *,
+        frames: set[int],
+        source_uids: set[str] | None = None,
+        manual_track_names: set[str] | None = None,
+    ) -> None:
+        if (
+            self.manual_bundle is None
+            or self.manual_binding_model.candidates.empty
+            or not frames
+        ):
+            return
+        source_uids = {str(value) for value in (source_uids or set()) if str(value)}
+        candidates = self.manual_binding_model.candidates
+        candidate_frames = pd.to_numeric(
+            candidates.get("manual_frame_aligned"),
+            errors="coerce",
+        ).round().astype("Int64")
+        frame_window = {
+            frame
+            for value in frames
+            for frame in range(
+                max(int(self.session.min_frame or 1), int(value) - 3),
+                min(int(self.session.max_frame or int(value)), int(value) + 3) + 1,
+            )
+        }
+        mask = candidate_frames.isin(sorted(frame_window))
+        if source_uids:
+            mask |= candidates.get(
+                "source_uid",
+                pd.Series("", index=candidates.index),
+            ).fillna("").astype(str).isin(source_uids)
+        requested_names = {
+            str(value).strip()
+            for value in (manual_track_names or set())
+            if str(value).strip()
+        }
+        names = requested_names or {
+            str(value)
+            for value in candidates.loc[mask, "manual_track_name"].dropna().tolist()
+            if str(value).strip()
+        }
+        if not names:
+            alignment = self.current_manual_alignment()
+            for track in self.manual_bundle.tracks:
+                if track.empty:
+                    continue
+                raw_frames = pd.to_numeric(
+                    track.get("manual_frame_in_video"),
+                    errors="coerce",
+                ).round().astype("Int64")
+                if not bool(
+                    (raw_frames + int(alignment.frame_shift)).isin(
+                        sorted(frame_window)
+                    ).any()
+                ):
+                    continue
+                names.update(
+                    str(value).strip()
+                    for value in track.get(
+                        "manual_track_name",
+                        pd.Series("", index=track.index),
+                    ).dropna().tolist()
+                    if str(value).strip()
+                )
+        if not names:
+            return
+        names = {
+            name
+            for name in names
+            if not self.manual_binding_model.is_track_finalized(name)
+        }
+        if not names:
+            return
+        self._manual_local_match_pending_frames.update(frame_window)
+        self._manual_local_match_pending_names.update(names)
+        self._manual_local_match_generation += 1
+        generation = int(self._manual_local_match_generation)
+        QTimer.singleShot(160, lambda value=generation: self.start_local_manual_match(value))
+
+    def start_local_manual_match(self, generation: int) -> None:
+        if generation != self._manual_local_match_generation:
+            return
+        if self.manual_local_match_running() or self.manual_worker_running():
+            QTimer.singleShot(200, lambda value=generation: self.start_local_manual_match(value))
+            return
+        if self.manual_bundle is None:
+            return
+        names = set(self._manual_local_match_pending_names)
+        frames = set(self._manual_local_match_pending_frames)
+        self._manual_local_match_pending_names.clear()
+        self._manual_local_match_pending_frames.clear()
+        if not names or not frames:
+            return
+        if not self._manual_local_match_loading:
+            self.begin_loading("Refreshing Match candidates...")
+            self._manual_local_match_loading = True
+        self._manual_local_match_source_revision = int(self._annotation_revision)
+        self._manual_local_match_start_revisions = (
+            int(generation),
+            int(self.manual_binding_model.candidate_revision),
+            int(self.manual_binding_model.binding_revision),
+        )
+        # A local refresh only needs automatic rows in its small frame window.
+        # Normalising the full annotation table here used to copy a long bout on
+        # the GUI thread after every Edit.
+        source_df = self.session.working_df
+        if source_df.empty:
+            detection_df = source_df.copy()
+        else:
+            source_frames = pd.to_numeric(
+                source_df.get(
+                    "frame",
+                    pd.Series(np.nan, index=source_df.index),
+                ),
+                errors="coerce",
+            ).round().astype("Int64")
+            detection_df = self.manual_binding_model.ensure_working_columns(
+                source_df.loc[source_frames.isin(sorted(frames))].copy()
+            )
+        if not detection_df.empty and "_review_uid" in detection_df.columns:
+            rejected_source_uids = {
+                str(source_uid)
+                for name in names
+                for frame in frames
+                for source_uid in self.manual_binding_model.rejected_for(name, frame)
+                if str(source_uid).strip()
+            }
+            if rejected_source_uids:
+                detection_df = detection_df.loc[
+                    ~detection_df["_review_uid"]
+                    .fillna("")
+                    .astype(str)
+                    .isin(rejected_source_uids)
+                ].copy()
+        if not detection_df.empty and {"frame", "track_id"}.issubset(detection_df.columns):
+            detection_frames = pd.to_numeric(
+                detection_df["frame"], errors="coerce"
+            ).round().astype("Int64")
+            detection_track_ids = pd.to_numeric(
+                detection_df["track_id"], errors="coerce"
+            ).round().astype("Int64")
+            rejected_auto_mask = pd.Series(False, index=detection_df.index)
+            for name in names:
+                for frame in frames:
+                    rejected_auto_ids = self.manual_binding_model.rejected_auto_ids_for(
+                        name,
+                        frame,
+                    )
+                    if rejected_auto_ids:
+                        rejected_auto_mask |= (
+                            detection_frames.eq(int(frame))
+                            & detection_track_ids.isin(sorted(rejected_auto_ids))
+                        )
+            if bool(rejected_auto_mask.any()):
+                detection_df = detection_df.loc[~rejected_auto_mask].copy()
+        worker = ManualLocalMatchWorker(
+            generation,
+            detection_df,
+            self.manual_bundle.tracks,
+            self.current_manual_alignment(),
+            self.manual_prepare_scale(self.manual_metadata),
+            names,
+            frames,
+        )
+        thread = QThread(self)
+        self.manual_local_match_worker = worker
+        self.manual_local_match_thread = thread
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(
+            self.handle_local_manual_match_finished,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.failed.connect(
+            self.handle_local_manual_match_failed,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.finished.connect(thread.quit)
+        worker.failed.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self.cleanup_local_manual_match)
+        thread.start()
+
+    @Slot(int, object, object, object)
+    def handle_local_manual_match_finished(
+        self,
+        generation: int,
+        match_df: pd.DataFrame,
+        names: set[str],
+        frames: set[int],
+    ) -> None:
+        if int(generation) != self._manual_local_match_generation:
+            return
+        expected_revisions = (
+            int(generation),
+            int(self.manual_binding_model.candidate_revision),
+            int(self.manual_binding_model.binding_revision),
+        )
+        if (
+            self._manual_local_match_source_revision != self._annotation_revision
+            or self._manual_local_match_start_revisions != expected_revisions
+        ):
+            # The edit/binding state changed while this worker was running.
+            # Keep the affected scope pending instead of silently leaving stale
+            # candidate rows and mismatched overlays behind.
+            self._manual_local_match_pending_names.update(
+                str(name) for name in names if str(name).strip()
+            )
+            self._manual_local_match_pending_frames.update(
+                int(frame) for frame in frames
+            )
+            self._manual_local_match_generation += 1
+            retry_generation = int(self._manual_local_match_generation)
+            QTimer.singleShot(
+                0,
+                lambda value=retry_generation: self.start_local_manual_match(value),
+            )
+            return
+        match_df = self.apply_manual_match_overrides(match_df)
+        self.manual_match_df = self.manual_binding_model.replace_unbound_candidates(
+            match_df,
+            self.session.working_df,
+            manual_track_names=names,
+            frames=frames,
+        )
+        self._manual_match_source_revision = int(self._annotation_revision)
+        if self.manual_match_preview_active:
+            self.rebuild_manual_match_preview_index(active=True)
+            self.rebuild_consumed_source_preview_index()
+        self.invalidate_manual_overlay_caches(refresh=False)
+        self.update_manual_match_summary()
+        self.update_manual_tables()
+        self.update_slider_marks()
+        self.slider.update()
+        self.refresh_display()
+        self.refresh_manual_binding_audit_dialog()
+        self.statusBar().showMessage(
+            f"Refreshed Match candidates for {len(names)} manual track(s), "
+            f"{len(frames)} nearby frame(s).",
+            4000,
+        )
+
+    @Slot(int, str)
+    def handle_local_manual_match_failed(self, generation: int, message: str) -> None:
+        if int(generation) != self._manual_local_match_generation:
+            return
+        self.statusBar().showMessage(
+            f"Local Match refresh failed; affected candidates remain Stale: {message}",
+            8000,
+        )
+
+    def cleanup_local_manual_match(self) -> None:
+        self.manual_local_match_worker = None
+        self.manual_local_match_thread = None
+        self._manual_local_match_start_revisions = None
+        if self._manual_local_match_pending_frames:
+            generation = int(self._manual_local_match_generation)
+            QTimer.singleShot(0, lambda value=generation: self.start_local_manual_match(value))
+        elif self._manual_local_match_loading:
+            self._manual_local_match_loading = False
+            self.end_loading()
 
     def start_manual_prepare_worker(self, path: Path, meta: dict[str, Any], *, update_alignment: bool, quiet: bool) -> None:
         if self.manual_worker_running():
@@ -13458,9 +14194,15 @@ class MainWindow(QMainWindow):
         self._manual_bundle_metadata_key = self.manual_metadata_key(self.manual_metadata)
         self.manual_match_df = pd.DataFrame()
         self.manual_summary_df = pd.DataFrame()
+        self.manual_binding_model.clear()
+        if not self.session.working_df.empty:
+            self.manual_binding_model.reconcile_working_state(
+                self.session.working_df
+            )
         self.manual_points_by_frame = bundle.manual_points_by_frame
         self.clear_manual_match_preview_index()
         self.manual_match_overrides = {}
+        self.manual_match_enabled = False
         self._manual_match_source_revision = -1
         self.invalidate_manual_overlay_caches(refresh=False)
         if update_alignment:
@@ -13485,9 +14227,12 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "No manual track", "Load a manual track file first.")
             return
         self.begin_loading("Matching manual track...")
+        self._manual_local_match_generation += 1
+        self._manual_local_match_pending_frames.clear()
+        self._manual_local_match_pending_names.clear()
         worker = ManualMatchWorker(
             Path(self.manual_track_path),
-            self.session.working_df.copy(),
+            self.manual_match_detection_df(),
             dict(meta),
             self.manual_prepare_scale(meta),
             float(self.session.fps or 25.0),
@@ -13519,6 +14264,7 @@ class MainWindow(QMainWindow):
         self._manual_match_context = None
         source_revision = int(meta.pop("_source_annotation_revision", -1))
         if source_revision != self._annotation_revision:
+            self.manual_match_enabled = False
             self.statusBar().showMessage(
                 "Match result discarded because annotations changed while matching. Run Preview matches again.",
                 8000,
@@ -13531,19 +14277,63 @@ class MainWindow(QMainWindow):
     @Slot(str)
     def handle_manual_match_failed(self, message: str) -> None:
         self._manual_match_context = None
+        self.manual_match_enabled = False
         self.sync_manual_match_button_state()
         QMessageBox.critical(self, "Manual match failed", str(message))
 
     def finish_manual_match(self, meta: dict[str, Any], bundle: ManualTrackBundle, match_df: pd.DataFrame, points: dict[int, list[dict[str, Any]]]) -> None:
+        show_diagnostics = bool(
+            getattr(self, "manual_show_matches_check", None)
+            and self.manual_show_matches_check.isChecked()
+        )
         match_df = self.extend_manual_matches_over_auto_gaps(match_df)
         match_df = self.apply_manual_match_overrides(match_df)
         self.manual_metadata = dict(meta)
         self.manual_bundle = bundle
         self._manual_bundle_metadata_key = self.manual_metadata_key(meta)
-        self.manual_match_df = match_df
+        # Loading a saved CSV deliberately strips private Binding columns.
+        # Reconcile its restored Final rows before installing fresh candidates,
+        # otherwise the next Bind allocates a duplicate Final ID.
+        self.manual_binding_model.reconcile_working_state(
+            self.session.working_df
+        )
+        if (
+            self.manual_binding_model.transactions
+            and not self.manual_binding_model.candidates.empty
+            and not match_df.empty
+        ):
+            incoming_names = {
+                str(value)
+                for value in match_df.get(
+                    "manual_track_name",
+                    pd.Series(dtype=str),
+                ).dropna().tolist()
+                if str(value).strip()
+            }
+            incoming_frames = {
+                int(value)
+                for value in pd.to_numeric(
+                    match_df.get("manual_frame_aligned"),
+                    errors="coerce",
+                ).dropna().round().astype(int).tolist()
+            }
+            self.manual_match_df = self.manual_binding_model.replace_unbound_candidates(
+                match_df,
+                self.session.working_df,
+                manual_track_names=incoming_names,
+                frames=incoming_frames,
+            )
+        else:
+            self.manual_match_df = self.manual_binding_model.set_candidates(
+                match_df,
+                self.session.working_df,
+            )
         self.manual_summary_df = pd.DataFrame()
         self.manual_points_by_frame = points
-        self.rebuild_manual_match_preview_index(active=True)
+        self.manual_match_enabled = True
+        self.rebuild_manual_match_preview_index(active=show_diagnostics)
+        if show_diagnostics:
+            self.rebuild_consumed_source_preview_index()
         self._manual_match_source_revision = int(self._annotation_revision)
         self.invalidate_manual_overlay_caches(refresh=False)
         self.sync_manual_match_button_state()
@@ -13656,48 +14446,73 @@ class MainWindow(QMainWindow):
     def build_manual_match_preview_index(
         self,
         match_df: pd.DataFrame | None = None,
-    ) -> tuple[set[str], dict[str, str]]:
+    ) -> tuple[set[str], dict[str, str], dict[int, tuple[str, ...]]]:
         match_df = self.manual_match_df if match_df is None else match_df
         if match_df is None or match_df.empty or self.session.working_df.empty:
-            return set(), {}
-        statuses = match_df.get("match_status", pd.Series("", index=match_df.index)).astype(str).str.lower()
-        matched = match_df.loc[statuses.str.startswith("matched")]
-        if matched.empty:
-            return set(), {}
-        positions = pd.to_numeric(
-            matched.get("det_row_id", pd.Series(index=matched.index, dtype=float)),
+            return set(), {}, {}
+        states = match_df.get(
+            "review_state",
+            pd.Series("Candidate", index=match_df.index),
+        ).fillna("Candidate").astype(str)
+        diagnostic = match_df.loc[states.isin(["Candidate", "Stale", "Conflict"])]
+        if diagnostic.empty:
+            return set(), {}, {}
+        working_uids = (
+            self.session.working_df.get("_review_uid", pd.Series(dtype=str))
+            .fillna("")
+            .astype(str)
+        )
+        working_frames = pd.to_numeric(
+            self.session.working_df.get("frame"),
             errors="coerce",
         ).round().astype("Int64")
-        valid = positions.notna() & positions.ge(0) & positions.lt(len(self.session.working_df))
-        if not bool(valid.any()):
-            return set(), {}
-
-        valid_positions = positions.loc[valid].astype(int).to_numpy()
-        valid_rows = matched.loc[valid]
-        work_uids = (
-            self.session.working_df.iloc[valid_positions]
-            .get("_review_uid", pd.Series("", index=range(len(valid_positions))))
-            .fillna("")
-            .astype(str)
-            .tolist()
-        )
-        manual_names = (
-            valid_rows.get("manual_track_name", pd.Series("", index=valid_rows.index))
-            .fillna("")
-            .astype(str)
-            .tolist()
-        )
+        frame_by_uid = {
+            str(uid): int(frame)
+            for uid, frame in zip(working_uids.tolist(), working_frames.tolist())
+            if str(uid).strip() and not pd.isna(frame)
+        }
         uid_set: set[str] = set()
         names_by_uid: dict[str, str] = {}
-        for uid_value, name_value in zip(work_uids, manual_names):
-            uid = str(uid_value).strip()
-            if not uid or uid.lower() == "nan":
+        uids_by_frame: dict[int, set[str]] = {}
+        snapshot = self.manual_binding_model.view_snapshot
+        for _, row in diagnostic.iterrows():
+            uid = str(row.get("source_uid", "")).strip()
+            frame = frame_by_uid.get(uid)
+            if not uid or uid.lower() == "nan" or frame is None:
+                continue
+            name = str(row.get("manual_track_name", "")).strip()
+            aligned_frame = safe_int(row.get("manual_frame_aligned"), frame)
+            state = (
+                snapshot.state(name, int(aligned_frame))
+                if name and aligned_frame is not None
+                else None
+            )
+            row_auto_id = safe_int(row.get("detection_track_id"), None)
+            if (
+                state is None
+                or str(state.review_state).strip()
+                not in {"Candidate", "Stale", "Conflict"}
+                or str(state.mode).strip() != "candidate"
+                or state.candidate_auto_id is None
+                or row_auto_id != int(state.candidate_auto_id)
+                or (
+                    str(state.source_uid).strip()
+                    and str(state.source_uid).strip() != uid
+                )
+            ):
                 continue
             uid_set.add(uid)
-            name = str(name_value).strip()
+            uids_by_frame.setdefault(int(frame), set()).add(uid)
             if name and (uid not in names_by_uid or name < names_by_uid[uid]):
                 names_by_uid[uid] = name
-        return uid_set, names_by_uid
+        return (
+            uid_set,
+            names_by_uid,
+            {
+                int(frame): tuple(sorted(values))
+                for frame, values in uids_by_frame.items()
+            },
+        )
 
     def rebuild_manual_match_preview_index(self, *, active: bool | None = None) -> None:
         if active is not None:
@@ -13705,13 +14520,19 @@ class MainWindow(QMainWindow):
         if not self.manual_match_preview_active:
             self.clear_manual_match_preview_index()
             return
-        uids, names_by_uid = self.build_manual_match_preview_index(self.manual_match_df)
+        uids, names_by_uid, uids_by_frame = self.build_manual_match_preview_index(
+            self.manual_match_df
+        )
         self._manual_match_name_by_uid_cache = names_by_uid
         self.manual_match_preview_uids = uids
+        self._manual_match_preview_uids_by_frame = uids_by_frame
+        self._manual_match_preview_revision += 1
 
     def clear_manual_match_preview_index(self) -> None:
         self.manual_match_preview_uids = set()
         self._manual_match_name_by_uid_cache = {}
+        self._manual_match_preview_uids_by_frame = {}
+        self._manual_match_preview_revision += 1
         self.manual_match_preview_active = False
 
     def manual_match_uid_set(self, match_df: pd.DataFrame | None = None) -> set[str]:
@@ -13720,11 +14541,33 @@ class MainWindow(QMainWindow):
     def manual_match_name_by_uid(self, match_df: pd.DataFrame | None = None) -> dict[str, str]:
         return self.build_manual_match_preview_index(match_df)[1]
 
+    def toggle_manual_match_run(self, checked: bool) -> None:
+        """Toggle Match display without discarding reviewed binding decisions."""
+        if bool(checked):
+            self.manual_match_enabled = True
+            self.run_manual_match_preview()
+            return
+        self.manual_match_enabled = False
+        self.clear_manual_match_preview_index()
+        self.consumed_source_preview_rows_by_frame = {}
+        self.invalidate_manual_overlay_caches(refresh=False)
+        self.sync_manual_match_button_state()
+        self.update_manual_match_summary()
+        self.update_manual_tables()
+        self.update_slider_marks()
+        self.slider.update()
+        self.refresh_display()
+        self.schedule_recovery_snapshot("manual-match-disabled")
+
     def run_manual_match_preview(self, *, record_undo: bool = True) -> None:
         if self.manual_bundle is None:
+            self.manual_match_enabled = False
+            self.sync_manual_match_button_state()
             QMessageBox.information(self, "No manual track", "Load a manual track file first.")
             return
         if self.manual_track_path is None or self.session.working_df.empty:
+            self.manual_match_enabled = False
+            self.sync_manual_match_button_state()
             return
         meta = dict(self.session.metadata)
         meta.update(self.manual_metadata)
@@ -13745,28 +14588,11 @@ class MainWindow(QMainWindow):
         self.start_manual_match_worker(meta, alignment, bundle=bundle)
 
     def toggle_manual_match_preview(self) -> None:
-        if self.manual_match_preview_active:
-            self.clear_manual_match_preview(preserve_binding=True)
-            return
-        if not self.manual_match_df.empty and self._manual_match_source_revision == self._annotation_revision:
-            self.manual_match_df = self.apply_manual_match_overrides(self.manual_match_df)
-            self.rebuild_manual_match_preview_index(active=True)
-            self.sync_manual_match_button_state()
-            self.update_manual_tables()
-            self.update_slider_marks()
-            self.slider.update()
-            self.refresh_display()
-            return
-        if not self.manual_match_df.empty:
-            # Detection-row ids and review UIDs are positional match inputs.
-            # Recompute them after any annotation edit while preserving the
-            # user's frame-level Bind/Unbind/Ignore overrides.
-            self.manual_match_df = pd.DataFrame()
-            self.clear_manual_match_preview_index()
-        self.run_manual_match_preview()
+        self.toggle_manual_match_diagnostics()
 
     def clear_manual_match_preview(self, *, preserve_binding: bool = True) -> None:
         self.push_manual_undo()
+        self.manual_match_enabled = False
         self.clear_manual_match_preview_index()
         self.manual_match_preview_active = False
         if not preserve_binding:
@@ -13779,31 +14605,35 @@ class MainWindow(QMainWindow):
         self.slider.update()
         self.refresh_display()
 
-    def capture_manual_merge_original_rows(self) -> None:
-        self.manual_merge_original_rows_by_frame = {}
-        if self.manual_match_df.empty or self.session.working_df.empty:
+    def rebuild_consumed_source_preview_index(self) -> None:
+        """Expose consumed source snapshots only in the optional diagnostic layer."""
+        self.consumed_source_preview_rows_by_frame = {}
+        consumed = self.manual_binding_model.consumed_sources
+        if consumed.empty:
             return
-        matched = self.manual_match_df[
-            self.manual_match_df.get("match_status", pd.Series(dtype=str)).astype(str).str.lower().str.startswith("matched")
-        ]
-        seen: set[tuple[int, str]] = set()
-        for det_row_id in pd.to_numeric(matched.get("det_row_id", pd.Series(dtype=float)), errors="coerce").dropna().astype(int):
-            if det_row_id < 0 or det_row_id >= len(self.session.working_df):
-                continue
-            row = self.session.working_df.iloc[int(det_row_id)].to_dict()
+        for _, source in consumed.iterrows():
+            row = source.drop(
+                labels=[
+                    "_consumed_transaction_id",
+                    "_consumed_manual_track",
+                    "_consumed_frame",
+                ],
+                errors="ignore",
+            ).to_dict()
             frame = safe_int(row.get("frame"), None)
             if frame is None:
                 continue
-            uid = str(row.get("_review_uid", f"row-{det_row_id}"))
-            key = (int(frame), uid)
-            if key in seen:
-                continue
-            seen.add(key)
-            row["_review_uid"] = f"merge-original:{uid}"
+            source_uid = str(row.get("_review_uid", "")).strip()
+            row["_review_uid"] = (
+                f"consumed:{source_uid or len(self.consumed_source_preview_rows_by_frame)}"
+            )
             row["merge_original_preview"] = True
             row["is_first_frame"] = False
             row["is_last_frame"] = False
-            self.manual_merge_original_rows_by_frame.setdefault(int(frame), []).append(row)
+            self.consumed_source_preview_rows_by_frame.setdefault(
+                int(frame),
+                [],
+            ).append(row)
 
     def apply_manual_match_overrides(self, match_df: pd.DataFrame) -> pd.DataFrame:
         if match_df.empty or not self.manual_match_overrides:
@@ -13812,53 +14642,11 @@ class MainWindow(QMainWindow):
         for (track_name, frame), override in self.manual_match_overrides.items():
             mask = out["manual_track_name"].astype(str).eq(str(track_name)) & pd.to_numeric(out["manual_frame_aligned"], errors="coerce").round().astype("Int64").eq(int(frame)).fillna(False)
             if not mask.any():
-                template_rows = out[out["manual_track_name"].astype(str).eq(str(track_name))]
-                if template_rows.empty:
-                    continue
-                synthetic = template_rows.iloc[0].to_dict()
-                synthetic.update({
-                    "manual_frame_aligned": int(frame),
-                    "manual_frame_in_video": math.nan,
-                    "manual_source_frame": math.nan,
-                    "point_order": math.nan,
-                    "manual_x_aligned_px": math.nan,
-                    "manual_y_aligned_px": math.nan,
-                    "det_row_id": math.nan,
-                    "detection_track_id": math.nan,
-                    "detection_raw_track_id": math.nan,
-                    "matched_detection_class": "",
-                    "match_status": "manual_fill",
-                })
-                out = pd.concat([out, pd.DataFrame([synthetic])], ignore_index=True, sort=False)
-                mask = out["manual_track_name"].astype(str).eq(str(track_name)) & pd.to_numeric(out["manual_frame_aligned"], errors="coerce").round().astype("Int64").eq(int(frame)).fillna(False)
+                continue
             if "position_source_policy" in override:
                 out.loc[mask, "position_source_policy"] = str(override.get("position_source_policy", "auto")).strip().lower()
             if "transition_frames" in override:
                 out.loc[mask, "transition_frames"] = max(0, safe_int(override.get("transition_frames"), 3) or 0)
-            if not mask.any():
-                continue
-            action = str(override.get("action", "")).strip()
-            if action == "bind":
-                uid = str(override.get("uid", ""))
-                row = self.session.row_by_uid(uid)
-                if row is None:
-                    continue
-                idx = safe_int(row.name, None)
-                out.loc[mask, "det_row_id"] = idx
-                out.loc[mask, "detection_track_id"] = safe_float(row.get("track_id"), math.nan)
-                out.loc[mask, "detection_raw_track_id"] = safe_float(row.get("raw_track_id"), math.nan)
-                out.loc[mask, "matched_confidence"] = row.get("confidence")
-                out.loc[mask, "matched_detection_class"] = str(row.get("class", ""))
-                out.loc[mask, "matched_frame"] = safe_int(row.get("frame"), int(frame))
-                out.loc[mask, "matched_x_px"] = safe_float(row.get("x"), math.nan)
-                out.loc[mask, "matched_y_px"] = safe_float(row.get("y"), math.nan)
-                out.loc[mask, "match_status"] = "matched_manual_override"
-                out.loc[mask, "candidate_count"] = 1
-                out.loc[mask, "candidate_score"] = 0.0
-            elif action in {"manual_fill", "manual_ignore"}:
-                out.loc[mask, ["det_row_id", "detection_track_id", "detection_raw_track_id", "matched_confidence", "matched_x_px", "matched_y_px"]] = np.nan
-                out.loc[mask, "matched_detection_class"] = ""
-                out.loc[mask, "match_status"] = action
         return out
 
     def selected_manual_key(self) -> tuple[str, int] | None:
@@ -13867,10 +14655,9 @@ class MainWindow(QMainWindow):
         return None
 
     def current_manual_binding_track_name(self) -> str | None:
-        if hasattr(self, "match_bind_ids_edit"):
-            names = sorted(self.parse_manual_id_text(self.match_bind_ids_edit.text()))
-            if len(names) == 1:
-                return str(names[0])
+        if hasattr(self, "match_finalize_track_combo"):
+            name = self.match_finalize_track_combo.currentText().strip()
+            return name or None
         if self.active_manual_track_name:
             return str(self.active_manual_track_name)
         names = self.selected_manual_names()
@@ -13881,10 +14668,6 @@ class MainWindow(QMainWindow):
             ids = sorted(self.parse_id_text(self.match_bind_ids_edit.text()) & self.all_track_ids())
             if len(ids) == 1:
                 return int(ids[0])
-        if self.active_track_id is not None:
-            return int(self.active_track_id)
-        if self.selected_track_ids:
-            return int(sorted(self.selected_track_ids)[0])
         return None
 
     def manual_binding_keys_from_range(self, track_name: str | None = None) -> list[tuple[str, int]]:
@@ -13930,6 +14713,226 @@ class MainWindow(QMainWindow):
             for index in indices
             if (segment := self.binding_segment_for_table_row(index)) is not None
         ]
+
+    @staticmethod
+    def binding_action_request_from_segment(
+        segment: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        name = str(segment.get("manual_track_name", "")).strip()
+        if not name:
+            return None
+        frames = {
+            int(value)
+            for value in segment.get("frames", [])
+            if safe_int(value, None) is not None
+        }
+        if not frames:
+            frames = {
+                int(frame)
+                for start, end in segment.get("frame_ranges", [])
+                for frame in range(int(start), int(end) + 1)
+            }
+        if not frames:
+            return None
+        return {
+            "manual_track_name": name,
+            "auto_track_id": safe_int(segment.get("matched_auto_id"), None),
+            "frames": tuple(sorted(frames)),
+        }
+
+    def pending_binding_action_requests(self) -> list[dict[str, Any]]:
+        override = getattr(self, "_binding_action_requests_override", None)
+        if override is not None:
+            return self.coalesce_binding_action_requests(
+                [dict(value) for value in override]
+            )
+        if bool(getattr(self, "_binding_table_action_source_active", False)):
+            return self.coalesce_binding_action_requests(
+                [
+                    dict(value)
+                    for value in getattr(
+                        self,
+                        "_binding_table_action_requests",
+                        [],
+                    )
+                ]
+            )
+        return self.binding_action_requests_from_fields()
+
+    def binding_action_requests_from_fields(self) -> list[dict[str, Any]]:
+        """Build Binding actions only from the visible involved fields.
+
+        Binding-table selection is allowed to populate these fields, but it is
+        never a second hidden input once the user edits them.
+        """
+        if not hasattr(self, "match_bind_ids_edit"):
+            return []
+        track_name = self.current_manual_binding_track_name()
+        if not track_name:
+            return []
+        frame = int(self.active_manual_frame or self.current_frame)
+        range_text = (
+            self.match_bind_range_edit.text().strip()
+            if hasattr(self, "match_bind_range_edit")
+            else ""
+        )
+        if range_text:
+            try:
+                ranges = parse_frame_ranges(
+                    range_text,
+                    min_frame=int(self.session.min_frame or 1),
+                    max_frame=int(self.session.max_frame or max(1, frame)),
+                    default_start=frame,
+                    default_end=frame,
+                )
+            except ValueError:
+                return []
+            frames = sorted(
+                {
+                    int(value)
+                    for start, end in ranges
+                    for value in range(int(start), int(end) + 1)
+                }
+            )
+        else:
+            frames = [frame]
+        if not frames:
+            return []
+
+        # The involved field is the authoritative operation input. Do not
+        # silently discard an ID merely because an adjacent Bind consumed its
+        # current rows or an Edit is still rebuilding the local candidate
+        # snapshot. ManualBindingModel performs the frame/class validation.
+        auto_ids = sorted(
+            self.parse_id_text(self.match_bind_ids_edit.text().strip())
+        )
+        if len(auto_ids) <= 1:
+            return [
+                {
+                    "manual_track_name": track_name,
+                    "auto_track_id": int(auto_ids[0]) if auto_ids else None,
+                    "frames": tuple(frames),
+                }
+            ]
+
+        # Multiple table rows may populate multiple automatic IDs and a union
+        # of ranges. Partition that visible range using the authoritative
+        # per-frame candidate state instead of consulting table selection.
+        allowed = {int(value) for value in auto_ids}
+        grouped: dict[int | None, set[int]] = {}
+        for requested_frame in frames:
+            state = self.manual_binding_model.view_snapshot.state(
+                track_name,
+                int(requested_frame),
+            )
+            candidate_id = (
+                safe_int(state.candidate_auto_id, None)
+                if state is not None
+                else None
+            )
+            key = int(candidate_id) if candidate_id in allowed else None
+            grouped.setdefault(key, set()).add(int(requested_frame))
+        return self.coalesce_binding_action_requests(
+            [
+                {
+                    "manual_track_name": track_name,
+                    "auto_track_id": auto_id,
+                    "frames": tuple(sorted(grouped_frames)),
+                }
+                for auto_id, grouped_frames in grouped.items()
+                if grouped_frames
+            ]
+        )
+
+    @staticmethod
+    def coalesce_binding_action_requests(
+        requests: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Combine table rows that perform the same operation into one model call."""
+        grouped: dict[tuple[str, int | None], set[int]] = {}
+        order: list[tuple[str, int | None]] = []
+        for request in requests:
+            name = str(request.get("manual_track_name", "")).strip()
+            auto_id = safe_int(request.get("auto_track_id"), None)
+            if not name:
+                continue
+            key = (name, auto_id)
+            if key not in grouped:
+                grouped[key] = set()
+                order.append(key)
+            grouped[key].update(
+                int(value)
+                for value in request.get("frames", ())
+                if safe_int(value, None) is not None
+            )
+        return [
+            {
+                "manual_track_name": name,
+                "auto_track_id": auto_id,
+                "frames": tuple(sorted(grouped[(name, auto_id)])),
+            }
+            for name, auto_id in order
+            if grouped[(name, auto_id)]
+        ]
+
+    def apply_binding_action_request_fields(
+        self,
+        request: dict[str, Any],
+    ) -> None:
+        name = str(request.get("manual_track_name", "")).strip()
+        auto_id = safe_int(request.get("auto_track_id"), None)
+        frames = {
+            int(value)
+            for value in request.get("frames", ())
+            if safe_int(value, None) is not None
+        }
+        if name and hasattr(self, "match_finalize_track_combo"):
+            combo = self.match_finalize_track_combo
+            combo.blockSignals(True)
+            try:
+                if combo.findText(name) < 0:
+                    combo.addItem(name)
+                combo.setCurrentText(name)
+            finally:
+                combo.blockSignals(False)
+        self.set_match_binding_fields_exact(
+            {int(auto_id)} if auto_id is not None else set(),
+            {name} if name else set(),
+            frames,
+        )
+
+    def confirm_binding_action_batch(
+        self,
+        action_label: str,
+        requests: list[dict[str, Any]],
+    ) -> bool:
+        lines = []
+        for request in requests:
+            name = str(request.get("manual_track_name", "")).strip()
+            auto_id = safe_int(request.get("auto_track_id"), None)
+            frames = sorted(
+                int(value)
+                for value in request.get("frames", ())
+                if safe_int(value, None) is not None
+            )
+            target = (
+                f"automatic ID {display_track_id(auto_id)}"
+                if auto_id is not None
+                else "Manual-only"
+            )
+            lines.append(
+                f"{name} -> {target}, frames {ranges_to_text(contiguous_ranges(frames))}"
+            )
+        answer = QMessageBox.question(
+            self,
+            f"Confirm {action_label}",
+            (
+                f"Apply {action_label} to {len(requests)} selected row(s)?\n\n"
+                + "\n".join(lines[:20])
+                + ("\n..." if len(lines) > 20 else "")
+            ),
+        )
+        return answer == QMessageBox.StandardButton.Yes
 
     def update_match_position_controls_from_binding_selection(self) -> None:
         if not hasattr(self, "match_position_source_combo"):
@@ -14006,56 +15009,90 @@ class MainWindow(QMainWindow):
         self.refresh_display()
 
     def match_binding_request(self) -> tuple[int | None, str | None, list[int]]:
-        if not hasattr(self, "match_bind_ids_edit"):
-            return None, None, []
-        text = self.match_bind_ids_edit.text().strip()
-        auto_ids = sorted(self.parse_id_text(text) & self.all_track_ids())
-        manual_names = sorted(self.parse_manual_id_text(text))
-        if len(auto_ids) != 1 or len(manual_names) != 1:
-            return None, None, []
-        track_name = str(manual_names[0])
-        frame = int(self.active_manual_frame or self.current_frame)
-        range_text = self.match_bind_range_edit.text().strip() if hasattr(self, "match_bind_range_edit") else ""
-        if not range_text:
-            return int(auto_ids[0]), track_name, [frame]
-        try:
-            ranges = parse_frame_ranges(
-                range_text,
-                min_frame=int(self.session.min_frame or 1),
-                max_frame=int(self.session.max_frame or max(1, frame)),
-                default_start=frame,
-                default_end=frame,
+        override = getattr(self, "_binding_action_requests_override", None)
+        if override:
+            request = dict(override[0])
+            return (
+                safe_int(request.get("auto_track_id"), None),
+                str(request.get("manual_track_name", "")).strip() or None,
+                sorted(
+                    {
+                        int(value)
+                        for value in request.get("frames", ())
+                        if safe_int(value, None) is not None
+                    }
+                ),
             )
-        except ValueError:
-            return int(auto_ids[0]), track_name, []
-        frames = [value for start, end in ranges for value in range(int(start), int(end) + 1)]
-        return int(auto_ids[0]), track_name, sorted(set(frames))
+        requests = self.binding_action_requests_from_fields()
+        if len(requests) != 1:
+            return None, self.current_manual_binding_track_name() or None, []
+        request = requests[0]
+        return (
+            safe_int(request.get("auto_track_id"), None),
+            str(request.get("manual_track_name", "")).strip() or None,
+            sorted(
+                {
+                    int(value)
+                    for value in request.get("frames", ())
+                    if safe_int(value, None) is not None
+                }
+            ),
+        )
 
     def update_match_binding_action_state(self, *_args) -> None:
         if not hasattr(self, "bind_frame_btn"):
             return
-        auto_id, track_name, frames = self.match_binding_request()
-        fully_bound = False
-        any_bound = False
-        if track_name and frames and not self.manual_match_df.empty:
-            frame_values = pd.to_numeric(self.manual_match_df.get("manual_frame_aligned"), errors="coerce").round().astype("Int64")
-            track_mask = self.manual_match_df.get("manual_track_name", pd.Series("", index=self.manual_match_df.index)).astype(str).eq(track_name)
-            subset = self.manual_match_df.loc[track_mask & frame_values.isin(frames)].copy()
-            if not subset.empty:
-                subset_frames = pd.to_numeric(subset.get("manual_frame_aligned"), errors="coerce").dropna().round().astype(int)
-                statuses = subset.get("match_status", pd.Series("", index=subset.index)).astype(str).str.lower()
-                matched_mask = statuses.str.startswith("matched")
-                matched_ids = pd.to_numeric(subset.get("detection_track_id"), errors="coerce").round().astype("Int64")
-                if auto_id is not None:
-                    pair_mask = matched_mask & matched_ids.eq(int(auto_id))
-                    any_bound = bool(pair_mask.any())
-                    pair_frames = set(subset_frames.loc[pair_mask].tolist())
-                    fully_bound = set(frames).issubset(pair_frames)
-        self.bind_frame_btn.blockSignals(True)
-        self.bind_frame_btn.setChecked(bool(fully_bound))
-        self.bind_frame_btn.blockSignals(False)
-        self.bind_frame_btn.setEnabled(bool(auto_id is not None and track_name and frames))
-        self.unbind_manual_btn.setEnabled(bool(any_bound))
+        # These commands deliberately remain available. Applicability is
+        # evaluated per selected Binding row by the action itself, which lets a
+        # mixed multi-row request process valid rows and report skipped rows
+        # instead of trapping the user behind stale inferred button state.
+        requests = self.pending_binding_action_requests()
+        states = [
+            self.manual_binding_model.view_snapshot.state(
+                str(request.get("manual_track_name", "")),
+                int(frame),
+            )
+            for request in requests
+            for frame in request.get("frames", ())
+        ]
+        states = [state for state in states if state is not None]
+        if not states:
+            _auto_id, track_name, frames = self.match_binding_request()
+            states = [
+                self.manual_binding_model.view_snapshot.state(
+                    str(track_name),
+                    int(frame),
+                )
+                for frame in frames
+                if track_name
+            ]
+            states = [state for state in states if state is not None]
+        self.ignore_manual_btn.setText(
+            "Restore"
+            if states and all(state.ignored for state in states)
+            else "Ignore"
+        )
+        for widget in (
+            self.bind_frame_btn,
+            self.reject_manual_btn,
+            self.unbind_manual_btn,
+            self.ignore_manual_btn,
+        ):
+            widget.setEnabled(True)
+
+    def toggle_manual_ignore_state(self) -> None:
+        requests = self.pending_binding_action_requests()
+        states = [
+            self.manual_binding_model.view_snapshot.state(
+                str(request.get("manual_track_name", "")),
+                int(frame),
+            )
+            for request in requests
+            for frame in request.get("frames", ())
+        ]
+        states = [state for state in states if state is not None]
+        action = "restore" if states and all(state.ignored for state in states) else "ignore"
+        self.update_manual_binding_state(action)
 
     def confirm_manual_binding_action(
         self,
@@ -14081,23 +15118,425 @@ class MainWindow(QMainWindow):
         )
         return QMessageBox.question(self, "Confirm manual binding", message) == QMessageBox.StandardButton.Yes
 
-    def bind_selected_manual_to_active_auto(self, *, segment: bool) -> None:
+    @staticmethod
+    def binding_delta_from_frames(
+        before: pd.DataFrame,
+        after: pd.DataFrame,
+    ) -> tuple[list[str], list[dict[str, Any]]]:
+        before_uids = set(before.get("_review_uid", pd.Series(dtype=str)).fillna("").astype(str))
+        after_uids = set(after.get("_review_uid", pd.Series(dtype=str)).fillna("").astype(str))
+        remove_uids = sorted(before_uids - after_uids)
+        add_rows = (
+            after.loc[after["_review_uid"].astype(str).isin(after_uids - before_uids)]
+            .to_dict("records")
+            if "_review_uid" in after.columns
+            else []
+        )
+        return remove_uids, add_rows
+
+    def commit_binding_dataframe(
+        self,
+        before: pd.DataFrame,
+        after: pd.DataFrame,
+        *,
+        note: str,
+    ) -> bool:
+        remove_uids, add_rows = self.binding_delta_from_frames(before, after)
+        if not remove_uids and not add_rows:
+            return False
+        self.session.add_command(
+            EditCommand(
+                "binding_delta",
+                {
+                    "remove_uids": remove_uids,
+                    "add_rows": add_rows,
+                },
+                note=note,
+            )
+        )
+        self._annotation_revision += 1
+        self._manual_match_source_revision = int(self._annotation_revision)
+        if bool(getattr(self, "_binding_ui_refresh_deferred", False)):
+            self._binding_ui_refresh_pending = True
+            self._binding_ui_refresh_annotations_changed = True
+            return True
+        self.refresh_manual_binding_views(
+            "manual-binding",
+            annotations_changed=True,
+        )
+        return True
+
+    def refresh_manual_binding_views(
+        self,
+        recovery_reason: str,
+        *,
+        annotations_changed: bool = False,
+    ) -> None:
+        """Refresh binding-dependent views once after one or more model changes."""
+        self.manual_binding_model.reconcile_working_state(
+            self.session.working_df
+        )
+        self.manual_match_df = self.manual_binding_model.candidates.copy()
+        self._binding_segments_cache.clear()
+        if self.manual_match_preview_active:
+            self.rebuild_manual_match_preview_index(active=True)
+            self.rebuild_consumed_source_preview_index()
+        self.invalidate_manual_overlay_caches(refresh=False)
+        if annotations_changed:
+            self.refresh_bounds()
+            self.update_frame_table()
+        self.update_manual_match_summary()
+        # Binding actions do not change the manual source tracks. Rebuilding
+        # their all-track summary on every Bind/Unbind is quadratic on long
+        # bouts and needlessly stalls the UI. Refresh only Binding consumers.
+        self.update_manual_frame_table()
+        self.update_manual_binding_table()
+        self.update_slider_marks()
+        self.slider.update()
+        self.update_selected_info()
+        self.refresh_display()
+        self.schedule_recovery_snapshot(str(recovery_reason))
+        self.refresh_manual_binding_audit_dialog()
+        self._binding_ui_refresh_pending = False
+        self._binding_ui_refresh_annotations_changed = False
+
+    def refresh_manual_binding_table_now(self) -> None:
+        """Manually reconcile and redraw Binding consumers without rematching."""
+        if self.manual_bundle is None:
+            return
+        self.begin_loading("Refreshing Binding table...")
+        QApplication.processEvents()
+        try:
+            self.manual_binding_model.reconcile_working_state(
+                self.session.working_df
+            )
+            self.manual_match_df = self.manual_binding_model.candidates.copy()
+            self._binding_segments_cache.clear()
+            if self.manual_match_preview_active:
+                self.rebuild_manual_match_preview_index(active=True)
+                self.rebuild_consumed_source_preview_index()
+            self.invalidate_manual_overlay_caches(refresh=False)
+            self.update_manual_match_summary()
+            self.update_manual_tables()
+            self.update_slider_marks()
+            self.slider.update()
+            self.refresh_display()
+            self.refresh_manual_binding_audit_dialog()
+            self.statusBar().showMessage("Binding table refreshed.", 3000)
+        finally:
+            self.end_loading()
+
+    def sync_persisted_manual_binding_state(self) -> None:
+        """Mirror stable Final-row semantics into public CSV columns."""
+        df = self.session.working_df
+        if df.empty or "_bind_derived" not in df.columns:
+            return
+        derived = df["_bind_derived"].fillna(False).astype(bool)
+        if not bool(derived.any()):
+            return
+        defaults: dict[str, Any] = {
+            "manual_binding_state": "",
+            "manual_binding_finalized": 0,
+            "manual_binding_manual_only": 0,
+            "manual_binding_position_source": "",
+            "manual_track_name": "",
+            "manual_match_status": "",
+        }
+        for column, default in defaults.items():
+            if column not in df.columns:
+                df[column] = default
+
+        internal_names = df["_bind_manual_track"].fillna("").astype(str)
+        has_internal_name = derived & internal_names.str.strip().ne("")
+        df.loc[derived, "manual_binding_state"] = "final"
+        df.loc[derived, "manual_match_status"] = "matched_final"
+        df.loc[has_internal_name, "manual_track_name"] = internal_names.loc[
+            has_internal_name
+        ]
+        if "_bind_manual_only" in df.columns:
+            df.loc[derived, "manual_binding_manual_only"] = (
+                df.loc[derived, "_bind_manual_only"].fillna(False).astype(bool).astype(int)
+            )
+
+        transaction_sources = {
+            transaction_id: str(transaction.position_source or "detected")
+            for transaction_id, transaction in self.manual_binding_model.transactions.items()
+        }
+        if "_bind_transaction_id" in df.columns and transaction_sources:
+            transaction_ids = df["_bind_transaction_id"].fillna("").astype(str)
+            for transaction_id, source in transaction_sources.items():
+                mask = derived & transaction_ids.eq(str(transaction_id))
+                if bool(mask.any()):
+                    df.loc[mask, "manual_binding_position_source"] = source
+        blank_source = (
+            derived
+            & df["manual_binding_position_source"]
+            .fillna("")
+            .astype(str)
+            .str.strip()
+            .eq("")
+        )
+        manual_only = (
+            pd.to_numeric(df["manual_binding_manual_only"], errors="coerce")
+            .fillna(0)
+            .astype(bool)
+        )
+        df.loc[blank_source & manual_only, "manual_binding_position_source"] = "manual"
+        df.loc[blank_source & ~manual_only, "manual_binding_position_source"] = "detected"
+
+        known_names = {
+            str(name)
+            for name in (
+                set(self.manual_binding_model.final_id_by_manual)
+                | {
+                    transaction.manual_track_name
+                    for transaction in self.manual_binding_model.transactions.values()
+                }
+                | set(self.manual_binding_model.finalized_tracks)
+            )
+            if str(name).strip()
+        }
+        if known_names:
+            public_names = df["manual_track_name"].fillna("").astype(str)
+            known_mask = derived & public_names.isin(known_names)
+            finalized = public_names.isin(self.manual_binding_model.finalized_tracks)
+            df.loc[known_mask, "manual_binding_finalized"] = (
+                finalized.loc[known_mask].astype(int)
+            )
+        self.session.working_df = df
+
+    def retain_manual_selection_after_binding_action(
+        self,
+        track_name: str,
+        frames: Iterable[int],
+        *,
+        remove_auto_ids: Iterable[int] = (),
+    ) -> None:
+        """Keep the manual rows selected without retaining obsolete auto candidates."""
+        removed = {int(value) for value in remove_auto_ids}
+        self.selected_track_ids.difference_update(removed)
+        self._match_linked_auto_ids.difference_update(removed)
+        self._match_linked_manual_names.clear()
+        if self.active_track_id in removed:
+            self.active_track_id = None
+            self.active_uid = None
+        self.selected_uids = self.selected_uids_for_frame(self.current_frame)
+        rows = self.manual_track_rows(str(track_name))
+        frame_set = {int(value) for value in frames}
+        if not rows.empty and frame_set:
+            aligned = pd.to_numeric(
+                rows.get("manual_frame_aligned"), errors="coerce"
+            ).round().astype("Int64")
+            rows = rows.loc[aligned.isin(sorted(frame_set))]
+        keys = {
+            self.manual_point_key(row)
+            for _, row in rows.iterrows()
+        }
+        if keys:
+            self.selected_manual_keys = keys
+            self.selected_manual_whole_track_names = set()
+        self.active_manual_track_name = str(track_name)
+        self.active_manual_frame = self.nearest_frame_value(
+            frame_set,
+            self.current_frame,
+        )
+        self.selection_indicator_prefer_manual = True
+
+    def bind_selected_manual_to_active_auto(self) -> None:
+        requests = self.pending_binding_action_requests()
+        if requests:
+            batch_mode = len(requests) > 1
+            if len(requests) > 1 and not self.confirm_binding_action_batch(
+                "binding",
+                requests,
+            ):
+                return
+            self.begin_loading("Binding manual ranges...")
+            QApplication.processEvents()
+            selection_state = self.capture_edit_selection_state()
+            batch_before = (
+                self.session.working_df.copy(deep=True)
+                if batch_mode
+                else pd.DataFrame()
+            )
+            batch_model_before = (
+                self.manual_binding_model.to_state() if batch_mode else {}
+            )
+            batch_undo_size = len(self.manual_undo_stack)
+            batch_succeeded: list[dict[str, Any]] = []
+            batch_skipped: list[dict[str, Any]] = []
+            batch_failed: list[tuple[dict[str, Any], str]] = []
+            try:
+                self._binding_batch_confirmed = batch_mode
+                self._binding_ui_refresh_deferred = batch_mode
+                self._binding_ui_refresh_pending = False
+                if batch_mode:
+                    self.push_manual_undo(include_session_replay_state=True)
+                    self._binding_batch_working_df = batch_before
+                    self._binding_batch_notes = []
+                for request in requests:
+                    revision_before = int(self.manual_binding_model.binding_revision)
+                    try:
+                        self._binding_action_requests_override = [dict(request)]
+                        self._bind_selected_manual_to_active_auto_single()
+                    except Exception as exc:
+                        batch_failed.append((dict(request), str(exc)))
+                        continue
+                    if int(self.manual_binding_model.binding_revision) > revision_before:
+                        batch_succeeded.append(dict(request))
+                    else:
+                        batch_skipped.append(dict(request))
+                if batch_mode:
+                    if not batch_succeeded:
+                        self.manual_binding_model = ManualBindingModel.from_state(
+                            batch_model_before
+                        )
+                        while len(self.manual_undo_stack) > batch_undo_size:
+                            self.manual_undo_stack.pop()
+                        self._binding_batch_working_df = batch_before
+                        return
+                    batch_after = getattr(
+                        self,
+                        "_binding_batch_working_df",
+                        batch_before,
+                    )
+                    self.commit_binding_dataframe(
+                        batch_before,
+                        batch_after,
+                        note=(
+                            f"Bind {len(batch_succeeded)} reviewed range(s): "
+                            + "; ".join(
+                                getattr(self, "_binding_batch_notes", [])[:8]
+                            )
+                        ),
+                    )
+                    involved_ids = {
+                        str(request.get("manual_track_name", "")).strip()
+                        for request in batch_succeeded
+                    }
+                    involved_ids.update(
+                        display_track_id(auto_id)
+                        for request in batch_succeeded
+                        for auto_id in [
+                            safe_int(request.get("auto_track_id"), None)
+                        ]
+                        if auto_id is not None
+                    )
+                    all_frames = sorted(
+                        {
+                            int(frame)
+                            for request in batch_succeeded
+                            for frame in request.get("frames", ())
+                        }
+                    )
+                    self.add_history_event(
+                        "manual_bind",
+                        f"Confirmed {len(batch_succeeded)} reviewed binding range(s).",
+                        ids=", ".join(sorted(value for value in involved_ids if value)),
+                        frames=ranges_to_text(contiguous_ranges(all_frames)),
+                    )
+            except Exception as exc:
+                if batch_mode:
+                    self.manual_binding_model = ManualBindingModel.from_state(
+                        batch_model_before
+                    )
+                    while len(self.manual_undo_stack) > batch_undo_size:
+                        self.manual_undo_stack.pop()
+                QMessageBox.critical(self, "Bind failed", str(exc))
+            finally:
+                deferred = bool(getattr(self, "_binding_ui_refresh_deferred", False))
+                self._binding_ui_refresh_deferred = False
+                self._binding_batch_confirmed = False
+                self._binding_action_requests_override = None
+                self._binding_batch_working_df = None
+                self._binding_batch_notes = []
+                if deferred:
+                    consumed_auto_ids = {
+                        int(auto_id)
+                        for request in batch_succeeded
+                        for auto_id in [safe_int(request.get("auto_track_id"), None)]
+                        if auto_id is not None
+                    }
+                    selection_state["track_ids"] = set(
+                        selection_state.get("track_ids", set())
+                    ) - consumed_auto_ids
+                    if (
+                        safe_int(selection_state.get("active_track_id"), None)
+                        in consumed_auto_ids
+                    ):
+                        selection_state["active_track_id"] = None
+                    self.restore_edit_selection_state(selection_state)
+                    self.refresh_manual_binding_views(
+                        "manual-binding-batch",
+                        annotations_changed=bool(
+                            getattr(
+                                self,
+                                "_binding_ui_refresh_annotations_changed",
+                                False,
+                            )
+                        ),
+                    )
+                self.end_loading()
+                if batch_mode and (batch_skipped or batch_failed):
+                    details = [
+                        f"Succeeded: {len(batch_succeeded)}",
+                        f"Skipped: {len(batch_skipped)}",
+                        f"Failed: {len(batch_failed)}",
+                    ]
+                    details.extend(
+                        (
+                            f"{item.get('manual_track_name', '')} "
+                            f"{ranges_to_text(contiguous_ranges(item.get('frames', ())))}: "
+                            f"{reason}"
+                        )
+                        for item, reason in batch_failed[:8]
+                    )
+                    QMessageBox.information(
+                        self,
+                        "Binding batch result",
+                        "\n".join(details),
+                    )
+            return
+        self._bind_selected_manual_to_active_auto_single()
+
+    def _bind_selected_manual_to_active_auto_single(self) -> None:
         if self.manual_bundle is None:
             return
         if self.manual_match_df.empty:
             QMessageBox.information(self, "Run match first", "Preview match first, then bind one manual track to one automatic ID.")
             return
+        override = getattr(self, "_binding_action_requests_override", None)
+        request = dict(override[0]) if override else None
         involved_text = self.match_bind_ids_edit.text().strip() if hasattr(self, "match_bind_ids_edit") else ""
-        involved_auto = sorted(self.parse_id_text(involved_text) & self.all_track_ids())
-        involved_manual = sorted(self.parse_manual_id_text(involved_text))
-        if len(involved_auto) != 1 or len(involved_manual) != 1:
-            QMessageBox.information(self, "Specify two IDs", "Involved ID must contain exactly one automatic ID and one manual ID.")
+        if request is not None:
+            requested_auto_id = safe_int(request.get("auto_track_id"), None)
+            involved_auto = (
+                [int(requested_auto_id)]
+                if requested_auto_id is not None
+                else []
+            )
+        else:
+            involved_auto = sorted(
+                self.parse_id_text(involved_text)
+            )
+        if len(involved_auto) > 1:
+            QMessageBox.information(
+                self,
+                "Specify binding IDs",
+                (
+                    "Involved ID may contain at most one automatic ID. "
+                    "The manual track is selected by the Manual track list. "
+                    "Leave the automatic ID out to use the "
+                    "computed candidate or create Manual-only Final rows."
+                ),
+            )
             return
-        auto_id = int(involved_auto[0])
-        if auto_id is None:
-            QMessageBox.information(self, "No auto ID", "Select one automatic ID to bind to the manual track.")
-            return
-        track_name = str(involved_manual[0])
+        auto_id = int(involved_auto[0]) if involved_auto else None
+        track_name = (
+            str(request.get("manual_track_name", "")).strip()
+            if request is not None
+            else self.current_manual_binding_track_name()
+        )
         if not track_name:
             QMessageBox.information(self, "No manual track", "Select one manual track first.")
             return
@@ -14106,13 +15545,17 @@ class MainWindow(QMainWindow):
             str(value).strip().lower() for value in manual_rows.get("class", pd.Series(dtype=str)).dropna().tolist()
             if str(value).strip()
         }
-        auto_mask = pd.to_numeric(self.session.working_df.get("track_id"), errors="coerce").eq(int(auto_id))
+        auto_mask = (
+            pd.to_numeric(self.session.working_df.get("track_id"), errors="coerce").eq(int(auto_id))
+            if auto_id is not None
+            else pd.Series(False, index=self.session.working_df.index)
+        )
         auto_classes = {
             str(value).strip().lower()
             for value in self.session.working_df.loc[auto_mask, "class"].dropna().tolist()
             if str(value).strip()
         }
-        if manual_classes and auto_classes and manual_classes.isdisjoint(auto_classes):
+        if auto_id is not None and manual_classes and auto_classes and manual_classes.isdisjoint(auto_classes):
             QMessageBox.warning(
                 self,
                 "Class mismatch",
@@ -14120,51 +15563,308 @@ class MainWindow(QMainWindow):
                 f"to automatic {', '.join(sorted(auto_classes))} ID {display_track_id(auto_id)}.",
             )
             return
-        keys = self.manual_binding_keys_from_range(track_name)
-        if segment:
-            base_frame = int(self.active_manual_frame or self.current_frame)
-            segment_obj = self.manual_segment_for_frame(base_frame)
-            if segment_obj:
-                keys = [(track_name, frame) for frame in range(int(segment_obj["start"]), int(segment_obj["end"]) + 1)]
-                if hasattr(self, "match_bind_range_edit"):
-                    self.match_bind_range_edit.setText(f"{int(segment_obj['start'])}-{int(segment_obj['end'])}")
-        if not self.confirm_manual_binding_action(action_label="binding preview", track_name=track_name, auto_id=auto_id, keys=keys):
+        keys = (
+            [
+                (track_name, int(frame))
+                for frame in request.get("frames", ())
+                if safe_int(frame, None) is not None
+            ]
+            if request is not None
+            else self.manual_binding_keys_from_range(track_name)
+        )
+        if request is not None:
+            keys = [
+                (name, frame)
+                for name, frame in keys
+                if not (
+                    (
+                        state := self.manual_binding_model.view_snapshot.state(
+                            str(name),
+                            int(frame),
+                        )
+                    )
+                    and state.review_state.startswith("Confirmed")
+                    and (
+                        auto_id is None
+                        or safe_int(state.candidate_auto_id, None) == int(auto_id)
+                    )
+                )
+            ]
+            if not keys:
+                return
+        if (
+            not bool(getattr(self, "_binding_batch_confirmed", False))
+            and not self.confirm_manual_binding_action(
+                action_label="binding",
+                track_name=track_name,
+                auto_id=auto_id,
+                keys=keys,
+            )
+        ):
             return
-        self.push_manual_undo()
-        changed = 0
-        for track_name, frame in keys:
-            auto = self.row_for_track_frame(auto_id, frame)
-            uid = str(auto.get("_review_uid")) if auto is not None else ""
-            if uid:
-                key = (track_name, int(frame))
-                override = dict(self.manual_match_overrides.get(key, {}))
-                override.update({"action": "bind", "uid": uid})
-                self.manual_match_overrides[key] = override
-                changed += 1
-        self.add_history_event("manual_bind", f"Bind {track_name} to ID {display_track_id(auto_id)} over {ranges_to_text(contiguous_ranges([frame for _name, frame in keys]))}; {changed} matched frame(s)", ids=f"{track_name}, {display_track_id(auto_id)}", frames=ranges_to_text(contiguous_ranges([frame for _name, frame in keys])))
-        self.run_manual_match_preview(record_undo=False)
+        started_loading = int(getattr(self, "_loading_depth", 0)) == 0
+        if started_loading:
+            self.begin_loading("Binding manual range...")
+            QApplication.processEvents()
+        frames = sorted({int(frame) for _name, frame in keys})
+        replace_existing = bool(
+            auto_id is not None
+            and any(
+                (
+                    state := self.manual_binding_model.view_snapshot.state(
+                        track_name,
+                        int(frame),
+                    )
+                )
+                is not None
+                and state.review_state.startswith("Confirmed")
+                for frame in frames
+            )
+        )
+        before_model = self.manual_binding_model.to_state()
+        batch_working_df = getattr(self, "_binding_batch_working_df", None)
+        batch_active = isinstance(batch_working_df, pd.DataFrame)
+        if not batch_active:
+            self.push_manual_undo(include_session_replay_state=True)
+        try:
+            before = (
+                batch_working_df
+                if batch_active
+                else self.session.working_df.copy(deep=True)
+            )
+            point_rows = self.manual_track_rows(track_name)
+            manual_points: dict[int, dict[str, Any]] = {}
+            if not point_rows.empty:
+                for _, point in point_rows.iterrows():
+                    point_frame = safe_int(point.get("manual_frame_aligned"), None)
+                    if point_frame is None:
+                        continue
+                    manual_points[int(point_frame)] = {
+                        "x": safe_float(point.get("x"), math.nan),
+                        "y": safe_float(point.get("y"), math.nan),
+                        "class": str(point.get("class", "") or ""),
+                    }
+            manual_class = (
+                next(iter(sorted(manual_classes))) if manual_classes else None
+            )
+            result = self.manual_binding_model.bind(
+                before,
+                track_name,
+                frames,
+                position_source=str(self.match_position_source_combo.currentData() or "detected"),
+                transition_frames=int(self.match_transition_frames_spin.value()),
+                source_track_id=auto_id,
+                manual_points=manual_points,
+                manual_class=manual_class,
+                replace_existing=replace_existing,
+            )
+            frame_text = ranges_to_text(result.transaction.frame_ranges)
+            if batch_active:
+                self._binding_batch_working_df = result.working_df
+                self._binding_batch_notes.append(
+                    f"{track_name} -> {display_track_id(result.transaction.final_track_id)} "
+                    f"over {frame_text}"
+                )
+            else:
+                self.commit_binding_dataframe(
+                    before,
+                    result.working_df,
+                    note=f"Bind {track_name} to Final ID {display_track_id(result.transaction.final_track_id)} over {frame_text}",
+                )
+            if not bool(getattr(self, "_binding_ui_refresh_deferred", False)):
+                self.selected_track_ids = {int(result.transaction.final_track_id)}
+                self.active_track_id = int(result.transaction.final_track_id)
+                self.selected_manual_keys = set()
+                self.selected_manual_whole_track_names = set()
+                self.active_manual_track_name = track_name
+                self.active_manual_frame = self.nearest_frame_value(
+                    result.transaction.frames,
+                    self.current_frame,
+                )
+                self.selected_uids = self.selected_uids_for_frame(self.current_frame)
+                self.set_selection_id_edit_text(force=True)
+                self.update_selected_info()
+                self.refresh_display()
+            if not batch_active:
+                self.add_history_event(
+                    "manual_bind",
+                    (
+                        f"Confirmed {track_name} as Final ID {display_track_id(result.transaction.final_track_id)} "
+                        f"over {frame_text}; consumed={result.consumed_count}, "
+                        f"manual-only={result.manual_only_count}"
+                    ),
+                    ids=", ".join(
+                        value
+                        for value in (
+                            track_name,
+                            display_track_id(auto_id) if auto_id is not None else "",
+                            display_track_id(result.transaction.final_track_id),
+                        )
+                        if value
+                    ),
+                    frames=frame_text,
+                )
+        except Exception as exc:
+            self.manual_binding_model = ManualBindingModel.from_state(before_model)
+            if not batch_active and self.manual_undo_stack:
+                self.manual_undo_stack.pop()
+            if batch_active:
+                raise
+            QMessageBox.critical(self, "Bind failed", str(exc))
+        finally:
+            if started_loading:
+                self.end_loading()
 
-    def set_manual_binding_override(self, action: str) -> None:
+    def update_manual_binding_state(self, action: str) -> None:
+        requests = self.pending_binding_action_requests()
+        if requests:
+            action_label = {
+                "reject": "rejection",
+                "unbind": "unbinding",
+                "ignore": "ignoring",
+                "restore": "restoring",
+            }.get(action, action)
+            if len(requests) > 1 and not self.confirm_binding_action_batch(
+                action_label,
+                requests,
+            ):
+                return
+            self.begin_loading(f"Applying {action_label}...")
+            QApplication.processEvents()
+            selection_state = self.capture_edit_selection_state()
+            batch_succeeded: list[dict[str, Any]] = []
+            batch_skipped: list[dict[str, Any]] = []
+            batch_failed: list[tuple[dict[str, Any], str]] = []
+            try:
+                self._binding_batch_confirmed = len(requests) > 1
+                self._binding_ui_refresh_deferred = len(requests) > 1
+                self._binding_ui_refresh_pending = False
+                for request in requests:
+                    revision_before = (
+                        int(self.manual_binding_model.binding_revision),
+                        int(self.manual_binding_model.candidate_revision),
+                    )
+                    try:
+                        self._binding_action_requests_override = [dict(request)]
+                        self._update_manual_binding_state_single(action)
+                    except Exception as exc:
+                        batch_failed.append((dict(request), str(exc)))
+                        continue
+                    revision_after = (
+                        int(self.manual_binding_model.binding_revision),
+                        int(self.manual_binding_model.candidate_revision),
+                    )
+                    if revision_after != revision_before:
+                        batch_succeeded.append(dict(request))
+                    else:
+                        batch_skipped.append(dict(request))
+            finally:
+                deferred = bool(getattr(self, "_binding_ui_refresh_deferred", False))
+                self._binding_ui_refresh_deferred = False
+                self._binding_batch_confirmed = False
+                self._binding_action_requests_override = None
+                if deferred:
+                    removed_auto_ids = {
+                        int(auto_id)
+                        for request in batch_succeeded
+                        for auto_id in [safe_int(request.get("auto_track_id"), None)]
+                        if auto_id is not None
+                    }
+                    selection_state["track_ids"] = set(
+                        selection_state.get("track_ids", set())
+                    ) - removed_auto_ids
+                    if safe_int(selection_state.get("active_track_id"), None) in removed_auto_ids:
+                        selection_state["active_track_id"] = None
+                    self.restore_edit_selection_state(selection_state)
+                    self.refresh_manual_binding_views(
+                        f"manual-{action}-batch",
+                        annotations_changed=bool(
+                            getattr(
+                                self,
+                                "_binding_ui_refresh_annotations_changed",
+                                False,
+                            )
+                        ),
+                    )
+                self.end_loading()
+                if len(requests) > 1 and (batch_skipped or batch_failed):
+                    details = [
+                        f"Succeeded: {len(batch_succeeded)}",
+                        f"Skipped: {len(batch_skipped)}",
+                        f"Failed: {len(batch_failed)}",
+                    ]
+                    details.extend(
+                        (
+                            f"{item.get('manual_track_name', '')} "
+                            f"{ranges_to_text(contiguous_ranges(item.get('frames', ())))}: "
+                            f"{reason}"
+                        )
+                        for item, reason in batch_failed[:8]
+                    )
+                    QMessageBox.information(
+                        self,
+                        "Binding batch result",
+                        "\n".join(details),
+                    )
+            return
+        self._update_manual_binding_state_single(action)
+
+    def _update_manual_binding_state_single(self, action: str) -> None:
+        if action not in {"reject", "unbind", "ignore", "restore"}:
+            raise ValueError(f"Unsupported binding action: {action}")
         if self.manual_match_df.empty:
             QMessageBox.information(self, "Run match first", "Preview match first, then edit binding overrides.")
             return
+        override = getattr(self, "_binding_action_requests_override", None)
+        request = dict(override[0]) if override else None
         involved_text = self.match_bind_ids_edit.text().strip() if hasattr(self, "match_bind_ids_edit") else ""
-        involved_manual = sorted(self.parse_manual_id_text(involved_text))
-        if len(involved_manual) != 1:
-            QMessageBox.information(self, "Specify one manual ID", "Involved ID must contain exactly one manual ID for Unbind or Ignore.")
-            return
-        track_name = str(involved_manual[0])
+        track_name = (
+            str(request.get("manual_track_name", "")).strip()
+            if request is not None
+            else self.current_manual_binding_track_name()
+        )
         if not track_name:
             QMessageBox.information(self, "No manual track", "Select one manual track first.")
             return
-        keys = self.manual_binding_keys_from_range(track_name)
+        keys = (
+            [
+                (track_name, int(frame))
+                for frame in request.get("frames", ())
+                if safe_int(frame, None) is not None
+            ]
+            if request is not None
+            else self.manual_binding_keys_from_range(track_name)
+        )
         if not keys:
             QMessageBox.information(self, "No manual point", "Select one row in Manual traj first.")
             return
-        label = "unbinding" if action == "manual_fill" else "ignoring"
-        if not self.confirm_manual_binding_action(action_label=label, track_name=track_name, auto_id=self.current_auto_binding_track_id(), keys=keys):
+        label = {
+            "reject": "rejecting",
+            "unbind": "unbinding",
+            "ignore": "ignoring",
+            "restore": "restoring",
+        }[action]
+        selected_auto_id = (
+            safe_int(request.get("auto_track_id"), None)
+            if request is not None
+            else self.current_auto_binding_track_id()
+        )
+        if (
+            not bool(getattr(self, "_binding_batch_confirmed", False))
+            and not self.confirm_manual_binding_action(
+                action_label=label,
+                track_name=track_name,
+                auto_id=selected_auto_id,
+                keys=keys,
+            )
+        ):
             return
-        self.push_manual_undo()
+        started_loading = int(getattr(self, "_loading_depth", 0)) == 0
+        if started_loading:
+            self.begin_loading(f"Applying {label}...")
+            QApplication.processEvents()
+        before_model = self.manual_binding_model.to_state()
+        self.push_manual_undo(include_session_replay_state=True)
         related_auto_ids = {
             int(value)
             for value in pd.to_numeric(
@@ -14176,13 +15876,119 @@ class MainWindow(QMainWindow):
                 errors="coerce",
             ).dropna().round().astype(int).tolist()
         }
-        for key in keys:
-            override = dict(self.manual_match_overrides.get(key, {}))
-            override["action"] = action
-            self.manual_match_overrides[key] = override
-        involved_ids = [track_name] + [display_track_id(value) for value in sorted(related_auto_ids)]
-        self.add_history_event("manual_override", f"{label.title()} {track_name} over {ranges_to_text(contiguous_ranges([frame for _name, frame in keys]))}", ids=", ".join(involved_ids), frames=ranges_to_text(contiguous_ranges([frame for _name, frame in keys])))
-        self.run_manual_match_preview(record_undo=False)
+        frames = sorted({int(frame) for _name, frame in keys})
+        frame_text = ranges_to_text(contiguous_ranges(frames))
+        try:
+            if action == "reject":
+                self.manual_binding_model.reject(
+                    track_name,
+                    frames,
+                    auto_track_id=selected_auto_id,
+                )
+                self.manual_match_df = self.manual_binding_model.candidates.copy()
+                self.schedule_local_manual_match(
+                    frames=set(frames),
+                    manual_track_names={track_name},
+                )
+                self.retain_manual_selection_after_binding_action(
+                    track_name,
+                    frames,
+                    remove_auto_ids=related_auto_ids,
+                )
+                if bool(getattr(self, "_binding_ui_refresh_deferred", False)):
+                    self._binding_ui_refresh_pending = True
+                else:
+                    self.refresh_manual_binding_views("manual-reject")
+            elif action == "unbind":
+                before = self.session.working_df.copy(deep=True)
+                requested = set(frames)
+                edited_transactions = [
+                    transaction
+                    for transaction in self.manual_binding_model.transactions.values()
+                    if transaction.effective
+                    and transaction.manual_track_name == track_name
+                    and requested.intersection(transaction.frames)
+                    and transaction.modified
+                ]
+                if edited_transactions:
+                    confirm = QMessageBox.question(
+                        self,
+                        "Unbind edited Final rows?",
+                        (
+                            f"{len(edited_transactions)} affected binding transaction(s) contain "
+                            "Final rows changed after binding.\n"
+                            "Unbinding restores the consumed source rows and removes those later "
+                            "Final-row edits in the selected range. Continue?"
+                        ),
+                    )
+                    if confirm != QMessageBox.StandardButton.Yes:
+                        if self.manual_undo_stack:
+                            self.manual_undo_stack.pop()
+                        return
+                result = self.manual_binding_model.unbind(before, track_name, frames)
+                self.manual_match_df = self.manual_binding_model.candidates.copy()
+                committed = self.commit_binding_dataframe(
+                    before,
+                    result.working_df,
+                    note=f"Unbind {track_name} over {frame_text}",
+                )
+                self.retain_manual_selection_after_binding_action(
+                    track_name,
+                    frames,
+                    remove_auto_ids=related_auto_ids,
+                )
+                if not bool(getattr(self, "_binding_ui_refresh_deferred", False)):
+                    if not committed:
+                        self.refresh_manual_binding_views("manual-unbind")
+                    self.update_selected_info()
+                    self.set_selection_id_edit_text(force=True)
+                    self.refresh_display()
+            elif action == "ignore":
+                self.manual_binding_model.ignore(track_name, frames)
+                self.manual_match_df = self.manual_binding_model.candidates.copy()
+                self.retain_manual_selection_after_binding_action(
+                    track_name,
+                    frames,
+                    remove_auto_ids=related_auto_ids,
+                )
+                if bool(getattr(self, "_binding_ui_refresh_deferred", False)):
+                    self._binding_ui_refresh_pending = True
+                else:
+                    self.refresh_manual_binding_views("manual-ignore")
+            else:
+                self.manual_binding_model.restore_ignored(track_name, frames)
+                self.manual_match_df = self.manual_binding_model.candidates.copy()
+                self.retain_manual_selection_after_binding_action(
+                    track_name,
+                    frames,
+                    remove_auto_ids=related_auto_ids,
+                )
+                if bool(getattr(self, "_binding_ui_refresh_deferred", False)):
+                    self._binding_ui_refresh_pending = True
+                else:
+                    self.refresh_manual_binding_views("manual-restore")
+            involved_ids = [track_name] + [display_track_id(value) for value in sorted(related_auto_ids)]
+            self.add_history_event(
+                {
+                    "reject": "manual_reject",
+                    "unbind": "manual_unbind",
+                    "ignore": "manual_ignore",
+                    "restore": "manual_restore",
+                }[action],
+                f"{label.title()} {track_name} over {frame_text}",
+                ids=", ".join(involved_ids),
+                frames=frame_text,
+            )
+        except Exception as exc:
+            self.manual_binding_model = ManualBindingModel.from_state(before_model)
+            if self.manual_undo_stack:
+                self.manual_undo_stack.pop()
+            if bool(getattr(self, "_binding_batch_confirmed", False)):
+                raise
+            QMessageBox.critical(self, "Binding update failed", str(exc))
+        finally:
+            if started_loading:
+                self.end_loading()
 
     def preview_manual_alignment_from_controls(self) -> None:
         if self.manual_bundle is None:
@@ -14203,9 +16009,9 @@ class MainWindow(QMainWindow):
             self.invalidate_manual_overlay_caches(refresh=False)
             self.clear_manual_match_preview_index()
             self.manual_match_df = pd.DataFrame()
+            self.manual_match_enabled = False
             self.manual_match_preview_active = False
             self._manual_match_source_revision = -1
-            self.match_run_btn.setChecked(False)
             self.match_confirm_btn.setChecked(False)
             self.match_confirm_btn.setEnabled(False)
             self.update_manual_match_summary()
@@ -14222,111 +16028,486 @@ class MainWindow(QMainWindow):
         finally:
             self.end_loading()
 
+    def refresh_manual_binding_audit_dialog(self) -> None:
+        refresh = getattr(self, "_binding_audit_refresh", None)
+        dialog = getattr(self, "_binding_audit_dialog", None)
+        if callable(refresh) and dialog is not None and dialog.isVisible():
+            refresh()
+
+    def manual_binding_required_review_frames(
+        self,
+        manual_track_name: str,
+    ) -> set[int]:
+        """Return Finalize-required frames; Before/After are deliberately optional."""
+        name = str(manual_track_name).strip()
+        if not name:
+            return set()
+        required: set[int] = set()
+        for segment in self.binding_segments_from_match_df({name}):
+            if str(segment.get("kind", "")).strip().lower() in {
+                "before",
+                "after",
+            }:
+                continue
+            required.update(
+                int(value)
+                for value in segment.get("frames", ())
+                if safe_int(value, None) is not None
+            )
+        return required
+
+    def manual_binding_audit_issues(
+        self,
+        manual_track_name: str,
+    ) -> list[Any]:
+        name = str(manual_track_name).strip()
+        return self.manual_binding_model.audit(
+            self.session.working_df,
+            name or None,
+            required_frames=(
+                self.manual_binding_required_review_frames(name)
+                if name
+                else None
+            ),
+        )
+
+    @staticmethod
+    def blocking_manual_binding_audit_issues(
+        issues: Iterable[Any],
+    ) -> list[Any]:
+        return [
+            issue
+            for issue in issues
+            if str(getattr(issue, "severity", "error")).strip().lower()
+            == "error"
+        ]
+
+    def show_manual_binding_audit_issues(
+        self,
+        issues: list[Any],
+        *,
+        title: str = "Binding review needs attention",
+    ) -> None:
+        existing = getattr(self, "_binding_audit_dialog", None)
+        if existing is not None:
+            existing.close()
+        dialog = QDialog(None)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dialog.setWindowModality(Qt.WindowModality.NonModal)
+        dialog.setWindowFlag(Qt.WindowType.Window, True)
+        dialog.setWindowTitle(title)
+        dialog.resize(900, 420)
+        layout = QVBoxLayout(dialog)
+        track_row = QHBoxLayout()
+        track_row.addWidget(QLabel("Manual track:"))
+        track_combo = QComboBox(dialog)
+        track_combo.addItems(self.manual_track_names())
+        current_track = self.current_finalize_track_name()
+        if current_track:
+            track_combo.setCurrentText(current_track)
+        track_row.addWidget(track_combo, 1)
+        refresh_btn = QPushButton("Refresh", dialog)
+        track_row.addWidget(refresh_btn)
+        layout.addLayout(track_row)
+        summary = QLabel(dialog)
+        layout.addWidget(summary)
+        table = QTableWidget(0, 5, dialog)
+        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        columns = ["severity", "code", "manual track", "frames", "message"]
+        table.setHorizontalHeaderLabels(columns)
+        configure_table_headers(table)
+        table.horizontalHeader().setStretchLastSection(True)
+        layout.addWidget(table)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dialog)
+        jump_btn = buttons.addButton("Jump", QDialogButtonBox.ButtonRole.ActionRole)
+        bind_btn = buttons.addButton("Bind", QDialogButtonBox.ButtonRole.ActionRole)
+        reject_btn = buttons.addButton("Reject", QDialogButtonBox.ButtonRole.ActionRole)
+        ignore_btn = buttons.addButton("Ignore", QDialogButtonBox.ButtonRole.ActionRole)
+
+        def sorted_issues(values: list[Any]) -> list[Any]:
+            return sorted(
+                values,
+                key=lambda issue: (
+                    min(
+                        (
+                            int(start)
+                            for start, _end in (
+                                getattr(issue, "frame_ranges", []) or []
+                            )
+                        ),
+                        default=int(self.session.max_frame or 0) + 1,
+                    ),
+                    max(
+                        (
+                            int(end)
+                            for _start, end in (
+                                getattr(issue, "frame_ranges", []) or []
+                            )
+                        ),
+                        default=int(self.session.max_frame or 0) + 1,
+                    ),
+                    str(getattr(issue, "manual_track_name", "")),
+                    str(getattr(issue, "code", "")),
+                ),
+            )
+
+        initial_issues = list(issues)
+        initial_issues_pending = True
+
+        def populate(*_args: Any, force_model: bool = False) -> None:
+            nonlocal initial_issues_pending
+            name = track_combo.currentText().strip()
+            if initial_issues_pending and not force_model:
+                current_issues = list(initial_issues)
+            else:
+                current_issues = self.manual_binding_audit_issues(name)
+            initial_issues_pending = False
+            current_issues = sorted_issues(current_issues)
+            table.setRowCount(len(current_issues))
+            for row_index, issue in enumerate(current_issues):
+                values = [
+                    str(getattr(issue, "severity", "error")),
+                    str(getattr(issue, "code", "")),
+                    str(getattr(issue, "manual_track_name", "")),
+                    ranges_to_text(getattr(issue, "frame_ranges", [])),
+                    str(getattr(issue, "message", "")),
+                ]
+                frame_ranges = list(getattr(issue, "frame_ranges", []) or [])
+                target_frame = int(frame_ranges[0][0]) if frame_ranges else None
+                for column_index, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    item.setData(Qt.ItemDataRole.UserRole, target_frame)
+                    item.setData(Qt.ItemDataRole.UserRole + 1, frame_ranges)
+                    item.setData(Qt.ItemDataRole.UserRole + 2, issue)
+                    apply_table_item_alignment(item, columns[column_index])
+                    table.setItem(row_index, column_index, item)
+            table.resizeColumnsToContents()
+            summary.setText(
+                f"{len(current_issues)} issue(s) for {name or 'the selected track'}."
+            )
+            update_action_state()
+
+        def populate_current(*_args: Any) -> None:
+            populate(force_model=True)
+
+        def selected_issue_code() -> str:
+            row = table.currentRow()
+            item = table.item(row, 1) if row >= 0 else None
+            return item.text().strip().lower() if item is not None else ""
+
+        def update_action_state() -> None:
+            code = selected_issue_code()
+            has_issue = bool(code)
+            jump_btn.setEnabled(has_issue)
+            bind_btn.setEnabled(has_issue)
+            reject_btn.setEnabled(code in {"candidate", "stale", "conflict"})
+            ignore_btn.setEnabled(has_issue)
+
+        def selected_issues() -> list[Any]:
+            rows = sorted(
+                {index.row() for index in table.selectionModel().selectedRows()}
+            )
+            result: list[Any] = []
+            for row in rows:
+                item = table.item(row, 0)
+                issue = (
+                    item.data(Qt.ItemDataRole.UserRole + 2)
+                    if item is not None
+                    else None
+                )
+                if issue is not None:
+                    result.append(issue)
+            return result
+
+        def selected_issue() -> Any | None:
+            issues = selected_issues()
+            return issues[0] if issues else None
+
+        def select_issue_in_main_window(*, navigate: bool) -> None:
+            issue = selected_issue()
+            if issue is None:
+                return
+            name = str(getattr(issue, "manual_track_name", "") or "").strip()
+            ranges = list(getattr(issue, "frame_ranges", []) or [])
+            auto_id = safe_int(getattr(issue, "auto_track_id", None), None)
+            frames = {
+                int(frame)
+                for start, end in ranges
+                for frame in range(int(start), int(end) + 1)
+            }
+            if name:
+                active_changed = name != str(self.active_manual_track_name or "")
+                self.active_manual_track_name = name
+                self.sync_finalize_track_combo(name)
+                if active_changed:
+                    self.update_manual_binding_table()
+            self.set_match_binding_fields_exact(
+                {int(auto_id)} if auto_id is not None else set(),
+                {name} if name else set(),
+                frames,
+            )
+            matching_rows: list[int] = []
+            for row_index in range(self.manual_binding_table.rowCount()):
+                segment = self.binding_segment_for_table_row(row_index)
+                if segment is None:
+                    continue
+                if name and str(segment.get("manual_track_name", "")).strip() != name:
+                    continue
+                segment_auto = safe_int(segment.get("matched_auto_id"), None)
+                if auto_id is not None and segment_auto != auto_id:
+                    continue
+                segment_frames = {
+                    int(value)
+                    for value in segment.get("frames", [])
+                    if safe_int(value, None) is not None
+                }
+                if not segment_frames:
+                    segment_frames = {
+                        int(frame)
+                        for start, end in segment.get("frame_ranges", [])
+                        for frame in range(int(start), int(end) + 1)
+                    }
+                if frames & segment_frames:
+                    matching_rows.append(row_index)
+            previous_guard = self._binding_table_selection_active
+            self._binding_table_selection_active = True
+            try:
+                self.manual_binding_table.clearSelection()
+                if matching_rows:
+                    self.select_table_rows(self.manual_binding_table, matching_rows)
+            finally:
+                self._binding_table_selection_active = previous_guard
+            if navigate:
+                if hasattr(self, "manual_table_widget"):
+                    self.tabs.setCurrentWidget(self.manual_table_widget)
+                target = self.nearest_frame_value(frames, self.current_frame)
+                if target is not None:
+                    self.sync_video_to_frame(int(target), update_panels=True)
+
+        def apply_issue_action(action: str) -> None:
+            requests: list[dict[str, Any]] = []
+            for issue in selected_issues():
+                ranges = list(getattr(issue, "frame_ranges", []) or [])
+                name = str(
+                    getattr(issue, "manual_track_name", "") or ""
+                ).strip()
+                auto_id = safe_int(
+                    getattr(issue, "auto_track_id", None),
+                    None,
+                )
+                frames = {
+                    int(frame)
+                    for start, end in ranges
+                    for frame in range(int(start), int(end) + 1)
+                }
+                if name and frames:
+                    requests.append(
+                        {
+                            "manual_track_name": name,
+                            "auto_track_id": auto_id,
+                            "frames": tuple(sorted(frames)),
+                        }
+                    )
+            if not requests:
+                return
+            self._binding_action_requests_override = requests
+            if action == "bind":
+                self.bind_selected_manual_to_active_auto()
+            else:
+                self.update_manual_binding_state(action)
+            QTimer.singleShot(0, populate_current)
+
+        def jump_to_selected_issue(*_args: Any) -> None:
+            select_issue_in_main_window(navigate=True)
+
+        jump_btn.clicked.connect(jump_to_selected_issue)
+        table.cellDoubleClicked.connect(jump_to_selected_issue)
+        bind_btn.clicked.connect(lambda: apply_issue_action("bind"))
+        reject_btn.clicked.connect(lambda: apply_issue_action("reject"))
+        ignore_btn.clicked.connect(lambda: apply_issue_action("ignore"))
+        refresh_btn.clicked.connect(populate_current)
+        track_combo.currentTextChanged.connect(populate_current)
+        track_combo.currentTextChanged.connect(self.finalize_track_combo_changed)
+        table.itemSelectionChanged.connect(update_action_state)
+        table.itemSelectionChanged.connect(
+            lambda: select_issue_in_main_window(navigate=False)
+        )
+        buttons.rejected.connect(dialog.close)
+        layout.addWidget(buttons)
+        def audit_dialog_destroyed(*_args: Any) -> None:
+            if getattr(self, "_binding_audit_dialog", None) is dialog:
+                self._binding_audit_dialog = None
+                self._binding_audit_refresh = None
+
+        dialog.destroyed.connect(audit_dialog_destroyed)
+        self._binding_audit_dialog = dialog
+        self._binding_audit_refresh = populate_current
+        populate()
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
+
     def confirm_manual_merge(self) -> None:
+        started_loading = int(getattr(self, "_loading_depth", 0)) == 0
+        if started_loading:
+            self.begin_loading("Finalizing manual track...")
+            QApplication.processEvents()
+        try:
+            self._confirm_manual_merge_impl()
+        except Exception as exc:
+            try:
+                self.sync_manual_match_button_state()
+            except Exception:
+                pass
+            self.statusBar().showMessage(f"Finalize failed: {exc}")
+            QMessageBox.critical(
+                self,
+                "Finalize failed",
+                (
+                    f"{exc}\n\n"
+                    "The track was not finalized. No review state was locked."
+                ),
+            )
+            traceback.print_exc()
+        finally:
+            if started_loading:
+                self.end_loading()
+
+    def _confirm_manual_merge_impl(self) -> None:
+        # A checkable status button must always reflect the authoritative model,
+        # not the transient state applied by the click itself.
+        self.sync_manual_match_button_state()
         if self.manual_bundle is None:
             QMessageBox.information(self, "No manual track", "Load a manual track file first.")
             return
-        if bool(getattr(self.session, "manual_merge_applied", False)):
-            self.cancel_manual_merge_toggle()
+        track_name = self.current_finalize_track_name()
+        if not track_name:
+            QMessageBox.information(
+                self, "No manual track", "Choose one manual track to finalize."
+            )
             return
-        alignment = self.current_manual_alignment()
-        premerge_snapshot: dict[str, Any] | None = None
-        try:
-            self.push_manual_undo(include_session_replay_state=True)
-            self._manual_merge_toggle_snapshot = self.manual_undo_stack[-1] if self.manual_undo_stack else None
-            premerge_snapshot = self._manual_merge_toggle_snapshot
-            if not self.manual_merge_original_rows_by_frame:
-                self.capture_manual_merge_original_rows()
-            self.processing_label.setText("Merging...")
-            self.begin_processing()
-            result = apply_manual_merge(
-                self.session.working_df,
-                self.manual_bundle.tracks,
-                alignment,
-                scale_px_per_cm=float(self.session.scale_px_per_cm or safe_float(self.session.metadata.get("scale_px_per_cm"), 0.0) or 0.0),
-                match_df_override=self.manual_match_df if not self.manual_match_df.empty else None,
-                use_manual_positions_for_matches=False,
-            )
-            self.manual_match_df = result.match_df
-            self.manual_summary_df = result.summary_df
-            self.manual_points_by_frame = result.manual_points_by_frame
-            self.clear_manual_match_preview_index()
-            self.manual_match_preview_active = False
-            self.session.replace_with_merged_dataframe(result.merged_df, manual_merge=True)
-            self._annotation_revision += 1
-            self._manual_match_source_revision = -1
-            self.sync_manual_match_button_state()
-            merge_ids = set(self.manual_track_name_set())
-            merge_ids.update(
-                display_track_id(value)
-                for value in pd.to_numeric(result.match_df.get("detection_track_id"), errors="coerce").dropna().round().astype(int).tolist()
-            )
-            self.add_history_event(
-                "manual_merge",
-                f"Merged manual tracks into independent confirmed IDs; rows={len(result.merged_df)}",
-                ids=", ".join(sorted(merge_ids)),
-                frames=ranges_to_text(contiguous_ranges(pd.to_numeric(result.match_df.get("manual_frame_aligned"), errors="coerce").dropna().round().astype(int).tolist())) if not result.match_df.empty else "",
-            )
-            self.refresh_bounds()
-            self.show_frame(self.current_frame, update_panels=True)
-            self.update_window_title()
-            self.update_manual_match_summary()
-            self.update_manual_tables()
-            self.update_slider_marks()
-            self.slider.update()
-            self.statusBar().showMessage(result.mode_label)
-            QMessageBox.information(self, "Manual merge applied", f"{result.mode_label}\nRows: {len(result.merged_df)}")
-        except Exception as exc:
-            if premerge_snapshot is not None:
-                if self.manual_undo_stack and self.manual_undo_stack[-1] is premerge_snapshot:
-                    self.manual_undo_stack.pop()
-                self.restore_manual_state(premerge_snapshot)
-                self._manual_merge_toggle_snapshot = None
-            QMessageBox.critical(self, "Manual merge failed", str(exc))
-        finally:
-            self.end_processing()
-
-    def cancel_manual_merge_toggle(self, *, silent: bool = False) -> bool:
-        snapshot = self._manual_merge_toggle_snapshot
-        if snapshot is None:
-            self.match_confirm_btn.setChecked(True)
-            if not silent:
+        if self.manual_binding_model.is_track_finalized(track_name):
+            if self.manual_binding_model.is_track_modified(track_name):
+                issues = self.manual_binding_audit_issues(track_name)
+                if self.blocking_manual_binding_audit_issues(issues):
+                    self.show_manual_binding_audit_issues(issues)
+                    return
+                self.push_manual_undo(include_session_replay_state=True)
+                self.manual_binding_model.finalize(
+                    self.session.working_df,
+                    track_name,
+                    allow_warnings=True,
+                    required_frames=self.manual_binding_required_review_frames(
+                        track_name
+                    ),
+                )
+                self.sync_persisted_manual_binding_state()
+                self.add_history_event(
+                    "manual_recheck",
+                    f"Rechecked modified Final rows for {track_name}.",
+                    ids=track_name,
+                )
+                self.sync_manual_match_button_state()
+                self.update_manual_tables()
+                self.update_slider_marks()
+                self.refresh_display()
+                self.schedule_recovery_snapshot("manual-recheck")
+                self.refresh_manual_binding_audit_dialog()
                 QMessageBox.information(
                     self,
-                    "Merge state unavailable",
-                    "The exact pre-merge toggle snapshot is unavailable or the merged annotations were edited. Undo newer edits first, then use Undo for the merge.",
+                    "Track rechecked",
+                    f"{track_name} passed the binding audit and is finalized.",
                 )
-            return False
-        merged_snapshot = self.manual_state_snapshot(include_session_replay_state=True)
-        if self.manual_undo_stack and self.manual_undo_stack[-1] is snapshot:
-            self.manual_undo_stack.pop()
-        self.manual_redo_stack.append(merged_snapshot)
-        self.restore_manual_state(snapshot)
-        self._manual_merge_toggle_snapshot = None
+                return
+            QMessageBox.information(
+                self,
+                "Track already finalized",
+                f"{track_name} is already finalized and has no newer edits.",
+            )
+            return
+        issues = self.manual_binding_audit_issues(track_name)
+        if self.blocking_manual_binding_audit_issues(issues):
+            self.show_manual_binding_audit_issues(issues)
+            return
+        self.push_manual_undo(include_session_replay_state=True)
+        self.manual_binding_model.finalize(
+            self.session.working_df,
+            track_name,
+            allow_warnings=True,
+            required_frames=self.manual_binding_required_review_frames(
+                track_name
+            ),
+        )
+        self.sync_persisted_manual_binding_state()
+        self.active_manual_track_name = track_name
+        track_transactions = [
+            transaction
+            for transaction in self.manual_binding_model.transactions.values()
+            if transaction.effective
+            and transaction.manual_track_name == track_name
+        ]
+        self.add_history_event(
+            "manual_finalize",
+            f"Finalized {track_name}: {len(track_transactions)} binding transaction(s).",
+            ids=", ".join(
+                value
+                for value in (
+                    track_name,
+                    display_track_id(
+                        self.manual_binding_model.final_id_by_manual.get(track_name)
+                    )
+                    if track_name in self.manual_binding_model.final_id_by_manual
+                    else "",
+                )
+                if value
+            ),
+        )
         self.sync_manual_match_button_state()
+        self.sync_finalize_track_combo(track_name)
+        self.update_manual_tables()
         self.update_slider_marks()
-        self.slider.update()
-        self.statusBar().showMessage("Manual merge canceled; restored the pre-merge preview.", 5000)
-        self.update_history_table()
-        QTimer.singleShot(200, lambda: self.schedule_recovery_snapshot("cancel-manual-merge"))
-        return True
+        self.refresh_display()
+        self.schedule_recovery_snapshot("manual-finalize")
+        self.refresh_manual_binding_audit_dialog()
+        QMessageBox.information(
+            self,
+            "Track finalized",
+            f"{track_name} passed the binding audit and is now finalized.",
+        )
+
+    def reopen_manual_binding_review(self) -> None:
+        track_name = self.current_finalize_track_name()
+        if not track_name or not self.manual_binding_model.is_track_finalized(track_name):
+            return
+        answer = QMessageBox.question(
+            self,
+            "Reopen binding review?",
+            (
+                f"Reopen {track_name} for Match, Bind, Reject, Unbind and Ignore?\n\n"
+                "Existing Final IDs and binding transactions will be preserved."
+            ),
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.push_manual_undo(include_session_replay_state=True)
+        self.manual_binding_model.reopen(track_name)
+        self.sync_persisted_manual_binding_state()
+        self.add_history_event(
+            "manual_reopen",
+            f"Reopened {track_name}; existing Final IDs were preserved.",
+            ids=track_name,
+        )
+        self.sync_manual_match_button_state()
+        self.update_manual_tables()
+        self.update_slider_marks()
+        self.refresh_display()
+        self.schedule_recovery_snapshot("manual-reopen")
+        self.refresh_manual_binding_audit_dialog()
 
     def prepare_for_annotation_edit(self) -> bool:
-        """Never apply Edit commands to the temporary merged preview table."""
-        if not bool(getattr(self.session, "manual_merge_applied", False)):
-            return True
-        if self.cancel_manual_merge_toggle(silent=True):
-            self.statusBar().showMessage(
-                "Merged preview was canceled before editing; binding overrides were retained.",
-                6000,
-            )
-            return True
-        QMessageBox.warning(
-            self,
-            "Cancel merge first",
-            "The merged preview cannot be restored safely. Undo the newer merged edit or reload the pre-merge snapshot before applying another Edit command.",
-        )
-        return False
+        """Final rows are formal annotations and use the normal Edit pipeline."""
+        return True
 
     def matching_detection_csvs_for_video(self, video_path: Path) -> list[Path]:
         stem = Path(video_path).stem
@@ -14370,6 +16551,9 @@ class MainWindow(QMainWindow):
         # clearing data.  The worker may finish, but its old result cannot be
         # committed to the next Bout.
         self._annotation_revision += 1
+        self._manual_local_match_generation += 1
+        self._manual_local_match_pending_frames.clear()
+        self._manual_local_match_pending_names.clear()
         self._manual_prepare_context = None
         self._manual_match_context = None
         self.overlay_snapshot_generation += 1
@@ -14531,16 +16715,58 @@ class MainWindow(QMainWindow):
         total_frames = self.session.total_frames
         width = self.session.width
         height = self.session.height
+        boutlist_path = self.session.boutlist_path
+        video_metadata = dict(self.session.metadata)
+        session_metadata_fields = {
+            "base_scale_px_per_cm": self.session.base_scale_px_per_cm,
+            "scale_px_per_cm": self.session.scale_px_per_cm,
+            "analysis_start_frame": self.session.analysis_start_frame,
+            "analysis_end_frame": self.session.analysis_end_frame,
+            "capture_frame": self.session.capture_frame,
+            "hive_x_px": self.session.hive_x_px,
+            "hive_y_px": self.session.hive_y_px,
+            "working_analysis_start_frame": self.session.working_analysis_start_frame,
+            "working_analysis_end_frame": self.session.working_analysis_end_frame,
+            "working_capture_frame": self.session.working_capture_frame,
+            "working_hive_x_px": self.session.working_hive_x_px,
+            "working_hive_y_px": self.session.working_hive_y_px,
+        }
         self.stop_detection_process()
+        self._annotation_revision += 1
+        self._manual_local_match_generation += 1
+        self._manual_local_match_pending_frames.clear()
+        self._manual_local_match_pending_names.clear()
+        self.overlay_snapshot_generation += 1
+        self.overlay_packet_generation = self.overlay_scheduler.next_generation(
+            discard_pending=True
+        )
+        self.overlay_scheduler.clear_prefetch()
+        self.overlay_data_store.clear()
+        self.trail_overlay_store.clear()
+        self.canvas.clear_gl_overlay()
         self.session = V5AnnotationSession()
+        self.session.boutlist_path = Path(boutlist_path)
         if video_path is not None:
             self.session.set_video_info(video_path, fps=fps, total_frames=total_frames, width=width, height=height)
+        self.session.metadata.update(video_metadata)
+        for field_name, value in session_metadata_fields.items():
+            setattr(self.session, field_name, value)
+        self.manual_binding_model.clear()
+        self.manual_match_df = pd.DataFrame()
+        self.manual_match_overrides = {}
+        self.manual_match_enabled = False
+        self.manual_match_preview_active = False
+        self.clear_manual_match_preview_index()
         self.temporary_detection_rows_by_frame.clear()
         self.clear_selection()
         self.update_manual_match_summary()
         self.update_manual_tables()
         self.last_export_path = None
         self.refresh_bounds()
+        self.schedule_overlay_snapshot_rebuild(
+            "annotation closed",
+            force=True,
+        )
         self.show_frame(max(1, min(int(self.current_frame), int(self.session.max_frame))), update_panels=True)
         self.update_window_title()
         self.update_file_panel()
@@ -14573,8 +16799,22 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Closed video; annotation remains open")
 
     def close_current_manual_track(self) -> None:
+        self._manual_local_match_generation += 1
+        self._manual_local_match_pending_frames.clear()
+        self._manual_local_match_pending_names.clear()
+        self.overlay_snapshot_generation += 1
+        self.overlay_packet_generation = self.overlay_scheduler.next_generation(
+            discard_pending=True
+        )
+        self.overlay_scheduler.clear_prefetch()
         self.clear_manual_track_state()
         self.clear_selection()
+        self.invalidate_manual_overlay_caches(refresh=False)
+        self.canvas.clear_gl_overlay()
+        self.schedule_overlay_snapshot_rebuild(
+            "manual track closed",
+            force=True,
+        )
         self.refresh_display()
         self.update_file_panel()
         self.statusBar().showMessage("Closed manual track")
@@ -15610,6 +17850,7 @@ class MainWindow(QMainWindow):
             overlap_ranges=self.overlap_ranges_for_ids(target_id, source_id) if show_id_tab_marks else [],
             camera_keyframes=sorted(self.camera_motion_keyframes) if show_camera_marks else [],
             binding_ranges=self.binding_slider_ranges(),
+            review_ranges=self.binding_review_slider_ranges(),
             match_auto_ranges=match_auto_ranges,
             match_manual_ranges=match_manual_ranges,
             match_overlap_ranges=match_overlap_ranges,
@@ -16059,16 +18300,14 @@ class MainWindow(QMainWindow):
             if not gl_path or not auto_snapshot_ready:
                 rows = self.session.frame_rows(frame_id, drawable_only=True)
                 overlay_items = rows.to_dict("records") if not rows.empty else []
-                if getattr(self.session, "manual_merge_applied", False):
-                    for item in overlay_items:
-                        manual_identity = str(item.get("manual_identity", "")).strip()
-                        if manual_identity:
-                            item["merge_final_preview"] = True
-                if self.manual_match_preview_uids:
+                frame_preview_uids = set(
+                    self._manual_match_preview_uids_by_frame.get(int(frame_id), ())
+                )
+                if frame_preview_uids:
                     match_names_by_uid = self._manual_match_name_by_uid_cache
                     for item in overlay_items:
                         uid = str(item.get("_review_uid", ""))
-                        if uid in self.manual_match_preview_uids and not str(item.get("manual_match_status", "")).strip():
+                        if uid in frame_preview_uids and not str(item.get("manual_match_status", "")).strip():
                             item["manual_match_status"] = "matched_preview"
                             item["manual_identity"] = match_names_by_uid.get(uid, "preview")
                 if gl_path:
@@ -16076,9 +18315,9 @@ class MainWindow(QMainWindow):
                     # Keep the first frame interactive by packing these rows
                     # directly with the same retained OpenGL style.
                     dynamic_items.extend(overlay_items)
-            if getattr(self.session, "manual_merge_applied", False):
+            if self.manual_match_preview_active:
                 original_items = copy.deepcopy(
-                    self.manual_merge_original_rows_by_frame.get(int(frame_id), [])
+                    self.consumed_source_preview_rows_by_frame.get(int(frame_id), [])
                 )
                 if gl_path:
                     dynamic_items.extend(original_items)
@@ -16256,7 +18495,7 @@ class MainWindow(QMainWindow):
                 )
                 packet_selected = set(self.selected_uids_for_frame(frame_id))
                 packet_selected_tracks = set(int(value) for value in self.selected_track_ids)
-                packet_match_colors = self.packet_match_colors()
+                packet_match_colors = self.packet_match_colors(frame_id)
                 packet_image_size = (
                     max(1, int(self.session.width or 1)),
                     max(1, int(self.session.height or 1)),
@@ -16417,7 +18656,11 @@ class MainWindow(QMainWindow):
             hasattr(self, "manual_table_widget")
             and current_tab is self.manual_table_widget
         ):
-            self.update_manual_tables()
+            # Playback/navigation only changes the current-frame projection and
+            # the Binding focus row. Summary and Binding contents are rebuilt by
+            # explicit manual-track/match/bind mutations and on tab activation.
+            self.update_manual_frame_table()
+            self.update_manual_binding_focus_only(self.current_frame)
         if (
             not self.selected_track_ids
             and not self.hive_selected
@@ -16479,8 +18722,6 @@ class MainWindow(QMainWindow):
             if track.empty:
                 continue
             name = str(track["manual_track_name"].iloc[0])
-            if track_name is not None and name != str(track_name):
-                continue
             for _, row in track.iterrows():
                 raw_frame = safe_int(row.get("manual_frame_in_video"), None)
                 if raw_frame is None:
@@ -16746,8 +18987,14 @@ class MainWindow(QMainWindow):
         self._binding_context_generation += 1
         self._match_binding_pair_locked = False
         self._match_binding_field_context = None
+        self._binding_table_action_requests = []
+        self._binding_table_action_source_active = False
         self._binding_navigation_refresh_frame = None
         self._binding_navigation_snapshot = None
+
+    def release_id_input_user_ownership(self) -> None:
+        """Allow an explicit canvas/table selection to replace a typed ID."""
+        self._id_input_user_owned = False
 
     def restore_match_binding_fields_from_context(self, expected_generation: int | None = None) -> None:
         """Reapply the exact Binding-row union after a panel or mpv seek refresh."""
@@ -16807,65 +19054,258 @@ class MainWindow(QMainWindow):
         segments = self.binding_segments_from_match_df(selected_names)
         color_map = self.binding_color_map(segments)
         ranges: list[tuple[int, int, tuple[int, int, int], str]] = []
-        previous_auto_id: int | None = None
+        previous_key: tuple[str, int | None] | None = None
         for idx, segment in enumerate(segments):
             auto_id = segment.get("matched_auto_id")
-            if auto_id is None:
-                previous_auto_id = None
+            review_state = str(segment.get("review_state", "")).strip()
+            if review_state == "Candidate" and auto_id is not None:
+                color = color_map[int(auto_id)]
+                key = (review_state, int(auto_id))
+            else:
+                previous_key = None
                 continue
-            color = color_map[int(auto_id)]
-            label = str(idx + 1) if previous_auto_id != int(auto_id) else ""
+            label = str(idx + 1) if previous_key != key else ""
             for start, end in segment.get("frame_ranges", []):
                 ranges.append((int(start), int(end), color, label))
                 label = ""
-            previous_auto_id = int(auto_id)
+            previous_key = key
         return ranges
 
+    def binding_review_slider_ranges(
+        self,
+    ) -> list[tuple[int, int, tuple[int, int, int]]]:
+        selected_names_all = set(self.selected_manual_names())
+        explicit_names = selected_names_all - set(self._match_linked_manual_names)
+        if len(explicit_names) > 1:
+            return []
+        active_name = str(self.active_manual_track_name or "").strip()
+        if not active_name:
+            return []
+        show_bands = bool(
+            hasattr(self, "manual_binding_bands_always_check")
+            and self.manual_binding_bands_always_check.isChecked()
+        )
+        if not show_bands and active_name not in selected_names_all:
+            return []
+        colors = {
+            "Confirmed": (100, 255, 100),
+            "Confirmed · Modified": (100, 180, 100),
+            "Stale": (255, 100, 100),
+            "Conflict": (255, 100, 100),
+        }
+        ranges: list[tuple[int, int, tuple[int, int, int]]] = []
+        for segment in self.binding_segments_from_match_df({active_name}):
+            color = colors.get(str(segment.get("review_state", "")).strip())
+            if color is None:
+                continue
+            for start, end in segment.get("frame_ranges", []):
+                ranges.append((int(start), int(end), color))
+        merged: list[tuple[int, int, tuple[int, int, int]]] = []
+        for start, end, color in sorted(ranges, key=lambda value: (value[0], value[1])):
+            if (
+                merged
+                and merged[-1][2] == color
+                and int(start) <= int(merged[-1][1]) + 1
+            ):
+                previous = merged[-1]
+                merged[-1] = (
+                    int(previous[0]),
+                    max(int(previous[1]), int(end)),
+                    color,
+                )
+            else:
+                merged.append((int(start), int(end), color))
+        return merged
+
     def binding_segments_from_match_df(self, track_names: set[str] | None = None) -> list[dict[str, Any]]:
-        match_df = self.manual_match_df.copy() if not self.manual_match_df.empty else pd.DataFrame()
+        """Build display segments from authoritative per-frame binding state."""
+        snapshot = self.manual_binding_model.view_snapshot
+        if (
+            int(snapshot.candidate_revision)
+            != int(self.manual_binding_model.candidate_revision)
+            or int(snapshot.binding_revision)
+            != int(self.manual_binding_model.binding_revision)
+        ):
+            self.manual_binding_model.reconcile_working_state(
+                self.session.working_df
+            )
+            self._binding_segments_cache.clear()
+        requested_names = (
+            frozenset(str(name) for name in track_names)
+            if track_names
+            else None
+        )
+        cache_key = (
+            requested_names,
+            int(self.manual_binding_model.view_snapshot.revision),
+            int(self.manual_binding_model.candidate_revision),
+            int(self.manual_binding_model.binding_revision),
+            int(self._annotation_revision),
+            int(len(self.manual_binding_model.candidates)),
+        )
+        cached = self._binding_segments_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        match_df = (
+            self.manual_binding_model.candidates.copy()
+            if not self.manual_binding_model.candidates.empty
+            else pd.DataFrame()
+        )
         if match_df.empty:
             return []
         if track_names:
-            match_df = match_df[match_df["manual_track_name"].astype(str).isin({str(name) for name in track_names})].copy()
+            wanted = {str(name) for name in track_names}
+            match_df = match_df[
+                match_df["manual_track_name"].astype(str).isin(wanted)
+            ].copy()
             if match_df.empty:
                 return []
-        for col in ["manual_track_name", "manual_frame_aligned", "point_order", "match_status", "detection_track_id", "detection_frame", "match_distance_px", "matched_detection_class", "merge_position_mode", "position_source_policy", "transition_frames"]:
-            if col not in match_df.columns:
-                match_df[col] = ""
-        match_df["_manual_frame_i"] = pd.to_numeric(match_df["manual_frame_aligned"], errors="coerce").round().astype("Int64")
-        match_df["_det_frame_i"] = pd.to_numeric(match_df["detection_frame"], errors="coerce").round().astype("Int64")
+        columns = [
+            "manual_track_name",
+            "manual_frame_aligned",
+            "point_order",
+            "match_status",
+            "detection_track_id",
+            "detection_frame",
+            "match_distance_px",
+            "matched_detection_class",
+            "merge_position_mode",
+            "position_source_policy",
+            "transition_frames",
+            "review_state",
+            "bound_final_id",
+            "bind_transaction_id",
+        ]
+        for column in columns:
+            if column not in match_df.columns:
+                match_df[column] = ""
+        match_df["_manual_frame_i"] = (
+            pd.to_numeric(match_df["manual_frame_aligned"], errors="coerce")
+            .round()
+            .astype("Int64")
+        )
+        match_df["_det_frame_i"] = (
+            pd.to_numeric(match_df["detection_frame"], errors="coerce")
+            .round()
+            .astype("Int64")
+        )
         match_df = match_df.dropna(subset=["_manual_frame_i"]).copy()
         if match_df.empty:
             return []
         match_df["_manual_frame_i"] = match_df["_manual_frame_i"].astype(int)
-        match_df = match_df.sort_values(["manual_track_name", "_manual_frame_i", "point_order"], kind="mergesort")
+        match_df = match_df.sort_values(
+            ["manual_track_name", "_manual_frame_i", "point_order"],
+            kind="mergesort",
+        )
         segments: list[dict[str, Any]] = []
         minimum = int(self.session.min_frame or 1)
         maximum = int(self.session.max_frame or minimum)
-        names = sorted({str(value) for value in match_df["manual_track_name"].dropna().tolist()})
+        names = sorted(
+            {
+                str(value)
+                for value in match_df["manual_track_name"].dropna().tolist()
+            }
+        )
+        state_priority = {
+            "Confirmed · Modified": 7,
+            "Confirmed": 6,
+            "Conflict": 5,
+            "Stale": 4,
+            "Candidate": 3,
+            "": 2,
+            "Rejected": 1,
+            "Ignored": 0,
+        }
+        binding_snapshot = self.manual_binding_model.view_snapshot
+
         for name in names:
             manual_rows = self.manual_track_rows(name)
             runs, resolution_ranges = self.manual_source_continuity_runs(manual_rows)
             actual_frames = {int(frame) for run in runs for frame in run}
             if not actual_frames:
                 continue
-            resolution_frames = {frame for start, end in resolution_ranges for frame in range(int(start), int(end) + 1)}
+            resolution_frames = {
+                frame
+                for start, end in resolution_ranges
+                for frame in range(int(start), int(end) + 1)
+            }
             first_actual, last_actual = min(actual_frames), max(actual_frames)
             run_ranges = [(min(run), max(run)) for run in runs if run]
             true_gap_frames: set[int] = set()
-            for (_left_start, left_end), (right_start, _right_end) in zip(run_ranges, run_ranges[1:]):
+            for (_left_start, left_end), (right_start, _right_end) in zip(
+                run_ranges, run_ranges[1:]
+            ):
                 true_gap_frames.update(range(int(left_end) + 1, int(right_start)))
 
-            group = match_df[match_df["manual_track_name"].astype(str).eq(name)].copy()
+            group = match_df[
+                match_df["manual_track_name"].astype(str).eq(name)
+            ].copy()
             rows_by_frame: dict[int, pd.Series] = {}
-            for _, row in group.iterrows():
-                frame = int(row["_manual_frame_i"])
+            for _, candidate_row in group.iterrows():
+                frame = int(candidate_row["_manual_frame_i"])
                 previous = rows_by_frame.get(frame)
-                row_matched = str(row.get("match_status", "")).lower().startswith("matched")
-                previous_matched = bool(previous is not None and str(previous.get("match_status", "")).lower().startswith("matched"))
-                if previous is None or (row_matched and not previous_matched):
-                    rows_by_frame[frame] = row
-
+                state = str(candidate_row.get("review_state", "")).strip()
+                previous_state = (
+                    str(previous.get("review_state", "")).strip()
+                    if previous is not None
+                    else ""
+                )
+                if (
+                    previous is None
+                    or state_priority.get(state, 2)
+                    > state_priority.get(previous_state, 2)
+                ):
+                    rows_by_frame[frame] = candidate_row
+            candidate_by_frame: dict[int, pd.Series] = {}
+            match_priority = {
+                "matched_manual_override": 0,
+                "matched": 1,
+                "manual_fill": 2,
+                "manual_ignore": 3,
+            }
+            for frame, frame_rows in group.groupby("_manual_frame_i", sort=False):
+                candidates = frame_rows.copy()
+                rejected = self.manual_binding_model.rejected_for(name, int(frame))
+                if rejected:
+                    source_values = candidates.get(
+                        "source_uid",
+                        pd.Series("", index=candidates.index),
+                    ).fillna("").astype(str)
+                    candidate_values = candidates.get(
+                        "_candidate_uid",
+                        pd.Series("", index=candidates.index),
+                    ).fillna("").astype(str)
+                    candidates = candidates.loc[
+                        ~source_values.isin(rejected)
+                        & ~candidate_values.isin(rejected)
+                    ].copy()
+                review_values = candidates.get(
+                    "review_state",
+                    pd.Series("", index=candidates.index),
+                ).fillna("").astype(str).str.lower()
+                candidates = candidates.loc[
+                    ~review_values.isin({"rejected", "ignored"})
+                ].copy()
+                if candidates.empty:
+                    continue
+                candidates["_binding_priority"] = candidates.get(
+                    "match_status",
+                    pd.Series("", index=candidates.index),
+                ).astype(str).str.lower().map(match_priority).fillna(10)
+                candidates["_binding_distance"] = pd.to_numeric(
+                    candidates.get(
+                        "candidate_score",
+                        candidates.get(
+                            "median_distance_px",
+                            pd.Series(np.nan, index=candidates.index),
+                        ),
+                    ),
+                    errors="coerce",
+                ).fillna(float("inf"))
+                candidate_by_frame[int(frame)] = candidates.sort_values(
+                    ["_binding_priority", "_binding_distance"],
+                    kind="mergesort",
+                ).iloc[0]
             def frame_kind(frame: int) -> str:
                 if frame < first_actual:
                     return "before"
@@ -16877,64 +19317,230 @@ class MainWindow(QMainWindow):
                     return "gap"
                 return "data"
 
-            current: list[tuple[int, pd.Series | None]] = []
-            previous_key: tuple[str, str, str, str, str] | None = None
-
-            def flush(entries: list[tuple[int, pd.Series | None]], key: tuple[str, str, str, str, str] | None) -> None:
-                if not entries or key is None:
-                    return
-                kind, status_key, auto_key, position_policy, transition_text = key
-                frames = [frame for frame, _row in entries]
-                real_rows = [row for _frame, row in entries if row is not None]
-                auto_id = safe_int(auto_key, None)
-                det_frames = [safe_int(row.get("_det_frame_i"), None) for row in real_rows]
-                det_frames = [int(value) for value in det_frames if value is not None]
-                classes: list[str] = []
-                if auto_id is not None:
-                    classes = sorted({str(row.get("matched_detection_class", "")).strip() for row in real_rows if str(row.get("matched_detection_class", "")).strip()})
-                    if not classes:
-                        cls = self.class_text_for_auto_id(auto_id)
-                        classes = [cls] if cls else []
-                distances = pd.to_numeric(pd.Series([row.get("match_distance_px") for row in real_rows]), errors="coerce").dropna()
-                merge_modes = sorted({str(row.get("merge_position_mode", "")).strip() for row in real_rows if str(row.get("merge_position_mode", "")).strip()})
-                if auto_id is not None and kind != "data":
-                    status = "matched_auto_extension"
-                    mode = "automatic extension"
-                else:
-                    status = status_key
-                    mode = "bound preview" if status.lower().startswith("matched") else (kind if kind != "data" else "manual only")
-                segments.append({
-                    "manual_track_name": name,
-                    "frames": frames,
-                    "frame_ranges": [(frames[0], frames[-1])],
-                    "status": status,
-                    "mode": mode,
-                    "matched_auto_ids": [auto_id] if auto_id is not None else [],
-                    "matched_auto_id": auto_id,
-                    "matched_auto_id_text": display_track_id(auto_id) if auto_id is not None else "",
-                    "matched_auto_id_class": classes[0] if len(classes) == 1 else ", ".join(classes),
-                    "auto_frames": contiguous_ranges(det_frames) if det_frames else [],
-                    "median_distance_px": float(distances.median()) if not distances.empty else math.nan,
-                    "kind": kind,
-                    "merge_position_mode": ", ".join(merge_modes),
-                    "position_source_policy": position_policy or "auto",
-                    "transition_frames": max(0, safe_int(transition_text, 3) or 0),
-                })
-
+            descriptors: list[dict[str, Any]] = []
             for frame in range(minimum, maximum + 1):
-                row = rows_by_frame.get(frame)
-                status = str(row.get("match_status", "")).strip() if row is not None else ""
-                auto_id = safe_int(row.get("detection_track_id"), None) if row is not None else None
-                position_policy = str(row.get("position_source_policy", "auto")).strip().lower() if row is not None else "auto"
-                transition_frames = max(0, safe_int(row.get("transition_frames"), 3) or 0) if row is not None else 3
-                key = (frame_kind(frame), status, str(auto_id) if auto_id is not None else "", position_policy or "auto", str(transition_frames))
-                if current and key != previous_key:
-                    flush(current, previous_key)
-                    current = []
-                current.append((frame, row))
-                previous_key = key
-            flush(current, previous_key)
-        return sorted(segments, key=lambda segment: (str(segment.get("manual_track_name", "")), int(segment["frame_ranges"][0][0])))
+                selected = candidate_by_frame.get(frame)
+                row = selected if selected is not None else rows_by_frame.get(frame)
+                frame_state = binding_snapshot.state(name, frame)
+                transaction = (
+                    self.manual_binding_model.transactions.get(
+                        frame_state.transaction_id
+                    )
+                    if frame_state is not None
+                    and frame_state.transaction_id
+                    else None
+                )
+                ignored = bool(frame_state is not None and frame_state.ignored)
+                raw_review = (
+                    str(row.get("review_state", "") or "").strip()
+                    if row is not None
+                    else ""
+                )
+                raw_status = (
+                    str(row.get("match_status", "") or "").strip().lower()
+                    if row is not None
+                    else ""
+                )
+                auto_id = (
+                    safe_int(row.get("detection_track_id"), None)
+                    if row is not None
+                    else None
+                )
+                position_source = (
+                    str(row.get("position_source_policy", "detected") or "detected")
+                    .strip()
+                    .lower()
+                    if row is not None
+                    else "detected"
+                )
+                if position_source == "auto":
+                    position_source = "detected"
+                transition_frames = (
+                    max(0, safe_int(row.get("transition_frames"), 3) or 0)
+                    if row is not None
+                    else 3
+                )
+                final_track_id: int | None = None
+                transaction_id = ""
+
+                if (
+                    frame_state is not None
+                    and frame_state.review_state.startswith("Confirmed")
+                ):
+                    review_state = frame_state.review_state
+                    match_status = frame_state.match_status or "matched"
+                    position_source = str(
+                        frame_state.position_source or "detected"
+                    ).lower()
+                    if position_source == "auto":
+                        position_source = "detected"
+                    mode = frame_state.mode or f"final_{position_source}"
+                    transition_frames = int(
+                        transaction.transition_frames
+                        if transaction is not None
+                        else transition_frames
+                    )
+                    final_track_id = frame_state.final_track_id
+                    transaction_id = frame_state.transaction_id
+                    auto_id = frame_state.candidate_auto_id
+                elif ignored:
+                    review_state = "Ignored"
+                    match_status = "manual_only"
+                    mode = "manual_only"
+                    auto_id = None
+                    row = None
+                elif (
+                    frame_state is not None
+                    and frame_state.review_state
+                    in {"Candidate", "Stale", "Conflict"}
+                    and frame_state.candidate_auto_id is not None
+                ):
+                    review_state = frame_state.review_state
+                    match_status = (
+                        review_state.lower()
+                        if review_state in {"Stale", "Conflict"}
+                        else "matched"
+                    )
+                    mode = "candidate"
+                    auto_id = frame_state.candidate_auto_id
+                elif frame_kind(frame) == "data":
+                    review_state = ""
+                    match_status = "manual_only"
+                    mode = "manual_only"
+                    auto_id = None
+                    row = None
+                else:
+                    review_state = ""
+                    match_status = ""
+                    mode = ""
+                    auto_id = None
+                    row = None
+
+                descriptors.append(
+                    {
+                        "frame": int(frame),
+                        "kind": frame_kind(frame),
+                        "row": row,
+                        "match_status": match_status,
+                        "review_state": review_state,
+                        "mode": mode,
+                        "auto_id": auto_id,
+                        "position_source_policy": position_source,
+                        "transition_frames": int(transition_frames),
+                        "final_track_id": final_track_id,
+                        "bind_transaction_id": transaction_id,
+                    }
+                )
+
+            def descriptor_key(value: dict[str, Any]) -> tuple[Any, ...]:
+                return (
+                    value["kind"],
+                    value["match_status"],
+                    value["review_state"],
+                    value["mode"],
+                    value["auto_id"],
+                    value["position_source_policy"],
+                    value["transition_frames"],
+                    value["final_track_id"],
+                    value["bind_transaction_id"],
+                )
+
+            start = 0
+            while start < len(descriptors):
+                key = descriptor_key(descriptors[start])
+                end = start + 1
+                while (
+                    end < len(descriptors)
+                    and descriptor_key(descriptors[end]) == key
+                ):
+                    end += 1
+                entries = descriptors[start:end]
+                frames = [int(value["frame"]) for value in entries]
+                real_rows = [
+                    value["row"] for value in entries if value["row"] is not None
+                ]
+                first = entries[0]
+                auto_id = safe_int(first["auto_id"], None)
+                det_frames = [
+                    safe_int(row.get("_det_frame_i"), None) for row in real_rows
+                ]
+                det_frames = [
+                    int(value) for value in det_frames if value is not None
+                ]
+                classes = sorted(
+                    {
+                        str(row.get("matched_detection_class", "")).strip()
+                        for row in real_rows
+                        if str(row.get("matched_detection_class", "")).strip()
+                    }
+                )
+                if auto_id is not None and not classes:
+                    class_text = self.class_text_for_auto_id(auto_id)
+                    classes = [class_text] if class_text else []
+                distances = pd.to_numeric(
+                    pd.Series(
+                        [row.get("match_distance_px") for row in real_rows],
+                        dtype=object,
+                    ),
+                    errors="coerce",
+                ).dropna()
+                merge_modes = sorted(
+                    {
+                        str(row.get("merge_position_mode", "")).strip()
+                        for row in real_rows
+                        if str(row.get("merge_position_mode", "")).strip()
+                    }
+                )
+                segments.append(
+                    {
+                        "manual_track_name": name,
+                        "frames": frames,
+                        "frame_ranges": [(frames[0], frames[-1])],
+                        "match_status": first["match_status"],
+                        "status": first["review_state"],
+                        "review_state": first["review_state"],
+                        "mode": first["mode"],
+                        "matched_auto_ids": (
+                            [auto_id] if auto_id is not None else []
+                        ),
+                        "matched_auto_id": auto_id,
+                        "matched_auto_id_text": (
+                            display_track_id(auto_id)
+                            if auto_id is not None
+                            else ""
+                        ),
+                        "matched_auto_id_class": (
+                            classes[0] if len(classes) == 1 else ", ".join(classes)
+                        ),
+                        "auto_frames": (
+                            contiguous_ranges(det_frames) if det_frames else []
+                        ),
+                        "median_distance_px": (
+                            float(distances.median())
+                            if not distances.empty and auto_id is not None
+                            else math.nan
+                        ),
+                        "kind": first["kind"],
+                        "merge_position_mode": ", ".join(merge_modes),
+                        "position_source_policy": first[
+                            "position_source_policy"
+                        ],
+                        "transition_frames": first["transition_frames"],
+                        "final_track_id": first["final_track_id"],
+                        "bind_transaction_id": first["bind_transaction_id"],
+                    }
+                )
+                start = end
+
+        result = sorted(
+            segments,
+            key=lambda segment: (
+                str(segment.get("manual_track_name", "")),
+                int(segment["frame_ranges"][0][0]),
+            ),
+        )
+        self._binding_segments_cache[cache_key] = result
+        return result
 
     def nearest_frame_value(self, frames: Iterable[int], frame_id: int | None = None) -> int | None:
         values = sorted({safe_int(frame, None) for frame in frames})
@@ -16960,11 +19566,14 @@ class MainWindow(QMainWindow):
     def set_manual_id_edit_text(self) -> None:
         self.set_selection_id_edit_text()
 
-    def set_selection_id_edit_text(self) -> None:
+    def set_selection_id_edit_text(self, *, force: bool = False) -> None:
         if not hasattr(self, "id_edit"):
             return
         self.sync_match_counterpart_selection()
         names = self.selected_manual_names()
+        if self._id_input_user_owned and not force:
+            self.update_match_binding_fields_from_selection()
+            return
         chunks: list[str] = []
         if self.selected_track_ids:
             chunks.append(self.format_id_set(set(int(tid) for tid in self.selected_track_ids)))
@@ -16979,6 +19588,8 @@ class MainWindow(QMainWindow):
             self.all_ids_check.setChecked(bool(self.selected_track_ids) and not names and bool(all_ids) and set(self.selected_track_ids) == set(all_ids))
             self.all_ids_check.blockSignals(False)
         self._id_text_guard = False
+        self._id_input_user_auto_ids = set(int(value) for value in self.selected_track_ids)
+        self._id_input_user_manual_names = set(names)
         self.update_match_binding_fields_from_selection()
 
     def selected_selection_frames(self) -> list[int]:
@@ -17052,9 +19663,12 @@ class MainWindow(QMainWindow):
         return (42.0, 52.0) if cls == "hornet" else (30.0, 40.0)
 
     def manual_selection_names_for_edit(self) -> set[str]:
-        names = set(self.selected_manual_names())
-        names.update(self.parse_manual_id_text(self.id_edit.text() if hasattr(self, "id_edit") else ""))
-        return {name for name in names if str(name).strip()}
+        text = self.id_edit.text() if hasattr(self, "id_edit") else ""
+        return {
+            name
+            for name in self.parse_manual_id_text(text)
+            if str(name).strip()
+        }
 
     def manual_aligned_frames_for_track(self, track: pd.DataFrame) -> pd.Series:
         alignment = self.current_manual_alignment()
@@ -17070,16 +19684,19 @@ class MainWindow(QMainWindow):
             "manual_bundle": copy.deepcopy(self.manual_bundle),
             "manual_points_by_frame": copy.deepcopy(self.manual_points_by_frame),
             "manual_match_df": self.manual_match_df.copy(deep=True),
+            "manual_binding_model": self.manual_binding_model.to_state(),
             "manual_summary_df": self.manual_summary_df.copy(deep=True),
             "manual_match_preview_uids": set(self.manual_match_preview_uids),
             "manual_match_preview_active": bool(self.manual_match_preview_active),
+            "manual_match_enabled": bool(self.manual_match_enabled),
             "annotation_revision": int(self._annotation_revision),
             "manual_match_source_revision": int(self._manual_match_source_revision),
             "manual_match_overrides": copy.deepcopy(self.manual_match_overrides),
-            "manual_merge_original_rows_by_frame": copy.deepcopy(self.manual_merge_original_rows_by_frame),
+            "consumed_source_preview_rows_by_frame": copy.deepcopy(
+                self.consumed_source_preview_rows_by_frame
+            ),
             "session_working_df": self.session.working_df.copy(deep=True),
             "session_dirty": bool(self.session.dirty),
-            "session_manual_merge_applied": bool(getattr(self.session, "manual_merge_applied", False)),
             "active_manual_track_name": self.active_manual_track_name,
             "active_manual_frame": self.active_manual_frame,
             "selected_manual_keys": set(self.selected_manual_keys),
@@ -17125,13 +19742,26 @@ class MainWindow(QMainWindow):
         self.manual_bundle = copy.deepcopy(snapshot.get("manual_bundle"))
         self.manual_points_by_frame = copy.deepcopy(snapshot.get("manual_points_by_frame", {}))
         self.manual_match_df = snapshot.get("manual_match_df", pd.DataFrame()).copy(deep=True)
+        self.manual_binding_model = ManualBindingModel.from_state(
+            snapshot.get("manual_binding_model")
+        )
+        if not self.manual_binding_model.candidates.empty:
+            self.manual_match_df = self.manual_binding_model.candidates.copy()
         self.manual_summary_df = snapshot.get("manual_summary_df", pd.DataFrame()).copy(deep=True)
         self.manual_match_preview_uids = set(snapshot.get("manual_match_preview_uids", set()))
         self.manual_match_preview_active = bool(snapshot.get("manual_match_preview_active", bool(self.manual_match_preview_uids)))
+        self.manual_match_enabled = bool(
+            snapshot.get(
+                "manual_match_enabled",
+                not self.manual_match_df.empty,
+            )
+        )
         self._annotation_revision = int(snapshot.get("annotation_revision", self._annotation_revision))
         self._manual_match_source_revision = int(snapshot.get("manual_match_source_revision", -1))
         self.manual_match_overrides = copy.deepcopy(snapshot.get("manual_match_overrides", {}))
-        self.manual_merge_original_rows_by_frame = copy.deepcopy(snapshot.get("manual_merge_original_rows_by_frame", {}))
+        self.consumed_source_preview_rows_by_frame = copy.deepcopy(
+            snapshot.get("consumed_source_preview_rows_by_frame", {})
+        )
         if "session_base_df" in snapshot:
             self.session.base_df = snapshot["session_base_df"].copy(deep=True)
             self.session.commands = copy.deepcopy(snapshot.get("session_commands", []))
@@ -17147,9 +19777,11 @@ class MainWindow(QMainWindow):
         if "session_working_df" in snapshot:
             self.session.working_df = snapshot["session_working_df"].copy(deep=True)
             self.session.dirty = bool(snapshot.get("session_dirty", self.session.dirty))
-            if hasattr(self.session, "manual_merge_applied"):
-                self.session.manual_merge_applied = bool(snapshot.get("session_manual_merge_applied", self.session.manual_merge_applied))
             self.session.rebuild_indexes()
+        self.manual_binding_model.reconcile_working_state(
+            self.session.working_df
+        )
+        self.manual_match_df = self.manual_binding_model.candidates.copy()
         self.rebuild_manual_match_preview_index()
         self.active_manual_track_name = snapshot.get("active_manual_track_name")
         self.active_manual_frame = snapshot.get("active_manual_frame")
@@ -17276,24 +19908,8 @@ class MainWindow(QMainWindow):
             return pd.Series(False, index=track.index)
         name = str(track.get("manual_track_name", pd.Series([""])).iloc[0])
         frames = self.manual_aligned_frames_for_track(track)
-        mask = pd.Series(False, index=track.index)
-        if self.selected_manual_keys:
-            selected_orders = {
-                (frame, order)
-                for sel_name, frame, order in self.selected_manual_keys
-                if str(sel_name) == name and frame is not None
-            }
-            if selected_orders:
-                orders = pd.to_numeric(track.get("point_order", pd.Series(dtype=float)), errors="coerce")
-                for frame, order in selected_orders:
-                    row_mask = frames.round().astype("Int64").eq(int(frame)).fillna(False)
-                    if order is not None:
-                        row_mask &= orders.round().astype("Int64").eq(int(order)).fillna(False)
-                    mask |= row_mask
-        else:
-            names = self.manual_selection_names_for_edit()
-            if name in names:
-                mask = pd.Series(True, index=track.index)
+        names = self.manual_selection_names_for_edit()
+        mask = pd.Series(name in names, index=track.index)
         if ranges:
             range_mask = pd.Series(False, index=track.index)
             rounded = frames.round().astype("Int64")
@@ -17311,22 +19927,59 @@ class MainWindow(QMainWindow):
             total += int(self.manual_track_edit_mask(track, ranges).sum())
         return total
 
-    def rebuild_manual_track_views(self, message: str = "manual track edited") -> None:
+    def rebuild_manual_track_views(
+        self,
+        message: str = "manual track edited",
+        *,
+        affected_manual_names: set[str] | None = None,
+        affected_frames: set[int] | None = None,
+    ) -> None:
         if self.manual_bundle is None:
             return
         self._annotation_revision += 1
         self.manual_bundle.tracks = [track.reset_index(drop=True) for track in self.manual_bundle.tracks if not track.empty]
         self.manual_bundle.raw_df = pd.concat(self.manual_bundle.tracks, ignore_index=True) if self.manual_bundle.tracks else pd.DataFrame()
         self.manual_points_by_frame = manual_points_by_frame(self.manual_bundle.tracks, self.current_manual_alignment())
-        self.manual_match_df = pd.DataFrame()
-        self.manual_summary_df = pd.DataFrame()
-        self.clear_manual_match_preview_index()
-        self.manual_match_preview_active = False
-        self._manual_match_source_revision = -1
-        self.match_run_btn.setChecked(False)
-        self.match_confirm_btn.setEnabled(False)
+        has_binding_state = bool(
+            not self.manual_binding_model.candidates.empty
+            or any(
+                transaction.effective
+                for transaction in self.manual_binding_model.transactions.values()
+            )
+        )
+        if has_binding_state:
+            self.manual_binding_model.reconcile_working_state(
+                self.session.working_df
+            )
+            names = {
+                str(value).strip()
+                for value in (affected_manual_names or set())
+                if str(value).strip()
+            }
+            frames = {int(value) for value in (affected_frames or set())}
+            if names and frames:
+                self.manual_binding_model.mark_candidates_stale(
+                    frames=frames,
+                )
+                self.manual_binding_model.build_view_snapshot(
+                    self.session.working_df
+                )
+                self.schedule_local_manual_match(
+                    frames=frames,
+                    manual_track_names=names,
+                )
+            self.manual_match_df = self.manual_binding_model.candidates.copy()
+            if self.manual_match_preview_active:
+                self.rebuild_manual_match_preview_index(active=True)
+                self.rebuild_consumed_source_preview_index()
+        else:
+            self.manual_match_df = pd.DataFrame()
+            self.manual_summary_df = pd.DataFrame()
+            self.clear_manual_match_preview_index()
+            self._manual_match_source_revision = -1
         self.invalidate_manual_overlay_caches(refresh=False)
         self.update_manual_match_summary()
+        self.sync_manual_match_button_state()
         self.update_manual_tables()
         self.update_slider_marks()
         self.refresh_display()
@@ -17338,11 +19991,30 @@ class MainWindow(QMainWindow):
         changed = 0
         new_tracks: list[pd.DataFrame] = []
         snapshot_taken = False
+        affected_names: set[str] = set()
+        affected_frames: set[int] = set()
         for track in self.manual_bundle.tracks:
             mask = self.manual_track_edit_mask(track, ranges)
             if mask.any() and not snapshot_taken:
                 self.push_manual_undo()
                 snapshot_taken = True
+            if mask.any():
+                affected_names.update(
+                    str(value).strip()
+                    for value in track.loc[
+                        mask, "manual_track_name"
+                    ].dropna().tolist()
+                    if str(value).strip()
+                )
+                affected_frames.update(
+                    int(value)
+                    for value in self.manual_aligned_frames_for_track(track)
+                    .loc[mask]
+                    .dropna()
+                    .round()
+                    .astype(int)
+                    .tolist()
+                )
             changed += int(mask.sum())
             kept = track.loc[~mask].copy()
             if not kept.empty:
@@ -17350,7 +20022,11 @@ class MainWindow(QMainWindow):
         if changed:
             self.manual_bundle.tracks = new_tracks
             self.selected_manual_keys = set()
-            self.rebuild_manual_track_views(f"manual delete: {changed} point(s)")
+            self.rebuild_manual_track_views(
+                f"manual delete: {changed} point(s)",
+                affected_manual_names=affected_names,
+                affected_frames=affected_frames,
+            )
         return changed
 
     def apply_manual_class(self, ranges: list[tuple[int, int]], class_name: str) -> int:
@@ -17359,6 +20035,8 @@ class MainWindow(QMainWindow):
         cls = str(class_name or "").strip().lower() or "bee"
         changed = 0
         snapshot_taken = False
+        affected_names: set[str] = set()
+        affected_frames: set[int] = set()
         for idx, track in enumerate(self.manual_bundle.tracks):
             mask = self.manual_track_edit_mask(track, ranges)
             if not mask.any():
@@ -17366,13 +20044,33 @@ class MainWindow(QMainWindow):
             if not snapshot_taken:
                 self.push_manual_undo()
                 snapshot_taken = True
+            affected_names.update(
+                str(value).strip()
+                for value in track.loc[
+                    mask, "manual_track_name"
+                ].dropna().tolist()
+                if str(value).strip()
+            )
+            affected_frames.update(
+                int(value)
+                for value in self.manual_aligned_frames_for_track(track)
+                .loc[mask]
+                .dropna()
+                .round()
+                .astype(int)
+                .tolist()
+            )
             work = track.copy()
             work.loc[mask, "manual_detection_class"] = cls
             work.loc[mask, "manual_track_role"] = f"{cls}_manual"
             self.manual_bundle.tracks[idx] = work
             changed += int(mask.sum())
         if changed:
-            self.rebuild_manual_track_views(f"manual class {cls}: {changed} point(s)")
+            self.rebuild_manual_track_views(
+                f"manual class {cls}: {changed} point(s)",
+                affected_manual_names=affected_names,
+                affected_frames=affected_frames,
+            )
         return changed
 
     def apply_manual_update_points(self, ranges: list[tuple[int, int]], values: dict[str, float]) -> int:
@@ -17381,6 +20079,8 @@ class MainWindow(QMainWindow):
         alignment = self.current_manual_alignment()
         changed = 0
         snapshot_taken = False
+        affected_names: set[str] = set()
+        affected_frames: set[int] = set()
         for idx, track in enumerate(self.manual_bundle.tracks):
             mask = self.manual_track_edit_mask(track, ranges)
             if not mask.any():
@@ -17388,6 +20088,22 @@ class MainWindow(QMainWindow):
             if not snapshot_taken:
                 self.push_manual_undo()
                 snapshot_taken = True
+            affected_names.update(
+                str(value).strip()
+                for value in track.loc[
+                    mask, "manual_track_name"
+                ].dropna().tolist()
+                if str(value).strip()
+            )
+            affected_frames.update(
+                int(value)
+                for value in self.manual_aligned_frames_for_track(track)
+                .loc[mask]
+                .dropna()
+                .round()
+                .astype(int)
+                .tolist()
+            )
             work = track.copy()
             if "x" in values and math.isfinite(safe_float(values.get("x"), math.nan)):
                 work.loc[mask, "x_px"] = float(values["x"]) - float(alignment.dx_px)
@@ -17396,7 +20112,11 @@ class MainWindow(QMainWindow):
             self.manual_bundle.tracks[idx] = work
             changed += int(mask.sum())
         if changed:
-            self.rebuild_manual_track_views(f"manual position update: {changed} point(s)")
+            self.rebuild_manual_track_views(
+                f"manual position update: {changed} point(s)",
+                affected_manual_names=affected_names,
+                affected_frames=affected_frames,
+            )
         return changed
 
     def apply_manual_add_points(self, track_name: str, ranges: list[tuple[int, int]], box: dict[str, float], class_name: str) -> int:
@@ -17445,7 +20165,11 @@ class MainWindow(QMainWindow):
             self.manual_bundle.tracks.append(merged)
         else:
             self.manual_bundle.tracks[target_idx] = merged
-        self.rebuild_manual_track_views(f"manual add: {len(rows)} point(s) to {name}")
+        self.rebuild_manual_track_views(
+            f"manual add: {len(rows)} point(s) to {name}",
+            affected_manual_names={name},
+            affected_frames={int(frame) for frame in frames},
+        )
         return len(rows)
 
     def apply_manual_rename(self, new_name: str, ranges: list[tuple[int, int]] | None = None) -> int:
@@ -17456,6 +20180,8 @@ class MainWindow(QMainWindow):
             return 0
         changed = 0
         snapshot_taken = False
+        affected_names: set[str] = {new_name}
+        affected_frames: set[int] = set()
         for idx, track in enumerate(self.manual_bundle.tracks):
             mask = self.manual_track_edit_mask(track, ranges)
             if not mask.any():
@@ -17463,13 +20189,33 @@ class MainWindow(QMainWindow):
             if not snapshot_taken:
                 self.push_manual_undo()
                 snapshot_taken = True
+            affected_names.update(
+                str(value).strip()
+                for value in track.loc[
+                    mask, "manual_track_name"
+                ].dropna().tolist()
+                if str(value).strip()
+            )
+            affected_frames.update(
+                int(value)
+                for value in self.manual_aligned_frames_for_track(track)
+                .loc[mask]
+                .dropna()
+                .round()
+                .astype(int)
+                .tolist()
+            )
             work = track.copy()
             work.loc[mask, "manual_track_name"] = new_name
             self.manual_bundle.tracks[idx] = work
             changed += int(mask.sum())
         if changed:
             self.selected_manual_keys = set()
-            self.rebuild_manual_track_views(f"manual rename: {new_name} ({changed} point(s))")
+            self.rebuild_manual_track_views(
+                f"manual rename: {new_name} ({changed} point(s))",
+                affected_manual_names=affected_names,
+                affected_frames=affected_frames,
+            )
         return changed
 
     def ensure_selected_manual_points_as_rows(self) -> set[int]:
@@ -17601,6 +20347,7 @@ class MainWindow(QMainWindow):
         try:
             if rows.empty or not names:
                 return False
+            self.release_id_input_user_ownership()
             clean_names = {str(name) for name in names if str(name).strip()}
             selected = rows[rows["manual_track_name"].astype(str).isin(clean_names)]
             if selected.empty:
@@ -17652,6 +20399,7 @@ class MainWindow(QMainWindow):
 
     def select_manual_point(self, point: dict[str, Any], *, ctrl: bool = False) -> None:
         self.release_binding_table_field_source()
+        self.release_id_input_user_ownership()
         key = self.manual_point_key(point)
         name = str(key[0] or "").strip()
         track_keys = self.manual_keys_for_names({name}) if name else {key}
@@ -17768,10 +20516,11 @@ class MainWindow(QMainWindow):
                         mask = match_df["manual_track_name"].astype(str).eq(str(name)) & pd.to_numeric(match_df["manual_frame_aligned"], errors="coerce").round().astype("Int64").eq(int(frame)).fillna(False)
                         match = match_df[mask]
                     mrow = match.iloc[0] if not match.empty else {}
-                    uid = ""
-                    det_row_id = safe_int(mrow.get("det_row_id") if isinstance(mrow, pd.Series) else None, None)
-                    if det_row_id is not None and 0 <= det_row_id < len(self.session.working_df):
-                        uid = str(self.session.working_df.iloc[det_row_id].get("_review_uid", ""))
+                    uid = (
+                        str(mrow.get("source_uid", "")).strip()
+                        if isinstance(mrow, pd.Series)
+                        else ""
+                    )
                     decorated.append(
                         {
                             "manual_track_name": name,
@@ -17830,15 +20579,16 @@ class MainWindow(QMainWindow):
             cols = [
                 "manual_track_name",
                 "frames",
-                "status",
+                "review_state",
                 "mode",
                 "matched_auto_id",
                 "matched_auto_id_class",
+                "final_track_id",
                 "auto_frames",
                 "median_distance_px",
                 "position_source_policy",
                 "transition_frames",
-                "merge_position_mode",
+                "bind_transaction_id",
             ]
             active_name = str(self.active_manual_track_name or "").strip()
             table_rows = self.binding_segments_from_match_df({active_name}) if active_name else []
@@ -17856,7 +20606,21 @@ class MainWindow(QMainWindow):
             nearest_distance: int | None = None
             for r, row in enumerate(table_rows):
                 auto_id = row.get("matched_auto_id")
-                rgb = color_map.get(int(auto_id)) if auto_id is not None else None
+                review_state = str(row.get("review_state", "")).strip()
+                if review_state == "Confirmed":
+                    rgb = (100, 255, 100)
+                elif review_state == "Confirmed · Modified":
+                    rgb = (100, 180, 100)
+                elif review_state == "Ignored":
+                    rgb = (205, 205, 205)
+                elif review_state == "Stale":
+                    rgb = (255, 205, 120)
+                elif review_state == "Conflict":
+                    rgb = (255, 145, 145)
+                elif review_state == "Candidate":
+                    rgb = color_map.get(int(auto_id)) if auto_id is not None else None
+                else:
+                    rgb = None
                 header = QTableWidgetItem(str(r + 1))
                 header.setData(TABLE_ROW_PAYLOAD_ROLE, row)
                 if rgb is not None:
@@ -17886,6 +20650,18 @@ class MainWindow(QMainWindow):
                         value = ranges_to_text(row.get("auto_frames", []))
                     elif col == "matched_auto_id":
                         value = row.get("matched_auto_id_text", "")
+                    elif col == "final_track_id":
+                        final_id = safe_int(row.get("final_track_id"), None)
+                        value = display_track_id(final_id) if final_id is not None else ""
+                    elif col == "review_state":
+                        if review_state in {"Confirmed", "Confirmed · Modified"}:
+                            value = "Confirmed"
+                        elif review_state == "Ignored":
+                            value = "Ignored"
+                        else:
+                            value = ""
+                    elif col == "bind_transaction_id":
+                        value = str(row.get("bind_transaction_id", "")).split(":", 1)[-1][:12]
                     elif col == "median_distance_px":
                         raw = safe_float(row.get("median_distance_px"), math.nan)
                         value = f"{raw:.2f}" if math.isfinite(raw) else ""
@@ -17925,17 +20701,51 @@ class MainWindow(QMainWindow):
                     restore_rows.append(row_index)
             if restore_rows:
                 self.select_table_rows(self.manual_binding_table, restore_rows)
+                restored_requests = self.coalesce_binding_action_requests(
+                    [
+                        request
+                        for row_index in restore_rows
+                        if (
+                            request := self.binding_action_request_from_segment(
+                                table_rows[row_index]
+                            )
+                        )
+                        is not None
+                    ]
+                )
+                self._binding_table_action_requests = restored_requests
+                self._binding_table_action_source_active = bool(
+                    restored_requests
+                )
+            elif bool(
+                getattr(self, "_binding_table_action_source_active", False)
+            ):
+                self._binding_table_action_requests = []
+                self._binding_table_action_source_active = False
         finally:
             self.manual_binding_table.setUpdatesEnabled(True)
             self._table_updating = previous_table_guard
         self.update_match_position_controls_from_binding_selection()
 
-    def manual_summary_clicked(self, row_idx: int, _col_idx: int) -> None:
+    def manual_summary_clicked(self, row_idx: int, col_idx: int) -> None:
+        started_loading = int(getattr(self, "_loading_depth", 0)) == 0
+        if started_loading:
+            self.begin_loading("Selecting manual track...")
+            QApplication.processEvents()
+        try:
+            self._manual_summary_clicked_impl(row_idx, col_idx)
+        finally:
+            if started_loading:
+                self.end_loading()
+
+    def _manual_summary_clicked_impl(self, row_idx: int, _col_idx: int) -> None:
         item = self.manual_summary_table.item(row_idx, 0)
         if item is None:
             return
         self.release_binding_table_field_source()
+        self.release_id_input_user_ownership()
         self.active_manual_track_name = str(item.data(Qt.ItemDataRole.UserRole) or item.text())
+        self.sync_finalize_track_combo(self.active_manual_track_name)
         self.selected_track_ids = set()
         self.selected_uids = set()
         self.active_track_id = None
@@ -17955,6 +20765,9 @@ class MainWindow(QMainWindow):
             target=self.selection_indicator_target_for_manual_key(active_key),
         )
         self.update_manual_frame_table()
+        self.update_manual_binding_table()
+        self.update_slider_marks()
+        self.sync_manual_match_button_state()
         if frames:
             self.sync_video_to_frame(int(self.active_manual_frame or frames[0]), update_panels=True)
 
@@ -18042,11 +20855,15 @@ class MainWindow(QMainWindow):
             or not hasattr(self, "manual_binding_table")
         ):
             return
+        if self.manual_binding_table.hasFocus():
+            self.release_id_input_user_ownership()
         selected_indices = sorted({index.row() for index in self.manual_binding_table.selectionModel().selectedRows()})
         if not selected_indices:
             self._binding_context_generation += 1
             self._selected_binding_segment_keys = set()
             self._match_binding_field_context = None
+            self._binding_table_action_requests = []
+            self._binding_table_action_source_active = False
             self._match_binding_pair_locked = False
             self._binding_navigation_refresh_frame = None
             self._binding_navigation_snapshot = None
@@ -18060,11 +20877,43 @@ class MainWindow(QMainWindow):
         ]
         if not selected_segments:
             return
+        self._binding_table_action_requests = self.coalesce_binding_action_requests(
+            [
+                request
+                for segment in selected_segments
+                if (
+                    request := self.binding_action_request_from_segment(segment)
+                )
+                is not None
+            ]
+        )
+        self._binding_table_action_source_active = bool(
+            self._binding_table_action_requests
+        )
         names = {str(segment.get("manual_track_name", "")).strip() for segment in selected_segments if str(segment.get("manual_track_name", "")).strip()}
-        auto_ids = {
-            int(auto_id) for auto_id in (safe_int(segment.get("matched_auto_id"), None) for segment in selected_segments)
-            if auto_id is not None
+        inactive_modes = {
+            "manual_only",
+            "manual_ignore",
+            "resolution_gap",
+            "gap",
+            "before",
+            "after",
         }
+        auto_ids: set[int] = set()
+        display_auto_ids: set[int] = set()
+        for segment in selected_segments:
+            final_id = safe_int(segment.get("final_track_id"), None)
+            mode = str(segment.get("mode", "")).strip().lower()
+            review_state = str(segment.get("review_state", "")).strip().lower()
+            auto_id = safe_int(segment.get("matched_auto_id"), None)
+            if review_state == "ignored" or mode in inactive_modes:
+                continue
+            if auto_id is not None:
+                auto_ids.add(int(auto_id))
+            if mode.startswith("final_") and final_id is not None:
+                display_auto_ids.add(int(final_id))
+            elif auto_id is not None:
+                display_auto_ids.add(int(auto_id))
         selected_frames: set[int] = set()
         selected_keys: set[tuple[str, int | None, int | None, int | None]] = set()
         for segment in selected_segments:
@@ -18147,8 +20996,8 @@ class MainWindow(QMainWindow):
                 self.selected_manual_keys.add((name, min(selected_frames) if selected_frames else int(target_frame), None))
             self.selected_manual_whole_track_names = set()
             self.active_manual_frame = int(target_frame)
-            self.selected_track_ids = set(auto_ids)
-            self.active_track_id = min(auto_ids) if auto_ids else None
+            self.selected_track_ids = set(display_auto_ids)
+            self.active_track_id = min(display_auto_ids) if display_auto_ids else None
             self.active_uid = None
             self.selected_uids = set()
             if self.active_track_id is not None:
@@ -18187,6 +21036,7 @@ class MainWindow(QMainWindow):
 
     def manual_frame_clicked(self, row_idx: int, col_idx: int) -> None:
         self.release_binding_table_field_source()
+        self.release_id_input_user_ownership()
         modifiers = QApplication.keyboardModifiers()
         if modifiers & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
             return
@@ -18222,6 +21072,7 @@ class MainWindow(QMainWindow):
             return
         if self.manual_frame_table.hasFocus():
             self.release_binding_table_field_source()
+            self.release_id_input_user_ownership()
         old_keys = set(self.selected_manual_keys)
         marker = self.consume_table_added_selection(self.manual_frame_table)
         rows = self.manual_frame_table.selectionModel().selectedRows()
@@ -18435,24 +21286,84 @@ class MainWindow(QMainWindow):
         return None
 
     def jump_manual_segment_edge(self, *, first: bool) -> None:
-        segment = self.manual_segment_for_frame(self.active_manual_frame or self.current_frame)
-        if not segment:
+        rows = list(getattr(self, "_manual_binding_rows", []))
+        if not rows:
             return
-        self.sync_video_to_frame(int(segment["start"] if first else segment["end"]), update_panels=True)
+        selected = self.selected_binding_segments()
+        segment = selected[0] if selected else next(
+            (
+                row
+                for row in rows
+                if any(
+                    int(start) <= int(self.current_frame) <= int(end)
+                    for start, end in row.get("frame_ranges", [])
+                )
+            ),
+            rows[0],
+        )
+        frames = sorted(
+            {
+                int(frame)
+                for start, end in segment.get("frame_ranges", [])
+                for frame in range(int(start), int(end) + 1)
+            }
+            or {
+                int(frame)
+                for frame in segment.get("frames", [])
+            }
+        )
+        if not frames:
+            return
+        self.sync_video_to_frame(
+            int(frames[0] if first else frames[-1]),
+            update_panels=True,
+        )
 
     def select_adjacent_manual_segment(self, delta: int) -> None:
-        segments = self.manual_segments()
-        if not segments:
+        rows = list(getattr(self, "_manual_binding_rows", []))
+        if not rows or not hasattr(self, "manual_binding_table"):
             return
-        current = self.active_manual_frame or self.current_frame
-        idx = 0
-        for i, seg in enumerate(segments):
-            if int(seg["start"]) <= int(current) <= int(seg["end"]):
-                idx = i
-                break
-        idx = max(0, min(len(segments) - 1, idx + int(delta)))
-        segment = segments[idx]
-        self.sync_video_to_frame(int(segment["start"]), update_panels=True)
+        selected_rows = sorted(
+            {
+                index.row()
+                for index in self.manual_binding_table.selectionModel().selectedRows()
+            }
+        )
+        if selected_rows:
+            index = selected_rows[-1] if int(delta) > 0 else selected_rows[0]
+        else:
+            index = next(
+                (
+                    row_index
+                    for row_index, row in enumerate(rows)
+                    if any(
+                        int(start) <= int(self.current_frame) <= int(end)
+                        for start, end in row.get("frame_ranges", [])
+                    )
+                ),
+                0,
+            )
+        index = max(0, min(len(rows) - 1, index + int(delta)))
+        self.manual_binding_table.clearSelection()
+        self.select_table_rows(self.manual_binding_table, [index])
+        segment = rows[index]
+        frames = sorted(
+            {
+                int(frame)
+                for start, end in segment.get("frame_ranges", [])
+                for frame in range(int(start), int(end) + 1)
+            }
+            or {
+                int(frame)
+                for frame in segment.get("frames", [])
+            }
+        )
+        if frames:
+            target = self.nearest_frame_value(frames, self.current_frame)
+            self.sync_video_to_frame(
+                int(target if target is not None else frames[0]),
+                update_panels=True,
+            )
 
     def range_should_follow_frame(self) -> bool:
         if not hasattr(self, "range_edit") or self.all_frames_check.isChecked():
@@ -18581,6 +21492,7 @@ class MainWindow(QMainWindow):
         row = self.session.row_by_uid(str(uid))
         if row is None:
             return
+        self.release_id_input_user_ownership()
         tid = safe_int(row.get("track_id"), None)
         frame = safe_int(row.get("frame"), self.current_frame) or self.current_frame
         self.selected_uids = {str(uid)}
@@ -18637,10 +21549,11 @@ class MainWindow(QMainWindow):
                         mask = match_df["manual_track_name"].astype(str).eq(name) & pd.to_numeric(match_df["manual_frame_aligned"], errors="coerce").round().astype("Int64").eq(int(frame)).fillna(False)
                         match = match_df[mask]
                     mrow = match.iloc[0] if not match.empty else {}
-                    uid = ""
-                    det_row_id = safe_int(mrow.get("det_row_id") if isinstance(mrow, pd.Series) else None, None)
-                    if det_row_id is not None and 0 <= det_row_id < len(self.session.working_df):
-                        uid = str(self.session.working_df.iloc[det_row_id].get("_review_uid", ""))
+                    uid = (
+                        str(mrow.get("source_uid", "")).strip()
+                        if isinstance(mrow, pd.Series)
+                        else ""
+                    )
                     decorated.append(
                         (
                             "",
@@ -19062,6 +21975,7 @@ class MainWindow(QMainWindow):
 
     def ids_table_clicked(self, row_idx: int, _col_idx: int, table: QTableWidget | None = None) -> None:
         self.release_binding_table_field_source()
+        self.release_id_input_user_ownership()
         source = table or self.sender()
         if not isinstance(source, QTableWidget):
             source = self.ids_table
@@ -19110,6 +22024,7 @@ class MainWindow(QMainWindow):
             return
         if self.frame_table.hasFocus():
             self.release_binding_table_field_source()
+            self.release_id_input_user_ownership()
         old_uids = set(self.selected_uids)
         marker = self.consume_table_added_selection(self.frame_table)
         rows = self.selected_table_rows(self.frame_table)
@@ -19144,6 +22059,7 @@ class MainWindow(QMainWindow):
             return
         if self.track_table.hasFocus():
             self.release_binding_table_field_source()
+            self.release_id_input_user_ownership()
         old_uids = set(self.selected_uids)
         old_manual_keys = set(self.selected_manual_keys)
         marker = self.consume_table_added_selection(self.track_table)
@@ -19524,6 +22440,8 @@ class MainWindow(QMainWindow):
                 self.axis_origin_y_px = float(save_y)
                 self.update_axis_origin_label()
                 self.update_point_buttons()
+                self.canvas.invalidate_gl_static_overlay()
+                self.refresh_display()
             return
         if self.setting_camera_motion_anchor:
             self.set_camera_motion_anchor_at(float(x), float(y))
@@ -19564,6 +22482,7 @@ class MainWindow(QMainWindow):
             return
         hit = hits[0]
         self.release_binding_table_field_source()
+        self.release_id_input_user_ownership()
         tid = safe_int(hit.get("track_id"), None)
         uid = str(hit.get("uid"))
         if tid is None:
@@ -19620,6 +22539,7 @@ class MainWindow(QMainWindow):
 
     def frame_table_clicked(self, row_idx: int, col_idx: int) -> None:
         self.release_binding_table_field_source()
+        self.release_id_input_user_ownership()
         modifiers = QApplication.keyboardModifiers()
         if modifiers & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
             return
@@ -19645,6 +22565,7 @@ class MainWindow(QMainWindow):
 
     def track_table_clicked(self, row_idx: int, col_idx: int) -> None:
         self.release_binding_table_field_source()
+        self.release_id_input_user_ownership()
         modifiers = QApplication.keyboardModifiers()
         if modifiers & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
             return
@@ -19706,7 +22627,8 @@ class MainWindow(QMainWindow):
         self.selection_indicator_prefer_manual = False
         self.clear_selection_indicator()
         if hasattr(self, "id_edit"):
-            self.set_id_edit_text(set())
+            self._id_input_user_owned = False
+            self.set_id_edit_text(set(), force=True)
         if hasattr(self, "merge_source_edit"):
             self.merge_source_edit.clear()
         if hasattr(self, "range_edit"):
@@ -19941,7 +22863,8 @@ class MainWindow(QMainWindow):
             self.hive_selected = False
             if hasattr(self, "hive_btn"):
                 self.hive_btn.setChecked(False)
-            self.set_selection_id_edit_text()
+            self._id_input_user_owned = False
+            self.set_selection_id_edit_text(force=True)
             frames = self.selected_selection_frames()
             if frames:
                 self.set_range_to_selected_all()
@@ -19973,14 +22896,16 @@ class MainWindow(QMainWindow):
             return [(self.current_frame, self.current_frame)]
 
     def selected_or_field_id(self) -> int | None:
-        return safe_int(self.id_edit.text(), None) or self.active_track_id
+        ids = self.selected_or_field_ids()
+        return next(iter(ids)) if len(ids) == 1 else None
 
     def selected_or_field_ids(self) -> set[int]:
-        ids = {int(tid) for tid in self.selected_track_ids if safe_int(tid, None) is not None}
-        if ids:
-            return ids
-        field_id = safe_int(self.id_edit.text(), None) or self.active_track_id
-        return {int(field_id)} if field_id is not None else set()
+        text = self.id_edit.text() if hasattr(self, "id_edit") else ""
+        return {
+            int(track_id)
+            for track_id in self.parse_id_text(text)
+            if int(track_id) in self.all_track_ids()
+        }
 
     def edit_selection_remap_for_command(self, command: EditCommand) -> dict[int, int]:
         """Return ID replacements that should follow a successful Edit command.
@@ -20107,6 +23032,7 @@ class MainWindow(QMainWindow):
             self.after_model_changed(
                 command.describe(),
                 selection_remap=self.edit_selection_remap_for_command(command),
+                command=command,
             )
             applied = True
         except Exception as exc:
@@ -20136,27 +23062,93 @@ class MainWindow(QMainWindow):
         message: str,
         *,
         selection_remap: dict[int, int] | None = None,
+        command: EditCommand | None = None,
     ) -> None:
         edit_selection_state = self.capture_edit_selection_state()
         self._annotation_revision += 1
-        self._manual_match_source_revision = -1
-        if bool(getattr(self.session, "manual_merge_applied", False)):
-            # Once the merged dataframe is edited, the old pre-merge snapshot
-            # is no longer a safe one-click toggle target. Undo the edit first
-            # if the user needs to return to that state.
-            self._manual_merge_toggle_snapshot = None
-        elif self.manual_bundle is not None and (
-            self.manual_match_preview_active
-            or bool(self.manual_match_preview_uids)
-            or not self.manual_match_df.empty
-        ):
-            # Match rows retain positional detection-row references. Any edit
-            # can rebuild or reorder the dataframe, so never reuse those rows.
-            # User overrides are keyed by manual track/frame and remain valid.
-            self.manual_match_df = pd.DataFrame()
-            self.manual_summary_df = pd.DataFrame()
-            self.clear_manual_match_preview_index()
-            self.manual_match_preview_active = False
+        metadata_ops = {"set_window", "set_capture", "set_hive", "set_scale"}
+        if command is not None and command.op == "set_hive":
+            hx = safe_float(self.session.working_hive_x_px, math.nan)
+            hy = safe_float(self.session.working_hive_y_px, math.nan)
+            self.axis_origin_x_px = float(hx) if math.isfinite(hx) else None
+            self.axis_origin_y_px = float(hy) if math.isfinite(hy) else None
+            self.update_axis_origin_label()
+            self.update_point_buttons()
+            if hasattr(self, "canvas"):
+                self.canvas.invalidate_gl_static_overlay()
+        if self.manual_bundle is not None:
+            self.manual_binding_model.synchronize_working_state(self.session.working_df)
+            affected_frames: set[int] = set()
+            affected_uids: set[str] = set()
+            affected_auto_ids: set[int] = set()
+            affected_manual_names: set[str] = set()
+            if (
+                command is not None
+                and command.op not in metadata_ops
+                and command.op != "binding_delta"
+            ):
+                for start, end in command.params.get("ranges", []) or []:
+                    affected_frames.update(range(int(start), int(end) + 1))
+                for start, end in command.params.get("gap_ranges", []) or []:
+                    affected_frames.update(range(int(start), int(end) + 1))
+                for key in ("frame", "frame_a", "frame_b"):
+                    value = safe_int(command.params.get(key), None)
+                    if value is not None:
+                        affected_frames.add(int(value))
+                for key in ("uid", "uid_a", "uid_b"):
+                    uid = str(command.params.get(key, "")).strip()
+                    if uid:
+                        affected_uids.add(uid)
+                affected_uids.update(
+                    str(value).strip()
+                    for value in command.params.get("source_uids", []) or []
+                    if str(value).strip()
+                )
+                for key in ("track_id", "source_track_id"):
+                    value = safe_int(command.params.get(key), None)
+                    if value is not None:
+                        affected_auto_ids.add(int(value))
+                affected_auto_ids.update(
+                    int(value)
+                    for value in command.params.get("track_ids", []) or []
+                    if safe_int(value, None) is not None
+                )
+                affected_manual_names.update(
+                    str(value).strip()
+                    for value in command.params.get("manual_track_names", []) or []
+                    if str(value).strip()
+                )
+                # Preserve the current review colors while the replacement
+                # candidates are built. Unknown-scope and metadata edits must
+                # never invalidate every manual track.
+                if affected_frames or affected_uids or affected_auto_ids:
+                    if command.op == "delete":
+                        invalid_names, invalid_frames = (
+                            self.manual_binding_model.invalidate_candidate_sources(
+                                source_uids=affected_uids,
+                                auto_track_ids=affected_auto_ids,
+                                frames=affected_frames,
+                            )
+                        )
+                        affected_manual_names.update(invalid_names)
+                        affected_frames.update(invalid_frames)
+                    else:
+                        self.manual_binding_model.mark_candidates_stale(
+                            frames=affected_frames,
+                            source_uids=affected_uids,
+                        )
+                    self.manual_binding_model.build_view_snapshot(
+                        self.session.working_df
+                    )
+                    self.schedule_local_manual_match(
+                        frames=affected_frames,
+                        source_uids=affected_uids,
+                        manual_track_names=affected_manual_names,
+                    )
+            self.manual_match_df = self.manual_binding_model.candidates.copy()
+            if self.manual_match_preview_active:
+                self.rebuild_manual_match_preview_index(active=True)
+                self.rebuild_consumed_source_preview_index()
             self.sync_manual_match_button_state()
             self.invalidate_manual_overlay_caches(refresh=False)
             self.update_manual_match_summary()
@@ -20224,17 +23216,43 @@ class MainWindow(QMainWindow):
             range_mask |= frame_values.between(a, b, inclusive="both")
         for tid in ids:
             auto_rows_before[int(tid)] = int((range_mask & track_values.eq(int(tid))).sum())
+        source_uids_before = {
+            str(value).strip()
+            for value in self.session.working_df.loc[
+                range_mask & track_values.isin(sorted(ids)),
+                "_review_uid",
+            ].fillna("").astype(str).tolist()
+            if str(value).strip()
+        } if ids and "_review_uid" in self.session.working_df.columns else set()
         try:
             self.begin_processing()
             changed_manual = self.apply_manual_delete(ranges) if manual_count else 0
             for tid in sorted(ids):
                 self.session.add_command(EditCommand("delete", {"track_id": int(tid), "ranges": ranges}, note=f"frames={ranges_to_text(ranges)}"))
-            if ids:
-                self.after_model_changed(f"delete: auto IDs={self.format_id_set(ids)} frames={ranges_to_text(ranges)}")
-            elif changed_manual:
-                self.update_selected_info()
-                self.update_slider_marks()
-                self.show_frame(self.current_frame, update_panels=True)
+            if ids or changed_manual:
+                delete_context = EditCommand(
+                    "delete",
+                    {
+                        "track_id": min(ids) if ids else None,
+                        "track_ids": sorted(int(value) for value in ids),
+                        "ranges": list(ranges),
+                        "source_uids": sorted(source_uids_before),
+                        "manual_track_names": sorted(saved_manual_names),
+                    },
+                    note=f"frames={ranges_to_text(ranges)}",
+                )
+                self.after_model_changed(
+                    (
+                        f"delete: auto IDs={self.format_id_set(ids)} "
+                        f"frames={ranges_to_text(ranges)}"
+                        if ids
+                        else (
+                            f"manual delete: {changed_manual} point(s), "
+                            f"frames={ranges_to_text(ranges)}"
+                        )
+                    ),
+                    command=delete_context,
+                )
             # Deletion changes rows, not the user's ID intent. Keep the selected
             # IDs visible even when the selected range removed every row.
             self.selected_track_ids = {int(tid) for tid in ids}
@@ -20472,7 +23490,7 @@ class MainWindow(QMainWindow):
         self.confirm_and_apply(EditCommand("split", {"track_id": tid, "ranges": ranges, "new_id": new_id}))
 
     def command_change_id(self) -> None:
-        tid = self.active_track_id
+        tid = self.selected_or_field_id()
         raw_new = self.split_new_id_edit.text().strip()
         new_id = safe_int(raw_new, None) if raw_new else None
         ranges = self.command_ranges_for_track(tid, default_all=False) if tid is not None else self.current_ranges(default_all=False)
@@ -20710,8 +23728,7 @@ class MainWindow(QMainWindow):
         manual_count = self.manual_selected_row_count(ranges)
         manual_names = sorted(self.manual_selection_names_for_edit())
         manual_xy_keys = [key for key in keys if key in {"x", "y"}]
-        field_tid = safe_int(self.id_edit.text(), None)
-        tid = field_tid if field_tid is not None else self.active_track_id
+        tid = self.selected_or_field_id()
         auto_target = tid is not None or not manual_count
         if manual_count and not manual_xy_keys and not auto_target:
             self.statusBar().showMessage("No position change: manual points only store x/y; w/h were ignored.", 5000)
@@ -21006,6 +24023,7 @@ class MainWindow(QMainWindow):
 
     def select_boxes_in_video_rect(self, box: dict[str, Any]) -> None:
         self.release_binding_table_field_source()
+        self.release_id_input_user_ownership()
         x = safe_float(box.get("x"), math.nan)
         y = safe_float(box.get("y"), math.nan)
         w = safe_float(box.get("w"), math.nan)
@@ -21298,22 +24316,24 @@ class MainWindow(QMainWindow):
             return None
         frame = safe_int(fields["frame"].text(), None)
         id_text = fields["id"].text().strip()
-        x = safe_float(fields["x"].text(), math.nan)
-        y = safe_float(fields["y"].text(), math.nan)
-        if frame is None or not id_text or not (math.isfinite(x) and math.isfinite(y)):
-            QMessageBox.warning(self, "Invalid interpolation anchor", f"Anchor {which.upper()} needs frame, ID, x, and y.")
+        if frame is None:
+            QMessageBox.warning(
+                self,
+                "Invalid interpolation anchor",
+                f"Anchor {which.upper()} needs a frame.",
+            )
             return None
         track_id = safe_int(id_text, None)
         old = dict((self.anchor_a if which == "a" else self.anchor_b) or {})
         anchor = {
             "track_id": track_id,
             "frame": int(frame),
-            "x": float(x),
-            "y": float(y),
+            "x": safe_float(fields["x"].text(), math.nan),
+            "y": safe_float(fields["y"].text(), math.nan),
             "w": safe_float(fields["w"].text(), math.nan),
             "h": safe_float(fields["h"].text(), math.nan),
         }
-        if track_id is None:
+        if track_id is None and id_text:
             anchor["manual_track_name"] = id_text
             anchor["point_order"] = old.get("point_order")
         return anchor
@@ -21325,6 +24345,29 @@ class MainWindow(QMainWindow):
         anchor_b = self.read_interpolation_anchor_fields("b")
         if anchor_b is None:
             return False
+        a_identity = (
+            safe_int(anchor_a.get("track_id"), None),
+            str(anchor_a.get("manual_track_name", "")).strip(),
+        )
+        b_identity = (
+            safe_int(anchor_b.get("track_id"), None),
+            str(anchor_b.get("manual_track_name", "")).strip(),
+        )
+        if a_identity == (None, "") and b_identity == (None, ""):
+            QMessageBox.warning(
+                self,
+                "Invalid interpolation anchors",
+                "At least one anchor needs an ID.",
+            )
+            return False
+        if a_identity == (None, ""):
+            anchor_a["track_id"] = b_identity[0]
+            if b_identity[1]:
+                anchor_a["manual_track_name"] = b_identity[1]
+        if b_identity == (None, ""):
+            anchor_b["track_id"] = a_identity[0]
+            if a_identity[1]:
+                anchor_b["manual_track_name"] = a_identity[1]
         self.anchor_a = anchor_a
         self.anchor_b = anchor_b
         return True
@@ -21612,7 +24655,90 @@ class MainWindow(QMainWindow):
                 work = pd.concat([work, pd.DataFrame(new_rows)], ignore_index=True)
             self.manual_bundle.tracks[idx] = work.sort_values(["manual_frame_in_video", "point_order"], na_position="last").reset_index(drop=True)
             break
-        self.rebuild_manual_track_views(f"manual interpolate: {name_a} frames {start}-{end}, updated={changed}, added={added}")
+        self.rebuild_manual_track_views(
+            f"manual interpolate: {name_a} frames {start}-{end}, updated={changed}, added={added}",
+            affected_manual_names={name_a},
+            affected_frames=set(range(int(start), int(end) + 1)),
+        )
+
+    def interpolation_geometry_by_frame(
+        self,
+        track_id: int,
+    ) -> dict[int, dict[str, float]]:
+        rows = self.session.track_rows(track_id, kept_only=True)
+        if rows.empty:
+            return {}
+        work = rows.copy()
+        work["_interp_frame"] = pd.to_numeric(work.get("frame"), errors="coerce")
+        for column in ("x", "y", "w", "h"):
+            work[f"_interp_{column}"] = pd.to_numeric(
+                work.get(column),
+                errors="coerce",
+            )
+        work = work.dropna(
+            subset=[
+                "_interp_frame",
+                "_interp_x",
+                "_interp_y",
+                "_interp_w",
+                "_interp_h",
+            ]
+        )
+        if work.empty:
+            return {}
+        work["_interp_frame"] = work["_interp_frame"].round().astype(int)
+        work["_interp_detected"] = pd.to_numeric(
+            work.get("detected", pd.Series(0, index=work.index)),
+            errors="coerce",
+        ).fillna(0)
+        work["_interp_confidence"] = pd.to_numeric(
+            work.get("confidence", pd.Series(np.nan, index=work.index)),
+            errors="coerce",
+        ).fillna(-math.inf)
+        work = work.sort_values(
+            ["_interp_frame", "_interp_detected", "_interp_confidence"],
+            ascending=[True, False, False],
+            kind="mergesort",
+        ).drop_duplicates("_interp_frame", keep="first")
+        return {
+            int(row["_interp_frame"]): {
+                column: float(row[f"_interp_{column}"])
+                for column in ("x", "y", "w", "h")
+            }
+            for _, row in work.iterrows()
+        }
+
+    @staticmethod
+    def interpolation_box_with_explicit_values(
+        fallback: dict[str, float],
+        explicit: dict[str, Any] | None,
+    ) -> dict[str, float]:
+        result = {
+            column: float(fallback[column])
+            for column in ("x", "y", "w", "h")
+        }
+        for column in ("x", "y", "w", "h"):
+            value = safe_float((explicit or {}).get(column), math.nan)
+            if math.isfinite(value):
+                result[column] = float(value)
+        return result
+
+    def interpolation_box_for_requested_frame(
+        self,
+        geometry: dict[int, dict[str, float]],
+        frame: int,
+        explicit: dict[str, Any] | None,
+    ) -> dict[str, float] | None:
+        if not geometry:
+            return None
+        nearest_frame = min(
+            geometry,
+            key=lambda value: (abs(int(value) - int(frame)), int(value)),
+        )
+        return self.interpolation_box_with_explicit_values(
+            geometry[int(nearest_frame)],
+            explicit,
+        )
 
     def command_interpolate(self) -> None:
         if not self.sync_interpolation_anchors_from_fields():
@@ -21633,37 +24759,146 @@ class MainWindow(QMainWindow):
             if not self.confirm_and_apply(EditCommand("merge", {"target_id": a_tid, "source_id": b_tid, "ranges": merge_ranges}), confirm=False):
                 return
         start_frame, end_frame = sorted((int(self.anchor_a["frame"]), int(self.anchor_b["frame"])))
-        anchors, gap_ranges = self.session.interpolation_gap_plan(target_id, start_frame, end_frame)
-        if not gap_ranges:
-            QMessageBox.information(
+        geometry = self.interpolation_geometry_by_frame(target_id)
+        if not geometry:
+            QMessageBox.warning(
                 self,
-                "No gaps",
-                f"ID {display_track_id(target_id)} has no bounded frame gaps touched by {start_frame}-{end_frame}.",
+                "Interpolation unavailable",
+                f"ID {display_track_id(target_id)} has no usable x/y/w/h geometry.",
             )
             return
-        explicit = {
+        explicit_by_frame = {
             int(self.anchor_a["frame"]): self.anchor_a,
             int(self.anchor_b["frame"]): self.anchor_b,
         }
-        for anchor in anchors:
-            replacement = explicit.get(int(anchor.get("frame", -1)))
+        anchors, internal_gap_ranges = self.session.interpolation_gap_plan(
+            target_id,
+            start_frame,
+            end_frame,
+        )
+        anchor_map = {
+            int(anchor["frame"]): {
+                "frame": int(anchor["frame"]),
+                **{
+                    column: float(anchor[column])
+                    for column in ("x", "y", "w", "h")
+                },
+            }
+            for anchor in anchors
+        }
+        for frame, anchor in list(anchor_map.items()):
+            replacement = explicit_by_frame.get(int(frame))
             if replacement is None:
                 continue
-            for key in ("x", "y", "w", "h"):
-                value = safe_float(replacement.get(key), math.nan)
-                if math.isfinite(value):
-                    anchor[key] = float(value)
+            anchor.update(
+                self.interpolation_box_with_explicit_values(
+                    anchor,
+                    replacement,
+                )
+            )
+
+        fill_ranges = list(internal_gap_ranges)
+        first_existing = min(geometry)
+        last_existing = max(geometry)
+        if start_frame < first_existing:
+            start_box = self.interpolation_box_with_explicit_values(
+                geometry[first_existing],
+                explicit_by_frame.get(start_frame),
+            )
+            anchor_map[start_frame] = {
+                "frame": int(start_frame),
+                **start_box,
+            }
+            anchor_map[first_existing] = {
+                "frame": int(first_existing),
+                **geometry[first_existing],
+            }
+            fill_ranges.append((int(start_frame), int(first_existing) - 1))
+        if end_frame > last_existing:
+            end_box = self.interpolation_box_with_explicit_values(
+                geometry[last_existing],
+                explicit_by_frame.get(end_frame),
+            )
+            anchor_map[last_existing] = {
+                "frame": int(last_existing),
+                **geometry[last_existing],
+            }
+            anchor_map[end_frame] = {
+                "frame": int(end_frame),
+                **end_box,
+            }
+            fill_ranges.append((int(last_existing) + 1, int(end_frame)))
+
+        replace_selected_interval = False
+        if not fill_ranges:
+            answer = QMessageBox.question(
+                self,
+                "No bounded gaps",
+                (
+                    f"ID {display_track_id(target_id)} has no bounded frame gaps "
+                    f"in {start_frame}-{end_frame}.\n\n"
+                    "Replace the selected interval with one linear interpolation?"
+                ),
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            start_box = self.interpolation_box_for_requested_frame(
+                geometry,
+                start_frame,
+                explicit_by_frame.get(start_frame),
+            )
+            end_box = self.interpolation_box_for_requested_frame(
+                geometry,
+                end_frame,
+                explicit_by_frame.get(end_frame),
+            )
+            if start_box is None or end_box is None:
+                QMessageBox.warning(
+                    self,
+                    "Interpolation unavailable",
+                    "The selected interval does not have enough geometry to interpolate.",
+                )
+                return
+            anchor_map = {
+                int(start_frame): {
+                    "frame": int(start_frame),
+                    **start_box,
+                },
+                int(end_frame): {
+                    "frame": int(end_frame),
+                    **end_box,
+                },
+            }
+            fill_ranges = [(int(start_frame), int(end_frame))]
+            replace_selected_interval = True
+
+        ordered_anchors = [
+            anchor_map[frame] for frame in sorted(anchor_map)
+        ]
+        if len(ordered_anchors) < 2:
+            QMessageBox.warning(
+                self,
+                "Interpolation unavailable",
+                "The requested fill ranges do not have two usable endpoints.",
+            )
+            return
         self.confirm_and_apply(
             EditCommand(
                 "interpolate",
                 {
                     "track_id": target_id,
-                    "anchors": anchors,
-                    "gap_ranges": gap_ranges,
-                    "override_existing": False,
+                    "anchors": ordered_anchors,
+                    "gap_ranges": fill_ranges,
+                    "override_existing": replace_selected_interval,
+                    "include_anchor_frames": True,
                 },
-                note=f"fill gaps {ranges_to_text(gap_ranges)} selected by frames {start_frame}-{end_frame}",
-            )
+                note=(
+                    f"{'replace interval' if replace_selected_interval else 'fill gaps'} "
+                    f"{ranges_to_text(fill_ranges)} selected by frames "
+                    f"{start_frame}-{end_frame}"
+                ),
+            ),
+            confirm=not replace_selected_interval,
         )
 
     def jump_edge(self, *, first: bool) -> None:
@@ -21705,6 +24940,10 @@ class MainWindow(QMainWindow):
             self.stop_decode_worker()
             self.native_set_paused(True)
             self.play_btn.setText("▷")
+        elif self.native_playback_enabled():
+            # Stepping is a paused operation. A delayed mpv event can leave
+            # native playback running after the GUI timer has already stopped.
+            self.native_set_paused(True)
         target = max(1, min(int(self.current_frame) + int(delta), self.session.max_frame))
         if self.mpv_gl_playback_enabled() and self.mpv_available:
             self.queue_mpv_gl_step(int(delta))
@@ -22428,7 +25667,7 @@ class MainWindow(QMainWindow):
             return
         command = self.session.undo()
         if command:
-            self.after_model_changed(f"Undo: {command.describe()}")
+            self.after_model_changed(f"Undo: {command.describe()}", command=command)
 
     def redo(self) -> None:
         if self.manual_redo_stack:
@@ -22447,7 +25686,7 @@ class MainWindow(QMainWindow):
             return
         command = self.session.redo()
         if command:
-            self.after_model_changed(f"Redo: {command.describe()}")
+            self.after_model_changed(f"Redo: {command.describe()}", command=command)
 
     def show_history(self) -> None:
         self.update_history_table()
@@ -22508,6 +25747,7 @@ class MainWindow(QMainWindow):
             return
         uid = self.session.neighbor_uid(self.active_uid, direction, self.current_frame)
         if uid:
+            self.release_id_input_user_ownership()
             row = self.session.row_by_uid(uid)
             if row is not None:
                 tid = safe_int(row.get("track_id"), None)
@@ -22519,6 +25759,7 @@ class MainWindow(QMainWindow):
                     self.show_frame(self.current_frame, update_panels=True)
 
     def select_all_current_frame(self) -> None:
+        self.release_id_input_user_ownership()
         rows = self.session.frame_rows(self.current_frame, drawable_only=True)
         tracks = pd.to_numeric(rows.get("track_id"), errors="coerce").dropna().astype(int)
         self.selected_track_ids = set(tracks.tolist())
@@ -22584,6 +25825,7 @@ class MainWindow(QMainWindow):
             return
         self.remember_dir("paths/last_save_dir", out_path)
         try:
+            self.sync_persisted_manual_binding_state()
             csv_out, log_out, patch_out = self.session.save_edited_as(out_path)
             msg = f"Saved:\n{csv_out}\n{log_out}"
             if patch_out:

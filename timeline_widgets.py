@@ -21,6 +21,7 @@ class SeekSlider(QSlider):
         self.source_ranges: list[tuple[int, int]] = []
         self.overlap_ranges: list[tuple[int, int]] = []
         self.binding_ranges: list[tuple[int, int, tuple[int, int, int], str]] = []
+        self.review_ranges: list[tuple[int, int, tuple[int, int, int]]] = []
         self.match_auto_ranges: list[tuple[int, int]] = []
         self.match_manual_ranges: list[tuple[int, int]] = []
         self.match_overlap_ranges: list[tuple[int, int]] = []
@@ -42,6 +43,7 @@ class SeekSlider(QSlider):
         overlap_ranges: list[tuple[int, int]] | None = None,
         camera_keyframes: Iterable[int] | None = None,
         binding_ranges: list[tuple[int, int, tuple[int, int, int], str]] | None = None,
+        review_ranges: list[tuple[int, int, tuple[int, int, int]]] | None = None,
         match_auto_ranges: list[tuple[int, int]] | None = None,
         match_manual_ranges: list[tuple[int, int]] | None = None,
         match_overlap_ranges: list[tuple[int, int]] | None = None,
@@ -51,6 +53,7 @@ class SeekSlider(QSlider):
         self.source_ranges = list(source_ranges or [])
         self.overlap_ranges = list(overlap_ranges or [])
         self.binding_ranges = list(binding_ranges or [])
+        self.review_ranges = list(review_ranges or [])
         self.match_auto_ranges = list(match_auto_ranges or [])
         self.match_manual_ranges = list(match_manual_ranges or [])
         self.match_overlap_ranges = list(match_overlap_ranges or [])
@@ -181,6 +184,13 @@ class SeekSlider(QSlider):
                     painter.drawText(label_left, center_y - 1, label)
                     painter.setFont(base_font)
                     last_binding_label_right = label_left + label_width
+        for start, end, rgb in self.review_ranges:
+            x1 = x_for_frame(start)
+            x2 = x_for_frame(end)
+            painter.setPen(
+                QPen(QColor(int(rgb[0]), int(rgb[1]), int(rgb[2])), 4)
+            )
+            painter.drawLine(x1, center_y - 1, x2, center_y - 1)
         painter.setPen(QPen(QColor(70, 140, 255), 5))  # Target ID
         for start, end in self.target_ranges:
             painter.drawLine(x_for_frame(start), center_y + 10, x_for_frame(end), center_y + 10)
