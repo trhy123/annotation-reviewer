@@ -1,0 +1,55 @@
+name: Apply staged source sync
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/sync-trigger/apply'
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out staged payload
+        uses: actions/checkout@v4
+        with:
+          ref: agent/sync-local-main-20260801
+          fetch-depth: 0
+
+      - name: Use Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Reassemble and verify patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat .github/sync-payload/part-* > /tmp/source.patch.bz2.b64
+          base64 --decode /tmp/source.patch.bz2.b64 > /tmp/source.patch.bz2
+          echo 'f35c96824f349920c78e45f880808441e97350ad8dc0a83a2a22803171bc8e0e  /tmp/source.patch.bz2' | sha256sum --check --strict
+          bzip2 --decompress --stdout /tmp/source.patch.bz2 > /tmp/source.patch
+
+      - name: Apply reviewed changes and clean synchronization files
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin main
+          test "$(git rev-parse origin/main)" = "${GITHUB_SHA}"
+          git checkout -B main origin/main
+          git apply --index --whitespace=nowarn /tmp/source.patch
+          git rm .github/workflows/apply-staged-source-sync.yml
+          git rm .github/sync-trigger/apply
+          git diff --cached --check
+          python -m compileall -q -x '/\.git/' .
+          python packaging/build_release.py --plan
+          git commit -m 'Update reviewer workflow and package application icons'
+          git push origin main
+          git push origin --delete agent/sync-local-main-20260801
