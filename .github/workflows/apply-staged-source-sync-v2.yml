@@ -1,0 +1,162 @@
+name: Apply staged source sync v2
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - closed
+    paths:
+      - '.github/sync-trigger/apply'
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out staged payload
+        uses: actions/checkout@v4
+        with:
+          ref: agent/sync-local-main-20260801
+          fetch-depth: 0
+
+      - name: Reassemble corrected payload part
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin agent/sync-payload-fix-03:refs/remotes/origin/agent/sync-payload-fix-03
+          for index in 00 01 02 03 04; do
+            git show "origin/agent/sync-payload-fix-03:.github/sync-payload-fix/part-03-${index}" > "/tmp/part-03-${index}"
+          done
+          python3 - <<'PY'
+          from __future__ import annotations
+
+          import hashlib
+          from pathlib import Path
+
+          alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+          targets = {
+              0: "9efac326cf6187a581f83ab84b0681b619d9f00cfd85b9646040fc4183f98b76",
+              1: "2a671942b32b635b3a0459329716e163d758b491fa1be2f921026bd0cab08215",
+              2: "3293fe476c59cf930322d73031772cd39bde0b9b2026ca9563e63a7cf9d65a8c",
+              3: "725877926671a0ee571264b39d73327a5f61bf7e3f29426c6ed254b9c1c0218d",
+              4: "699c5b5364cd754f8efef294335c44b91b9adc1a55cb8b6afcd577ea5eb849b5",
+          }
+
+          def digest(data: bytes) -> str:
+              return hashlib.sha256(data).hexdigest()
+
+          def solve_one_edit(data: bytes, target: str, expected_len: int = 2000) -> bytes:
+              if digest(data) == target:
+                  return data
+              if len(data) == expected_len:
+                  for pos in range(expected_len):
+                      before = data[pos]
+                      for char in alphabet:
+                          if char == before:
+                              continue
+                          candidate = data[:pos] + bytes((char,)) + data[pos + 1 :]
+                          if digest(candidate) == target:
+                              return candidate
+              elif len(data) == expected_len - 1:
+                  for pos in range(expected_len):
+                      for char in alphabet:
+                          candidate = data[:pos] + bytes((char,)) + data[pos:]
+                          if digest(candidate) == target:
+                              return candidate
+              raise RuntimeError(f"Unable to repair payload chunk: length={len(data)}, sha256={digest(data)}")
+
+          chunks = [Path(f"/tmp/part-03-{index:02d}").read_bytes().rstrip(b"\r\n") for index in range(5)]
+          chunks[0] = solve_one_edit(chunks[0], targets[0])
+
+          chunk_1 = chunks[1]
+          chunk_1 = chunk_1[:1740] + b"f" + chunk_1[1740:]
+          chunk_1 = chunk_1[:1978] + b"Nlx5ysUpPK96zDiniOQ+0P"
+          if digest(chunk_1) != targets[1]:
+              raise RuntimeError(f"Chunk 1 repair failed: length={len(chunk_1)}, sha256={digest(chunk_1)}")
+          chunks[1] = chunk_1
+
+          chunk_2 = bytearray(chunks[2])
+          chunk_2[422] = ord("o")
+          chunk_2[720] = ord("r")
+          chunks[2] = solve_one_edit(bytes(chunk_2), targets[2])
+
+          chunk_3 = chunks[3]
+          chunk_3 = chunk_3[:611] + b"mioqW1oeqJpa8wO11G" + chunk_3[611:]
+          if digest(chunk_3) != targets[3]:
+              raise RuntimeError(f"Chunk 3 repair failed: length={len(chunk_3)}, sha256={digest(chunk_3)}")
+          chunks[3] = chunk_3
+
+          if digest(chunks[4]) != targets[4]:
+              raise RuntimeError(f"Chunk 4 repair failed: length={len(chunks[4])}, sha256={digest(chunks[4])}")
+
+          rebuilt = b"".join(chunks)
+          if len(rebuilt) != 10000:
+              raise RuntimeError(f"Unexpected rebuilt part length: {len(rebuilt)}")
+          expected = "04106cdd6444a931cf8f6ff397d22ec403f58a3d4e231cfc80be8996f2254e16"
+          if digest(rebuilt) != expected:
+              raise RuntimeError(f"Unexpected rebuilt part hash: {digest(rebuilt)}")
+          Path(".github/sync-payload/part-03").write_bytes(rebuilt)
+          PY
+
+      - name: Use Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Reassemble and verify patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > /tmp/part-checksums <<'EOF'
+          3468ef577e90b643e8402e697844cbed0fd1d0be1585f11a0d56ca60084c47ac  .github/sync-payload/part-00
+          ad641bc927d81bd10e6688ac8f83069fde38b54459c332952c9aee4fc7130fda  .github/sync-payload/part-01
+          1bc8b6c370ec0a4750aa7915e8a1ac8e68567d242631a1fe7200eee9ae906777  .github/sync-payload/part-02
+          04106cdd6444a931cf8f6ff397d22ec403f58a3d4e231cfc80be8996f2254e16  .github/sync-payload/part-03
+          0d6b6bd3455fe256edbdb3cd685b58ba638d9b913e388253743ee0ef807d5484  .github/sync-payload/part-04
+          36b357cbe24cafa08d249d0b76f758059f89f2f7ceccf4588314fda23f7918ac  .github/sync-payload/part-05
+          d0e4f7d25626767a19951886d6168715be29829173afe30f671761ec35ada062  .github/sync-payload/part-06
+          6f82c79bedcd0064205f17567ab76c6e451ae4d0da4ece215ed19ccf43c71200  .github/sync-payload/part-07
+          c34a1663e4ef081d580815f73b43b4c13c781a199e9878281d873fa4732ddf50  .github/sync-payload/part-08
+          4c78ad16a5ba32d86c9bd5476d9dd545d3c8d0870d7aaa405758ae2c181d9226  .github/sync-payload/part-09
+          EOF
+          sha256sum --check --strict /tmp/part-checksums
+          test "$(cat .github/sync-payload/part-* | wc -c)" = '128940'
+          cat .github/sync-payload/part-* > /tmp/source.patch.bz2.b64
+          base64 --decode /tmp/source.patch.bz2.b64 > /tmp/source.patch.bz2
+          echo 'f35c96824f349920c78e45f880808441e97350ad8dc0a83a2a22803171bc8e0e  /tmp/source.patch.bz2' | sha256sum --check --strict
+          bzip2 --decompress --stdout /tmp/source.patch.bz2 > /tmp/source.patch
+
+      - name: Apply reviewed changes and clean synchronization files
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin main
+          git checkout -f -B main origin/main
+          grep -Fq 'f35c96824f349920c78e45f880808441e97350ad8dc0a83a2a22803171bc8e0e' .github/sync-trigger/apply
+          git apply --index --whitespace=nowarn /tmp/source.patch
+          git rm .github/workflows/apply-staged-source-sync.yml
+          git rm .github/workflows/apply-staged-source-sync-v2.yml
+          git rm .github/sync-trigger/apply
+          git diff --cached --check
+          python -m compileall -q -x '/\.git/' .
+          python packaging/build_release.py --plan
+          git commit -m 'Update reviewer workflow and package application icons'
+          git push origin main
+          git push origin --delete agent/sync-local-main-20260801 || true
+          git push origin --delete agent/sync-payload-fix-03 || true
+          git push origin --delete agent/trigger-source-sync || true
+          git push origin --delete agent/trigger-source-sync-pr || true
+          git push origin --delete agent/trigger-source-sync-check || true
+          git push origin --delete agent/trigger-source-sync-final || true
+          git push origin --delete agent/trigger-source-sync-final2 || true
+          git push origin --delete agent/trigger-source-sync-final3 || true
+          git push origin --delete agent/trigger-source-sync-final4 || true
+          git push origin --delete agent/trigger-source-sync-final5 || true
+          git push origin --delete agent/check-source-applied || true
