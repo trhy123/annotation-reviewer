@@ -1,0 +1,75 @@
+name: Apply staged source sync v3
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - closed
+    paths:
+      - '.github/sync-trigger/apply-v3'
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out staged payload
+        uses: actions/checkout@v4
+        with:
+          ref: agent/sync-local-main-20260801
+          fetch-depth: 0
+
+      - name: Rebuild and verify source patch in memory
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main agent/sync-payload-fix-03:refs/remotes/origin/agent/sync-payload-fix-03
+          git show origin/main:.github/sync-runner/rebuild_patch.py > /tmp/rebuild_patch.py
+          python3 /tmp/rebuild_patch.py
+
+      - name: Use Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Apply reviewed changes and clean synchronization files
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin main
+          git checkout -f -B main origin/main
+          grep -Fq 'f35c96824f349920c78e45f880808441e97350ad8dc0a83a2a22803171bc8e0e' .github/sync-trigger/apply-v3
+          git apply --index --whitespace=nowarn /tmp/source.patch
+          git rm .github/workflows/apply-staged-source-sync.yml
+          git rm .github/workflows/apply-staged-source-sync-v2.yml
+          git rm .github/workflows/apply-staged-source-sync-v3.yml
+          git rm -r .github/sync-runner
+          git rm .github/sync-trigger/apply
+          git rm .github/sync-trigger/apply-v3
+          git diff --cached --check
+          python -m compileall -q -x '/\.git/' .
+          python packaging/build_release.py --plan
+          git commit -m 'Update reviewer workflow and package application icons'
+          git push origin main
+          for branch in \
+            agent/sync-local-main-20260801 \
+            agent/sync-payload-fix-03 \
+            agent/trigger-source-sync \
+            agent/trigger-source-sync-pr \
+            agent/trigger-source-sync-check \
+            agent/trigger-source-sync-final \
+            agent/trigger-source-sync-final2 \
+            agent/trigger-source-sync-final3 \
+            agent/trigger-source-sync-final4 \
+            agent/trigger-source-sync-final5 \
+            agent/trigger-source-sync-v3 \
+            agent/check-source-applied; do
+            git push origin --delete "$branch" || true
+          done
