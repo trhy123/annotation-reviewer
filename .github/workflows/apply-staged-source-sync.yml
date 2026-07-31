@@ -29,18 +29,12 @@ jobs:
         run: |
           set -euo pipefail
           git fetch origin agent/sync-payload-fix-03:refs/remotes/origin/agent/sync-payload-fix-03
+          : > .github/sync-payload/part-03
           for index in 00 01 02 03 04; do
-            git show "origin/agent/sync-payload-fix-03:.github/sync-payload-fix/part-03-${index}" > "/tmp/part-03-${index}"
+            git show "origin/agent/sync-payload-fix-03:.github/sync-payload-fix/part-03-${index}" | tr -d '\r\n' >> .github/sync-payload/part-03
           done
-          cat > /tmp/part-03-chunk-checksums <<'EOF'
-          2eb77c736bc371ec29d15467bd553018640f589220ab6af41066a9cb93248c34  /tmp/part-03-00
-          c7d716637ebd00dda1807a1b7839aabba9a92220292913861fecbe6a93224222  /tmp/part-03-01
-          ab8eaff2abd9cb24ef6b39181880272cafe21efeba22129aebba293c96b66eb3  /tmp/part-03-02
-          1a62649ce987b82ecec7b46956d9ed81d2992841fdc2d49c246f25492f8c8b32  /tmp/part-03-03
-          72a699f492bec0edec3d857969809e681975291f7fe86b3e8fcee1e5d07a2aff  /tmp/part-03-04
-          EOF
-          sha256sum --check --strict /tmp/part-03-chunk-checksums
-          cat /tmp/part-03-00 /tmp/part-03-01 /tmp/part-03-02 /tmp/part-03-03 /tmp/part-03-04 > .github/sync-payload/part-03
+          test "$(wc -c < .github/sync-payload/part-03)" = '10000'
+          echo '04106cdd6444a931cf8f6ff397d22ec403f58a3d4e231cfc80be8996f2254e16  .github/sync-payload/part-03' | sha256sum --check --strict
 
       - name: Use Python 3.12
         uses: actions/setup-python@v5
@@ -94,3 +88,4 @@ jobs:
           git push origin --delete agent/trigger-source-sync-check || true
           git push origin --delete agent/trigger-source-sync-final || true
           git push origin --delete agent/trigger-source-sync-final2 || true
+          git push origin --delete agent/trigger-source-sync-final3 || true
