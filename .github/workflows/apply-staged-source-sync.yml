@@ -33,6 +33,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cat > /tmp/part-checksums <<'EOF'
+          3468ef577e90b643e8402e697844cbed0fd1d0be1585f11a0d56ca60084c47ac  .github/sync-payload/part-00
+          ad641bc927d81bd10e6688ac8f83069fde38b54459c332952c9aee4fc7130fda  .github/sync-payload/part-01
+          1bc8b6c370ec0a4750aa7915e8a1ac8e68567d242631a1fe7200eee9ae906777  .github/sync-payload/part-02
+          04106cdd6444a931cf8f6ff397d22ec403f58a3d4e231cfc80be8996f2254e16  .github/sync-payload/part-03
+          0d6b6bd3455fe256edbdb3cd685b58ba638d9b913e388253743ee0ef807d5484  .github/sync-payload/part-04
+          36b357cbe24cafa08d249d0b76f758059f89f2f7ceccf4588314fda23f7918ac  .github/sync-payload/part-05
+          d0e4f7d25626767a19951886d6168715be29829173afe30f671761ec35ada062  .github/sync-payload/part-06
+          6f82c79bedcd0064205f17567ab76c6e451ae4d0da4ece215ed19ccf43c71200  .github/sync-payload/part-07
+          c34a1663e4ef081d580815f73b43b4c13c781a199e9878281d873fa4732ddf50  .github/sync-payload/part-08
+          4c78ad16a5ba32d86c9bd5476d9dd545d3c8d0870d7aaa405758ae2c181d9226  .github/sync-payload/part-09
+          EOF
+          sha256sum --check --strict /tmp/part-checksums
+          test "$(cat .github/sync-payload/part-* | wc -c)" = '128940'
           cat .github/sync-payload/part-* > /tmp/source.patch.bz2.b64
           base64 --decode /tmp/source.patch.bz2.b64 > /tmp/source.patch.bz2
           echo 'f35c96824f349920c78e45f880808441e97350ad8dc0a83a2a22803171bc8e0e  /tmp/source.patch.bz2' | sha256sum --check --strict
@@ -58,3 +72,4 @@ jobs:
           git push origin --delete agent/sync-local-main-20260801 || true
           git push origin --delete agent/trigger-source-sync || true
           git push origin --delete agent/trigger-source-sync-pr || true
+          git push origin --delete agent/trigger-source-sync-check || true
