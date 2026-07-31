@@ -53,3 +53,4 @@ jobs:
           git commit -m 'Update reviewer workflow and package application icons'
           git push origin main
           git push origin --delete agent/sync-local-main-20260801
+          git push origin --delete agent/trigger-source-sync
