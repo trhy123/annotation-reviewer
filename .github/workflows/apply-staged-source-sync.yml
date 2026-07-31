@@ -24,6 +24,13 @@ jobs:
           ref: agent/sync-local-main-20260801
           fetch-depth: 0
 
+      - name: Use corrected payload part
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin agent/sync-payload-fix-03:refs/remotes/origin/agent/sync-payload-fix-03
+          git show origin/agent/sync-payload-fix-03:.github/sync-payload-fix/part-03 > .github/sync-payload/part-03
+
       - name: Use Python 3.12
         uses: actions/setup-python@v5
         with:
@@ -70,6 +77,8 @@ jobs:
           git commit -m 'Update reviewer workflow and package application icons'
           git push origin main
           git push origin --delete agent/sync-local-main-20260801 || true
+          git push origin --delete agent/sync-payload-fix-03 || true
           git push origin --delete agent/trigger-source-sync || true
           git push origin --delete agent/trigger-source-sync-pr || true
           git push origin --delete agent/trigger-source-sync-check || true
+          git push origin --delete agent/trigger-source-sync-final || true
