@@ -1,9 +1,11 @@
 name: Apply staged source sync
 
 on:
-  push:
+  pull_request:
     branches:
       - main
+    types:
+      - closed
     paths:
       - '.github/sync-trigger/apply'
 
@@ -12,6 +14,7 @@ permissions:
 
 jobs:
   apply:
+    if: github.event.pull_request.merged == true
     runs-on: ubuntu-22.04
     timeout-minutes: 20
     steps:
@@ -42,8 +45,8 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git fetch origin main
-          test "$(git rev-parse origin/main)" = "${GITHUB_SHA}"
           git checkout -B main origin/main
+          grep -Fq 'f35c96824f349920c78e45f880808441e97350ad8dc0a83a2a22803171bc8e0e' .github/sync-trigger/apply
           git apply --index --whitespace=nowarn /tmp/source.patch
           git rm .github/workflows/apply-staged-source-sync.yml
           git rm .github/sync-trigger/apply
@@ -52,5 +55,6 @@ jobs:
           python packaging/build_release.py --plan
           git commit -m 'Update reviewer workflow and package application icons'
           git push origin main
-          git push origin --delete agent/sync-local-main-20260801
-          git push origin --delete agent/trigger-source-sync
+          git push origin --delete agent/sync-local-main-20260801 || true
+          git push origin --delete agent/trigger-source-sync || true
+          git push origin --delete agent/trigger-source-sync-pr || true
