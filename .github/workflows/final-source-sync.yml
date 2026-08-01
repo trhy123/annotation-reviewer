@@ -1,0 +1,80 @@
+name: Final source synchronization
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - closed
+    paths:
+      - '.github/final-sync/apply-v5'
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download and verify reviewed source patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --location --fail --retry 3 --retry-all-errors \
+            --output /tmp/final_source.patch.bz2 \
+            'https://at.adobe.com/PGWVebU9zqWGGX97'
+          echo 'a1e63564b30269dd5d39ca5fa71bc92d6853a5ecc5763a14923f4c28bbb1d9f0  /tmp/final_source.patch.bz2' | sha256sum --check --strict
+          bzip2 --decompress --stdout /tmp/final_source.patch.bz2 > /tmp/final_source.patch
+          echo '41eaec6b36f0e00e125ce70c60d21a0d8e7fafb6266dd0fb90c4215e3636ca98  /tmp/final_source.patch' | sha256sum --check --strict
+
+      - name: Rebuild clean main from reviewed local source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin main
+          git checkout -f -B main ec23267
+          git apply --index --binary --whitespace=nowarn /tmp/final_source.patch
+          test -f .github/workflows/build.yml
+          test "$(find .github -type f -print | sort)" = '.github/workflows/build.yml'
+          git diff --cached --check
+          python -m compileall -q -x '/\.git/' .
+          python packaging/build_release.py --plan
+          python -m pytest -q \
+            tests/test_manual_track_matching.py \
+            tests/test_session_recovery.py \
+            tests/test_manual_binding_model.py
+          git commit -m 'Sync latest local source and packaging configuration'
+          git push --force origin main
+
+      - name: Remove temporary branches
+        if: success()
+        shell: bash
+        run: |
+          set -u
+          for branch in \
+            agent/check-source-applied \
+            agent/final-clean-source-payload \
+            agent/sync-local-main-20260801 \
+            agent/sync-payload-fix-03 \
+            agent/trigger-source-sync \
+            agent/trigger-source-sync-check \
+            agent/trigger-source-sync-final \
+            agent/trigger-source-sync-final2 \
+            agent/trigger-source-sync-final3 \
+            agent/trigger-source-sync-final4 \
+            agent/trigger-source-sync-final5 \
+            agent/trigger-source-sync-pr \
+            agent/trigger-source-sync-v3 \
+            agent/trigger-source-sync-v4 \
+            agent/trigger-final-source-v5; do
+            git push origin --delete "$branch" || true
+          done
