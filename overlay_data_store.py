@@ -4,7 +4,7 @@ import hashlib
 import math
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
@@ -437,6 +437,27 @@ class OverlayDataStore:
                 else -1
             )
 
+    def promote_snapshot_revision(self, revision: int) -> bool:
+        """Advance an unchanged automatic snapshot without copying its arrays."""
+        with self._lock:
+            if self._snapshot is None:
+                return False
+            if int(self._snapshot.revision) != int(revision):
+                self._snapshot = replace(self._snapshot, revision=int(revision))
+            return True
+
+    def promote_manual_snapshot_revision(self, revision: int) -> bool:
+        """Advance an unchanged manual snapshot without recompiling its points."""
+        with self._lock:
+            if self._manual_snapshot is None:
+                return False
+            if int(self._manual_snapshot.revision) != int(revision):
+                self._manual_snapshot = replace(
+                    self._manual_snapshot,
+                    revision=int(revision),
+                )
+            return True
+
     def frame_class_counts(self, frame_id: int) -> tuple[int, int]:
         with self._lock:
             snapshot = self._snapshot
@@ -573,6 +594,15 @@ class OverlayDataStore:
         source = np.char.lower(_string_array(data, "source").astype(str))[order]
         position_source = np.char.lower(_string_array(data, "position_source").astype(str))[order]
         manual_status = np.char.lower(_string_array(data, "manual_match_status").astype(str))[order]
+        bind_derived = _numeric_array(data, "_bind_derived", dtype=np.int16, default=0)[order]
+        bind_manual_track = np.char.lower(
+            _string_array(data, "_bind_manual_track").astype(str)
+        )[order]
+        legacy_bind_class = (bind_derived != 0) & (class_codes == CLASS_OTHER)
+        class_codes[
+            legacy_bind_class & (np.char.find(bind_manual_track, "hornet") >= 0)
+        ] = CLASS_HORNET
+        class_codes[legacy_bind_class & (class_codes == CLASS_OTHER)] = CLASS_BEE
         flags = np.zeros(len(data), dtype=np.uint16)
         flags[detected != 0] |= FLAG_DETECTED
         flags[np.char.find(source, "interp") >= 0] |= FLAG_INTERPOLATED
@@ -581,6 +611,7 @@ class OverlayDataStore:
         flags[last != 0] |= FLAG_LAST
         flags[np.char.startswith(manual_status, "matched")] |= FLAG_MATCHED
         flags[np.char.find(source, "manual_merge") >= 0] |= FLAG_MERGE_FINAL
+        flags[bind_derived != 0] |= FLAG_MATCHED | FLAG_MERGE_FINAL
         uid_values = _string_array(data, "_review_uid")[order]
         uid_hashes = np.fromiter((uid_hash(value) for value in uid_values), dtype=np.uint64, count=len(uid_values))
 
@@ -767,7 +798,7 @@ class OverlayDataStore:
                 rects[:, 3] = base_xywh[:, 1] + base_xywh[:, 3] * 0.5
             colors = colors_for_annotations(classes, flags, style)
             widths = np.full(len(rects), max(0.0, float(style.box_width)), dtype=np.float32)
-            widths[(flags & FLAG_MERGE_FINAL) != 0] *= 1.5
+            widths[(flags & FLAG_MERGE_FINAL) != 0] *= 2.0
             text = build_auto_text_instances(
                 rects,
                 track_ids,
@@ -776,6 +807,11 @@ class OverlayDataStore:
                 colors,
                 style,
             )
+        candidate_outline = (
+            ((flags & FLAG_MATCHED) != 0)
+            & ((flags & FLAG_MERGE_FINAL) == 0)
+        )
+        widths[candidate_outline] *= 2.0
         diagonal_colors = colors.copy()
         if match_colors and hashes.size:
             for matched_hash, raw_color in match_colors.items():
@@ -917,6 +953,19 @@ def build_auto_text_instances(
         labels = _display_track_ids(track_ids)
         for index, label in enumerate(labels):
             if int(flags[index]) & int(FLAG_MERGE_ORIGINAL):
+                text.append(
+                    TextInstance(
+                        x=float(rects[index, 2]) + 2.0,
+                        y=float(rects[index, 3]),
+                        text=label,
+                        rgba=(0, 0, 0, 255),
+                        size=float(style.id_font_size),
+                        weight=int(style.id_font_weight),
+                        outline_rgba=(255, 255, 255, 220),
+                        outline_width=max(0.5, float(style.id_outline_width)),
+                        screen_offset_y=16.0,
+                    )
+                )
                 continue
             tid = int(track_ids[index])
             rgb = style.id_colors.get(tid)
@@ -987,7 +1036,7 @@ def build_auto_overlay_layer(
         widths[(flags & FLAG_MERGE_ORIGINAL) != 0],
         1.0,
     )
-    widths[(flags & FLAG_MERGE_FINAL) != 0] *= 1.5
+    widths[(flags & FLAG_MERGE_FINAL) != 0] *= 2.0
     text = tuple(
         build_auto_text_instances(
             rects,
@@ -1051,6 +1100,9 @@ def colors_for_annotations(classes: np.ndarray, flags: np.ndarray, style: Overla
     colors[classes == CLASS_HORNET] = _rgba(style.hornet_rgba, (255, 220, 0, 255))
     interpolated = (flags & FLAG_INTERPOLATED) != 0
     colors[interpolated & (classes != CLASS_HORNET)] = _rgba(style.interpolated_rgba, (70, 130, 255, 255))
+    merge_final = (flags & FLAG_MERGE_FINAL) != 0
+    colors[merge_final & (classes == CLASS_BEE)] = _rgba(style.bee_rgba, (35, 210, 80, 255))
+    colors[merge_final & (classes == CLASS_HORNET)] = _rgba(style.hornet_rgba, (255, 220, 0, 255))
     original = (flags & FLAG_MERGE_ORIGINAL) != 0
     colors[original] = np.asarray((0, 0, 0, 255), dtype=np.uint8)
     return np.ascontiguousarray(colors, dtype=np.uint8)
@@ -1096,6 +1148,8 @@ def records_to_arrays(items: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarra
             flags[index] |= FLAG_MERGE_ORIGINAL
         if bool(item.get("merge_final_preview", False)):
             flags[index] |= FLAG_MERGE_FINAL
+        if bool(item.get("_bind_derived", False)):
+            flags[index] |= FLAG_MATCHED | FLAG_MERGE_FINAL
         hashes[index] = uid_hash(item.get("_review_uid") or item.get("row_uid"))
     return {
         "xywh": xywh,

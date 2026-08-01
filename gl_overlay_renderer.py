@@ -180,6 +180,8 @@ void main() {
     highp float selected_alpha = v_params.w;
     highp float selected = flag(flags, 128.0);
     highp float matched = max(flag(flags, 16.0), flag(flags, 64.0));
+    highp float merge_final = flag(flags, 64.0);
+    highp float diagonal_width = width;
     if (marker >= 1.5) {
         size_px = max(v_marker_size, vec2(0.0001));
         p = v_marker_p;
@@ -205,7 +207,7 @@ void main() {
                 segment_distance(p, vec2(0.0), size_px),
                 segment_distance(p, vec2(0.0, size_px.y), vec2(size_px.x, 0.0))
             );
-            if (diagonal <= width * 0.5) {
+            if (diagonal <= diagonal_width * 0.5) {
                 output_color = v_diagonal_color;
             }
         }
@@ -292,7 +294,7 @@ void main() {
                 segment_distance(p, vec2(0.0), size_px),
                 segment_distance(p, vec2(0.0, size_px.y), vec2(size_px.x, 0.0))
             );
-            if (diagonal <= width * 0.5) {
+            if (diagonal <= diagonal_width * 0.5) {
                 output_color = v_diagonal_color;
             }
         }

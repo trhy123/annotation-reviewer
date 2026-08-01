@@ -24,6 +24,15 @@ DEFAULT_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 
 PACKAGING_ROOT = Path(__file__).resolve().parent
 ROOT = PACKAGING_ROOT.parent
+APP_ICON = PACKAGING_ROOT / "AnnotationReviewerIcon.ico"
+GUI_INTERNAL_MODULES = (
+    "manual_binding_model",
+    "manual_track_matching",
+    "overlay_data_store",
+    "trail_overlay_store",
+    "timeline_widgets",
+    "session_recovery",
+)
 
 MPV_DEV_URL = (
     "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20260610/"
@@ -116,11 +125,14 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
     for item in (dist, work, spec):
         if item.exists(): shutil.rmtree(item)
         item.mkdir(parents=True, exist_ok=True)
+    if not APP_ICON.is_file():
+        raise RuntimeError(f"Application icon is missing: {APP_ICON}")
     args = [
         py, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed",
         "--name", APP_NAME, "--contents-directory", "_internal",
         "--distpath", dist, "--workpath", work, "--specpath", spec,
         "--additional-hooks-dir", PACKAGING_ROOT / "hooks",
+        "--add-data", f"{APP_ICON}{os.pathsep}packaging",
         "--hidden-import", "PySide6.QtOpenGL", "--hidden-import", "PySide6.QtOpenGLWidgets",
         "--exclude-module", "torch", "--exclude-module", "torchvision",
         "--exclude-module", "ultralytics", "--exclude-module", "skimage",
@@ -128,8 +140,12 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
         "--exclude-module", "IPython", "--exclude-module", "notebook",
         "--exclude-module", "PySide6.QtWebEngineCore", "--exclude-module", "PySide6.QtWebEngineWidgets",
         "--exclude-module", "PySide6.QtQml", "--exclude-module", "PySide6.QtQuick",
-        ROOT / "visualize_annotation_reviewer.py",
     ]
+    for module_name in GUI_INTERNAL_MODULES:
+        args.extend(["--hidden-import", module_name])
+    if host_os() == "windows":
+        args.extend(["--icon", APP_ICON])
+    args.append(ROOT / "visualize_annotation_reviewer.py")
     run(args, log=build_root / "gui-build.log")
     if host_os() == "macos":
         candidates = list(dist.glob(f"{APP_NAME}.app")) + list(dist.glob("*.app"))
@@ -164,8 +180,12 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
         "--exclude-module", "matplotlib.backends.backend_qt5agg",
         "--exclude-module", "matplotlib.backends.backend_tkagg",
         "--exclude-module", "IPython", "--exclude-module", "notebook", "--exclude-module", "jupyter",
-        ROOT / "detection_worker.py",
     ]
+    if host_os() == "windows":
+        if not APP_ICON.is_file():
+            raise RuntimeError(f"Application icon is missing: {APP_ICON}")
+        args.extend(["--icon", APP_ICON])
+    args.append(ROOT / "detection_worker.py")
     run(args, log=build_root / "worker-build.log")
     candidate = dist / WORKER_NAME
     if not candidate.exists(): raise RuntimeError(f"Worker bundle missing: {candidate}")

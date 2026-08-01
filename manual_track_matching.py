@@ -772,6 +772,11 @@ def build_class_frame_lookup(df: pd.DataFrame, class_name: str) -> dict[int, dic
         frame_map[int(frame)] = {
             "frame": np.full(len(frame_df), int(frame), dtype=int),
             "det_row_id": numeric_array(frame_df, "_det_row_id"),
+            "source_uid": (
+                frame_df["_review_uid"].fillna("").astype(str).to_numpy(dtype=object)
+                if "_review_uid" in frame_df.columns
+                else np.full(len(frame_df), "", dtype=object)
+            ),
             "track_id": numeric_array(frame_df, "track_id"),
             "raw_track_id": numeric_array(frame_df, "raw_track_id"),
             "confidence": numeric_array(frame_df, "confidence"),
@@ -785,6 +790,13 @@ def build_class_frame_lookup(df: pd.DataFrame, class_name: str) -> dict[int, dic
             "y2_px": pd.to_numeric(frame_df.get("y2", frame_df["y"] + frame_df.get("h", 0) / 2.0), errors="coerce").to_numpy(dtype=float),
             "duplicate_penalty": np.zeros(len(frame_df), dtype=float),
             "candidate_class": np.full(len(frame_df), class_name, dtype=object),
+            "binding_manual_track": (
+                frame_df["_bind_manual_track"].fillna("").astype(str).to_numpy(
+                    dtype=object
+                )
+                if "_bind_manual_track" in frame_df.columns
+                else np.full(len(frame_df), "", dtype=object)
+            ),
         }
     return frame_map
 
@@ -794,6 +806,7 @@ def combine_frame_lookup_maps(primary: dict[int, dict[str, np.ndarray]], seconda
     keys = [
         "frame",
         "det_row_id",
+        "source_uid",
         "track_id",
         "raw_track_id",
         "confidence",
@@ -807,6 +820,7 @@ def combine_frame_lookup_maps(primary: dict[int, dict[str, np.ndarray]], seconda
         "y2_px",
         "duplicate_penalty",
         "candidate_class",
+        "binding_manual_track",
     ]
     for frame in sorted(set(primary.keys()) | set(secondary.keys())):
         blocks = []
@@ -823,8 +837,24 @@ def combine_frame_lookup_maps(primary: dict[int, dict[str, np.ndarray]], seconda
             for block, penalty in zip(blocks, penalties):
                 if key == "duplicate_penalty":
                     arrays.append(np.asarray(block.get(key, np.array([], dtype=float)), dtype=float) + penalty)
-                elif key == "candidate_class":
-                    arrays.append(np.asarray(block.get(key, np.array(["unknown"] * len(block.get("x_px", [])), dtype=object)), dtype=object))
+                elif key in {
+                    "candidate_class",
+                    "source_uid",
+                    "binding_manual_track",
+                }:
+                    default_text = "unknown" if key == "candidate_class" else ""
+                    arrays.append(
+                        np.asarray(
+                            block.get(
+                                key,
+                                np.array(
+                                    [default_text] * len(block.get("x_px", [])),
+                                    dtype=object,
+                                ),
+                            ),
+                            dtype=object,
+                        )
+                    )
                 else:
                     arrays.append(np.asarray(block.get(key, np.array([], dtype=float))))
             merged[key] = np.concatenate(arrays) if arrays else np.array([])
@@ -1099,6 +1129,7 @@ def match_manual_tracks(
         if track_df.empty:
             continue
         class_name = str(track_df["manual_detection_class"].iloc[0])
+        manual_name = str(track_df["manual_track_name"].iloc[0])
         frame_map = hornet_frame_map if class_name == "hornet" else bee_frame_map
         radius_px = manual_candidate_radius_px(scale_px_per_cm, class_name)
         for _, mrow in track_df.iterrows():
@@ -1114,12 +1145,30 @@ def match_manual_tracks(
                 edge, center, inside = box_candidate_distances(block, mx, my)
                 expanded_margin = np.maximum(4.0, MANUAL_MATCH_BOX_MARGIN_FACTOR * np.maximum(block["w_px"], block["h_px"]))
                 candidate_mask = (edge <= np.minimum(radius_px, expanded_margin)) | (center <= radius_px * 1.5)
+                binding_owner = np.asarray(
+                    block.get(
+                        "binding_manual_track",
+                        np.full(len(edge), "", dtype=object),
+                    ),
+                    dtype=object,
+                )
+                owner_text = np.asarray(
+                    [str(value or "").strip() for value in binding_owner],
+                    dtype=object,
+                )
+                candidate_mask &= (owner_text == "") | (owner_text == manual_name)
                 indices = np.flatnonzero(candidate_mask)
                 if indices.size:
                     score = edge + MANUAL_MATCH_CENTER_WEIGHT * center + np.where(inside > 0.5, MANUAL_MATCH_INSIDE_BOX_BONUS, 0.0) + block["duplicate_penalty"]
+                    score = score - np.where(
+                        owner_text == manual_name,
+                        max(1.0, float(radius_px) * 0.5),
+                        0.0,
+                    )
                     best_idx = int(indices[np.argmin(score[indices])])
                     chosen = {
                         "det_row_id": safe_int(block["det_row_id"][best_idx]),
+                        "source_uid": str(block["source_uid"][best_idx]),
                         "track_id": safe_float(block["track_id"][best_idx]),
                         "raw_track_id": safe_float(block["raw_track_id"][best_idx]),
                         "confidence": safe_float(block["confidence"][best_idx]),
@@ -1137,6 +1186,7 @@ def match_manual_tracks(
             if chosen is None:
                 chosen = {
                     "det_row_id": None,
+                    "source_uid": "",
                     "track_id": math.nan,
                     "raw_track_id": math.nan,
                     "confidence": math.nan,
@@ -1167,6 +1217,7 @@ def match_manual_tracks(
                     "manual_y_aligned_px": my,
                     "manual_input_interpolated": safe_int(mrow.get("manual_input_interpolated"), 0) or 0,
                     "det_row_id": chosen.get("det_row_id"),
+                    "source_uid": chosen.get("source_uid", ""),
                     "matched_frame": safe_int(chosen.get("frame")),
                     "detection_track_id": chosen.get("track_id"),
                     "detection_raw_track_id": chosen.get("raw_track_id"),

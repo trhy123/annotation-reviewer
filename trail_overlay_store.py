@@ -4,7 +4,7 @@ import colorsys
 import math
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Hashable, Iterable, Mapping, Sequence
 
 import numpy as np
@@ -362,6 +362,15 @@ class TrailOverlayStore:
         with self._lock:
             self._snapshot = snapshot
             self.geometry_cache.clear()
+
+    def promote_snapshot_revision(self, revision: int) -> bool:
+        """Advance an unchanged trail snapshot without rebuilding geometry."""
+        with self._lock:
+            if self._snapshot is None:
+                return False
+            if int(self._snapshot.revision) != int(revision):
+                self._snapshot = replace(self._snapshot, revision=int(revision))
+            return True
 
     def clear(self) -> None:
         """Drop all precompiled trail geometry belonging to the current bout."""

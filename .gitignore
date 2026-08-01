@@ -2,6 +2,7 @@
 build-output/
 release/
 __pycache__/
+.pytest_cache/
 *.py[cod]
 *.pt
 *.pth
