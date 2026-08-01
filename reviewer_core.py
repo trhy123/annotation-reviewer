@@ -39,6 +39,7 @@ PERSISTED_BIND_STATE_COLUMNS = [
     "manual_track_name",
     "manual_match_status",
     "manual_binding_ignored_ranges",
+    "manual_binding_manual_only_ranges",
 ]
 VIDEO_EXTENSIONS = {
     ".avi",

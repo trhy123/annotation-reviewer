@@ -194,6 +194,7 @@ from manual_track_matching import (
 from manual_binding_model import (
     ManualBindingModel,
     PERSISTED_MANUAL_IGNORE_COLUMN,
+    PERSISTED_MANUAL_ONLY_COLUMN,
     decode_ignored_frame_ranges,
     encode_ignored_frame_ranges,
 )
@@ -12442,6 +12443,9 @@ class MainWindow(QMainWindow):
             self._persisted_manual_ignored_frames = (
                 self.read_persisted_manual_ignored_frames()
             )
+            self._persisted_manual_only_frames = (
+                self.read_persisted_manual_only_frames()
+            )
             self.last_export_path = None
             csv_meta = self.infer_unique_metadata_from_loaded_csv()
             resolved_meta = self.resolve_metadata_conflicts(csv_meta, metadata_override)
@@ -12453,6 +12457,10 @@ class MainWindow(QMainWindow):
                 self.manual_binding_model.ignored_frames = {
                     name: set(frames)
                     for name, frames in self._persisted_manual_ignored_frames.items()
+                }
+                self.manual_binding_model.manual_only_frames = {
+                    name: set(frames)
+                    for name, frames in self._persisted_manual_only_frames.items()
                 }
                 self.manual_binding_model.reconcile_working_state(
                     self.session.working_df
@@ -14466,6 +14474,14 @@ class MainWindow(QMainWindow):
                 {},
             ).items()
         }
+        self.manual_binding_model.manual_only_frames = {
+            name: set(frames)
+            for name, frames in getattr(
+                self,
+                "_persisted_manual_only_frames",
+                {},
+            ).items()
+        }
         if not self.session.working_df.empty:
             self.manual_binding_model.reconcile_working_state(
                 self.session.working_df
@@ -15973,30 +15989,47 @@ class MainWindow(QMainWindow):
                 return decoded
         return {}
 
+    def read_persisted_manual_only_frames(self) -> dict[str, set[int]]:
+        df = self.session.working_df
+        if df.empty or PERSISTED_MANUAL_ONLY_COLUMN not in df.columns:
+            return {}
+        for value in df[PERSISTED_MANUAL_ONLY_COLUMN].tolist():
+            decoded = decode_ignored_frame_ranges(value)
+            if decoded:
+                return decoded
+        return {}
+
     def sync_persisted_manual_binding_state(self) -> None:
         """Mirror stable Final-row semantics into public CSV columns."""
         df = self.session.working_df
         if df.empty:
             return
-        if PERSISTED_MANUAL_IGNORE_COLUMN not in df.columns:
-            df[PERSISTED_MANUAL_IGNORE_COLUMN] = pd.Series(
-                "",
-                index=df.index,
-                dtype=object,
-            )
-        else:
-            df[PERSISTED_MANUAL_IGNORE_COLUMN] = (
-                df[PERSISTED_MANUAL_IGNORE_COLUMN].astype(object)
-            )
-            df.loc[:, PERSISTED_MANUAL_IGNORE_COLUMN] = ""
-        ignored_payload = encode_ignored_frame_ranges(
-            self.manual_binding_model.ignored_frames
+        persisted_ranges = (
+            (
+                PERSISTED_MANUAL_IGNORE_COLUMN,
+                self.manual_binding_model.ignored_frames,
+            ),
+            (
+                PERSISTED_MANUAL_ONLY_COLUMN,
+                self.manual_binding_model.manual_only_frames,
+            ),
         )
-        if ignored_payload:
-            df.at[df.index[0], PERSISTED_MANUAL_IGNORE_COLUMN] = ignored_payload
+        for column, values in persisted_ranges:
+            if column not in df.columns:
+                df[column] = pd.Series("", index=df.index, dtype=object)
+            else:
+                df[column] = df[column].astype(object)
+                df.loc[:, column] = ""
+            payload = encode_ignored_frame_ranges(values)
+            if payload:
+                df.at[df.index[0], column] = payload
         self._persisted_manual_ignored_frames = {
             name: set(frames)
             for name, frames in self.manual_binding_model.ignored_frames.items()
+        }
+        self._persisted_manual_only_frames = {
+            name: set(frames)
+            for name, frames in self.manual_binding_model.manual_only_frames.items()
         }
         if "_bind_derived" not in df.columns:
             self.session.working_df = df
@@ -16058,6 +16091,9 @@ class MainWindow(QMainWindow):
             .fillna(0)
             .astype(bool)
         )
+        # Manual-only Final rows have no automatic source. Keeping this blank
+        # prevents a reopened CSV from showing the Final ID as a matched ID.
+        df.loc[derived & manual_only, "manual_binding_source_track_id"] = np.nan
         df.loc[blank_source & manual_only, "manual_binding_position_source"] = "manual"
         df.loc[blank_source & ~manual_only, "manual_binding_position_source"] = "detected"
 
@@ -16411,26 +16447,28 @@ class MainWindow(QMainWindow):
             if request is not None
             else self.manual_binding_keys_from_range(track_name)
         )
-        if request is not None:
-            keys = [
-                (name, frame)
-                for name, frame in keys
-                if not (
-                    (
-                        state := self.manual_binding_model.view_snapshot.state(
-                            str(name),
-                            int(frame),
-                        )
-                    )
-                    and state.review_state.startswith("Confirmed")
-                    and (
-                        auto_id is None
-                        or safe_int(state.candidate_auto_id, None) == int(auto_id)
+        # Confirmed frames are immutable for the ordinary Bind command.  This
+        # filter runs before confirmation and before dataframe/model work for
+        # both table-driven and directly entered ID/range requests.
+        keys = [
+            (name, frame)
+            for name, frame in keys
+            if not (
+                (
+                    state := self.manual_binding_model.view_snapshot.state(
+                        str(name),
+                        int(frame),
                     )
                 )
-            ]
-            if not keys:
-                return
+                and state.review_state.startswith("Confirmed")
+            )
+        ]
+        if not keys:
+            self.statusBar().showMessage(
+                "Bind skipped: all requested frames are already Confirmed.",
+                4000,
+            )
+            return
         if (
             not bool(getattr(self, "_binding_batch_confirmed", False))
             and not self.confirm_manual_binding_action(
@@ -16749,10 +16787,6 @@ class MainWindow(QMainWindow):
                     auto_track_id=selected_auto_id,
                 )
                 self.manual_match_df = self.manual_binding_model.candidates.copy()
-                self.schedule_local_manual_match(
-                    frames=set(frames),
-                    manual_track_names={track_name},
-                )
                 self.retain_manual_selection_after_binding_action(
                     track_name,
                     frames,
@@ -16788,12 +16822,69 @@ class MainWindow(QMainWindow):
                         if self.manual_undo_stack:
                             self.manual_undo_stack.pop()
                         return
-                result = self.manual_binding_model.unbind(before, track_name, frames)
+                result = self.manual_binding_model.unbind(
+                    before,
+                    track_name,
+                    frames,
+                    rebuild_snapshot=False,
+                )
+                # Unbind now means: dismiss the automatic candidate/source and
+                # immediately confirm a Manual-only Final result.  Frames with
+                # no usable manual coordinates remain explicitly Manual-only
+                # and are persisted instead of failing the whole range.
+                manual_rows = self.manual_track_rows(track_name)
+                manual_points: dict[int, dict[str, Any]] = {}
+                manual_classes: set[str] = set()
+                if not manual_rows.empty:
+                    for _, point in manual_rows.iterrows():
+                        point_frame = safe_int(
+                            point.get("manual_frame_aligned"), None
+                        )
+                        if point_frame is None:
+                            continue
+                        point_class = str(point.get("class", "") or "").strip()
+                        if point_class:
+                            manual_classes.add(point_class.lower())
+                        manual_points[int(point_frame)] = {
+                            "x": safe_float(point.get("x"), math.nan),
+                            "y": safe_float(point.get("y"), math.nan),
+                            "class": point_class,
+                        }
+                try:
+                    manual_result = self.manual_binding_model.bind(
+                        result.working_df,
+                        track_name,
+                        frames,
+                        position_source="manual",
+                        transition_frames=int(
+                            self.match_transition_frames_spin.value()
+                        ),
+                        source_track_id=None,
+                        manual_points=manual_points,
+                        manual_class=(
+                            next(iter(sorted(manual_classes)))
+                            if manual_classes
+                            else None
+                        ),
+                        replace_existing=False,
+                        candidate_hints=None,
+                        copy_working=False,
+                        rebuild_snapshot=True,
+                    )
+                    result.working_df = manual_result.working_df
+                except ValueError as exc:
+                    if "No bindable candidate or manual point" not in str(exc):
+                        raise
+                    self.manual_binding_model.build_view_snapshot(
+                        result.working_df,
+                        scope_keys={(track_name, int(frame)) for frame in frames},
+                        copy_working=False,
+                    )
                 self.manual_match_df = self.manual_binding_model.candidates.copy()
                 committed = self.commit_binding_dataframe(
                     before,
                     result.working_df,
-                    note=f"Unbind {track_name} over {frame_text}",
+                    note=f"Confirm Manual-only {track_name} over {frame_text}",
                 )
                 self.retain_manual_selection_after_binding_action(
                     track_name,
@@ -16842,6 +16933,11 @@ class MainWindow(QMainWindow):
                 ids=", ".join(involved_ids),
                 frames=frame_text,
             )
+            self.session.dirty = True
+            self.update_window_title()
+            self.update_file_panel()
+            if not bool(getattr(self, "_binding_ui_refresh_deferred", False)):
+                self.schedule_recovery_snapshot(f"manual-{action}")
         except Exception as exc:
             self.manual_binding_model = ManualBindingModel.from_state(before_model)
             if self.manual_undo_stack:
@@ -20278,7 +20374,11 @@ class MainWindow(QMainWindow):
                     ).lower()
                     if position_source == "auto":
                         position_source = "detected"
-                    mode = frame_state.mode or f"final_{position_source}"
+                    mode = frame_state.mode or (
+                        "manual_only"
+                        if frame_state.manual_only
+                        else position_source
+                    )
                     transition_frames = int(
                         transaction.transition_frames
                         if transaction is not None
@@ -22055,13 +22155,18 @@ class MainWindow(QMainWindow):
             mode = str(segment.get("mode", "")).strip().lower()
             review_state = str(segment.get("review_state", "")).strip().lower()
             auto_id = safe_int(segment.get("matched_auto_id"), None)
-            if review_state == "ignored" or mode in inactive_modes:
+            if review_state == "ignored":
+                continue
+            if review_state.startswith("confirmed") and final_id is not None:
+                if auto_id is not None:
+                    auto_ids.add(int(auto_id))
+                display_auto_ids.add(int(final_id))
+                continue
+            if mode in inactive_modes:
                 continue
             if auto_id is not None:
                 auto_ids.add(int(auto_id))
-            if mode.startswith("final_") and final_id is not None:
-                display_auto_ids.add(int(final_id))
-            elif auto_id is not None:
+            if auto_id is not None:
                 display_auto_ids.add(int(auto_id))
         selected_frames: set[int] = set()
         selected_keys: set[tuple[str, int | None, int | None, int | None]] = set()

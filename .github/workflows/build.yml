@@ -38,13 +38,18 @@ on:
         required: true
         default: false
         type: boolean
+      publish_release:
+        description: Publish selected successful builds as a GitHub release
+        required: true
+        default: false
+        type: boolean
       prerelease_tag:
-        description: Optional pre-release tag; blank uses build-<run number>
+        description: Optional release tag; blank uses build-<run number>
         required: false
         default: ''
         type: string
       prerelease_title:
-        description: Optional pre-release title
+        description: Optional release title
         required: false
         default: ''
         type: string
@@ -302,9 +307,9 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
-  publish-prerelease:
-    name: Publish GitHub pre-release
-    if: ${{ always() && inputs.publish_prerelease && contains(needs.*.result, 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+  publish-release:
+    name: Publish GitHub release
+    if: ${{ always() && (inputs.publish_prerelease || inputs.publish_release) && contains(needs.*.result, 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     needs:
       - windows-amd64-cuda
       - windows-amd64-cpu
@@ -317,6 +322,17 @@ jobs:
       contents: write
       actions: read
     steps:
+      - name: Validate publish mode
+        shell: bash
+        env:
+          PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+        run: |
+          if [[ "${PUBLISH_PRERELEASE}" == "true" && "${PUBLISH_RELEASE}" == "true" ]]; then
+            echo "Select either pre-release or release publishing, not both." >&2
+            exit 1
+          fi
+
       - name: Download selected build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -334,7 +350,7 @@ jobs:
             find release-assets -type f -name 'AnnotationReviewerSuite-*.zip' -print | sort
           )
           if (( ${#zip_assets[@]} == 0 )); then
-            echo "No build ZIP files were downloaded; refusing to create an empty pre-release." >&2
+            echo "No build ZIP files were downloaded; refusing to create an empty release." >&2
             exit 1
           fi
 
@@ -377,13 +393,14 @@ jobs:
           EOF
           fi
 
-      - name: Publish or update pre-release
+      - name: Publish or update release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.prerelease_tag }}
           INPUT_TITLE: ${{ inputs.prerelease_title }}
+          PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
         run: |
           set -euo pipefail
 
@@ -394,7 +411,11 @@ jobs:
 
           title="${INPUT_TITLE}"
           if [[ -z "${title}" ]]; then
-            title="Annotation Reviewer pre-release ${tag}"
+            if [[ "${PUBLISH_PRERELEASE}" == "true" ]]; then
+              title="Annotation Reviewer pre-release ${tag}"
+            else
+              title="Annotation Reviewer ${tag}"
+            fi
           fi
 
           mapfile -t assets < <(
@@ -406,13 +427,13 @@ jobs:
               -print | sort
           )
           if (( ${#assets[@]} == 0 )); then
-            echo "No release assets were prepared; refusing to create an empty pre-release." >&2
+            echo "No release assets were prepared; refusing to create an empty release." >&2
             exit 1
           fi
 
           split_parts="$(find release-assets -maxdepth 1 -type f -name '*.zip.part-*' | wc -l | tr -d ' ')"
           notes=$(cat <<EOF
-          Automated pre-release from workflow run ${GITHUB_RUN_NUMBER}.
+          Automated release from workflow run ${GITHUB_RUN_NUMBER}.
 
           Source branch: ${GITHUB_REF_NAME}
           Source commit: ${GITHUB_SHA}
@@ -427,26 +448,45 @@ jobs:
 
           if gh release view "${tag}" >/dev/null 2>&1; then
             is_prerelease="$(gh release view "${tag}" --json isPrerelease --jq '.isPrerelease')"
-            if [[ "${is_prerelease}" != "true" ]]; then
+            if [[ "${PUBLISH_PRERELEASE}" == "true" && "${is_prerelease}" != "true" ]]; then
               echo "Release ${tag} already exists and is not a pre-release; refusing to overwrite it." >&2
               exit 1
             fi
-            gh release edit "${tag}" \
-              --prerelease \
-              --title "${title}" \
-              --notes "${notes}"
+            if [[ "${PUBLISH_PRERELEASE}" == "true" ]]; then
+              gh release edit "${tag}" \
+                --prerelease \
+                --latest=false \
+                --title "${title}" \
+                --notes "${notes}"
+            else
+              gh release edit "${tag}" \
+                --prerelease=false \
+                --latest \
+                --title "${title}" \
+                --notes "${notes}"
+            fi
             gh release upload "${tag}" "${assets[@]}" --clobber
           else
-            gh release create "${tag}" "${assets[@]}" \
-              --target "${GITHUB_SHA}" \
-              --title "${title}" \
-              --notes "${notes}" \
-              --prerelease \
-              --latest=false
+            create_args=(
+              "${tag}" "${assets[@]}"
+              --target "${GITHUB_SHA}"
+              --title "${title}"
+              --notes "${notes}"
+            )
+            if [[ "${PUBLISH_PRERELEASE}" == "true" ]]; then
+              create_args+=(--prerelease --latest=false)
+            else
+              create_args+=(--latest)
+            fi
+            gh release create "${create_args[@]}"
           fi
 
           {
-            echo "### Pre-release published"
+            if [[ "${PUBLISH_PRERELEASE}" == "true" ]]; then
+              echo "### Pre-release published"
+            else
+              echo "### Release published"
+            fi
             echo
             echo "- Tag: \`${tag}\`"
             echo "- Assets: ${#assets[@]}"

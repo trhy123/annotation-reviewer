@@ -1060,7 +1060,7 @@ class ManualBindingModelTests(unittest.TestCase):
             [[(6, 7)]],
         )
 
-    def test_reject_exposes_next_candidate_and_round_trips(self) -> None:
+    def test_reject_turns_range_manual_only_and_round_trips(self) -> None:
         model = ManualBindingModel()
         work = working_rows()
         rows = pd.DataFrame(
@@ -1091,16 +1091,11 @@ class ManualBindingModelTests(unittest.TestCase):
         )
         model.set_candidates(rows, work)
         model.reject("bee-target", [1])
-        self.assertEqual(
-            str(model._candidate_for_frame("bee-target", 1)["source_uid"]),
-            "a2",
-        )
+        self.assertIsNone(model._candidate_for_frame("bee-target", 1))
+        self.assertIn(1, model.manual_only_frames["bee-target"])
         restored = ManualBindingModel.from_state(model.to_state())
         self.assertEqual(restored.rejected_for("bee-target", 1), {"a1"})
-        self.assertEqual(
-            str(restored._candidate_for_frame("bee-target", 1)["source_uid"]),
-            "a2",
-        )
+        self.assertIsNone(restored._candidate_for_frame("bee-target", 1))
 
     def test_reject_auto_id_applies_to_every_requested_frame_and_round_trips(self) -> None:
         model = ManualBindingModel()
@@ -1127,10 +1122,9 @@ class ManualBindingModelTests(unittest.TestCase):
         model.reject("bee-target", [1, 2, 3], auto_track_id=1)
 
         for frame in (1, 2, 3):
-            candidate = model._candidate_for_frame("bee-target", frame)
-            self.assertIsNotNone(candidate)
-            self.assertEqual(int(candidate["detection_track_id"]), 9)
+            self.assertIsNone(model._candidate_for_frame("bee-target", frame))
             self.assertEqual(model.rejected_auto_ids_for("bee-target", frame), {1})
+            self.assertIn(frame, model.manual_only_frames["bee-target"])
         restored = ManualBindingModel.from_state(model.to_state())
         self.assertEqual(restored.rejected_auto_ids_for("bee-target", 2), {1})
 
@@ -1667,7 +1661,7 @@ class ManualBindingModelTests(unittest.TestCase):
         state = model.view_snapshot.state("bee-target", 1)
         self.assertIsNotNone(state)
         self.assertEqual(state.review_state, "Confirmed")
-        self.assertEqual(state.mode, "final_detected")
+        self.assertEqual(state.mode, "detected")
         self.assertNotIn(1, model.manual_only_frames.get("bee-target", set()))
 
     def test_scoped_later_bind_preserves_earlier_confirmed_state(self) -> None:
@@ -1683,9 +1677,9 @@ class ManualBindingModelTests(unittest.TestCase):
         self.assertIsNotNone(first_state)
         self.assertIsNotNone(second_state)
         self.assertEqual(first_state.review_state, "Confirmed")
-        self.assertEqual(first_state.mode, "final_detected")
+        self.assertEqual(first_state.mode, "detected")
         self.assertEqual(second_state.review_state, "Confirmed")
-        self.assertEqual(second_state.mode, "final_detected")
+        self.assertEqual(second_state.mode, "detected")
 
     def test_scoped_unbind_does_not_downgrade_other_confirmed_frames(self) -> None:
         model = ManualBindingModel()
@@ -1700,7 +1694,7 @@ class ManualBindingModelTests(unittest.TestCase):
         self.assertIsNotNone(first_state)
         self.assertIsNotNone(second_state)
         self.assertEqual(first_state.review_state, "Confirmed")
-        self.assertEqual(first_state.mode, "final_detected")
+        self.assertEqual(first_state.mode, "detected")
         self.assertEqual(second_state.review_state, "")
         self.assertEqual(second_state.mode, "manual_only")
         remaining_final_frames = set(
@@ -1734,7 +1728,8 @@ class ManualBindingModelTests(unittest.TestCase):
         state = model.view_snapshot.state("bee-target", 3)
 
         self.assertIsNotNone(state)
-        self.assertEqual(state.mode, "final_manual")
+        self.assertEqual(state.mode, "manual_only")
+        self.assertIsNone(state.candidate_auto_id)
         self.assertEqual(state.position_source, "detected")
         self.assertEqual(result.transaction.position_source, "detected")
 

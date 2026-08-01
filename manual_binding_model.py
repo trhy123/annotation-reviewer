@@ -44,9 +44,11 @@ PUBLIC_BIND_COLUMNS = {
     "manual_track_name",
     "manual_match_status",
     "manual_binding_ignored_ranges",
+    "manual_binding_manual_only_ranges",
 }
 
 PERSISTED_MANUAL_IGNORE_COLUMN = "manual_binding_ignored_ranges"
+PERSISTED_MANUAL_ONLY_COLUMN = "manual_binding_manual_only_ranges"
 
 
 def _safe_int(value: Any, default: int | None = None) -> int | None:
@@ -149,6 +151,13 @@ def decode_ignored_frame_ranges(value: Any) -> dict[str, set[int]]:
         if frames:
             result[name] = frames
     return result
+
+
+# Both persisted review decisions use the same compact
+# {manual-track: [[start, end], ...]} representation. Keep the historical
+# helper names as aliases so older recovery snapshots continue to load.
+encode_reviewed_frame_ranges = encode_ignored_frame_ranges
+decode_reviewed_frame_ranges = decode_ignored_frame_ranges
 
 
 def _frames_from_ranges(ranges: Iterable[tuple[int, int]]) -> list[int]:
@@ -2830,18 +2839,14 @@ class ManualBindingModel:
         *,
         auto_track_id: int | None = None,
     ) -> pd.DataFrame:
-        """Reject one automatic ID over the requested range, then expose alternatives."""
+        """Dismiss the current candidate and keep the range as Manual-only."""
         name = str(manual_track_name).strip()
         self._require_track_unlocked(name)
         frame_set = sorted({int(value) for value in frames})
         if not name or not frame_set:
             raise ValueError("One manual track and at least one frame are required.")
-        manual_only_override = self.manual_only_frames.get(name)
-        if manual_only_override is not None:
-            manual_only_override.difference_update(frame_set)
-            if not manual_only_override:
-                self.manual_only_frames.pop(name, None)
         if self.candidates.empty:
+            self.clear_candidate_to_manual_only(name, frame_set)
             return self.candidates.copy()
 
         aligned = pd.to_numeric(
@@ -2850,7 +2855,6 @@ class ManualBindingModel:
         names = self.candidates.get(
             "manual_track_name", pd.Series("", index=self.candidates.index)
         ).astype(str)
-        rejected_any = False
         for frame in frame_set:
             frame_mask = names.eq(name) & aligned.eq(frame)
             selected_mask = frame_mask.copy()
@@ -2918,16 +2922,10 @@ class ManualBindingModel:
                         set(),
                     ).update(rejection_keys)
             self.candidates.loc[selected_mask, "review_state"] = "Rejected"
-            next_candidate = self._candidate_for_frame(name, frame)
-            if next_candidate is not None:
-                next_mask = self.candidates["_candidate_uid"].astype(str).eq(
-                    str(next_candidate.get("_candidate_uid", ""))
-                )
-                self.candidates.loc[next_mask, "review_state"] = "Candidate"
-            rejected_any = True
-        if rejected_any:
-            self.candidate_revision += 1
-            self.binding_revision += 1
+        # Reject is a terminal decision for the visible candidate. Do not
+        # immediately expose a second candidate; the reviewed range becomes
+        # Manual-only until the user explicitly runs Match again.
+        self.clear_candidate_to_manual_only(name, frame_set)
         return self.candidates.copy()
 
     def mark_working_rows_modified(
@@ -3509,8 +3507,14 @@ class ManualBindingModel:
                     frame=frame,
                     match_status="matched",
                     review_state=review_state,
-                    mode=f"final_{actual_position_source or 'detected'}",
-                    candidate_auto_id=candidate_auto_id,
+                    mode=(
+                        "manual_only"
+                        if manual_only
+                        else (actual_position_source or "detected")
+                    ),
+                    candidate_auto_id=(
+                        None if manual_only else candidate_auto_id
+                    ),
                     final_track_id=_safe_int(row.get("track_id"), None),
                     matched_class=str(row.get("class", "") or "").strip(),
                     transaction_id=transaction_id,

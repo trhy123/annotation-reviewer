@@ -11,6 +11,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
+from manual_binding_model import (
+    PERSISTED_MANUAL_ONLY_COLUMN,
+    decode_reviewed_frame_ranges,
+)
 from visualize_annotation_reviewer import MainWindow
 
 
@@ -82,6 +86,26 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.change_continuous_check.setChecked(False)
         self.assertFalse(self.window.change_next_frame_check.isEnabled())
         self.assertFalse(self.window.change_next_frame_check.isChecked())
+
+    def test_manual_only_review_ranges_are_written_to_csv_state(self) -> None:
+        self.window.manual_binding_model.manual_only_frames = {
+            "bee-target": {2, 3, 4},
+            "hornet": {8},
+        }
+
+        self.window.sync_persisted_manual_binding_state()
+
+        self.assertIn(
+            PERSISTED_MANUAL_ONLY_COLUMN,
+            self.window.session.working_df.columns,
+        )
+        payload = self.window.session.working_df.iloc[0][
+            PERSISTED_MANUAL_ONLY_COLUMN
+        ]
+        self.assertEqual(
+            decode_reviewed_frame_ranges(payload),
+            {"bee-target": {2, 3, 4}, "hornet": {8}},
+        )
 
     def test_change_id_and_change_range_use_distinct_scopes(self) -> None:
         scopes: list[bool] = []
