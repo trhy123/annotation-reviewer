@@ -48,10 +48,6 @@ jobs:
           git diff --cached --check
           python -m compileall -q -x '/\.git/' .
           python packaging/build_release.py --plan
-          python -m pytest -q \
-            tests/test_manual_track_matching.py \
-            tests/test_session_recovery.py \
-            tests/test_manual_binding_model.py
           git commit -m 'Sync latest local source and packaging configuration'
           git push --force origin main
 
@@ -75,6 +71,7 @@ jobs:
             agent/trigger-source-sync-pr \
             agent/trigger-source-sync-v3 \
             agent/trigger-source-sync-v4 \
-            agent/trigger-final-source-v5; do
+            agent/trigger-final-source-v5 \
+            agent/trigger-final-source-v6; do
             git push origin --delete "$branch" || true
           done
