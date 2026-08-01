@@ -3,10 +3,13 @@ from __future__ import annotations
 import base64
 import bz2
 import hashlib
+import itertools
 import subprocess
+from difflib import SequenceMatcher
 from pathlib import Path
 
-PAYLOAD_BRANCH = "origin/agent/sync-payload-fix-03"
+FIX_BRANCH = "origin/agent/sync-payload-fix-03"
+ORIGINAL_BRANCH = "origin/agent/sync-local-main-20260801"
 BASE64_ALPHABET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 CHUNK_TARGETS = {
     0: "9efac326cf6187a581f83ab84b0681b619d9f00cfd85b9646040fc4183f98b76",
@@ -34,11 +37,11 @@ def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def git_show(path: str) -> bytes:
-    return subprocess.check_output(["git", "show", f"{PAYLOAD_BRANCH}:{path}"])
+def git_show(branch: str, path: str) -> bytes:
+    return subprocess.check_output(["git", "show", f"{branch}:{path}"])
 
 
-def solve_one_edit(data: bytes, target: str, expected_len: int = 2000) -> bytes:
+def solve_one_edit(data: bytes, target: str, expected_len: int = 2000) -> bytes | None:
     if sha256(data) == target:
         return data
     if len(data) == expected_len:
@@ -56,46 +59,100 @@ def solve_one_edit(data: bytes, target: str, expected_len: int = 2000) -> bytes:
                 candidate = data[:pos] + bytes((char,)) + data[pos:]
                 if sha256(candidate) == target:
                     return candidate
-    raise RuntimeError(f"Unable to repair chunk: length={len(data)}, sha256={sha256(data)}")
+    elif len(data) == expected_len + 1:
+        for pos in range(len(data)):
+            candidate = data[:pos] + data[pos + 1 :]
+            if sha256(candidate) == target:
+                return candidate
+    return None
+
+
+def differing_choices(left: bytes, right: bytes) -> list[list[bytes]]:
+    matcher = SequenceMatcher(None, left, right, autojunk=False)
+    pieces: list[list[bytes]] = []
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        a = left[i1:i2]
+        b = right[j1:j2]
+        if tag == "equal":
+            pieces.append([a])
+            continue
+        if len(a) == len(b) and len(a) <= 24:
+            char_choices: list[list[bytes]] = []
+            for av, bv in zip(a, b):
+                char_choices.append([bytes((av,))] if av == bv else [bytes((av,)), bytes((bv,))])
+            variants = [b"".join(parts) for parts in itertools.product(*char_choices)]
+            pieces.append(list(dict.fromkeys(variants)))
+        else:
+            pieces.append(list(dict.fromkeys([a, b])))
+    return pieces
+
+
+def reconstruct_from_two_copies(original: bytes, alternate: bytes, target: str) -> bytes:
+    direct = [original, alternate]
+    for candidate in direct:
+        repaired = solve_one_edit(candidate, target)
+        if repaired is not None:
+            return repaired
+
+    choices = differing_choices(original, alternate)
+    combinations = 1
+    for options in choices:
+        combinations *= len(options)
+    if combinations > 65536:
+        raise RuntimeError(f"Too many reconstruction combinations: {combinations}")
+
+    candidates: list[bytes] = []
+    for parts in itertools.product(*choices):
+        candidate = b"".join(parts)
+        if len(candidate) not in (1999, 2000, 2001):
+            continue
+        if sha256(candidate) == target:
+            return candidate
+        candidates.append(candidate)
+
+    for candidate in candidates:
+        repaired = solve_one_edit(candidate, target)
+        if repaired is not None:
+            return repaired
+
+    raise RuntimeError(
+        "Unable to reconstruct chunk from two copies: "
+        f"original_len={len(original)}, original_sha={sha256(original)}, "
+        f"alternate_len={len(alternate)}, alternate_sha={sha256(alternate)}, "
+        f"combinations={combinations}"
+    )
 
 
 def rebuild_part_03() -> bytes:
-    chunks = [
-        git_show(f".github/sync-payload-fix/part-03-{index:02d}").rstrip(b"\r\n")
-        for index in range(5)
-    ]
-    chunks[0] = solve_one_edit(chunks[0], CHUNK_TARGETS[0])
+    original_part = git_show(ORIGINAL_BRANCH, ".github/sync-payload/part-03").rstrip(b"\r\n")
+    if len(original_part) != 10000:
+        raise RuntimeError(f"Unexpected original part-03 length: {len(original_part)}")
 
-    chunk_1 = chunks[1]
-    chunk_1 = chunk_1[:1740] + b"f" + chunk_1[1740:]
-    chunk_1 = chunk_1[:1978] + b"Nlx5ysUpPK96zDiniOQ+0P"
-    if sha256(chunk_1) != CHUNK_TARGETS[1]:
-        raise RuntimeError(f"Chunk 1 repair failed: length={len(chunk_1)}, sha256={sha256(chunk_1)}")
-    chunks[1] = chunk_1
+    rebuilt_chunks: list[bytes] = []
+    for index in range(5):
+        original = original_part[index * 2000 : (index + 1) * 2000]
+        alternate = git_show(
+            FIX_BRANCH,
+            f".github/sync-payload-fix/part-03-{index:02d}",
+        ).rstrip(b"\r\n")
+        rebuilt = reconstruct_from_two_copies(original, alternate, CHUNK_TARGETS[index])
+        print(
+            f"Rebuilt chunk {index}: original={sha256(original)[:12]} "
+            f"alternate={sha256(alternate)[:12]} final={sha256(rebuilt)[:12]}"
+        )
+        rebuilt_chunks.append(rebuilt)
 
-    chunk_2 = bytearray(chunks[2])
-    chunk_2[422] = ord("o")
-    chunk_2[720] = ord("r")
-    chunks[2] = solve_one_edit(bytes(chunk_2), CHUNK_TARGETS[2])
-
-    chunk_3 = chunks[3]
-    chunk_3 = chunk_3[:611] + b"mioqW1oeqJpa8wO11G" + chunk_3[611:]
-    if sha256(chunk_3) != CHUNK_TARGETS[3]:
-        raise RuntimeError(f"Chunk 3 repair failed: length={len(chunk_3)}, sha256={sha256(chunk_3)}")
-    chunks[3] = chunk_3
-
-    if sha256(chunks[4]) != CHUNK_TARGETS[4]:
-        raise RuntimeError(f"Chunk 4 repair failed: length={len(chunks[4])}, sha256={sha256(chunks[4])}")
-
-    rebuilt = b"".join(chunks)
-    if len(rebuilt) != 10000 or sha256(rebuilt) != PART_TARGETS[3]:
-        raise RuntimeError(f"Part 03 rebuild failed: length={len(rebuilt)}, sha256={sha256(rebuilt)}")
-    return rebuilt
+    rebuilt_part = b"".join(rebuilt_chunks)
+    if len(rebuilt_part) != 10000 or sha256(rebuilt_part) != PART_TARGETS[3]:
+        raise RuntimeError(
+            f"Part 03 rebuild failed: length={len(rebuilt_part)}, sha256={sha256(rebuilt_part)}"
+        )
+    return rebuilt_part
 
 
 def main() -> None:
-    parts: list[bytes] = []
     rebuilt_03 = rebuild_part_03()
+    parts: list[bytes] = []
     for index in range(10):
         data = rebuilt_03 if index == 3 else Path(f".github/sync-payload/part-{index:02d}").read_bytes()
         actual = sha256(data)
