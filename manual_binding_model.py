@@ -1681,6 +1681,55 @@ class ManualBindingModel:
                         target["x"] = anchor_x + (target_x - anchor_x) * weight
                         target["y"] = anchor_y + (target_y - anchor_y) * weight
 
+    @staticmethod
+    def confirmed_frames(
+        working_df: pd.DataFrame,
+        manual_track_name: str,
+        frames: Iterable[int] | None = None,
+    ) -> set[int]:
+        """Return Confirmed frames from the authoritative Final rows.
+
+        The retained view snapshot is intentionally not used here.  A batch
+        action can update ``working_df`` several times before rebuilding that
+        snapshot, so command validation must inspect the annotation rows that
+        will actually be committed.
+        """
+        if working_df.empty or "frame" not in working_df.columns:
+            return set()
+        name = str(manual_track_name).strip()
+        if not name:
+            return set()
+        derived = working_df.get(
+            "_bind_derived",
+            pd.Series(False, index=working_df.index),
+        ).fillna(False).astype(bool)
+        owners = working_df.get(
+            "_bind_manual_track",
+            working_df.get(
+                "manual_track_name",
+                pd.Series("", index=working_df.index),
+            ),
+        ).fillna("").astype(str)
+        mask = derived & owners.eq(name)
+        if frames is not None:
+            requested = {
+                int(value)
+                for value in frames
+                if _safe_int(value) is not None
+            }
+            if not requested:
+                return set()
+            values = pd.to_numeric(
+                working_df.get("frame"), errors="coerce"
+            ).round().astype("Int64")
+            mask &= values.isin(sorted(requested))
+        return {
+            int(value)
+            for value in pd.to_numeric(
+                working_df.loc[mask, "frame"], errors="coerce"
+            ).dropna().round().astype(int).tolist()
+        }
+
     def bind(
         self,
         working_df: pd.DataFrame,
@@ -1728,6 +1777,7 @@ class ManualBindingModel:
                     manual_track_name,
                     requested_frames,
                     rebuild_snapshot=False,
+                    copy_working=False,
                 ).working_df
 
         work_frames = pd.to_numeric(work.get("frame"), errors="coerce").round().astype("Int64")
@@ -2420,8 +2470,13 @@ class ManualBindingModel:
         frames: Iterable[int],
         *,
         rebuild_snapshot: bool = True,
+        restore_candidate: bool = False,
+        copy_working: bool = True,
     ) -> UnbindResult:
-        work = self.ensure_working_columns(working_df)
+        work = self.ensure_working_columns(
+            working_df,
+            copy_frame=copy_working,
+        )
         self._require_track_unlocked(manual_track_name)
         frame_set = {int(value) for value in frames}
         if not frame_set:
@@ -2430,25 +2485,63 @@ class ManualBindingModel:
             work.get("frame"),
             errors="coerce",
         ).round().astype("Int64")
+        requested_frames = sorted(frame_set)
+        requested_ranges = _contiguous_ranges(requested_frames)
+        requested_mask = work_frames.isin(requested_frames)
+        row_transaction_ids = {
+            value
+            for value in work.loc[
+                requested_mask,
+                "_bind_transaction_id",
+            ].fillna("").astype(str).tolist()
+            if value
+        }
+
+        def transaction_overlaps_request(transaction: BindTransaction) -> bool:
+            if transaction.transaction_id in row_transaction_ids:
+                return True
+            return any(
+                int(transaction_start) <= int(request_end)
+                and int(request_start) <= int(transaction_end)
+                for transaction_start, transaction_end in transaction.frame_ranges
+                for request_start, request_end in requested_ranges
+            )
+
         affected = [
             transaction
             for transaction in self.transactions.values()
             if transaction.effective
             and transaction.manual_track_name == str(manual_track_name)
-            and (
-                frame_set.intersection(transaction.frames)
-                or bool(
-                    (
-                        work["_bind_transaction_id"].astype(str).eq(
-                            transaction.transaction_id
-                        )
-                        & work_frames.isin(sorted(frame_set))
-                    ).any()
-                )
-            )
+            and transaction_overlaps_request(transaction)
         ]
         if not affected:
-            self.clear_candidate_to_manual_only(manual_track_name, frame_set)
+            if restore_candidate and not self.candidates.empty:
+                candidate_frames = pd.to_numeric(
+                    self.candidates.get("manual_frame_aligned"),
+                    errors="coerce",
+                ).round().astype("Int64")
+                candidate_mask = (
+                    self.candidates.get(
+                        "manual_track_name",
+                        pd.Series("", index=self.candidates.index),
+                    ).astype(str).eq(str(manual_track_name))
+                    & candidate_frames.isin(sorted(frame_set))
+                )
+                self._release_candidate_transaction(candidate_mask)
+                manual_only = self.manual_only_frames.get(
+                    str(manual_track_name)
+                )
+                if manual_only is not None:
+                    manual_only.difference_update(frame_set)
+                    if not manual_only:
+                        self.manual_only_frames.pop(
+                            str(manual_track_name), None
+                        )
+                self.candidate_revision += 1
+            else:
+                self.clear_candidate_to_manual_only(
+                    manual_track_name, frame_set
+                )
             if rebuild_snapshot:
                 self.build_view_snapshot(
                     work,
@@ -2465,9 +2558,13 @@ class ManualBindingModel:
         modified_removed = 0
         affected_ids: list[str] = []
         unbound_frames: set[int] = set()
+        unbound_manual_only_frames: set[int] = set()
+        transaction_values = work["_bind_transaction_id"].fillna("").astype(str)
+        existing_uids = set(work["_review_uid"].fillna("").astype(str))
+        restored_source_uids: set[str] = set()
         for transaction in affected:
-            transaction_mask = work["_bind_transaction_id"].astype(str).eq(transaction.transaction_id)
-            frame_values = pd.to_numeric(work.get("frame"), errors="coerce").round().astype("Int64")
+            transaction_mask = transaction_values.eq(transaction.transaction_id)
+            frame_values = work_frames.reindex(work.index)
             current_transaction_frames = set(
                 frame_values.loc[transaction_mask].dropna().astype(int).tolist()
             )
@@ -2475,11 +2572,22 @@ class ManualBindingModel:
             overlap = frame_set.intersection(all_transaction_frames)
             unbound_frames.update(int(frame) for frame in overlap)
             remove_mask = transaction_mask & frame_values.isin(sorted(overlap))
+            unbound_manual_only_frames.update(
+                int(value)
+                for value in frame_values.loc[
+                    remove_mask
+                    & work["_bind_manual_only"].fillna(False).astype(bool)
+                ].dropna().astype(int).tolist()
+            )
             modified_removed += int(
                 work.loc[remove_mask, "_bind_modified"].fillna(False).astype(bool).sum()
             )
             removed_count += int(remove_mask.sum())
+            existing_uids.difference_update(
+                work.loc[remove_mask, "_review_uid"].fillna("").astype(str)
+            )
             work = work.loc[~remove_mask].copy()
+            transaction_values = transaction_values.loc[~remove_mask]
 
             if not self.consumed_sources.empty:
                 consumed_frame_values = pd.to_numeric(
@@ -2502,6 +2610,9 @@ class ManualBindingModel:
                         errors="ignore",
                     ).to_dict()
                     restored_rows.append(restored)
+                    restored_source_uids.add(
+                        str(restored.get("_review_uid", ""))
+                    )
                 self.consumed_sources = self.consumed_sources.loc[~restore_mask].copy()
 
             remaining = sorted(all_transaction_frames - overlap)
@@ -2509,7 +2620,7 @@ class ManualBindingModel:
             transaction.created_uids = [
                 uid
                 for uid in transaction.created_uids
-                if uid in set(work["_review_uid"].astype(str))
+                if uid in existing_uids
             ]
             transaction.manual_only_uids = [
                 uid for uid in transaction.manual_only_uids if uid in set(transaction.created_uids)
@@ -2517,13 +2628,12 @@ class ManualBindingModel:
             transaction.source_uids = [
                 uid
                 for uid in transaction.source_uids
-                if not any(str(row.get("_review_uid", "")) == uid for row in restored_rows)
+                if uid not in restored_source_uids
             ]
             transaction.effective = bool(remaining)
             affected_ids.append(transaction.transaction_id)
 
         if restored_rows:
-            existing_uids = set(work["_review_uid"].astype(str))
             unique_restored = [
                 row for row in restored_rows if str(row.get("_review_uid", "")) not in existing_uids
             ]
@@ -2542,18 +2652,46 @@ class ManualBindingModel:
                 .eq(str(manual_track_name))
                 & candidate_frames.isin(sorted(unbound_frames))
             )
-            self._clear_candidate_binding(
-                candidate_mask,
-                review_state="",
-                match_status="manual_only",
-            )
+            if restore_candidate:
+                detected_mask = candidate_mask & ~candidate_frames.isin(
+                    sorted(unbound_manual_only_frames)
+                )
+                manual_mask = candidate_mask & candidate_frames.isin(
+                    sorted(unbound_manual_only_frames)
+                )
+                self._release_candidate_transaction(detected_mask)
+                self._clear_candidate_binding(
+                    manual_mask,
+                    review_state="",
+                    match_status="manual_only",
+                )
+            else:
+                self._clear_candidate_binding(
+                    candidate_mask,
+                    review_state="",
+                    match_status="manual_only",
+                )
             self.candidate_revision += 1
         if unbound_frames:
-            self.manual_only_frames.setdefault(
-                str(manual_track_name), set()
-            ).update(int(frame) for frame in unbound_frames)
+            if restore_candidate:
+                manual_only = self.manual_only_frames.setdefault(
+                    str(manual_track_name), set()
+                )
+                manual_only.difference_update(unbound_frames)
+                manual_only.update(unbound_manual_only_frames)
+                if not manual_only:
+                    self.manual_only_frames.pop(
+                        str(manual_track_name), None
+                    )
+            else:
+                self.manual_only_frames.setdefault(
+                    str(manual_track_name), set()
+                ).update(int(frame) for frame in unbound_frames)
         self.binding_revision += 1
-        work = self.ensure_working_columns(work)
+        # ``work`` already owns the result after the row filtering/concat
+        # above.  Re-copying the complete annotation table here made a
+        # single-frame unbind scale with the full bout a second time.
+        work = self.ensure_working_columns(work, copy_frame=False)
         if rebuild_snapshot:
             self.build_view_snapshot(
                 work,
@@ -3404,6 +3542,25 @@ class ManualBindingModel:
                 )
 
         derived = work["_bind_derived"].fillna(False).astype(bool)
+        if scoped is not None and bool(derived.any()):
+            scoped_names = {name for name, _frame in scoped}
+            scoped_frames = {frame for _name, frame in scoped}
+            work_frames = pd.to_numeric(
+                work.get("frame"), errors="coerce"
+            ).round().astype("Int64")
+            work_names = work.get(
+                "_bind_manual_track",
+                pd.Series("", index=work.index),
+            ).fillna("").astype(str).str.strip()
+            if "manual_track_name" in work.columns:
+                public_names = (
+                    work["manual_track_name"].fillna("").astype(str).str.strip()
+                )
+                work_names = work_names.where(work_names.ne(""), public_names)
+            # Reduce the usually large Final-row frame before copying it.  The
+            # exact (name, frame) filter below is retained because this first
+            # mask deliberately uses the faster Cartesian pre-filter.
+            derived &= work_names.isin(scoped_names) & work_frames.isin(scoped_frames)
         derived_rows = work.loc[derived].copy()
         if not derived_rows.empty:
             derived_rows["_frame_i"] = pd.to_numeric(

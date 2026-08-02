@@ -140,11 +140,10 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
         "--exclude-module", "IPython", "--exclude-module", "notebook",
         "--exclude-module", "PySide6.QtWebEngineCore", "--exclude-module", "PySide6.QtWebEngineWidgets",
         "--exclude-module", "PySide6.QtQml", "--exclude-module", "PySide6.QtQuick",
+        f"--icon={APP_ICON.resolve()}",
     ]
     for module_name in GUI_INTERNAL_MODULES:
         args.extend(["--hidden-import", module_name])
-    if host_os() == "windows":
-        args.extend(["--icon", APP_ICON])
     args.append(ROOT / "visualize_annotation_reviewer.py")
     run(args, log=build_root / "gui-build.log")
     if host_os() == "macos":
@@ -180,11 +179,10 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
         "--exclude-module", "matplotlib.backends.backend_qt5agg",
         "--exclude-module", "matplotlib.backends.backend_tkagg",
         "--exclude-module", "IPython", "--exclude-module", "notebook", "--exclude-module", "jupyter",
+        f"--icon={APP_ICON.resolve()}",
     ]
-    if host_os() == "windows":
-        if not APP_ICON.is_file():
-            raise RuntimeError(f"Application icon is missing: {APP_ICON}")
-        args.extend(["--icon", APP_ICON])
+    if not APP_ICON.is_file():
+        raise RuntimeError(f"Application icon is missing: {APP_ICON}")
     args.append(ROOT / "detection_worker.py")
     run(args, log=build_root / "worker-build.log")
     candidate = dist / WORKER_NAME

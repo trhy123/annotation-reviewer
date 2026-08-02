@@ -136,6 +136,53 @@ class ManualBindingModelTests(unittest.TestCase):
         self.assertTrue(pd.isna(unbound_candidate["detection_track_id"]))
         self.assertEqual(str(unbound_candidate.get("source_uid", "")), "")
 
+    def test_confirmed_detected_unbind_can_restore_candidate(self) -> None:
+        model = ManualBindingModel()
+        work = working_rows()
+        model.set_candidates(candidates(), work)
+        bound = model.bind(work, "bee-target", [1, 2])
+
+        result = model.unbind(
+            bound.working_df,
+            "bee-target",
+            [1],
+            restore_candidate=True,
+        )
+
+        self.assertIn("a1", set(result.working_df["_review_uid"]))
+        self.assertEqual(
+            model.confirmed_frames(result.working_df, "bee-target", [1, 2]),
+            {2},
+        )
+        restored = model.view_snapshot.state("bee-target", 1)
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.review_state, "Candidate")
+        self.assertEqual(restored.mode, "candidate")
+        self.assertEqual(restored.candidate_auto_id, 1)
+
+    def test_confirmed_manual_only_unbind_stays_manual_only(self) -> None:
+        model = ManualBindingModel()
+        work = working_rows()
+        model.set_candidates(candidates(), work)
+        bound = model.bind(work, "bee-target", [3])
+
+        result = model.unbind(
+            bound.working_df,
+            "bee-target",
+            [3],
+            restore_candidate=True,
+        )
+
+        self.assertEqual(
+            model.confirmed_frames(result.working_df, "bee-target", [3]),
+            set(),
+        )
+        restored = model.view_snapshot.state("bee-target", 3)
+        self.assertIsNotNone(restored)
+        self.assertEqual(restored.review_state, "")
+        self.assertEqual(restored.mode, "manual_only")
+        self.assertIn(3, model.manual_only_frames["bee-target"])
+
     def test_ignore_clears_old_automatic_candidate_reference(self) -> None:
         model = ManualBindingModel()
         work = working_rows()

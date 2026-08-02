@@ -320,7 +320,7 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       contents: write
-      actions: read
+      actions: write
     steps:
       - name: Validate publish mode
         shell: bash
@@ -493,3 +493,21 @@ jobs:
             echo "- Split parts: ${split_parts}"
             echo "- URL: $(gh release view "${tag}" --json url --jq '.url')"
           } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Delete workflow artifacts after publishing
+        if: ${{ success() }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api --paginate \
+            "repos/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}/artifacts?per_page=100" \
+            --jq '.artifacts[].id' |
+          while read -r artifact_id; do
+            if [[ -n "${artifact_id}" ]]; then
+              gh api --method DELETE \
+                "repos/${GH_REPO}/actions/artifacts/${artifact_id}"
+            fi
+          done

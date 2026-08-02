@@ -6200,10 +6200,16 @@ class MainWindow(QMainWindow):
         if kind == "manual" and self.manual_bundle is not None:
             self.manual_undo_stack.append(copy.deepcopy(snapshot))
             self.manual_redo_stack.clear()
+            history_ids, history_frames = self.manual_control_history_context(
+                widget,
+                new_text,
+                old_text,
+            )
             self.add_history_event(
                 "manual_control",
                 f"{self.undo_widget_history_name(widget)}: {old_text} -> {new_text}",
-                frames="manual",
+                ids=history_ids,
+                frames=history_frames,
             )
         elif kind == "camera":
             self.camera_undo_stack.append(copy.deepcopy(snapshot))
@@ -6216,6 +6222,31 @@ class MainWindow(QMainWindow):
             )
         self._undo_focus_snapshots[widget] = (kind, new_text, {})
 
+    def manual_control_history_context(
+        self,
+        widget: QWidget,
+        new_text: str,
+        old_text: str = "",
+    ) -> tuple[str, str]:
+        """Return user-facing ID/range columns for Match control edits."""
+        ids_widget = getattr(self, "match_bind_ids_edit", None)
+        range_widget = getattr(self, "match_bind_range_edit", None)
+        if widget not in {ids_widget, range_widget}:
+            return "", ""
+        ids = (
+            (str(new_text).strip() or str(old_text).strip())
+            if widget is ids_widget
+            else str(ids_widget.text()).strip()
+        )
+        frames = (
+            (str(new_text).strip() or str(old_text).strip())
+            if widget is range_widget
+            else str(range_widget.text()).strip()
+        )
+        if not frames:
+            frames = str(int(self.current_frame))
+        return ids, frames
+
     def undo_widget_history_name(self, widget: QWidget) -> str:
         names = {
             "match_capture_spin": "Capture frame",
@@ -6227,6 +6258,7 @@ class MainWindow(QMainWindow):
             "match_shift_spin": "Frame offset",
             "match_dx_spin": "X offset",
             "match_dy_spin": "Y offset",
+            "match_bind_ids_edit": "Involved IDs",
             "match_bind_range_edit": "Bind range",
         }
         for attr, label in names.items():
@@ -6572,6 +6604,7 @@ class MainWindow(QMainWindow):
         self.history_table.setColumnCount(6)
         self.history_table.setHorizontalHeaderLabels(["#", "Time", "Op", "IDs", "Frames", "Details"])
         self.history_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.history_table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self.history_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.history_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.history_table.horizontalHeader().setDefaultSectionSize(150)
@@ -6644,6 +6677,19 @@ class MainWindow(QMainWindow):
     def add_history_event(self, op: str, details: str, ids: str = "", frames: str = "", *, kind: str | None = None) -> None:
         if not hasattr(self, "manual_history_entries"):
             self.manual_history_entries = []
+        if str(op) in {
+            "manual_bind",
+            "manual_reject",
+            "manual_unbind",
+            "manual_ignore",
+            "manual_restore",
+        }:
+            delta_details = list(
+                getattr(self, "_pending_binding_delta_details", [])
+            )
+            if delta_details:
+                details = f"{details} | " + " | ".join(delta_details)
+            self._pending_binding_delta_details = []
         self._history_sequence = int(getattr(self, "_history_sequence", 0)) + 1
         self.manual_history_entries.append(
             {
@@ -6698,6 +6744,12 @@ class MainWindow(QMainWindow):
             return
         rows: list[dict[str, Any]] = []
         for command in self.session.commands:
+            # Binding deltas are the internal dataframe replay payload behind a
+            # user-facing manual_bind/unbind/reject event.  Their descriptions
+            # can contain thousands of serialized rows and must not become a
+            # second visible/undoable-looking History entry.
+            if str(command.op) == "binding_delta":
+                continue
             rows.append(
                 {
                     "time": str(command.created_at),
@@ -6724,6 +6776,8 @@ class MainWindow(QMainWindow):
                 }
             )
         for command in reversed(self.session.redo_commands):
+            if str(command.op) == "binding_delta":
+                continue
             rows.append(
                 {
                     "time": str(command.created_at),
@@ -6740,6 +6794,7 @@ class MainWindow(QMainWindow):
         command_groups: dict[tuple[str, str, str, bool], dict[str, Any]] = {}
         for entry in rows:
             if entry.get("source") != "command":
+                entry["_action_count"] = 1
                 consolidated.append(entry)
                 continue
             key = (str(entry.get("time", "")), str(entry.get("op", "")), str(entry.get("frames", "")), bool(entry.get("undone", False)))
@@ -6748,11 +6803,13 @@ class MainWindow(QMainWindow):
                 group = dict(entry)
                 group["_id_parts"] = [part.strip() for part in str(entry.get("ids", "")).split(",") if part.strip()]
                 group["_details"] = [str(entry.get("details", ""))]
+                group["_action_count"] = 1
                 command_groups[key] = group
                 consolidated.append(group)
             else:
                 group["_id_parts"].extend(part.strip() for part in str(entry.get("ids", "")).split(",") if part.strip())
                 group["_details"].append(str(entry.get("details", "")))
+                group["_action_count"] = int(group.get("_action_count", 1)) + 1
         for entry in consolidated:
             if "_id_parts" in entry:
                 entry["ids"] = ", ".join(dict.fromkeys(entry.pop("_id_parts")))
@@ -6760,35 +6817,47 @@ class MainWindow(QMainWindow):
                 entry["details"] = " | ".join(details)
         rows = consolidated
         rows.sort(key=lambda item: (str(item.get("time", "")), int(item.get("seq", 0))), reverse=True)
+        for default_rank, entry in enumerate(rows):
+            entry["_default_rank"] = int(default_rank)
+        self._history_rows = [dict(entry) for entry in rows]
         self.history_expanded_rows = {row for row in self.history_expanded_rows if row < len(rows)}
-        self.history_table.setRowCount(len(rows))
-        for row, entry in enumerate(rows):
-            values = [
-                str(len(rows) - row),
-                str(entry.get("time", "")),
-                str(entry.get("op", "")),
-                str(entry.get("ids", "")),
-                str(entry.get("frames", "")),
-                str(entry.get("details", "")),
-            ]
-            undone = bool(entry.get("undone", False))
-            for col, value in enumerate(values):
-                item = QTableWidgetItem(value)
-                item.setToolTip(value)
-                apply_table_item_alignment(item, self.history_table.horizontalHeaderItem(col).text() if self.history_table.horizontalHeaderItem(col) else "")
-                if undone:
-                    item.setForeground(QColor(130, 130, 130))
-                    font = item.font()
-                    font.setStrikeOut(True)
-                    item.setFont(font)
-                self.history_table.setItem(row, col, item)
-            if row in self.history_expanded_rows:
-                self.history_table.resizeRowToContents(row)
-                self.history_table.setRowHeight(row, max(96, min(420, self.history_table.rowHeight(row))))
-            else:
-                self.history_table.setRowHeight(row, 24)
-        self.history_table.resizeColumnToContents(0)
-        self.history_table.setColumnWidth(5, max(560, self.history_table.columnWidth(5)))
+        previous_blocked = self.history_table.blockSignals(True)
+        self.history_table.setUpdatesEnabled(False)
+        try:
+            self.history_table.clearContents()
+            self.history_table.setRowCount(len(rows))
+            for row, entry in enumerate(rows):
+                values = [
+                    str(len(rows) - row),
+                    str(entry.get("time", "")),
+                    str(entry.get("op", "")),
+                    str(entry.get("ids", "")),
+                    str(entry.get("frames", "")),
+                    str(entry.get("details", "")),
+                ]
+                undone = bool(entry.get("undone", False))
+                for col, value in enumerate(values):
+                    item = QTableWidgetItem(value)
+                    item.setToolTip(value)
+                    item.setData(TABLE_ROW_PAYLOAD_ROLE, dict(entry))
+                    apply_table_item_alignment(item, self.history_table.horizontalHeaderItem(col).text() if self.history_table.horizontalHeaderItem(col) else "")
+                    if undone:
+                        item.setForeground(QColor(130, 130, 130))
+                        font = item.font()
+                        font.setStrikeOut(True)
+                        item.setFont(font)
+                    self.history_table.setItem(row, col, item)
+                if row in self.history_expanded_rows:
+                    self.history_table.resizeRowToContents(row)
+                    self.history_table.setRowHeight(row, max(96, min(420, self.history_table.rowHeight(row))))
+                else:
+                    self.history_table.setRowHeight(row, 24)
+            self.history_table.resizeColumnToContents(0)
+            self.history_table.setColumnWidth(5, max(560, self.history_table.columnWidth(5)))
+        finally:
+            self.history_table.setUpdatesEnabled(True)
+            self.history_table.blockSignals(previous_blocked)
+        self.history_table.viewport().update()
         schedule_configured_table_sort(self.history_table)
         restore_callback = getattr(self.history_table, "_review_restore_widths_callback", None)
         if callable(restore_callback):
@@ -8052,8 +8121,12 @@ class MainWindow(QMainWindow):
             "consumed_source_preview_rows_by_frame": copy.deepcopy(
                 self.consumed_source_preview_rows_by_frame
             ),
-            "manual_undo_stack": copy.deepcopy(self.manual_undo_stack),
-            "manual_redo_stack": copy.deepcopy(self.manual_redo_stack),
+            # Undo snapshots are immutable after they are pushed.  Copy only
+            # the containers here: recursively copying every historical
+            # binding delta on the GUI thread causes recovery autosaves to
+            # stall unrelated UI actions such as switching the History tab.
+            "manual_undo_stack": list(self.manual_undo_stack),
+            "manual_redo_stack": list(self.manual_redo_stack),
             "manual_history_entries": copy.deepcopy(self.manual_history_entries),
             "history_sequence": int(self._history_sequence),
             "camera_motion_keyframes": copy.deepcopy(self.camera_motion_keyframes),
@@ -10344,7 +10417,7 @@ class MainWindow(QMainWindow):
             "Change the selected ID only inside the public Range."
         )
         self.split_btn.clicked.connect(self.command_split)
-        self.change_id_btn = QPushButton("Change ID")
+        self.change_id_btn = QPushButton("Change entire")
         self.change_id_btn.clicked.connect(self.command_change_id)
         self.find_duplicate_id_btn = QPushButton("Find")
         self.find_duplicate_id_btn.clicked.connect(self.show_duplicate_ids)
@@ -15880,6 +15953,87 @@ class MainWindow(QMainWindow):
     ) -> tuple[list[str], list[dict[str, Any]]]:
         return dataframe_uid_delta(before, after)
 
+    @staticmethod
+    def binding_delta_history_summary(
+        before: pd.DataFrame,
+        remove_uids: list[str],
+        add_rows: list[dict[str, Any]],
+    ) -> str:
+        removed = pd.DataFrame()
+        if remove_uids and "_review_uid" in before.columns:
+            removed = before.loc[
+                before["_review_uid"].astype(str).isin(
+                    {str(value) for value in remove_uids}
+                )
+            ]
+        added = pd.DataFrame(add_rows)
+        frames: set[int] = set()
+        track_ids: set[int] = set()
+        for rows in (removed, added):
+            if rows.empty:
+                continue
+            if "frame" in rows.columns:
+                frames.update(
+                    int(value)
+                    for value in pd.to_numeric(
+                        rows["frame"], errors="coerce"
+                    ).dropna().round().astype(int).tolist()
+                )
+            if "track_id" in rows.columns:
+                track_ids.update(
+                    int(value)
+                    for value in pd.to_numeric(
+                        rows["track_id"], errors="coerce"
+                    ).dropna().round().astype(int).tolist()
+                )
+        parts = [
+            f"binding_delta: removed={len(remove_uids)}, added={len(add_rows)}"
+        ]
+        if track_ids:
+            parts.append(
+                "IDs=" + ", ".join(
+                    display_track_id(value) for value in sorted(track_ids)
+                )
+            )
+        if frames:
+            parts.append(
+                "frames=" + ranges_to_text(contiguous_ranges(sorted(frames)))
+            )
+        return "; ".join(parts)
+
+    @staticmethod
+    def binding_batch_history_fields(
+        requests: list[dict[str, Any]],
+    ) -> tuple[str, str]:
+        """Format batch IDs and ranges in the same request order."""
+        id_parts: list[str] = []
+        frame_parts: list[str] = []
+        manual_names: list[str] = []
+        for request in requests:
+            name = str(request.get("manual_track_name", "")).strip()
+            if name and name not in manual_names:
+                manual_names.append(name)
+            auto_id = safe_int(request.get("auto_track_id"), None)
+            id_parts.append(
+                display_track_id(auto_id)
+                if auto_id is not None
+                else "manual-only"
+            )
+            frames = sorted(
+                {
+                    int(value)
+                    for value in request.get("frames", ())
+                    if safe_int(value, None) is not None
+                }
+            )
+            frame_parts.append(
+                ranges_to_text(contiguous_ranges(frames)) if frames else "-"
+            )
+        ids = f"{len(id_parts)} IDs: " + ", ".join(id_parts)
+        if manual_names:
+            ids += "; Manual: " + ", ".join(manual_names)
+        return ids, "; ".join(frame_parts)
+
     def commit_binding_dataframe(
         self,
         before: pd.DataFrame,
@@ -15890,6 +16044,15 @@ class MainWindow(QMainWindow):
         remove_uids, add_rows = self.binding_delta_from_frames(before, after)
         if not remove_uids and not add_rows:
             return False
+        if not hasattr(self, "_pending_binding_delta_details"):
+            self._pending_binding_delta_details = []
+        self._pending_binding_delta_details.append(
+            self.binding_delta_history_summary(
+                before,
+                remove_uids,
+                add_rows,
+            )
+        )
         self.session.add_command(
             EditCommand(
                 "binding_delta",
@@ -16156,6 +16319,7 @@ class MainWindow(QMainWindow):
         self.selection_indicator_prefer_manual = True
 
     def bind_selected_manual_to_active_auto(self) -> None:
+        self._pending_binding_delta_details = []
         requests = self.pending_binding_action_requests()
         if requests:
             batch_mode = len(requests) > 1
@@ -16184,7 +16348,10 @@ class MainWindow(QMainWindow):
                 self._binding_ui_refresh_deferred = batch_mode
                 self._binding_ui_refresh_pending = False
                 if batch_mode:
-                    self.push_manual_undo(include_session_replay_state=True)
+                    self.push_manual_undo(
+                        include_session_replay_state=True,
+                        binding_only=True,
+                    )
                     self._binding_batch_working_df = batch_before
                     self._binding_batch_has_result = False
                     self._binding_batch_notes = []
@@ -16194,10 +16361,21 @@ class MainWindow(QMainWindow):
                     self._binding_batch_auto_classes_cache = {}
                 for request in requests:
                     revision_before = int(self.manual_binding_model.binding_revision)
+                    request_model_before = self.manual_binding_model.to_state()
+                    request_working_before = (
+                        self._binding_batch_working_df.copy(deep=True)
+                        if batch_mode
+                        else pd.DataFrame()
+                    )
                     try:
                         self._binding_action_requests_override = [dict(request)]
                         self._bind_selected_manual_to_active_auto_single()
                     except Exception as exc:
+                        self.manual_binding_model = ManualBindingModel.from_state(
+                            request_model_before
+                        )
+                        if batch_mode:
+                            self._binding_batch_working_df = request_working_before
                         batch_failed.append((dict(request), str(exc)))
                         continue
                     if int(self.manual_binding_model.binding_revision) > revision_before:
@@ -16247,30 +16425,14 @@ class MainWindow(QMainWindow):
                             )
                         ),
                     )
-                    involved_ids = {
-                        str(request.get("manual_track_name", "")).strip()
-                        for request in batch_succeeded
-                    }
-                    involved_ids.update(
-                        display_track_id(auto_id)
-                        for request in batch_succeeded
-                        for auto_id in [
-                            safe_int(request.get("auto_track_id"), None)
-                        ]
-                        if auto_id is not None
-                    )
-                    all_frames = sorted(
-                        {
-                            int(frame)
-                            for request in batch_succeeded
-                            for frame in request.get("frames", ())
-                        }
+                    history_ids, history_frames = (
+                        self.binding_batch_history_fields(batch_succeeded)
                     )
                     self.add_history_event(
                         "manual_bind",
                         f"Confirmed {len(batch_succeeded)} reviewed binding range(s).",
-                        ids=", ".join(sorted(value for value in involved_ids if value)),
-                        frames=ranges_to_text(contiguous_ranges(all_frames)),
+                        ids=history_ids,
+                        frames=history_frames,
                     )
             except Exception as exc:
                 if batch_mode:
@@ -16319,7 +16481,7 @@ class MainWindow(QMainWindow):
                         ),
                     )
                 self.end_loading()
-                if batch_mode and (batch_skipped or batch_failed):
+                if batch_mode:
                     details = [
                         f"Succeeded: {len(batch_succeeded)}",
                         f"Skipped: {len(batch_skipped)}",
@@ -16338,8 +16500,10 @@ class MainWindow(QMainWindow):
                         "Binding batch result",
                         "\n".join(details),
                     )
+                self._pending_binding_delta_details = []
             return
         self._bind_selected_manual_to_active_auto_single()
+        self._pending_binding_delta_details = []
 
     def _bind_selected_manual_to_active_auto_single(self) -> None:
         if self.manual_bundle is None:
@@ -16447,21 +16611,25 @@ class MainWindow(QMainWindow):
             if request is not None
             else self.manual_binding_keys_from_range(track_name)
         )
-        # Confirmed frames are immutable for the ordinary Bind command.  This
-        # filter runs before confirmation and before dataframe/model work for
-        # both table-driven and directly entered ID/range requests.
+        batch_working_df = getattr(self, "_binding_batch_working_df", None)
+        authoritative_work = (
+            batch_working_df
+            if isinstance(batch_working_df, pd.DataFrame)
+            else self.session.working_df
+        )
+        # Confirmed frames are immutable for the ordinary Bind command.  Use
+        # actual Final rows rather than the retained view snapshot: during a
+        # batch the snapshot is deliberately rebuilt only once at the end.
+        requested_key_frames = {int(frame) for _name, frame in keys}
+        confirmed_frames = self.manual_binding_model.confirmed_frames(
+            authoritative_work,
+            track_name,
+            requested_key_frames,
+        )
         keys = [
             (name, frame)
             for name, frame in keys
-            if not (
-                (
-                    state := self.manual_binding_model.view_snapshot.state(
-                        str(name),
-                        int(frame),
-                    )
-                )
-                and state.review_state.startswith("Confirmed")
-            )
+            if int(frame) not in confirmed_frames
         ]
         if not keys:
             self.statusBar().showMessage(
@@ -16484,25 +16652,18 @@ class MainWindow(QMainWindow):
             self.begin_loading("Binding manual range...")
             QApplication.processEvents()
         frames = sorted({int(frame) for _name, frame in keys})
-        replace_existing = bool(
-            auto_id is not None
-            and any(
-                (
-                    state := self.manual_binding_model.view_snapshot.state(
-                        track_name,
-                        int(frame),
-                    )
-                )
-                is not None
-                and state.review_state.startswith("Confirmed")
-                for frame in frames
-            )
-        )
-        before_model = self.manual_binding_model.to_state()
-        batch_working_df = getattr(self, "_binding_batch_working_df", None)
+        replace_existing = False
         batch_active = isinstance(batch_working_df, pd.DataFrame)
         if not batch_active:
-            self.push_manual_undo(include_session_replay_state=True)
+            self.push_manual_undo(
+                include_session_replay_state=True,
+                binding_only=True,
+            )
+            before_model = self.manual_undo_stack[-1][
+                "manual_binding_model"
+            ]
+        else:
+            before_model = self.manual_binding_model.to_state()
         try:
             before = (
                 batch_working_df
@@ -16617,15 +16778,17 @@ class MainWindow(QMainWindow):
                 self.end_loading()
 
     def update_manual_binding_state(self, action: str) -> None:
+        self._pending_binding_delta_details = []
         requests = self.pending_binding_action_requests()
         if requests:
+            batch_mode = len(requests) > 1
             action_label = {
                 "reject": "rejection",
                 "unbind": "unbinding",
                 "ignore": "ignoring",
                 "restore": "restoring",
             }.get(action, action)
-            if len(requests) > 1 and not self.confirm_binding_action_batch(
+            if batch_mode and not self.confirm_binding_action_batch(
                 action_label,
                 requests,
             ):
@@ -16636,10 +16799,17 @@ class MainWindow(QMainWindow):
             batch_succeeded: list[dict[str, Any]] = []
             batch_skipped: list[dict[str, Any]] = []
             batch_failed: list[tuple[dict[str, Any], str]] = []
+            batch_undo_size = len(self.manual_undo_stack)
             try:
-                self._binding_batch_confirmed = len(requests) > 1
-                self._binding_ui_refresh_deferred = len(requests) > 1
+                self._binding_batch_confirmed = batch_mode
+                self._binding_ui_refresh_deferred = batch_mode
+                self._binding_history_deferred = batch_mode
                 self._binding_ui_refresh_pending = False
+                if batch_mode:
+                    self.push_manual_undo(
+                        include_session_replay_state=True,
+                        binding_only=True,
+                    )
                 for request in requests:
                     revision_before = (
                         int(self.manual_binding_model.binding_revision),
@@ -16659,9 +16829,30 @@ class MainWindow(QMainWindow):
                         batch_succeeded.append(dict(request))
                     else:
                         batch_skipped.append(dict(request))
+                if batch_mode:
+                    if batch_succeeded:
+                        event_op = {
+                            "reject": "manual_reject",
+                            "unbind": "manual_unbind",
+                            "ignore": "manual_ignore",
+                            "restore": "manual_restore",
+                        }[action]
+                        history_ids, history_frames = (
+                            self.binding_batch_history_fields(batch_succeeded)
+                        )
+                        self.add_history_event(
+                            event_op,
+                            f"Applied {action_label} to {len(batch_succeeded)} reviewed range(s).",
+                            ids=history_ids,
+                            frames=history_frames,
+                        )
+                    else:
+                        while len(self.manual_undo_stack) > batch_undo_size:
+                            self.manual_undo_stack.pop()
             finally:
                 deferred = bool(getattr(self, "_binding_ui_refresh_deferred", False))
                 self._binding_ui_refresh_deferred = False
+                self._binding_history_deferred = False
                 self._binding_batch_confirmed = False
                 self._binding_action_requests_override = None
                 if deferred:
@@ -16688,7 +16879,7 @@ class MainWindow(QMainWindow):
                         ),
                     )
                 self.end_loading()
-                if len(requests) > 1 and (batch_skipped or batch_failed):
+                if batch_mode:
                     details = [
                         f"Succeeded: {len(batch_succeeded)}",
                         f"Skipped: {len(batch_skipped)}",
@@ -16707,8 +16898,10 @@ class MainWindow(QMainWindow):
                         "Binding batch result",
                         "\n".join(details),
                     )
+                self._pending_binding_delta_details = []
             return
         self._update_manual_binding_state_single(action)
+        self._pending_binding_delta_details = []
 
     def _update_manual_binding_state_single(self, action: str) -> None:
         if action not in {"reject", "unbind", "ignore", "restore"}:
@@ -16764,8 +16957,17 @@ class MainWindow(QMainWindow):
         if started_loading:
             self.begin_loading(f"Applying {label}...")
             QApplication.processEvents()
-        before_model = self.manual_binding_model.to_state()
-        self.push_manual_undo(include_session_replay_state=True)
+        history_deferred = bool(getattr(self, "_binding_history_deferred", False))
+        if not history_deferred:
+            self.push_manual_undo(
+                include_session_replay_state=True,
+                binding_only=True,
+            )
+            before_model = self.manual_undo_stack[-1][
+                "manual_binding_model"
+            ]
+        else:
+            before_model = self.manual_binding_model.to_state()
         related_auto_ids = {
             int(value)
             for value in pd.to_numeric(
@@ -16781,12 +16983,49 @@ class MainWindow(QMainWindow):
         frame_text = ranges_to_text(contiguous_ranges(frames))
         try:
             if action == "reject":
-                self.manual_binding_model.reject(
+                before = self.session.working_df.copy(deep=True)
+                confirmed_frames = self.manual_binding_model.confirmed_frames(
+                    before,
                     track_name,
                     frames,
-                    auto_track_id=selected_auto_id,
+                )
+                candidate_frames = sorted(set(frames) - confirmed_frames)
+                result_working = before
+                if confirmed_frames:
+                    # Rejecting a Confirmed result removes the Final rows and
+                    # deliberately leaves the range unreviewed Manual-only.
+                    result_working = self.manual_binding_model.unbind(
+                        result_working,
+                        track_name,
+                        confirmed_frames,
+                        rebuild_snapshot=False,
+                        restore_candidate=False,
+                        copy_working=False,
+                    ).working_df
+                if candidate_frames:
+                    self.manual_binding_model.reject(
+                        track_name,
+                        candidate_frames,
+                        auto_track_id=selected_auto_id,
+                    )
+                self.manual_binding_model.build_view_snapshot(
+                    result_working,
+                    scope_keys={
+                        (track_name, int(frame)) for frame in frames
+                    },
+                    copy_working=False,
                 )
                 self.manual_match_df = self.manual_binding_model.candidates.copy()
+                committed = False
+                if confirmed_frames:
+                    committed = self.commit_binding_dataframe(
+                        before,
+                        result_working,
+                        note=(
+                            f"Reject Confirmed binding for {track_name} "
+                            f"over {ranges_to_text(contiguous_ranges(confirmed_frames))}"
+                        ),
+                    )
                 self.retain_manual_selection_after_binding_action(
                     track_name,
                     frames,
@@ -16794,17 +17033,27 @@ class MainWindow(QMainWindow):
                 )
                 if bool(getattr(self, "_binding_ui_refresh_deferred", False)):
                     self._binding_ui_refresh_pending = True
-                else:
+                elif not committed:
                     self.refresh_manual_binding_views("manual-reject")
             elif action == "unbind":
                 before = self.session.working_df.copy(deep=True)
                 requested = set(frames)
+                requested_ranges = contiguous_ranges(requested)
+
+                def transaction_overlaps_requested(transaction) -> bool:
+                    return any(
+                        int(transaction_start) <= int(requested_end)
+                        and int(requested_start) <= int(transaction_end)
+                        for transaction_start, transaction_end in transaction.frame_ranges
+                        for requested_start, requested_end in requested_ranges
+                    )
+
                 edited_transactions = [
                     transaction
                     for transaction in self.manual_binding_model.transactions.values()
                     if transaction.effective
                     and transaction.manual_track_name == track_name
-                    and requested.intersection(transaction.frames)
+                    and transaction_overlaps_requested(transaction)
                     and transaction.modified
                 ]
                 if edited_transactions:
@@ -16819,19 +17068,32 @@ class MainWindow(QMainWindow):
                         ),
                     )
                     if confirm != QMessageBox.StandardButton.Yes:
-                        if self.manual_undo_stack:
+                        if not history_deferred and self.manual_undo_stack:
                             self.manual_undo_stack.pop()
                         return
-                result = self.manual_binding_model.unbind(
+                confirmed_frames = self.manual_binding_model.confirmed_frames(
                     before,
                     track_name,
                     frames,
-                    rebuild_snapshot=False,
                 )
-                # Unbind now means: dismiss the automatic candidate/source and
-                # immediately confirm a Manual-only Final result.  Frames with
-                # no usable manual coordinates remain explicitly Manual-only
-                # and are persisted instead of failing the whole range.
+                candidate_frames = sorted(requested - confirmed_frames)
+                result_working = before
+                if confirmed_frames:
+                    # Cancelling a Confirmed detected result restores its
+                    # source Candidate. Confirmed Manual-only rows return to
+                    # unreviewed Manual-only because no source exists.
+                    result_working = self.manual_binding_model.unbind(
+                        result_working,
+                        track_name,
+                        confirmed_frames,
+                        rebuild_snapshot=False,
+                        restore_candidate=True,
+                        copy_working=False,
+                    ).working_df
+
+                # Existing Candidate semantics are retained: Unbind dismisses
+                # the automatic candidate and immediately confirms a
+                # Manual-only Final result for the unconfirmed frames.
                 manual_rows = self.manual_track_rows(track_name)
                 manual_points: dict[int, dict[str, Any]] = {}
                 manual_classes: set[str] = set()
@@ -16850,41 +17112,52 @@ class MainWindow(QMainWindow):
                             "y": safe_float(point.get("y"), math.nan),
                             "class": point_class,
                         }
-                try:
-                    manual_result = self.manual_binding_model.bind(
-                        result.working_df,
+                if candidate_frames:
+                    result_working = self.manual_binding_model.unbind(
+                        result_working,
                         track_name,
-                        frames,
-                        position_source="manual",
-                        transition_frames=int(
-                            self.match_transition_frames_spin.value()
-                        ),
-                        source_track_id=None,
-                        manual_points=manual_points,
-                        manual_class=(
-                            next(iter(sorted(manual_classes)))
-                            if manual_classes
-                            else None
-                        ),
-                        replace_existing=False,
-                        candidate_hints=None,
+                        candidate_frames,
+                        rebuild_snapshot=False,
+                        restore_candidate=False,
                         copy_working=False,
-                        rebuild_snapshot=True,
-                    )
-                    result.working_df = manual_result.working_df
-                except ValueError as exc:
-                    if "No bindable candidate or manual point" not in str(exc):
-                        raise
-                    self.manual_binding_model.build_view_snapshot(
-                        result.working_df,
-                        scope_keys={(track_name, int(frame)) for frame in frames},
-                        copy_working=False,
-                    )
+                    ).working_df
+                    try:
+                        manual_result = self.manual_binding_model.bind(
+                            result_working,
+                            track_name,
+                            candidate_frames,
+                            position_source="manual",
+                            transition_frames=int(
+                                self.match_transition_frames_spin.value()
+                            ),
+                            source_track_id=None,
+                            manual_points=manual_points,
+                            manual_class=(
+                                next(iter(sorted(manual_classes)))
+                                if manual_classes
+                                else None
+                            ),
+                            replace_existing=False,
+                            candidate_hints=None,
+                            copy_working=False,
+                            rebuild_snapshot=False,
+                        )
+                        result_working = manual_result.working_df
+                    except ValueError as exc:
+                        if "No bindable candidate or manual point" not in str(exc):
+                            raise
+                self.manual_binding_model.build_view_snapshot(
+                    result_working,
+                    scope_keys={
+                        (track_name, int(frame)) for frame in frames
+                    },
+                    copy_working=False,
+                )
                 self.manual_match_df = self.manual_binding_model.candidates.copy()
                 committed = self.commit_binding_dataframe(
                     before,
-                    result.working_df,
-                    note=f"Confirm Manual-only {track_name} over {frame_text}",
+                    result_working,
+                    note=f"Unbind {track_name} over {frame_text}",
                 )
                 self.retain_manual_selection_after_binding_action(
                     track_name,
@@ -16922,17 +17195,18 @@ class MainWindow(QMainWindow):
                 else:
                     self.refresh_manual_binding_views("manual-restore")
             involved_ids = [track_name] + [display_track_id(value) for value in sorted(related_auto_ids)]
-            self.add_history_event(
-                {
-                    "reject": "manual_reject",
-                    "unbind": "manual_unbind",
-                    "ignore": "manual_ignore",
-                    "restore": "manual_restore",
-                }[action],
-                f"{label.title()} {track_name} over {frame_text}",
-                ids=", ".join(involved_ids),
-                frames=frame_text,
-            )
+            if not history_deferred:
+                self.add_history_event(
+                    {
+                        "reject": "manual_reject",
+                        "unbind": "manual_unbind",
+                        "ignore": "manual_ignore",
+                        "restore": "manual_restore",
+                    }[action],
+                    f"{label.title()} {track_name} over {frame_text}",
+                    ids=", ".join(involved_ids),
+                    frames=frame_text,
+                )
             self.session.dirty = True
             self.update_window_title()
             self.update_file_panel()
@@ -16940,7 +17214,7 @@ class MainWindow(QMainWindow):
                 self.schedule_recovery_snapshot(f"manual-{action}")
         except Exception as exc:
             self.manual_binding_model = ManualBindingModel.from_state(before_model)
-            if self.manual_undo_stack:
+            if not history_deferred and self.manual_undo_stack:
                 self.manual_undo_stack.pop()
             if bool(getattr(self, "_binding_batch_confirmed", False)):
                 raise
@@ -17352,7 +17626,10 @@ class MainWindow(QMainWindow):
                 if self.blocking_manual_binding_audit_issues(issues):
                     self.show_manual_binding_audit_issues(issues)
                     return
-                self.push_manual_undo(include_session_replay_state=True)
+                self.push_manual_undo(
+                    include_session_replay_state=True,
+                    binding_only=True,
+                )
                 self.manual_binding_model.finalize(
                     self.session.working_df,
                     track_name,
@@ -17389,7 +17666,10 @@ class MainWindow(QMainWindow):
         if self.blocking_manual_binding_audit_issues(issues):
             self.show_manual_binding_audit_issues(issues)
             return
-        self.push_manual_undo(include_session_replay_state=True)
+        self.push_manual_undo(
+            include_session_replay_state=True,
+            binding_only=True,
+        )
         self.manual_binding_model.finalize(
             self.session.working_df,
             track_name,
@@ -17449,7 +17729,10 @@ class MainWindow(QMainWindow):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        self.push_manual_undo(include_session_replay_state=True)
+        self.push_manual_undo(
+            include_session_replay_state=True,
+            binding_only=True,
+        )
         self.manual_binding_model.reopen(track_name)
         self.sync_persisted_manual_binding_state()
         self.add_history_event(
@@ -20699,26 +20982,24 @@ class MainWindow(QMainWindow):
         frames = pd.to_numeric(track.get("manual_frame_in_video", pd.Series(dtype=float)), errors="coerce")
         return frames + int(alignment.frame_shift)
 
-    def manual_state_snapshot(self, *, include_session_replay_state: bool = False) -> dict[str, Any]:
+    def manual_state_snapshot(
+        self,
+        *,
+        include_session_replay_state: bool = False,
+        binding_only: bool = False,
+    ) -> dict[str, Any]:
         snapshot = {
+            "_snapshot_scope": "binding" if binding_only else "manual",
             "active_history_seqs": {
                 int(entry.get("seq", 0)) for entry in self.manual_history_entries
                 if str(entry.get("kind", "manual")) == "manual" and not bool(entry.get("undone", False))
             },
-            "manual_bundle": copy.deepcopy(self.manual_bundle),
-            "manual_points_by_frame": copy.deepcopy(self.manual_points_by_frame),
-            "manual_match_df": self.manual_match_df.copy(deep=True),
             "manual_binding_model": self.manual_binding_model.to_state(),
-            "manual_summary_df": self.manual_summary_df.copy(deep=True),
             "manual_match_preview_uids": set(self.manual_match_preview_uids),
             "manual_match_preview_active": bool(self.manual_match_preview_active),
             "manual_match_enabled": bool(self.manual_match_enabled),
             "annotation_revision": int(self._annotation_revision),
             "manual_match_source_revision": int(self._manual_match_source_revision),
-            "manual_match_overrides": copy.deepcopy(self.manual_match_overrides),
-            "consumed_source_preview_rows_by_frame": copy.deepcopy(
-                self.consumed_source_preview_rows_by_frame
-            ),
             "session_working_df": self.session.working_df.copy(deep=True),
             "session_dirty": bool(self.session.dirty),
             "active_manual_track_name": self.active_manual_track_name,
@@ -20726,8 +21007,6 @@ class MainWindow(QMainWindow):
             "selected_manual_keys": set(self.selected_manual_keys),
             "selected_manual_whole_track_names": set(self.selected_manual_whole_track_names),
             "selected_binding_segment_keys": set(getattr(self, "_selected_binding_segment_keys", set())),
-            "_manual_rows_cache_key": self._manual_rows_cache_key,
-            "_manual_rows_cache": self._manual_rows_cache.copy(deep=True),
             "match_controls": {
                 "capture": int(self.match_capture_spin.value()) if hasattr(self, "match_capture_spin") else None,
                 "trk_capture": int(self.match_trk_capture_spin.value()) if hasattr(self, "match_trk_capture_spin") else None,
@@ -20742,11 +21021,31 @@ class MainWindow(QMainWindow):
                 "bind_ids": self.match_bind_ids_edit.text() if hasattr(self, "match_bind_ids_edit") else "",
             },
         }
+        if not binding_only:
+            snapshot.update({
+                "manual_bundle": copy.deepcopy(self.manual_bundle),
+                "manual_points_by_frame": copy.deepcopy(
+                    self.manual_points_by_frame
+                ),
+                "manual_match_df": self.manual_match_df.copy(deep=True),
+                "manual_summary_df": self.manual_summary_df.copy(deep=True),
+                "manual_match_overrides": copy.deepcopy(
+                    self.manual_match_overrides
+                ),
+                "consumed_source_preview_rows_by_frame": copy.deepcopy(
+                    self.consumed_source_preview_rows_by_frame
+                ),
+                "_manual_rows_cache_key": self._manual_rows_cache_key,
+                "_manual_rows_cache": self._manual_rows_cache.copy(deep=True),
+            })
         if include_session_replay_state:
             snapshot.update({
-                "session_base_df": self.session.base_df.copy(deep=True),
-                "session_commands": copy.deepcopy(self.session.commands),
-                "session_redo_commands": copy.deepcopy(self.session.redo_commands),
+                # base_df and EditCommand instances are immutable replay inputs.
+                # Sharing their storage prevents every Binding undo snapshot from
+                # recursively copying all preceding dataframe deltas.
+                "session_base_df": self.session.base_df.copy(deep=False),
+                "session_commands": list(self.session.commands),
+                "session_redo_commands": list(self.session.redo_commands),
                 "session_original_columns": list(self.session.original_columns),
                 "session_analysis_state": {
                     "working_analysis_start_frame": self.session.working_analysis_start_frame,
@@ -20763,15 +21062,25 @@ class MainWindow(QMainWindow):
         for entry in self.manual_history_entries:
             if str(entry.get("kind", "manual")) == "manual":
                 entry["undone"] = int(entry.get("seq", 0)) not in active_history_seqs
-        self.manual_bundle = copy.deepcopy(snapshot.get("manual_bundle"))
-        self.manual_points_by_frame = copy.deepcopy(snapshot.get("manual_points_by_frame", {}))
-        self.manual_match_df = snapshot.get("manual_match_df", pd.DataFrame()).copy(deep=True)
+        if "manual_bundle" in snapshot:
+            self.manual_bundle = copy.deepcopy(snapshot.get("manual_bundle"))
+        if "manual_points_by_frame" in snapshot:
+            self.manual_points_by_frame = copy.deepcopy(
+                snapshot.get("manual_points_by_frame", {})
+            )
+        if "manual_match_df" in snapshot:
+            self.manual_match_df = snapshot.get(
+                "manual_match_df", pd.DataFrame()
+            ).copy(deep=True)
         self.manual_binding_model = ManualBindingModel.from_state(
             snapshot.get("manual_binding_model")
         )
         if not self.manual_binding_model.candidates.empty:
             self.manual_match_df = self.manual_binding_model.candidates.copy()
-        self.manual_summary_df = snapshot.get("manual_summary_df", pd.DataFrame()).copy(deep=True)
+        if "manual_summary_df" in snapshot:
+            self.manual_summary_df = snapshot.get(
+                "manual_summary_df", pd.DataFrame()
+            ).copy(deep=True)
         self.manual_match_preview_uids = set(snapshot.get("manual_match_preview_uids", set()))
         self.manual_match_preview_active = bool(snapshot.get("manual_match_preview_active", bool(self.manual_match_preview_uids)))
         self.manual_match_enabled = bool(
@@ -20782,14 +21091,20 @@ class MainWindow(QMainWindow):
         )
         self._annotation_revision = int(snapshot.get("annotation_revision", self._annotation_revision))
         self._manual_match_source_revision = int(snapshot.get("manual_match_source_revision", -1))
-        self.manual_match_overrides = copy.deepcopy(snapshot.get("manual_match_overrides", {}))
-        self.consumed_source_preview_rows_by_frame = copy.deepcopy(
-            snapshot.get("consumed_source_preview_rows_by_frame", {})
-        )
+        if "manual_match_overrides" in snapshot:
+            self.manual_match_overrides = copy.deepcopy(
+                snapshot.get("manual_match_overrides", {})
+            )
+        if "consumed_source_preview_rows_by_frame" in snapshot:
+            self.consumed_source_preview_rows_by_frame = copy.deepcopy(
+                snapshot.get("consumed_source_preview_rows_by_frame", {})
+            )
         if "session_base_df" in snapshot:
-            self.session.base_df = snapshot["session_base_df"].copy(deep=True)
-            self.session.commands = copy.deepcopy(snapshot.get("session_commands", []))
-            self.session.redo_commands = copy.deepcopy(snapshot.get("session_redo_commands", []))
+            self.session.base_df = snapshot["session_base_df"].copy(deep=False)
+            self.session.commands = list(snapshot.get("session_commands", []))
+            self.session.redo_commands = list(
+                snapshot.get("session_redo_commands", [])
+            )
             self.session.original_columns = list(snapshot.get("session_original_columns", self.session.original_columns))
             analysis_state = snapshot.get("session_analysis_state", {})
             for name in (
@@ -20807,13 +21122,18 @@ class MainWindow(QMainWindow):
         )
         self.manual_match_df = self.manual_binding_model.candidates.copy()
         self.rebuild_manual_match_preview_index()
+        self.rebuild_consumed_source_preview_index()
         self.active_manual_track_name = snapshot.get("active_manual_track_name")
         self.active_manual_frame = snapshot.get("active_manual_frame")
         self.selected_manual_keys = set(snapshot.get("selected_manual_keys", set()))
         self.selected_manual_whole_track_names = set(snapshot.get("selected_manual_whole_track_names", set()))
         self._selected_binding_segment_keys = set(snapshot.get("selected_binding_segment_keys", set()))
-        self._manual_rows_cache_key = snapshot.get("_manual_rows_cache_key")
-        self._manual_rows_cache = snapshot.get("_manual_rows_cache", pd.DataFrame()).copy(deep=True)
+        if "_manual_rows_cache_key" in snapshot:
+            self._manual_rows_cache_key = snapshot.get("_manual_rows_cache_key")
+        if "_manual_rows_cache" in snapshot:
+            self._manual_rows_cache = snapshot.get(
+                "_manual_rows_cache", pd.DataFrame()
+            ).copy(deep=True)
         controls = snapshot.get("match_controls", {})
         if controls and hasattr(self, "match_shift_spin"):
             for widget_name, key in [
@@ -20844,11 +21164,19 @@ class MainWindow(QMainWindow):
         self.update_slider_marks()
         self.refresh_display()
 
-    def push_manual_undo(self, *, include_session_replay_state: bool = False) -> None:
+    def push_manual_undo(
+        self,
+        *,
+        include_session_replay_state: bool = False,
+        binding_only: bool = False,
+    ) -> None:
         if self.manual_bundle is None:
             return
         self.manual_undo_stack.append(
-            self.manual_state_snapshot(include_session_replay_state=include_session_replay_state)
+            self.manual_state_snapshot(
+                include_session_replay_state=include_session_replay_state,
+                binding_only=binding_only,
+            )
         )
         self.manual_redo_stack.clear()
 
@@ -27224,7 +27552,54 @@ class MainWindow(QMainWindow):
         self.batch_dialog = BatchDetectionDialog(self)
         self.batch_dialog.exec()
 
-    def undo(self) -> None:
+    def history_selected_step_count(self, *, redo: bool) -> int:
+        if not hasattr(self, "history_table"):
+            return 1
+        selected_rows = sorted(
+            {index.row() for index in self.history_table.selectionModel().selectedRows()}
+        )
+        if not selected_rows:
+            return 1
+        # History is displayed newest first. Undo reaches the visually lowest
+        # selected active row; redo reaches the visually highest selected
+        # undone row. This makes an arbitrary multi-row selection inclusive.
+        ordered_rows = reversed(selected_rows) if not redo else iter(selected_rows)
+        payload = None
+        for row in ordered_rows:
+            item = self.history_table.item(int(row), 0)
+            candidate = item.data(TABLE_ROW_PAYLOAD_ROLE) if item is not None else None
+            if (
+                isinstance(candidate, dict)
+                and bool(candidate.get("undone", False)) == bool(redo)
+            ):
+                payload = candidate
+                break
+        if not isinstance(payload, dict):
+            return 1
+        target_rank = safe_int(payload.get("_default_rank"), None)
+        if target_rank is None:
+            return 1
+        rows = list(getattr(self, "_history_rows", []))
+        if redo:
+            selected = [
+                entry
+                for entry in rows
+                if bool(entry.get("undone", False))
+                and int(entry.get("_default_rank", -1)) >= int(target_rank)
+            ]
+        else:
+            selected = [
+                entry
+                for entry in rows
+                if not bool(entry.get("undone", False))
+                and int(entry.get("_default_rank", 10**9)) <= int(target_rank)
+            ]
+        return max(
+            1,
+            sum(max(1, int(entry.get("_action_count", 1))) for entry in selected),
+        )
+
+    def _undo_once(self) -> bool:
         candidates: list[tuple[str, int, str]] = []
         if self.session.commands:
             candidates.append((str(self.session.commands[-1].created_at), 0, "session"))
@@ -27239,41 +27614,110 @@ class MainWindow(QMainWindow):
             candidates.append((str(active_camera[-1].get("time", "")), safe_int(active_camera[-1].get("seq"), 0) or 0, "camera"))
         latest_kind = max(candidates, default=("", 0, "session"), key=lambda item: (item[0], item[1]))[2]
         if latest_kind == "manual" and self.manual_undo_stack:
-            self.manual_redo_stack.append(self.manual_state_snapshot())
             snapshot = self.manual_undo_stack.pop()
+            self.manual_redo_stack.append(
+                self.manual_state_snapshot(
+                    include_session_replay_state="session_base_df" in snapshot,
+                    binding_only=(
+                        str(snapshot.get("_snapshot_scope", "manual"))
+                        == "binding"
+                    ),
+                )
+            )
             self.restore_manual_state(snapshot)
             self.statusBar().showMessage("Undo: manual trajectory edit")
             self.update_history_table()
-            return
+            return True
         if latest_kind == "camera" and self.camera_undo_stack:
             self.camera_redo_stack.append(self.camera_state_snapshot())
             snapshot = self.camera_undo_stack.pop()
             self.restore_camera_state(snapshot)
             self.statusBar().showMessage("Undo: camera motion edit")
             self.update_history_table()
-            return
+            return True
         command = self.session.undo()
         if command:
             self.after_model_changed(f"Undo: {command.describe()}", command=command)
+            return True
+        return False
 
-    def redo(self) -> None:
-        if self.manual_redo_stack:
-            self.manual_undo_stack.append(self.manual_state_snapshot())
+    def _redo_once(self) -> bool:
+        candidates: list[tuple[str, int, str]] = []
+        if self.session.redo_commands:
+            command = self.session.redo_commands[-1]
+            candidates.append((str(command.created_at), 0, "session"))
+        undone_manual = [
+            entry for entry in self.manual_history_entries
+            if str(entry.get("kind", "manual")) == "manual"
+            and bool(entry.get("undone", False))
+        ]
+        if self.manual_redo_stack and undone_manual:
+            entry = undone_manual[0]
+            candidates.append((str(entry.get("time", "")), safe_int(entry.get("seq"), 0) or 0, "manual"))
+        undone_camera = [
+            entry for entry in self.manual_history_entries
+            if str(entry.get("kind", "")) == "camera"
+            and bool(entry.get("undone", False))
+        ]
+        if self.camera_redo_stack and undone_camera:
+            entry = undone_camera[0]
+            candidates.append((str(entry.get("time", "")), safe_int(entry.get("seq"), 0) or 0, "camera"))
+        next_kind = min(candidates, default=("", 0, "session"), key=lambda item: (item[0], item[1]))[2]
+        if next_kind == "manual" and self.manual_redo_stack:
             snapshot = self.manual_redo_stack.pop()
+            self.manual_undo_stack.append(
+                self.manual_state_snapshot(
+                    include_session_replay_state="session_base_df" in snapshot,
+                    binding_only=(
+                        str(snapshot.get("_snapshot_scope", "manual"))
+                        == "binding"
+                    ),
+                )
+            )
             self.restore_manual_state(snapshot)
             self.statusBar().showMessage("Redo: manual trajectory edit")
             self.update_history_table()
-            return
-        if self.camera_redo_stack:
+            return True
+        if next_kind == "camera" and self.camera_redo_stack:
             self.camera_undo_stack.append(self.camera_state_snapshot())
             snapshot = self.camera_redo_stack.pop()
             self.restore_camera_state(snapshot)
             self.statusBar().showMessage("Redo: camera motion edit")
             self.update_history_table()
-            return
+            return True
         command = self.session.redo()
         if command:
             self.after_model_changed(f"Redo: {command.describe()}", command=command)
+            return True
+        return False
+
+    def undo(self) -> None:
+        count = self.history_selected_step_count(redo=False)
+        self.begin_loading(
+            "Undoing change..." if count == 1 else f"Undoing {count} changes..."
+        )
+        QApplication.processEvents()
+        try:
+            for _ in range(count):
+                if not self._undo_once():
+                    break
+        finally:
+            self.end_loading()
+            self.update_history_table()
+
+    def redo(self) -> None:
+        count = self.history_selected_step_count(redo=True)
+        self.begin_loading(
+            "Redoing change..." if count == 1 else f"Redoing {count} changes..."
+        )
+        QApplication.processEvents()
+        try:
+            for _ in range(count):
+                if not self._redo_once():
+                    break
+        finally:
+            self.end_loading()
+            self.update_history_table()
 
     def show_history(self) -> None:
         self.update_history_table()

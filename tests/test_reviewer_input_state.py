@@ -9,12 +9,13 @@ import pandas as pd
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QTableWidgetSelectionRange
 
 from manual_binding_model import (
     PERSISTED_MANUAL_ONLY_COLUMN,
     decode_reviewed_frame_ranges,
 )
+from reviewer_core import EditCommand
 from visualize_annotation_reviewer import MainWindow
 
 
@@ -50,6 +51,228 @@ class ReviewerInputStateTests(unittest.TestCase):
 
         self.assertEqual(self.window.parse_id_text(self.window.id_edit.text()), {1})
         self.assertTrue(self.window._id_input_user_owned)
+
+    def test_history_row_selects_an_inclusive_undo_redo_span(self) -> None:
+        self.window.manual_history_entries = [
+            {
+                "seq": index,
+                "time": f"20260802_12000{index}",
+                "op": "manual_edit",
+                "ids": str(index),
+                "frames": str(index),
+                "details": f"edit {index}",
+                "kind": "manual",
+                "undone": False,
+            }
+            for index in range(1, 4)
+        ]
+        self.window.update_history_table()
+
+        # Rows are newest first. Selecting the oldest active operation means
+        # undoing every operation down to and including that row.
+        self.window.history_table.selectRow(2)
+        self.assertEqual(
+            self.window.history_selected_step_count(redo=False),
+            3,
+        )
+
+        for entry in self.window.manual_history_entries:
+            entry["undone"] = True
+        self.window.update_history_table()
+
+        # Redo runs chronologically. Reaching the newest selected row therefore
+        # replays all three operations, including the selected one.
+        self.window.history_table.selectRow(0)
+        self.assertEqual(
+            self.window.history_selected_step_count(redo=True),
+            3,
+        )
+
+    def test_history_multi_selection_uses_bottom_for_undo_top_for_redo(self) -> None:
+        self.window.manual_history_entries = [
+            {
+                "seq": index,
+                "time": f"20260802_12100{index}",
+                "op": "manual_edit",
+                "ids": str(index),
+                "frames": str(index),
+                "details": f"edit {index}",
+                "kind": "manual",
+                "undone": False,
+            }
+            for index in range(1, 5)
+        ]
+        self.window.update_history_table()
+        self.window.history_table.clearSelection()
+        self.window.history_table.setRangeSelected(
+            QTableWidgetSelectionRange(0, 0, 2, 5),
+            True,
+        )
+        self.assertEqual(
+            self.window.history_selected_step_count(redo=False),
+            3,
+        )
+
+        for entry in self.window.manual_history_entries:
+            entry["undone"] = True
+        self.window.update_history_table()
+        self.window.history_table.clearSelection()
+        self.window.history_table.setRangeSelected(
+            QTableWidgetSelectionRange(1, 0, 3, 5),
+            True,
+        )
+        self.assertEqual(
+            self.window.history_selected_step_count(redo=True),
+            3,
+        )
+
+    def test_internal_binding_delta_is_hidden_from_history(self) -> None:
+        self.window.session.commands.append(
+            EditCommand(
+                "binding_delta",
+                {
+                    "remove_uids": ["old:1"],
+                    "add_rows": [
+                        {
+                            "frame": frame,
+                            "_review_uid": f"new:{frame}",
+                        }
+                        for frame in range(100)
+                    ],
+                },
+                note="internal binding dataframe payload",
+            )
+        )
+        self.window.manual_history_entries = [
+            {
+                "seq": 1,
+                "time": "20260802_122000",
+                "op": "manual_bind",
+                "ids": "bee-target, 001",
+                "frames": "1-100",
+                "details": "Confirmed one reviewed binding range.",
+                "kind": "manual",
+                "undone": False,
+            }
+        ]
+
+        self.window.update_history_table()
+
+        self.assertEqual(self.window.history_table.rowCount(), 1)
+        self.assertEqual(self.window.history_table.item(0, 2).text(), "manual_bind")
+
+    def test_binding_delta_summary_is_attached_to_semantic_history_event(self) -> None:
+        before = pd.DataFrame(
+            {
+                "frame": [10],
+                "track_id": [7],
+                "_review_uid": ["old:10"],
+            }
+        )
+        after = pd.DataFrame(
+            {
+                "frame": [10],
+                "track_id": [9],
+                "_review_uid": ["new:10"],
+            }
+        )
+        remove_uids, add_rows = self.window.binding_delta_from_frames(
+            before,
+            after,
+        )
+        self.window._pending_binding_delta_details = [
+            self.window.binding_delta_history_summary(
+                before,
+                remove_uids,
+                add_rows,
+            )
+        ]
+        self.window.add_history_event(
+            "manual_bind",
+            "Confirmed one reviewed range.",
+            ids="bee-target, 007",
+            frames="10",
+        )
+
+        self.window.update_history_table()
+
+        self.assertEqual(self.window.history_table.rowCount(), 1)
+        details = self.window.history_table.item(0, 5).text()
+        self.assertIn("binding_delta: removed=1, added=1", details)
+        self.assertIn("frames=10", details)
+
+    def test_batch_binding_history_keeps_id_frame_order(self) -> None:
+        ids, frames = self.window.binding_batch_history_fields(
+            [
+                {
+                    "manual_track_name": "bee-target",
+                    "auto_track_id": 419,
+                    "frames": [2027, 2028],
+                },
+                {
+                    "manual_track_name": "bee-target",
+                    "auto_track_id": 444,
+                    "frames": [2035],
+                },
+                {
+                    "manual_track_name": "bee-target",
+                    "auto_track_id": 472,
+                    "frames": [2040, 2041],
+                },
+                {
+                    "manual_track_name": "bee-target",
+                    "auto_track_id": 476,
+                    "frames": [2050],
+                },
+            ]
+        )
+
+        self.assertEqual(
+            ids,
+            "4 IDs: 419, 444, 472, 476; Manual: bee-target",
+        )
+        self.assertEqual(frames, "2027-2028; 2035; 2040-2041; 2050")
+
+    def test_manual_control_history_context_uses_match_id_and_range(self) -> None:
+        self.window.match_bind_ids_edit.setText("419, bee-target")
+        self.window.match_bind_range_edit.setText("2027-2035")
+
+        ids, frames = self.window.manual_control_history_context(
+            self.window.match_bind_range_edit,
+            "2040-2050",
+        )
+        self.assertEqual(ids, "419, bee-target")
+        self.assertEqual(frames, "2040-2050")
+
+        ids, frames = self.window.manual_control_history_context(
+            self.window.match_bind_ids_edit,
+            "444, bee-target",
+        )
+        self.assertEqual(ids, "444, bee-target")
+        self.assertEqual(frames, "2027-2035")
+
+    def test_binding_undo_snapshot_does_not_deep_copy_replay_commands(self) -> None:
+        command = EditCommand(
+            "binding_delta",
+            {
+                "remove_uids": ["old:1"],
+                "add_rows": [
+                    {"frame": frame, "_review_uid": f"new:{frame}"}
+                    for frame in range(100)
+                ],
+            },
+        )
+        self.window.session.commands.append(command)
+
+        snapshot = self.window.manual_state_snapshot(
+            include_session_replay_state=True,
+            binding_only=True,
+        )
+
+        self.assertEqual(snapshot["_snapshot_scope"], "binding")
+        self.assertNotIn("manual_bundle", snapshot)
+        self.assertNotIn("manual_points_by_frame", snapshot)
+        self.assertIs(snapshot["session_commands"][0], command)
 
     def test_explicit_selection_can_replace_user_owned_id(self) -> None:
         self.window.id_edit.setText("1")
@@ -117,7 +340,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.command_split()
 
         self.assertEqual(scopes, [True, False])
-        self.assertEqual(self.window.change_id_btn.text(), "Change ID")
+        self.assertEqual(self.window.change_id_btn.text(), "Change entire")
         self.assertEqual(self.window.split_btn.text(), "Change range")
 
     def test_binding_requests_with_same_pair_are_coalesced(self) -> None:
