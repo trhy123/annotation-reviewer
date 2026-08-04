@@ -18,6 +18,7 @@ import copy
 import csv
 import traceback
 import weakref
+from dataclasses import dataclass, field
 from bisect import bisect_left, bisect_right
 from collections import OrderedDict, deque
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
@@ -178,6 +179,39 @@ from overlay_data_store import (
 )
 from overlay_scheduler import OverlayScheduler, automatic_packet_workers
 from gl_overlay_renderer import GlOverlayRenderer, RenderMetrics
+
+
+@dataclass(frozen=True)
+class BindingFramePlan:
+    """Frozen input used to execute one Binding action frame."""
+
+    frame: int
+    kind: str
+    candidate_auto_id: int | None = None
+    candidate_hint: dict[str, Any] | None = None
+    manual_point: dict[str, Any] | None = None
+    confirmed: bool = False
+    ignored: bool = False
+    skip_reason: str = ""
+
+
+@dataclass
+class BindingActionItemResult:
+    request: dict[str, Any]
+    status: str
+    reason: str = ""
+    succeeded_frames: tuple[int, ...] = ()
+    skipped_frames: tuple[int, ...] = ()
+
+
+@dataclass
+class BindingActionResult:
+    action: str
+    items: list[BindingActionItemResult] = field(default_factory=list)
+    cancelled: bool = False
+
+    def count(self, status: str) -> int:
+        return sum(item.status == status for item in self.items)
 from gl_video_renderer import GlVideoFrameRenderer, VideoRenderMetrics
 from trail_overlay_store import (
     TrailModeSpec,
@@ -15610,9 +15644,13 @@ class MainWindow(QMainWindow):
             }
         if not frames:
             return None
+        segment_mode = str(segment.get("mode", "") or "").strip().lower()
+        segment_review_state = str(
+            segment.get("review_state", "") or ""
+        ).strip()
         candidate_hints: dict[int, dict[str, Any]] = {}
         segment_hints = segment.get("candidate_hints", {})
-        if isinstance(segment_hints, dict):
+        if segment_mode == "candidate" and isinstance(segment_hints, dict):
             candidate_hints.update(
                 {
                     int(frame): dict(hint)
@@ -15622,6 +15660,8 @@ class MainWindow(QMainWindow):
                 }
             )
         for frame in frames:
+            if segment_mode != "candidate":
+                break
             if int(frame) in candidate_hints:
                 continue
             state = self.manual_binding_model.view_snapshot.state(name, int(frame))
@@ -15662,6 +15702,8 @@ class MainWindow(QMainWindow):
         # dataframe row may have been cleared by a neighbouring Unbind/Bind.
         snapshot = self.manual_binding_model.view_snapshot
         for frame in frames:
+            if segment_mode != "candidate":
+                break
             state = snapshot.state(name, int(frame))
             state_auto_id = (
                 safe_int(state.candidate_auto_id, None)
@@ -15735,9 +15777,19 @@ class MainWindow(QMainWindow):
             candidate_hints[int(frame)] = hint
         return {
             "manual_track_name": name,
-            "auto_track_id": safe_int(segment.get("matched_auto_id"), None),
+            "auto_track_id": (
+                None
+                if segment_mode == "manual_only"
+                else safe_int(segment.get("matched_auto_id"), None)
+            ),
             "frames": tuple(sorted(frames)),
             "candidate_hints": candidate_hints,
+            "frame_modes": {
+                int(frame): segment_mode for frame in frames
+            },
+            "frame_review_states": {
+                int(frame): segment_review_state for frame in frames
+            },
         }
 
     def binding_candidate_hints(
@@ -16024,6 +16076,10 @@ class MainWindow(QMainWindow):
             tuple[str, int | None],
             dict[int, dict[str, Any]],
         ] = {}
+        grouped_modes: dict[tuple[str, int | None], dict[int, str]] = {}
+        grouped_review_states: dict[
+            tuple[str, int | None], dict[int, str]
+        ] = {}
         order: list[tuple[str, int | None]] = []
         for request in requests:
             name = str(request.get("manual_track_name", "")).strip()
@@ -16034,6 +16090,8 @@ class MainWindow(QMainWindow):
             if key not in grouped:
                 grouped[key] = set()
                 grouped_hints[key] = {}
+                grouped_modes[key] = {}
+                grouped_review_states[key] = {}
                 order.append(key)
             grouped[key].update(
                 int(value)
@@ -16050,16 +16108,632 @@ class MainWindow(QMainWindow):
                         and isinstance(hint, dict)
                     }
                 )
+            modes = request.get("frame_modes", {})
+            if isinstance(modes, dict):
+                grouped_modes[key].update(
+                    {
+                        int(frame): str(mode or "").strip().lower()
+                        for frame, mode in modes.items()
+                        if safe_int(frame, None) is not None
+                    }
+                )
+            review_states = request.get("frame_review_states", {})
+            if isinstance(review_states, dict):
+                grouped_review_states[key].update(
+                    {
+                        int(frame): str(state or "").strip()
+                        for frame, state in review_states.items()
+                        if safe_int(frame, None) is not None
+                    }
+                )
         return [
             {
                 "manual_track_name": name,
                 "auto_track_id": auto_id,
                 "frames": tuple(sorted(grouped[(name, auto_id)])),
                 "candidate_hints": grouped_hints[(name, auto_id)],
+                "frame_modes": grouped_modes[(name, auto_id)],
+                "frame_review_states": grouped_review_states[(name, auto_id)],
             }
             for name, auto_id in order
             if grouped[(name, auto_id)]
         ]
+
+    @staticmethod
+    def _binding_candidate_hint_is_usable(hint: dict[str, Any] | None) -> bool:
+        if not isinstance(hint, dict):
+            return False
+        auto_id = safe_int(
+            hint.get(
+                "_candidate_source_track_id",
+                hint.get("detection_track_id"),
+            ),
+            None,
+        )
+        x = safe_float(
+            hint.get("_candidate_source_x", hint.get("matched_x_px")),
+            math.nan,
+        )
+        y = safe_float(
+            hint.get("_candidate_source_y", hint.get("matched_y_px")),
+            math.nan,
+        )
+        return auto_id is not None and math.isfinite(x) and math.isfinite(y)
+
+    @staticmethod
+    def _binding_hint_from_working_row(
+        manual_track_name: str,
+        frame: int,
+        row: dict[str, Any],
+    ) -> dict[str, Any]:
+        auto_id = safe_int(row.get("track_id"), None)
+        return {
+            "manual_track_name": str(manual_track_name),
+            "manual_frame_aligned": int(frame),
+            "source_uid": str(row.get("_review_uid", "") or ""),
+            "detection_track_id": auto_id,
+            "detection_frame": int(frame),
+            "matched_detection_class": str(row.get("class", "") or ""),
+            "matched_x_px": safe_float(row.get("x"), math.nan),
+            "matched_y_px": safe_float(row.get("y"), math.nan),
+            "matched_w_px": safe_float(row.get("w"), math.nan),
+            "matched_h_px": safe_float(row.get("h"), math.nan),
+            "matched_confidence": safe_float(row.get("confidence"), 1.0),
+            "_candidate_source_frame": int(frame),
+            "_candidate_source_track_id": auto_id,
+            "_candidate_source_class": str(row.get("class", "") or ""),
+            "_candidate_source_x": safe_float(row.get("x"), math.nan),
+            "_candidate_source_y": safe_float(row.get("y"), math.nan),
+            "_candidate_source_w": safe_float(row.get("w"), math.nan),
+            "_candidate_source_h": safe_float(row.get("h"), math.nan),
+            "_candidate_source_confidence": safe_float(
+                row.get("confidence"), 1.0
+            ),
+            "review_state": "Candidate",
+            "match_status": "matched_auto_extension",
+            "position_source_policy": "detected",
+        }
+
+    def prepare_binding_action_requests(
+        self,
+        requests: list[dict[str, Any]],
+        action: str,
+        working_df: pd.DataFrame,
+    ) -> tuple[list[dict[str, Any]], list[BindingActionItemResult]]:
+        """Freeze UI segments into executable per-frame plans before mutation."""
+        snapshot = self.manual_binding_model.view_snapshot
+        confirmed_by_track: dict[str, set[int]] = {}
+        manual_contexts: dict[str, dict[str, Any]] = {}
+        working_track_cache: dict[int, dict[int, dict[str, Any]]] = {}
+        work_frames = pd.to_numeric(
+            working_df.get("frame"), errors="coerce"
+        ).round().astype("Int64")
+        work_tracks = pd.to_numeric(
+            working_df.get("track_id"), errors="coerce"
+        ).round().astype("Int64")
+        confirmed_source_by_key: dict[tuple[str, int], int | None] = {}
+        if not working_df.empty:
+            derived_values = working_df.get(
+                "_bind_derived",
+                pd.Series(False, index=working_df.index),
+            ).fillna(False).astype(bool)
+            owner_values = working_df.get(
+                "_bind_manual_track",
+                pd.Series("", index=working_df.index),
+            ).fillna("").astype(str)
+            source_values = pd.to_numeric(
+                working_df.get(
+                    "_bind_source_track_id",
+                    working_df.get(
+                        "manual_binding_source_track_id",
+                        pd.Series(np.nan, index=working_df.index),
+                    ),
+                ),
+                errors="coerce",
+            )
+            for index in working_df.index[
+                derived_values & owner_values.str.strip().ne("")
+            ]:
+                frame = safe_int(work_frames.loc[index], None)
+                if frame is None:
+                    continue
+                source_id = safe_int(source_values.loc[index], None)
+                confirmed_source_by_key[
+                    (str(owner_values.loc[index]).strip(), int(frame))
+                ] = source_id
+
+        def rows_for_auto(auto_id: int) -> dict[int, dict[str, Any]]:
+            auto_id = int(auto_id)
+            cached = working_track_cache.get(auto_id)
+            if cached is not None:
+                return cached
+            mask = work_tracks.eq(auto_id) & work_frames.notna()
+            frame_rows: dict[int, dict[str, Any]] = {}
+            for index in working_df.index[mask]:
+                row = working_df.loc[index].to_dict()
+                frame = int(work_frames.loc[index])
+                previous = frame_rows.get(frame)
+                row_derived = bool(row.get("_bind_derived", False))
+                previous_derived = (
+                    bool(previous.get("_bind_derived", False))
+                    if previous is not None
+                    else True
+                )
+                if previous is None or (previous_derived and not row_derived):
+                    frame_rows[frame] = row
+            working_track_cache[auto_id] = frame_rows
+            return frame_rows
+
+        def manual_context(name: str) -> dict[str, Any]:
+            cached = manual_contexts.get(name)
+            if cached is not None:
+                return cached
+            rows = self.manual_track_rows(name)
+            actual_points: dict[int, dict[str, Any]] = {}
+            if not rows.empty:
+                for _, point in rows.iterrows():
+                    frame = safe_int(point.get("manual_frame_aligned"), None)
+                    if frame is None:
+                        continue
+                    actual_points[int(frame)] = {
+                        "x": safe_float(point.get("x"), math.nan),
+                        "y": safe_float(point.get("y"), math.nan),
+                        "class": str(point.get("class", "") or ""),
+                    }
+            runs, resolution_ranges = self.manual_source_continuity_runs(rows)
+            run_ranges = [
+                (int(min(run)), int(max(run)), tuple(sorted(set(run))))
+                for run in runs
+                if run
+            ]
+            true_gap_ranges = [
+                (int(left_end) + 1, int(right_start) - 1)
+                for (_left_start, left_end, _left),
+                    (right_start, _right_end, _right)
+                in zip(run_ranges, run_ranges[1:])
+                if int(left_end) + 1 <= int(right_start) - 1
+            ]
+            actual_frames = set(actual_points)
+            first_actual = min(actual_frames) if actual_frames else None
+            last_actual = max(actual_frames) if actual_frames else None
+            known_auto = sorted(
+                (
+                    int(frame),
+                    int(state.candidate_auto_id),
+                    str(state.matched_class or ""),
+                )
+                for (track_name, frame), state in snapshot.frames.items()
+                if str(track_name) == name
+                and state.candidate_auto_id is not None
+                and not state.ignored
+            )
+            cached = {
+                "rows": rows,
+                "actual_points": actual_points,
+                "actual_frames": actual_frames,
+                "run_ranges": run_ranges,
+                "resolution_ranges": [
+                    (int(start), int(end))
+                    for start, end in resolution_ranges
+                ],
+                "true_gap_ranges": true_gap_ranges,
+                "first_actual": first_actual,
+                "last_actual": last_actual,
+                "known_auto": known_auto,
+            }
+            manual_contexts[name] = cached
+            return cached
+
+        def range_containing(
+            frame: int,
+            ranges: Iterable[tuple[int, int]],
+        ) -> tuple[int, int] | None:
+            return next(
+                (
+                    (int(start), int(end))
+                    for start, end in ranges
+                    if int(start) <= int(frame) <= int(end)
+                ),
+                None,
+            )
+
+        def frame_kind(context: dict[str, Any], frame: int) -> str:
+            first_actual = context["first_actual"]
+            last_actual = context["last_actual"]
+            if first_actual is None or last_actual is None:
+                return "gap"
+            if frame < first_actual:
+                return "before"
+            if frame > last_actual:
+                return "after"
+            if frame in context["actual_frames"]:
+                return "data"
+            if range_containing(frame, context["resolution_ranges"]):
+                return "resolution_gap"
+            return "gap"
+
+        def interpolated_manual_point(
+            context: dict[str, Any],
+            frame: int,
+        ) -> dict[str, Any] | None:
+            for start, end, actual in context["run_ranges"]:
+                if not (start <= int(frame) <= end):
+                    continue
+                left = [value for value in actual if int(value) < int(frame)]
+                right = [value for value in actual if int(value) > int(frame)]
+                if not left or not right:
+                    return None
+                left_frame = int(left[-1])
+                right_frame = int(right[0])
+                left_point = context["actual_points"].get(left_frame, {})
+                right_point = context["actual_points"].get(right_frame, {})
+                if right_frame <= left_frame:
+                    return None
+                weight = (int(frame) - left_frame) / (
+                    right_frame - left_frame
+                )
+                result: dict[str, Any] = {
+                    "class": str(
+                        left_point.get("class")
+                        or right_point.get("class")
+                        or ""
+                    )
+                }
+                for axis in ("x", "y"):
+                    left_value = safe_float(left_point.get(axis), math.nan)
+                    right_value = safe_float(right_point.get(axis), math.nan)
+                    if math.isfinite(left_value) and math.isfinite(right_value):
+                        result[axis] = left_value + (
+                            right_value - left_value
+                        ) * weight
+                    elif math.isfinite(left_value):
+                        result[axis] = left_value
+                    elif math.isfinite(right_value):
+                        result[axis] = right_value
+                    else:
+                        return None
+                return result
+            return None
+
+        def surrounding_auto_id(
+            context: dict[str, Any],
+            start: int,
+            end: int,
+        ) -> int | None:
+            left = [item for item in context["known_auto"] if item[0] < start]
+            right = [item for item in context["known_auto"] if item[0] > end]
+            if not left or not right:
+                return None
+            left_frame, left_id, left_class = left[-1]
+            right_frame, right_id, right_class = right[0]
+            del left_frame, right_frame
+            if left_id != right_id:
+                return None
+            if left_class and right_class and left_class != right_class:
+                return None
+            return int(left_id)
+
+        prepared: list[dict[str, Any]] = []
+        failures: list[BindingActionItemResult] = []
+        for source_request in requests:
+            request = dict(source_request)
+            name = str(request.get("manual_track_name", "")).strip()
+            frames = tuple(
+                sorted(
+                    {
+                        int(value)
+                        for value in request.get("frames", ())
+                        if safe_int(value, None) is not None
+                    }
+                )
+            )
+            if not name or not frames:
+                failures.append(
+                    BindingActionItemResult(
+                        request=request,
+                        status="failed",
+                        reason="One manual track and at least one frame are required.",
+                    )
+                )
+                continue
+            context = manual_context(name)
+            confirmed = confirmed_by_track.setdefault(
+                name,
+                self.manual_binding_model.confirmed_frames(
+                    working_df, name
+                ),
+            )
+            hints = {
+                int(frame): dict(hint)
+                for frame, hint in dict(
+                    request.get("candidate_hints", {})
+                ).items()
+                if safe_int(frame, None) is not None
+                and isinstance(hint, dict)
+            }
+            hints.update(
+                {
+                    int(frame): dict(hint)
+                    for frame, hint in self.binding_candidate_hints(
+                        name,
+                        frames,
+                        safe_int(request.get("auto_track_id"), None),
+                    ).items()
+                    if int(frame) not in hints
+                }
+            )
+            frame_modes = {
+                int(frame): str(mode or "").strip().lower()
+                for frame, mode in dict(
+                    request.get("frame_modes", {})
+                ).items()
+                if safe_int(frame, None) is not None
+            }
+            for frame, mode in frame_modes.items():
+                if mode == "manual_only":
+                    hints.pop(int(frame), None)
+
+            # Gap bridging is decided for the whole gap, never frame by frame.
+            for gap_kind, gap_ranges in (
+                ("resolution_gap", context["resolution_ranges"]),
+                ("gap", context["true_gap_ranges"]),
+            ):
+                for gap_start, gap_end in gap_ranges:
+                    selected_gap = [
+                        frame
+                        for frame in frames
+                        if gap_start <= frame <= gap_end
+                        and frame not in hints
+                    ]
+                    if not selected_gap:
+                        continue
+                    bridge_id = surrounding_auto_id(
+                        context, gap_start, gap_end
+                    )
+                    bridge_rows = (
+                        rows_for_auto(bridge_id)
+                        if bridge_id is not None
+                        else {}
+                    )
+                    complete_bridge = bool(
+                        bridge_id is not None
+                        and all(
+                            frame in bridge_rows
+                            for frame in range(gap_start, gap_end + 1)
+                        )
+                    )
+                    if complete_bridge:
+                        for frame in selected_gap:
+                            hints[int(frame)] = self._binding_hint_from_working_row(
+                                name,
+                                int(frame),
+                                bridge_rows[int(frame)],
+                            )
+
+            plans: list[BindingFramePlan] = []
+            atomic_candidate_frames: set[int] = set()
+            force_manual_only_frames: set[int] = set()
+            rebind_frames: set[int] = set()
+            manual_points: dict[int, dict[str, Any]] = {}
+            policy_skips: dict[int, str] = {}
+            plan_error = ""
+            requested_auto_id = safe_int(request.get("auto_track_id"), None)
+            for frame in frames:
+                kind = frame_kind(context, int(frame))
+                state = snapshot.state(name, int(frame))
+                is_confirmed = int(frame) in confirmed
+                ignored = bool(state is not None and state.ignored)
+                requested_mode = frame_modes.get(int(frame), "")
+                hint = dict(hints.get(int(frame), {})) or None
+                candidate_id = (
+                    safe_int(
+                        hint.get(
+                            "_candidate_source_track_id",
+                            hint.get("detection_track_id"),
+                        ),
+                        None,
+                    )
+                    if hint is not None
+                    else None
+                )
+                if candidate_id is None:
+                    candidate_id = (
+                        safe_int(state.candidate_auto_id, None)
+                        if state is not None
+                        else requested_auto_id
+                    )
+                current_source_id = confirmed_source_by_key.get(
+                    (name, int(frame))
+                )
+                rebind_requested = bool(
+                    is_confirmed
+                    and requested_auto_id is not None
+                    and requested_auto_id != current_source_id
+                )
+                if requested_mode == "manual_only" and not is_confirmed:
+                    candidate_id = None
+                    hint = None
+                    candidate_expected = False
+                    force_manual_only_frames.add(int(frame))
+                else:
+                    candidate_expected = bool(
+                        rebind_requested
+                        or (
+                            not is_confirmed
+                            and (
+                                requested_auto_id is not None
+                                or requested_mode == "candidate"
+                                or (
+                                    state is not None
+                                    and state.mode == "candidate"
+                                    and state.candidate_auto_id is not None
+                                )
+                            )
+                        )
+                    )
+                if rebind_requested:
+                    candidate_id = requested_auto_id
+                    hint = None
+                    rebind_frames.add(int(frame))
+                if (
+                    action == "bind"
+                    and candidate_expected
+                    and not self._binding_candidate_hint_is_usable(hint)
+                ):
+                    recovery_id = candidate_id or requested_auto_id
+                    recovery_row = (
+                        rows_for_auto(recovery_id).get(int(frame))
+                        if recovery_id is not None
+                        else None
+                    )
+                    if recovery_row is not None:
+                        hint = self._binding_hint_from_working_row(
+                            name, int(frame), recovery_row
+                        )
+                        hints[int(frame)] = hint
+                if (
+                    action == "bind"
+                    and candidate_expected
+                    and not self._binding_candidate_hint_is_usable(hint)
+                ):
+                    plan_error = (
+                        "Candidate geometry is unavailable for the complete "
+                        f"range at frame {frame}."
+                    )
+                    break
+
+                point = context["actual_points"].get(int(frame))
+                if point is None and kind == "resolution_gap":
+                    point = interpolated_manual_point(context, int(frame))
+                if point is not None:
+                    manual_points[int(frame)] = dict(point)
+
+                skip_reason = ""
+                if action == "bind":
+                    if is_confirmed and not rebind_requested:
+                        skip_reason = "already Confirmed"
+                    elif candidate_expected or self._binding_candidate_hint_is_usable(hint):
+                        atomic_candidate_frames.add(int(frame))
+                    elif kind == "resolution_gap" and point is None:
+                        skip_reason = "resolution gap has no safe bridge or interpolation"
+                    elif kind == "gap":
+                        skip_reason = "true GAP has no continuous automatic-ID evidence"
+                    elif kind in {"before", "after"}:
+                        skip_reason = f"{kind} has no candidate and is not extrapolated"
+                    elif kind == "data" and point is None:
+                        skip_reason = "manual point geometry is unavailable"
+                if skip_reason:
+                    policy_skips[int(frame)] = skip_reason
+                plans.append(
+                    BindingFramePlan(
+                        frame=int(frame),
+                        kind=kind,
+                        candidate_auto_id=candidate_id,
+                        candidate_hint=hint,
+                        manual_point=(dict(point) if point is not None else None),
+                        confirmed=is_confirmed,
+                        ignored=ignored,
+                        skip_reason=skip_reason,
+                    )
+                )
+            if plan_error:
+                failures.append(
+                    BindingActionItemResult(
+                        request=request,
+                        status="failed",
+                        reason=plan_error,
+                    )
+                )
+                continue
+            executable_frames = tuple(
+                plan.frame
+                for plan in plans
+                if not plan.skip_reason
+            )
+            request.update(
+                {
+                    "frames": frames,
+                    "execution_frames": executable_frames,
+                    "candidate_hints": {
+                        int(frame): dict(hint)
+                        for frame, hint in hints.items()
+                        if int(frame) in executable_frames
+                    },
+                    "manual_points": {
+                        int(frame): dict(point)
+                        for frame, point in manual_points.items()
+                        if int(frame) in executable_frames
+                    },
+                    "atomic_candidate_frames": tuple(
+                        sorted(
+                            atomic_candidate_frames.intersection(
+                                executable_frames
+                            )
+                        )
+                    ),
+                    "force_manual_only_frames": tuple(
+                        sorted(
+                            force_manual_only_frames.intersection(
+                                executable_frames
+                            )
+                        )
+                    ),
+                    "rebind_frames": tuple(
+                        sorted(rebind_frames.intersection(executable_frames))
+                    ),
+                    "replace_existing": bool(rebind_frames),
+                    "frame_plan": tuple(plans),
+                    "policy_skips": policy_skips,
+                }
+            )
+            prepared.append(request)
+        return prepared, failures
+
+    def show_binding_action_result(
+        self,
+        result: BindingActionResult,
+    ) -> None:
+        if result.cancelled:
+            return
+        details = [
+            f"Succeeded: {result.count('succeeded')}",
+            f"Skipped: {result.count('skipped')}",
+            f"Failed: {result.count('failed')}",
+        ]
+        for item in result.items[:20]:
+            if item.status == "succeeded" and not item.skipped_frames:
+                continue
+            request = item.request
+            frames = item.succeeded_frames or tuple(
+                int(value)
+                for value in request.get("frames", ())
+                if safe_int(value, None) is not None
+            )
+            auto_id = safe_int(request.get("auto_track_id"), None)
+            target = (
+                display_track_id(auto_id)
+                if auto_id is not None
+                else "Manual-only"
+            )
+            text = (
+                f"{item.status.title()}: "
+                f"{request.get('manual_track_name', '')} -> {target}, "
+                f"{ranges_to_text(contiguous_ranges(frames)) or '-'}"
+            )
+            if item.skipped_frames:
+                text += "; skipped " + ranges_to_text(
+                    contiguous_ranges(item.skipped_frames)
+                )
+            if item.reason:
+                text += f": {item.reason}"
+            details.append(text)
+        if len(result.items) > 20:
+            details.append("...")
+        QMessageBox.information(
+            self,
+            "Binding action result",
+            "\n".join(details),
+        )
 
     def apply_binding_action_request_fields(
         self,
@@ -16464,7 +17138,12 @@ class MainWindow(QMainWindow):
         # their all-track summary on every Bind/Unbind is quadratic on long
         # bouts and needlessly stalls the UI. Refresh only Binding consumers.
         self.update_manual_frame_table()
-        self.update_manual_binding_table()
+        # A Binding action can change the per-frame segmentation without
+        # changing the active track or frame.  Bypass the display signature
+        # here so a stale compacted/manual-only row cannot survive the model
+        # commit until the user switches tracks.
+        self._manual_binding_table_signature = None
+        self.update_manual_binding_table(force_rebuild=True)
         self.update_slider_marks()
         self.update_selected_info()
         self.refresh_display()
@@ -16477,6 +17156,10 @@ class MainWindow(QMainWindow):
         """Manually reconcile and redraw Binding consumers without rematching."""
         if self.manual_bundle is None:
             return
+        active_name = str(self.active_manual_track_name or "").strip()
+        selected_segment_keys = set(
+            getattr(self, "_selected_binding_segment_keys", set())
+        )
         self.begin_loading("Refreshing Binding table...")
         QApplication.processEvents()
         try:
@@ -16487,12 +17170,23 @@ class MainWindow(QMainWindow):
                 deep=False
             )
             self._binding_segments_cache.clear()
+            self._manual_binding_table_signature = None
+            self._manual_binding_rows = []
+            self._manual_binding_row_by_frame = {}
             if self.manual_match_preview_active:
                 self.rebuild_manual_match_preview_index(active=True)
                 self.rebuild_consumed_source_preview_index()
             self.invalidate_binding_overlay_caches(refresh=False)
             self.update_manual_match_summary()
-            self.update_manual_tables()
+            self.update_manual_summary_table()
+            self.update_manual_frame_table()
+            # Summary-table rebuilding must not implicitly change which
+            # manual track the explicit refresh targets.
+            self.active_manual_track_name = active_name
+            self._selected_binding_segment_keys = selected_segment_keys
+            if active_name:
+                self.sync_finalize_track_combo(active_name)
+            self.update_manual_binding_table(force_rebuild=True)
             self.update_slider_marks()
             self.refresh_display()
             self.refresh_manual_binding_audit_dialog()
@@ -16680,8 +17374,8 @@ class MainWindow(QMainWindow):
         self._pending_binding_delta_details = []
         requests = self.pending_binding_action_requests()
         if requests:
-            batch_mode = len(requests) > 1
-            if len(requests) > 1 and not self.confirm_binding_action_batch(
+            batch_mode = True
+            if not self.confirm_binding_action_batch(
                 "binding",
                 requests,
             ):
@@ -16689,19 +17383,22 @@ class MainWindow(QMainWindow):
             self.begin_loading("Binding manual ranges...")
             QApplication.processEvents()
             selection_state = self.capture_edit_selection_state()
-            batch_before = (
-                self.session.working_df.copy(deep=True)
-                if batch_mode
-                else pd.DataFrame()
-            )
-            batch_model_before = (
-                self.manual_binding_model.to_state() if batch_mode else {}
-            )
+            batch_before = self.session.working_df.copy(deep=True)
+            batch_model_before = self.manual_binding_model.to_state()
             batch_undo_size = len(self.manual_undo_stack)
             batch_succeeded: list[dict[str, Any]] = []
             batch_skipped: list[dict[str, Any]] = []
             batch_failed: list[tuple[dict[str, Any], str]] = []
             try:
+                requests, planning_failures = self.prepare_binding_action_requests(
+                    requests,
+                    "bind",
+                    batch_before,
+                )
+                batch_failed.extend(
+                    (dict(item.request), str(item.reason))
+                    for item in planning_failures
+                )
                 self._binding_batch_confirmed = batch_mode
                 self._binding_ui_refresh_deferred = batch_mode
                 self._binding_ui_refresh_pending = False
@@ -16748,50 +17445,50 @@ class MainWindow(QMainWindow):
                         while len(self.manual_undo_stack) > batch_undo_size:
                             self.manual_undo_stack.pop()
                         self._binding_batch_working_df = batch_before
-                        return
-                    batch_after = getattr(
-                        self,
-                        "_binding_batch_working_df",
-                        batch_before,
-                    )
-                    self.manual_binding_model.build_view_snapshot(
-                        batch_after,
-                        scope_keys={
-                            (
-                                str(request.get(
-                                    "manual_track_name",
-                                    "",
-                                )).strip(),
-                                int(frame),
-                            )
-                            for request in batch_succeeded
-                            for frame in request.get("frames", ())
-                            if str(
-                                request.get("manual_track_name", "")
-                            ).strip()
-                            and safe_int(frame, None) is not None
-                        },
-                        copy_working=False,
-                    )
-                    self.commit_binding_dataframe(
-                        batch_before,
-                        batch_after,
-                        note=(
-                            f"Bind {len(batch_succeeded)} reviewed range(s): "
-                            + "; ".join(
-                                getattr(self, "_binding_batch_notes", [])[:8]
-                            )
-                        ),
-                    )
-                    history_ids, history_frames = (
-                        self.binding_batch_history_fields(batch_succeeded)
-                    )
-                    self.add_history_event(
-                        "manual_bind",
-                        f"Confirmed {len(batch_succeeded)} reviewed binding range(s).",
-                        ids=history_ids,
-                        frames=history_frames,
-                    )
+                    else:
+                        batch_after = getattr(
+                            self,
+                            "_binding_batch_working_df",
+                            batch_before,
+                        )
+                        self.manual_binding_model.build_view_snapshot(
+                            batch_after,
+                            scope_keys={
+                                (
+                                    str(request.get(
+                                        "manual_track_name",
+                                        "",
+                                    )).strip(),
+                                    int(frame),
+                                )
+                                for request in batch_succeeded
+                                for frame in request.get("execution_frames", ())
+                                if str(
+                                    request.get("manual_track_name", "")
+                                ).strip()
+                                and safe_int(frame, None) is not None
+                            },
+                            copy_working=False,
+                        )
+                        self.commit_binding_dataframe(
+                            batch_before,
+                            batch_after,
+                            note=(
+                                f"Bind {len(batch_succeeded)} reviewed range(s): "
+                                + "; ".join(
+                                    getattr(self, "_binding_batch_notes", [])[:8]
+                                )
+                            ),
+                        )
+                        history_ids, history_frames = (
+                            self.binding_batch_history_fields(batch_succeeded)
+                        )
+                        self.add_history_event(
+                            "manual_bind",
+                            f"Confirmed {len(batch_succeeded)} reviewed binding range(s).",
+                            ids=history_ids,
+                            frames=history_frames,
+                        )
             except Exception as exc:
                 if batch_mode:
                     self.manual_binding_model = ManualBindingModel.from_state(
@@ -16839,25 +17536,30 @@ class MainWindow(QMainWindow):
                         ),
                     )
                 self.end_loading()
-                if batch_mode:
-                    details = [
-                        f"Succeeded: {len(batch_succeeded)}",
-                        f"Skipped: {len(batch_skipped)}",
-                        f"Failed: {len(batch_failed)}",
-                    ]
-                    details.extend(
-                        (
-                            f"{item.get('manual_track_name', '')} "
-                            f"{ranges_to_text(contiguous_ranges(item.get('frames', ())))}: "
-                            f"{reason}"
-                        )
-                        for item, reason in batch_failed[:8]
+                result = BindingActionResult("bind")
+                result.items.extend(
+                    BindingActionItemResult(
+                        request=item,
+                        status="succeeded",
+                        succeeded_frames=tuple(item.get("execution_frames", ())),
+                        skipped_frames=tuple(sorted(item.get("policy_skips", {}))),
+                        reason=(
+                            "; ".join(sorted(set(item.get("policy_skips", {}).values())))
+                            if item.get("policy_skips")
+                            else ""
+                        ),
                     )
-                    QMessageBox.information(
-                        self,
-                        "Binding batch result",
-                        "\n".join(details),
-                    )
+                    for item in batch_succeeded
+                )
+                result.items.extend(
+                    BindingActionItemResult(item, "skipped", "No state change")
+                    for item in batch_skipped
+                )
+                result.items.extend(
+                    BindingActionItemResult(item, "failed", reason)
+                    for item, reason in batch_failed
+                )
+                self.show_binding_action_result(result)
                 self._pending_binding_delta_details = []
             return
         self._bind_selected_manual_to_active_auto_single()
@@ -16963,7 +17665,10 @@ class MainWindow(QMainWindow):
         keys = (
             [
                 (track_name, int(frame))
-                for frame in request.get("frames", ())
+                for frame in request.get(
+                    "execution_frames",
+                    request.get("frames", ()),
+                )
                 if safe_int(frame, None) is not None
             ]
             if request is not None
@@ -16984,10 +17689,18 @@ class MainWindow(QMainWindow):
             track_name,
             requested_key_frames,
         )
+        rebind_frames = {
+            int(frame)
+            for frame in (
+                request.get("rebind_frames", ()) if request is not None else ()
+            )
+            if safe_int(frame, None) is not None
+        }
         keys = [
             (name, frame)
             for name, frame in keys
             if int(frame) not in confirmed_frames
+            or int(frame) in rebind_frames
         ]
         if not keys:
             self.statusBar().showMessage(
@@ -17010,7 +17723,9 @@ class MainWindow(QMainWindow):
             self.begin_loading("Binding manual range...")
             QApplication.processEvents()
         frames = sorted({int(frame) for _name, frame in keys})
-        replace_existing = False
+        replace_existing = bool(
+            request is not None and request.get("replace_existing", False)
+        )
         batch_active = isinstance(batch_working_df, pd.DataFrame)
         if not batch_active:
             self.push_manual_undo(
@@ -17033,7 +17748,19 @@ class MainWindow(QMainWindow):
                 "_binding_batch_manual_points_cache",
                 {},
             )
-            manual_points = points_cache.get(track_name)
+            planned_manual_points = (
+                request.get("manual_points")
+                if request is not None
+                else None
+            )
+            manual_points = (
+                {
+                    int(frame): dict(point)
+                    for frame, point in planned_manual_points.items()
+                }
+                if isinstance(planned_manual_points, dict)
+                else points_cache.get(track_name)
+            )
             if manual_points is None:
                 manual_points = {}
                 if not manual_rows.empty:
@@ -17069,6 +17796,16 @@ class MainWindow(QMainWindow):
                     if request is not None
                     else None
                 ),
+                atomic_candidate_frames=(
+                    tuple(request.get("atomic_candidate_frames", ()))
+                    if request is not None
+                    else None
+                ),
+                force_manual_only_frames=(
+                    tuple(request.get("force_manual_only_frames", ()))
+                    if request is not None
+                    else None
+                ),
                 copy_working=not (
                     batch_active
                     and bool(
@@ -17077,6 +17814,14 @@ class MainWindow(QMainWindow):
                 ),
                 rebuild_snapshot=not batch_active,
             )
+            unexpected_skips = sorted(
+                set(result.skipped_frames).intersection(frames)
+            )
+            if unexpected_skips:
+                raise ValueError(
+                    "Binding plan could not be applied atomically at frames "
+                    + ranges_to_text(contiguous_ranges(unexpected_skips))
+                )
             frame_text = ranges_to_text(result.transaction.frame_ranges)
             if batch_active:
                 self._binding_batch_working_df = result.working_df
@@ -17135,18 +17880,240 @@ class MainWindow(QMainWindow):
             if started_loading:
                 self.end_loading()
 
+    def _apply_prepared_binding_state_request(
+        self,
+        action: str,
+        request: dict[str, Any],
+        working_df: pd.DataFrame,
+    ) -> tuple[pd.DataFrame, tuple[int, ...], tuple[int, ...]]:
+        """Apply one frozen request without rebuilding any UI-facing snapshot."""
+        track_name = str(request.get("manual_track_name", "")).strip()
+        frames = tuple(
+            sorted(
+                {
+                    int(value)
+                    for value in request.get(
+                        "execution_frames",
+                        request.get("frames", ()),
+                    )
+                    if safe_int(value, None) is not None
+                }
+            )
+        )
+        if not track_name or not frames:
+            return working_df, (), tuple(
+                sorted(int(value) for value in request.get("policy_skips", {}))
+            )
+
+        plans = {
+            int(plan.frame): plan
+            for plan in request.get("frame_plan", ())
+            if isinstance(plan, BindingFramePlan)
+        }
+        auto_id = safe_int(request.get("auto_track_id"), None)
+        confirmed = self.manual_binding_model.confirmed_frames(
+            working_df,
+            track_name,
+            frames,
+        )
+        candidate_frames = {
+            int(frame)
+            for frame in frames
+            if int(frame) not in confirmed
+            and (
+                (
+                    plans.get(int(frame)) is not None
+                    and plans[int(frame)].candidate_auto_id is not None
+                )
+                or self._binding_candidate_hint_is_usable(
+                    dict(request.get("candidate_hints", {})).get(int(frame))
+                )
+            )
+        }
+        frame_modes = {
+            int(frame): str(mode or "").strip().lower()
+            for frame, mode in dict(request.get("frame_modes", {})).items()
+            if safe_int(frame, None) is not None
+        }
+        manual_points = {
+            int(frame): dict(point)
+            for frame, point in dict(request.get("manual_points", {})).items()
+            if safe_int(frame, None) is not None and isinstance(point, dict)
+        }
+        # Unbind has an intentional second meaning for an unreviewed
+        # Manual-only row: confirm that row as a Manual-only Final result.
+        # Limit this to frames for which the frozen execution plan supplied
+        # real/interpolated manual geometry; true GAP rows remain skipped.
+        confirm_manual_only_frames = {
+            int(frame)
+            for frame in frames
+            if int(frame) not in confirmed
+            and frame_modes.get(int(frame)) == "manual_only"
+            and int(frame) in manual_points
+        }
+        if action == "reject":
+            applicable_frames = set(confirmed) | candidate_frames
+        elif action == "unbind":
+            applicable_frames = (
+                set(confirmed)
+                | candidate_frames
+                | confirm_manual_only_frames
+            )
+        elif action == "ignore":
+            applicable_frames = {
+                int(frame)
+                for frame in frames
+                if not bool(
+                    plans.get(int(frame)) is not None
+                    and plans[int(frame)].ignored
+                )
+            }
+        elif action == "restore":
+            applicable_frames = {
+                int(frame)
+                for frame in frames
+                if bool(
+                    plans.get(int(frame)) is not None
+                    and plans[int(frame)].ignored
+                )
+            }
+        else:
+            applicable_frames = set(frames)
+        inapplicable_frames = set(frames) - applicable_frames
+        confirmed = set(confirmed).intersection(applicable_frames)
+        candidate_frames = sorted(candidate_frames.intersection(applicable_frames))
+        confirm_manual_only_frames = set(
+            confirm_manual_only_frames
+        ).intersection(applicable_frames)
+        result_working = working_df
+        revision_before = (
+            int(self.manual_binding_model.binding_revision),
+            int(self.manual_binding_model.candidate_revision),
+        )
+
+        if action == "reject":
+            if confirmed:
+                result_working = self.manual_binding_model.unbind(
+                    result_working,
+                    track_name,
+                    confirmed,
+                    rebuild_snapshot=False,
+                    restore_candidate=False,
+                    copy_working=False,
+                ).working_df
+            if candidate_frames:
+                self.manual_binding_model.reject(
+                    track_name,
+                    candidate_frames,
+                    auto_track_id=auto_id,
+                )
+        elif action == "unbind":
+            if confirmed:
+                result_working = self.manual_binding_model.unbind(
+                    result_working,
+                    track_name,
+                    confirmed,
+                    rebuild_snapshot=False,
+                    restore_candidate=True,
+                    copy_working=False,
+                ).working_df
+            if candidate_frames:
+                # Clear the automatic Candidate first, then create one
+                # continuous Manual-only result wherever the frozen plan has
+                # real or interpolated manual geometry.  True GAP frames with
+                # no reliable geometry remain blank.
+                result_working = self.manual_binding_model.unbind(
+                    result_working,
+                    track_name,
+                    candidate_frames,
+                    rebuild_snapshot=False,
+                    restore_candidate=False,
+                    copy_working=False,
+                ).working_df
+                blank_frames = set(candidate_frames) - set(manual_points)
+                if blank_frames:
+                    manual_only = self.manual_binding_model.manual_only_frames.get(
+                        track_name
+                    )
+                    if manual_only is not None:
+                        manual_only.difference_update(blank_frames)
+                        if not manual_only:
+                            self.manual_binding_model.manual_only_frames.pop(
+                                track_name, None
+                            )
+            manual_confirmation_frames = sorted(
+                (set(candidate_frames) & set(manual_points))
+                | confirm_manual_only_frames
+            )
+            if manual_confirmation_frames:
+                selected_manual_points = {
+                    int(frame): dict(manual_points[int(frame)])
+                    for frame in manual_confirmation_frames
+                }
+                manual_classes = {
+                    str(point.get("class", "")).strip().lower()
+                    for point in selected_manual_points.values()
+                    if str(point.get("class", "")).strip()
+                }
+                manual_result = self.manual_binding_model.bind(
+                    result_working,
+                    track_name,
+                    manual_confirmation_frames,
+                    position_source="manual",
+                    transition_frames=int(
+                        self.match_transition_frames_spin.value()
+                    ),
+                    source_track_id=None,
+                    manual_points=selected_manual_points,
+                    manual_class=(
+                        next(iter(sorted(manual_classes)))
+                        if manual_classes
+                        else None
+                    ),
+                    replace_existing=False,
+                    candidate_hints=None,
+                    force_manual_only_frames=manual_confirmation_frames,
+                    copy_working=False,
+                    rebuild_snapshot=False,
+                )
+                result_working = manual_result.working_df
+        elif action == "ignore":
+            if applicable_frames:
+                self.manual_binding_model.ignore(track_name, applicable_frames)
+        elif action == "restore":
+            if applicable_frames:
+                self.manual_binding_model.restore_ignored(
+                    track_name, applicable_frames
+                )
+        else:
+            raise ValueError(f"Unsupported binding action: {action}")
+
+        revision_after = (
+            int(self.manual_binding_model.binding_revision),
+            int(self.manual_binding_model.candidate_revision),
+        )
+        changed = revision_after != revision_before
+        succeeded = tuple(sorted(applicable_frames)) if changed else ()
+        skipped = tuple(
+            sorted(
+                set(int(value) for value in request.get("policy_skips", {}))
+                | inapplicable_frames
+                | (set(applicable_frames) if not changed else set())
+            )
+        )
+        return result_working, tuple(succeeded), skipped
+
     def update_manual_binding_state(self, action: str) -> None:
         self._pending_binding_delta_details = []
         requests = self.pending_binding_action_requests()
         if requests:
-            batch_mode = len(requests) > 1
             action_label = {
                 "reject": "rejection",
                 "unbind": "unbinding",
                 "ignore": "ignoring",
                 "restore": "restoring",
             }.get(action, action)
-            if batch_mode and not self.confirm_binding_action_batch(
+            if not self.confirm_binding_action_batch(
                 action_label,
                 requests,
             ):
@@ -17155,65 +18122,138 @@ class MainWindow(QMainWindow):
             QApplication.processEvents()
             selection_state = self.capture_edit_selection_state()
             batch_succeeded: list[dict[str, Any]] = []
-            batch_skipped: list[dict[str, Any]] = []
-            batch_failed: list[tuple[dict[str, Any], str]] = []
+            action_result = BindingActionResult(action)
+            batch_before = self.session.working_df.copy(deep=True)
+            batch_working = batch_before.copy(deep=True)
+            batch_model_before = self.manual_binding_model.to_state()
             batch_undo_size = len(self.manual_undo_stack)
             try:
-                self._binding_batch_confirmed = batch_mode
-                self._binding_ui_refresh_deferred = batch_mode
-                self._binding_history_deferred = batch_mode
+                requests, planning_failures = self.prepare_binding_action_requests(
+                    requests,
+                    action,
+                    batch_before,
+                )
+                action_result.items.extend(planning_failures)
+                self._binding_batch_confirmed = True
+                self._binding_ui_refresh_deferred = True
+                self._binding_history_deferred = True
                 self._binding_ui_refresh_pending = False
-                if batch_mode:
-                    self.push_manual_undo(
-                        include_session_replay_state=True,
-                        binding_only=True,
-                    )
+                self.push_manual_undo(
+                    include_session_replay_state=True,
+                    binding_only=True,
+                )
                 for request in requests:
-                    revision_before = (
-                        int(self.manual_binding_model.binding_revision),
-                        int(self.manual_binding_model.candidate_revision),
-                    )
+                    request_model_before = self.manual_binding_model.to_state()
+                    request_working_before = batch_working.copy(deep=True)
                     try:
-                        self._binding_action_requests_override = [dict(request)]
-                        self._update_manual_binding_state_single(action)
+                        batch_working, succeeded_frames, skipped_frames = (
+                            self._apply_prepared_binding_state_request(
+                                action,
+                                request,
+                                batch_working,
+                            )
+                        )
                     except Exception as exc:
-                        batch_failed.append((dict(request), str(exc)))
+                        self.manual_binding_model = ManualBindingModel.from_state(
+                            request_model_before
+                        )
+                        batch_working = request_working_before
+                        action_result.items.append(
+                            BindingActionItemResult(
+                                dict(request),
+                                "failed",
+                                str(exc),
+                            )
+                        )
                         continue
-                    revision_after = (
-                        int(self.manual_binding_model.binding_revision),
-                        int(self.manual_binding_model.candidate_revision),
+                    status = "succeeded" if succeeded_frames else "skipped"
+                    reason = "" if succeeded_frames else "No applicable state change"
+                    policy_reasons = sorted(
+                        set(str(value) for value in request.get("policy_skips", {}).values())
                     )
-                    if revision_after != revision_before:
+                    if policy_reasons:
+                        reason = "; ".join(policy_reasons)
+                    action_result.items.append(
+                        BindingActionItemResult(
+                            dict(request),
+                            status,
+                            reason,
+                            tuple(succeeded_frames),
+                            tuple(skipped_frames),
+                        )
+                    )
+                    if succeeded_frames:
                         batch_succeeded.append(dict(request))
-                    else:
-                        batch_skipped.append(dict(request))
-                if batch_mode:
-                    if batch_succeeded:
-                        event_op = {
-                            "reject": "manual_reject",
-                            "unbind": "manual_unbind",
-                            "ignore": "manual_ignore",
-                            "restore": "manual_restore",
-                        }[action]
-                        history_ids, history_frames = (
-                            self.binding_batch_history_fields(batch_succeeded)
+                if not batch_succeeded:
+                    self.manual_binding_model = ManualBindingModel.from_state(
+                        batch_model_before
+                    )
+                    while len(self.manual_undo_stack) > batch_undo_size:
+                        self.manual_undo_stack.pop()
+                else:
+                    scope_keys = {
+                        (
+                            str(request.get("manual_track_name", "")).strip(),
+                            int(frame),
                         )
-                        self.add_history_event(
-                            event_op,
-                            f"Applied {action_label} to {len(batch_succeeded)} reviewed range(s).",
-                            ids=history_ids,
-                            frames=history_frames,
+                        for request in batch_succeeded
+                        for frame in request.get(
+                            "execution_frames",
+                            request.get("frames", ()),
                         )
-                    else:
-                        while len(self.manual_undo_stack) > batch_undo_size:
-                            self.manual_undo_stack.pop()
+                        if str(request.get("manual_track_name", "")).strip()
+                        and safe_int(frame, None) is not None
+                    }
+                    self.manual_binding_model.build_view_snapshot(
+                        batch_working,
+                        scope_keys=scope_keys,
+                        copy_working=False,
+                    )
+                    self.manual_match_df = self.manual_binding_model.candidates.copy(
+                        deep=False
+                    )
+                    self.commit_binding_dataframe(
+                        batch_before,
+                        batch_working,
+                        note=(
+                            f"Apply {action_label} to "
+                            f"{len(batch_succeeded)} reviewed range(s)"
+                        ),
+                    )
+                    event_op = {
+                        "reject": "manual_reject",
+                        "unbind": "manual_unbind",
+                        "ignore": "manual_ignore",
+                        "restore": "manual_restore",
+                    }[action]
+                    history_ids, history_frames = (
+                        self.binding_batch_history_fields(batch_succeeded)
+                    )
+                    self.add_history_event(
+                        event_op,
+                        f"Applied {action_label} to {len(batch_succeeded)} reviewed range(s).",
+                        ids=history_ids,
+                        frames=history_frames,
+                    )
+                    self.session.dirty = True
+                    self.update_window_title()
+                    self.update_file_panel()
+            except Exception as exc:
+                self.manual_binding_model = ManualBindingModel.from_state(
+                    batch_model_before
+                )
+                batch_succeeded.clear()
+                while len(self.manual_undo_stack) > batch_undo_size:
+                    self.manual_undo_stack.pop()
+                action_result.items.append(
+                    BindingActionItemResult({}, "failed", str(exc))
+                )
             finally:
-                deferred = bool(getattr(self, "_binding_ui_refresh_deferred", False))
                 self._binding_ui_refresh_deferred = False
                 self._binding_history_deferred = False
                 self._binding_batch_confirmed = False
                 self._binding_action_requests_override = None
-                if deferred:
+                if batch_succeeded:
                     removed_auto_ids = {
                         int(auto_id)
                         for request in batch_succeeded
@@ -17237,25 +18277,7 @@ class MainWindow(QMainWindow):
                         ),
                     )
                 self.end_loading()
-                if batch_mode:
-                    details = [
-                        f"Succeeded: {len(batch_succeeded)}",
-                        f"Skipped: {len(batch_skipped)}",
-                        f"Failed: {len(batch_failed)}",
-                    ]
-                    details.extend(
-                        (
-                            f"{item.get('manual_track_name', '')} "
-                            f"{ranges_to_text(contiguous_ranges(item.get('frames', ())))}: "
-                            f"{reason}"
-                        )
-                        for item, reason in batch_failed[:8]
-                    )
-                    QMessageBox.information(
-                        self,
-                        "Binding batch result",
-                        "\n".join(details),
-                    )
+                self.show_binding_action_result(action_result)
                 self._pending_binding_delta_details = []
             return
         self._update_manual_binding_state_single(action)
@@ -17288,6 +18310,8 @@ class MainWindow(QMainWindow):
             else self.manual_binding_keys_from_range(track_name)
         )
         if not keys:
+            if request is not None:
+                return
             QMessageBox.information(self, "No manual point", "Select one row in Manual traj first.")
             return
         label = {
@@ -22385,12 +23409,10 @@ class MainWindow(QMainWindow):
             "manual_track_name",
             "review_state",
             "mode",
-            "matched_auto_id",
             "matched_auto_id_class",
             "final_track_id",
             "position_source_policy",
             "transition_frames",
-            "bind_transaction_id",
         )
         for source in rows:
             row = dict(source)
@@ -22417,6 +23439,11 @@ class MainWindow(QMainWindow):
             )
             auto_id = safe_int(row.get("matched_auto_id"), None)
             previous = compacted[-1] if compacted else None
+            previous_auto_id = (
+                safe_int(previous.get("matched_auto_id"), None)
+                if previous is not None
+                else None
+            )
             previous_ranges = (
                 previous.get("frame_ranges", [])
                 if previous is not None
@@ -22427,9 +23454,25 @@ class MainWindow(QMainWindow):
                 and ranges
                 and int(previous_ranges[-1][1]) + 1 == int(ranges[0][0])
             )
+            same_group = bool(
+                previous is not None
+                and (
+                    (
+                        auto_id is not None
+                        and previous_auto_id is not None
+                        and int(auto_id) == int(previous_auto_id)
+                    )
+                    or (
+                        str(previous.get("mode", "")).strip().lower()
+                        == "manual_only"
+                        and str(row.get("mode", "")).strip().lower()
+                        == "manual_only"
+                    )
+                )
+            )
             same_identity = bool(
                 previous is not None
-                and auto_id is not None
+                and same_group
                 and all(
                     str(previous.get(field, ""))
                     == str(row.get(field, ""))
@@ -22468,9 +23511,13 @@ class MainWindow(QMainWindow):
             previous["_compacted_kinds"] = tuple(sorted(kinds))
             if len(kinds) > 1:
                 previous["kind"] = "data"
+            if str(previous.get("bind_transaction_id", "")) != str(
+                row.get("bind_transaction_id", "")
+            ):
+                previous["bind_transaction_id"] = ""
         return compacted
 
-    def update_manual_binding_table(self) -> None:
+    def update_manual_binding_table(self, *, force_rebuild: bool = False) -> None:
         if not hasattr(self, "manual_binding_table"):
             return
         active_name = str(self.active_manual_track_name or "").strip()
@@ -22486,7 +23533,8 @@ class MainWindow(QMainWindow):
             ),
         )
         if (
-            getattr(self, "_manual_binding_table_signature", None)
+            not force_rebuild
+            and getattr(self, "_manual_binding_table_signature", None)
             == table_signature
         ):
             self.update_manual_binding_focus_only(self.current_frame)

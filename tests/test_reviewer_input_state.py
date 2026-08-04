@@ -1036,6 +1036,628 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.assertEqual(matrix[0][2], 7.0)
         self.assertEqual(matrix[1][2], -4.0)
 
+    def test_binding_plan_interpolates_resolution_gap_as_one_request(self) -> None:
+        manual_rows = pd.DataFrame(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": 1,
+                    "source_frame": 10,
+                    "point_order": 1,
+                    "x": 10.0,
+                    "y": 20.0,
+                    "class": "bee",
+                },
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": 3,
+                    "source_frame": 11,
+                    "point_order": 2,
+                    "x": 30.0,
+                    "y": 40.0,
+                    "class": "bee",
+                },
+            ]
+        )
+        self.window.manual_track_rows = lambda _name=None: manual_rows
+        self.window.manual_metadata["trk_fps"] = 10.0
+        self.window.session.fps = 25.0
+        work = self.window.manual_binding_model.ensure_working_columns(
+            pd.DataFrame(
+                [
+                    {
+                        "frame": frame,
+                        "track_id": 7,
+                        "class": "bee",
+                        "x": float(frame * 10),
+                        "y": float(frame * 10 + 5),
+                        "w": 20.0,
+                        "h": 30.0,
+                    }
+                    for frame in (1, 2, 3)
+                ]
+            )
+        )
+        self.window.session.working_df = work
+        candidates = pd.DataFrame(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": frame,
+                    "detection_track_id": 7,
+                    "source_uid": str(
+                        work.loc[
+                            pd.to_numeric(work["frame"]).eq(frame),
+                            "_review_uid",
+                        ].iloc[0]
+                    ),
+                    "class": "bee",
+                    "review_state": "Candidate",
+                    "match_status": "matched",
+                }
+                for frame in (1, 2, 3)
+            ]
+        )
+        self.window.manual_binding_model.set_candidates(candidates, work)
+
+        prepared, failures = self.window.prepare_binding_action_requests(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "auto_track_id": 7,
+                    "frames": (1, 2, 3),
+                }
+            ],
+            "bind",
+            work,
+        )
+
+        self.assertFalse(failures)
+        self.assertEqual(prepared[0]["execution_frames"], (1, 2, 3))
+        self.assertEqual(prepared[0]["atomic_candidate_frames"], (1, 2, 3))
+        self.assertAlmostEqual(prepared[0]["manual_points"][2]["x"], 20.0)
+        self.assertAlmostEqual(prepared[0]["manual_points"][2]["y"], 30.0)
+
+    def test_candidate_unbind_confirms_continuous_resolution_gap(self) -> None:
+        manual_rows = pd.DataFrame(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": 1,
+                    "source_frame": 10,
+                    "point_order": 1,
+                    "x": 10.0,
+                    "y": 20.0,
+                    "class": "bee",
+                },
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": 3,
+                    "source_frame": 11,
+                    "point_order": 2,
+                    "x": 30.0,
+                    "y": 40.0,
+                    "class": "bee",
+                },
+            ]
+        )
+        self.window.manual_track_rows = lambda _name=None: manual_rows
+        self.window.manual_metadata["trk_fps"] = 10.0
+        self.window.session.fps = 25.0
+        work = self.window.manual_binding_model.ensure_working_columns(
+            pd.DataFrame(
+                [
+                    {
+                        "frame": frame,
+                        "track_id": 7,
+                        "class": "bee",
+                        "x": float(frame * 10),
+                        "y": float(frame * 10 + 5),
+                        "w": 20.0,
+                        "h": 30.0,
+                    }
+                    for frame in (1, 2, 3)
+                ]
+            )
+        )
+        candidates = pd.DataFrame(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": frame,
+                    "detection_track_id": 7,
+                    "source_uid": str(
+                        work.loc[
+                            pd.to_numeric(work["frame"]).eq(frame),
+                            "_review_uid",
+                        ].iloc[0]
+                    ),
+                    "class": "bee",
+                    "review_state": "Candidate",
+                    "match_status": "matched",
+                }
+                for frame in (1, 2, 3)
+            ]
+        )
+        self.window.manual_binding_model.set_candidates(candidates, work)
+
+        prepared, failures = self.window.prepare_binding_action_requests(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "auto_track_id": 7,
+                    "frames": (1, 2, 3),
+                }
+            ],
+            "unbind",
+            work,
+        )
+        result_work, succeeded, skipped = (
+            self.window._apply_prepared_binding_state_request(
+                "unbind", prepared[0], work
+            )
+        )
+
+        self.assertFalse(failures)
+        self.assertEqual(succeeded, (1, 2, 3))
+        self.assertFalse(skipped)
+        self.assertEqual(
+            self.window.manual_binding_model.confirmed_frames(
+                result_work, "bee-manual"
+            ),
+            {1, 2, 3},
+        )
+        final_rows = result_work.loc[
+            result_work["_bind_manual_track"].astype(str).eq("bee-manual")
+        ].sort_values("frame")
+        self.assertEqual(final_rows["frame"].astype(int).tolist(), [1, 2, 3])
+        self.assertAlmostEqual(float(final_rows.iloc[1]["x"]), 20.0)
+        self.assertAlmostEqual(float(final_rows.iloc[1]["y"]), 30.0)
+
+    def test_resolution_gap_without_candidate_uses_manual_interpolation(self) -> None:
+        manual_rows = pd.DataFrame(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": 1,
+                    "source_frame": 10,
+                    "point_order": 1,
+                    "x": 10.0,
+                    "y": 20.0,
+                    "class": "bee",
+                },
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": 3,
+                    "source_frame": 11,
+                    "point_order": 2,
+                    "x": 30.0,
+                    "y": 40.0,
+                    "class": "bee",
+                },
+            ]
+        )
+        self.window.manual_track_rows = lambda _name=None: manual_rows
+        work = self.window.manual_binding_model.ensure_working_columns(
+            pd.DataFrame(
+                {
+                    "frame": [1, 3],
+                    "track_id": [4, 4],
+                    "class": ["bee", "bee"],
+                    "x": [100.0, 120.0],
+                    "y": [200.0, 220.0],
+                    "w": [20.0, 20.0],
+                    "h": [30.0, 30.0],
+                }
+            )
+        )
+
+        prepared, failures = self.window.prepare_binding_action_requests(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "auto_track_id": None,
+                    "frames": (1, 2, 3),
+                }
+            ],
+            "bind",
+            work,
+        )
+
+        self.assertFalse(failures)
+        self.assertEqual(prepared[0]["execution_frames"], (1, 2, 3))
+        self.assertNotIn(2, prepared[0]["candidate_hints"])
+        self.assertAlmostEqual(prepared[0]["manual_points"][2]["x"], 20.0)
+        self.assertAlmostEqual(prepared[0]["manual_points"][2]["y"], 30.0)
+
+    def test_true_gap_uses_complete_same_auto_id_bridge(self) -> None:
+        manual_rows = pd.DataFrame(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": 1,
+                    "source_frame": 10,
+                    "point_order": 1,
+                    "x": 10.0,
+                    "y": 20.0,
+                    "class": "bee",
+                },
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": 3,
+                    "source_frame": 15,
+                    "point_order": 2,
+                    "x": 30.0,
+                    "y": 40.0,
+                    "class": "bee",
+                },
+            ]
+        )
+        self.window.manual_track_rows = lambda _name=None: manual_rows
+        work = self.window.manual_binding_model.ensure_working_columns(
+            pd.DataFrame(
+                [
+                    {
+                        "frame": frame,
+                        "track_id": 7,
+                        "class": "bee",
+                        "x": float(frame * 10),
+                        "y": float(frame * 10 + 5),
+                        "w": 20.0,
+                        "h": 30.0,
+                    }
+                    for frame in (1, 2, 3)
+                ]
+            )
+        )
+        candidates = pd.DataFrame(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": frame,
+                    "detection_track_id": 7,
+                    "source_uid": str(
+                        work.loc[
+                            pd.to_numeric(work["frame"]).eq(frame),
+                            "_review_uid",
+                        ].iloc[0]
+                    ),
+                    "class": "bee",
+                    "review_state": "Candidate",
+                    "match_status": "matched",
+                }
+                for frame in (1, 3)
+            ]
+        )
+        self.window.manual_binding_model.set_candidates(candidates, work)
+
+        prepared, failures = self.window.prepare_binding_action_requests(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "auto_track_id": 7,
+                    "frames": (1, 2, 3),
+                }
+            ],
+            "bind",
+            work,
+        )
+
+        self.assertFalse(failures)
+        self.assertEqual(prepared[0]["execution_frames"], (1, 2, 3))
+        self.assertEqual(
+            int(
+                prepared[0]["candidate_hints"][2][
+                    "_candidate_source_track_id"
+                ]
+            ),
+            7,
+        )
+        self.assertEqual(prepared[0]["atomic_candidate_frames"], (1, 2, 3))
+
+    def test_binding_plan_skips_unbridged_true_gap(self) -> None:
+        manual_rows = pd.DataFrame(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": 1,
+                    "source_frame": 10,
+                    "point_order": 1,
+                    "x": 10.0,
+                    "y": 20.0,
+                    "class": "bee",
+                },
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": 3,
+                    "source_frame": 15,
+                    "point_order": 2,
+                    "x": 30.0,
+                    "y": 40.0,
+                    "class": "bee",
+                },
+            ]
+        )
+        self.window.manual_track_rows = lambda _name=None: manual_rows
+        self.window.manual_metadata["trk_fps"] = 10.0
+        self.window.session.fps = 25.0
+        work = self.window.manual_binding_model.ensure_working_columns(
+            pd.DataFrame(
+                {
+                    "frame": [1, 3],
+                    "track_id": [1, 1],
+                    "class": ["bee", "bee"],
+                    "x": [10.0, 30.0],
+                    "y": [20.0, 40.0],
+                    "w": [20.0, 20.0],
+                    "h": [30.0, 30.0],
+                }
+            )
+        )
+
+        prepared, failures = self.window.prepare_binding_action_requests(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "auto_track_id": None,
+                    "frames": (1, 2, 3),
+                }
+            ],
+            "bind",
+            work,
+        )
+
+        self.assertFalse(failures)
+        self.assertEqual(prepared[0]["execution_frames"], (1, 3))
+        self.assertIn(2, prepared[0]["policy_skips"])
+        self.assertIn("true GAP", prepared[0]["policy_skips"][2])
+
+    def test_manual_only_table_row_does_not_require_candidate_geometry(self) -> None:
+        manual_rows = pd.DataFrame(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": 1,
+                    "source_frame": 1,
+                    "point_order": 1,
+                    "x": 12.0,
+                    "y": 24.0,
+                    "class": "bee",
+                }
+            ]
+        )
+        self.window.manual_track_rows = lambda _name=None: manual_rows
+        work = self.window.manual_binding_model.ensure_working_columns(
+            pd.DataFrame(
+                {
+                    "frame": [1],
+                    "track_id": [7],
+                    "class": ["bee"],
+                    "x": [100.0],
+                    "y": [200.0],
+                    "w": [20.0],
+                    "h": [30.0],
+                }
+            )
+        )
+        self.window.manual_binding_model.set_candidates(
+            pd.DataFrame(
+                [
+                    {
+                        "manual_track_name": "bee-manual",
+                        "manual_frame_aligned": 1,
+                        "detection_track_id": 7,
+                        "source_uid": "missing-source",
+                        "class": "bee",
+                        "review_state": "Candidate",
+                        "match_status": "matched",
+                    }
+                ]
+            ),
+            work,
+        )
+
+        request = self.window.binding_action_request_from_segment(
+            {
+                "manual_track_name": "bee-manual",
+                "frames": [1],
+                "mode": "manual_only",
+                "review_state": "",
+                "matched_auto_id": 7,
+            }
+        )
+        prepared, failures = self.window.prepare_binding_action_requests(
+            [request], "bind", work
+        )
+
+        self.assertFalse(failures)
+        self.assertEqual(prepared[0]["auto_track_id"], None)
+        self.assertEqual(prepared[0]["execution_frames"], (1,))
+        self.assertEqual(prepared[0]["force_manual_only_frames"], (1,))
+        self.assertFalse(prepared[0]["candidate_hints"])
+
+    def test_confirmed_frame_with_new_auto_id_is_planned_as_rebind(self) -> None:
+        manual_rows = pd.DataFrame(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "manual_frame_aligned": 1,
+                    "source_frame": 1,
+                    "point_order": 1,
+                    "x": 12.0,
+                    "y": 24.0,
+                    "class": "bee",
+                }
+            ]
+        )
+        self.window.manual_track_rows = lambda _name=None: manual_rows
+        work = self.window.manual_binding_model.ensure_working_columns(
+            pd.DataFrame(
+                [
+                    {
+                        "frame": 1,
+                        "track_id": 1,
+                        "class": "bee",
+                        "x": 10.0,
+                        "y": 20.0,
+                        "w": 20.0,
+                        "h": 30.0,
+                    },
+                    {
+                        "frame": 1,
+                        "track_id": 7,
+                        "class": "bee",
+                        "x": 100.0,
+                        "y": 200.0,
+                        "w": 20.0,
+                        "h": 30.0,
+                    },
+                ]
+            )
+        )
+        source_uid = str(
+            work.loc[pd.to_numeric(work["track_id"]).eq(1), "_review_uid"].iloc[0]
+        )
+        self.window.manual_binding_model.set_candidates(
+            pd.DataFrame(
+                [
+                    {
+                        "manual_track_name": "bee-manual",
+                        "manual_frame_aligned": 1,
+                        "detection_track_id": 1,
+                        "source_uid": source_uid,
+                        "class": "bee",
+                        "review_state": "Candidate",
+                        "match_status": "matched",
+                    }
+                ]
+            ),
+            work,
+        )
+        bound = self.window.manual_binding_model.bind(
+            work,
+            "bee-manual",
+            [1],
+            manual_points={1: {"x": 12.0, "y": 24.0, "class": "bee"}},
+        )
+
+        prepared, failures = self.window.prepare_binding_action_requests(
+            [
+                {
+                    "manual_track_name": "bee-manual",
+                    "auto_track_id": 7,
+                    "frames": (1,),
+                }
+            ],
+            "bind",
+            bound.working_df,
+        )
+
+        self.assertFalse(failures)
+        self.assertEqual(prepared[0]["execution_frames"], (1,))
+        self.assertEqual(prepared[0]["rebind_frames"], (1,))
+        self.assertTrue(prepared[0]["replace_existing"])
+        self.assertEqual(
+            int(
+                prepared[0]["candidate_hints"][1][
+                    "_candidate_source_track_id"
+                ]
+            ),
+            7,
+        )
+
+    def test_force_binding_table_refresh_bypasses_signature_cache(self) -> None:
+        self.window.active_manual_track_name = "bee-manual"
+        with patch.object(
+            self.window,
+            "binding_segments_from_match_df",
+            return_value=[],
+        ) as build_rows:
+            self.window.update_manual_binding_table()
+            self.window.update_manual_binding_table()
+            self.window.update_manual_binding_table(force_rebuild=True)
+
+        self.assertEqual(build_rows.call_count, 2)
+
+    def test_unbind_confirms_unreviewed_manual_only_frame(self) -> None:
+        work = self.window.manual_binding_model.ensure_working_columns(
+            pd.DataFrame(
+                {
+                    "frame": [1],
+                    "track_id": [7],
+                    "class": ["bee"],
+                    "x": [100.0],
+                    "y": [200.0],
+                    "w": [20.0],
+                    "h": [30.0],
+                }
+            )
+        )
+        request = {
+            "manual_track_name": "bee-manual",
+            "auto_track_id": None,
+            "frames": (1,),
+            "execution_frames": (1,),
+            "frame_modes": {1: "manual_only"},
+            "manual_points": {
+                1: {"x": 12.0, "y": 24.0, "class": "bee"}
+            },
+        }
+
+        updated, succeeded, skipped = (
+            self.window._apply_prepared_binding_state_request(
+                "unbind", request, work
+            )
+        )
+
+        self.assertEqual(succeeded, (1,))
+        self.assertFalse(skipped)
+        state = self.window.manual_binding_model.build_view_snapshot(
+            updated, copy_working=False
+        ).state("bee-manual", 1)
+        self.assertIsNotNone(state)
+        self.assertEqual(state.review_state, "Confirmed")
+        self.assertEqual(state.mode, "manual_only")
+        self.assertTrue(state.manual_only)
+
+    def test_compact_binding_rows_merges_adjacent_manual_only_rows(self) -> None:
+        rows = [
+            {
+                "manual_track_name": "bee-manual",
+                "frames": [1],
+                "frame_ranges": [(1, 1)],
+                "review_state": "",
+                "mode": "manual_only",
+                "matched_auto_id": None,
+                "matched_auto_id_class": "",
+                "final_track_id": None,
+                "position_source_policy": "detected",
+                "transition_frames": 3,
+                "bind_transaction_id": "",
+                "kind": "data",
+            },
+            {
+                "manual_track_name": "bee-manual",
+                "frames": [2, 3],
+                "frame_ranges": [(2, 3)],
+                "review_state": "",
+                "mode": "manual_only",
+                "matched_auto_id": None,
+                "matched_auto_id_class": "",
+                "final_track_id": None,
+                "position_source_policy": "detected",
+                "transition_frames": 3,
+                "bind_transaction_id": "",
+                "kind": "resolution_gap",
+            },
+        ]
+
+        compacted = self.window.compact_manual_binding_rows(rows)
+
+        self.assertEqual(len(compacted), 1)
+        self.assertEqual(compacted[0]["frame_ranges"], [(1, 3)])
+        self.assertEqual(compacted[0]["frames"], [1, 2, 3])
+
 
 if __name__ == "__main__":
     unittest.main()

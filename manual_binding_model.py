@@ -1744,6 +1744,8 @@ class ManualBindingModel:
         manual_class: str | None = None,
         replace_existing: bool = False,
         candidate_hints: dict[int, dict[str, Any]] | None = None,
+        atomic_candidate_frames: Iterable[int] | None = None,
+        force_manual_only_frames: Iterable[int] | None = None,
         copy_working: bool = True,
         rebuild_snapshot: bool = True,
     ) -> BindResult:
@@ -2038,13 +2040,30 @@ class ManualBindingModel:
             int(frame): dict(candidate)
             for frame, candidate in dict(candidate_hints or {}).items()
         }
+        atomic_candidate_frame_set = {
+            int(frame)
+            for frame in (atomic_candidate_frames or ())
+            if _safe_int(frame, None) is not None
+        }
+        force_manual_only_frame_set = {
+            int(frame)
+            for frame in (force_manual_only_frames or ())
+            if _safe_int(frame, None) is not None
+        }
         for frame in new_bind_frames:
-            candidate_hint = candidate_hints.get(int(frame))
+            force_manual_only = int(frame) in force_manual_only_frame_set
+            candidate_hint = (
+                None if force_manual_only else candidate_hints.get(int(frame))
+            )
             candidate_hint_supplied = candidate_hint is not None
             candidate = (
                 pd.Series(candidate_hint)
                 if candidate_hint is not None
-                else self._candidate_for_frame(manual_track_name, frame)
+                else (
+                    None
+                    if force_manual_only
+                    else self._candidate_for_frame(manual_track_name, frame)
+                )
             )
             manual_point = manual_points.get(int(frame), {})
             explicit_source: pd.Series | None = None
@@ -2306,13 +2325,53 @@ class ManualBindingModel:
             created_uids.append(new_uid)
             if manual_only:
                 manual_only_uids.append(new_uid)
-            candidate_mask = self.candidates["_candidate_uid"].astype(str).eq(
-                str(candidate["_candidate_uid"])
-            )
-            self.candidates.loc[candidate_mask, "review_state"] = "Confirmed"
-            self.candidates.loc[candidate_mask, "bound_final_id"] = final_track_id
-            self.candidates.loc[candidate_mask, "bind_transaction_id"] = transaction_id
+            candidate_mask = pd.Series(False, index=self.candidates.index)
+            candidate_uid = str(candidate.get("_candidate_uid", "")).strip()
+            if candidate_uid and "_candidate_uid" in self.candidates.columns:
+                candidate_mask = self.candidates["_candidate_uid"].astype(str).eq(
+                    candidate_uid
+                )
+            elif not self.candidates.empty:
+                candidate_frames = pd.to_numeric(
+                    self.candidates.get("manual_frame_aligned"),
+                    errors="coerce",
+                ).round().astype("Int64")
+                candidate_mask = (
+                    self.candidates.get(
+                        "manual_track_name",
+                        pd.Series("", index=self.candidates.index),
+                    ).astype(str).eq(manual_track_name)
+                    & candidate_frames.eq(int(frame))
+                )
+                candidate_auto_id = _safe_int(
+                    candidate.get(
+                        "_candidate_source_track_id",
+                        candidate.get("detection_track_id"),
+                    )
+                )
+                if candidate_auto_id is not None:
+                    candidate_mask &= pd.to_numeric(
+                        self.candidates.get("detection_track_id"),
+                        errors="coerce",
+                    ).round().astype("Int64").eq(candidate_auto_id)
+            if bool(candidate_mask.any()):
+                self.candidates.loc[candidate_mask, "review_state"] = "Confirmed"
+                self.candidates.loc[candidate_mask, "bound_final_id"] = final_track_id
+                self.candidates.loc[candidate_mask, "bind_transaction_id"] = transaction_id
 
+        missing_atomic_frames = sorted(
+            atomic_candidate_frame_set.intersection(skipped_frames)
+        )
+        if missing_atomic_frames:
+            ranges = _contiguous_ranges(missing_atomic_frames)
+            range_text = ", ".join(
+                str(start) if start == end else f"{start}-{end}"
+                for start, end in ranges
+            )
+            raise ValueError(
+                "Candidate geometry is unavailable for the complete range: "
+                + range_text
+            )
         if not created_rows and not reused_final_frames:
             raise ValueError("No bindable candidate or manual point exists in the requested range.")
 

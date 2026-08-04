@@ -1698,6 +1698,29 @@ class ManualBindingModelTests(unittest.TestCase):
         self.assertEqual(rebound_state.candidate_auto_id, 7)
         self.assertIn("a1", set(rebound.working_df["_review_uid"].astype(str)))
 
+    def test_force_manual_only_ignores_stale_candidate(self) -> None:
+        model = ManualBindingModel()
+        work = working_rows()
+        model.set_candidates(candidates().iloc[[0]], work)
+
+        result = model.bind(
+            work,
+            "bee-target",
+            [1],
+            manual_points={
+                1: {"x": 80.0, "y": 90.0, "class": "bee"}
+            },
+            force_manual_only_frames=[1],
+        )
+
+        final_row = result.working_df.loc[
+            result.working_df["_bind_derived"].fillna(False).astype(bool)
+        ].iloc[0]
+        self.assertTrue(bool(final_row["_bind_manual_only"]))
+        self.assertTrue(pd.isna(final_row["_bind_source_track_id"]))
+        self.assertAlmostEqual(float(final_row["x"]), 80.0)
+        self.assertAlmostEqual(float(final_row["y"]), 90.0)
+
     def test_fresh_candidate_refresh_cannot_downgrade_existing_final_row(self) -> None:
         model = ManualBindingModel()
         work = working_rows()
@@ -1830,6 +1853,55 @@ class ManualBindingModelTests(unittest.TestCase):
             restored.candidates.loc[1, "review_state"],
             "Confirmed · Modified",
         )
+
+
+    def test_atomic_candidate_range_rejects_partial_geometry(self) -> None:
+        model = ManualBindingModel()
+        work = model.ensure_working_columns(
+            pd.DataFrame(
+                [
+                    {
+                        "frame": 1,
+                        "track_id": 7,
+                        "class": "bee",
+                        "x": 10.0,
+                        "y": 20.0,
+                        "w": 30.0,
+                        "h": 40.0,
+                    }
+                ]
+            )
+        )
+        source_uid = str(work.iloc[0]["_review_uid"])
+        hints = {
+            1: {
+                "manual_track_name": "bee-target",
+                "manual_frame_aligned": 1,
+                "detection_track_id": 7,
+                "source_uid": source_uid,
+                "class": "bee",
+                "matched_x_px": 10.0,
+                "matched_y_px": 20.0,
+                "matched_w_px": 30.0,
+                "matched_h_px": 40.0,
+            },
+            2: {
+                "manual_track_name": "bee-target",
+                "manual_frame_aligned": 2,
+                "detection_track_id": 7,
+                "source_uid": "missing",
+                "class": "bee",
+            },
+        }
+
+        with self.assertRaisesRegex(ValueError, "complete range"):
+            model.bind(
+                work,
+                "bee-target",
+                [1, 2],
+                candidate_hints=hints,
+                atomic_candidate_frames=[1, 2],
+            )
 
 
 if __name__ == "__main__":
