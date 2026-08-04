@@ -727,6 +727,35 @@ class ManualBindingModelTests(unittest.TestCase):
             set(pd.to_numeric(saved["track_id"], errors="coerce").dropna().astype(int)),
         )
 
+    def test_save_log_writes_supplied_history_without_session_metadata(self) -> None:
+        session = IndexedAnnotationSession()
+        session.base_df = working_rows()
+        session.working_df = working_rows().copy()
+        session.original_columns = list(session.working_df.columns)
+        history = [
+            {
+                "time": "20260803_120000",
+                "op": "delete",
+                "ids": "1",
+                "frames": "2",
+                "details": "Deleted one annotation.",
+                "undone": False,
+            }
+        ]
+        with TemporaryDirectory() as directory:
+            session.csv_path = Path(directory) / "source.csv"
+            output = Path(directory) / "saved.csv"
+            _csv_path, log_path, _patch_path = session.save_edited_as(
+                output,
+                history_entries=history,
+            )
+            log_text = log_path.read_text(encoding="utf-8")
+        self.assertIn("history_count=1", log_text)
+        self.assertIn('history_json={"time":"20260803_120000"', log_text)
+        self.assertNotIn("analysis_start_frame=", log_text)
+        self.assertNotIn("capture_frame=", log_text)
+        self.assertNotIn("hive_x_px=", log_text)
+
     def test_restore_ignored_returns_to_unreviewed_manual_only(self) -> None:
         model = ManualBindingModel()
         model.set_candidates(candidates(), working_rows())
