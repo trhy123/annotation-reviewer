@@ -96,6 +96,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -110,6 +111,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QTabWidget,
     QTextEdit,
+    QToolButton,
     QToolTip,
     QVBoxLayout,
     QWidget,
@@ -213,6 +215,15 @@ from reviewer_render import (
 
 APP_ICON_FILENAME = "AnnotationReviewerIcon.ico"
 APP_USER_MODEL_ID = "AnnotationReviewer.AnnotationReviewer"
+REVIEWER_METADATA_COLUMN = "annotation_reviewer_metadata"
+REVIEWER_METADATA_KEYS = (
+    "analysis_start_frame",
+    "analysis_end_frame",
+    "capture_frame",
+    "hive_x_px",
+    "hive_y_px",
+    "scale_px_per_cm",
+)
 
 
 def application_icon_path() -> Path | None:
@@ -1005,6 +1016,7 @@ class SimpleFloatEdit(QLineEdit):
         self._minimum = -1.0e12
         self._maximum = 1.0e12
         self._decimals = 1
+        self._display_decimals: int | None = None
         self._value = 0.0
         self._base_min_width = 42
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -1022,6 +1034,11 @@ class SimpleFloatEdit(QLineEdit):
         self._decimals = max(0, int(decimals))
         self._update_validator()
         self.setValue(self._value)
+
+    def setDisplayDecimals(self, decimals: int | None) -> None:  # noqa: N802
+        """Set display precision without reducing accepted input precision."""
+        self._display_decimals = None if decimals is None else max(0, int(decimals))
+        self.setValue(self.value())
 
     def setSingleStep(self, _step: float) -> None:  # noqa: N802
         return
@@ -1056,9 +1073,13 @@ class SimpleFloatEdit(QLineEdit):
         return max(self._minimum, min(self._maximum, float(parsed)))
 
     def _format_value(self, value: float) -> str:
-        if self._decimals <= 0:
+        decimals = self._decimals if self._display_decimals is None else self._display_decimals
+        if decimals <= 0:
             return str(int(round(value)))
-        return f"{float(value):.{self._decimals}f}"
+        text = f"{float(value):.{decimals}f}"
+        if self._display_decimals is not None:
+            text = text.rstrip("0").rstrip(".")
+        return text
 
     def _text_edited(self, text: str) -> None:
         parsed = safe_float(text, math.nan)
@@ -4910,6 +4931,7 @@ class MainWindow(QMainWindow):
         self.manual_undo_stack: list[dict[str, Any]] = []
         self.manual_redo_stack: list[dict[str, Any]] = []
         self.manual_history_entries: list[dict[str, Any]] = []
+        self.prior_history_entries: list[dict[str, Any]] = []
         self._history_sequence = 0
         self._match_linked_auto_ids: set[int] = set()
         self._match_linked_manual_names: set[str] = set()
@@ -6048,20 +6070,23 @@ class MainWindow(QMainWindow):
         self.native_video_host.hide()
 
         right = self._build_right_panel()
-        right.setMinimumWidth(300)
+        right.setMinimumWidth(80)
         right.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.addWidget(self.video_container)
         splitter.addWidget(right)
         self.main_splitter = splitter
-        splitter.setStretchFactor(0, 5)
-        splitter.setStretchFactor(1, 2)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 0)
         splitter.setCollapsible(1, False)
-        right_width = max(300, safe_int(self.settings.value("ui/right_panel_width", "550"), 550) or 550)
+        splitter.setHandleWidth(2)
+        right_width = max(80, safe_int(self.settings.value("ui/right_panel_width", "550"), 550) or 550)
         splitter.setSizes([max(600, self.width() - right_width), right_width])
 
         central = QWidget()
         layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
         layout.addWidget(splitter, 1)
         layout.addWidget(self._build_controls())
         self.setCentralWidget(central)
@@ -6072,6 +6097,7 @@ class MainWindow(QMainWindow):
         self.loading_label.hide()
         self.update_loading_label_geometry()
         self.statusBar().showMessage("Ready")
+        self.statusBar().setContentsMargins(8, 0, 8, 0)
         self.statusBar().addPermanentWidget(self.processing_label)
         self.statusBar().addPermanentWidget(self.processing_bar)
         self.statusBar().addPermanentWidget(self.mouse_label)
@@ -6349,6 +6375,33 @@ class MainWindow(QMainWindow):
         self.sync_native_overlay_geometry()
         self.update_loading_label_geometry()
 
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and not self.isMinimized():
+            # Windows can restore a maximized QMainWindow before the splitter and
+            # QOpenGLWidget have consumed their final geometry. Re-activating the
+            # layout removes stale black margins without rebuilding frame data.
+            QTimer.singleShot(0, self.refresh_layout_after_restore)
+            QTimer.singleShot(60, self.refresh_layout_after_restore)
+
+    def refresh_layout_after_restore(self) -> None:
+        central = self.centralWidget()
+        if central is not None:
+            layout = central.layout()
+            if layout is not None:
+                layout.invalidate()
+                layout.activate()
+            central.updateGeometry()
+            central.update()
+        if hasattr(self, "main_splitter"):
+            self.main_splitter.updateGeometry()
+            self.main_splitter.update()
+        if hasattr(self, "canvas"):
+            self.canvas.updateGeometry()
+            self.canvas.update()
+        self.sync_native_overlay_geometry()
+        self.update_loading_label_geometry()
+
     def position_play_button(self) -> None:
         return
 
@@ -6375,6 +6428,8 @@ class MainWindow(QMainWindow):
     def _build_right_panel(self) -> QWidget:
         panel = QWidget()
         layout = QVBoxLayout(panel)
+        layout.setContentsMargins(1, 0, 3, 0)
+        layout.setSpacing(0)
 
         info_split = QSplitter(Qt.Orientation.Horizontal)
         self.id_info = QTextEdit()
@@ -6726,6 +6781,7 @@ class MainWindow(QMainWindow):
         self.camera_undo_stack.clear()
         self.camera_redo_stack.clear()
         self.manual_history_entries.clear()
+        self.prior_history_entries.clear()
         self._history_sequence = 0
         self.consumed_source_preview_rows_by_frame.clear()
         self._match_linked_auto_ids.clear()
@@ -6739,10 +6795,92 @@ class MainWindow(QMainWindow):
     def refresh_history_table(self) -> None:
         self.update_history_table()
 
+    @staticmethod
+    def edit_log_path_for_csv(csv_path: Path) -> Path:
+        return csv_path.with_name(f"{csv_path.stem}_edit_log.txt")
+
+    def load_prior_history_from_log(self, csv_path: Path) -> None:
+        self.prior_history_entries = []
+        log_path = self.edit_log_path_for_csv(csv_path)
+        if not log_path.is_file():
+            return
+        try:
+            lines = log_path.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return
+        for line_number, line in enumerate(lines, 1):
+            text = str(line).strip()
+            if text.startswith("history_json="):
+                try:
+                    entry = json.loads(text.split("=", 1)[1])
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                entry = dict(entry)
+                entry["readonly"] = True
+                entry["source"] = "prior"
+                entry["undone"] = bool(entry.get("undone", False))
+                self.prior_history_entries.append(entry)
+                continue
+            legacy = re.match(r"^\d+\.\s+(.*)$", text)
+            if not legacy:
+                continue
+            details = legacy.group(1).strip()
+            match = re.match(r"^(\d{8}_\d{6})\s+([^:]+):", details)
+            self.prior_history_entries.append(
+                {
+                    "time": match.group(1) if match else "",
+                    "op": match.group(2).strip() if match else "legacy",
+                    "ids": "",
+                    "frames": "",
+                    "details": details,
+                    "undone": False,
+                    "readonly": True,
+                    "source": "prior",
+                    "seq": -int(line_number),
+                }
+            )
+
+    def history_entries_for_log(self) -> list[dict[str, Any]]:
+        entries = [dict(entry) for entry in self.prior_history_entries]
+        for command in self.session.commands:
+            if str(command.op) == "binding_delta":
+                continue
+            entries.append(
+                {
+                    "time": str(command.created_at),
+                    "op": str(command.op),
+                    "ids": self.command_history_ids(command),
+                    "frames": self.command_history_frames(command),
+                    "details": command.describe(),
+                    "undone": False,
+                }
+            )
+        for entry in self.manual_history_entries:
+            entries.append(
+                {
+                    key: entry.get(key, "")
+                    for key in ("time", "op", "ids", "frames", "details", "undone")
+                }
+            )
+        for entry in entries:
+            entry.pop("readonly", None)
+            entry.pop("source", None)
+            entry.pop("seq", None)
+        return entries
+
     def update_history_table(self) -> None:
         if not hasattr(self, "history_table"):
             return
         rows: list[dict[str, Any]] = []
+        for entry in getattr(self, "prior_history_entries", []):
+            row = dict(entry)
+            row["readonly"] = True
+            row["source"] = "prior"
+            row.setdefault("seq", 0)
+            row.setdefault("undone", False)
+            rows.append(row)
         for command in self.session.commands:
             # Binding deltas are the internal dataframe replay payload behind a
             # user-facing manual_bind/unbind/reject event.  Their descriptions
@@ -6836,12 +6974,15 @@ class MainWindow(QMainWindow):
                     str(entry.get("details", "")),
                 ]
                 undone = bool(entry.get("undone", False))
+                readonly = bool(entry.get("readonly", False))
                 for col, value in enumerate(values):
                     item = QTableWidgetItem(value)
                     item.setToolTip(value)
                     item.setData(TABLE_ROW_PAYLOAD_ROLE, dict(entry))
                     apply_table_item_alignment(item, self.history_table.horizontalHeaderItem(col).text() if self.history_table.horizontalHeaderItem(col) else "")
-                    if undone:
+                    if readonly:
+                        item.setForeground(QColor(145, 145, 145))
+                    elif undone:
                         item.setForeground(QColor(130, 130, 130))
                         font = item.font()
                         font.setStrikeOut(True)
@@ -7644,11 +7785,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(enable, 0, 0)
         layout.addWidget(QLabel("Style:"), 0, 1, alignment=Qt.AlignRight)
         layout.addWidget(style, 0, 2)
-        layout.addWidget(apply_all, 0, 3, 1, 2)
+        layout.addWidget(apply_all, 0, 3, 1, 2, alignment=Qt.AlignRight)
         layout.addWidget(simple_check, 1, 0)
         layout.addWidget(QLabel("Frames:"), 1, 1, alignment=Qt.AlignRight)
         layout.addWidget(frames_spin, 1, 2)
-        layout.addWidget(frames_all, 1, 3, 1, 2)
+        layout.addWidget(frames_all, 1, 3, 1, 2, alignment=Qt.AlignCenter)
         layout.addWidget(start_color_btn, 2, 0)
         layout.addWidget(QLabel("alpha:"), 2, 1, alignment=Qt.AlignRight)
         layout.addWidget(start_alpha, 2, 2)
@@ -8128,9 +8269,13 @@ class MainWindow(QMainWindow):
             "manual_undo_stack": list(self.manual_undo_stack),
             "manual_redo_stack": list(self.manual_redo_stack),
             "manual_history_entries": copy.deepcopy(self.manual_history_entries),
+            "prior_history_entries": copy.deepcopy(self.prior_history_entries),
             "history_sequence": int(self._history_sequence),
             "camera_motion_keyframes": copy.deepcopy(self.camera_motion_keyframes),
             "camera_motion_by_frame": copy.deepcopy(self.camera_motion_by_frame),
+            "camera_motion_enabled": bool(
+                self.camera_motion_enable_check.isChecked()
+            ) if hasattr(self, "camera_motion_enable_check") else False,
             "camera_undo_stack": copy.deepcopy(self.camera_undo_stack),
             "camera_redo_stack": copy.deepcopy(self.camera_redo_stack),
             "camera_anchor_count": int(self.camera_anchor_count),
@@ -8340,9 +8485,17 @@ class MainWindow(QMainWindow):
             self.manual_undo_stack = copy.deepcopy(payload.get("manual_undo_stack", []))
             self.manual_redo_stack = copy.deepcopy(payload.get("manual_redo_stack", []))
             self.manual_history_entries = copy.deepcopy(payload.get("manual_history_entries", []))
+            self.prior_history_entries = copy.deepcopy(
+                payload.get("prior_history_entries", [])
+            )
             self._history_sequence = int(payload.get("history_sequence", 0))
             self.camera_motion_keyframes = copy.deepcopy(payload.get("camera_motion_keyframes", {}))
             self.camera_motion_by_frame = copy.deepcopy(payload.get("camera_motion_by_frame", {}))
+            if hasattr(self, "camera_motion_enable_check"):
+                self.set_widget_value_quietly(
+                    self.camera_motion_enable_check,
+                    bool(payload.get("camera_motion_enabled", False)),
+                )
             self.camera_undo_stack = copy.deepcopy(payload.get("camera_undo_stack", []))
             self.camera_redo_stack = copy.deepcopy(payload.get("camera_redo_stack", []))
             self.camera_anchor_count = max(1, min(8, int(payload.get("camera_anchor_count", 1))))
@@ -9020,7 +9173,7 @@ class MainWindow(QMainWindow):
             self.resize(int(self.ui_window_width_spin.value()), int(self.ui_window_height_spin.value()))
             if hasattr(self, "main_splitter"):
                 right_w = int(self.ui_right_width_spin.value())
-                self.main_splitter.setSizes([max(200, self.width() - right_w), max(200, right_w)])
+                self.main_splitter.setSizes([max(200, self.width() - right_w), max(80, right_w)])
             if hasattr(self, "right_vertical_splitter"):
                 info_h = int(self.ui_info_height_spin.value())
                 self.right_vertical_splitter.setSizes([max(60, info_h), max(200, self.height() - info_h - 120)])
@@ -9791,7 +9944,7 @@ class MainWindow(QMainWindow):
     def _build_controls(self) -> QWidget:
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 2, 0, 0)
+        layout.setContentsMargins(8, 2, 8, 0)
         layout.setSpacing(1)
         self.slider = SeekSlider()
         self.slider.setRange(1, 1)
@@ -9804,17 +9957,6 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
-        left_controls = QWidget()
-        left_grid = QGridLayout(left_controls)
-        left_grid.setContentsMargins(0, 0, 0, 0)
-        left_grid.setHorizontalSpacing(6)
-        left_grid.setVerticalSpacing(0)
-        left_grid.setColumnStretch(0, 2)
-        left_grid.setColumnStretch(1, 1)
-        left_grid.setColumnStretch(2, 0)
-        left_info = QHBoxLayout()
-        left_info.setContentsMargins(0, 0, 0, 0)
-        left_info.setSpacing(2)
 
         self.frame_spin = SimpleIntEdit()
         self.frame_spin.setRange(1, 1)
@@ -9832,14 +9974,11 @@ class MainWindow(QMainWindow):
         self.mouse_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.close_bout_btn = QPushButton("Close")
         self.close_bout_btn.clicked.connect(self.close_current_bout)
-        left_info.addWidget(QLabel("Frame:"))
-        left_info.addWidget(self.frame_spin)
-        left_info.addWidget(self.frame_count_label)
-        left_info.addWidget(self.frame_goto_btn)
-        left_info.addSpacing(10)
-        left_info.addWidget(self.close_bout_btn)
-        left_grid.addLayout(left_info, 0, 0)
-        left_info.addStretch(1)
+        row.addWidget(QLabel("Frame:"))
+        row.addWidget(self.frame_spin)
+        row.addWidget(self.frame_count_label)
+        row.addWidget(self.frame_goto_btn)
+        row.addStretch(1)
 
         transport = QHBoxLayout()
         transport.setContentsMargins(0, 0, 0, 0)
@@ -9860,15 +9999,10 @@ class MainWindow(QMainWindow):
             btn.setFixedWidth(30)
         for btn in [self.first_btn, self.prev_btn, self.play_btn, self.next_btn, self.last_btn]:
             transport.addWidget(btn)
-        left_grid.addLayout(transport, 0, 1, Qt.AlignmentFlag.AlignCenter)
-        row.addWidget(left_controls, 5)
+        row.addLayout(transport)
+        row.addStretch(1)
 
-        right_controls = QWidget()
-        right_row = QHBoxLayout(right_controls)
-        right_row.setContentsMargins(0, 0, 0, 0)
-        right_row.setSpacing(4)
-
-        right_row.addSpacing(20)
+        right_row = row
         self.loop_check = QCheckBox("Loop")
         self.loop_check.setChecked(str(self.settings.value("playback/loop", "1")).lower() not in {"0", "false", "no"})
         self.loop_check.stateChanged.connect(lambda _state: (self.settings.setValue("playback/loop", int(self.loop_check.isChecked())), self.refresh_display()))
@@ -9883,7 +10017,6 @@ class MainWindow(QMainWindow):
         self.speed_combo.addItems(["0.1", "0.25", "0.5", "0.75", "1", "2", "3", "4"])
         self.speed_combo.setCurrentText(str(self.settings.value("playback/default_speed", "1")))
         self.speed_combo.currentTextChanged.connect(self.playback_speed_changed)
-        right_row.addSpacing(10)
         right_row.addWidget(QLabel("Speed:"))
         right_row.addWidget(self.speed_combo)
 
@@ -9895,28 +10028,34 @@ class MainWindow(QMainWindow):
         self.zoom_reset_btn.clicked.connect(self.canvas.reset_view)
         for btn in [self.zoom_out_btn, self.zoom_in_btn, self.zoom_reset_btn]:
             btn.setFixedWidth(24)
-        right_row.addSpacing(10)
         right_row.addWidget(QLabel("Zoom:"))
         right_row.addWidget(self.zoom_out_btn)
         right_row.addWidget(self.zoom_in_btn)
         right_row.addWidget(self.zoom_reset_btn)
-        right_row.addSpacing(20)
-
         right_row.addStretch(1)
 
-        self.open_video_btn = QPushButton("Open Video")
-        self.open_csv_btn = QPushButton("Open CSV")
-        self.open_trk_btn = QPushButton("Open Trk")
-        self.open_list_btn = QPushButton("Open Boutlist")
-        self.open_video_btn.clicked.connect(self.open_video_dialog)
-        self.open_csv_btn.clicked.connect(self.open_csv_dialog)
-        self.open_trk_btn.clicked.connect(self.open_trk_dialog)
-        self.open_list_btn.clicked.connect(self.open_boutlist_dialog)
+        self.open_files_btn = QToolButton()
+        self.open_files_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.open_files_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.open_boutlist_action = QAction("Open Boutlist", self.open_files_btn)
+        self.open_video_action = QAction("Open Video", self.open_files_btn)
+        self.open_csv_action = QAction("Open CSV", self.open_files_btn)
+        self.open_trk_action = QAction("Open Trk", self.open_files_btn)
+        self.open_boutlist_action.triggered.connect(self.open_boutlist_dialog)
+        self.open_video_action.triggered.connect(self.open_video_dialog)
+        self.open_csv_action.triggered.connect(self.open_csv_dialog)
+        self.open_trk_action.triggered.connect(self.open_trk_dialog)
+        open_menu = QMenu(self.open_files_btn)
+        open_menu.addAction(self.open_video_action)
+        open_menu.addAction(self.open_csv_action)
+        open_menu.addAction(self.open_trk_action)
+        self.open_files_btn.setMenu(open_menu)
+        self.open_files_btn.setDefaultAction(self.open_boutlist_action)
         self.save_btn = QPushButton("Save as")
         self.save_btn.clicked.connect(self.save_edited_csv)
-        for btn in [self.open_video_btn, self.open_csv_btn, self.open_trk_btn, self.open_list_btn, self.save_btn]:
+        self.open_files_btn.setFixedHeight(self.save_btn.sizeHint().height())
+        for btn in [self.open_files_btn, self.close_bout_btn, self.save_btn]:
             right_row.addWidget(btn)
-        row.addWidget(right_controls, 2)
         layout.addLayout(row)
         panel.setMaximumHeight(80)
         self.sync_reverse_playback_state()
@@ -10548,7 +10687,8 @@ class MainWindow(QMainWindow):
         self.hive_btn.clicked.connect(self.handle_hive_button)
         self.point_scale_edit = SimpleFloatEdit()
         self.point_scale_edit.setRange(0.001, 1000000000.0)
-        self.point_scale_edit.setDecimals(6)
+        self.point_scale_edit.setDecimals(14)
+        self.point_scale_edit.setDisplayDecimals(3)
         if float(self.session.scale_px_per_cm or 0.0) > 0:
             self.point_scale_edit.setValue(float(self.session.scale_px_per_cm))
         else:
@@ -10781,7 +10921,6 @@ class MainWindow(QMainWindow):
         self.camera_motion_clear_frame_btn = QPushButton("Delete")
         self.camera_motion_clear_all_btn = QPushButton("Clear")
         self.camera_motion_auto_btn = QPushButton("Estimate")
-        self.camera_motion_apply_btn = QPushButton("Apply in CSV")
         self.camera_motion_status_label = QLabel("No camera motion keyframes")
         self.camera_motion_status_label.setWordWrap(False)
         self.camera_motion_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -10792,11 +10931,10 @@ class MainWindow(QMainWindow):
         self.camera_motion_clear_frame_btn.clicked.connect(self.clear_camera_motion_current_frame)
         self.camera_motion_clear_all_btn.clicked.connect(self.clear_camera_motion_all)
         self.camera_motion_auto_btn.clicked.connect(self.auto_prefill_camera_motion_from_video)
-        self.camera_motion_apply_btn.clicked.connect(self.apply_camera_motion_columns_to_csv)
         self.camera_anchor_count_combo.currentTextChanged.connect(self.set_camera_anchor_count_from_ui)
         self.camera_active_anchor_combo.currentTextChanged.connect(self.set_active_camera_anchor_from_ui)
         self.camera_anchor_lock_check.stateChanged.connect(self.camera_anchor_lock_changed)
-        self.camera_motion_enable_check.stateChanged.connect(lambda _state: self.camera_settings_changed(recompute=False))
+        self.camera_motion_enable_check.stateChanged.connect(self.camera_motion_enable_changed)
         self.camera_motion_hud_check.stateChanged.connect(lambda _state: self.camera_settings_changed(recompute=False))
         self.camera_motion_marker_check.stateChanged.connect(lambda _state: self.camera_settings_changed(recompute=False))
         self.camera_motion_threshold_spin.valueChanged.connect(lambda _value: self.camera_settings_changed(recompute=True))
@@ -10810,7 +10948,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(QLabel("Threshold:"), 0, 5, alignment=Qt.AlignRight)
         layout.addWidget(self.camera_motion_threshold_spin, 0, 6)
 
-        layout.addWidget(QLabel("Set anchor:"), 1, 0)
+        layout.addWidget(QLabel("Set anchor:"), 1, 0, alignment=Qt.AlignRight)
         layout.addWidget(self.camera_active_anchor_combo, 1, 1)
         layout.addWidget(self.camera_anchor_lock_check, 1, 2)
         layout.addWidget(self.camera_motion_add_frame_btn, 1, 3)
@@ -10818,11 +10956,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.camera_motion_clear_all_btn, 1, 5)
         layout.addWidget(self.camera_motion_auto_btn, 1, 6)
 
-        layout.addWidget(QLabel("Anchor Count:"), 2, 0)
-        layout.addWidget(self.camera_anchor_count_combo, 2, 1)
-        layout.addWidget(self.camera_motion_apply_btn, 2, 2, 1, 2)
+        layout.addWidget(QLabel("Number of anchors:"), 2, 0, 1, 2, alignment=Qt.AlignCenter)
+        layout.addWidget(self.camera_anchor_count_combo, 2, 2)
         self.camera_motion_model_label = QLabel("Mode: translation")
-        layout.addWidget(self.camera_motion_model_label, 2, 4, 1, 3)
+        layout.addWidget(self.camera_motion_model_label, 2, 3, 1, 4)
 
         self.camera_motion_table = QTableWidget(0, 0)
         configure_table_headers(self.camera_motion_table)
@@ -10915,15 +11052,15 @@ class MainWindow(QMainWindow):
         dl.addWidget(browse_out, 1, 6)
         dl.addWidget(QLabel("Device:"), 2, 0)
         dl.addWidget(self.detect_device_combo, 2, 1)
-        dl.addWidget(self.detect_half_check, 2, 2)
-        dl.addWidget(QLabel("Batch:"), 2, 3)
+        dl.addWidget(self.detect_half_check, 2, 2, alignment=Qt.AlignRight)
+        dl.addWidget(QLabel("Batch:"), 2, 3, alignment=Qt.AlignRight)
         dl.addWidget(self.detect_batch_size_spin, 2, 4)
-        dl.addWidget(self.detect_show_frame_check, 2, 5, 1, 2)
+        dl.addWidget(self.detect_show_frame_check, 2, 5, 1, 2, alignment=Qt.AlignCenter)
         dl.addWidget(QLabel("Pipeline:"), 3, 0)
         dl.addWidget(self.detect_pipeline_combo, 3, 1, 1, 2)
-        dl.addWidget(QLabel("Batch wait s:"), 3, 3)
+        dl.addWidget(QLabel("Batch wait s:"), 3, 3, alignment=Qt.AlignRight)
         dl.addWidget(self.detect_batch_wait_spin, 3, 4)
-        dl.addWidget(QLabel("Workers:"), 3, 5)
+        dl.addWidget(QLabel("Workers:"), 3, 5, alignment=Qt.AlignRight)
         dl.addWidget(self.detect_predict_workers_spin, 3, 6)
         dl.addWidget(self.detect_batch_btn, 4, 0)
         dl.addWidget(self.detect_start_btn, 4, 1)
@@ -11310,27 +11447,54 @@ class MainWindow(QMainWindow):
             )
             return
         for key, value in updates.items():
-            table.at[row_idx, key] = value
+            # The file was already updated through text-preserving csv I/O.
+            # Do not assign back into this short-lived pandas table: pandas
+            # may have inferred either a strict string or numeric dtype, and
+            # the scalar from the UI can legitimately have the other type.
             self.session.metadata[key] = value
             if self.pending_bout_metadata is not None:
                 self.pending_bout_metadata[key] = value
         self.statusBar().showMessage(f"Updated boutlist: {path.name}")
 
     def current_point_boutlist_fields(self) -> dict[str, Any]:
+        scale = self.current_point_scale_value()
         return {
             "analysis_start_frame": self.session.working_analysis_start_frame,
             "analysis_end_frame": self.session.working_analysis_end_frame,
             "capture_frame": self.session.working_capture_frame,
             "nest_x_px": self.session.working_hive_x_px,
             "nest_y_px": self.session.working_hive_y_px,
-            "scale_px_per_cm": self.session.scale_px_per_cm,
+            "scale_px_per_cm": scale,
         }
+
+    def current_point_scale_value(self) -> float | None:
+        editor = getattr(self, "point_scale_edit", None)
+        value = safe_float(editor.text(), math.nan) if editor is not None else safe_float(self.session.scale_px_per_cm, math.nan)
+        if not math.isfinite(value) or value <= 0:
+            return None
+        return round(float(value), 3)
+
+    def commit_point_scale_editor(self, *, note: str) -> bool:
+        scale = self.current_point_scale_value()
+        if scale is None:
+            return False
+        self.point_scale_edit.setValue(scale)
+        old_scale = safe_float(self.session.scale_px_per_cm, math.nan)
+        if math.isfinite(old_scale) and math.isclose(old_scale, scale, rel_tol=0.0, abs_tol=0.0005):
+            return False
+        if not self.prepare_for_annotation_edit():
+            return False
+        self.session.add_command(EditCommand("set_scale", {"scale_px_per_cm": scale}, note=note))
+        self.after_model_changed(note)
+        self.update_point_buttons()
+        return True
 
     def sync_points_to_boutlist(self) -> None:
         path = self.configured_boutlist_path()
         if path is None:
             QMessageBox.information(self, "Boutlist unavailable", "Set an existing default boutlist in Display > Others first.")
             return
+        self.commit_point_scale_editor(note="Sync Scale from Points panel")
         fields = self.current_point_boutlist_fields()
         self.prompt_update_boutlist_fields(
             fields,
@@ -11410,6 +11574,7 @@ class MainWindow(QMainWindow):
                 )
             )
             if incoming["scale_px_per_cm"] is not None and float(incoming["scale_px_per_cm"]) > 0:
+                incoming["scale_px_per_cm"] = round(float(incoming["scale_px_per_cm"]), 3)
                 self.session.add_command(
                     EditCommand(
                         "set_scale",
@@ -12454,12 +12619,41 @@ class MainWindow(QMainWindow):
         df = self.session.working_df
         if df is None or df.empty:
             return {}
+        if REVIEWER_METADATA_COLUMN in df.columns:
+            for raw_value in df[REVIEWER_METADATA_COLUMN].dropna().tolist():
+                text = str(raw_value).strip()
+                if not text:
+                    continue
+                try:
+                    payload = json.loads(text)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                compact: dict[str, Any] = {}
+                for key in REVIEWER_METADATA_KEYS:
+                    value = payload.get(key)
+                    if value is None or str(value).strip() == "":
+                        continue
+                    if key in {"analysis_start_frame", "analysis_end_frame", "capture_frame"}:
+                        parsed = safe_int(value, None)
+                    else:
+                        number = safe_float(value, math.nan)
+                        parsed = float(number) if math.isfinite(number) else None
+                    if parsed is not None:
+                        compact[key] = parsed
+                if "hive_x_px" in compact:
+                    compact["nest_x_px"] = compact.pop("hive_x_px")
+                if "hive_y_px" in compact:
+                    compact["nest_y_px"] = compact.pop("hive_y_px")
+                return compact
         candidates = {
             "analysis_start_frame": ["analysis_start_frame", "start_frame"],
             "analysis_end_frame": ["analysis_end_frame", "end_frame"],
             "capture_frame": ["capture_frame"],
             "nest_x_px": ["nest_x_px", "hive_x_px", "hive_x"],
             "nest_y_px": ["nest_y_px", "hive_y_px", "hive_y"],
+            "scale_px_per_cm": ["scale_px_per_cm"],
         }
         out: dict[str, Any] = {}
         for key, columns in candidates.items():
@@ -12479,6 +12673,64 @@ class MainWindow(QMainWindow):
                     out[key] = int(round(value)) if math.isclose(value, round(value), abs_tol=1e-9) else float(value)
                     break
         return out
+
+    @staticmethod
+    def essential_metadata_from_mapping(metadata: dict[str, Any] | None) -> dict[str, Any]:
+        source = dict(metadata or {})
+        return {
+            key: value
+            for key, value in {
+                "analysis_start_frame": source.get("analysis_start_frame"),
+                "analysis_end_frame": source.get("analysis_end_frame"),
+                "capture_frame": source.get("capture_frame"),
+                "nest_x_px": source.get("nest_x_px", source.get("hive_x_px")),
+                "nest_y_px": source.get("nest_y_px", source.get("hive_y_px")),
+                "scale_px_per_cm": source.get("scale_px_per_cm"),
+            }.items()
+            if value is not None and str(value).strip() != ""
+        }
+
+    def compact_session_metadata(self) -> dict[str, Any]:
+        values: dict[str, Any] = {
+            "analysis_start_frame": self.session.working_analysis_start_frame,
+            "analysis_end_frame": self.session.working_analysis_end_frame,
+            "capture_frame": self.session.working_capture_frame,
+            "hive_x_px": self.session.working_hive_x_px,
+            "hive_y_px": self.session.working_hive_y_px,
+            "scale_px_per_cm": self.session.scale_px_per_cm,
+        }
+        payload: dict[str, Any] = {}
+        for key, value in values.items():
+            if value is None:
+                continue
+            if key in {"analysis_start_frame", "analysis_end_frame", "capture_frame"}:
+                parsed = safe_int(value, None)
+            else:
+                number = safe_float(value, math.nan)
+                parsed = float(number) if math.isfinite(number) else None
+            if parsed is not None:
+                payload[key] = parsed
+        return payload
+
+    def sync_compact_session_metadata_for_save(self) -> None:
+        if self.session.working_df is None or self.session.working_df.empty:
+            return
+        payload_text = json.dumps(
+            self.compact_session_metadata(),
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
+        out = self.session.working_df.copy()
+        if REVIEWER_METADATA_COLUMN in out.columns:
+            out = out.drop(columns=[REVIEWER_METADATA_COLUMN])
+        out[REVIEWER_METADATA_COLUMN] = ""
+        out.at[out.index[0], REVIEWER_METADATA_COLUMN] = payload_text
+        self.session.working_df = out
+        self.session.original_columns = [
+            col for col in self.session.original_columns
+            if str(col) != REVIEWER_METADATA_COLUMN
+        ]
+        self.session.original_columns.append(REVIEWER_METADATA_COLUMN)
 
     def resolve_metadata_conflicts(self, csv_meta: dict[str, Any], override: dict[str, Any] | None) -> dict[str, Any]:
         resolved = dict(csv_meta)
@@ -12513,6 +12765,7 @@ class MainWindow(QMainWindow):
         try:
             self.clear_cross_file_undo_history()
             self.session.load_csv(path)
+            self.load_prior_history_from_log(path)
             self._persisted_manual_ignored_frames = (
                 self.read_persisted_manual_ignored_frames()
             )
@@ -12521,7 +12774,10 @@ class MainWindow(QMainWindow):
             )
             self.last_export_path = None
             csv_meta = self.infer_unique_metadata_from_loaded_csv()
-            resolved_meta = self.resolve_metadata_conflicts(csv_meta, metadata_override)
+            bout_meta = self.essential_metadata_from_mapping(
+                metadata_override if metadata_override is not None else self.session.metadata
+            )
+            resolved_meta = self.resolve_metadata_conflicts(csv_meta, bout_meta)
             if resolved_meta:
                 self.session.metadata.update(resolved_meta)
                 self.session._load_metadata_values()
@@ -12548,6 +12804,7 @@ class MainWindow(QMainWindow):
                 self.manual_metadata = dict(self.session.metadata)
             self.load_camera_motion_from_working_df()
             self.set_manual_metadata_controls(self.manual_metadata)
+            self.update_history_table()
             self.clear_selection()
             self.persistent_trails_text_changed(None)
             video_path = self.session.resolve_video_path_from_metadata()
@@ -12660,6 +12917,22 @@ class MainWindow(QMainWindow):
         else:
             self.refresh_display()
 
+    def camera_motion_enable_changed(self, _state: int) -> None:
+        if getattr(self, "_loading_camera_settings", False):
+            return
+        self.camera_settings_changed(recompute=False)
+        if self.camera_motion_keyframes:
+            self.mark_camera_motion_modified("Camera compensation enabled state changed")
+
+    def mark_camera_motion_modified(self, reason: str = "Camera anchors changed") -> None:
+        """Mark camera data dirty without rewriting the full annotation table."""
+        if self.session.working_df is None or self.session.working_df.empty:
+            return
+        self.session.dirty = True
+        self.update_window_title()
+        self.statusBar().showMessage(f"{reason}. Save the CSV to persist it.", 4000)
+        QTimer.singleShot(400, lambda: self.schedule_recovery_snapshot("camera-changed"))
+
     def camera_anchor_colors(self) -> list[tuple[int, int, int]]:
         return [
             (0, 255, 255),
@@ -12704,6 +12977,8 @@ class MainWindow(QMainWindow):
         self.sync_camera_motion_controls()
         self.save_camera_settings()
         self.recompute_camera_motion_from_keyframes(refresh=True)
+        if self.camera_motion_keyframes:
+            self.mark_camera_motion_modified("Camera anchor count changed")
 
     def set_active_camera_anchor_from_ui(self, text: str) -> None:
         value = str(text or "").strip()
@@ -12738,9 +13013,7 @@ class MainWindow(QMainWindow):
         enabled = bool(self.camera_motion_enable_check.isChecked())
         for widget in [
             self.camera_motion_clear_frame_btn,
-            self.camera_motion_clear_all_btn,
             self.camera_motion_auto_btn,
-            self.camera_motion_apply_btn,
             self.camera_motion_threshold_spin,
             self.camera_motion_hud_scale_spin,
             self.camera_anchor_count_combo,
@@ -12749,6 +13022,9 @@ class MainWindow(QMainWindow):
             self.camera_anchor_lock_check,
         ]:
             widget.setEnabled(enabled)
+        self.camera_motion_clear_all_btn.setEnabled(
+            bool(self.camera_motion_keyframes or self.camera_motion_by_frame)
+        )
         if not enabled:
             self.clear_camera_anchor_selection(refresh=False)
         locked = enabled and hasattr(self, "camera_anchor_lock_check") and self.camera_anchor_lock_check.isChecked()
@@ -13045,6 +13321,42 @@ class MainWindow(QMainWindow):
         anchor_cols = []
         for idx in range(8):
             anchor_cols.extend([f"camera_anchor{idx + 1}_x", f"camera_anchor{idx + 1}_y"])
+        compact_keyframes_col = "camera_anchor_keyframes"
+        stored_enabled: bool | None = None
+        if compact_keyframes_col in df.columns:
+            for raw_value in df[compact_keyframes_col].dropna().tolist():
+                text = str(raw_value).strip()
+                if not text:
+                    continue
+                try:
+                    payload = json.loads(text)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                if "keyframes" in payload:
+                    stored_enabled = bool(payload.get("enabled", True))
+                    keyframe_payload = payload.get("keyframes", {})
+                else:
+                    # Legacy compact format was the frame mapping itself.
+                    keyframe_payload = payload
+                if not isinstance(keyframe_payload, dict):
+                    continue
+                for raw_frame, raw_points in keyframe_payload.items():
+                    frame_id = safe_int(raw_frame, None)
+                    if frame_id is None or not isinstance(raw_points, list):
+                        continue
+                    points: list[tuple[int, int]] = []
+                    for raw_point in raw_points[:8]:
+                        if not isinstance(raw_point, (list, tuple)) or len(raw_point) < 2:
+                            continue
+                        x = safe_float(raw_point[0], math.nan)
+                        y = safe_float(raw_point[1], math.nan)
+                        if math.isfinite(x) and math.isfinite(y):
+                            points.append((int(round(x)), int(round(y))))
+                    if points:
+                        self.camera_motion_keyframes[int(frame_id)] = points
+                break
         for frame, block in df.assign(_frame_num=frame_col).dropna(subset=["_frame_num"]).groupby("_frame_num", dropna=False):
             row = block.iloc[0]
             fid = int(round(float(frame)))
@@ -13052,8 +13364,8 @@ class MainWindow(QMainWindow):
             dy = int(round(safe_float(row.get("camera_motion_dy"), 0.0)))
             motion = {
                 "active": False,
-                "dx": 0,
-                "dy": 0,
+                "dx": dx,
+                "dy": dy,
                 "source": "csv",
                 "model": str(row.get("camera_motion_model", "translation") or "translation"),
             }
@@ -13061,6 +13373,15 @@ class MainWindow(QMainWindow):
                 values = [safe_float(row.get(col), math.nan) for col in h_cols]
                 if all(math.isfinite(v) for v in values):
                     motion["homography"] = np.array(values, dtype=float).reshape(3, 3).tolist()
+            else:
+                # Minimal CSVs persist absolute translation directly. Keep it
+                # usable for expanded-canvas placement without treating the
+                # accumulated offset as an active HUD movement segment.
+                motion["homography"] = [
+                    [1.0, 0.0, float(dx)],
+                    [0.0, 1.0, float(dy)],
+                    [0.0, 0.0, 1.0],
+                ]
             self.camera_motion_by_frame[fid] = motion
             if keyframe_col in block.columns and any(bool(safe_int(v, 0) or 0) for v in block[keyframe_col].tolist()):
                 krow = block.loc[pd.to_numeric(block[keyframe_col], errors="coerce").fillna(0).astype(float) > 0].iloc[0]
@@ -13084,6 +13405,14 @@ class MainWindow(QMainWindow):
             for frame in list(self.camera_motion_keyframes):
                 self.camera_motion_keyframes[frame] = self.normalise_camera_points(self.camera_motion_keyframes[frame])
             self.recompute_camera_motion_from_keyframes(refresh=False)
+        if self.camera_motion_by_frame or self.camera_motion_keyframes:
+            if hasattr(self, "camera_motion_enable_check"):
+                self.set_widget_value_quietly(
+                    self.camera_motion_enable_check,
+                    True if stored_enabled is None else stored_enabled,
+                )
+                self.save_camera_settings()
+            self.sync_camera_motion_controls()
         if hasattr(self, "camera_motion_status_label"):
             self.camera_motion_status_label.setText(f"Loaded camera motion columns for {len(self.camera_motion_by_frame)} frame(s).")
         self.update_camera_motion_table()
@@ -13149,6 +13478,7 @@ class MainWindow(QMainWindow):
         self.camera_motion_keyframes[frame] = points
         self.add_history_event("camera_anchor", f"Set Anchor {idx + 1} at ({new_point[0]}, {new_point[1]})", ids=f"Anchor {idx + 1}", frames=str(frame), kind="camera")
         self.recompute_camera_motion_from_keyframes(refresh=True)
+        self.mark_camera_motion_modified("Camera anchor changed")
         self.statusBar().showMessage(f"Camera anchor {idx + 1} set at frame {frame}: x={points[idx][0]}, y={points[idx][1]}.")
 
     def add_camera_motion_keyframe(self) -> None:
@@ -13172,6 +13502,7 @@ class MainWindow(QMainWindow):
         self.camera_motion_keyframes[frame] = list(points)
         self.add_history_event("camera_keyframe", f"Add camera keyframe copied from {source_frame if source_frame is not None else 'defaults'}", ids=", ".join(f"Anchor {i + 1}" for i in range(len(points))), frames=str(frame), kind="camera")
         self.recompute_camera_motion_from_keyframes(refresh=True)
+        self.mark_camera_motion_modified("Camera keyframe added")
         if source_frame is None:
             self.statusBar().showMessage(f"Added camera keyframe at frame {frame} using default anchor positions.")
         else:
@@ -13192,17 +13523,19 @@ class MainWindow(QMainWindow):
             del self.camera_motion_keyframes[frame]
             self.add_history_event("camera_keyframe", "Delete camera keyframe", frames=str(frame), kind="camera")
             self.recompute_camera_motion_from_keyframes(refresh=True)
+            self.mark_camera_motion_modified("Camera keyframe deleted")
             self.statusBar().showMessage(f"Cleared camera-motion keyframe at frame {frame}.")
 
     def clear_camera_motion_all(self) -> None:
-        if hasattr(self, "camera_motion_enable_check") and not self.camera_motion_enable_check.isChecked():
-            return
         if self.camera_motion_keyframes or self.camera_motion_by_frame:
             self.push_camera_undo()
             old_frames = sorted(int(value) for value in self.camera_motion_keyframes)
             self.add_history_event("camera_clear", "Clear all camera keyframes", ids=", ".join(f"Anchor {i + 1}" for i in range(int(self.camera_anchor_count))), frames=ranges_to_text(contiguous_ranges(old_frames)), kind="camera")
         self.camera_motion_keyframes = {}
         self.camera_motion_by_frame = {}
+        self.remove_camera_motion_columns_from_session()
+        self.mark_camera_motion_modified("Camera motion cleared")
+        self.sync_camera_motion_controls()
         self.update_camera_motion_table()
         self.update_slider_marks()
         self.refresh_display()
@@ -13647,6 +13980,7 @@ class MainWindow(QMainWindow):
                 points[anchor_idx] = (int(pair[0]), int(pair[1]))
                 self.camera_motion_keyframes[old_frame] = points
         self.recompute_camera_motion_from_keyframes(refresh=True)
+        self.mark_camera_motion_modified("Camera table changed")
 
     def auto_prefill_camera_motion_from_video(self) -> None:
         if hasattr(self, "camera_motion_enable_check") and not self.camera_motion_enable_check.isChecked():
@@ -13718,39 +14052,60 @@ class MainWindow(QMainWindow):
                 self.add_history_event("camera_estimate", f"Estimate {len(keyframes)} camera keyframes", ids=", ".join(f"Anchor {i + 1}" for i in range(int(self.camera_anchor_count))), frames=ranges_to_text(contiguous_ranges(sorted(int(value) for value in keyframes))), kind="camera")
             self.camera_motion_keyframes = keyframes
             self.recompute_camera_motion_from_keyframes(refresh=True)
-            self.statusBar().showMessage(f"Estimated {len(keyframes)} camera keyframe(s). Use Write CSV to save motion columns.")
+            self.mark_camera_motion_modified("Estimated camera keyframes")
+            self.statusBar().showMessage(f"Estimated {len(keyframes)} camera keyframe(s). Save the CSV to persist them.")
         finally:
             cap.release()
             self.end_loading()
 
-    def apply_camera_motion_columns_to_csv(self) -> None:
-        if hasattr(self, "camera_motion_enable_check") and not self.camera_motion_enable_check.isChecked():
-            QMessageBox.information(self, "Camera disabled", "Enable camera compensation before writing camera-motion columns.")
-            return
-        if not self.camera_motion_by_frame and self.camera_motion_keyframes:
+    @staticmethod
+    def camera_csv_column_names(df: pd.DataFrame) -> list[str]:
+        return [
+            str(col)
+            for col in df.columns
+            if str(col).startswith("camera_motion_") or str(col).startswith("camera_anchor")
+        ]
+
+    def remove_camera_motion_columns_from_session(self) -> None:
+        for name in ("working_df", "base_df"):
+            frame_df = getattr(self.session, name, None)
+            if frame_df is None:
+                continue
+            columns = self.camera_csv_column_names(frame_df)
+            if columns:
+                setattr(self.session, name, frame_df.drop(columns=columns))
+        self.session.original_columns = [
+            col
+            for col in self.session.original_columns
+            if not str(col).startswith("camera_motion_") and not str(col).startswith("camera_anchor")
+        ]
+
+    def sync_camera_motion_columns_for_save(self) -> None:
+        if self.camera_motion_keyframes:
             self.recompute_camera_motion_from_keyframes(refresh=False)
-        if not self.camera_motion_by_frame:
-            QMessageBox.information(self, "No camera motion", "Create keyframes or run Estimate first.")
-            return
-        if self.session.working_df.empty:
-            QMessageBox.information(self, "No annotation CSV", "Open or create an annotation table before writing camera-motion columns.")
-            return
-        self.push_camera_undo()
-        self.add_history_event("camera_apply", "Apply camera motion columns to CSV", ids=", ".join(f"Anchor {i + 1}" for i in range(int(self.camera_anchor_count))), frames=ranges_to_text(contiguous_ranges(sorted(int(value) for value in self.camera_motion_keyframes))), kind="camera")
-        self.begin_loading("Applying camera motion to CSV...")
-        try:
-            self._apply_camera_motion_columns_to_csv_impl()
-        except Exception as exc:
-            QMessageBox.critical(self, "Apply camera motion failed", str(exc))
-            return
-        finally:
-            self.end_loading()
-        QMessageBox.information(self, "Camera motion applied", "Camera-motion columns were written to the working CSV table. Save the CSV to persist them.")
+        if self.camera_motion_keyframes:
+            self._apply_camera_motion_columns_to_csv_impl(refresh=False)
+        else:
+            self.remove_camera_motion_columns_from_session()
 
-    def _apply_camera_motion_columns_to_csv_impl(self) -> None:
+    def _apply_camera_motion_columns_to_csv_impl(self, *, refresh: bool = True) -> None:
 
-        h_cols = [f"camera_motion_h{r}{c}" for r in range(3) for c in range(3)]
-        anchor_cols = [name for idx in range(8) for name in (f"camera_anchor{idx + 1}_x", f"camera_anchor{idx + 1}_y")]
+        reference_points = self.camera_reference_points()
+        compact_keyframes = {
+            str(int(frame)): [
+                [int(round(x)), int(round(y))]
+                for x, y in self.normalise_camera_points(points)[:8]
+            ]
+            for frame, points in sorted(self.camera_motion_keyframes.items())
+        }
+        compact_payload = {
+            "enabled": bool(
+                hasattr(self, "camera_motion_enable_check")
+                and self.camera_motion_enable_check.isChecked()
+            ),
+            "keyframes": compact_keyframes,
+        }
+        compact_keyframes_text = json.dumps(compact_payload, ensure_ascii=True, separators=(",", ":"))
 
         def frame_motion(frame_value: Any) -> dict[str, Any]:
             frame = safe_int(frame_value, None)
@@ -13761,6 +14116,16 @@ class MainWindow(QMainWindow):
                 motion = self.camera_motion_for_frame(int(frame))
             dx = int(round(safe_float(motion.get("dx"), 0.0)))
             dy = int(round(safe_float(motion.get("dy"), 0.0)))
+            if frame is not None and reference_points is not None and self.camera_motion_keyframes:
+                current_points = self.interpolated_camera_anchors(int(frame))
+                if current_points:
+                    count = min(len(current_points), len(reference_points))
+                    if count > 0:
+                        current = np.asarray(current_points[:count], dtype=np.float64)
+                        reference = np.asarray(reference_points[:count], dtype=np.float64)
+                        absolute_delta = np.mean(current - reference, axis=0)
+                        dx = int(round(float(absolute_delta[0])))
+                        dy = int(round(float(absolute_delta[1])))
             matrix = np.array(motion.get("homography", np.eye(3, dtype=float)), dtype=float)
             if matrix.shape != (3, 3) or not np.isfinite(matrix).all():
                 matrix = np.eye(3, dtype=float)
@@ -13773,44 +14138,37 @@ class MainWindow(QMainWindow):
 
         def apply_to(df: pd.DataFrame) -> pd.DataFrame:
             out = df.copy()
+            stale_columns = self.camera_csv_column_names(out)
+            if stale_columns:
+                out = out.drop(columns=stale_columns)
             frames = pd.to_numeric(out.get("frame"), errors="coerce").round().astype("Int64")
             motions = [frame_motion(f) if pd.notna(f) else frame_motion(None) for f in frames]
             out["camera_motion_dx"] = [int(m.get("dx", 0)) for m in motions]
             out["camera_motion_dy"] = [int(m.get("dy", 0)) for m in motions]
-            out["camera_motion_model"] = [m.get("model", "translation") for m in motions]
-            matrices = [np.array(m.get("homography", np.eye(3, dtype=float)), dtype=float).reshape(3, 3) for m in motions]
-            for idx, col in enumerate(h_cols):
-                r, c = divmod(idx, 3)
-                out[col] = [float(matrix[r, c]) for matrix in matrices]
-            keyframe_frames = set(int(frame) for frame in self.camera_motion_keyframes)
-            out["camera_motion_keyframe"] = [int(pd.notna(f) and int(f) in keyframe_frames) for f in frames]
-            out["camera_anchor_count"] = int(self.camera_anchor_count)
-            for col in anchor_cols:
-                out[col] = np.nan
-            if keyframe_frames:
-                for row_idx, f in enumerate(frames):
-                    if pd.isna(f) or int(f) not in keyframe_frames:
-                        continue
-                    points = self.normalise_camera_points(self.camera_motion_keyframes[int(f)])
-                    for anchor_idx, (x, y) in enumerate(points[:8]):
-                        out.iat[row_idx, out.columns.get_loc(f"camera_anchor{anchor_idx + 1}_x")] = int(x)
-                        out.iat[row_idx, out.columns.get_loc(f"camera_anchor{anchor_idx + 1}_y")] = int(y)
+            if compact_keyframes:
+                out["camera_anchor_keyframes"] = ""
+                if len(out.index) > 0:
+                    out.at[out.index[0], "camera_anchor_keyframes"] = compact_keyframes_text
             return out
 
         self.session.working_df = apply_to(self.session.working_df)
         if not self.session.base_df.empty and "frame" in self.session.base_df.columns:
             self.session.base_df = apply_to(self.session.base_df)
-        for frame_df in [self.session.working_df, self.session.base_df]:
-            if "camera_motion_active" in frame_df.columns:
-                frame_df.drop(columns=["camera_motion_active"], inplace=True)
-        self.session.original_columns = [col for col in self.session.original_columns if col != "camera_motion_active"]
-        for col in ["camera_motion_dx", "camera_motion_dy", "camera_motion_model", *h_cols, "camera_motion_keyframe", "camera_anchor_count", *anchor_cols]:
+        self.session.original_columns = [
+            col for col in self.session.original_columns
+            if not str(col).startswith("camera_motion_") and not str(col).startswith("camera_anchor")
+        ]
+        saved_columns = ["camera_motion_dx", "camera_motion_dy"]
+        if compact_keyframes:
+            saved_columns.append("camera_anchor_keyframes")
+        for col in saved_columns:
             if col not in self.session.original_columns:
                 self.session.original_columns.append(col)
         self.session.dirty = True
         self.update_window_title()
-        self.refresh_display()
-        self.statusBar().showMessage("Camera-motion columns written to the working CSV table.")
+        if refresh:
+            self.refresh_display()
+            self.statusBar().showMessage("Camera-motion columns written to the working CSV table.")
 
     def current_manual_alignment(self) -> ManualAlignment:
         return ManualAlignment(
@@ -26070,12 +26428,13 @@ class MainWindow(QMainWindow):
         self.update_point_buttons()
 
     def apply_point_scale(self) -> None:
-        scale = safe_float(self.point_scale_edit.text(), math.nan)
-        if not math.isfinite(scale) or scale <= 0:
+        scale = self.current_point_scale_value()
+        if scale is None:
             QMessageBox.warning(self, "Invalid scale", "Scale must be a positive number in pixels per centimetre.")
             return
+        self.point_scale_edit.setValue(scale)
         self.confirm_and_apply(
-            EditCommand("set_scale", {"scale_px_per_cm": float(scale)}, note="Set display scale"),
+            EditCommand("set_scale", {"scale_px_per_cm": scale}, note="Set display scale"),
             preview_override=f"Set scale to {scale:g} px/cm.",
         )
 
@@ -27570,6 +27929,7 @@ class MainWindow(QMainWindow):
             candidate = item.data(TABLE_ROW_PAYLOAD_ROLE) if item is not None else None
             if (
                 isinstance(candidate, dict)
+                and not bool(candidate.get("readonly", False))
                 and bool(candidate.get("undone", False)) == bool(redo)
             ):
                 payload = candidate
@@ -27584,14 +27944,16 @@ class MainWindow(QMainWindow):
             selected = [
                 entry
                 for entry in rows
-                if bool(entry.get("undone", False))
+                if not bool(entry.get("readonly", False))
+                and bool(entry.get("undone", False))
                 and int(entry.get("_default_rank", -1)) >= int(target_rank)
             ]
         else:
             selected = [
                 entry
                 for entry in rows
-                if not bool(entry.get("undone", False))
+                if not bool(entry.get("readonly", False))
+                and not bool(entry.get("undone", False))
                 and int(entry.get("_default_rank", 10**9)) <= int(target_rank)
             ]
         return max(
@@ -27857,8 +28219,13 @@ class MainWindow(QMainWindow):
             return
         self.remember_dir("paths/last_save_dir", out_path)
         try:
+            self.sync_camera_motion_columns_for_save()
+            self.sync_compact_session_metadata_for_save()
             self.sync_persisted_manual_binding_state()
-            csv_out, log_out, patch_out = self.session.save_edited_as(out_path)
+            csv_out, log_out, patch_out = self.session.save_edited_as(
+                out_path,
+                history_entries=self.history_entries_for_log(),
+            )
             msg = f"Saved:\n{csv_out}\n{log_out}"
             if patch_out:
                 msg += f"\n{patch_out}"

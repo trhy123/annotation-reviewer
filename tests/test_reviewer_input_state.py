@@ -1,22 +1,25 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QTableWidgetSelectionRange
+from PySide6.QtWidgets import QApplication, QMessageBox, QTableWidgetSelectionRange
 
 from manual_binding_model import (
     PERSISTED_MANUAL_ONLY_COLUMN,
     decode_reviewed_frame_ranges,
 )
 from reviewer_core import EditCommand
-from visualize_annotation_reviewer import MainWindow
+from visualize_annotation_reviewer import MainWindow, TABLE_ROW_PAYLOAD_ROLE
 
 
 class ReviewerInputStateTests(unittest.TestCase):
@@ -31,6 +34,12 @@ class ReviewerInputStateTests(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
+        # Unit tests intentionally mutate session data. Never let the normal
+        # save/recovery prompts turn headless teardown into a modal wait.
+        self.window.session.dirty = False
+        self.window._recovery_enabled = False
+        self.window.recovery_timer.stop()
+        self.window.recovery_debounce_timer.stop()
         self.window.close()
         self.app.processEvents()
 
@@ -790,6 +799,242 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.assertIsNone(self.window.manual_bundle)
         self.assertTrue(self.window.manual_match_df.empty)
         self.assertFalse(self.window.manual_binding_model.view_snapshot.frames)
+
+    def test_scale_editor_preserves_high_precision_decimal_text(self) -> None:
+        value = "50.123456789012"
+        self.window.point_scale_edit.setText(value)
+
+        self.assertTrue(self.window.point_scale_edit.hasAcceptableInput())
+        self.assertAlmostEqual(self.window.point_scale_edit.value(), float(value), places=12)
+
+        self.window.point_scale_edit.editingFinished.emit()
+
+        self.assertEqual(self.window.point_scale_edit.text(), "50.123")
+        self.assertEqual(self.window.current_point_boutlist_fields()["scale_px_per_cm"], 50.123)
+
+    def test_scale_editor_rounds_and_strips_trailing_zeroes(self) -> None:
+        self.window.point_scale_edit.setText("27.46750000000000")
+
+        self.window.point_scale_edit.editingFinished.emit()
+
+        self.assertEqual(self.window.point_scale_edit.text(), "27.468")
+        self.window.point_scale_edit.setText("27.40000000000000")
+        self.window.point_scale_edit.editingFinished.emit()
+        self.assertEqual(self.window.point_scale_edit.text(), "27.4")
+
+    def test_zero_scale_updates_string_boutlist_without_dtype_assignment(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "boutlist.csv"
+            path.write_text("bout_id,scale_px_per_cm\nexample,\n", encoding="utf-8-sig")
+            self.window.configured_boutlist_path = lambda: path
+            self.window.locate_current_boutlist_row = lambda _table: 0
+            with patch(
+                "visualize_annotation_reviewer.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ):
+                self.window.prompt_update_boutlist_fields(
+                    {"scale_px_per_cm": 0.0},
+                    reason="Scale test",
+                )
+
+            saved = path.read_text(encoding="utf-8-sig")
+            self.assertIn("example,0", saved)
+            self.assertEqual(self.window.session.metadata["scale_px_per_cm"], 0.0)
+
+    def test_compact_session_metadata_is_stored_once_and_restored(self) -> None:
+        source = pd.DataFrame(
+            {
+                "frame": [1, 2],
+                "track_id": [1, 1],
+                "class": ["bee", "bee"],
+            }
+        )
+        self.window.session.working_df = source.copy()
+        self.window.session.original_columns = list(source.columns)
+        self.window.session.working_analysis_start_frame = 11
+        self.window.session.working_analysis_end_frame = 91
+        self.window.session.working_capture_frame = 37
+        self.window.session.working_hive_x_px = 123.0
+        self.window.session.working_hive_y_px = 456.0
+        self.window.session.scale_px_per_cm = 50.123456789012
+
+        self.window.sync_compact_session_metadata_for_save()
+
+        saved = self.window.session.working_df
+        self.assertEqual(saved.columns[-1], "annotation_reviewer_metadata")
+        self.assertEqual(saved.loc[1, "annotation_reviewer_metadata"], "")
+        payload = json.loads(saved.loc[0, "annotation_reviewer_metadata"])
+        self.assertEqual(payload["analysis_start_frame"], 11)
+        self.assertEqual(payload["analysis_end_frame"], 91)
+        self.assertEqual(payload["capture_frame"], 37)
+        self.assertEqual(payload["hive_x_px"], 123.0)
+        self.assertEqual(payload["hive_y_px"], 456.0)
+        self.assertAlmostEqual(payload["scale_px_per_cm"], 50.123456789012)
+        restored = self.window.infer_unique_metadata_from_loaded_csv()
+        self.assertEqual(restored["analysis_start_frame"], 11)
+        self.assertEqual(restored["analysis_end_frame"], 91)
+        self.assertEqual(restored["capture_frame"], 37)
+        self.assertEqual(restored["nest_x_px"], 123.0)
+        self.assertEqual(restored["nest_y_px"], 456.0)
+        self.assertAlmostEqual(restored["scale_px_per_cm"], 50.123456789012)
+
+    def test_camera_keyframes_are_serialized_minimally_and_restored(self) -> None:
+        source = pd.DataFrame(
+            {
+                "frame": [1, 1, 2, 3],
+                "track_id": [1, 2, 1, 1],
+                "class": ["bee", "bee", "bee", "bee"],
+                "camera_motion_h00": [1.0, 1.0, 1.0, 1.0],
+                "camera_anchor8_x": [999.0, 999.0, 999.0, 999.0],
+            }
+        )
+        self.window.session.working_df = source.copy()
+        self.window.session.base_df = source.copy()
+        self.window.session.original_columns = list(source.columns)
+        self.window.set_widget_value_quietly(self.window.camera_motion_enable_check, True)
+        self.window.camera_anchor_count = 1
+        # Frame 9 intentionally has no annotation row; compact metadata must
+        # still retain that anchor keyframe.
+        self.window.camera_motion_keyframes = {1: [(10, 20)], 3: [(14, 26)], 9: [(20, 32)]}
+        self.window.refresh_display = lambda: None
+
+        self.window.sync_camera_motion_columns_for_save()
+
+        saved = self.window.session.working_df
+        self.assertEqual(saved["camera_motion_dx"].tolist(), [0, 0, 2, 4])
+        self.assertEqual(saved["camera_motion_dy"].tolist(), [0, 0, 3, 6])
+        compact = json.loads(saved.loc[0, "camera_anchor_keyframes"])
+        self.assertEqual(
+            compact,
+            {
+                "enabled": True,
+                "keyframes": {
+                    "1": [[10, 20]],
+                    "3": [[14, 26]],
+                    "9": [[20, 32]],
+                },
+            },
+        )
+        self.assertEqual(saved.loc[1:, "camera_anchor_keyframes"].tolist(), ["", "", ""])
+        self.assertNotIn("camera_motion_keyframe", saved.columns)
+        self.assertNotIn("camera_anchor1_x", saved.columns)
+        self.assertNotIn("camera_motion_h00", saved.columns)
+        self.assertNotIn("camera_anchor8_x", saved.columns)
+
+        self.window.camera_motion_keyframes = {}
+        self.window.camera_motion_by_frame = {}
+        self.window.set_widget_value_quietly(self.window.camera_motion_enable_check, False)
+        self.window.load_camera_motion_from_working_df()
+
+        self.assertTrue(self.window.camera_motion_enable_check.isChecked())
+        self.assertEqual(
+            self.window.camera_motion_keyframes,
+            {1: [(10, 20)], 3: [(14, 26)], 9: [(20, 32)]},
+        )
+        self.assertEqual(self.window.camera_motion_table.columnCount(), 3)
+
+    def test_camera_without_anchor_removes_all_camera_columns_before_save(self) -> None:
+        self.window.session.working_df = pd.DataFrame(
+            {
+                "frame": [1],
+                "track_id": [1],
+                "camera_motion_dx": [3],
+                "camera_motion_keyframe": [1],
+                "camera_anchor1_x": [10],
+            }
+        )
+        self.window.session.base_df = self.window.session.working_df.copy()
+        self.window.session.original_columns = list(self.window.session.working_df.columns)
+        self.window.set_widget_value_quietly(self.window.camera_motion_enable_check, False)
+
+        self.window.sync_camera_motion_columns_for_save()
+
+        self.assertEqual(self.window.camera_csv_column_names(self.window.session.working_df), [])
+        self.assertEqual(self.window.camera_csv_column_names(self.window.session.base_df), [])
+        self.assertFalse(any(str(col).startswith("camera_") for col in self.window.session.original_columns))
+
+    def test_disabled_camera_retains_motion_and_persists_enable_state(self) -> None:
+        source = pd.DataFrame({"frame": [1, 2], "track_id": [1, 1]})
+        self.window.session.working_df = source.copy()
+        self.window.session.base_df = source.copy()
+        self.window.session.original_columns = list(source.columns)
+        self.window.camera_anchor_count = 1
+        self.window.camera_motion_keyframes = {1: [(10, 20)], 2: [(13, 24)]}
+        self.window.set_widget_value_quietly(
+            self.window.camera_motion_enable_check,
+            False,
+        )
+
+        self.window.sync_camera_motion_columns_for_save()
+
+        saved = self.window.session.working_df
+        self.assertEqual(saved["camera_motion_dx"].tolist(), [0, 3])
+        self.assertEqual(saved["camera_motion_dy"].tolist(), [0, 4])
+        compact = json.loads(saved.loc[0, "camera_anchor_keyframes"])
+        self.assertFalse(compact["enabled"])
+        self.assertEqual(compact["keyframes"], {"1": [[10, 20]], "2": [[13, 24]]})
+
+        self.window.camera_motion_keyframes = {}
+        self.window.camera_motion_by_frame = {}
+        self.window.set_widget_value_quietly(
+            self.window.camera_motion_enable_check,
+            True,
+        )
+        self.window.load_camera_motion_from_working_df()
+        self.assertFalse(self.window.camera_motion_enable_check.isChecked())
+        self.assertEqual(
+            self.window.camera_motion_keyframes,
+            {1: [(10, 20)], 2: [(13, 24)]},
+        )
+
+    def test_saved_history_log_loads_as_readonly_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            csv_path = Path(temp_dir) / "sample.csv"
+            log_path = Path(temp_dir) / "sample_edit_log.txt"
+            entry = {
+                "time": "20260803_120000",
+                "op": "manual_bind",
+                "ids": "bee-target, 042",
+                "frames": "10-20",
+                "details": "Confirmed one saved binding.",
+                "undone": False,
+            }
+            log_path.write_text(
+                "source=sample.csv\n"
+                "history_count=1\n"
+                f"history_json={json.dumps(entry, separators=(',', ':'))}\n",
+                encoding="utf-8",
+            )
+
+            self.window.load_prior_history_from_log(csv_path)
+            self.window.update_history_table()
+
+            self.assertEqual(len(self.window.prior_history_entries), 1)
+            payload = self.window.history_table.item(0, 0).data(TABLE_ROW_PAYLOAD_ROLE)
+            self.assertTrue(payload["readonly"])
+            self.assertEqual(payload["source"], "prior")
+            self.assertEqual(self.window.history_table.item(0, 2).text(), "manual_bind")
+            self.assertFalse(self.window.history_undo_btn.isEnabled())
+            self.assertFalse(self.window.history_redo_btn.isEnabled())
+
+    def test_camera_translation_columns_load_without_anchor_metadata(self) -> None:
+        self.window.session.working_df = pd.DataFrame(
+            {
+                "frame": [1, 2],
+                "track_id": [1, 1],
+                "camera_motion_dx": [0, 7],
+                "camera_motion_dy": [0, -4],
+                "camera_motion_keyframe": [0, 0],
+            }
+        )
+
+        self.window.load_camera_motion_from_working_df()
+
+        self.assertEqual(self.window.camera_motion_by_frame[2]["dx"], 7)
+        self.assertEqual(self.window.camera_motion_by_frame[2]["dy"], -4)
+        matrix = self.window.camera_motion_by_frame[2]["homography"]
+        self.assertEqual(matrix[0][2], 7.0)
+        self.assertEqual(matrix[1][2], -4.0)
 
 
 if __name__ == "__main__":

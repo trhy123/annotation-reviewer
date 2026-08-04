@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 import time
@@ -1376,7 +1377,12 @@ class AnnotationSession:
         csv_out = out_dir / f"{self.csv_path.stem}_edited_{stamp}.csv"
         return self.save_edited_as(csv_out)
 
-    def save_edited_as(self, csv_out: str | Path) -> tuple[Path, Path, Path | None]:
+    def save_edited_as(
+        self,
+        csv_out: str | Path,
+        *,
+        history_entries: list[dict[str, Any]] | None = None,
+    ) -> tuple[Path, Path, Path | None]:
         csv_out = Path(csv_out)
         out_dir = csv_out.parent
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1394,14 +1400,37 @@ class AnnotationSession:
         with log_out.open("w", encoding="utf-8") as fh:
             fh.write(f"source_csv={self.csv_path}\n")
             fh.write(f"edited_csv={csv_out}\n")
-            fh.write(f"command_count={len(self.commands)}\n")
-            fh.write(f"analysis_start_frame={self.working_analysis_start_frame}\n")
-            fh.write(f"analysis_end_frame={self.working_analysis_end_frame}\n\n")
-            fh.write(f"capture_frame={self.working_capture_frame}\n")
-            fh.write(f"hive_x_px={self.working_hive_x_px}\n")
-            fh.write(f"hive_y_px={self.working_hive_y_px}\n\n")
-            for idx, command in enumerate(self.commands, 1):
-                fh.write(f"{idx}. {command.describe()}\n")
+            if history_entries is None:
+                entries = [
+                    {
+                        "time": str(command.created_at),
+                        "op": str(command.op),
+                        "ids": "",
+                        "frames": "",
+                        "details": command.describe(),
+                        "undone": False,
+                    }
+                    for command in self.commands
+                ]
+            else:
+                entries = [dict(entry) for entry in history_entries]
+            fh.write(f"history_count={len(entries)}\n")
+            for entry in entries:
+                serializable = {
+                    str(key): value
+                    for key, value in entry.items()
+                    if key in {"time", "op", "ids", "frames", "details", "undone"}
+                }
+                fh.write(
+                    "history_json="
+                    + json.dumps(
+                        serializable,
+                        ensure_ascii=True,
+                        separators=(",", ":"),
+                        default=str,
+                    )
+                    + "\n"
+                )
         if self._analysis_window_changed():
             patch_out = out_dir / f"boutlist_patch_{stamp}.csv"
             patch = pd.DataFrame(
