@@ -610,6 +610,12 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.match_bind_range_edit.setText("1")
 
         self.window.update_match_binding_action_state()
+        self.assertFalse(self.window.bind_frame_btn.isEnabled())
+
+        self.window.manual_bundle = SimpleNamespace(tracks=[], raw_df=pd.DataFrame())
+        self.window.manual_match_enabled = True
+        self.window.manual_match_preview_active = True
+        self.window.update_match_binding_action_state()
 
         self.assertTrue(self.window.bind_frame_btn.isEnabled())
         self.assertTrue(self.window.reject_manual_btn.isEnabled())
@@ -1578,6 +1584,40 @@ class ReviewerInputStateTests(unittest.TestCase):
             self.window.update_manual_binding_table(force_rebuild=True)
 
         self.assertEqual(build_rows.call_count, 2)
+
+    def test_delayed_mpv_update_commits_without_forcing_pause(self) -> None:
+        pause_calls: list[bool] = []
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace(
+            set_paused=lambda paused: pause_calls.append(bool(paused))
+        )
+        self.window.timer.stop()
+
+        with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "mpv_gl_frame_from_time", return_value=2),
+            patch.object(self.window, "commit_mpv_gl_frame") as commit_frame,
+        ):
+            self.window.handle_mpv_gl_frame_ready()
+
+        self.assertEqual(pause_calls, [])
+        commit_frame.assert_called_once_with(
+            2,
+            update_panels=False,
+            source="playback",
+        )
+
+    def test_stale_binding_selection_callback_is_discarded_after_refresh(self) -> None:
+        self.window._binding_context_generation = 7
+        with patch.object(
+            self.window,
+            "manual_binding_selection_changed",
+        ) as selection_changed:
+            self.window.dispatch_manual_binding_selection_changed(6)
+            selection_changed.assert_not_called()
+
+            self.window.dispatch_manual_binding_selection_changed(7)
+            selection_changed.assert_called_once_with()
 
     def test_unbind_confirms_unreviewed_manual_only_frame(self) -> None:
         work = self.window.manual_binding_model.ensure_working_columns(

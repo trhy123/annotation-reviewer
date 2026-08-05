@@ -2610,7 +2610,14 @@ class ZoomVideoCanvas(QOpenGLWidget):
 
     def class_qcolor(self, item: dict[str, Any]) -> QColor:
         cls = str(item.get("class", "")).strip().lower()
-        if bool(item.get("merge_final_preview", False) or item.get("_bind_derived", False)):
+        manual_status = str(item.get("manual_match_status", "")).strip().lower()
+        binding_state = str(item.get("manual_binding_state", "")).strip().lower()
+        if bool(
+            item.get("merge_final_preview", False)
+            or item.get("_bind_derived", False)
+            or binding_state == "final"
+            or manual_status == "matched_final"
+        ):
             return QColor(255, 220, 0) if cls == "hornet" else QColor(35, 210, 80)
         detected = safe_int(item.get("detected"), 0) or 0
         source_text = str(item.get("source", "")).strip().lower()
@@ -2651,6 +2658,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
         merge_final = bool(
             item.get("merge_final_preview", False)
             or item.get("_bind_derived", False)
+            or str(item.get("manual_binding_state", "")).strip().lower() == "final"
+            or str(item.get("manual_match_status", "")).strip().lower() == "matched_final"
         )
         radius = max(0.5, float(self.overlay_point_size) / 2.0) * (2.0 if merge_final else 1.0)
         outline = self.class_qcolor(item)
@@ -2660,7 +2669,10 @@ class ZoomVideoCanvas(QOpenGLWidget):
             painter.drawEllipse(QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2))
             return
         manual_status = str(item.get("manual_match_status", "")).strip().lower()
-        manual_matched = bool(manual_status == "manual_hornet" or manual_status.startswith("matched"))
+        manual_matched = bool(
+            manual_status in {"manual_hornet", "matched_preview"}
+            or item.get("_binding_candidate_preview", False)
+        )
         if manual_matched and not merge_final:
             painter.setPen(QPen(self.manual_identity_color(item, outline), max(1.0, self.overlay_box_thickness + 1.5)))
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -3073,6 +3085,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
             merge_final = bool(
                 item.get("merge_final_preview", False)
                 or item.get("_bind_derived", False)
+                or str(item.get("manual_binding_state", "")).strip().lower() == "final"
+                or str(item.get("manual_match_status", "")).strip().lower() == "matched_final"
             )
             if merge_original:
                 if not self.overlay_geometry_rasterized:
@@ -3130,7 +3144,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 manual_matched = bool(
                     merge_final
                     or manual_status == "manual_hornet"
-                    or manual_status.startswith("matched")
+                    or manual_status == "matched_preview"
+                    or item.get("_binding_candidate_preview", False)
                 )
                 display_thickness = self.overlay_box_thickness * (2.0 if manual_matched else 1.0)
                 painter.setPen(QPen(color, display_thickness))
@@ -4952,6 +4967,8 @@ class MainWindow(QMainWindow):
         self.manual_match_df = pd.DataFrame()
         self.manual_summary_df = pd.DataFrame()
         self.manual_binding_model = ManualBindingModel()
+        self._binding_final_uid_hashes_cache_revision = -1
+        self._binding_final_uid_hashes_by_frame: dict[int, frozenset[int]] = {}
         self.manual_match_preview_uids: set[str] = set()
         self._manual_match_name_by_uid_cache: dict[str, str] = {}
         self._manual_match_preview_uids_by_frame: dict[int, tuple[str, ...]] = {}
@@ -4979,6 +4996,7 @@ class MainWindow(QMainWindow):
         self._binding_navigation_refresh_frame: int | None = None
         self._binding_navigation_snapshot: dict[str, Any] | None = None
         self._binding_context_generation = 0
+        self._binding_refresh_generation = 0
         self._updating_match_position_controls = False
         self._selected_binding_segment_keys: set[Any] = set()
         self._binding_selection_change_scheduled = False
@@ -5782,6 +5800,62 @@ class MainWindow(QMainWindow):
             result[int(uid_hash(raw_uid))] = (int(rgb[0]), int(rgb[1]), int(rgb[2]), 255)
         return result
 
+    def authoritative_binding_final_uid_hashes(
+        self,
+        frame_id: int,
+    ) -> frozenset[int] | None:
+        """Return Final UIDs confirmed by the current Binding snapshot.
+
+        ``None`` means that Binding preview is inactive and persisted Final
+        rows should be rendered normally.  While Match is active, an empty
+        set is meaningful: stale/orphan derived rows must not be presented as
+        confirmed results for that frame.
+        """
+        if not bool(self.manual_match_preview_active):
+            return None
+        snapshot = self.manual_binding_model.view_snapshot
+        if int(snapshot.revision) != int(
+            self._binding_final_uid_hashes_cache_revision
+        ):
+            by_frame: dict[int, set[int]] = {}
+            for state in snapshot.frames.values():
+                if not str(state.review_state).startswith("Confirmed"):
+                    continue
+                final_uid = str(state.final_uid or "").strip()
+                if not final_uid:
+                    continue
+                by_frame.setdefault(int(state.frame), set()).add(
+                    int(uid_hash(final_uid))
+                )
+            self._binding_final_uid_hashes_by_frame = {
+                int(frame): frozenset(values)
+                for frame, values in by_frame.items()
+            }
+            self._binding_final_uid_hashes_cache_revision = int(
+                snapshot.revision
+            )
+        return self._binding_final_uid_hashes_by_frame.get(
+            int(frame_id),
+            frozenset(),
+        )
+
+    def filter_authoritative_binding_final_items(
+        self,
+        frame_id: int,
+        items: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Remove orphan Binding-derived rows from raster/vector previews."""
+        allowed = self.authoritative_binding_final_uid_hashes(int(frame_id))
+        if allowed is None:
+            return items
+        return [
+            item
+            for item in items
+            if not bool(item.get("_bind_derived", False))
+            or int(uid_hash(item.get("_review_uid") or item.get("row_uid")))
+            in allowed
+        ]
+
     def build_overlay_packet(
         self,
         frame_id: int,
@@ -5822,6 +5896,9 @@ class MainWindow(QMainWindow):
             trail_geometry=trail_geometry,
             use_snapshot=bool(use_snapshot),
             matched_uid_colors=matched_uid_colors or {},
+            authoritative_binding_final_uid_hashes=(
+                self.authoritative_binding_final_uid_hashes(int(frame_id))
+            ),
         )
 
     def overlay_packet_signature(
@@ -5919,6 +5996,12 @@ class MainWindow(QMainWindow):
             )
             for target_frame in frames
         }
+        authoritative_final_hashes_by_frame = {
+            int(target_frame): self.authoritative_binding_final_uid_hashes(
+                int(target_frame)
+            )
+            for target_frame in frames
+        }
 
         def factory(target_frame: int, packet_generation: int) -> Callable[[], FrameOverlayPacket]:
             return lambda: store.build_packet(
@@ -5939,6 +6022,9 @@ class MainWindow(QMainWindow):
                     else None
                 ),
                 matched_uid_colors=match_colors_by_frame.get(int(target_frame), {}),
+                authoritative_binding_final_uid_hashes=(
+                    authoritative_final_hashes_by_frame.get(int(target_frame))
+                ),
             )
 
         self.overlay_scheduler.prefetch(frames, factory, generation=generation)
@@ -8638,6 +8724,8 @@ class MainWindow(QMainWindow):
         """Invalidate only layers changed by Match/Binding transactions."""
         if hasattr(self, "_binding_segments_cache"):
             self._binding_segments_cache.clear()
+        self._binding_final_uid_hashes_cache_revision = -1
+        self._binding_final_uid_hashes_by_frame = {}
         self._vector_trail_points_cache_key = None
         self._vector_trail_points_cache = {}
         self._vector_trails_frame_cache_key = None
@@ -15429,6 +15517,7 @@ class MainWindow(QMainWindow):
             item["merge_final_preview"] = False
             item["merge_original_preview"] = False
             item["manual_match_status"] = "matched_preview"
+            item["_binding_candidate_preview"] = True
             item["manual_identity"] = str(name)
             item["_candidate_preview_only"] = True
             register_preview_uid(
@@ -15537,6 +15626,11 @@ class MainWindow(QMainWindow):
             row["_review_uid"] = (
                 f"consumed:{source_uid or len(self.consumed_source_preview_rows_by_frame)}"
             )
+            # A consumed source is diagnostic pre-Bind geometry.  It may have
+            # originated from a reused Final row, but must never inherit that
+            # row's authoritative Final styling in the preview layer.
+            row["_bind_derived"] = False
+            row["merge_final_preview"] = False
             row["merge_original_preview"] = True
             row["is_first_frame"] = False
             row["is_last_frame"] = False
@@ -16902,10 +16996,9 @@ class MainWindow(QMainWindow):
     def update_match_binding_action_state(self, *_args) -> None:
         if not hasattr(self, "bind_frame_btn"):
             return
-        # These commands deliberately remain available. Applicability is
-        # evaluated per selected Binding row by the action itself, which lets a
-        # mixed multi-row request process valid rows and report skipped rows
-        # instead of trapping the user behind stale inferred button state.
+        # Binding actions require the current Match snapshot. Allowing them
+        # before Match can apply persisted/stale Candidate geometry from a
+        # different alignment.
         requests = self.pending_binding_action_requests()
         states = [
             self.manual_binding_model.view_snapshot.state(
@@ -16932,13 +17025,18 @@ class MainWindow(QMainWindow):
             if states and all(state.ignored for state in states)
             else "Ignore"
         )
+        match_ready = bool(
+            self.manual_bundle is not None
+            and self.manual_match_enabled
+            and self.manual_match_preview_active
+        )
         for widget in (
             self.bind_frame_btn,
             self.reject_manual_btn,
             self.unbind_manual_btn,
             self.ignore_manual_btn,
         ):
-            widget.setEnabled(True)
+            widget.setEnabled(match_ready)
 
     def toggle_manual_ignore_state(self) -> None:
         requests = self.pending_binding_action_requests()
@@ -17112,11 +17210,14 @@ class MainWindow(QMainWindow):
         recovery_reason: str,
         *,
         annotations_changed: bool = False,
+        force_reconcile: bool = False,
+        schedule_recovery: bool = True,
     ) -> None:
         """Refresh binding-dependent views once after one or more model changes."""
         snapshot = self.manual_binding_model.view_snapshot
         if (
-            int(snapshot.candidate_revision)
+            force_reconcile
+            or int(snapshot.candidate_revision)
             != int(self.manual_binding_model.candidate_revision)
             or int(snapshot.binding_revision)
             != int(self.manual_binding_model.binding_revision)
@@ -17142,12 +17243,17 @@ class MainWindow(QMainWindow):
         # changing the active track or frame.  Bypass the display signature
         # here so a stale compacted/manual-only row cannot survive the model
         # commit until the user switches tracks.
-        self._manual_binding_table_signature = None
-        self.update_manual_binding_table(force_rebuild=True)
         self.update_slider_marks()
         self.update_selected_info()
         self.refresh_display()
-        self.schedule_recovery_snapshot(str(recovery_reason))
+        # refresh_display()/sidebar updates can touch the table through their
+        # normal signature-gated path.  Make the authoritative rebuild the
+        # final operation so a rollback or failed batch cannot leave a
+        # compacted manual-only view visible until the track is switched.
+        self._manual_binding_table_signature = None
+        self.update_manual_binding_table(force_rebuild=True)
+        if schedule_recovery:
+            self.schedule_recovery_snapshot(str(recovery_reason))
         self.refresh_manual_binding_audit_dialog()
         self._binding_ui_refresh_pending = False
         self._binding_ui_refresh_annotations_changed = False
@@ -17162,7 +17268,21 @@ class MainWindow(QMainWindow):
         )
         self.begin_loading("Refreshing Binding table...")
         QApplication.processEvents()
+        self._binding_refresh_generation += 1
+        refresh_generation = int(self._binding_refresh_generation)
+        previous_table_guard = bool(self._table_updating)
+        previous_selection_guard = bool(self._binding_table_selection_active)
+        self._table_updating = True
+        self._binding_table_selection_active = True
+        self._binding_selection_change_scheduled = False
+        self._binding_context_generation += 1
         try:
+            # Invalidate any local Match worker started from the pre-refresh
+            # candidate snapshot.  Its eventual result must not overwrite the
+            # reconciled table after this explicit refresh.
+            self._manual_local_match_generation += 1
+            self._manual_local_match_pending_names.clear()
+            self._manual_local_match_pending_frames.clear()
             self.manual_binding_model.reconcile_working_state(
                 self.session.working_df
             )
@@ -17178,21 +17298,60 @@ class MainWindow(QMainWindow):
                 self.rebuild_consumed_source_preview_index()
             self.invalidate_binding_overlay_caches(refresh=False)
             self.update_manual_match_summary()
-            self.update_manual_summary_table()
             self.update_manual_frame_table()
-            # Summary-table rebuilding must not implicitly change which
-            # manual track the explicit refresh targets.
+            # The upper Manual-ID table is not a Binding consumer. Rebuilding
+            # it here emitted a delayed row-selection signal which restored a
+            # stale table immediately after the explicit refresh.
             self.active_manual_track_name = active_name
             self._selected_binding_segment_keys = selected_segment_keys
             if active_name:
                 self.sync_finalize_track_combo(active_name)
-            self.update_manual_binding_table(force_rebuild=True)
             self.update_slider_marks()
             self.refresh_display()
+            self._manual_binding_table_signature = None
+            self.update_manual_binding_table(force_rebuild=True)
             self.refresh_manual_binding_audit_dialog()
             self.statusBar().showMessage("Binding table refreshed.", 3000)
         finally:
+            self._binding_table_selection_active = previous_selection_guard
+            self._table_updating = previous_table_guard
             self.end_loading()
+        QTimer.singleShot(
+            0,
+            lambda generation=refresh_generation, name=active_name, keys=selected_segment_keys: self.finish_manual_binding_table_refresh(
+                generation,
+                name,
+                keys,
+            ),
+        )
+
+    def finish_manual_binding_table_refresh(
+        self,
+        generation: int,
+        active_name: str,
+        selected_segment_keys: set[Any],
+    ) -> None:
+        """Rebuild once more after stale Qt selection events have drained."""
+        if int(generation) != int(self._binding_refresh_generation):
+            return
+        previous_table_guard = bool(self._table_updating)
+        previous_selection_guard = bool(self._binding_table_selection_active)
+        self._table_updating = True
+        self._binding_table_selection_active = True
+        try:
+            self.active_manual_track_name = str(active_name or "")
+            self._selected_binding_segment_keys = set(selected_segment_keys)
+            self._binding_segments_cache.clear()
+            self._manual_binding_table_signature = None
+            self.update_manual_binding_table(force_rebuild=True)
+            self.manual_binding_table.viewport().update()
+            self.manual_binding_table.repaint()
+            self.update_slider_marks()
+            self.refresh_manual_binding_audit_dialog()
+            self.refresh_display()
+        finally:
+            self._binding_table_selection_active = previous_selection_guard
+            self._table_updating = previous_table_guard
 
     def read_persisted_manual_ignored_frames(self) -> dict[str, set[int]]:
         df = self.session.working_df
@@ -18275,6 +18434,18 @@ class MainWindow(QMainWindow):
                                 False,
                             )
                         ),
+                    )
+                else:
+                    # Every failed/skipped request has restored the model, but
+                    # the table, audit and preview indexes may still describe
+                    # an intermediate request.  Reconcile and republish one
+                    # authoritative snapshot even when no DataFrame change was
+                    # committed.
+                    self.restore_edit_selection_state(selection_state)
+                    self.refresh_manual_binding_views(
+                        f"manual-{action}-rollback",
+                        force_reconcile=True,
+                        schedule_recovery=False,
                     )
                 self.end_loading()
                 self.show_binding_action_result(action_result)
@@ -20924,6 +21095,10 @@ class MainWindow(QMainWindow):
             if not gl_path or not auto_snapshot_ready:
                 rows = self.session.frame_rows(frame_id, drawable_only=True)
                 overlay_items = rows.to_dict("records") if not rows.empty else []
+                overlay_items = self.filter_authoritative_binding_final_items(
+                    frame_id,
+                    overlay_items,
+                )
                 frame_preview_uids = set(
                     self._manual_match_preview_uids_by_frame.get(int(frame_id), ())
                 )
@@ -20931,7 +21106,8 @@ class MainWindow(QMainWindow):
                     match_names_by_uid = self._manual_match_name_by_uid_cache
                     for item in overlay_items:
                         uid = str(item.get("_review_uid", ""))
-                        if uid in frame_preview_uids and not str(item.get("manual_match_status", "")).strip():
+                        if uid in frame_preview_uids:
+                            item["_binding_candidate_preview"] = True
                             item["manual_match_status"] = "matched_preview"
                             item["manual_identity"] = match_names_by_uid.get(uid, "preview")
                 if gl_path:
@@ -23823,10 +23999,21 @@ class MainWindow(QMainWindow):
         if self._table_updating or self._binding_table_selection_active or self._binding_selection_change_scheduled:
             return
         self._binding_selection_change_scheduled = True
-        QTimer.singleShot(0, self.dispatch_manual_binding_selection_changed)
+        generation = int(self._binding_context_generation)
+        QTimer.singleShot(
+            0,
+            lambda generation=generation: self.dispatch_manual_binding_selection_changed(
+                generation
+            ),
+        )
 
-    def dispatch_manual_binding_selection_changed(self) -> None:
+    def dispatch_manual_binding_selection_changed(self, generation: int | None = None) -> None:
         self._binding_selection_change_scheduled = False
+        if (
+            generation is not None
+            and int(generation) != int(self._binding_context_generation)
+        ):
+            return
         if self._table_updating or self._binding_table_selection_active:
             return
         self.manual_binding_selection_changed()

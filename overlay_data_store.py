@@ -24,6 +24,7 @@ FLAG_MERGE_ORIGINAL = np.uint16(1 << 5)
 FLAG_MERGE_FINAL = np.uint16(1 << 6)
 FLAG_SELECTED = np.uint16(1 << 7)
 FLAG_MANUAL = np.uint16(1 << 8)
+FLAG_BIND_DERIVED = np.uint16(1 << 9)
 
 
 def uid_hash(value: Any) -> np.uint64:
@@ -594,6 +595,9 @@ class OverlayDataStore:
         source = np.char.lower(_string_array(data, "source").astype(str))[order]
         position_source = np.char.lower(_string_array(data, "position_source").astype(str))[order]
         manual_status = np.char.lower(_string_array(data, "manual_match_status").astype(str))[order]
+        manual_binding_state = np.char.lower(
+            _string_array(data, "manual_binding_state").astype(str)
+        )[order]
         bind_derived = _numeric_array(data, "_bind_derived", dtype=np.int16, default=0)[order]
         bind_manual_track = np.char.lower(
             _string_array(data, "_bind_manual_track").astype(str)
@@ -609,9 +613,20 @@ class OverlayDataStore:
         flags[np.char.find(position_source, "interp") >= 0] |= FLAG_INTERPOLATED
         flags[first != 0] |= FLAG_FIRST
         flags[last != 0] |= FLAG_LAST
-        flags[np.char.startswith(manual_status, "matched")] |= FLAG_MATCHED
-        flags[np.char.find(source, "manual_merge") >= 0] |= FLAG_MERGE_FINAL
-        flags[bind_derived != 0] |= FLAG_MATCHED | FLAG_MERGE_FINAL
+        # ``matched`` and ``source=manual_merge`` are historical provenance,
+        # not proof that the current row is a reviewed Final result.  Live
+        # Candidates are applied below through ``matched_uid_colors``.  Only
+        # explicit persisted Final state (or a current derived Final row) may
+        # receive Final geometry.
+        flags[manual_status == "manual_hornet"] |= FLAG_MATCHED
+        persisted_final = (
+            (manual_binding_state == "final")
+            | (manual_status == "matched_final")
+        )
+        flags[persisted_final] |= FLAG_MATCHED | FLAG_MERGE_FINAL
+        flags[bind_derived != 0] |= (
+            FLAG_MATCHED | FLAG_MERGE_FINAL | FLAG_BIND_DERIVED
+        )
         uid_values = _string_array(data, "_review_uid")[order]
         uid_hashes = np.fromiter((uid_hash(value) for value in uid_values), dtype=np.uint64, count=len(uid_values))
 
@@ -653,6 +668,7 @@ class OverlayDataStore:
         trail_geometry: Any | None = None,
         use_snapshot: bool = True,
         matched_uid_colors: Mapping[int, Sequence[int]] | None = None,
+        authoritative_binding_final_uid_hashes: Iterable[int] | None = None,
     ) -> FrameOverlayPacket:
         with self._lock:
             snapshot = self._snapshot
@@ -676,6 +692,13 @@ class OverlayDataStore:
             int(key): tuple(int(part) for part in list(value)[:4])
             for key, value in dict(matched_uid_colors or {}).items()
         }
+        authoritative_final_hashes = (
+            None
+            if authoritative_binding_final_uid_hashes is None
+            else frozenset(
+                int(value) for value in authoritative_binding_final_uid_hashes
+            )
+        )
         has_precompiled_trails = bool(
             trail_geometry is not None
             and int(len(getattr(trail_geometry, "segments", ()))) > 0
@@ -697,6 +720,11 @@ class OverlayDataStore:
             tuple(int(value) for value in image_size),
             bool(use_snapshot),
             tuple(sorted(match_colors.items())),
+            (
+                None
+                if authoritative_final_hashes is None
+                else tuple(sorted(authoritative_final_hashes))
+            ),
         )
         packet_cacheable = bool(
             use_snapshot
@@ -722,7 +750,7 @@ class OverlayDataStore:
             flags = np.empty((0,), dtype=np.uint16)
             hashes = np.empty((0,), dtype=np.uint64)
             revision = -1
-        elif not dynamic_items:
+        elif not dynamic_items and authoritative_final_hashes is None:
             auto_key = (
                 "auto-base",
                 int(snapshot.revision),
@@ -781,6 +809,28 @@ class OverlayDataStore:
             confidences = confidences[order]
             flags = flags[order]
             hashes = hashes[order]
+
+        if authoritative_final_hashes is not None and hashes.size:
+            bind_derived = (flags & FLAG_BIND_DERIVED) != 0
+            if authoritative_final_hashes:
+                allowed_hashes = np.fromiter(
+                    authoritative_final_hashes,
+                    dtype=np.uint64,
+                )
+                invalid_bind_final = bind_derived & ~np.isin(
+                    hashes,
+                    allowed_hashes,
+                )
+            else:
+                invalid_bind_final = bind_derived
+            if invalid_bind_final.any():
+                keep = ~invalid_bind_final
+                base_xywh = base_xywh[keep]
+                track_ids = track_ids[keep]
+                classes = classes[keep]
+                confidences = confidences[keep]
+                flags = flags[keep]
+                hashes = hashes[keep]
 
         if auto_layer is not None:
             centers = auto_layer.centers
@@ -1142,14 +1192,23 @@ def records_to_arrays(items: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarra
         if bool(item.get("is_last_frame", False)):
             flags[index] |= FLAG_LAST
         status = str(item.get("manual_match_status", "") or "").strip().lower()
-        if status.startswith("matched") or status == "manual_hornet":
+        binding_state = str(item.get("manual_binding_state", "") or "").strip().lower()
+        if (
+            bool(item.get("_binding_candidate_preview", False))
+            or status == "matched_preview"
+            or status == "manual_hornet"
+        ):
             flags[index] |= FLAG_MATCHED
         if bool(item.get("merge_original_preview", False)):
             flags[index] |= FLAG_MERGE_ORIGINAL
         if bool(item.get("merge_final_preview", False)):
             flags[index] |= FLAG_MERGE_FINAL
-        if bool(item.get("_bind_derived", False)):
+        if binding_state == "final" or status == "matched_final":
             flags[index] |= FLAG_MATCHED | FLAG_MERGE_FINAL
+        if bool(item.get("_bind_derived", False)):
+            flags[index] |= (
+                FLAG_MATCHED | FLAG_MERGE_FINAL | FLAG_BIND_DERIVED
+            )
         hashes[index] = uid_hash(item.get("_review_uid") or item.get("row_uid"))
     return {
         "xywh": xywh,

@@ -2413,7 +2413,14 @@ def draw_configured_trajectory_trails(
 
 def _display_class_color_bgr(item: dict[str, Any]) -> tuple[int, int, int]:
     cls = str(item.get("class", "")).strip().lower()
-    if bool(item.get("merge_final_preview", False) or item.get("_bind_derived", False)):
+    manual_status = str(item.get("manual_match_status", "")).strip().lower()
+    binding_state = str(item.get("manual_binding_state", "")).strip().lower()
+    if bool(
+        item.get("merge_final_preview", False)
+        or item.get("_bind_derived", False)
+        or binding_state == "final"
+        or manual_status == "matched_final"
+    ):
         return (0, 220, 255) if cls == "hornet" else (80, 210, 35)
     detected = safe_int(item.get("detected"), 0) or 0
     source_text = str(item.get("source", "")).strip().lower()
@@ -2441,7 +2448,10 @@ def _display_id_color_bgr(track_id: Any, id_colors: dict[Any, Any] | None = None
 
 def _manual_match_for_display(item: dict[str, Any]) -> bool:
     status = str(item.get("manual_match_status", "")).strip().lower()
-    return bool(status == "manual_hornet" or status.startswith("matched"))
+    return bool(
+        item.get("_binding_candidate_preview", False)
+        or status in {"manual_hornet", "matched_preview"}
+    )
 
 
 def _draw_display_axes(frame: np.ndarray, video_info: dict[str, Any], options: dict[str, Any]) -> None:
@@ -2872,6 +2882,8 @@ def render_display_configured_frame(
         merge_final = bool(
             item.get("merge_final_preview", False)
             or item.get("_bind_derived", False)
+            or str(item.get("manual_binding_state", "")).strip().lower() == "final"
+            or str(item.get("manual_match_status", "")).strip().lower() == "matched_final"
         )
         manual_matched = bool(manual_matched or merge_final)
         item_box_thickness = max(
