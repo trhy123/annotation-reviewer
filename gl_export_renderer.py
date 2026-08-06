@@ -102,7 +102,10 @@ class OffscreenGlCompositor:
                     f"Could not create the {self.output_size[0]}x{self.output_size[1]} "
                     "OpenGL export framebuffer."
                 )
-            self.video_renderer = GlVideoFrameRenderer()
+            # Export shares the context with a pixel-pack readback ring. Use a
+            # direct upload for the source video so pack/unpack PBO state can
+            # never leave the background texture empty on Windows drivers.
+            self.video_renderer = GlVideoFrameRenderer(use_pbo_upload=False)
             self.overlay_renderer = GlOverlayRenderer()
             for _ in range(2):
                 buffer = QOpenGLBuffer(QOpenGLBuffer.Type.PixelPackBuffer)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import numpy as np
 import pandas as pd
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -19,7 +21,15 @@ from manual_binding_model import (
     decode_reviewed_frame_ranges,
 )
 from reviewer_core import EditCommand
-from visualize_annotation_reviewer import MainWindow, TABLE_ROW_PAYLOAD_ROLE
+from video_pts_index import VideoPtsIndex
+from visualize_annotation_reviewer import (
+    CsvSaveWorker,
+    MainWindow,
+    PlaybackState,
+    TABLE_ROW_PAYLOAD_ROLE,
+    canonical_boutlist_value,
+    expand_camera_motion_for_save,
+)
 
 
 class ReviewerInputStateTests(unittest.TestCase):
@@ -60,6 +70,96 @@ class ReviewerInputStateTests(unittest.TestCase):
 
         self.assertEqual(self.window.parse_id_text(self.window.id_edit.text()), {1})
         self.assertTrue(self.window._id_input_user_owned)
+
+    def test_all_frames_is_authoritative_over_range_text(self) -> None:
+        self.window.session.working_df = pd.DataFrame(
+            {"frame": [3, 20], "track_id": [9, 9], "class": ["bee", "bee"]}
+        )
+        self.window.range_edit.setText("7")
+        self.window.all_frames_check.setChecked(True)
+        # Even if stale/user-entered text remains, every Edit command receives
+        # the complete session span while All frames is enabled.
+        self.window.range_edit.setText("8-9")
+
+        self.assertEqual(self.window.current_ranges(), [(3, 20)])
+        self.assertEqual(self.window.current_ranges_quiet(), [(3, 20)])
+
+    def test_all_frames_keeps_informative_selected_range_and_labels_scope(self) -> None:
+        self.window.session.working_df = pd.DataFrame(
+            {
+                "frame": [3, 5, 20],
+                "track_id": [9, 9, 10],
+                "class": ["bee", "bee", "bee"],
+            }
+        )
+        self.window.session.rebuild_indexes()
+        self.window.selected_track_ids = {9, 10}
+
+        self.window.set_range_to_selected_all()
+
+        self.assertEqual(self.window.range_edit.text(), "3, 5, 20")
+        self.assertEqual(self.window.current_ranges(), [(3, 20)])
+        self.assertEqual(
+            self.window.edit_scope_text([(3, 20)]),
+            "All frame (3-20)",
+        )
+
+    def test_line_edits_and_combos_expose_current_content_as_tooltip(self) -> None:
+        self.window.id_edit.setText("123, 456")
+        self.window.class_combo.setCurrentText("hornet")
+
+        self.assertEqual(self.window.id_edit.toolTip(), "123, 456")
+        self.assertEqual(self.window.class_combo.toolTip(), "hornet")
+
+    def test_information_event_marks_history_dirty_without_rebuilding_hidden_table(self) -> None:
+        command = EditCommand(
+            "set_info_events",
+            {"events": [{"type": "bee_slip", "start": 1, "end": 2}]},
+        )
+        self.window.tabs.setCurrentIndex(0)
+
+        with patch.object(self.window, "update_history_table") as update_history:
+            self.window.after_lightweight_metadata_changed("event", command)
+
+        update_history.assert_not_called()
+        self.assertTrue(self.window._history_table_dirty)
+
+    def test_information_event_uses_incremental_metadata_commit(self) -> None:
+        self.window.session.working_info_events = []
+
+        with (
+            patch.object(self.window, "prepare_for_annotation_edit", return_value=True),
+            patch.object(self.window, "after_lightweight_metadata_changed") as after_lightweight,
+            patch.object(self.window, "after_model_changed") as after_full,
+        ):
+            changed = self.window.commit_info_events(
+                [{"type": "bee_slip", "start": 1, "end": 2}],
+                note="Add event",
+            )
+
+        self.assertTrue(changed)
+        self.assertTrue(self.window.session.last_incremental)
+        self.assertEqual(
+            self.window.session.working_info_events,
+            [{"type": "bee_slip", "start": 1, "end": 2}],
+        )
+        after_lightweight.assert_called_once()
+        after_full.assert_not_called()
+
+    def test_merge_select_appends_multiple_sources_without_reordering(self) -> None:
+        self.window.command_mode_tabs.setCurrentWidget(self.window.edit_tab_widget)
+        self.window.edit_tabs.setCurrentWidget(self.window.id_tab_widget)
+        self.window.merge_target_edit.setText("9")
+        self.window.merge_source_edit.setText("3")
+        self.window.selected_track_ids = {1, 2}
+        self.window.active_track_id = 2
+
+        self.window.start_id_pair_select()
+
+        self.assertEqual(self.window.merge_target_edit.text(), "9")
+        self.assertEqual(self.window.parse_id_text(self.window.merge_source_edit.text()), {1, 2, 3})
+        self.window.clear_selection()
+        self.assertEqual(self.window.parse_id_text(self.window.merge_source_edit.text()), {1, 2, 3})
 
     def test_history_row_selects_an_inclusive_undo_redo_span(self) -> None:
         self.window.manual_history_entries = [
@@ -318,6 +418,290 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.change_continuous_check.setChecked(False)
         self.assertFalse(self.window.change_next_frame_check.isEnabled())
         self.assertFalse(self.window.change_next_frame_check.isChecked())
+
+    def test_continuous_change_accepts_range_tuples_in_staged_frames(self) -> None:
+        command = EditCommand(
+            "update_box",
+            {"track_id": 7, "ranges": [(3, 4)], "box": {"x": 10}},
+        )
+
+        combined = self.window.combined_change_command(
+            [command],
+            manual_frames={(7, 9)},
+        )
+
+        self.assertEqual(combined.params["ranges"], [(3, 4), (7, 9)])
+
+    def test_change_position_is_current_frame_only_with_all_frames(self) -> None:
+        self.window.session.base_df = pd.DataFrame(
+            {
+                "frame": [1, 2],
+                "track_id": [7, 7],
+                "class": ["bee", "bee"],
+                "x": [10.0, 20.0],
+                "y": [11.0, 21.0],
+                "w": [30.0, 30.0],
+                "h": [40.0, 40.0],
+                "analysis_keep": [1, 1],
+            }
+        )
+        self.window.session.original_columns = list(
+            self.window.session.base_df.columns
+        )
+        self.window.session.rebuild()
+        self.window.current_frame = 1
+        self.window.selected_track_ids = {7}
+        self.window.active_track_id = 7
+        self.window.id_edit.setText("7")
+        self.window.range_edit.setText("1-2")
+        self.window.all_frames_check.setChecked(True)
+        self.window.change_continuous_check.setChecked(True)
+        self.window.change_next_frame_check.setChecked(False)
+        self.window.set_change_edit_active(True)
+        self.window.change_mode_combo.setCurrentIndex(
+            self.window.change_mode_combo.findData("xy")
+        )
+        self.window.x_edit.setText("100")
+        self.window.y_edit.setText("101")
+
+        with (
+            patch.object(
+                QMessageBox,
+                "question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ),
+            patch.object(self.window, "show_frame"),
+        ):
+            changed = self.window.command_apply_change()
+
+        self.assertTrue(changed)
+        rows = self.window.session.working_df.sort_values("frame")
+        self.assertEqual(rows["x"].tolist(), [100.0, 20.0])
+        self.assertEqual(rows["y"].tolist(), [101.0, 21.0])
+        self.assertEqual(
+            self.window._continuous_change_commands[0].params["ranges"],
+            [(1, 1)],
+        )
+        self.assertNotIn(
+            "_all_frames_scope",
+            self.window._continuous_change_commands[0].params,
+        )
+
+    def test_continuous_change_without_auto_next_stages_multiple_frames_once(self) -> None:
+        self.window.session.base_df = pd.DataFrame(
+            {
+                "frame": [1, 2],
+                "track_id": [7, 7],
+                "class": ["bee", "bee"],
+                "x": [10.0, 20.0],
+                "y": [11.0, 21.0],
+                "w": [30.0, 30.0],
+                "h": [40.0, 40.0],
+                "analysis_keep": [1, 1],
+            }
+        )
+        self.window.session.original_columns = list(
+            self.window.session.base_df.columns
+        )
+        self.window.session.rebuild()
+        self.window.selected_track_ids = {7}
+        self.window.active_track_id = 7
+        self.window.id_edit.setText("7")
+        self.window.change_continuous_check.setChecked(True)
+        self.window.change_next_frame_check.setChecked(False)
+        self.window.set_change_edit_active(True)
+        self.window.change_mode_combo.setCurrentIndex(
+            self.window.change_mode_combo.findData("xy")
+        )
+
+        with (
+            patch.object(
+                QMessageBox,
+                "question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ),
+            patch.object(self.window, "show_frame"),
+        ):
+            self.window.current_frame = 1
+            self.window.x_edit.setText("100")
+            self.window.y_edit.setText("101")
+            self.assertTrue(self.window.submit_change_edit("right"))
+            self.window.current_frame = 2
+            self.window.x_edit.setText("200")
+            self.window.y_edit.setText("201")
+            self.assertTrue(self.window.submit_change_edit("right"))
+            self.assertEqual(len(self.window.session.commands), 0)
+            self.window.finalize_continuous_change()
+
+        rows = self.window.session.working_df.sort_values("frame")
+        self.assertEqual(rows["x"].tolist(), [100.0, 200.0])
+        self.assertEqual(rows["y"].tolist(), [101.0, 201.0])
+        self.assertEqual(len(self.window.session.commands), 1)
+        self.assertEqual(self.window.session.commands[0].op, "change_position")
+        self.assertEqual(
+            self.window.session.commands[0].params["ranges"],
+            [(1, 2)],
+        )
+        self.assertNotIn("_all_frames_scope", self.window.session.commands[0].params)
+        self.assertEqual(
+            self.window.command_history_frames(self.window.session.commands[0]),
+            "1-2",
+        )
+
+    def test_continuous_draw_preview_is_restored_for_visited_frame(self) -> None:
+        self.window.change_continuous_check.setChecked(True)
+        self.window.set_change_edit_active(True)
+        self.window.change_mode_combo.setCurrentIndex(
+            self.window.change_mode_combo.findData("draw_change")
+        )
+        self.window.current_frame = 3
+        expected = {"x": 12.0, "y": 13.0, "w": 30.0, "h": 31.0}
+        self.window._continuous_draw_preview_by_frame[3] = dict(expected)
+
+        self.window.restore_continuous_draw_preview()
+
+        self.assertEqual(self.window.pending_draw_box, expected)
+        self.assertEqual(self.window.x_edit.text(), "12")
+        self.assertEqual(self.window.y_edit.text(), "13")
+
+    def test_immediate_change_uses_change_position_history_op(self) -> None:
+        self.window.session.base_df = pd.DataFrame(
+            {
+                "frame": [1],
+                "track_id": [7],
+                "class": ["bee"],
+                "x": [10.0],
+                "y": [11.0],
+                "w": [30.0],
+                "h": [40.0],
+                "analysis_keep": [1],
+            }
+        )
+        self.window.session.original_columns = list(
+            self.window.session.base_df.columns
+        )
+        self.window.session.rebuild()
+        self.window.current_frame = 1
+        self.window.selected_track_ids = {7}
+        self.window.active_track_id = 7
+        self.window.id_edit.setText("7")
+        self.window.change_continuous_check.setChecked(False)
+        self.window.set_change_edit_active(True)
+        self.window.x_edit.setText("20")
+        self.window.y_edit.setText("21")
+
+        with (
+            patch.object(
+                QMessageBox,
+                "question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ),
+            patch.object(self.window, "after_model_changed"),
+        ):
+            self.assertTrue(self.window.command_apply_change())
+
+        self.assertEqual(len(self.window.session.commands), 1)
+        self.assertEqual(self.window.session.commands[0].op, "change_position")
+        self.assertEqual(
+            self.window.command_history_frames(self.window.session.commands[0]),
+            "1",
+        )
+
+    def test_merge_interpolation_plan_orders_all_source_components(self) -> None:
+        self.window.session.base_df = pd.DataFrame(
+            {
+                "frame": [1, 5, 10],
+                "track_id": [1, 2, 3],
+                "class": ["bee", "bee", "bee"],
+                "x": [10.0, 50.0, 100.0],
+                "y": [11.0, 51.0, 101.0],
+                "w": [30.0, 30.0, 30.0],
+                "h": [40.0, 40.0, 40.0],
+                "analysis_keep": [1, 1, 1],
+            }
+        )
+        self.window.session.original_columns = list(
+            self.window.session.base_df.columns
+        )
+        self.window.session.rebuild()
+        self.window.id_interpolate_between_check.setChecked(True)
+
+        anchors, gaps = self.window.merge_interpolation_plan(
+            [1, 2, 3],
+            [(1, 10)],
+        )
+
+        self.assertEqual(gaps, [(2, 4), (6, 9)])
+        self.assertEqual(
+            [int(anchor["frame"]) for anchor in anchors],
+            [1, 5, 5, 10],
+        )
+
+    def test_merge_all_sources_interpolates_each_chronological_gap(self) -> None:
+        self.window.session.base_df = pd.DataFrame(
+            {
+                "frame": [1, 5, 10],
+                "track_id": [1, 2, 3],
+                "class": ["bee", "bee", "bee"],
+                "x": [10.0, 50.0, 100.0],
+                "y": [11.0, 51.0, 101.0],
+                "w": [30.0, 30.0, 30.0],
+                "h": [40.0, 40.0, 40.0],
+                "analysis_keep": [1, 1, 1],
+            }
+        )
+        self.window.session.original_columns = list(
+            self.window.session.base_df.columns
+        )
+        self.window.session.rebuild()
+        self.window.merge_target_edit.setText("1")
+        self.window.merge_source_edit.setText("2, 3")
+        self.window.id_interpolate_between_check.setChecked(True)
+        self.window.all_frames_check.setChecked(True)
+
+        with (
+            patch.object(
+                QMessageBox,
+                "question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ),
+            patch.object(self.window, "after_model_changed"),
+        ):
+            self.window.command_merge()
+
+        kept = self.window.session.working_df[
+            pd.to_numeric(
+                self.window.session.working_df["analysis_keep"],
+                errors="coerce",
+            ).fillna(1).eq(1)
+        ]
+        target = kept[
+            pd.to_numeric(kept["track_id"], errors="coerce").eq(1)
+        ].sort_values("frame")
+        self.assertEqual(target["frame"].astype(int).tolist(), list(range(1, 11)))
+        self.assertEqual(
+            sorted(
+                pd.to_numeric(kept["track_id"], errors="coerce")
+                .dropna()
+                .astype(int)
+                .unique()
+                .tolist()
+            ),
+            [1],
+        )
+
+    def test_active_information_event_labels_are_stable_and_deduplicated(self) -> None:
+        self.window.session.working_info_events = [
+            {"type": "bee_slip", "start": 2, "end": 5},
+            {"type": "loss_or_blur", "start": 4, "end": 8},
+            {"type": "bee_slip", "start": 4, "end": 4},
+        ]
+
+        self.assertEqual(
+            self.window.active_info_event_labels(4),
+            ["bee slip", "loss or blur"],
+        )
+        self.assertEqual(self.window.active_info_event_labels(1), [])
 
     def test_manual_only_review_ranges_are_written_to_csv_state(self) -> None:
         self.window.manual_binding_model.manual_only_frames = {
@@ -863,19 +1247,37 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.session.working_hive_x_px = 123.0
         self.window.session.working_hive_y_px = 456.0
         self.window.session.scale_px_per_cm = 50.123456789012
+        self.window.session.working_info_points = {
+            "victim_id_at_capture": 7,
+            "captor_id_at_capture": 9,
+            "verified_capture_pair": True,
+            "review_notes": "checked",
+        }
+        self.window.session.working_info_events = [
+            {"type": "bee_slip", "start": 20, "end": 22}
+        ]
 
         self.window.sync_compact_session_metadata_for_save()
 
         saved = self.window.session.working_df
-        self.assertEqual(saved.columns[-1], "annotation_reviewer_metadata")
-        self.assertEqual(saved.loc[1, "annotation_reviewer_metadata"], "")
-        payload = json.loads(saved.loc[0, "annotation_reviewer_metadata"])
+        self.assertEqual(saved.columns[-2:].tolist(), ["info_points", "info_events"])
+        self.assertEqual(saved.loc[1, "info_points"], "")
+        self.assertEqual(saved.loc[1, "info_events"], "")
+        payload = json.loads(saved.loc[0, "info_points"])
         self.assertEqual(payload["analysis_start_frame"], 11)
         self.assertEqual(payload["analysis_end_frame"], 91)
         self.assertEqual(payload["capture_frame"], 37)
-        self.assertEqual(payload["hive_x_px"], 123.0)
-        self.assertEqual(payload["hive_y_px"], 456.0)
+        self.assertEqual(payload["hive_x_px"], 123)
+        self.assertEqual(payload["hive_y_px"], 456)
         self.assertAlmostEqual(payload["scale_px_per_cm"], 50.123456789012)
+        self.assertEqual(payload["victim_id_at_capture"], 7)
+        self.assertEqual(payload["captor_id_at_capture"], 9)
+        self.assertTrue(payload["verified_capture_pair"])
+        self.assertEqual(payload["review_notes"], "checked")
+        self.assertEqual(
+            json.loads(saved.loc[0, "info_events"]),
+            [{"type": "bee_slip", "start": 20, "end": 22}],
+        )
         restored = self.window.infer_unique_metadata_from_loaded_csv()
         self.assertEqual(restored["analysis_start_frame"], 11)
         self.assertEqual(restored["analysis_end_frame"], 91)
@@ -883,6 +1285,14 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.assertEqual(restored["nest_x_px"], 123.0)
         self.assertEqual(restored["nest_y_px"], 456.0)
         self.assertAlmostEqual(restored["scale_px_per_cm"], 50.123456789012)
+        self.assertEqual(restored["victim_id_at_capture"], 7)
+        self.assertEqual(restored["captor_id_at_capture"], 9)
+        self.assertTrue(restored["verified_capture_pair"])
+        self.assertEqual(restored["review_notes"], "checked")
+        self.assertEqual(
+            restored["info_events"],
+            [{"type": "bee_slip", "start": 20, "end": 22}],
+        )
 
     def test_camera_keyframes_are_serialized_minimally_and_restored(self) -> None:
         source = pd.DataFrame(
@@ -914,6 +1324,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             compact,
             {
                 "enabled": True,
+                "anchor_count": 1,
                 "keyframes": {
                     "1": [[10, 20]],
                     "3": [[14, 26]],
@@ -939,7 +1350,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         )
         self.assertEqual(self.window.camera_motion_table.columnCount(), 3)
 
-    def test_camera_without_anchor_removes_all_camera_columns_before_save(self) -> None:
+    def test_camera_without_anchor_persists_only_disabled_enable_state(self) -> None:
         self.window.session.working_df = pd.DataFrame(
             {
                 "frame": [1],
@@ -955,9 +1366,361 @@ class ReviewerInputStateTests(unittest.TestCase):
 
         self.window.sync_camera_motion_columns_for_save()
 
-        self.assertEqual(self.window.camera_csv_column_names(self.window.session.working_df), [])
+        self.assertEqual(
+            self.window.camera_csv_column_names(self.window.session.working_df),
+            ["camera_anchor_keyframes"],
+        )
         self.assertEqual(self.window.camera_csv_column_names(self.window.session.base_df), [])
-        self.assertFalse(any(str(col).startswith("camera_") for col in self.window.session.original_columns))
+        self.assertEqual(
+            json.loads(
+                self.window.session.working_df.loc[0, "camera_anchor_keyframes"]
+            ),
+            {"enabled": False, "anchor_count": 1, "keyframes": {}},
+        )
+        self.assertIn("camera_anchor_keyframes", self.window.session.original_columns)
+        self.assertNotIn("camera_motion_dx", self.window.session.original_columns)
+        self.assertNotIn("camera_motion_dy", self.window.session.original_columns)
+
+    def test_save_worker_builds_export_only_columns_off_session_snapshot(self) -> None:
+        source = pd.DataFrame(
+            {
+                "frame": [1, 1, 2],
+                "track_id": [1, 2, 1],
+                "camera_motion_dx": [99, 99, 99],
+                "annotation_reviewer_metadata": ["legacy", "", ""],
+            }
+        )
+        self.window.session.working_df = source.copy()
+        self.window.session.original_columns = list(source.columns)
+        snapshot = copy.copy(self.window.session)
+        snapshot.working_df = source.copy(deep=True)
+        snapshot.original_columns = list(source.columns)
+        worker = CsvSaveWorker(
+            snapshot,
+            Path("unused.csv"),
+            [],
+            '{"capture_frame":2}',
+            '[{"type":"bee_slip","start":1,"end":2}]',
+            {
+                "enabled": True,
+                "motion_by_frame": {1: (0, 0), 2: (4, -3)},
+                "keyframes_text": '{"enabled":true,"keyframes":{}}',
+            },
+        )
+
+        worker.apply_export_only_columns()
+
+        saved = snapshot.working_df
+        self.assertEqual(saved["camera_motion_dx"].tolist(), [0, 0, 4])
+        self.assertEqual(saved["camera_motion_dy"].tolist(), [0, 0, -3])
+        self.assertEqual(saved.loc[0, "info_points"], '{"capture_frame":2}')
+        self.assertEqual(saved.loc[1:, "info_points"].tolist(), ["", ""])
+        self.assertEqual(saved.loc[0, "info_events"], '[{"type":"bee_slip","start":1,"end":2}]')
+        self.assertNotIn("annotation_reviewer_metadata", saved.columns)
+        self.assertNotIn("info_points", self.window.session.working_df.columns)
+        self.assertEqual(self.window.session.working_df["camera_motion_dx"].tolist(), [99, 99, 99])
+
+    def test_save_worker_expands_compact_camera_keyframes_off_gui_thread(self) -> None:
+        source = pd.DataFrame({"frame": [1, 1, 2, 3], "track_id": [1, 2, 1, 1]})
+        snapshot = copy.copy(self.window.session)
+        snapshot.working_df = source.copy(deep=True)
+        snapshot.original_columns = list(source.columns)
+        worker = CsvSaveWorker(
+            snapshot,
+            Path("unused.csv"),
+            [],
+            "{}",
+            "[]",
+            {
+                "enabled": True,
+                "motion_by_frame": {},
+                "anchor_count": 1,
+                "keyframes": {1: [(10, 20)], 3: [(14, 24)]},
+                "keyframes_text": '{"enabled":true}',
+            },
+        )
+
+        worker.apply_export_only_columns()
+
+        self.assertEqual(snapshot.working_df["camera_motion_dx"].tolist(), [0, 0, 2, 4])
+        self.assertEqual(snapshot.working_df["camera_motion_dy"].tolist(), [0, 0, 2, 4])
+        self.assertEqual(
+            expand_camera_motion_for_save(
+                [1, 2, 3],
+                {1: [(10, 20)], 3: [(14, 24)]},
+                1,
+            ),
+            {1: (0, 0), 2: (2, 2), 3: (4, 4)},
+        )
+
+    def test_save_worker_copies_shared_dataframe_before_export_transforms(self) -> None:
+        source = pd.DataFrame(
+            {
+                "frame": [1, 2],
+                "track_id": [1, 1],
+                "camera_motion_dx": [91, 92],
+            }
+        )
+        snapshot = copy.copy(self.window.session)
+        snapshot.working_df = source
+        snapshot.original_columns = list(source.columns)
+        saved_results: list[object] = []
+        snapshot_ready: list[bool] = []
+        worker = CsvSaveWorker(
+            snapshot,
+            Path("unused.csv"),
+            [],
+            '{"capture_frame":2}',
+            "[]",
+            {
+                "enabled": True,
+                "motion_by_frame": {1: (0, 0), 2: (4, -3)},
+                "keyframes_text": "",
+            },
+        )
+        worker.snapshotReady.connect(lambda: snapshot_ready.append(True))
+        worker.finished.connect(saved_results.append)
+
+        with patch.object(
+            snapshot,
+            "save_edited_as",
+            return_value=(Path("saved.csv"), Path("saved.log"), None),
+        ) as save_mock:
+            worker.run()
+
+        self.assertEqual(snapshot_ready, [True])
+        self.assertEqual(len(saved_results), 1)
+        self.assertIsNot(snapshot.working_df, source)
+        self.assertNotIn("annotation_reviewer_metadata", source.columns)
+        self.assertEqual(source["camera_motion_dx"].tolist(), [91, 92])
+        self.assertEqual(snapshot.working_df["camera_motion_dx"].tolist(), [0, 4])
+        save_mock.assert_called_once_with(
+            Path("unused.csv"),
+            history_entries=[],
+            copy_working=False,
+        )
+
+    def test_save_edited_as_writes_explicit_chunks_without_duplicate_headers(self) -> None:
+        row_count = 10_001
+        source = pd.DataFrame(
+            {
+                "frame": range(1, row_count + 1),
+                "track_id": [1] * row_count,
+                "class": ["bee"] * row_count,
+            }
+        )
+        self.window.session.working_df = source
+        self.window.session.original_columns = list(source.columns)
+        self.window.session.csv_path = Path("source.csv")
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir) / "saved.csv"
+            self.window.session.save_edited_as(output)
+            saved = pd.read_csv(output)
+
+        self.assertEqual(len(saved.index), row_count)
+        self.assertEqual(saved.columns.tolist(), source.columns.tolist())
+        self.assertEqual(saved.iloc[-1]["frame"], row_count)
+
+    def test_direct_save_drops_obsolete_metadata_and_never_writes_patch(self) -> None:
+        source = pd.DataFrame(
+            {
+                "frame": [1],
+                "track_id": [1],
+                "class": ["bee"],
+                "annotation_reviewer_metadata": ['{"capture_frame":1}'],
+                "info_points": ['{"capture_frame":2}'],
+            }
+        )
+        self.window.session.working_df = source
+        self.window.session.original_columns = list(source.columns)
+        self.window.session.csv_path = Path("source.csv")
+        self.window.session.working_capture_frame = 2
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            output = Path(temp_dir) / "saved.csv"
+            csv_path, _log_path, patch_path = self.window.session.save_edited_as(output)
+            saved = pd.read_csv(csv_path)
+            patch_files = list(Path(temp_dir).glob("boutlist_patch_*.csv"))
+
+        self.assertIsNone(patch_path)
+        self.assertEqual(patch_files, [])
+        self.assertNotIn("annotation_reviewer_metadata", saved.columns)
+        self.assertIn("info_points", saved.columns)
+
+    def test_point_boutlist_fields_include_identity_defaults_and_integer_hive(self) -> None:
+        self.window.session.working_hive_x_px = 123.4
+        self.window.session.working_hive_y_px = 456.6
+        self.window.session.working_info_points = {
+            "captor_id_at_capture": 9,
+        }
+
+        fields = self.window.current_point_boutlist_fields()
+
+        self.assertEqual(fields["captor_id_at_capture"], 9)
+        self.assertIsNone(fields["victim_id_at_capture"])
+        self.assertFalse(fields["verified_capture_pair"])
+        self.assertEqual(fields["nest_x_px"], 123)
+        self.assertEqual(fields["nest_y_px"], 457)
+        self.assertEqual(fields["camera_motion"], 0)
+
+    def test_camera_enable_toggle_is_dirty_logged_and_undoable_without_anchors(self) -> None:
+        self.window.camera_motion_keyframes = {}
+        self.window.session.dirty = False
+        self.window.set_widget_value_quietly(
+            self.window.camera_motion_enable_check,
+            False,
+        )
+        self.window._camera_enable_committed_state = False
+
+        self.window.camera_motion_enable_check.setChecked(True)
+
+        self.assertTrue(self.window.session.dirty)
+        self.assertTrue(self.window.camera_undo_stack)
+        self.assertEqual(
+            self.window.manual_history_entries[-1]["op"],
+            "camera_control",
+        )
+        self.assertEqual(
+            self.window.current_point_boutlist_fields()["camera_motion"],
+            1,
+        )
+
+        snapshot = self.window.camera_undo_stack.pop()
+        self.window.restore_camera_state(snapshot)
+        self.assertFalse(self.window.camera_motion_enable_check.isChecked())
+
+    def test_camera_hud_labels_cover_before_between_and_after_keyframes(self) -> None:
+        self.window.camera_anchor_count = 1
+        self.window.camera_motion_keyframes = {
+            10: [(10, 20)],
+            20: [(20, 30)],
+        }
+        self.window.camera_motion_by_frame = {}
+        self.window.invalidate_camera_motion_interpolator(invalidate_canvas=False)
+
+        self.assertEqual(
+            self.window.camera_motion_for_frame(5)["keyframe_label"],
+            "Before Key 1",
+        )
+        self.assertEqual(
+            self.window.camera_motion_for_frame(10)["keyframe_label"],
+            "Key 1",
+        )
+        self.assertEqual(
+            self.window.camera_motion_for_frame(15)["keyframe_label"],
+            "Key 1 - 2",
+        )
+        self.assertEqual(
+            self.window.camera_motion_for_frame(25)["keyframe_label"],
+            "After Key 2",
+        )
+
+    def test_camera_enable_conflict_choice_is_persisted_even_if_ui_matches_choice(self) -> None:
+        payload = {
+            "enabled": False,
+            "anchor_count": 1,
+            "keyframes": {"1": [[10, 20]], "2": [[12, 22]]},
+        }
+        self.window.session.working_df = pd.DataFrame(
+            {
+                "frame": [1, 2],
+                "track_id": [1, 1],
+                "camera_anchor_keyframes": [
+                    json.dumps(payload, separators=(",", ":")),
+                    "",
+                ],
+            }
+        )
+        self.window.session.dirty = False
+        self.window.set_widget_value_quietly(
+            self.window.camera_motion_enable_check,
+            True,
+        )
+
+        with patch(
+            "visualize_annotation_reviewer.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ):
+            self.window.load_camera_motion_from_working_df(
+                boutlist_camera_motion=1,
+            )
+
+        self.assertTrue(self.window.camera_motion_enable_check.isChecked())
+        self.assertTrue(self.window.session.dirty)
+        self.assertTrue(self.window.camera_undo_stack)
+        self.assertFalse(
+            self.window.camera_undo_stack[-1]["camera_controls"]["enabled"]
+        )
+
+    def test_bout_without_anchors_disables_inherited_enable_and_marks_dirty(self) -> None:
+        payload = {
+            "enabled": False,
+            "anchor_count": 1,
+            "keyframes": {},
+        }
+        self.window.session.working_df = pd.DataFrame(
+            {
+                "frame": [1],
+                "track_id": [1],
+                "camera_anchor_keyframes": [
+                    json.dumps(payload, separators=(",", ":")),
+                ],
+            }
+        )
+        self.window.session.dirty = False
+        self.window.set_widget_value_quietly(
+            self.window.camera_motion_enable_check,
+            True,
+        )
+
+        self.window.load_camera_motion_from_working_df(
+            boutlist_camera_motion=0,
+        )
+
+        self.assertFalse(self.window.camera_motion_enable_check.isChecked())
+        self.assertTrue(self.window.session.dirty)
+        self.assertTrue(self.window.camera_undo_stack)
+        self.assertTrue(
+            self.window.camera_undo_stack[-1]["camera_controls"]["enabled"]
+        )
+
+    def test_camera_enable_boutlist_field_is_compared_as_integer(self) -> None:
+        self.assertEqual(
+            self.window.current_point_boutlist_fields()["camera_motion"],
+            0,
+        )
+        self.assertEqual(
+            canonical_boutlist_value("camera_motion", "0.0"),
+            0,
+        )
+
+    def test_point_boutlist_sync_can_clear_identity_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "boutlist.csv"
+            path.write_text(
+                "bout_id,captor_id_at_capture,victim_id_at_capture\nexample,9,7\n",
+                encoding="utf-8-sig",
+            )
+            self.window.configured_boutlist_path = lambda: path
+            self.window.locate_current_boutlist_row = lambda _table: 0
+            with patch(
+                "visualize_annotation_reviewer.QMessageBox.question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ):
+                self.window.prompt_update_boutlist_fields(
+                    {
+                        "captor_id_at_capture": None,
+                        "victim_id_at_capture": None,
+                    },
+                    reason="Identity test",
+                    include_empty=True,
+                )
+
+            saved = pd.read_csv(path, dtype=str, keep_default_na=False)
+
+        self.assertEqual(saved.loc[0, "captor_id_at_capture"], "")
+        self.assertEqual(saved.loc[0, "victim_id_at_capture"], "")
 
     def test_disabled_camera_retains_motion_and_persists_enable_state(self) -> None:
         source = pd.DataFrame({"frame": [1, 2], "track_id": [1, 1]})
@@ -978,6 +1741,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.assertEqual(saved["camera_motion_dy"].tolist(), [0, 4])
         compact = json.loads(saved.loc[0, "camera_anchor_keyframes"])
         self.assertFalse(compact["enabled"])
+        self.assertEqual(compact["anchor_count"], 1)
         self.assertEqual(compact["keyframes"], {"1": [[10, 20]], "2": [[13, 24]]})
 
         self.window.camera_motion_keyframes = {}
@@ -1041,6 +1805,118 @@ class ReviewerInputStateTests(unittest.TestCase):
         matrix = self.window.camera_motion_by_frame[2]["homography"]
         self.assertEqual(matrix[0][2], 7.0)
         self.assertEqual(matrix[1][2], -4.0)
+
+    def test_first_camera_keyframe_starts_empty_and_accepts_points_in_order(self) -> None:
+        self.window.set_widget_value_quietly(
+            self.window.camera_motion_enable_check,
+            True,
+        )
+        self.window.camera_motion_keyframes = {}
+        self.window.camera_anchor_count = 2
+        self.window.current_frame = 1
+        self.window.refresh_display = lambda: None
+
+        self.window.add_camera_motion_keyframe()
+        self.assertEqual(self.window.camera_motion_keyframes, {1: []})
+
+        self.window.selected_camera_anchor_index = 0
+        self.window.set_camera_motion_anchor_at(10, 20)
+        self.assertEqual(self.window.camera_motion_keyframes[1], [(10, 20)])
+
+        self.window.selected_camera_anchor_index = 1
+        self.window.set_camera_motion_anchor_at(30, 40)
+        self.assertEqual(
+            self.window.camera_motion_keyframes[1],
+            [(10, 20), (30, 40)],
+        )
+
+    def test_compact_camera_keyframes_load_without_motion_columns(self) -> None:
+        payload = {
+            "enabled": False,
+            "keyframes": {"1": [[10, 20]], "5": [[14, 24]]},
+        }
+        self.window.session.working_df = pd.DataFrame(
+            {
+                "frame": [1, 2],
+                "track_id": [1, 1],
+                "camera_anchor_keyframes": [
+                    json.dumps(payload, separators=(",", ":")),
+                    "",
+                ],
+            }
+        )
+        self.window.set_widget_value_quietly(
+            self.window.camera_motion_enable_check,
+            True,
+        )
+
+        self.window.load_camera_motion_from_working_df()
+
+        self.assertFalse(self.window.camera_motion_enable_check.isChecked())
+        self.assertEqual(
+            self.window.camera_motion_keyframes,
+            {1: [(10, 20)], 5: [(14, 24)]},
+        )
+        self.assertEqual(self.window.camera_motion_table.columnCount(), 2)
+
+    def test_camera_table_click_jumps_without_changing_anchor_focus(self) -> None:
+        self.window.camera_anchor_count = 2
+        self.window.camera_motion_keyframes = {
+            2: [(10, 20), (30, 40)],
+            7: [(12, 22), (32, 42)],
+        }
+        self.window.selected_camera_anchor_index = 1
+        jumped: list[int] = []
+        self.window.sync_video_to_frame = (
+            lambda frame, update_panels=True: jumped.append(int(frame))
+        )
+        self.window.update_camera_motion_table()
+
+        self.window.camera_motion_table.setCurrentCell(1, 0)
+        self.window.camera_motion_table_clicked(1, 0)
+
+        self.assertEqual(self.window.selected_camera_anchor_index, 1)
+        self.assertEqual(jumped, [2])
+        selected_cells = {
+            (index.row(), index.column())
+            for index in self.window.camera_motion_table.selectedIndexes()
+        }
+        self.assertEqual(selected_cells, {(1, 0)})
+
+    def test_camera_anchor_slot_can_be_cleared_without_renumbering(self) -> None:
+        self.window.camera_anchor_count = 2
+        self.window.camera_motion_keyframes = {
+            2: [(10, 20), (30, 40)],
+            7: [(12, 22), (32, 42)],
+        }
+        self.window.current_frame = 7
+        self.window.refresh_display = lambda: None
+        self.window.update_camera_motion_table()
+        self.window.camera_motion_table.setCurrentCell(3, 1)
+
+        self.assertTrue(self.window.delete_camera_table_selection())
+
+        self.assertEqual(
+            self.window.camera_motion_keyframes[7],
+            [(12, 22), None],
+        )
+        self.assertEqual(self.window.camera_motion_keyframes[2][1], (30, 40))
+
+    def test_camera_delta_delete_resets_selected_delta_only(self) -> None:
+        self.window.camera_anchor_count = 2
+        self.window.camera_motion_keyframes = {
+            2: [(10, 20), (30, 40)],
+            7: [(12, 22), (35, 48)],
+        }
+        self.window.current_frame = 7
+        self.window.refresh_display = lambda: None
+        self.window.update_camera_motion_table()
+        self.window.camera_motion_table.setCurrentCell(4, 1)
+
+        self.assertTrue(self.window.delete_camera_table_selection())
+
+        self.assertEqual(self.window.camera_motion_keyframes[7][0], (12, 22))
+        self.assertEqual(self.window.camera_motion_keyframes[7][1], (30, 40))
 
     def test_binding_plan_interpolates_resolution_gap_as_one_request(self) -> None:
         manual_rows = pd.DataFrame(
@@ -1585,27 +2461,540 @@ class ReviewerInputStateTests(unittest.TestCase):
 
         self.assertEqual(build_rows.call_count, 2)
 
-    def test_delayed_mpv_update_commits_without_forcing_pause(self) -> None:
+    def test_correct_speed_mpv_update_uses_direct_commit_without_forcing_pause(self) -> None:
         pause_calls: list[bool] = []
         self.window.mpv_available = True
         self.window.mpv_gl_renderer = SimpleNamespace(
             set_paused=lambda paused: pause_calls.append(bool(paused))
         )
         self.window.timer.stop()
+        self.window.set_playback_state(PlaybackState.PLAYING)
 
         with (
             patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "playback_preserves_every_frame", return_value=False),
             patch.object(self.window, "mpv_gl_frame_from_time", return_value=2),
-            patch.object(self.window, "commit_mpv_gl_frame") as commit_frame,
+            patch.object(self.window, "commit_mpv_gl_live_frame") as commit_frame,
         ):
             self.window.handle_mpv_gl_frame_ready()
 
         self.assertEqual(pause_calls, [])
+        commit_frame.assert_called_once_with(2, source="render-update")
+
+    def test_correct_speed_health_repairs_orphaned_seek_resume_surface(self) -> None:
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace(
+            get_flag_property=lambda _name: True,
+        )
+        self.window.set_playback_state(PlaybackState.PLAYING)
+        self.window.mpv_gl_resume_after_seek = True
+        self.window.canvas.set_mpv_direct_render(False)
+        self.window.canvas.set_exact_paused_video_active(True, request_update=False)
+
+        with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "playback_preserves_every_frame", return_value=False),
+            patch.object(self.window, "native_set_paused") as set_paused,
+        ):
+            repaired = self.window.ensure_mpv_gl_correct_speed_video_surface(
+                force=True
+            )
+
+        self.assertTrue(repaired)
+        self.assertFalse(self.window.mpv_gl_resume_after_seek)
+        self.assertTrue(self.window.canvas.mpv_direct_render)
+        self.assertFalse(self.window.canvas.exact_paused_video_active)
+        set_paused.assert_called_once_with(False)
+
+    def test_no_drop_processing_time_consumes_the_frame_interval(self) -> None:
+        self.window.current_frame = 3
+        self.window.play_next_due_time = 100.0
+        with (
+            patch.object(self.window, "playback_preserves_every_frame", return_value=True),
+            patch.object(self.window, "playback_interval_sec", return_value=0.04),
+        ):
+            self.window.schedule_next_playback_tick(completed_at=125.0)
+
+        self.assertAlmostEqual(self.window.play_next_due_time, 125.0)
+
+    def test_no_drop_fast_processing_keeps_the_requested_cadence(self) -> None:
+        self.window.current_frame = 3
+        self.window.play_next_due_time = 125.0
+        with (
+            patch.object(self.window, "playback_preserves_every_frame", return_value=True),
+            patch.object(self.window, "playback_interval_sec", return_value=0.04),
+        ):
+            self.window.schedule_next_playback_tick(completed_at=125.01)
+
+        self.assertAlmostEqual(self.window.play_next_due_time, 125.04)
+
+    def test_deferred_mpv_commit_does_not_repaint_overlay_early(self) -> None:
+        self.window.canvas.defer_mpv_repaint = True
+        with patch.object(self.window.canvas, "update") as update:
+            self.window.canvas.set_gl_overlay_expected_frame(7)
+
+        self.assertEqual(self.window.canvas.gl_overlay_expected_frame, 7)
+        update.assert_not_called()
+
+    def test_adjacent_mpv_step_uses_exact_pts_seek(self) -> None:
+        commands: list[tuple[str, ...]] = []
+        self.window.session.total_frames = 10
+        self.window.current_frame = 4
+        self.window.canvas.overlay_frame_id = 4
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace(
+            command=lambda *args: commands.append(tuple(str(arg) for arg in args))
+        )
+
+        with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "native_seek_frame") as absolute_seek,
+        ):
+            self.window.begin_mpv_gl_seek(5, update_panels=False, step_seek=True)
+
+        self.assertEqual(commands, [])
+        absolute_seek.assert_called_once_with(5, delayed_retry=False)
+        self.assertFalse(self.window.mpv_gl_pending_relative_step)
+        self.window.clear_mpv_gl_pending_seek()
+
+    def test_mpv_step_waits_until_exact_target_is_rendered(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.current_frame = 4
+        self.window.canvas.overlay_frame_id = 4
+        self.window.canvas.mpv_ready_serial = 7
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace(command=lambda *_args: None)
+
+        with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "native_seek_frame"),
+            patch.object(self.window, "mpv_gl_frame_from_time", side_effect=[4, 5, 5]),
+            patch.object(self.window, "mpv_gl_staged_frame", return_value=5),
+            patch.object(self.window.canvas, "request_mpv_staging_render") as request_stage,
+            patch.object(self.window, "finish_mpv_gl_pending_seek") as finish_seek,
+        ):
+            self.window.begin_mpv_gl_seek(5, update_panels=False, step_seek=True)
+            self.assertFalse(self.window.mpv_gl_pending_relative_step)
+            self.window.canvas.mpv_ready_serial = 8
+            self.window.poll_mpv_gl_seek_completion()
+            request_stage.assert_not_called()
+            self.window.canvas.mpv_ready_serial = 9
+            self.window.poll_mpv_gl_seek_completion()
+            request_stage.assert_called_once()
+            self.window.canvas.mpv_stage_render_serial += 1
+            self.window.canvas.mpv_stage_render_token = self.window.mpv_gl_pending_stage_token
+            self.window.poll_mpv_gl_seek_completion()
+
+        finish_seek.assert_called_once_with(5)
+        self.window.clear_mpv_gl_pending_seek()
+
+    def test_playback_stage_uses_the_frame_assigned_to_its_fbo_token(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace()
+        self.window.mpv_gl_live_stage_token = 17
+        self.window.mpv_gl_live_stage_frame = 4
+        self.window.set_playback_state(PlaybackState.PLAYING)
+
+        with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "mpv_gl_frame_from_time", return_value=5),
+            patch.object(self.window, "commit_mpv_gl_frame", return_value=True) as commit_frame,
+        ):
+            self.window.handle_mpv_gl_frame_staged(3, 17)
+
         commit_frame.assert_called_once_with(
-            2,
+            4,
             update_panels=False,
             source="playback",
+            staged_token=17,
         )
+
+    def test_no_drop_mpv_playback_requests_exact_next_frame(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.current_frame = 3
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace()
+        self.window.play_next_due_time = 0.001
+        self.window.set_playback_state(PlaybackState.PLAYING)
+
+        with (
+            patch.object(self.window, "playback_preserves_every_frame", return_value=True),
+            patch.object(self.window, "native_playback_enabled", return_value=True),
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "request_exact_paused_frame") as request_exact,
+        ):
+            self.window.advance_playback()
+
+        request_exact.assert_called_once_with(
+            4,
+            update_panels=False,
+            step_seek=True,
+            source="no-drop-playback",
+            return_state=PlaybackState.PLAYING,
+            sync_native=False,
+        )
+
+    def test_no_drop_exact_decode_keeps_playing_and_does_not_seek_mpv(self) -> None:
+        self.window.session.video_path = Path("video.mp4")
+        self.window.session.total_frames = 10
+        self.window.set_playback_state(PlaybackState.PLAYING)
+
+        with (
+            patch.object(self.window, "clear_mpv_gl_pending_seek"),
+            patch.object(self.window, "native_set_paused") as set_paused,
+            patch.object(self.window, "native_seek_frame") as seek_frame,
+            patch.object(self.window.exact_paused_decoder, "request") as request_decode,
+            patch("visualize_annotation_reviewer.QTimer.singleShot"),
+        ):
+            self.window.request_exact_paused_frame(
+                4,
+                update_panels=False,
+                step_seek=True,
+                source="no-drop-playback",
+                return_state=PlaybackState.PLAYING,
+                sync_native=False,
+            )
+
+        self.assertEqual(self.window.playback_state, PlaybackState.PLAYING)
+        set_paused.assert_not_called()
+        seek_frame.assert_not_called()
+        request_decode.assert_called_once_with(
+            self.window.exact_paused_generation,
+            Path("video.mp4"),
+            4,
+        )
+
+    def test_speed_mpv_eof_commits_the_real_final_frame(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.session.fps = 25.0
+        self.window.current_frame = 8
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace(
+            get_double_property=lambda _name: 9.0 / 25.0,
+            get_flag_property=lambda _name: True,
+        )
+        self.window.play_next_due_time = 0.001
+        self.window.set_playback_state(PlaybackState.PLAYING)
+
+        with (
+            patch.object(self.window, "playback_preserves_every_frame", return_value=False),
+            patch.object(self.window, "native_playback_enabled", return_value=True),
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "calibrate_mpv_gl_live_frame"),
+            patch.object(self.window, "native_set_paused"),
+            patch.object(self.window, "stop_decode_worker"),
+            patch.object(self.window, "request_exact_paused_frame") as request_exact,
+        ):
+            self.window.advance_playback()
+
+        request_exact.assert_called_once_with(
+            10,
+            update_panels=True,
+            step_seek=False,
+            source="playback-eof",
+            return_state=PlaybackState.EOF,
+        )
+
+    def test_paused_mpv_seek_waits_for_render_update_after_command(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.current_frame = 3
+        self.window.canvas.overlay_frame_id = 3
+        self.window.canvas.mpv_ready_serial = 7
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace(command=lambda *_args: None)
+
+        with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "native_seek_frame"),
+            patch.object(self.window, "mpv_gl_frame_from_time", return_value=5),
+            patch.object(self.window, "mpv_gl_staged_frame", return_value=5),
+            patch.object(self.window.canvas, "request_mpv_staging_render") as request_stage,
+            patch.object(self.window, "finish_mpv_gl_pending_seek") as finish_seek,
+        ):
+            self.window.begin_mpv_gl_seek(5, update_panels=True)
+            self.window.poll_mpv_gl_seek_completion()
+            finish_seek.assert_not_called()
+            self.window.canvas.mpv_ready_serial = 8
+            self.window.poll_mpv_gl_seek_completion()
+            request_stage.assert_called_once()
+            self.window.canvas.mpv_stage_render_serial += 1
+            self.window.canvas.mpv_stage_render_token = self.window.mpv_gl_pending_stage_token
+            self.window.poll_mpv_gl_seek_completion()
+
+        finish_seek.assert_called_once_with(5)
+        self.window.clear_mpv_gl_pending_seek()
+
+    def test_paused_mpv_seek_rejects_staged_pixels_from_adjacent_frame(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.current_frame = 3
+        self.window.canvas.overlay_frame_id = 3
+        self.window.canvas.mpv_ready_serial = 7
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace(command=lambda *_args: None)
+
+        with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "native_seek_frame") as exact_seek,
+            patch.object(self.window, "mpv_gl_frame_from_time", return_value=5),
+            patch.object(self.window, "mpv_gl_staged_frame", return_value=4),
+            patch.object(self.window.canvas, "request_mpv_staging_render"),
+            patch.object(self.window, "finish_mpv_gl_pending_seek") as finish_seek,
+        ):
+            self.window.begin_mpv_gl_seek(5, update_panels=True)
+            self.window.canvas.mpv_ready_serial = 8
+            self.window.poll_mpv_gl_seek_completion()
+            self.window.canvas.mpv_stage_render_serial += 1
+            self.window.canvas.mpv_stage_render_token = self.window.mpv_gl_pending_stage_token
+            self.window.poll_mpv_gl_seek_completion()
+
+        finish_seek.assert_not_called()
+        self.assertGreaterEqual(exact_seek.call_count, 2)
+        self.assertEqual(self.window.mpv_gl_pending_frame, 5)
+        self.window.clear_mpv_gl_pending_seek()
+
+    def test_paused_late_mpv_update_cannot_advance_overlay(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace(
+            get_double_property=lambda _name: 0.2,
+        )
+        self.window.set_playback_state(PlaybackState.PAUSED)
+
+        with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "commit_mpv_gl_frame") as commit_frame,
+        ):
+            self.window.handle_mpv_gl_frame_ready()
+
+        commit_frame.assert_not_called()
+
+    def test_superseded_seek_retains_explicit_playing_return_state(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace(command=lambda *_args: None)
+        self.window.set_playback_state(PlaybackState.PLAYING)
+
+        with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "native_seek_frame"),
+        ):
+            self.window.begin_mpv_gl_seek(4, update_panels=False)
+            self.window.begin_mpv_gl_seek(6, update_panels=False)
+
+        self.assertEqual(self.window.mpv_gl_pending_return_state, PlaybackState.PLAYING)
+        self.window.clear_mpv_gl_pending_seek()
+
+    def test_native_seek_uses_exact_pts_index(self) -> None:
+        video_path = Path(self.window.settings.fileName()).with_name("vfr-test.mp4")
+        self.window.session.video_path = video_path
+        self.window.session.total_frames = 4
+        self.window.video_pts_index = VideoPtsIndex(
+            str(video_path),
+            (0.0, 0.04, 0.11, 0.15),
+            25.0,
+            True,
+        )
+        sought: list[float] = []
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace(
+            seek_pts=lambda seconds: sought.append(float(seconds)),
+        )
+
+        with (
+            patch.object(self.window, "native_playback_enabled", return_value=True),
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+        ):
+            self.window.native_seek_frame(3, delayed_retry=False)
+
+        self.assertAlmostEqual(sought[0], 0.1108)
+
+    def test_failed_seek_can_resume_correct_speed_playback_from_paused_state(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.current_frame = 4
+        self.window.mpv_gl_resume_after_seek = True
+        self.window.set_playback_state(PlaybackState.PAUSED)
+        self.window.timer.stop()
+
+        with (
+            patch.object(self.window, "playback_preserves_every_frame", return_value=False),
+            patch.object(self.window, "start_mpv_gl_correct_speed_warmup") as start_warmup,
+        ):
+            self.window.resume_mpv_playback_after_seek()
+
+        start_warmup.assert_called_once_with(4)
+
+    def test_playback_interval_uses_variable_frame_duration(self) -> None:
+        video_path = Path(self.window.settings.fileName()).with_name("vfr-test.mp4")
+        self.window.session.video_path = video_path
+        self.window.session.total_frames = 4
+        self.window.current_frame = 2
+        self.window.video_pts_index = VideoPtsIndex(
+            str(video_path),
+            (0.0, 0.04, 0.11, 0.15),
+            25.0,
+            True,
+        )
+
+        with patch.object(self.window, "playback_speed", return_value=1.0):
+            self.assertAlmostEqual(self.window.playback_interval_sec(), 0.07)
+
+    def test_playback_policy_reads_new_setting_without_legacy_ambiguity(self) -> None:
+        self.window.settings.setValue("playback/frame_policy", "complete")
+        self.window.set_widget_value_quietly(self.window.playback_no_drop_check, True)
+        self.window.set_widget_value_quietly(self.window.playback_correct_speed_check, False)
+        self.assertEqual(self.window.playback_frame_policy(), "complete")
+        self.assertTrue(self.window.playback_preserves_every_frame())
+
+        self.window.settings.setValue("playback/frame_policy", "speed")
+        self.window.set_widget_value_quietly(self.window.playback_no_drop_check, False)
+        self.window.set_widget_value_quietly(self.window.playback_correct_speed_check, True)
+        self.assertEqual(self.window.playback_frame_policy(), "speed")
+        self.assertFalse(self.window.playback_preserves_every_frame())
+
+    def test_stale_gui_timer_does_not_define_playback_state(self) -> None:
+        self.window.set_playback_state(PlaybackState.PAUSED)
+        self.window.timer.start(1000)
+
+        self.assertFalse(self.window.playback_is_running())
+        with patch.object(self.window, "start_decode_worker") as start_decode:
+            self.window.reset_playback_clock(2)
+
+        start_decode.assert_not_called()
+        self.window.timer.stop()
+
+    def test_play_button_text_is_derived_from_durable_playback_state(self) -> None:
+        self.window.set_playback_state(PlaybackState.PAUSED)
+        self.assertEqual(self.window.play_btn.text(), "▷")
+
+        self.window.set_playback_state(PlaybackState.PLAYING)
+        self.assertEqual(self.window.play_btn.text(), "||")
+
+        self.window.set_playback_state(PlaybackState.EOF)
+        self.assertEqual(self.window.play_btn.text(), "▷")
+
+    def test_timeline_seek_retains_playing_intent_until_exact_commit(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.current_frame = 2
+        self.window.mpv_available = True
+        self.window.set_playback_state(PlaybackState.PLAYING)
+
+        def begin_exact(frame: int, **kwargs) -> None:
+            self.window.exact_paused_pending_frame = int(frame)
+            self.window.exact_paused_return_state = kwargs["return_state"]
+            self.window.set_playback_state(PlaybackState.SEEKING)
+
+        with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(
+                self.window,
+                "request_exact_paused_frame",
+                side_effect=begin_exact,
+            ) as request_exact,
+            patch.object(self.window, "native_set_paused"),
+        ):
+            self.window.begin_timeline_seek()
+            self.window.commit_timeline_seek(7)
+
+        self.assertIsNone(self.window.timeline_seek_resume_intent)
+        self.assertEqual(self.window.exact_paused_pending_frame, 7)
+        self.assertEqual(
+            self.window.exact_paused_return_state,
+            PlaybackState.PLAYING,
+        )
+        self.assertEqual(self.window.play_btn.text(), "||")
+        request_exact.assert_called_once()
+
+    def test_timeline_exact_commit_resumes_correct_speed_warmup(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.exact_paused_generation = 5
+        self.window.exact_paused_pending_frame = 7
+        self.window.exact_paused_update_panels = True
+        self.window.exact_paused_return_state = PlaybackState.PLAYING
+        self.window.mpv_gl_resume_after_seek = True
+        frame = np.zeros((8, 8, 3), dtype=np.uint8)
+
+        with (
+            patch.object(self.window, "show_frame"),
+            patch.object(
+                self.window,
+                "playback_preserves_every_frame",
+                return_value=False,
+            ),
+            patch.object(
+                self.window,
+                "start_mpv_gl_correct_speed_warmup",
+            ) as start_warmup,
+        ):
+            self.window.handle_exact_paused_frame_ready(5, 7, frame, "")
+
+        self.assertEqual(self.window.playback_state, PlaybackState.PLAYING)
+        self.assertFalse(self.window.mpv_gl_resume_after_seek)
+        start_warmup.assert_called_once_with(7)
+
+    def test_manual_step_pauses_even_when_playback_was_running(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.current_frame = 3
+        self.window.mpv_available = True
+        self.window.set_playback_state(PlaybackState.PLAYING)
+
+        with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "native_playback_enabled", return_value=True),
+            patch.object(self.window, "native_set_paused"),
+            patch.object(self.window, "stop_decode_worker"),
+            patch.object(self.window, "queue_mpv_gl_step") as queue_step,
+        ):
+            self.window.step_frame(1)
+
+        self.assertEqual(self.window.playback_state, PlaybackState.PAUSED)
+        self.assertEqual(self.window.play_btn.text(), "▷")
+        queue_step.assert_called_once_with(1)
+
+    def test_pausing_an_inflight_seek_prevents_late_native_resume(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.current_frame = 3
+        self.window.canvas.overlay_frame_id = 3
+        self.window.mpv_available = True
+        self.window.mpv_gl_renderer = SimpleNamespace(command=lambda *_args: None)
+        self.window.set_playback_state(PlaybackState.PLAYING)
+
+        with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(self.window, "native_seek_frame"),
+            patch.object(self.window, "native_set_paused") as set_paused,
+        ):
+            self.window.begin_mpv_gl_seek(5, update_panels=False)
+            self.window.mpv_gl_pending_return_state = PlaybackState.PAUSED
+            self.window.mpv_gl_resume_after_seek = False
+            with patch.object(self.window, "commit_mpv_gl_frame"):
+                self.window.finish_mpv_gl_pending_seek(5)
+
+        self.assertEqual(self.window.playback_state, PlaybackState.PAUSED)
+        # Exact paused staging pauses the decoder before seeking. Finishing a
+        # superseded request must not add a late resume command.
+        set_paused.assert_called_once_with(True)
+
+    def test_eof_playback_restarts_from_first_frame(self) -> None:
+        self.window.session.total_frames = 10
+        self.window.current_frame = 10
+        self.window.set_playback_state(PlaybackState.EOF)
+
+        with (
+            patch.object(self.window, "native_playback_enabled", return_value=False),
+            patch.object(self.window, "start_decode_worker"),
+            patch.object(self.window, "show_frame") as show_frame,
+        ):
+            self.window.toggle_play()
+
+        show_frame.assert_called_once_with(
+            1,
+            update_panels=True,
+            sequential_skip=False,
+        )
+        self.assertEqual(self.window.playback_state, PlaybackState.PLAYING)
+        self.window.timer.stop()
+        self.window.set_playback_state(PlaybackState.PAUSED)
 
     def test_stale_binding_selection_callback_is_discarded_after_refresh(self) -> None:
         self.window._binding_context_generation = 7

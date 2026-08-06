@@ -611,6 +611,30 @@ def render_annotated_frame(
     if offset_label:
         frame_label = f"{frame_label} {offset_label}"
     if show_frame_text:
+        event_labels: list[str] = []
+        for event in video_info.get("info_events", []) or []:
+            if not isinstance(event, dict):
+                continue
+            start = safe_int(event.get("start"), None)
+            end = safe_int(event.get("end"), None)
+            label = str(event.get("type", "") or "").strip().replace("_", " ")
+            if start is None or end is None or not label:
+                continue
+            lo, hi = sorted((int(start), int(end)))
+            if lo <= int(frame_id) <= hi and label not in event_labels:
+                event_labels.append(label)
+        if event_labels:
+            _put_text_alpha_outline(
+                annotated_frame,
+                ", ".join(event_labels),
+                (45, height - 98),
+                cv2.FONT_HERSHEY_COMPLEX_SMALL,
+                1.15,
+                (255, 255, 255),
+                2,
+                cv2.LINE_AA,
+                outline_alpha=0.75,
+            )
         _put_text_alpha_outline(
             annotated_frame,
             frame_label,
@@ -2542,6 +2566,29 @@ def _draw_manual_points(frame: np.ndarray, frame_id: int, options: dict[str, Any
 def _draw_display_hud(frame: np.ndarray, frame_id: int, details: dict[str, Any], video_info: dict[str, Any]) -> None:
     h, w = frame.shape[:2]
     total = int(video_info.get("total_frames") or 1)
+    event_labels: list[str] = []
+    for event in video_info.get("info_events", []) or []:
+        if not isinstance(event, dict):
+            continue
+        start = safe_int(event.get("start"), None)
+        end = safe_int(event.get("end"), None)
+        label = str(event.get("type", "") or "").strip().replace("_", " ")
+        if start is None or end is None or not label:
+            continue
+        lo, hi = sorted((int(start), int(end)))
+        if lo <= int(frame_id) <= hi and label not in event_labels:
+            event_labels.append(label)
+    if event_labels:
+        _put_text_alpha_outline(
+            frame,
+            ", ".join(event_labels),
+            (12, h - 78),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.72,
+            (255, 255, 255),
+            2,
+            outline_alpha=0.75,
+        )
     _put_text_alpha_outline(frame, f"Frame {int(frame_id)}/{total}", (12, h - 46), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2, outline_alpha=0.75)
     scale_px_per_cm = safe_float(video_info.get("scale") or video_info.get("scale_px_per_cm"))
     if math.isfinite(scale_px_per_cm) and scale_px_per_cm > 0:
@@ -2709,6 +2756,28 @@ def _augment_gl_export_packet(
 
     if bool(display_options.get("show_hud", True)):
         total = max(1, safe_int(video_info.get("total_frames"), 1) or 1)
+        event_labels: list[str] = []
+        for event in video_info.get("info_events", []) or []:
+            if not isinstance(event, dict):
+                continue
+            start = safe_int(event.get("start"), None)
+            end = safe_int(event.get("end"), None)
+            label = str(event.get("type", "") or "").strip().replace("_", " ")
+            if start is None or end is None or not label:
+                continue
+            lo, hi = sorted((int(start), int(end)))
+            if lo <= int(frame_id) <= hi and label not in event_labels:
+                event_labels.append(label)
+        if event_labels:
+            add_text(
+                (12.0, output_height - 78.0),
+                ", ".join(event_labels),
+                (255, 255, 255, 255),
+                15.0,
+                screen=True,
+                weight=600,
+                outline_width=2.0,
+            )
         add_text((12.0, output_height - 46.0), f"Frame {int(frame_id)}/{total}", (255, 255, 255, 255), 20.0, screen=True, weight=700, outline_width=2.0)
         scale_px = safe_float(video_info.get("scale") or video_info.get("scale_px_per_cm"), math.nan)
         if math.isfinite(scale_px) and scale_px > 0.0:
@@ -3671,7 +3740,13 @@ def export_annotated_video(
             raise RuntimeError("ffmpeg stdin is not writable.")
         proc.stdin.write(annotated_frame.tobytes())
         if progress_callback:
-            progress_callback(fid, total_frames)
+            # Reserve 100% for pipe finalization and GL/context teardown. A
+            # progress window showing 100% while ffmpeg is still flushing is
+            # indistinguishable from an application hang.
+            reported = int(fid)
+            if int(total_frames) > 0 and reported >= int(total_frames):
+                reported = max(0, int(total_frames) - 1)
+            progress_callback(reported, total_frames)
 
     try:
         workers = max(1, int(render_workers or 1))
@@ -3777,10 +3852,33 @@ def export_annotated_video(
                         break
         if proc.stdin is not None:
             proc.stdin.close()
-        stderr = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
-        rc = proc.wait()
+            proc.stdin = None
+        finalize_timeout = max(
+            10.0,
+            float(os.environ.get("ANNOTATION_REVIEWER_EXPORT_FINALIZE_TIMEOUT", "120")),
+        )
+        try:
+            _stdout, stderr_bytes = proc.communicate(timeout=finalize_timeout)
+        except subprocess.TimeoutExpired as exc:
+            proc.kill()
+            _stdout, stderr_bytes = proc.communicate()
+            stderr = (stderr_bytes or b"").decode("utf-8", errors="replace")
+            raise RuntimeError(
+                f"ffmpeg did not finish within {finalize_timeout:.0f} seconds: {stderr}"
+            ) from exc
+        stderr = (stderr_bytes or b"").decode("utf-8", errors="replace")
+        rc = int(proc.returncode or 0)
         if rc != 0:
             raise RuntimeError(f"ffmpeg failed with code {rc}: {stderr}")
+        if retained_packet_executor is not None:
+            retained_packet_executor.shutdown(wait=True, cancel_futures=True)
+            retained_packet_executor = None
+        if gl_compositor is not None:
+            gl_compositor.close()
+            gl_compositor = None
+        cap.release()
+        if progress_callback:
+            progress_callback(int(total_frames), int(total_frames))
     finally:
         cap.release()
         if retained_packet_executor is not None:

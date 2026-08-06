@@ -11,6 +11,7 @@ from reviewer_core import safe_int
 
 
 class SeekSlider(QSlider):
+    seekStarted = Signal()
     seekRequested = Signal(int)
     seekCommitted = Signal(int)
 
@@ -70,6 +71,7 @@ class SeekSlider(QSlider):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
             self._dragging = True
+            self.seekStarted.emit()
             frame = self.frame_for_x(int(event.position().x()))
             self.setValue(frame)
             self.seekRequested.emit(frame)

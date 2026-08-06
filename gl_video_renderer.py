@@ -87,7 +87,7 @@ class VideoRenderMetrics:
 class GlVideoFrameRenderer:
     """Retained BGR video texture with a two-PBO upload ring."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, use_pbo_upload: bool = True) -> None:
         self.program: QOpenGLShaderProgram | None = None
         self.quad_vbo: QOpenGLBuffer | None = None
         self.texture: QOpenGLTexture | None = None
@@ -99,6 +99,7 @@ class GlVideoFrameRenderer:
         self._uploaded_serial = -1
         self._lock = threading.RLock()
         self._gl_tex_sub_image_2d: Any | None = None
+        self.use_pbo_upload = bool(use_pbo_upload)
         self.last_metrics = VideoRenderMetrics()
 
     @property
@@ -158,11 +159,12 @@ class GlVideoFrameRenderer:
         self.quad_vbo.bind()
         self.quad_vbo.allocate(vertices, int(vertices.nbytes))
         self.quad_vbo.release()
-        for _ in range(2):
-            pbo = QOpenGLBuffer(QOpenGLBuffer.Type.PixelUnpackBuffer)
-            if not pbo.create():
-                raise RuntimeError("Could not create a video Pixel Unpack Buffer.")
-            self.pbos.append(pbo)
+        if self.use_pbo_upload:
+            for _ in range(2):
+                pbo = QOpenGLBuffer(QOpenGLBuffer.Type.PixelUnpackBuffer)
+                if not pbo.create():
+                    raise RuntimeError("Could not create a video Pixel Unpack Buffer.")
+                self.pbos.append(pbo)
         address = int(context.getProcAddress(b"glTexSubImage2D"))
         if not address:
             raise RuntimeError("OpenGL glTexSubImage2D is unavailable.")
@@ -255,15 +257,23 @@ class GlVideoFrameRenderer:
                 self._uploaded_serial = -1
             if serial != self._uploaded_serial:
                 started = time.perf_counter() if collect_metrics else 0.0
-                pbo = self.pbos[self._pbo_index % len(self.pbos)]
-                self._pbo_index += 1
-                pbo.bind()
-                pbo.allocate(frame, int(frame.nbytes))
                 gl.glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
                 gl.glPixelStorei(GL_UNPACK_ROW_LENGTH, 0)
                 gl.glPixelStorei(GL_UNPACK_SKIP_ROWS, 0)
                 gl.glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0)
                 self.texture.bind(0)
+                if self.use_pbo_upload:
+                    pbo = self.pbos[self._pbo_index % len(self.pbos)]
+                    self._pbo_index += 1
+                    pbo.bind()
+                    pbo.allocate(frame, int(frame.nbytes))
+                    upload_pointer = None
+                else:
+                    # Offscreen export uses a direct, synchronous texture
+                    # upload. Some Windows drivers return a valid Overlay FBO
+                    # but an empty video texture when a PBO is shared with the
+                    # offscreen readback ring.
+                    upload_pointer = ctypes.c_void_p(int(frame.ctypes.data))
                 self._gl_tex_sub_image_2d(
                     GL_TEXTURE_2D,
                     0,
@@ -273,10 +283,11 @@ class GlVideoFrameRenderer:
                     height,
                     GL_BGR,
                     GL_UNSIGNED_BYTE,
-                    None,
+                    upload_pointer,
                 )
                 self.texture.release()
-                pbo.release()
+                if self.use_pbo_upload:
+                    pbo.release()
                 self._uploaded_serial = serial
                 upload_bytes = int(frame.nbytes)
                 if collect_metrics:

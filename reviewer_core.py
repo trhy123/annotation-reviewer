@@ -42,6 +42,14 @@ PERSISTED_BIND_STATE_COLUMNS = [
     "manual_binding_ignored_ranges",
     "manual_binding_manual_only_ranges",
 ]
+OBSOLETE_BIND_SOURCE_COLUMNS = {
+    "manual_binding_source_x",
+    "manual_binding_source_y",
+    "manual_binding_source_w",
+    "manual_binding_source_h",
+    "manual_binding_source_confidence",
+    "manual_binding_source_detected",
+}
 VIDEO_EXTENSIONS = {
     ".avi",
     ".mp4",
@@ -444,13 +452,17 @@ class AnnotationSession:
         self.analysis_start_frame: int | None = None
         self.analysis_end_frame: int | None = None
         self.capture_frame: int | None = None
-        self.hive_x_px: float | None = None
-        self.hive_y_px: float | None = None
+        self.hive_x_px: int | None = None
+        self.hive_y_px: int | None = None
         self.working_analysis_start_frame: int | None = None
         self.working_analysis_end_frame: int | None = None
         self.working_capture_frame: int | None = None
-        self.working_hive_x_px: float | None = None
-        self.working_hive_y_px: float | None = None
+        self.working_hive_x_px: int | None = None
+        self.working_hive_y_px: int | None = None
+        self.info_points: dict[str, Any] = {}
+        self.working_info_points: dict[str, Any] = {}
+        self.info_events: list[dict[str, Any]] = []
+        self.working_info_events: list[dict[str, Any]] = []
         self.dirty = False
 
     @property
@@ -502,12 +514,8 @@ class AnnotationSession:
         if self.analysis_end_frame is not None and self.analysis_end_frame <= 0:
             self.analysis_end_frame = None
         self.capture_frame = safe_int(meta.get("capture_frame"), None)
-        self.hive_x_px = safe_float(meta.get("nest_x_px"), math.nan)
-        self.hive_y_px = safe_float(meta.get("nest_y_px"), math.nan)
-        if not math.isfinite(self.hive_x_px):
-            self.hive_x_px = None
-        if not math.isfinite(self.hive_y_px):
-            self.hive_y_px = None
+        self.hive_x_px = safe_int(meta.get("nest_x_px"), None)
+        self.hive_y_px = safe_int(meta.get("nest_y_px"), None)
         meta_fps = safe_float(meta.get("fps"), math.nan)
         if math.isfinite(meta_fps) and meta_fps > 0:
             self.fps = meta_fps
@@ -516,6 +524,49 @@ class AnnotationSession:
         self.working_capture_frame = self.capture_frame
         self.working_hive_x_px = self.hive_x_px
         self.working_hive_y_px = self.hive_y_px
+        point_keys = (
+            "victim_id_at_capture",
+            "captor_id_at_capture",
+            "left_censored",
+            "verified_capture_pair",
+            "verified_exposed_bees",
+            "verified_other_hornets",
+            "review_notes",
+        )
+        self.info_points = {
+            key: meta.get(key)
+            for key in point_keys
+            if key in meta and meta.get(key) is not None
+        }
+        for key in ("victim_id_at_capture", "captor_id_at_capture"):
+            value = safe_int(self.info_points.get(key), None)
+            if value is None:
+                self.info_points.pop(key, None)
+            else:
+                self.info_points[key] = int(value)
+        for key in (
+            "left_censored",
+            "verified_capture_pair",
+            "verified_exposed_bees",
+            "verified_other_hornets",
+        ):
+            value = self.info_points.get(key)
+            if value is not None:
+                if isinstance(value, str):
+                    value = value.strip().lower() in {"1", "true", "yes", "on"}
+                self.info_points[key] = bool(value)
+        self.working_info_points = dict(self.info_points)
+        raw_events = meta.get("info_events", [])
+        self.info_events = [
+            {
+                "type": str(event.get("type", "")).strip(),
+                "start": int(safe_int(event.get("start"), 1) or 1),
+                "end": int(safe_int(event.get("end"), 1) or 1),
+            }
+            for event in list(raw_events or [])
+            if isinstance(event, dict) and str(event.get("type", "")).strip()
+        ]
+        self.working_info_events = [dict(event) for event in self.info_events]
 
     def resolve_video_path_from_metadata(self) -> Path | None:
         value = str(self.metadata.get("origin_video_file", "")).strip()
@@ -557,9 +608,14 @@ class AnnotationSession:
             self.working_capture_frame = self.capture_frame
             self.working_hive_x_px = self.hive_x_px
             self.working_hive_y_px = self.hive_y_px
+            self.working_info_points = dict(self.info_points)
+            self.working_info_events = [dict(event) for event in self.info_events]
             self.scale_px_per_cm = self.base_scale_px_per_cm
             for command in self.commands:
-                if command.op in {"set_window", "set_capture", "set_hive", "set_scale"}:
+                if command.op in {
+                    "set_window", "set_capture", "set_hive", "set_scale",
+                    "set_info_points", "set_info_events",
+                }:
                     self._apply_command(self.working_df, command)
             self.dirty = bool(self.commands)
             return
@@ -586,6 +642,8 @@ class AnnotationSession:
         self.working_capture_frame = self.capture_frame
         self.working_hive_x_px = self.hive_x_px
         self.working_hive_y_px = self.hive_y_px
+        self.working_info_points = dict(self.info_points)
+        self.working_info_events = [dict(event) for event in self.info_events]
         self.scale_px_per_cm = self.base_scale_px_per_cm
         for command in self.commands:
             df = self._apply_command(df, command)
@@ -600,6 +658,8 @@ class AnnotationSession:
         if affected is not None and count:
             frames = list(pd.to_numeric(df.loc[affected, "frame"], errors="coerce").dropna().astype(int))
         frame_text = ranges_to_text(contiguous_ranges(frames)) if frames else "none"
+        if command.params.get("_all_frames_scope") and frame_text != "none":
+            frame_text = f"All frame ({frame_text})"
         if command.op == "set_window":
             return f"Set analysis window to start={command.params.get('start_frame')} end={command.params.get('end_frame')}."
         if command.op == "set_capture":
@@ -608,6 +668,11 @@ class AnnotationSession:
             return f"Set hive point to x={command.params.get('x')} y={command.params.get('y')}."
         if command.op == "set_scale":
             return f"Set scale to {safe_float(command.params.get('scale_px_per_cm'), 0.0):g} px/cm."
+        if command.op == "set_info_points":
+            keys = ", ".join(sorted(str(key) for key in command.params.get("values", {})))
+            return f"Update information points: {keys or 'none'}."
+        if command.op == "set_info_events":
+            return f"Update information events ({len(command.params.get('events', []) or [])})."
         if command.op == "interpolate":
             anchors = command.params.get("anchors", [])
             frames = [safe_int(a.get("frame"), None) for a in anchors]
@@ -620,11 +685,17 @@ class AnnotationSession:
             ranges = command.params.get("ranges", [])
             id_a = command.params.get("id_a")
             id_b = command.params.get("id_b")
-            return f"Swap IDs {id_a} and {id_b} on frames {ranges_to_text(ranges)}; {count} row(s) will change."
+            scope = ranges_to_text(ranges)
+            if command.params.get("_all_frames_scope"):
+                scope = f"All frame ({scope})"
+            return f"Swap IDs {id_a} and {id_b} on frames {scope}; {count} row(s) will change."
         if command.op == "add":
             ranges = command.params.get("ranges", [])
             new_count = sum((int(e) - int(s) + 1) for s, e in ranges)
-            return f"Add {new_count} row(s) on frames {ranges_to_text(ranges)}."
+            scope = ranges_to_text(ranges)
+            if command.params.get("_all_frames_scope"):
+                scope = f"All frame ({scope})"
+            return f"Add {new_count} row(s) on frames {scope}."
         return f"{command.op} will affect {count} row(s), frames: {frame_text}."
 
     def add_command(self, command: EditCommand) -> None:
@@ -898,7 +969,7 @@ class AnnotationSession:
         params = command.params
         out = df.copy()
         edit_time = command.created_at
-        if op == "batch_edit":
+        if op in {"batch_edit", "change_position"}:
             for child_data in list(params.get("commands", []) or []):
                 if not isinstance(child_data, dict):
                     continue
@@ -1016,13 +1087,37 @@ class AnnotationSession:
         if op == "set_hive":
             x = safe_float(params.get("x"), math.nan)
             y = safe_float(params.get("y"), math.nan)
-            self.working_hive_x_px = x if math.isfinite(x) else None
-            self.working_hive_y_px = y if math.isfinite(y) else None
+            self.working_hive_x_px = int(round(x)) if math.isfinite(x) else None
+            self.working_hive_y_px = int(round(y)) if math.isfinite(y) else None
             return out
         if op == "set_scale":
             scale = safe_float(params.get("scale_px_per_cm"), math.nan)
             if math.isfinite(scale) and scale > 0:
                 self.scale_px_per_cm = float(scale)
+            return out
+        if op == "set_info_points":
+            values = dict(params.get("values", {}) or {})
+            for key, value in values.items():
+                key = str(key)
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    self.working_info_points.pop(key, None)
+                else:
+                    self.working_info_points[key] = value
+            return out
+        if op == "set_info_events":
+            events: list[dict[str, Any]] = []
+            for event in list(params.get("events", []) or []):
+                if not isinstance(event, dict):
+                    continue
+                event_type = str(event.get("type", "")).strip()
+                start = safe_int(event.get("start"), None)
+                end = safe_int(event.get("end"), None)
+                if not event_type or start is None or end is None:
+                    continue
+                if start > end:
+                    start, end = end, start
+                events.append({"type": event_type, "start": int(start), "end": int(end)})
+            self.working_info_events = events
             return out
         return out
 
@@ -1069,6 +1164,88 @@ class AnnotationSession:
         target_frames = frame_values.loc[target_idx]
         drop_rows: set[Any] = set()
         common_frames = set(source_frames.dropna().round().astype(int)) & set(target_frames.dropna().round().astype(int))
+        interpolate_anchors = list(command.params.get("interpolate_anchors") or [])
+        interpolate_gap_ranges = list(
+            command.params.get("interpolate_gap_ranges") or []
+        )
+        if (
+            bool(command.params.get("interpolate_between", False))
+            and len(interpolate_anchors) < 2
+            and not common_frames
+        ):
+            source_frame_ids = sorted(
+                set(source_frames.dropna().round().astype(int).tolist())
+            )
+            target_frame_ids = sorted(
+                set(target_frames.dropna().round().astype(int).tolist())
+            )
+            endpoints: tuple[Any, int, Any, int] | None = None
+            if target_frame_ids and source_frame_ids:
+                if target_frame_ids[-1] < source_frame_ids[0]:
+                    endpoints = (
+                        target_idx,
+                        int(target_frame_ids[-1]),
+                        source_idx,
+                        int(source_frame_ids[0]),
+                    )
+                elif source_frame_ids[-1] < target_frame_ids[0]:
+                    endpoints = (
+                        source_idx,
+                        int(source_frame_ids[-1]),
+                        target_idx,
+                        int(target_frame_ids[0]),
+                    )
+
+            def endpoint_anchor(indices: Any, frame: int) -> dict[str, float] | None:
+                candidates = out.loc[indices].copy()
+                candidate_frames = pd.to_numeric(
+                    candidates.get("frame"), errors="coerce"
+                ).round()
+                candidates = candidates.loc[candidate_frames.eq(int(frame))].copy()
+                if candidates.empty:
+                    return None
+                candidates["_merge_interp"] = candidates.apply(
+                    lambda row: int(self._row_is_interpolated(row)), axis=1
+                )
+                candidates["_merge_detected"] = pd.to_numeric(
+                    candidates.get(
+                        "detected", pd.Series(0, index=candidates.index)
+                    ),
+                    errors="coerce",
+                ).fillna(0)
+                candidates["_merge_confidence"] = pd.to_numeric(
+                    candidates.get(
+                        "confidence", pd.Series(-1, index=candidates.index)
+                    ),
+                    errors="coerce",
+                ).fillna(-1)
+                candidates = candidates.sort_values(
+                    ["_merge_interp", "_merge_detected", "_merge_confidence"],
+                    ascending=[True, False, False],
+                    kind="stable",
+                )
+                row = candidates.iloc[0]
+                anchor = {"frame": int(frame)}
+                for column in ("x", "y", "w", "h"):
+                    value = safe_float(row.get(column), math.nan)
+                    if not math.isfinite(value):
+                        return None
+                    anchor[column] = float(value)
+                return anchor
+
+            if endpoints is not None:
+                left_indices, left_frame, right_indices, right_frame = endpoints
+                left_anchor = endpoint_anchor(left_indices, left_frame)
+                right_anchor = endpoint_anchor(right_indices, right_frame)
+                if (
+                    left_anchor is not None
+                    and right_anchor is not None
+                    and int(right_frame) > int(left_frame) + 1
+                ):
+                    interpolate_anchors = [left_anchor, right_anchor]
+                    interpolate_gap_ranges = [
+                        (int(left_frame) + 1, int(right_frame) - 1)
+                    ]
         for frame in common_frames:
             source_at_frame = source_frames.index[source_frames.round().eq(frame)]
             target_at_frame = target_frames.index[target_frames.round().eq(frame)]
@@ -1090,14 +1267,13 @@ class AnnotationSession:
         if source_mask.any():
             out.loc[source_mask, "track_id"] = int(target_id)
             self._mark_rows(out, source_mask, command.created_at, "merge", command.note)
-        interpolate_anchors = list(command.params.get("interpolate_anchors") or [])
         if len(interpolate_anchors) >= 2:
             interpolation_command = EditCommand(
                 "interpolate",
                 {
                     "track_id": int(target_id),
                     "anchors": interpolate_anchors,
-                    "gap_ranges": list(command.params.get("interpolate_gap_ranges") or []),
+                    "gap_ranges": list(interpolate_gap_ranges),
                     "override_existing": False,
                 },
                 created_at=command.created_at,
@@ -1382,6 +1558,7 @@ class AnnotationSession:
         csv_out: str | Path,
         *,
         history_entries: list[dict[str, Any]] | None = None,
+        copy_working: bool = True,
     ) -> tuple[Path, Path, Path | None]:
         csv_out = Path(csv_out)
         out_dir = csv_out.parent
@@ -1389,14 +1566,44 @@ class AnnotationSession:
         stamp = timestamp()
         source_stem = self.csv_path.stem if self.csv_path is not None else csv_out.stem
         log_out = out_dir / f"{csv_out.stem}_edit_log.txt"
-        patch_out: Path | None = None
-        export = self.working_df.copy()
-        export = export.drop(columns=[col for col in INTERNAL_COLUMNS if col in export.columns])
-        export = export.drop(columns=[col for col in ["camera_motion_active"] if col in export.columns])
-        ordered_cols = [col for col in self.original_columns if col in export.columns]
-        extra_cols = [col for col in export.columns if col not in ordered_cols]
-        export = export[ordered_cols + extra_cols]
-        export.to_csv(csv_out, index=False, encoding="utf-8-sig")
+        export = self.working_df.copy() if copy_working else self.working_df
+        excluded_columns = (
+            set(INTERNAL_COLUMNS)
+            | OBSOLETE_BIND_SOURCE_COLUMNS
+            | {"camera_motion_active", "annotation_reviewer_metadata"}
+        )
+        available_columns = [
+            col for col in export.columns if col not in excluded_columns
+        ]
+        ordered_cols = [
+            col for col in self.original_columns if col in available_columns
+        ]
+        extra_cols = [col for col in available_columns if col not in ordered_cols]
+        # Passing the column order directly avoids two additional full-table
+        # copies from DataFrame.drop() and column reindexing. This matters for
+        # long sessions where the worker has already frozen one deep snapshot.
+        export_columns = ordered_cols + extra_cols
+        # pandas' internal chunksize loop can retain the GIL for the complete
+        # conversion.  Write explicit chunks so the GUI thread can process
+        # repaints and the worker's completion signal between conversions.
+        row_count = len(export.index)
+        chunk_rows = 5_000
+        with csv_out.open("w", encoding="utf-8-sig", newline="") as csv_file:
+            if row_count == 0:
+                export.iloc[0:0].to_csv(
+                    csv_file,
+                    index=False,
+                    columns=export_columns,
+                )
+            else:
+                for start in range(0, row_count, chunk_rows):
+                    export.iloc[start : start + chunk_rows].to_csv(
+                        csv_file,
+                        index=False,
+                        header=(start == 0),
+                        columns=export_columns,
+                    )
+                    time.sleep(0.001)
         with log_out.open("w", encoding="utf-8") as fh:
             fh.write(f"source_csv={self.csv_path}\n")
             fh.write(f"edited_csv={csv_out}\n")
@@ -1431,36 +1638,8 @@ class AnnotationSession:
                     )
                     + "\n"
                 )
-        if self._analysis_window_changed():
-            patch_out = out_dir / f"boutlist_patch_{stamp}.csv"
-            patch = pd.DataFrame(
-                [
-                    {
-                        "bout_id": infer_bout_id_from_csv(self.csv_path or csv_out, self.base_df),
-                        "detection_csv": self.metadata.get("detection_csv", (self.csv_path or csv_out).name),
-                        "source_csv": str(self.csv_path),
-                        "edited_csv": str(csv_out),
-                        "analysis_start_frame": self.working_analysis_start_frame,
-                        "analysis_end_frame": self.working_analysis_end_frame,
-                        "capture_frame": self.working_capture_frame,
-                        "nest_x_px": self.working_hive_x_px,
-                        "nest_y_px": self.working_hive_y_px,
-                        "edit_time": stamp,
-                    }
-                ]
-            )
-            patch.to_csv(patch_out, index=False, encoding="utf-8-sig")
         self.dirty = False
-        return csv_out, log_out, patch_out
-
-    def _analysis_window_changed(self) -> bool:
-        return (
-            self.working_analysis_start_frame != self.analysis_start_frame
-            or self.working_analysis_end_frame != self.analysis_end_frame
-            or self.working_capture_frame != self.capture_frame
-            or self.working_hive_x_px != self.hive_x_px
-            or self.working_hive_y_px != self.hive_y_px
-        )
+        return csv_out, log_out, None
 
 
 # Consolidated optimized annotation sessions.
@@ -1479,6 +1658,8 @@ INCREMENTAL_OPS = {
     "set_capture",
     "set_hive",
     "set_scale",
+    "set_info_points",
+    "set_info_events",
 }
 
 
@@ -1760,7 +1941,10 @@ class IndexedAnnotationSession(AnnotationSession):
         return command
 
     def apply_incremental(self, command: EditCommand) -> bool:
-        metadata_ops = {"set_window", "set_capture", "set_hive", "set_scale"}
+        metadata_ops = {
+            "set_window", "set_capture", "set_hive", "set_scale",
+            "set_info_points", "set_info_events",
+        }
         if (
             self.working_df.empty
             and command.op not in {"add", "binding_delta"}
@@ -1853,13 +2037,16 @@ class IndexedAnnotationSession(AnnotationSession):
         if op == "set_hive":
             x = safe_float(params.get("x"), math.nan)
             y = safe_float(params.get("y"), math.nan)
-            self.working_hive_x_px = x if math.isfinite(x) else None
-            self.working_hive_y_px = y if math.isfinite(y) else None
+            self.working_hive_x_px = int(round(x)) if math.isfinite(x) else None
+            self.working_hive_y_px = int(round(y)) if math.isfinite(y) else None
             return True
         if op == "set_scale":
             scale = safe_float(params.get("scale_px_per_cm"), math.nan)
             if math.isfinite(scale) and scale > 0:
                 self.scale_px_per_cm = float(scale)
+            return True
+        if op in {"set_info_points", "set_info_events"}:
+            self._apply_command(self.working_df, command)
             return True
         if op == "add":
             return self._apply_add_incremental(command)

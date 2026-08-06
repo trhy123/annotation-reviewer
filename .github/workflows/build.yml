@@ -73,102 +73,54 @@ jobs:
         with:
           python-version: '3.12'
           architecture: x64
+
       - name: Build Windows x64 CUDA/CPU suite
         shell: pwsh
-        run: python packaging/build_release.py --target windows --arch amd64 --worker-flavor cuda --clean --archive
-      - name: Split Windows CUDA main program and DetectionWorker
+        run: python packaging/build_release.py --target windows --arch amd64 --worker-flavor cuda --clean
+
+      - name: Compress Windows CUDA suite with 7-Zip Ultra
         shell: pwsh
         run: |
-          $script = @'
-          from pathlib import Path, PurePosixPath
-          import zipfile
+          $suite = "release/AnnotationReviewer-windows-amd64-cuda"
+          $archive = "release/AnnotationReviewer-windows-amd64-cuda.7z"
 
-          release = Path("release")
-          suite = release / "AnnotationReviewerSuite-windows-amd64-cuda"
-          worker = suite / "DetectionWorker"
-          main_zip = release / "AnnotationReviewerSuite-Windows-CUDA-MainProgram.zip"
-          worker_zip = release / "AnnotationReviewerSuite-Windows-CUDA-DetectionWorker.zip"
-          original_zip = release / "AnnotationReviewerSuite-windows-amd64-cuda.zip"
+          if (-not (Test-Path -LiteralPath $suite -PathType Container)) {
+            throw "Suite directory is missing: $suite"
+          }
+          if (Test-Path -LiteralPath $archive) {
+            Remove-Item -LiteralPath $archive -Force
+          }
 
-          if not suite.is_dir():
-              raise SystemExit(f"Suite directory is missing: {suite}")
-          if not worker.is_dir():
-              raise SystemExit(f"DetectionWorker directory is missing: {worker}")
+          # Maximum compression with a moderate 64 MiB dictionary.
+          # Solid mode improves compression while keeping extraction memory reasonable.
+          & 7z a `
+            -t7z `
+            -mx=9 `
+            -m0=LZMA2 `
+            -md=64m `
+            -mfb=273 `
+            -ms=on `
+            -mmt=on `
+            $archive `
+            $suite
 
-          instructions = suite / "CUDA_PACKAGE_INSTALL.txt"
-          instructions.write_text(
-              "Windows CUDA edition is distributed in two ZIP files.\n\n"
-              "1. Extract AnnotationReviewerSuite-Windows-CUDA-MainProgram.zip.\n"
-              "2. Extract AnnotationReviewerSuite-Windows-CUDA-DetectionWorker.zip "
-              "into the main program root.\n"
-              "3. Confirm the final layout contains DetectionWorker/DetectionWorker.exe "
-              "beside AnnotationReviewer.exe.\n",
-              encoding="utf-8",
-          )
+          if ($LASTEXITCODE -ne 0) {
+            throw "7-Zip failed with exit code $LASTEXITCODE"
+          }
 
-          def add_directory_entry(archive: zipfile.ZipFile, arcname: PurePosixPath) -> None:
-              name = arcname.as_posix().rstrip("/") + "/"
-              info = zipfile.ZipInfo(name)
-              info.external_attr = 0o40775 << 16
-              archive.writestr(info, b"")
+          $size = (Get-Item -LiteralPath $archive).Length
+          $sizeGiB = [math]::Round($size / 1GB, 3)
+          Write-Host "Created $archive ($size bytes, $sizeGiB GiB)"
 
-          def write_main_archive() -> None:
-              with zipfile.ZipFile(
-                  main_zip,
-                  "w",
-                  compression=zipfile.ZIP_DEFLATED,
-                  compresslevel=6,
-                  allowZip64=True,
-              ) as archive:
-                  for path in sorted(suite.rglob("*")):
-                      relative = path.relative_to(suite)
-                      if relative.parts and relative.parts[0] == "DetectionWorker":
-                          continue
-                      arcname = PurePosixPath(*relative.parts)
-                      if path.is_dir():
-                          add_directory_entry(archive, arcname)
-                      elif path.is_file():
-                          archive.write(path, arcname.as_posix())
+          if ($size -ge 2147483648) {
+            Write-Warning "CUDA 7z archive is still >= 2 GiB. The release job will split it as a fallback."
+          }
 
-          def write_worker_archive() -> None:
-              with zipfile.ZipFile(
-                  worker_zip,
-                  "w",
-                  compression=zipfile.ZIP_DEFLATED,
-                  compresslevel=6,
-                  allowZip64=True,
-              ) as archive:
-                  add_directory_entry(archive, PurePosixPath("DetectionWorker"))
-                  for path in sorted(worker.rglob("*")):
-                      relative = path.relative_to(worker)
-                      arcname = PurePosixPath("DetectionWorker", *relative.parts)
-                      if path.is_dir():
-                          add_directory_entry(archive, arcname)
-                      elif path.is_file():
-                          archive.write(path, arcname.as_posix())
-
-          write_main_archive()
-          write_worker_archive()
-          original_zip.unlink(missing_ok=True)
-
-          print(f"Created {main_zip} ({main_zip.stat().st_size} bytes)")
-          print(f"Created {worker_zip} ({worker_zip.stat().st_size} bytes)")
-          '@
-          Set-Content -Path split_windows_cuda_release.py -Value $script -Encoding UTF8
-          python split_windows_cuda_release.py
-
-      - name: Upload Windows CUDA main program ZIP
+      - name: Upload Windows CUDA 7z
         uses: actions/upload-artifact@v7
         with:
-          path: release/AnnotationReviewerSuite-Windows-CUDA-MainProgram.zip
-          archive: false
-          if-no-files-found: error
-          retention-days: 2
-
-      - name: Upload Windows CUDA DetectionWorker ZIP
-        uses: actions/upload-artifact@v7
-        with:
-          path: release/AnnotationReviewerSuite-Windows-CUDA-DetectionWorker.zip
+          name: AnnotationReviewer-windows-amd64-cuda.7z
+          path: release/AnnotationReviewer-windows-amd64-cuda.7z
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -189,7 +141,8 @@ jobs:
       - name: Upload Windows CPU ZIP
         uses: actions/upload-artifact@v7
         with:
-          path: release/AnnotationReviewerSuite-windows-amd64-cpu.zip
+          name: AnnotationReviewer-windows-amd64-cpu.zip
+          path: release/AnnotationReviewer-windows-amd64-cpu.zip
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -211,7 +164,8 @@ jobs:
       - name: Upload macOS arm64 ZIP
         uses: actions/upload-artifact@v7
         with:
-          path: release/AnnotationReviewerSuite-macos-arm64-native.zip
+          name: AnnotationReviewer-macos-arm64-native.zip
+          path: release/AnnotationReviewer-macos-arm64-native.zip
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -232,11 +186,12 @@ jobs:
       - name: Build macOS 12+ Apple Silicon compatibility suite
         run: python packaging/build_release.py --target macos --arch arm64 --worker-flavor native --clean --archive
       - name: Rename macOS 12 compatibility ZIP
-        run: mv release/AnnotationReviewerSuite-macos-arm64-native.zip release/AnnotationReviewerSuite-macos12-arm64-native.zip
+        run: mv release/AnnotationReviewer-macos-arm64-native.zip release/AnnotationReviewer-macos12-arm64-native.zip
       - name: Upload macOS 12 arm64 ZIP
         uses: actions/upload-artifact@v7
         with:
-          path: release/AnnotationReviewerSuite-macos12-arm64-native.zip
+          name: AnnotationReviewer-macos12-arm64-native.zip
+          path: release/AnnotationReviewer-macos12-arm64-native.zip
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -261,7 +216,8 @@ jobs:
       - name: Upload macOS Intel ZIP
         uses: actions/upload-artifact@v7
         with:
-          path: release/AnnotationReviewerSuite-macos-amd64-native.zip
+          name: AnnotationReviewer-macos-amd64-native.zip
+          path: release/AnnotationReviewer-macos-amd64-native.zip
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -302,7 +258,8 @@ jobs:
       - name: Upload Linux ZIP
         uses: actions/upload-artifact@v7
         with:
-          path: release/AnnotationReviewerSuite-linux-amd64-cpu.zip
+          name: AnnotationReviewer-linux-amd64-cpu.zip
+          path: release/AnnotationReviewer-linux-amd64-cpu.zip
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -337,7 +294,7 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: release-assets
-          pattern: AnnotationReviewerSuite-*.zip
+          pattern: AnnotationReviewer-*
           merge-multiple: true
           skip-decompress: true
 
@@ -346,16 +303,18 @@ jobs:
         run: |
           set -euo pipefail
 
-          mapfile -t zip_assets < <(
-            find release-assets -type f -name 'AnnotationReviewerSuite-*.zip' -print | sort
+          mapfile -t release_archives < <(
+            find release-assets -type f \
+              \( -name 'AnnotationReviewer-*.zip' -o -name 'AnnotationReviewer-*.7z' \) \
+              -print | sort
           )
-          if (( ${#zip_assets[@]} == 0 )); then
-            echo "No build ZIP files were downloaded; refusing to create an empty release." >&2
+          if (( ${#release_archives[@]} == 0 )); then
+            echo "No build archives were downloaded; refusing to create an empty release." >&2
             exit 1
           fi
 
           split_count=0
-          for asset in "${zip_assets[@]}"; do
+          for asset in "${release_archives[@]}"; do
             size="$(stat -c '%s' "${asset}")"
             if (( size >= 2147483648 )); then
               base="$(basename "${asset}")"
@@ -369,16 +328,19 @@ jobs:
           (
             cd release-assets
             find . -maxdepth 1 -type f \
-              \( -name 'AnnotationReviewerSuite-*.zip' -o -name 'AnnotationReviewerSuite-*.zip.part-*' \) \
+              \( -name 'AnnotationReviewer-*.zip' \
+                 -o -name 'AnnotationReviewer-*.7z' \
+                 -o -name 'AnnotationReviewer-*.zip.part-*' \
+                 -o -name 'AnnotationReviewer-*.7z.part-*' \) \
               -printf '%P\n' | sort | xargs -r sha256sum > SHA256SUMS.txt
           )
 
           if (( split_count > 0 )); then
-            cat > release-assets/REASSEMBLE_SPLIT_ARCHIVES.txt <<'EOF'
+            cat > release-assets/REASSEMBLE_SPLIT_ARCHIVES.txt <<'EOT'
           Some archives exceeded GitHub Releases' per-file limit and were split into numbered parts.
 
-          Windows PowerShell example (replace NAME.zip with the affected archive name):
-            $name = "NAME.zip"
+          Windows PowerShell example (replace NAME.7z with the affected archive name):
+            $name = "NAME.7z"
             $parts = Get-ChildItem "$name.part-*" | Sort-Object Name
             $output = [System.IO.File]::Create($name)
             foreach ($part in $parts) {
@@ -388,9 +350,9 @@ jobs:
             }
             $output.Dispose()
 
-          macOS/Linux example (replace NAME.zip with the affected archive name):
-            cat NAME.zip.part-* > NAME.zip
-          EOF
+          macOS/Linux example (replace NAME.7z with the affected archive name):
+            cat NAME.7z.part-* > NAME.7z
+          EOT
           fi
 
       - name: Publish or update release
@@ -420,8 +382,10 @@ jobs:
 
           mapfile -t assets < <(
             find release-assets -maxdepth 1 -type f \
-              \( -name 'AnnotationReviewerSuite-*.zip' \
-                 -o -name 'AnnotationReviewerSuite-*.zip.part-*' \
+              \( -name 'AnnotationReviewer-*.zip' \
+                 -o -name 'AnnotationReviewer-*.7z' \
+                 -o -name 'AnnotationReviewer-*.zip.part-*' \
+                 -o -name 'AnnotationReviewer-*.7z.part-*' \
                  -o -name 'SHA256SUMS.txt' \
                  -o -name 'REASSEMBLE_SPLIT_ARCHIVES.txt' \) \
               -print | sort
@@ -431,8 +395,8 @@ jobs:
             exit 1
           fi
 
-          split_parts="$(find release-assets -maxdepth 1 -type f -name '*.zip.part-*' | wc -l | tr -d ' ')"
-          notes=$(cat <<EOF
+          split_parts="$(find release-assets -maxdepth 1 -type f -name '*.part-*' | wc -l | tr -d ' ')"
+          notes=$(cat <<EOT
           Automated release from workflow run ${GITHUB_RUN_NUMBER}.
 
           Source branch: ${GITHUB_REF_NAME}
@@ -440,10 +404,10 @@ jobs:
           Included assets: ${#assets[@]}
           Split archive parts: ${split_parts}
 
-          Windows CUDA is distributed as separate MainProgram and DetectionWorker ZIP files. Extract the DetectionWorker ZIP into the main program root so that DetectionWorker/ sits beside AnnotationReviewer.exe.
+          Windows CUDA is distributed as a single high-compression 7z archive.
 
-          GitHub Release assets must each be under 2 GiB. Oversized archives are split into numbered parts; see REASSEMBLE_SPLIT_ARCHIVES.txt.
-          EOF
+          GitHub Release assets must each be under 2 GiB. Oversized archives are split into numbered parts as a fallback; see REASSEMBLE_SPLIT_ARCHIVES.txt when present.
+          EOT
           )
 
           if gh release view "${tag}" >/dev/null 2>&1; then

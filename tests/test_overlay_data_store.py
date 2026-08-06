@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -8,11 +9,53 @@ from overlay_data_store import (
     FLAG_MATCHED,
     FLAG_MERGE_FINAL,
     OverlayDataStore,
+    OverlayStyle,
     records_to_arrays,
 )
 
 
 class OverlayBindingStateTests(unittest.TestCase):
+    def test_jit_packet_is_reused_within_one_revision_generation(self) -> None:
+        store = OverlayDataStore(packet_cache_bytes=8 * 1024 * 1024)
+        row = {
+            "frame": 4,
+            "track_id": 7,
+            "class": "bee",
+            "x": 10.0,
+            "y": 20.0,
+            "w": 30.0,
+            "h": 40.0,
+            "_review_uid": "orig:4:7",
+        }
+
+        with patch(
+            "overlay_data_store.records_to_arrays",
+            wraps=records_to_arrays,
+        ) as convert:
+            first = store.build_packet(
+                4,
+                generation=3,
+                image_size=(1920, 1080),
+                style=OverlayStyle(),
+                dynamic_items=[row],
+                use_snapshot=False,
+                cache_token=(7, 3),
+            )
+            second = store.build_packet(
+                4,
+                generation=3,
+                image_size=(1920, 1080),
+                style=OverlayStyle(),
+                dynamic_items=[row],
+                use_snapshot=False,
+                cache_token=(7, 3),
+            )
+
+        self.assertEqual(convert.call_count, 1)
+        self.assertEqual(first.revision, 7)
+        self.assertEqual(second.revision, 7)
+        self.assertEqual(second.frame_id, 4)
+
     def test_historical_manual_merge_is_not_a_reviewed_final(self) -> None:
         row = {
             "frame": 3974,

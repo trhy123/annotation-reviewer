@@ -686,9 +686,28 @@ class ManualBindingModelTests(unittest.TestCase):
         session = IndexedAnnotationSession()
         session.base_df = bound.working_df
         session.working_df = bound.working_df.copy()
+        frame_values = pd.to_numeric(session.working_df["frame"], errors="coerce")
+        final_values = (
+            session.working_df["manual_binding_state"]
+            .fillna("")
+            .astype(str)
+            .eq("final")
+        )
+        session.working_df.loc[
+            final_values & frame_values.eq(1), ["x", "y", "w", "h"]
+        ] = [77.0, 88.0, 12.0, 14.0]
+        for column, value in {
+            "manual_binding_source_x": 10.0,
+            "manual_binding_source_y": 20.0,
+            "manual_binding_source_w": 8.0,
+            "manual_binding_source_h": 10.0,
+            "manual_binding_source_confidence": 0.8,
+            "manual_binding_source_detected": 1,
+        }.items():
+            session.working_df[column] = value
         session.original_columns = [
             column
-            for column in bound.working_df.columns
+            for column in session.working_df.columns
             if column not in INTERNAL_BIND_COLUMNS
         ]
         with TemporaryDirectory() as directory:
@@ -700,6 +719,24 @@ class ManualBindingModelTests(unittest.TestCase):
         self.assertNotIn("a1", set(saved.get("_review_uid", pd.Series(dtype=str)).astype(str)))
         self.assertEqual(set(saved["manual_binding_state"].dropna()), {"final"})
         self.assertEqual(set(saved["manual_match_status"].dropna()), {"matched_final"})
+        saved_frame_one = saved.loc[
+            pd.to_numeric(saved["frame"], errors="coerce").eq(1)
+            & saved["manual_binding_state"].fillna("").astype(str).eq("final")
+        ].iloc[0]
+        self.assertFalse(
+            {
+                "manual_binding_source_x",
+                "manual_binding_source_y",
+                "manual_binding_source_w",
+                "manual_binding_source_h",
+                "manual_binding_source_confidence",
+                "manual_binding_source_detected",
+            }.intersection(saved.columns)
+        )
+        self.assertEqual(float(saved_frame_one["x"]), 77.0)
+        self.assertEqual(float(saved_frame_one["y"]), 88.0)
+        self.assertEqual(float(saved_frame_one["w"]), 12.0)
+        self.assertEqual(float(saved_frame_one["h"]), 14.0)
         restored = restore_persisted_binding_markers(saved)
         final_rows = restored.loc[
             restored["manual_binding_state"].fillna("").astype(str).eq("final")
@@ -726,6 +763,118 @@ class ManualBindingModelTests(unittest.TestCase):
             bound.transaction.final_track_id,
             set(pd.to_numeric(saved["track_id"], errors="coerce").dropna().astype(int)),
         )
+
+        # The consumed automatic rows and their geometry are intentionally
+        # absent from the CSV. Releasing a reopened Final segment recreates an
+        # editable automatic trajectory from the Final geometry under a fresh
+        # non-conflicting ID.
+        released = recovered_model.unbind(
+            restored,
+            "bee-target",
+            [1, 2],
+            restore_candidate=True,
+        )
+        released_sources = released.working_df.loc[
+            pd.to_numeric(released.working_df["frame"], errors="coerce").isin([1, 2])
+            & ~released.working_df["_bind_derived"].fillna(False).astype(bool)
+        ].copy()
+        restored_ids = set(
+            pd.to_numeric(released_sources["track_id"], errors="coerce")
+            .dropna()
+            .round()
+            .astype(int)
+        )
+        self.assertEqual(len(restored_ids), 1)
+        restored_id = next(iter(restored_ids))
+        self.assertNotIn(restored_id, {1, bound.transaction.final_track_id})
+        restored_frame_one = released_sources.loc[
+            pd.to_numeric(released_sources["frame"], errors="coerce").eq(1)
+        ].iloc[0]
+        self.assertEqual(float(restored_frame_one["x"]), 77.0)
+        self.assertEqual(float(restored_frame_one["y"]), 88.0)
+        self.assertEqual(float(restored_frame_one["w"]), 12.0)
+        self.assertEqual(float(restored_frame_one["h"]), 14.0)
+        self.assertTrue(str(restored_frame_one["_review_uid"]).startswith("restored-source:"))
+
+    def test_merge_interpolate_between_derives_gap_anchors_during_replay(self) -> None:
+        rows = pd.DataFrame(
+            [
+                {
+                    "frame": 1,
+                    "track_id": 1,
+                    "class": "bee",
+                    "x": 0.0,
+                    "y": 10.0,
+                    "w": 8.0,
+                    "h": 12.0,
+                    "detected": 1,
+                    "confidence": 0.9,
+                },
+                {
+                    "frame": 2,
+                    "track_id": 1,
+                    "class": "bee",
+                    "x": 2.0,
+                    "y": 10.0,
+                    "w": 8.0,
+                    "h": 12.0,
+                    "detected": 1,
+                    "confidence": 0.9,
+                },
+                {
+                    "frame": 5,
+                    "track_id": 2,
+                    "class": "bee",
+                    "x": 8.0,
+                    "y": 10.0,
+                    "w": 8.0,
+                    "h": 12.0,
+                    "detected": 1,
+                    "confidence": 0.9,
+                },
+                {
+                    "frame": 6,
+                    "track_id": 2,
+                    "class": "bee",
+                    "x": 10.0,
+                    "y": 10.0,
+                    "w": 8.0,
+                    "h": 12.0,
+                    "detected": 1,
+                    "confidence": 0.9,
+                },
+            ]
+        )
+        session = IndexedAnnotationSession()
+        session.base_df = rows.copy()
+        session.working_df = rows.copy()
+        session.original_columns = list(rows.columns)
+        session.rebuild_indexes()
+
+        session.add_command(
+            EditCommand(
+                "merge",
+                {
+                    "target_id": 1,
+                    "source_id": 2,
+                    "ranges": [(1, 6)],
+                    "interpolate_between": True,
+                },
+            )
+        )
+
+        merged = session.working_df.loc[
+            pd.to_numeric(session.working_df["track_id"], errors="coerce").eq(1)
+        ].copy()
+        self.assertEqual(
+            set(pd.to_numeric(merged["frame"], errors="coerce").astype(int)),
+            {1, 2, 3, 4, 5, 6},
+        )
+        gap = merged.loc[
+            pd.to_numeric(merged["frame"], errors="coerce").isin([3, 4])
+        ].sort_values("frame")
+        self.assertEqual(gap["x"].astype(float).tolist(), [4.0, 6.0])
+        self.assertEqual(gap["source"].astype(str).tolist(), ["manual_interp", "manual_interp"])
 
     def test_save_log_writes_supplied_history_without_session_metadata(self) -> None:
         session = IndexedAnnotationSession()

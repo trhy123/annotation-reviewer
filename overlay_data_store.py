@@ -669,6 +669,7 @@ class OverlayDataStore:
         use_snapshot: bool = True,
         matched_uid_colors: Mapping[int, Sequence[int]] | None = None,
         authoritative_binding_final_uid_hashes: Iterable[int] | None = None,
+        cache_token: Any | None = None,
     ) -> FrameOverlayPacket:
         with self._lock:
             snapshot = self._snapshot
@@ -706,6 +707,7 @@ class OverlayDataStore:
         cache_key = (
             "packet",
             snapshot.revision if snapshot is not None else -1,
+            cache_token,
             int(frame_id),
             style.cache_key(),
             selected,
@@ -727,11 +729,14 @@ class OverlayDataStore:
             ),
         )
         packet_cacheable = bool(
-            use_snapshot
-            and not dynamic_items
-            and manual_points is None
-            and not trails
-            and not has_precompiled_trails
+            (
+                use_snapshot
+                and not dynamic_items
+                and manual_points is None
+                and not trails
+                and not has_precompiled_trails
+            )
+            or cache_token is not None
         )
         if packet_cacheable:
             cached = self.packet_cache.get(cache_key)
@@ -749,7 +754,14 @@ class OverlayDataStore:
             confidences = np.empty((0,), dtype=np.float32)
             flags = np.empty((0,), dtype=np.uint16)
             hashes = np.empty((0,), dtype=np.uint64)
-            revision = -1
+            try:
+                revision = int(
+                    cache_token[0]
+                    if isinstance(cache_token, (tuple, list)) and cache_token
+                    else cache_token
+                )
+            except (TypeError, ValueError):
+                revision = -1
         elif not dynamic_items and authoritative_final_hashes is None:
             auto_key = (
                 "auto-base",

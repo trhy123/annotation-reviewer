@@ -2621,6 +2621,70 @@ class ManualBindingModel:
         transaction_values = work["_bind_transaction_id"].fillna("").astype(str)
         existing_uids = set(work["_review_uid"].fillna("").astype(str))
         restored_source_uids: set[str] = set()
+        restored_source_frames: set[tuple[str, int]] = set()
+        replacement_source_ids: dict[tuple[str, int], int] = {}
+        reserved_track_ids = self._all_reserved_ids(work)
+        next_replacement_track_id = (max(reserved_track_ids) + 1) if reserved_track_ids else 1
+
+        def replacement_track_id(transaction_id: str, source_track_id: int | None) -> int:
+            nonlocal next_replacement_track_id
+            key = (str(transaction_id), int(source_track_id or -1))
+            existing = replacement_source_ids.get(key)
+            if existing is not None:
+                return int(existing)
+            while next_replacement_track_id in reserved_track_ids:
+                next_replacement_track_id += 1
+            allocated = int(next_replacement_track_id)
+            reserved_track_ids.add(allocated)
+            replacement_source_ids[key] = allocated
+            next_replacement_track_id += 1
+            return allocated
+
+        def restored_row_from_final(
+            final_row: pd.Series,
+            transaction_id: str,
+            frame: int,
+        ) -> dict[str, Any] | None:
+            if _safe_bool(final_row.get("_bind_manual_only", False)):
+                return None
+            source_track_id = _safe_int(
+                final_row.get("_bind_source_track_id"),
+                _safe_int(final_row.get("manual_binding_source_track_id"), None),
+            )
+            restored = final_row.to_dict()
+            if not all(
+                math.isfinite(_safe_float(restored.get(column)))
+                for column in ("x", "y", "w", "h")
+            ):
+                return None
+            new_track_id = replacement_track_id(transaction_id, source_track_id)
+            restored.update(
+                {
+                    "frame": int(frame),
+                    "track_id": int(new_track_id),
+                    "raw_track_id": int(new_track_id),
+                    "matched": False,
+                    "match_status": "",
+                    "manual_binding_state": "",
+                    "manual_binding_finalized": 0,
+                    "manual_binding_manual_only": 0,
+                    "manual_binding_position_source": "",
+                    "manual_binding_source_track_id": np.nan,
+                    "manual_track_name": "",
+                    "manual_match_status": "",
+                    "_review_uid": _new_uid("restored-source"),
+                    "_bind_transaction_id": "",
+                    "_bind_manual_track": "",
+                    "_bind_source_uid": "",
+                    "_bind_source_track_id": np.nan,
+                    "_bind_derived": False,
+                    "_bind_manual_only": False,
+                    "_bind_modified": False,
+                    "_bind_revision": self.binding_revision + 1,
+                }
+            )
+            return restored
+
         for transaction in affected:
             transaction_mask = transaction_values.eq(transaction.transaction_id)
             frame_values = work_frames.reindex(work.index)
@@ -2631,6 +2695,7 @@ class ManualBindingModel:
             overlap = frame_set.intersection(all_transaction_frames)
             unbound_frames.update(int(frame) for frame in overlap)
             remove_mask = transaction_mask & frame_values.isin(sorted(overlap))
+            removed_final_rows = work.loc[remove_mask].copy()
             unbound_manual_only_frames.update(
                 int(value)
                 for value in frame_values.loc[
@@ -2669,10 +2734,36 @@ class ManualBindingModel:
                         errors="ignore",
                     ).to_dict()
                     restored_rows.append(restored)
+                    restored_frame = _safe_int(restored.get("frame"), None)
+                    if restored_frame is not None:
+                        restored_source_frames.add(
+                            (str(transaction.transaction_id), int(restored_frame))
+                        )
                     restored_source_uids.add(
                         str(restored.get("_review_uid", ""))
                     )
                 self.consumed_sources = self.consumed_sources.loc[~restore_mask].copy()
+
+            # Saved CSVs intentionally omit the consumed automatic rows. After
+            # reopening, release each detected Final row as a new editable
+            # automatic trajectory using the Final geometry itself. A fresh ID
+            # prevents collisions with both existing automatic and Final IDs.
+            for _, final_row in removed_final_rows.iterrows():
+                final_frame = _safe_int(final_row.get("frame"), None)
+                if final_frame is None or (
+                    str(transaction.transaction_id), int(final_frame)
+                ) in restored_source_frames:
+                    continue
+                restored = restored_row_from_final(
+                    final_row,
+                    str(transaction.transaction_id),
+                    int(final_frame),
+                )
+                if restored is not None:
+                    restored_rows.append(restored)
+                    restored_source_frames.add(
+                        (str(transaction.transaction_id), int(final_frame))
+                    )
 
             remaining = sorted(all_transaction_frames - overlap)
             transaction.frame_ranges = _contiguous_ranges(remaining)

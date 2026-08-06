@@ -53,6 +53,7 @@ class OverlayScheduler(QObject):
         self._serial = 0
         self._closed = False
         self._inflight: dict[Future[FrameOverlayPacket], _QueuedRequest] = {}
+        self._completed_frames: dict[int, set[int]] = {}
         self._dispatcher = threading.Thread(target=self._dispatch_loop, name="overlay-dispatch", daemon=True)
         self._dispatcher.start()
         self._metrics_lock = threading.Lock()
@@ -90,8 +91,44 @@ class OverlayScheduler(QObject):
             if discard_pending:
                 self._stale += len(self._queue)
                 self._queue.clear()
+            self._completed_frames = {
+                int(self._generation): self._completed_frames.get(
+                    int(self._generation), set()
+                )
+            }
             self._condition.notify_all()
             return int(self._generation)
+
+    def generation_progress(self, generation: int) -> tuple[set[int], int]:
+        """Return completed frame IDs and pending work for one generation."""
+        generation_i = int(generation)
+        with self._condition:
+            completed = set(self._completed_frames.get(generation_i, set()))
+            pending = sum(
+                1 for request in self._queue
+                if int(request.generation) == generation_i
+            ) + sum(
+                1 for request in self._inflight.values()
+                if int(request.generation) == generation_i
+            )
+        return completed, int(pending)
+
+    def generation_known_frames(self, generation: int) -> set[int]:
+        """Return completed, queued, and in-flight frame IDs for a generation."""
+        generation_i = int(generation)
+        with self._condition:
+            known = set(self._completed_frames.get(generation_i, set()))
+            known.update(
+                int(request.frame_id)
+                for request in self._queue
+                if int(request.generation) == generation_i
+            )
+            known.update(
+                int(request.frame_id)
+                for request in self._inflight.values()
+                if int(request.generation) == generation_i
+            )
+        return known
 
     def request(
         self,
@@ -286,6 +323,10 @@ class OverlayScheduler(QObject):
             with self._metrics_lock:
                 self._stale += 1
             return
+        with self._condition:
+            self._completed_frames.setdefault(int(current_generation), set()).add(
+                int(request.frame_id)
+            )
         with self._metrics_lock:
             self._built += 1
         self.packetReady.emit(packet)
