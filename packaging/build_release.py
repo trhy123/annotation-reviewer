@@ -317,7 +317,7 @@ def main() -> int:
     key = f"{target}-{arch}-{flavor}"
     build_root = ROOT / "build-output" / key
     release_root = ROOT / "release"
-    suite = release_root / f"AnnotationReviewerSuite-{key}"
+    suite = release_root / f"AnnotationReviewer-{key}"
     env_root = ROOT / ".build-envs"
     gui_env = env_root / f"gui-{target}-{arch}"
     worker_env = env_root / f"worker-{key}"
