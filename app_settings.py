@@ -1,45 +1,11 @@
 from __future__ import annotations
 
 import os
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSettings
-
-
-_WINDOWS_DLL_DIRECTORY_HANDLES: list[Any] = []
-
-
-def _register_bundled_windows_runtime() -> None:
-    """Expose bundled runtime/bin DLL dependencies to ctypes on Windows."""
-    if os.name != "nt" or not hasattr(os, "add_dll_directory"):
-        return
-
-    roots: list[Path] = []
-    if getattr(sys, "frozen", False):
-        roots.append(Path(sys.executable).resolve().parent)
-    roots.extend((Path(__file__).resolve().parent, Path.cwd()))
-
-    seen: set[str] = set()
-    for root in roots:
-        runtime_bin = root / "runtime" / "bin"
-        try:
-            key = os.path.normcase(str(runtime_bin.resolve()))
-        except OSError:
-            key = os.path.normcase(str(runtime_bin))
-        if key in seen or not runtime_bin.is_dir():
-            continue
-        seen.add(key)
-        try:
-            handle = os.add_dll_directory(str(runtime_bin))
-        except OSError:
-            continue
-        _WINDOWS_DLL_DIRECTORY_HANDLES.append(handle)
-
-
-_register_bundled_windows_runtime()
 
 
 def cpu_count() -> int:
