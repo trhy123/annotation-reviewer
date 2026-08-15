@@ -21,10 +21,13 @@ AnnotationReviewer-<platform>/
 ├─ AnnotationReviewer.exe / AnnotationReviewer.app
 ├─ _internal/                 # Windows/Linux GUI 运行库
 ├─ DetectionWorker/           # 独立的 YOLO 推理程序及运行库
-├─ runtime/                   # 共享媒体运行时；同时容纳 recovery/cache 子目录
+├─ runtime/                   # 只存放共享媒体运行时
 │  ├─ bin/                    # ffmpeg、ffprobe；Windows 的 libmpv/DLL 也在这里
 │  ├─ lib/                    # macOS/Linux 的 libmpv 与共享库
 │  └─ licenses/
+├─ cache/                     # 可删除的应用缓存与恢复数据
+│  ├─ recovery/
+│  └─ overlay_layers/
 ├─ settings.ini
 ├─ models/
 ├─ detection_results/
@@ -39,7 +42,7 @@ GUI 不包含 PyTorch、Ultralytics、SciPy 或 scikit-image；这些依赖只�
 
 ### 视频播放
 
-- `mpv_gl`：Windows 默认模式，使用 `libmpv` 向 OpenGL 输出视频画面。
+- `mpv_gl`：发布模板的优先模式，使用 `libmpv` 向 OpenGL 输出视频画面。
 - `cpu_frames + FFmpeg`：使用 `runtime/bin/ffmpeg` 解码帧。
 - `cpu_frames + OpenCV`：不依赖外部 FFmpeg 的回退解码路径。
 
@@ -110,7 +113,7 @@ settings.linux.ini
 
 构建时只复制当前平台模板，并改名为发布目录中的 `settings.ini`，随后自动写入当前 runtime 的实际相对路径。直接运行源码时，若不存在 `settings.ini`，程序会按当前系统从相应模板生成。
 
-`settings.ini` 保存外部程序路径、模型路径、解码与渲染模式、窗口布局、表格列宽、标注样式及其他用户设置。删除该文件会重置配置。
+`settings.ini` 保存外部程序路径、模型路径、解码与渲染模式、窗口布局、表格列宽、标注样式及其他用户设置。恢复文件和 Overlay 缓存写入 `cache/`；`runtime/` 只用于媒体依赖。删除 `settings.ini` 会重置配置。
 
 ## 本地构建
 
