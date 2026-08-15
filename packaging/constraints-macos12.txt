@@ -1,6 +1,0 @@
-# Compatibility constraints for the macOS 12 Apple Silicon build.
-# PySide6 6.9.x still ships macOS 12 universal2 wheels; newer lines may require macOS 13.
-PySide6==6.9.3
-PySide6-Essentials==6.9.3
-PySide6-Addons==6.9.3
-shiboken6==6.9.3
