@@ -10,22 +10,24 @@
 - 自动标注和手工标注表格浏览、选择、修改和保存
 - 手工轨迹与自动轨迹的时空对齐和绑定
 - 历史记录、恢复文件和缓存管理
-- 调用外部 `DetectionWorker` 加载 Ultralytics YOLO `.pt` 模型
+- 调用独立 `DetectionWorker` 加载 Ultralytics YOLO `.pt` 模型
 - CPU、NVIDIA CUDA 和 Apple Silicon MPS 推理
-- 使用外部 FFmpeg 导出带标注视频
+- FFmpeg 导出带标注视频
 
 ## 程序结构
 
 ```text
-AnnotationReviewerSuite-<platform>/
+AnnotationReviewer-<platform>/
 ├─ AnnotationReviewer.exe / AnnotationReviewer.app
 ├─ _internal/                 # Windows/Linux GUI 运行库
 ├─ DetectionWorker/           # 独立的 YOLO 推理程序及运行库
-├─ mpv-dev/                   # Windows 构建自动加入的 libmpv 开发包
-├─ settings.ini               # 实际生效并由程序更新的配置
+├─ runtime/                   # 共享媒体运行时；同时容纳 recovery/cache 子目录
+│  ├─ bin/                    # ffmpeg、ffprobe；Windows 的 libmpv/DLL 也在这里
+│  ├─ lib/                    # macOS/Linux 的 libmpv 与共享库
+│  └─ licenses/
+├─ settings.ini
 ├─ models/
 ├─ detection_results/
-├─ runtime/
 └─ BUILD_INFO.json
 ```
 
@@ -37,8 +39,8 @@ GUI 不包含 PyTorch、Ultralytics、SciPy 或 scikit-image；这些依赖只�
 
 ### 视频播放
 
-- `mpv_gl`：Windows 默认模式，使用 `libmpv-2.dll` 向 OpenGL 输出视频画面。
-- `cpu_frames + FFmpeg`：使用外部 `ffmpeg` 解码帧。
+- `mpv_gl`：Windows 默认模式，使用 `libmpv` 向 OpenGL 输出视频画面。
+- `cpu_frames + FFmpeg`：使用 `runtime/bin/ffmpeg` 解码帧。
 - `cpu_frames + OpenCV`：不依赖外部 FFmpeg 的回退解码路径。
 
 旧的 `mpv_native` 窗口嵌入模式不作为正式支持模式。
@@ -54,28 +56,47 @@ GUI 不包含 PyTorch、Ultralytics、SciPy 或 scikit-image；这些依赖只�
 
 Windows、macOS 和 Linux 的 GUI 与 DetectionWorker 均使用 `opencv-python-headless`。它提供视频读取、颜色转换、缩放、几何变换和 CPU 图像处理；程序窗口由 Qt 提供，因此不需要 OpenCV 的独立窗口组件。
 
-## 外部组件
+## 共享媒体运行时
 
-### Windows libmpv
+发布构建不再下载完整的第三方 `mpv-dev`，也不要求用户额外放置一套 FFmpeg。构建脚本会从 [`trhy123/annotation-reviewer-media-runtime`](https://github.com/trhy123/annotation-reviewer-media-runtime) 的 Release 下载已经编译好的平台运行时，并整体放入 `runtime/`。
 
-Windows 构建会在编译时下载固定的通用 x86-64 `mpv-dev` 包，并解压到发布目录的 `mpv-dev/`。构建脚本会自动设置 `playback/libmpv_path`，不附带 `mpv.exe`。
+运行时包含：
 
-### FFmpeg 和 ffprobe
-
-目前不自动加入发布包，需要用户自行配置：
-
-```ini
-[decoder]
-ffmpeg_path=ffmpeg.exe
-ffprobe_path=ffprobe.exe
-
-[export]
-ffmpeg_path=ffmpeg.exe
+```text
+libmpv + ffmpeg + ffprobe + 共用的 FFmpeg/libav* 动态库
 ```
 
-没有 `ffprobe` 时，File 页仍可显示由当前视频后端取得的帧数、时长、FPS 和分辨率。编码格式探测会尝试回退到 OpenCV FourCC。
+主程序构建不会重新编译 FFmpeg 或 mpv。只有媒体运行时本身需要更新时，才在独立仓库重新构建一次；之后的 Annotation Reviewer 构建只下载并打包已发布的 runtime。
 
-没有外部 `ffmpeg` 时，`mpv_gl` 和 `cpu_frames + OpenCV` 播放仍可使用，但 FFmpeg 解码和视频导出不可用。
+默认选择最新一个同时包含 Windows、macOS arm64、macOS Intel 和 Linux 四个平台资产的完整 runtime Release。需要固定版本以获得完全可复现构建时，可设置：
+
+```text
+AR_MEDIA_RUNTIME_TAG=<runtime release tag>
+```
+
+或调用：
+
+```text
+python packaging/build_release.py ... --media-runtime-tag <tag>
+```
+
+构建时会校验 GitHub Release 资产提供的 SHA-256，并自动写入 `settings.ini`：
+
+```ini
+[playback]
+libmpv_path=runtime/...
+
+[decoder]
+ffmpeg_path=runtime/bin/ffmpeg[.exe]
+ffprobe_path=runtime/bin/ffprobe[.exe]
+
+[export]
+ffmpeg_path=runtime/bin/ffmpeg[.exe]
+```
+
+Windows GUI 启动时通过 `os.add_dll_directory()` 将 `runtime/bin` 加入 DLL 搜索目录，使 `libmpv` 能找到同目录下的共享 FFmpeg 与其他依赖 DLL。
+
+没有 runtime 时仍可使用 OpenCV CPU 预览，但 `mpv_gl`、FFmpeg 解码、精确 ffprobe PTS 索引和视频导出会按相应依赖不可用的方式回退或报错。
 
 ## 配置文件
 
@@ -87,7 +108,7 @@ settings.macos.ini
 settings.linux.ini
 ```
 
-构建时只复制当前平台模板，并改名为发布目录中的 `settings.ini`。直接运行源码时，若不存在 `settings.ini`，程序会按当前系统从相应模板生成。
+构建时只复制当前平台模板，并改名为发布目录中的 `settings.ini`，随后自动写入当前 runtime 的实际相对路径。直接运行源码时，若不存在 `settings.ini`，程序会按当前系统从相应模板生成。
 
 `settings.ini` 保存外部程序路径、模型路径、解码与渲染模式、窗口布局、表格列宽、标注样式及其他用户设置。删除该文件会重置配置。
 
@@ -103,16 +124,22 @@ settings.linux.ini
 packaging\build_release.cmd
 ```
 
-默认构建 CUDA/CPU 兼容的 DetectionWorker，并自动加入 `mpv-dev`。构建 CPU-only worker：
+默认构建 CUDA/CPU 兼容的 DetectionWorker，并自动加入已发布的共享 media runtime。构建 CPU-only worker：
 
 ```powershell
 .\packaging\build_release.ps1 -WorkerFlavor cpu
 ```
 
-不加入 `mpv-dev`：
+不加入 media runtime：
 
 ```powershell
-.\packaging\build_release.ps1 -SkipMpvDev
+.\packaging\build_release.ps1 -SkipMediaRuntime
+```
+
+固定 runtime Release：
+
+```powershell
+.\packaging\build_release.ps1 -MediaRuntimeTag runtime-ci-XX
 ```
 
 ### macOS / Linux
@@ -141,4 +168,4 @@ release/         # 最终目录和压缩包
 - macOS：macOS 13 Ventura 或更新版本；分别提供 Apple Silicon 和 Intel 构建
 - Linux：x86-64，建议 Ubuntu 22.04 或具有相近/更新 glibc 的发行版
 
-不维护 Windows 7、Windows 8.1 或 32 位版本。
+不维护 Windows 7、Windows 8.1、32 位版本或单独的 macOS 12 兼容构建。
