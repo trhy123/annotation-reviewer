@@ -50,6 +50,23 @@ class SeekSliderReviewRangeTests(unittest.TestCase):
 
         self.assertEqual(slider.review_ranges, [])
 
+    def test_event_ranges_are_kept_as_an_independent_timeline_layer(self) -> None:
+        slider = SeekSlider()
+        events = [
+            (2, 4, "bee_slip"),
+            (7, 9, "loss_or_blur"),
+        ]
+
+        slider.set_marks(
+            id_ranges=[],
+            analysis_start=None,
+            analysis_end=None,
+            capture_frame=None,
+            event_ranges=events,
+        )
+
+        self.assertEqual(slider.event_ranges, events)
+
 
 if __name__ == "__main__":
     unittest.main()

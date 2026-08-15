@@ -308,10 +308,19 @@ class PacketLruCache:
             return
         with self._lock:
             for key in list(self._items):
-                if len(key) > 2 and int(key[2]) in wanted:
-                    packet = self._items.pop(key)
-                    self._bytes -= int(packet.cache_bytes)
-                    self._invalidations += 1
+                kind = self._kind(key)
+                frame_index = {"packet": 3, "auto-base": 2}.get(kind)
+                if frame_index is None or len(key) <= frame_index:
+                    continue
+                try:
+                    cached_frame = int(key[frame_index])
+                except (TypeError, ValueError):
+                    continue
+                if cached_frame not in wanted:
+                    continue
+                packet = self._items.pop(key)
+                self._bytes -= int(packet.cache_bytes)
+                self._invalidations += 1
 
     def stats(self, *, reset: bool = False) -> dict[str, int]:
         with self._lock:

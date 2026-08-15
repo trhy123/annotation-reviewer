@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import configparser
 import hashlib
 import json
 import os
@@ -8,11 +9,13 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Iterable
+from urllib.parse import quote
 
 APP_NAME = "AnnotationReviewer"
 WORKER_NAME = "DetectionWorker"
@@ -34,11 +37,14 @@ GUI_INTERNAL_MODULES = (
     "session_recovery",
 )
 
-MPV_DEV_URL = (
-    "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20260610/"
-    "mpv-dev-x86_64-20260610-git-304426c.7z"
-)
-MPV_DEV_ARCHIVE = "mpv-dev-x86_64-20260610-git-304426c.7z"
+MEDIA_RUNTIME_REPO = "trhy123/annotation-reviewer-media-runtime"
+MEDIA_RUNTIME_ASSETS = {
+    ("windows", "amd64"): "windows-amd64.7z",
+    ("macos", "arm64"): "macos-arm64.tar.xz",
+    ("macos", "amd64"): "macos-amd64.tar.xz",
+    ("linux", "amd64"): "linux-amd64.tar.xz",
+}
+MEDIA_RUNTIME_COMPLETE_SET = frozenset(MEDIA_RUNTIME_ASSETS.values())
 
 
 def host_os() -> str:
@@ -54,7 +60,14 @@ def host_arch() -> str:
     }.get(name, name)
 
 
-def run(command: Iterable[str | Path], *, cwd: Path = ROOT, env: dict[str, str] | None = None, log: Path | None = None, timeout: float | None = None) -> None:
+def run(
+    command: Iterable[str | Path],
+    *,
+    cwd: Path = ROOT,
+    env: dict[str, str] | None = None,
+    log: Path | None = None,
+    timeout: float | None = None,
+) -> None:
     command = [str(x) for x in command]
     print("[RUN]", subprocess.list2cmdline(command) if os.name == "nt" else " ".join(command), flush=True)
     if log is None:
@@ -64,7 +77,15 @@ def run(command: Iterable[str | Path], *, cwd: Path = ROOT, env: dict[str, str] 
     with log.open("a", encoding="utf-8", errors="replace") as fh:
         fh.write("\n[RUN] " + " ".join(command) + "\n")
         fh.flush()
-        process = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        process = subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+        )
         assert process.stdout is not None
         for line in process.stdout:
             print(line, end="")
@@ -109,7 +130,10 @@ def keep_only_headless_opencv(py: Path) -> None:
 def install_torch(py: Path, target: str, worker_flavor: str) -> None:
     torch_version = os.environ.get("AR_TORCH_VERSION", DEFAULT_TORCH_VERSION)
     vision_version = os.environ.get("AR_TORCHVISION_VERSION", DEFAULT_TORCHVISION_VERSION)
-    command = [py, "-m", "pip", "install", "--disable-pip-version-check", "--no-cache-dir", f"torch=={torch_version}", f"torchvision=={vision_version}"]
+    command = [
+        py, "-m", "pip", "install", "--disable-pip-version-check", "--no-cache-dir",
+        f"torch=={torch_version}", f"torchvision=={vision_version}",
+    ]
     custom_index = os.environ.get("AR_TORCH_INDEX_URL", "").strip()
     if custom_index:
         command += ["--index-url", custom_index]
@@ -123,7 +147,8 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
     work = build_root / "gui-work"
     spec = build_root / "spec"
     for item in (dist, work, spec):
-        if item.exists(): shutil.rmtree(item)
+        if item.exists():
+            shutil.rmtree(item)
         item.mkdir(parents=True, exist_ok=True)
     if not APP_ICON.is_file():
         raise RuntimeError(f"Application icon is missing: {APP_ICON}")
@@ -132,6 +157,7 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
         "--name", APP_NAME, "--contents-directory", "_internal",
         "--distpath", dist, "--workpath", work, "--specpath", spec,
         "--additional-hooks-dir", PACKAGING_ROOT / "hooks",
+        "--runtime-hook", PACKAGING_ROOT / "hooks" / "runtime-gui.py",
         "--add-data", f"{APP_ICON}{os.pathsep}packaging",
         "--hidden-import", "PySide6.QtOpenGL", "--hidden-import", "PySide6.QtOpenGLWidgets",
         "--exclude-module", "torch", "--exclude-module", "torchvision",
@@ -148,10 +174,12 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
     run(args, log=build_root / "gui-build.log")
     if host_os() == "macos":
         candidates = list(dist.glob(f"{APP_NAME}.app")) + list(dist.glob("*.app"))
-        if not candidates: raise RuntimeError("PyInstaller did not create a macOS .app bundle")
+        if not candidates:
+            raise RuntimeError("PyInstaller did not create a macOS .app bundle")
         return candidates[0]
     candidate = dist / APP_NAME
-    if not candidate.exists(): raise RuntimeError(f"GUI bundle missing: {candidate}")
+    if not candidate.exists():
+        raise RuntimeError(f"GUI bundle missing: {candidate}")
     return candidate
 
 
@@ -160,7 +188,8 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
     work = build_root / "worker-work"
     spec = build_root / "spec-worker"
     for item in (dist, work, spec):
-        if item.exists(): shutil.rmtree(item)
+        if item.exists():
+            shutil.rmtree(item)
         item.mkdir(parents=True, exist_ok=True)
     args = [
         py, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--console",
@@ -186,7 +215,8 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
     args.append(ROOT / "detection_worker.py")
     run(args, log=build_root / "worker-build.log")
     candidate = dist / WORKER_NAME
-    if not candidate.exists(): raise RuntimeError(f"Worker bundle missing: {candidate}")
+    if not candidate.exists():
+        raise RuntimeError(f"Worker bundle missing: {candidate}")
     return candidate
 
 
@@ -194,26 +224,46 @@ def copy_tree_contents(source: Path, destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=True)
     for item in source.iterdir():
         target = destination / item.name
-        if item.is_dir(): shutil.copytree(item, target, dirs_exist_ok=True)
-        else: shutil.copy2(item, target)
+        if item.is_dir():
+            shutil.copytree(item, target, dirs_exist_ok=True)
+        else:
+            shutil.copy2(item, target)
 
 
 def hash_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""): h.update(chunk)
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
     return h.hexdigest()
+
+
+def request_headers() -> dict[str, str]:
+    headers = {
+        "User-Agent": "AnnotationReviewer-build/1.0",
+        "Accept": "application/vnd.github+json",
+    }
+    token = os.environ.get("GITHUB_TOKEN", "").strip() or os.environ.get("GH_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
 
 
 def download_file(url: str, destination: Path) -> str:
     destination.parent.mkdir(parents=True, exist_ok=True)
-    request = urllib.request.Request(url, headers={"User-Agent": "AnnotationReviewer-build/1.0"})
+    request = urllib.request.Request(url, headers=request_headers())
     print(f"[DOWNLOAD] {url}", flush=True)
     with urllib.request.urlopen(request, timeout=180) as response, destination.open("wb") as output:
         shutil.copyfileobj(response, output, length=1024 * 1024)
     digest = hash_file(destination)
     print(f"[OK] Downloaded {destination.name} ({destination.stat().st_size} bytes, sha256={digest})", flush=True)
     return digest
+
+
+def github_json(url: str) -> object:
+    request = urllib.request.Request(url, headers=request_headers())
+    with urllib.request.urlopen(request, timeout=60) as response:
+        return json.load(response)
 
 
 def find_7zip() -> str | None:
@@ -231,51 +281,159 @@ def find_7zip() -> str | None:
     return None
 
 
-def add_windows_mpv_dev(suite: Path, build_root: Path) -> dict[str, str]:
-    archive = build_root / "downloads" / MPV_DEV_ARCHIVE
-    digest = download_file(MPV_DEV_URL, archive)
-    extractor = find_7zip()
-    if not extractor:
-        raise RuntimeError(
-            "7-Zip is required to unpack the pinned mpv-dev archive. Install 7-Zip "
-            "or make 7z/7zz/7za available on PATH."
-        )
-    extracted = build_root / "mpv-dev-extracted"
+def media_runtime_asset_name(target: str, arch: str) -> str:
+    try:
+        return MEDIA_RUNTIME_ASSETS[(target, arch)]
+    except KeyError as exc:
+        raise RuntimeError(f"No shared media runtime is published for {target}-{arch}") from exc
+
+
+def resolve_media_runtime_asset(target: str, arch: str, requested_tag: str) -> dict[str, str]:
+    asset_name = media_runtime_asset_name(target, arch)
+    repo_api = f"https://api.github.com/repos/{MEDIA_RUNTIME_REPO}"
+    if requested_tag:
+        release = github_json(f"{repo_api}/releases/tags/{quote(requested_tag, safe='')}")
+        releases = [release]
+    else:
+        payload = github_json(f"{repo_api}/releases?per_page=30")
+        if not isinstance(payload, list):
+            raise RuntimeError("GitHub returned an unexpected media-runtime release list")
+        releases = [
+            release for release in payload
+            if isinstance(release, dict)
+            and not release.get("draft")
+            and MEDIA_RUNTIME_COMPLETE_SET.issubset({asset.get("name") for asset in release.get("assets", [])})
+        ]
+        if not releases:
+            raise RuntimeError(
+                "No complete media-runtime release was found. Build all standard targets in "
+                f"{MEDIA_RUNTIME_REPO}, or set AR_MEDIA_RUNTIME_TAG/--media-runtime-tag explicitly."
+            )
+
+    release = releases[0]
+    assets = {asset.get("name"): asset for asset in release.get("assets", [])}
+    asset = assets.get(asset_name)
+    if not isinstance(asset, dict):
+        raise RuntimeError(f"Release {release.get('tag_name')} does not contain {asset_name}")
+    url = str(asset.get("browser_download_url") or "")
+    if not url:
+        raise RuntimeError(f"Release asset {asset_name} has no download URL")
+    return {
+        "tag": str(release.get("tag_name") or ""),
+        "asset": asset_name,
+        "url": url,
+        "digest": str(asset.get("digest") or ""),
+    }
+
+
+def extract_media_runtime(archive: Path, destination: Path, build_root: Path) -> None:
+    extracted = build_root / "media-runtime-extracted"
     if extracted.exists():
         shutil.rmtree(extracted)
     extracted.mkdir(parents=True)
-    run([extractor, "x", "-y", f"-o{extracted}", archive], cwd=build_root)
 
-    children = [item for item in extracted.iterdir() if item.name not in {"__MACOSX"}]
-    source = children[0] if len(children) == 1 and children[0].is_dir() else extracted
-    destination = suite / "mpv-dev"
+    if archive.name.endswith(".7z"):
+        extractor = find_7zip()
+        if not extractor:
+            raise RuntimeError("7-Zip is required to extract the Windows media runtime")
+        run([extractor, "x", "-y", f"-o{extracted}", archive], cwd=build_root)
+    elif archive.name.endswith(".tar.xz"):
+        with tarfile.open(archive, mode="r:xz") as tf:
+            tf.extractall(extracted, filter="data")
+    else:
+        raise RuntimeError(f"Unsupported media-runtime archive: {archive.name}")
+
+    source = extracted / "runtime"
+    if not source.is_dir():
+        raise RuntimeError(f"Media-runtime archive must contain exactly one top-level runtime/ directory: {archive}")
+    extra = [item.name for item in extracted.iterdir() if item.name != "runtime"]
+    if extra:
+        raise RuntimeError(f"Unexpected top-level entries in media-runtime archive: {extra}")
+
     if destination.exists():
         shutil.rmtree(destination)
     shutil.copytree(source, destination, symlinks=True)
 
-    libraries = sorted(destination.rglob("libmpv-2.dll"))
-    if not libraries:
-        raise RuntimeError(f"Downloaded mpv-dev archive did not contain libmpv-2.dll: {archive}")
-    libmpv = libraries[0]
 
-    import configparser
+def find_runtime_libmpv(runtime: Path, target: str) -> Path:
+    if target == "windows":
+        candidates = [
+            runtime / "bin" / "libmpv-2.dll",
+            runtime / "bin" / "mpv-2.dll",
+            runtime / "bin" / "libmpv.dll",
+            runtime / "bin" / "mpv.dll",
+        ]
+        candidates += sorted((runtime / "bin").glob("*mpv*.dll"))
+    elif target == "macos":
+        candidates = [runtime / "lib" / "libmpv.dylib", runtime / "lib" / "libmpv.2.dylib"]
+        candidates += sorted((runtime / "lib").glob("libmpv*.dylib"))
+    else:
+        candidates = [runtime / "lib" / "libmpv.so", runtime / "lib" / "libmpv.so.2"]
+        candidates += sorted((runtime / "lib").glob("libmpv.so*"))
+    for candidate in candidates:
+        if candidate.exists():
+            return candidate
+    raise RuntimeError(f"Bundled media runtime does not contain libmpv for {target}")
+
+
+def configure_media_runtime_settings(suite: Path, target: str) -> dict[str, str]:
+    runtime = suite / "runtime"
+    exe_suffix = ".exe" if target == "windows" else ""
+    ffmpeg = runtime / "bin" / f"ffmpeg{exe_suffix}"
+    ffprobe = runtime / "bin" / f"ffprobe{exe_suffix}"
+    libmpv = find_runtime_libmpv(runtime, target)
+    for path in (ffmpeg, ffprobe, libmpv):
+        if not path.exists():
+            raise RuntimeError(f"Bundled media-runtime file is missing: {path}")
+
     settings_path = suite / "settings.ini"
     config = configparser.ConfigParser(interpolation=None)
     config.optionxform = str
     with settings_path.open("r", encoding="utf-8-sig") as fh:
         config.read_file(fh)
-    if not config.has_section("playback"):
-        config.add_section("playback")
+    for section in ("playback", "decoder", "export"):
+        if not config.has_section(section):
+            config.add_section(section)
     config.set("playback", "libmpv_path", libmpv.relative_to(suite).as_posix())
     config.set("playback", "mpv_path", "")
+    config.set("decoder", "ffmpeg_path", ffmpeg.relative_to(suite).as_posix())
+    config.set("decoder", "ffprobe_path", ffprobe.relative_to(suite).as_posix())
+    config.set("export", "ffmpeg_path", ffmpeg.relative_to(suite).as_posix())
     with settings_path.open("w", encoding="utf-8", newline="\n") as fh:
         config.write(fh, space_around_delimiters=False)
 
     return {
-        "url": MPV_DEV_URL,
-        "archive": MPV_DEV_ARCHIVE,
-        "sha256": digest,
+        "ffmpeg_path": ffmpeg.relative_to(suite).as_posix(),
+        "ffprobe_path": ffprobe.relative_to(suite).as_posix(),
         "libmpv_path": libmpv.relative_to(suite).as_posix(),
+    }
+
+
+def add_media_runtime(
+    suite: Path,
+    build_root: Path,
+    target: str,
+    arch: str,
+    requested_tag: str,
+) -> dict[str, str]:
+    release = resolve_media_runtime_asset(target, arch, requested_tag)
+    archive = build_root / "downloads" / release["asset"]
+    digest = download_file(release["url"], archive)
+    expected_digest = release["digest"]
+    if expected_digest.startswith("sha256:") and digest.lower() != expected_digest.split(":", 1)[1].lower():
+        raise RuntimeError(
+            f"Media-runtime digest mismatch for {release['asset']}: expected {expected_digest}, got sha256:{digest}"
+        )
+
+    extract_media_runtime(archive, suite / "runtime", build_root)
+    configured = configure_media_runtime_settings(suite, target)
+    return {
+        "repository": MEDIA_RUNTIME_REPO,
+        "tag": release["tag"],
+        "asset": release["asset"],
+        "url": release["url"],
+        "sha256": digest,
+        **configured,
     }
 
 
@@ -300,19 +458,34 @@ def main() -> int:
     parser.add_argument("--clean", action="store_true", help="Recreate build virtual environments and outputs.")
     parser.add_argument("--skip-install", action="store_true")
     parser.add_argument("--archive", action="store_true")
-    parser.add_argument("--skip-mpv-dev", action="store_true", help="Do not download and bundle the pinned Windows mpv-dev package.")
+    parser.add_argument(
+        "--skip-media-runtime", "--skip-mpv-dev",
+        dest="skip_media_runtime",
+        action="store_true",
+        help="Do not download and bundle the published shared media runtime.",
+    )
+    parser.add_argument(
+        "--media-runtime-tag",
+        default=os.environ.get("AR_MEDIA_RUNTIME_TAG", "").strip(),
+        help="Optional media-runtime release tag. Blank selects the newest complete runtime release.",
+    )
     parser.add_argument("--plan", action="store_true", help="Validate and print the build plan without installing or building.")
     args = parser.parse_args()
 
     target = host_os() if args.target == "current" else args.target
     arch = args.arch or host_arch()
     if target != host_os():
-        raise SystemExit(f"Cross-platform packaging is not supported: host={host_os()}, target={target}. Run this script on the target OS or use GitHub Actions.")
+        raise SystemExit(
+            f"Cross-platform packaging is not supported: host={host_os()}, target={target}. "
+            "Run this script on the target OS or use GitHub Actions."
+        )
     if arch != host_arch():
         raise SystemExit(f"Build Python architecture mismatch: host={host_arch()}, requested={arch}.")
     flavor = args.worker_flavor
-    if flavor == "auto": flavor = "cuda" if target == "windows" else ("native" if target == "macos" else "cpu")
-    if target == "macos": flavor = "native"
+    if flavor == "auto":
+        flavor = "cuda" if target == "windows" else ("native" if target == "macos" else "cpu")
+    if target == "macos":
+        flavor = "native"
 
     key = f"{target}-{arch}-{flavor}"
     build_root = ROOT / "build-output" / key
@@ -324,8 +497,11 @@ def main() -> int:
     plan = {
         "host": {"os": host_os(), "arch": host_arch(), "python": sys.version.split()[0]},
         "target": {"os": target, "arch": arch, "worker_flavor": flavor},
-        "gui_environment": str(gui_env), "worker_environment": str(worker_env),
-        "suite": str(suite), "packager": "PyInstaller onedir",
+        "gui_environment": str(gui_env),
+        "worker_environment": str(worker_env),
+        "suite": str(suite),
+        "packager": "PyInstaller onedir",
+        "media_runtime_tag": args.media_runtime_tag or "latest-complete",
     }
     print(json.dumps(plan, indent=2, ensure_ascii=False))
     if args.plan:
@@ -335,7 +511,8 @@ def main() -> int:
 
     if args.clean:
         for path in (build_root, suite):
-            if path.exists(): shutil.rmtree(path)
+            if path.exists():
+                shutil.rmtree(path)
     build_root.mkdir(parents=True, exist_ok=True)
     release_root.mkdir(parents=True, exist_ok=True)
 
@@ -356,7 +533,8 @@ def main() -> int:
     gui_bundle = pyinstaller_gui(gui_py, build_root)
     worker_bundle = pyinstaller_worker(worker_py, build_root)
 
-    if suite.exists(): shutil.rmtree(suite)
+    if suite.exists():
+        shutil.rmtree(suite)
     suite.mkdir(parents=True)
     if target == "macos":
         shutil.copytree(gui_bundle, suite / gui_bundle.name, symlinks=True)
@@ -364,9 +542,17 @@ def main() -> int:
         copy_tree_contents(gui_bundle, suite)
     shutil.copytree(worker_bundle, suite / WORKER_NAME, symlinks=True)
     shutil.copy2(ROOT / f"settings.{target}.ini", suite / "settings.ini")
+
     third_party: dict[str, object] = {}
-    if target == "windows" and not args.skip_mpv_dev:
-        third_party["mpv_dev"] = add_windows_mpv_dev(suite, build_root)
+    if not args.skip_media_runtime:
+        third_party["media_runtime"] = add_media_runtime(
+            suite,
+            build_root,
+            target,
+            arch,
+            args.media_runtime_tag,
+        )
+
     (suite / "models").mkdir(exist_ok=True)
     (suite / "detection_results").mkdir(exist_ok=True)
     (suite / "runtime").mkdir(exist_ok=True)
@@ -379,6 +565,7 @@ def main() -> int:
         gui_exe = suite / (f"{APP_NAME}.exe" if target == "windows" else APP_NAME)
     run([gui_exe, "--smoke-test"], cwd=suite, timeout=60)
     run([worker_exe, "--probe-device", "--device", "cpu"], cwd=suite, timeout=60)
+
     metadata = {
         **plan,
         "built_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

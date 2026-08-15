@@ -26,6 +26,7 @@ class SeekSlider(QSlider):
         self.match_auto_ranges: list[tuple[int, int]] = []
         self.match_manual_ranges: list[tuple[int, int]] = []
         self.match_overlap_ranges: list[tuple[int, int]] = []
+        self.event_ranges: list[tuple[int, int, str]] = []
         self.analysis_start: int | None = None
         self.analysis_end: int | None = None
         self.capture_frame: int | None = None
@@ -48,6 +49,7 @@ class SeekSlider(QSlider):
         match_auto_ranges: list[tuple[int, int]] | None = None,
         match_manual_ranges: list[tuple[int, int]] | None = None,
         match_overlap_ranges: list[tuple[int, int]] | None = None,
+        event_ranges: list[tuple[int, int, str]] | None = None,
     ) -> None:
         self.id_ranges = list(id_ranges)
         self.target_ranges = list(target_ranges or [])
@@ -58,6 +60,7 @@ class SeekSlider(QSlider):
         self.match_auto_ranges = list(match_auto_ranges or [])
         self.match_manual_ranges = list(match_manual_ranges or [])
         self.match_overlap_ranges = list(match_overlap_ranges or [])
+        self.event_ranges = list(event_ranges or [])
         self.analysis_start = analysis_start
         self.analysis_end = analysis_end
         self.capture_frame = capture_frame
@@ -131,17 +134,23 @@ class SeekSlider(QSlider):
             painter.drawText(x - 16, label_y, str(int(frame)))
         painter.setFont(base_font)
 
-        painter.setPen(QPen(QColor(40, 200, 100), 2))
         if self.analysis_start is not None:
             x = x_for_frame(self.analysis_start)
-            painter.drawText(x - 4, center_y - 13, "「")
+            painter.setPen(QPen(QColor(0, 0, 0), 2))
+            painter.drawText(x - 10, center_y - 13, "【")
+            painter.drawText(x - 9, center_y - 13, "【")
+            painter.drawText(x - 8, center_y - 13, "【")
         if self.analysis_end is not None:
             x = x_for_frame(self.analysis_end)
-            painter.drawText(x - 4, center_y - 13, "」")
+            painter.setPen(QPen(QColor(0, 0, 0), 2))
+            painter.drawText(x - 3, center_y - 13, "】")
+            painter.drawText(x - 2, center_y - 13, "】")
+            painter.drawText(x - 1, center_y - 13, "】")
         if self.capture_frame is not None:
             x = x_for_frame(self.capture_frame)
             painter.setPen(QPen(QColor(255, 90, 0), 2))
-            painter.drawText(x - 4, center_y + 0, "↑")
+            painter.drawText(x - 2, center_y + 0, "↑")
+            painter.drawText(x - 1, center_y + 0, "↑")
         if self.camera_keyframes:
             cam_font = QFont(base_font)
             cam_font.setBold(True)
@@ -222,3 +231,22 @@ class SeekSlider(QSlider):
                 mid = int((x1 + x2) / 2)
                 x1, x2 = mid - min_red_px, mid + min_red_px
             painter.drawLine(x1, center_y + 20, x2, center_y + 20)
+        event_styles = {
+            "noncaptor_engagement": (QColor(120, 200, 255), center_y + 10),
+            "conspecific_interference": (QColor(255, 150, 40), center_y + 15),
+            "bee_slip": (QColor(40, 200, 90), center_y + 10),
+            "loss_or_blur": (QColor(235, 55, 55), center_y + 15),
+        }
+        # Lower-priority ranges are painted first so overlapping higher-priority
+        # events remain visible on the shared two-row timeline.
+        for event_type in (
+            "noncaptor_engagement",
+            "conspecific_interference",
+            "bee_slip",
+            "loss_or_blur",
+        ):
+            color, y = event_styles[event_type]
+            painter.setPen(QPen(color, 5))
+            for start, end, candidate_type in self.event_ranges:
+                if str(candidate_type) == event_type:
+                    painter.drawLine(x_for_frame(start), y, x_for_frame(end), y)

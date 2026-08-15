@@ -18,13 +18,8 @@ on:
         required: true
         default: true
         type: boolean
-      build_macos12_arm64:
-        description: Build macOS 12+ Apple Silicon compatibility version
-        required: true
-        default: false
-        type: boolean
       build_macos_intel:
-        description: Build macOS Intel (x86_64; legacy PyTorch)
+        description: Build macOS 13+ Intel (x86_64; legacy PyTorch)
         required: true
         default: false
         type: boolean
@@ -33,6 +28,11 @@ on:
         required: true
         default: false
         type: boolean
+      media_runtime_tag:
+        description: Optional media-runtime release tag; blank uses newest complete runtime release
+        required: false
+        default: ''
+        type: string
       publish_prerelease:
         description: Publish selected successful builds as a GitHub pre-release
         required: true
@@ -61,6 +61,9 @@ concurrency:
 permissions:
   contents: read
   actions: read
+
+env:
+  AR_MEDIA_RUNTIME_TAG: ${{ inputs.media_runtime_tag }}
 
 jobs:
   windows-amd64-cuda:
@@ -91,8 +94,6 @@ jobs:
             Remove-Item -LiteralPath $archive -Force
           }
 
-          # Maximum compression with a moderate 64 MiB dictionary.
-          # Solid mode improves compression while keeping extraction memory reasonable.
           & 7z a `
             -t7z `
             -mx=9 `
@@ -166,32 +167,6 @@ jobs:
         with:
           name: AnnotationReviewer-macos-arm64-native.zip
           path: release/AnnotationReviewer-macos-arm64-native.zip
-          archive: false
-          if-no-files-found: error
-          retention-days: 2
-
-  macos12-arm64:
-    if: ${{ inputs.build_macos12_arm64 }}
-    runs-on: macos-15
-    timeout-minutes: 180
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '12.0'
-      PIP_CONSTRAINT: '${{ github.workspace }}/packaging/constraints-macos12.txt'
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-          architecture: arm64
-      - name: Build macOS 12+ Apple Silicon compatibility suite
-        run: python packaging/build_release.py --target macos --arch arm64 --worker-flavor native --clean --archive
-      - name: Rename macOS 12 compatibility ZIP
-        run: mv release/AnnotationReviewer-macos-arm64-native.zip release/AnnotationReviewer-macos12-arm64-native.zip
-      - name: Upload macOS 12 arm64 ZIP
-        uses: actions/upload-artifact@v7
-        with:
-          name: AnnotationReviewer-macos12-arm64-native.zip
-          path: release/AnnotationReviewer-macos12-arm64-native.zip
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -271,7 +246,6 @@ jobs:
       - windows-amd64-cuda
       - windows-amd64-cpu
       - macos-arm64
-      - macos12-arm64
       - macos-intel
       - linux-amd64
     runs-on: ubuntu-22.04
@@ -403,6 +377,7 @@ jobs:
           Source commit: ${GITHUB_SHA}
           Included assets: ${#assets[@]}
           Split archive parts: ${split_parts}
+          Media runtime tag: ${AR_MEDIA_RUNTIME_TAG:-latest-complete}
 
           Windows CUDA is distributed as a single high-compression 7z archive.
 
@@ -455,6 +430,7 @@ jobs:
             echo "- Tag: \`${tag}\`"
             echo "- Assets: ${#assets[@]}"
             echo "- Split parts: ${split_parts}"
+            echo "- Media runtime: \`${AR_MEDIA_RUNTIME_TAG:-latest-complete}\`"
             echo "- URL: $(gh release view "${tag}" --json url --jq '.url')"
           } >> "${GITHUB_STEP_SUMMARY}"
 

@@ -1,11 +1,44 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSettings
+
+
+_MEDIA_RUNTIME_DLL_HANDLES: list[object] = []
+
+
+def configure_media_runtime_dll_search() -> None:
+    """Add the bundled Windows media runtime to the process DLL search path."""
+    if os.name != "nt" or not hasattr(os, "add_dll_directory"):
+        return
+
+    candidates = (
+        Path(sys.executable).resolve().parent / "runtime" / "bin",
+        Path(__file__).resolve().parent / "runtime" / "bin",
+    )
+    seen: set[Path] = set()
+    for candidate in candidates:
+        try:
+            candidate = candidate.resolve()
+        except OSError:
+            continue
+        if candidate in seen or not candidate.is_dir():
+            continue
+        seen.add(candidate)
+        handle = os.add_dll_directory(str(candidate))
+        _MEDIA_RUNTIME_DLL_HANDLES.append(handle)
+        current_path = os.environ.get("PATH", "")
+        entries = current_path.split(os.pathsep) if current_path else []
+        if str(candidate) not in entries:
+            os.environ["PATH"] = str(candidate) + (os.pathsep + current_path if current_path else "")
+
+
+configure_media_runtime_dll_search()
 
 
 def cpu_count() -> int:
