@@ -1,6 +1,0 @@
-# Compatibility constraints for the minimal macOS 12 Apple Silicon build.
-# This legacy build intentionally does not bundle the shared media runtime.
-PySide6==6.9.3
-PySide6-Essentials==6.9.3
-PySide6-Addons==6.9.3
-shiboken6==6.9.3
