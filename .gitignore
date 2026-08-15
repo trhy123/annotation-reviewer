@@ -9,5 +9,6 @@ __pycache__/
 *.engine
 *.onnx
 runtime/
+cache/
 detection_results/
 settings.ini
