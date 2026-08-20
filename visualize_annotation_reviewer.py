@@ -162,6 +162,23 @@ class QComboBox(_QtQComboBox):
         super().keyPressEvent(event)
 
 
+class CyclicTriStateCheckBox(QCheckBox):
+    """Tri-state checkbox with the requested cycle: Checked/PartiallyChecked/Unchecked."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setTristate(True)
+
+    def nextCheckState(self) -> None:  # noqa: N802
+        state = self.checkState()
+        if state == Qt.CheckState.Checked:
+            self.setCheckState(Qt.CheckState.PartiallyChecked)
+        elif state == Qt.CheckState.PartiallyChecked:
+            self.setCheckState(Qt.CheckState.Unchecked)
+        else:
+            self.setCheckState(Qt.CheckState.Checked)
+
+
 from reviewer_core import (
     EditCommand,
     VIDEO_EXTENSIONS,
@@ -426,6 +443,12 @@ INFO_EVENT_TYPES = (
     "bee_slip",
     "loss_or_blur",
 )
+INFO_EVENT_COLORS = {
+    "conspecific_interference": (255, 150, 40),
+    "noncaptor_engagement": (120, 200, 255),
+    "bee_slip": (40, 200, 90),
+    "loss_or_blur": (235, 55, 55),
+}
 
 
 def application_icon_path() -> Path | None:
@@ -1364,8 +1387,12 @@ def open_video_capture(path: Path | str) -> cv2.VideoCapture:
 
 def resolve_ffmpeg_executable(path_text: str) -> str | None:
     text = str(path_text or "").strip() or "ffmpeg"
-    if Path(text).exists():
-        return text
+    raw_path = Path(expand_portable_path(text)).expanduser()
+    configured_path = raw_path if raw_path.is_absolute() else PROJECT_DIR / raw_path
+    if configured_path.exists():
+        return str(configured_path)
+    if raw_path.exists():
+        return str(raw_path)
     found = shutil.which(text)
     if found:
         return found
@@ -1379,14 +1406,16 @@ def resolve_ffmpeg_executable(path_text: str) -> str | None:
 def resolve_ffprobe_executable(ffprobe_path_text: str = "", ffmpeg_path_text: str = "ffmpeg") -> str | None:
     probe_text = str(ffprobe_path_text or "").strip()
     if probe_text:
-        probe_path = Path(probe_text)
+        raw_probe_path = Path(expand_portable_path(probe_text)).expanduser()
+        probe_path = raw_probe_path if raw_probe_path.is_absolute() else PROJECT_DIR / raw_probe_path
         if probe_path.exists():
             return str(probe_path)
         found = shutil.which(probe_text)
         if found:
             return found
     ffmpeg_text = str(ffmpeg_path_text or "").strip() or "ffmpeg"
-    ffmpeg_path = Path(ffmpeg_text)
+    raw_ffmpeg_path = Path(expand_portable_path(ffmpeg_text)).expanduser()
+    ffmpeg_path = raw_ffmpeg_path if raw_ffmpeg_path.is_absolute() else PROJECT_DIR / raw_ffmpeg_path
     if ffmpeg_path.exists():
         candidate = ffmpeg_path.with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
         if candidate.exists():
@@ -1539,6 +1568,43 @@ def hidden_subprocess_kwargs() -> dict[str, Any]:
     except Exception:
         pass
     return kwargs
+
+
+_FFMPEG_ENCODER_CACHE: dict[tuple[str, int], tuple[frozenset[str], str]] = {}
+
+
+def probe_ffmpeg_encoders(path_text: str) -> tuple[set[str], str]:
+    executable = resolve_ffmpeg_executable(path_text)
+    if not executable:
+        return set(), "FFmpeg executable was not found."
+    path = Path(executable)
+    try:
+        stamp = int(path.stat().st_mtime_ns) if path.exists() else 0
+    except OSError:
+        stamp = 0
+    cache_key = (str(path.resolve() if path.exists() else executable).casefold(), stamp)
+    cached = _FFMPEG_ENCODER_CACHE.get(cache_key)
+    if cached is not None:
+        return set(cached[0]), cached[1]
+    try:
+        result = subprocess.run(
+            [executable, "-hide_banner", "-encoders"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            timeout=8.0,
+            **hidden_subprocess_kwargs(),
+        )
+    except Exception as exc:
+        return set(), f"Could not inspect FFmpeg encoders: {exc}"
+    output = "\n".join(part for part in (result.stdout, result.stderr) if part)
+    encoders = set(
+        re.findall(r"^\s*[VAS][A-Z\.]{5}\s+(\S+)", output, flags=re.MULTILINE)
+    )
+    error = "" if result.returncode == 0 and encoders else (output.strip() or "FFmpeg returned no encoder list.")
+    _FFMPEG_ENCODER_CACHE[cache_key] = (frozenset(encoders), error)
+    return encoders, error
 
 
 def qt_message_filter(mode, context, message: str) -> None:
@@ -4382,13 +4448,46 @@ class ExportSettingsDialog(QDialog):
         "mpeg4": [""],
     }
 
-    def __init__(self, settings: QSettings, parent: QWidget | None = None):
+    def __init__(
+        self,
+        settings: QSettings,
+        parent: QWidget | None = None,
+        *,
+        min_frame: int = 1,
+        max_frame: int = 1,
+        analysis_start: int | None = None,
+        analysis_end: int | None = None,
+    ):
         super().__init__(parent)
         self.settings = settings
+        self.min_frame = max(1, int(min_frame))
+        self.max_frame = max(self.min_frame, int(max_frame))
+        self.analysis_start = max(
+            self.min_frame,
+            min(self.max_frame, int(analysis_start or self.min_frame)),
+        )
+        self.analysis_end = max(
+            self.analysis_start,
+            min(self.max_frame, int(analysis_end or self.max_frame)),
+        )
+        self._custom_range_text = str(settings.value("export/range_text", "") or "").strip()
         self.setWindowTitle("Export settings")
         self.resize(520, 220)
         layout = QVBoxLayout(self)
         form = QFormLayout()
+        self.range_edit = QLineEdit(self._custom_range_text)
+        self.range_edit.setPlaceholderText("e.g. 1-2990, -2990, or 1-")
+        self.range_start_end_check = QCheckBox("From Start to End")
+        self.range_start_end_check.setChecked(
+            str(settings.value("export/range_start_end", "0")).strip().lower()
+            in {"1", "true", "yes"}
+        )
+        range_widget = QWidget()
+        range_row = QHBoxLayout(range_widget)
+        range_row.setContentsMargins(0, 0, 0, 0)
+        range_row.addWidget(self.range_edit, 1)
+        range_row.addWidget(self.range_start_end_check)
+        self.range_start_end_check.toggled.connect(self.range_start_end_changed)
         self.ffmpeg_edit = QLineEdit(str(settings.value("export/ffmpeg_path", "ffmpeg")))
         browse = QPushButton("Browse")
         browse.clicked.connect(self.choose_ffmpeg)
@@ -4410,17 +4509,29 @@ class ExportSettingsDialog(QDialog):
         self.workers_spin.setRange(1, 64)
         self.workers_spin.setValue(load_overlay_worker_settings(settings).export_workers)
         self.encoder_combo.currentTextChanged.connect(self.encoder_changed)
-        form.addRow("FFmpeg", ffmpeg_widget)
-        form.addRow("Encoder", self.encoder_combo)
-        form.addRow("Preset", self.preset_combo)
-        form.addRow("Quality", self.quality_spin)
-        form.addRow("Render workers", self.workers_spin)
+        form.addRow("Export Range:", range_widget)
+        form.addRow("FFmpeg:", ffmpeg_widget)
+        form.addRow("Encoder:", self.encoder_combo)
+        form.addRow("Preset:", self.preset_combo)
+        form.addRow("Quality:", self.quality_spin)
+        form.addRow("Render workers:", self.workers_spin)
         layout.addLayout(form)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.encoder_changed(self.encoder_combo.currentText())
+        self.range_start_end_changed(self.range_start_end_check.isChecked())
+
+    def range_start_end_changed(self, checked: bool) -> None:
+        if checked:
+            if self.range_edit.isEnabled():
+                self._custom_range_text = self.range_edit.text().strip()
+            self.range_edit.setText(f"{self.analysis_start}-{self.analysis_end}")
+            self.range_edit.setEnabled(False)
+        else:
+            self.range_edit.setEnabled(True)
+            self.range_edit.setText(self._custom_range_text)
 
     def choose_ffmpeg(self) -> None:
         current = self.ffmpeg_edit.text().strip() or "ffmpeg"
@@ -4440,11 +4551,13 @@ class ExportSettingsDialog(QDialog):
 
     def values(self) -> dict[str, Any]:
         return {
-            "ffmpeg_path": self.ffmpeg_edit.text().strip() or "ffmpeg",
+            "ffmpeg_path": config_path_value(self.ffmpeg_edit.text().strip() or "ffmpeg"),
             "encoder": self.encoder_combo.currentText().strip() or "libx264",
             "preset": self.preset_combo.currentText().strip(),
             "quality": int(self.quality_spin.value()),
             "render_workers": int(self.workers_spin.value()),
+            "range_text": self._custom_range_text if self.range_start_end_check.isChecked() else self.range_edit.text().strip(),
+            "range_start_end": int(self.range_start_end_check.isChecked()),
         }
 
 
@@ -4782,6 +4895,26 @@ class CsvSaveGuiRelay(QObject):
     @Slot(object)
     def accept_finished(self, result: object) -> None:
         self.finished.emit(result)
+
+    @Slot(str)
+    def accept_failed(self, message: str) -> None:
+        self.failed.emit(str(message))
+
+
+class VideoExportGuiRelay(QObject):
+    """Forward export notifications through the GUI thread."""
+
+    progress = Signal(int, int)
+    finished = Signal(str)
+    failed = Signal(str)
+
+    @Slot(int, int)
+    def accept_progress(self, frame: int, total: int) -> None:
+        self.progress.emit(int(frame), int(total))
+
+    @Slot(str)
+    def accept_finished(self, path_text: str) -> None:
+        self.finished.emit(str(path_text))
 
     @Slot(str)
     def accept_failed(self, message: str) -> None:
@@ -5907,6 +6040,7 @@ class MainWindow(QMainWindow):
         self.last_export_path: Path | None = None
         self.export_thread: QThread | None = None
         self.export_worker: VideoExportWorker | None = None
+        self.export_gui_relay: VideoExportGuiRelay | None = None
         self.export_progress_dialog: ExportProgressWindow | None = None
         self.csv_save_thread: QThread | None = None
         self.csv_save_worker: CsvSaveWorker | None = None
@@ -9756,6 +9890,8 @@ class MainWindow(QMainWindow):
                 self.set_manual_alignment_controls(restored_alignment)
                 self.store_manual_alignment_metadata(restored_alignment)
             self.sync_camera_motion_controls()
+            self.update_camera_motion_table()
+            self.update_info_events_table()
             self.update_manual_match_summary()
             self.update_manual_tables()
             self.update_point_buttons()
@@ -10320,8 +10456,12 @@ class MainWindow(QMainWindow):
             "decoder/hwaccel": self.decoder_hwaccel_combo.currentText(),
             "decoder/video_codec": self.decoder_codec_combo.currentText(),
             "decoder/threads": int(self.decoder_threads_spin.value()),
-            "decoder/ffmpeg_path": self.decoder_ffmpeg_edit.text().strip() or ("ffmpeg.exe" if os.name == "nt" else "ffmpeg"),
-            "decoder/ffprobe_path": self.decoder_ffprobe_edit.text().strip() or ("ffprobe.exe" if os.name == "nt" else "ffprobe"),
+            "decoder/ffmpeg_path": config_path_value(
+                self.decoder_ffmpeg_edit.text().strip() or ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+            ),
+            "decoder/ffprobe_path": config_path_value(
+                self.decoder_ffprobe_edit.text().strip() or ("ffprobe.exe" if os.name == "nt" else "ffprobe")
+            ),
             "decoder/ffmpeg_seek": self.decoder_seek_combo.currentText(),
             "playback/render_mode": self.render_mode_combo.currentText(),
             "playback/frame_policy": self.playback_frame_policy(),
@@ -10330,7 +10470,7 @@ class MainWindow(QMainWindow):
             "playback/reverse": int(self.reverse_play_check.isChecked()),
             "playback/default_speed": self.speed_combo.currentText().strip() or "1",
             "playback/mpv_path": self.mpv_path_edit.text().strip() or "mpv",
-            "playback/libmpv_path": self.libmpv_path_edit.text().strip(),
+            "playback/libmpv_path": config_path_value(self.libmpv_path_edit.text().strip()),
             "paths/default_boutlist": config_path_value(self.default_boutlist_edit.text()),
             "paths/auto_open_video": int(self.auto_open_video_check.isChecked()),
             "display/selection_arrow": int(self.selection_arrow_check.isChecked()),
@@ -11707,7 +11847,7 @@ class MainWindow(QMainWindow):
         layout.addSpacing(12)
         self.edit_tabs = QTabWidget()
         self.edit_tabs.setMaximumHeight(160)
-        self.edit_tabs.currentChanged.connect(lambda _idx: (self.update_slider_marks(), self.update_point_buttons()))
+        self.edit_tabs.currentChanged.connect(self.edit_page_changed)
         layout.addWidget(self.edit_tabs)
 
         box_group = QWidget()
@@ -11738,8 +11878,11 @@ class MainWindow(QMainWindow):
         self.change_next_frame_check = QCheckBox("Auto next")
         self.change_next_frame_check.setChecked(False)
         self.change_next_frame_check.setEnabled(False)
-        self.change_confirm_check = QCheckBox("Confirm")
-        self.change_confirm_check.setChecked(True)
+        self.change_confirm_check = CyclicTriStateCheckBox("Confirm")
+        self.change_confirm_check.setCheckState(Qt.CheckState.PartiallyChecked)
+        self.change_confirm_check.setToolTip(
+            "Checked: confirm Change position and Delete; partial: confirm Delete only; unchecked: do not confirm either command."
+        )
         self.add_draw_check = QCheckBox("Draw")
         self.add_draw_check.hide()
         self.add_apply_btn = QPushButton("Apply")
@@ -11935,8 +12078,8 @@ class MainWindow(QMainWindow):
         self.sync_points_to_boutlist_btn = QPushButton("to")
         self.sync_points_from_boutlist_btn.clicked.connect(self.sync_points_from_boutlist)
         self.sync_points_to_boutlist_btn.clicked.connect(self.sync_points_to_boutlist)
-        self.set_start_btn = QPushButton("Start「")
-        self.set_end_btn = QPushButton("End 」")
+        self.set_start_btn = QPushButton("Start【")
+        self.set_end_btn = QPushButton("End 】")
         self.capture_btn = QPushButton("Capture ↑")
         self.hive_btn = QPushButton("Hive▲")
         self.hive_btn.setCheckable(True)
@@ -12012,7 +12155,13 @@ class MainWindow(QMainWindow):
         el.setVerticalSpacing(3)
         self.info_event_type_combo = QComboBox()
         for event_type in INFO_EVENT_TYPES:
+            index = self.info_event_type_combo.count()
             self.info_event_type_combo.addItem(event_type.replace("_", " "), event_type)
+            self.info_event_type_combo.setItemData(
+                index,
+                QColor(*INFO_EVENT_COLORS[event_type]),
+                Qt.ItemDataRole.ForegroundRole,
+            )
         self.info_event_type_combo.currentIndexChanged.connect(self.info_event_type_changed)
         self.info_event_start_btn = QPushButton("Start")
         self.info_event_end_btn = QPushButton("End")
@@ -12031,6 +12180,9 @@ class MainWindow(QMainWindow):
             | QAbstractItemView.EditTrigger.EditKeyPressed
         )
         self.info_events_table.setSortingEnabled(False)
+        self.info_events_table.setHorizontalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
         event_header = self.info_events_table.horizontalHeader()
         event_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         event_header.setMinimumSectionSize(36)
@@ -12042,6 +12194,8 @@ class MainWindow(QMainWindow):
         self.info_events_table.setRowHeight(1, 30)
         self.info_events_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.info_events_table.setMinimumHeight(19 + (2 * 30) + 18 + 4)
+        self._info_event_bold_columns: tuple[int, ...] = ()
+        self._info_event_center_key: tuple[Any, ...] | None = None
         self.info_events_table.cellClicked.connect(self.info_event_cell_clicked)
         self.info_events_table.cellDoubleClicked.connect(self.info_event_cell_double_clicked)
         self.info_events_table.itemChanged.connect(self.info_event_item_changed)
@@ -13547,11 +13701,12 @@ class MainWindow(QMainWindow):
         text = self.libmpv_path_edit.text().strip() if hasattr(self, "libmpv_path_edit") else str(self.settings.value("playback/libmpv_path", ""))
         candidates: list[Path] = []
         if text:
-            raw = Path(text)
+            raw = Path(expand_portable_path(text)).expanduser()
+            configured = raw if raw.is_absolute() else PROJECT_DIR / raw
             if raw.suffix.lower() in suffixes or any(str(raw).lower().endswith(name.lower()) for name in library_names):
-                candidates.append(raw)
-            elif raw.is_dir():
-                candidates.extend(raw / name for name in library_names)
+                candidates.extend([configured, raw])
+            elif configured.is_dir():
+                candidates.extend(configured / name for name in library_names)
         mpv_text = self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else str(self.settings.value("playback/mpv_path", "mpv"))
         if mpv_text:
             raw_mpv = Path(mpv_text)
@@ -15272,6 +15427,13 @@ class MainWindow(QMainWindow):
             if start > end:
                 start, end = end, start
             events.append({"type": event_type, "start": int(start), "end": int(end)})
+        events.sort(
+            key=lambda event: (
+                int(event["start"]),
+                int(event["end"]),
+                str(event["type"]).casefold(),
+            )
+        )
         return events
 
     def active_info_event_labels(self, frame_id: int) -> list[str]:
@@ -23984,6 +24146,14 @@ class MainWindow(QMainWindow):
                 overlap_frames.update(target_frames & frames)
         show_camera_marks = hasattr(self, "camera_tab_widget") and hasattr(self, "command_mode_tabs") and self.command_mode_tabs.currentWidget() is self.camera_tab_widget
         match_auto_ranges, match_manual_ranges, match_overlap_ranges = self.match_comparison_slider_ranges()
+        event_ranges = (
+            [
+                (int(event["start"]), int(event["end"]), str(event["type"]))
+                for event in self.normalized_info_events()
+            ]
+            if self.info_events_page_active()
+            else []
+        )
         self.slider.set_marks(
             id_ranges=self.current_selected_ranges(),
             analysis_start=self.session.working_analysis_start_frame,
@@ -23998,6 +24168,7 @@ class MainWindow(QMainWindow):
             match_auto_ranges=match_auto_ranges,
             match_manual_ranges=match_manual_ranges,
             match_overlap_ranges=match_overlap_ranges,
+            event_ranges=event_ranges,
         )
 
     def update_camera_keyframe_marks(self) -> None:
@@ -24578,6 +24749,41 @@ class MainWindow(QMainWindow):
                     mapped_axis,
                     axis_origin_label,
                 )
+            elif (
+                hasattr(self, "camera_motion_enable_check")
+                and self.camera_motion_enable_check.isChecked()
+                and (self.camera_motion_keyframes or self.camera_motion_by_frame)
+            ):
+                # Without the stabilised expanded canvas the video remains in
+                # current-frame coordinates. Move the reference-space origin
+                # and Hive through the same forward Camera motion so they stay
+                # attached to the physical location in the source image.
+                camera_reference_matrix = self.camera_motion_matrix_for_frame(
+                    frame_id
+                )
+                mapped_hive = (
+                    self.camera_canvas_transform_point(
+                        camera_reference_matrix,
+                        hive_point[0],
+                        hive_point[1],
+                    )
+                    if hive_point is not None
+                    else None
+                )
+                mapped_axis = (
+                    self.camera_canvas_transform_point(
+                        camera_reference_matrix,
+                        axis_origin_point[0],
+                        axis_origin_point[1],
+                    )
+                    if axis_origin_point is not None
+                    else None
+                )
+                self.canvas.set_static_overlay_reference_points(
+                    mapped_hive,
+                    mapped_axis,
+                    axis_origin_label,
+                )
             self.canvas.set_coordinate_transform(camera_canvas_matrix)
             profile_mark("camera_canvas")
             rasterized_trails = False
@@ -24810,9 +25016,7 @@ class MainWindow(QMainWindow):
             self.frame_spin.setValue(frame_id)
             self.frame_spin.blockSignals(False)
         if hasattr(self, "events_tab_widget"):
-            self.update_info_event_focus(
-                center=bool(self.edit_tabs.currentWidget() is self.events_tab_widget)
-            )
+            self.update_info_event_focus(center=self.info_events_page_active())
         if hasattr(self, "range_edit") and self.range_should_follow_frame():
             self.set_range_to_current()
         if update_panels:
@@ -24891,8 +25095,15 @@ class MainWindow(QMainWindow):
         if hasattr(self, "history_table") and self.tabs.currentWidget() is self.history_table.parentWidget():
             self.update_history_table()
         self.update_point_buttons()
-        if hasattr(self, "events_tab_widget") and self.edit_tabs.currentWidget() is self.events_tab_widget:
+        if self.info_events_page_active():
             self.update_info_events_table()
+
+    def edit_page_changed(self, _index: int) -> None:
+        self.update_slider_marks()
+        self.update_point_buttons()
+        if self.info_events_page_active():
+            self.update_info_events_table()
+            self.update_info_event_focus(center=True, force_center=True)
 
     def command_mode_changed(self, _index: int) -> None:
         self._match_binding_pair_locked = False
@@ -24904,6 +25115,19 @@ class MainWindow(QMainWindow):
         if self.camera_page_active():
             self.sync_camera_motion_table_current_key(center=True)
         self.update_slider_marks()
+        if self.info_events_page_active():
+            self.update_info_events_table()
+            self.update_info_event_focus(center=True, force_center=True)
+
+    def info_events_page_active(self) -> bool:
+        return bool(
+            hasattr(self, "command_mode_tabs")
+            and hasattr(self, "edit_tab_widget")
+            and self.command_mode_tabs.currentWidget() is self.edit_tab_widget
+            and hasattr(self, "edit_tabs")
+            and hasattr(self, "events_tab_widget")
+            and self.edit_tabs.currentWidget() is self.events_tab_widget
+        )
 
     def id_edit_page_active(self) -> bool:
         """Return True only while both the Edit parent and ID child are visible."""
@@ -29373,14 +29597,23 @@ class MainWindow(QMainWindow):
 
     def merge_interpolation_plan(
         self,
-        track_ids: Iterable[int],
+        target_id: int,
+        source_ids: Iterable[int],
         ranges: list[tuple[int, int]],
     ) -> tuple[list[dict[str, float]], list[tuple[int, int]]]:
-        """Build one chronological interpolation plan for every merged ID."""
+        """Build chronological interpolation gaps that involve a source ID."""
         if not getattr(self, "id_interpolate_between_check", None) or not self.id_interpolate_between_check.isChecked():
             return [], []
         frame_set = set(self.frames_from_ranges(ranges))
-        ids = list(dict.fromkeys(int(value) for value in track_ids))
+        target_id = int(target_id)
+        source_ids = list(
+            dict.fromkeys(
+                int(value)
+                for value in source_ids
+                if int(value) != target_id
+            )
+        )
+        ids = [target_id, *source_ids]
         frames_by_id = {
             track_id: set(self.session.track_frames(track_id, kept_only=True)) & frame_set
             for track_id in ids
@@ -29390,8 +29623,23 @@ class MainWindow(QMainWindow):
         if len(components) < 2:
             return [], []
 
-        def anchor_for_frame(frame_id: int) -> dict[str, float] | None:
-            for track_id in ids:
+        def endpoint_is_source(frame_id: int) -> bool:
+            return any(
+                int(frame_id) in frames_by_id.get(track_id, set())
+                for track_id in source_ids
+            )
+
+        def anchor_for_frame(
+            frame_id: int,
+            *,
+            prefer_source: bool,
+        ) -> dict[str, float] | None:
+            ordered_ids = (
+                [*source_ids, target_id]
+                if prefer_source
+                else [target_id, *source_ids]
+            )
+            for track_id in ordered_ids:
                 if int(frame_id) not in frames_by_id.get(track_id, set()):
                     continue
                 anchor = self.merge_endpoint_anchor(track_id, int(frame_id))
@@ -29406,8 +29654,18 @@ class MainWindow(QMainWindow):
         ):
             if int(right_frame) <= int(left_frame) + 1:
                 continue
-            left_anchor = anchor_for_frame(int(left_frame))
-            right_anchor = anchor_for_frame(int(right_frame))
+            left_is_source = endpoint_is_source(int(left_frame))
+            right_is_source = endpoint_is_source(int(right_frame))
+            if not left_is_source and not right_is_source:
+                continue
+            left_anchor = anchor_for_frame(
+                int(left_frame),
+                prefer_source=left_is_source,
+            )
+            right_anchor = anchor_for_frame(
+                int(right_frame),
+                prefer_source=right_is_source,
+            )
             if left_anchor is None or right_anchor is None:
                 continue
             anchors.extend([left_anchor, right_anchor])
@@ -29844,6 +30102,7 @@ class MainWindow(QMainWindow):
         if command.op == "set_info_events":
             self.update_info_events_table()
             self.refresh_active_info_event_hud()
+            self.update_slider_marks()
         elif command.op == "set_info_points":
             self.update_point_buttons()
         self._history_table_dirty = True
@@ -29856,6 +30115,17 @@ class MainWindow(QMainWindow):
         self.update_window_title()
         self.statusBar().showMessage(message)
         self.schedule_recovery_snapshot("metadata")
+
+    def edit_confirmation_required(self, operation: str) -> bool:
+        check = getattr(self, "change_confirm_check", None)
+        if check is None:
+            return True
+        state = check.checkState()
+        if state == Qt.CheckState.Checked:
+            return True
+        if state == Qt.CheckState.PartiallyChecked:
+            return str(operation).strip().lower() == "delete"
+        return False
 
     def command_delete(self) -> None:
         ranges = self.current_ranges(default_all=False)
@@ -29874,7 +30144,7 @@ class MainWindow(QMainWindow):
                 + (", ".join(manual_names) if manual_names else "the selected manual track")
             )
         preview = f"Delete {'; '.join(parts)}\nframes={self.edit_scope_text(ranges)}"
-        if not hasattr(self, "change_confirm_check") or self.change_confirm_check.isChecked():
+        if self.edit_confirmation_required("delete"):
             answer = QMessageBox.question(self, "Confirm edit", preview + "\n\nApply this command?")
             if answer != QMessageBox.StandardButton.Yes:
                 return
@@ -30140,7 +30410,8 @@ class MainWindow(QMainWindow):
             else self.current_ranges(default_all=True)
         )
         interpolate_anchors, interpolate_gap_ranges = self.merge_interpolation_plan(
-            participating_ids,
+            int(target_id),
+            source_ids,
             merge_ranges,
         )
         for source_id in source_ids:
@@ -30568,7 +30839,7 @@ class MainWindow(QMainWindow):
                 parts.append(f"Update {manual_count} manual point(s): {', '.join(manual_xy_keys)}")
             preview_box = full_box if full_box is not None else box
             preview_override = "\n".join(parts) + f"\nbox fields: {self.box_text(preview_box)}"
-        if not hasattr(self, "change_confirm_check") or self.change_confirm_check.isChecked():
+        if self.edit_confirmation_required("change_position"):
             answer = QMessageBox.question(self, "Confirm edit", preview_override + "\n\nApply this command?")
             if answer != QMessageBox.StandardButton.Yes:
                 return False
@@ -30893,25 +31164,11 @@ class MainWindow(QMainWindow):
 
     def refresh_continuous_change_preview(self) -> None:
         """Refresh staged geometry without compiling global snapshots."""
-        self._annotation_revision += 1
-        if hasattr(self, "overlay_data_store"):
-            self.overlay_data_store.invalidate(
-                "auto",
-                "manual",
-                "selection",
-                "match",
-                "trail",
-                frame_ids=[int(self.current_frame)],
-            )
-        if self.trail_overlay_requested():
-            self._vector_trail_points_cache_key = None
-            self._vector_trails_frame_cache_key = None
-            self._vector_trails_frame_cache = []
-            self.trail_overlay_store.geometry_cache.clear()
-        # A revision mismatch makes show_frame build the current JIT packet from
-        # staged working data. finalize_continuous_change() performs the single
-        # authoritative retained-snapshot rebuild for the complete batch.
-        self.show_frame(self.current_frame, update_panels=False)
+        # The pending rectangle is the immediate staged preview. Re-entering
+        # show_frame here is both expensive and unsafe while the staged command
+        # still contains tuple ranges; ordinary navigation will build the JIT
+        # packet from working data when another frame is visited.
+        self.update_change_preview()
         self.restore_continuous_draw_preview()
 
     def restore_continuous_draw_preview(self) -> None:
@@ -31299,10 +31556,30 @@ class MainWindow(QMainWindow):
             drawn_box = dict(self.pending_draw_box)
         else:
             drawn_box = None
+        preview_frame = int(self.current_frame)
+        continuous_draw = bool(
+            self.change_draw_check.isChecked()
+            and self.change_continuous_check.isChecked()
+            and drawn_box is not None
+        )
+        previous_draw_preview = self._continuous_draw_preview_by_frame.get(
+            preview_frame
+        )
+        if continuous_draw:
+            # Register the rectangle before command_update_box refreshes the
+            # local preview. This keeps Draw and numeric XYWH staging identical.
+            self._continuous_draw_preview_by_frame[preview_frame] = dict(
+                drawn_box
+            )
         ok = self.command_update_box(keys, preview_override=preview)
+        if not ok and continuous_draw:
+            if previous_draw_preview is None:
+                self._continuous_draw_preview_by_frame.pop(preview_frame, None)
+            else:
+                self._continuous_draw_preview_by_frame[preview_frame] = dict(
+                    previous_draw_preview
+                )
         if ok and self.change_draw_check.isChecked():
-            if self.change_continuous_check.isChecked() and drawn_box is not None:
-                self._continuous_draw_preview_by_frame[int(self.current_frame)] = drawn_box
             self.clear_pending_draw()
             self.sync_box_edit_modes()
             if self.change_continuous_check.isChecked():
@@ -31355,8 +31632,8 @@ class MainWindow(QMainWindow):
                     return f"{int(round(source_point[0]))}, {int(round(source_point[1]))}"
             return f"{int(round(hx))}, {int(round(hy))}"
 
-        self.set_start_btn.setText(f"Start「 : {frame_text(self.session.working_analysis_start_frame)}")
-        self.set_end_btn.setText(f"End 」: {frame_text(self.session.effective_analysis_end())}")
+        self.set_start_btn.setText(f"Start【: {frame_text(self.session.working_analysis_start_frame)}")
+        self.set_end_btn.setText(f"End 】: {frame_text(self.session.effective_analysis_end())}")
         self.capture_btn.setText(f"Capture ↑: {frame_text(self.session.working_capture_frame)}")
         points = dict(getattr(self.session, "working_info_points", {}) or {})
         self.captor_point_btn.setText(
@@ -31448,6 +31725,13 @@ class MainWindow(QMainWindow):
             if start > end:
                 start, end = end, start
             normalized.append({"type": event_type, "start": start, "end": end})
+        normalized.sort(
+            key=lambda event: (
+                int(event["start"]),
+                int(event["end"]),
+                str(event["type"]).casefold(),
+            )
+        )
         if normalized == self.normalized_info_events() or not self.prepare_for_annotation_edit():
             return False
         command = EditCommand("set_info_events", {"events": normalized}, note=note)
@@ -31460,9 +31744,30 @@ class MainWindow(QMainWindow):
             return []
         return sorted({index.column() for index in self.info_events_table.selectedIndexes()})
 
-    def update_info_events_table(self, *, preserve_columns: Iterable[int] = ()) -> None:
+    def select_info_event_columns(self, columns: Iterable[int]) -> None:
         if not hasattr(self, "info_events_table"):
             return
+        table = self.info_events_table
+        wanted = sorted({int(column) for column in columns})
+        table.clearSelection()
+        current_item: QTableWidgetItem | None = None
+        for column in wanted:
+            if not (0 <= column < table.columnCount()):
+                continue
+            for row in range(table.rowCount()):
+                item = table.item(row, column)
+                if item is not None:
+                    item.setSelected(True)
+                    if current_item is None:
+                        current_item = item
+        if current_item is not None:
+            table.setCurrentItem(current_item, QItemSelectionModel.SelectionFlag.NoUpdate)
+
+    def update_info_events_table(self, *, preserve_columns: Iterable[int] | None = None) -> None:
+        if not hasattr(self, "info_events_table"):
+            return
+        if preserve_columns is None:
+            preserve_columns = self.selected_info_event_columns()
         events = self.normalized_info_events()
         table = self.info_events_table
         table.blockSignals(True)
@@ -31470,33 +31775,86 @@ class MainWindow(QMainWindow):
         table.setColumnCount(len(events))
         table.setHorizontalHeaderLabels([str(index + 1) for index in range(len(events))])
         for column, event in enumerate(events):
-            table.setItem(0, column, QTableWidgetItem(str(event["type"])))
+            event_type = str(event["type"])
+            type_item = QTableWidgetItem(event_type)
+            type_item.setData(
+                Qt.ItemDataRole.ForegroundRole,
+                QColor(*INFO_EVENT_COLORS[event_type]),
+            )
+            table.setItem(0, column, type_item)
             frame_text = str(event["start"]) if event["start"] == event["end"] else f"{event['start']}-{event['end']}"
             table.setItem(1, column, QTableWidgetItem(frame_text))
             table.setColumnWidth(column, max(90, table.columnWidth(column)))
         table.blockSignals(False)
-        for column in preserve_columns:
-            if 0 <= int(column) < table.columnCount() and table.item(0, int(column)) is not None:
-                table.item(0, int(column)).setSelected(True)
+        self.select_info_event_columns(preserve_columns)
+        self._info_event_center_key = None
         self.update_info_event_focus(center=False)
 
-    def update_info_event_focus(self, *, center: bool = True) -> None:
+    def update_info_event_focus(self, *, center: bool = True, force_center: bool = False) -> None:
         if not hasattr(self, "info_events_table"):
             return
         table = self.info_events_table
-        active_column = None
-        for column, event in enumerate(self.normalized_info_events()):
-            active = int(event["start"]) <= int(self.current_frame) <= int(event["end"])
-            for row in range(table.rowCount()):
-                item = table.item(row, column)
-                if item is not None:
-                    font = item.font()
-                    font.setBold(active)
-                    item.setFont(font)
-            if active and active_column is None:
-                active_column = column
-        if center and active_column is not None and table.item(0, active_column) is not None:
-            table.scrollToItem(table.item(0, active_column), QAbstractItemView.ScrollHint.PositionAtCenter)
+        events = self.normalized_info_events()
+        active_columns = tuple(
+            column
+            for column, event in enumerate(events)
+            if int(event["start"]) <= int(self.current_frame) <= int(event["end"])
+        )
+        if active_columns != self._info_event_bold_columns:
+            active_set = set(active_columns)
+            for column in range(table.columnCount()):
+                active = column in active_set
+                for row in range(table.rowCount()):
+                    item = table.item(row, column)
+                    if item is not None:
+                        font = item.font()
+                        font.setBold(active)
+                        item.setFont(font)
+            self._info_event_bold_columns = active_columns
+        if not center or not events:
+            return
+        focus_columns = list(active_columns)
+        if focus_columns:
+            focus_key: tuple[Any, ...] = ("active", *focus_columns)
+        else:
+            previous_column = next(
+                (
+                    column
+                    for column in range(len(events) - 1, -1, -1)
+                    if int(events[column]["end"]) < int(self.current_frame)
+                ),
+                None,
+            )
+            following_column = next(
+                (
+                    column
+                    for column, event in enumerate(events)
+                    if int(event["start"]) > int(self.current_frame)
+                ),
+                None,
+            )
+            focus_columns = [
+                column
+                for column in (previous_column, following_column)
+                if column is not None
+            ]
+            focus_key = (
+                "between",
+                -1 if previous_column is None else int(previous_column),
+                -1 if following_column is None else int(following_column),
+            )
+        if not focus_columns or (not force_center and focus_key == self._info_event_center_key):
+            return
+        header = table.horizontalHeader()
+        left = min(header.sectionPosition(column) for column in focus_columns)
+        right = max(
+            header.sectionPosition(column) + header.sectionSize(column)
+            for column in focus_columns
+        )
+        scroll = table.horizontalScrollBar()
+        target = int(round((float(left) + float(right)) / 2.0 - table.viewport().width() / 2.0))
+        scroll.setValue(max(scroll.minimum(), min(scroll.maximum(), target)))
+        self._info_event_center_key = focus_key
 
     def info_event_cell_clicked(self, _row: int, column: int) -> None:
         events = self.normalized_info_events()
@@ -31556,14 +31914,34 @@ class MainWindow(QMainWindow):
     def set_selected_info_event_boundary(self, which: str) -> None:
         columns = self.selected_info_event_columns()
         events = self.normalized_info_events()
+        selected_keys: list[tuple[str, int, int]] = []
         if not columns:
             event_type = str(self.info_event_type_combo.currentData() or INFO_EVENT_TYPES[0])
-            events.append({"type": event_type, "start": int(self.current_frame), "end": int(self.current_frame)})
+            event = {"type": event_type, "start": int(self.current_frame), "end": int(self.current_frame)}
+            events.append(event)
+            selected_keys.append((event_type, int(self.current_frame), int(self.current_frame)))
         else:
             for column in columns:
                 if 0 <= column < len(events):
                     events[column][which] = int(self.current_frame)
-        self.commit_info_events(events, note=f"Set information event {which}")
+                    start = min(int(events[column]["start"]), int(events[column]["end"]))
+                    end = max(int(events[column]["start"]), int(events[column]["end"]))
+                    selected_keys.append((str(events[column]["type"]), start, end))
+        if not self.commit_info_events(events, note=f"Set information event {which}"):
+            return
+        if which == "end":
+            self.info_events_table.clearSelection()
+            return
+        normalized = self.normalized_info_events()
+        remaining = list(selected_keys)
+        selected_columns: list[int] = []
+        for column, event in enumerate(normalized):
+            key = (str(event["type"]), int(event["start"]), int(event["end"]))
+            if key in remaining:
+                selected_columns.append(column)
+                remaining.remove(key)
+        self.select_info_event_columns(selected_columns)
+        self.update_info_event_focus(center=True, force_center=True)
 
     def delete_selected_info_events(self) -> None:
         columns = set(self.selected_info_event_columns())
@@ -33548,7 +33926,14 @@ class MainWindow(QMainWindow):
         return None
 
     def open_export_settings_dialog(self) -> None:
-        dialog = ExportSettingsDialog(self.settings, self)
+        dialog = ExportSettingsDialog(
+            self.settings,
+            self,
+            min_frame=1,
+            max_frame=max(1, int(self.session.max_frame)),
+            analysis_start=self.session.working_analysis_start_frame,
+            analysis_end=self.session.effective_analysis_end(),
+        )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         values = dialog.values()
@@ -33795,7 +34180,12 @@ class MainWindow(QMainWindow):
         stamp = time.strftime("%Y%m%d_%H%M%S")
         csv_stamp = self.current_detection_timestamp() or stamp
         default_name = f"{self.clean_detection_save_stem()}_detections_{csv_stamp}_{stamp}.mp4"
-        export_dir = self.session.video_path.parent if self.session.video_path is not None else resolve_config_path(self.settings.value("paths/last_export_dir", "."), SCRIPT_DIR)
+        fallback_export_dir = (
+            self.session.video_path.parent
+            if self.session.video_path is not None
+            else SCRIPT_DIR
+        )
+        export_dir = Path(self.remembered_dir("paths/last_export_dir", fallback_export_dir))
         out_path, _ = QFileDialog.getSaveFileName(self, "Export annotated video", str(export_dir / default_name), "MP4 files (*.mp4);;All files (*.*)")
         if not out_path:
             return
@@ -33810,6 +34200,48 @@ class MainWindow(QMainWindow):
             else (safe_int(self.settings.value("export/render_workers", max(1, min(16, (os.cpu_count() or 4) - 1))), 16) or 16),
         )
         ffmpeg_path = str(self.settings.value("export/ffmpeg_path", "ffmpeg")).strip() or "ffmpeg"
+        ffmpeg_executable = resolve_ffmpeg_executable(ffmpeg_path)
+        if not ffmpeg_executable:
+            QMessageBox.critical(
+                self,
+                "FFmpeg unavailable",
+                f"FFmpeg could not be found from: {ffmpeg_path}",
+            )
+            return
+        encoders, encoder_probe_error = probe_ffmpeg_encoders(ffmpeg_executable)
+        if not encoders:
+            QMessageBox.critical(
+                self,
+                "FFmpeg inspection failed",
+                encoder_probe_error or "FFmpeg did not report any usable encoders.",
+            )
+            return
+        if encoder not in encoders:
+            if "libx264" not in encoders:
+                QMessageBox.critical(
+                    self,
+                    "Export encoder unavailable",
+                    f"Encoder '{encoder}' is not provided by this FFmpeg build, and libx264 is also unavailable.",
+                )
+                return
+            answer = QMessageBox.question(
+                self,
+                "Export encoder unavailable",
+                f"Encoder '{encoder}' is not provided by this FFmpeg build.\n\n"
+                "Use libx264 for this export and save it as the export encoder?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            encoder = "libx264"
+            if preset not in ExportSettingsDialog.PRESETS[encoder]:
+                preset = "veryfast"
+            self.settings.setValue("export/encoder", encoder)
+            self.settings.setValue("export/preset", preset)
+            self.settings.sync()
+            self.update_file_panel()
+        ffmpeg_path = ffmpeg_executable
         allowed_presets = ExportSettingsDialog.PRESETS.get(encoder)
         if allowed_presets is not None and preset not in allowed_presets:
             QMessageBox.warning(
@@ -33817,6 +34249,29 @@ class MainWindow(QMainWindow):
                 "Invalid export preset",
                 f"Preset '{preset}' is not valid for encoder '{encoder}'. Open File > Export Settings and choose one of: {', '.join(p or '(blank)' for p in allowed_presets)}",
             )
+            return
+        use_start_end = str(self.settings.value("export/range_start_end", "0")).strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        if use_start_end:
+            range_start = int(self.session.working_analysis_start_frame or 1)
+            range_end = int(self.session.effective_analysis_end() or self.session.max_frame)
+            export_range_text = f"{range_start}-{range_end}"
+        else:
+            export_range_text = str(self.settings.value("export/range_text", "") or "").strip()
+        try:
+            frame_ranges = self.session.make_ranges(
+                export_range_text,
+                current_frame=self.current_frame,
+                default_all=True,
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Invalid export range", str(exc))
+            return
+        if not frame_ranges:
+            QMessageBox.warning(self, "Invalid export range", "The export range contains no frames.")
             return
         try:
             trail_options = self.export_trail_options()
@@ -33839,12 +34294,14 @@ class MainWindow(QMainWindow):
             "trail_options": trail_options,
             "display_options": display_options,
             "ffmpeg_path": ffmpeg_path,
+            "frame_ranges": frame_ranges,
             "_run_in_process": True,
             "_trail_alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()) if hasattr(self, "trail_alpha_bucket_spin") else 16,
             "_trail_color_bucket_step": int(self.trail_color_bucket_spin.value()) if hasattr(self, "trail_color_bucket_spin") else 16,
             "_gpu_layer_cache_limit": int(self.gpu_layer_cache_limit_spin.value()) if hasattr(self, "gpu_layer_cache_limit_spin") else 32,
         }
         thread = QThread(self)
+        relay = VideoExportGuiRelay(self)
         export_video_info = self.session.video_info()
         export_video_info["info_events"] = self.compact_session_events()
         worker = VideoExportWorker(
@@ -33857,18 +34314,19 @@ class MainWindow(QMainWindow):
         worker.moveToThread(thread)
         self.export_thread = thread
         self.export_worker = worker
+        self.export_gui_relay = relay
         self.export_progress_dialog = progress
 
         def cleanup_export() -> None:
             self.export_thread = None
             self.export_worker = None
+            self.export_gui_relay = None
 
         def on_finished(path_text: str) -> None:
             self.last_export_path = Path(path_text)
             self.update_file_panel()
             elapsed = format_elapsed(time.perf_counter() - progress.started_at)
             progress.mark_finished(path_text)
-            cleanup_export()
             self.statusBar().showMessage(f"Export complete in {elapsed}: {path_text}", 10000)
 
         def on_failed(message: str) -> None:
@@ -33878,7 +34336,6 @@ class MainWindow(QMainWindow):
                     self.export_progress_dialog.mark_canceled()
                 else:
                     self.export_progress_dialog.mark_failed(str(message))
-            cleanup_export()
             if canceled:
                 self.statusBar().showMessage("Export canceled.", 5000)
             else:
@@ -33928,13 +34385,27 @@ class MainWindow(QMainWindow):
 
         thread.started.connect(worker.run)
         progress.cancelRequested.connect(worker.cancel)
-        worker.progress.connect(on_progress)
-        worker.finished.connect(thread.quit)
-        worker.failed.connect(thread.quit)
-        worker.finished.connect(on_finished)
-        worker.failed.connect(on_failed)
+        worker.progress.connect(
+            relay.accept_progress,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.finished.connect(
+            relay.accept_finished,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.failed.connect(
+            relay.accept_failed,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        relay.progress.connect(on_progress)
+        relay.finished.connect(on_finished)
+        relay.failed.connect(on_failed)
+        relay.finished.connect(thread.quit)
+        relay.failed.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(relay.deleteLater)
+        thread.finished.connect(cleanup_export)
         thread.finished.connect(thread.deleteLater)
         thread.start()
 

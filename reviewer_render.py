@@ -6,7 +6,7 @@ import queue
 import shutil
 import subprocess
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -3310,6 +3310,7 @@ def export_annotated_video(
     trail_options: dict[str, Any] | None = None,
     display_options: dict[str, Any] | None = None,
     ffmpeg_path: str | None = None,
+    frame_ranges: list[tuple[int, int]] | None = None,
 ) -> Path:
     video_path = Path(video_path)
     output_path = Path(output_path)
@@ -3326,6 +3327,28 @@ def export_annotated_video(
     height = int(video_info.get("height") or cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
     fps = float(video_info.get("fps") or cap.get(cv2.CAP_PROP_FPS) or 25.0)
     total_frames = int(video_info.get("total_frames") or cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1)
+    selected_ranges: list[tuple[int, int]] = []
+    requested_ranges = frame_ranges if frame_ranges is not None else [(1, total_frames)]
+    normalized_requested_ranges = sorted(
+        (
+            min(int(raw_start), int(raw_end)),
+            max(int(raw_start), int(raw_end)),
+        )
+        for raw_start, raw_end in requested_ranges
+    )
+    for raw_start, raw_end in normalized_requested_ranges:
+        start = max(1, min(total_frames, int(raw_start)))
+        end = max(1, min(total_frames, int(raw_end)))
+        if start > end:
+            start, end = end, start
+        if selected_ranges and start <= selected_ranges[-1][1] + 1:
+            selected_ranges[-1] = (selected_ranges[-1][0], max(selected_ranges[-1][1], end))
+        else:
+            selected_ranges.append((start, end))
+    if not selected_ranges:
+        cap.release()
+        raise RuntimeError("The export frame range contains no source frames.")
+    export_total_frames = sum(end - start + 1 for start, end in selected_ranges)
     export_backend = str(
         (display_options or {}).get("overlay_export_backend", "Auto")
     ).strip().lower()
@@ -3501,7 +3524,21 @@ def export_annotated_video(
             max_workers=packet_workers,
             thread_name_prefix="overlay-export-packet",
         )
-    frame_id = 0
+    def iter_export_source_frames():
+        for start, end in selected_ranges:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(start) - 1)
+            frame_id = int(start) - 1
+            while frame_id < int(end):
+                ret, frame = cap.read()
+                if not ret:
+                    raise RuntimeError(
+                        f"Could not decode source frame {frame_id + 1} in export range {start}-{end}."
+                    )
+                frame_id += 1
+                yield frame_id, frame
+
+    frame_iter = iter_export_source_frames()
+    written_frames = 0
 
     def export_details(fid: int) -> dict[str, Any]:
         if retained_overlay_store is not None:
@@ -3736,17 +3773,36 @@ def export_annotated_video(
         return [(fid, final_render_export_frame(fid, frame)) for fid, frame in zip(staged_ids, staged_frames)]
 
     def write_frame(fid: int, annotated_frame: np.ndarray) -> None:
+        nonlocal written_frames
         if proc.stdin is None:
             raise RuntimeError("ffmpeg stdin is not writable.")
-        proc.stdin.write(annotated_frame.tobytes())
+        try:
+            proc.stdin.write(annotated_frame.tobytes())
+        except BrokenPipeError as exc:
+            try:
+                proc.stdin.close()
+            except Exception:
+                pass
+            proc.stdin = None
+            try:
+                _stdout, stderr_bytes = proc.communicate(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                _stdout, stderr_bytes = proc.communicate()
+            stderr = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
+            raise RuntimeError(
+                f"FFmpeg stopped while writing source frame {fid} with encoder '{encoder_name}'. "
+                f"{stderr or 'FFmpeg returned no diagnostic output.'}"
+            ) from exc
+        written_frames += 1
         if progress_callback:
             # Reserve 100% for pipe finalization and GL/context teardown. A
             # progress window showing 100% while ffmpeg is still flushing is
             # indistinguishable from an application hang.
-            reported = int(fid)
-            if int(total_frames) > 0 and reported >= int(total_frames):
-                reported = max(0, int(total_frames) - 1)
-            progress_callback(reported, total_frames)
+            reported = int(written_frames)
+            if int(export_total_frames) > 0 and reported >= int(export_total_frames):
+                reported = max(0, int(export_total_frames) - 1)
+            progress_callback(reported, export_total_frames)
 
     try:
         workers = max(1, int(render_workers or 1))
@@ -3785,17 +3841,15 @@ def export_annotated_video(
                             return
 
             def decode_batches() -> None:
-                nonlocal frame_id
                 try:
-                    while not decode_stop.is_set() and frame_id < total_frames:
+                    while not decode_stop.is_set():
                         batch: list[tuple[int, np.ndarray]] = []
-                        while len(batch) < export_batch_size and frame_id < total_frames and not decode_stop.is_set():
-                            ret, frame = cap.read()
-                            if not ret:
-                                frame_id = total_frames
+                        while len(batch) < export_batch_size and not decode_stop.is_set():
+                            try:
+                                fid, frame = next(frame_iter)
+                            except StopIteration:
                                 break
-                            frame_id += 1
-                            batch.append((frame_id, frame))
+                            batch.append((fid, frame))
                         if batch:
                             put_decoded_batch(batch)
                         if len(batch) < export_batch_size:
@@ -3820,36 +3874,27 @@ def export_annotated_video(
                 decode_stop.set()
                 decoder.join(timeout=3.0)
         elif workers <= 1:
-            while frame_id < total_frames:
-                ret, frame = cap.read()
-                if not ret:
-                    break
-                frame_id += 1
-                write_frame(frame_id, render_export_frame(frame_id, frame))
+            for fid, frame in frame_iter:
+                write_frame(fid, render_export_frame(fid, frame))
         else:
             pending_multiplier_default = 6 if gpu_export_path else 3
             pending_multiplier = safe_int(os.environ.get("ANNOTATION_REVIEWER_EXPORT_PENDING_MULTIPLIER"), pending_multiplier_default)
             pending_multiplier = max(2, min(16, int(pending_multiplier or pending_multiplier_default)))
             max_pending = max(2, workers * pending_multiplier)
-            next_to_write = 1
             read_done = False
-            pending: dict[int, Any] = {}
+            pending: deque[tuple[int, Any]] = deque()
             with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="annotation-export") as executor:
-                while next_to_write <= total_frames:
-                    while not read_done and len(pending) < max_pending and frame_id < total_frames:
-                        ret, frame = cap.read()
-                        if not ret:
+                while pending or not read_done:
+                    while not read_done and len(pending) < max_pending:
+                        try:
+                            fid, frame = next(frame_iter)
+                        except StopIteration:
                             read_done = True
-                            total_frames = frame_id
                             break
-                        frame_id += 1
-                        pending[frame_id] = executor.submit(render_export_frame, frame_id, frame)
-                    if next_to_write in pending:
-                        annotated = pending.pop(next_to_write).result()
-                        write_frame(next_to_write, annotated)
-                        next_to_write += 1
-                    elif read_done:
-                        break
+                        pending.append((fid, executor.submit(render_export_frame, fid, frame)))
+                    if pending:
+                        fid, future = pending.popleft()
+                        write_frame(fid, future.result())
         if proc.stdin is not None:
             proc.stdin.close()
             proc.stdin = None
@@ -3878,7 +3923,7 @@ def export_annotated_video(
             gl_compositor = None
         cap.release()
         if progress_callback:
-            progress_callback(int(total_frames), int(total_frames))
+            progress_callback(int(export_total_frames), int(export_total_frames))
     finally:
         cap.release()
         if retained_packet_executor is not None:

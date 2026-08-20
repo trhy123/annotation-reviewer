@@ -61,7 +61,7 @@ Windows、macOS 和 Linux 的 GUI 与 DetectionWorker 均使用 `opencv-python-h
 
 ## 共享媒体运行时
 
-发布构建不再下载完整的第三方 `mpv-dev`，也不要求用户额外放置一套 FFmpeg。构建脚本会从 [`trhy123/annotation-reviewer-media-runtime`](https://github.com/trhy123/annotation-reviewer-media-runtime) 的 Release 下载已经编译好的平台运行时，并整体放入 `runtime/`。
+构建脚本会从 [`trhy123/annotation-reviewer-media-runtime`](https://github.com/trhy123/annotation-reviewer-media-runtime) 的 Release 下载已经编译好的平台运行时，并整体放入 `runtime/`。
 
 运行时包含：
 
