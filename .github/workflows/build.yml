@@ -33,16 +33,15 @@ on:
         required: false
         default: ''
         type: string
-      publish_prerelease:
-        description: Publish selected successful builds as a GitHub pre-release
+      publish_mode:
+        description: Publish selected successful builds
         required: true
-        default: false
-        type: boolean
-      publish_release:
-        description: Publish selected successful builds as a GitHub release
-        required: true
-        default: false
-        type: boolean
+        default: none
+        type: choice
+        options:
+          - none
+          - prerelease
+          - release
       release_repository:
         description: Repository that receives the GitHub release
         required: true
@@ -72,6 +71,9 @@ permissions:
 
 env:
   AR_MEDIA_RUNTIME_TAG: ${{ inputs.media_runtime_tag }}
+  GITHUB_TOKEN: ${{ github.token }}
+  PIP_DEFAULT_TIMEOUT: '120'
+  PIP_RETRIES: '10'
 
 jobs:
   windows-amd64-cuda:
@@ -89,7 +91,7 @@ jobs:
         shell: pwsh
         run: python packaging/build_release.py --target windows --arch amd64 --worker-flavor cuda --clean
 
-      - name: Compress Windows CUDA suite with 7-Zip Ultra
+      - name: Compress Windows CUDA suite with 7-Zip
         shell: pwsh
         run: |
           $suite = "release/AnnotationReviewer-windows-amd64-cuda"
@@ -104,10 +106,9 @@ jobs:
 
           & 7z a `
             -t7z `
-            -mx=9 `
+            -mx=3 `
             -m0=LZMA2 `
             -md=64m `
-            -mfb=273 `
             -ms=on `
             -mmt=on `
             $archive `
@@ -249,7 +250,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub release
-    if: ${{ always() && (inputs.publish_prerelease || inputs.publish_release) && contains(needs.*.result, 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    if: ${{ always() && inputs.publish_mode != 'none' && contains(needs.*.result, 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     needs:
       - windows-amd64-cuda
       - windows-amd64-cpu
@@ -261,17 +262,6 @@ jobs:
       contents: write
       actions: write
     steps:
-      - name: Validate publish mode
-        shell: bash
-        env:
-          PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
-          PUBLISH_RELEASE: ${{ inputs.publish_release }}
-        run: |
-          if [[ "${PUBLISH_PRERELEASE}" == "true" && "${PUBLISH_RELEASE}" == "true" ]]; then
-            echo "Select either pre-release or release publishing, not both." >&2
-            exit 1
-          fi
-
       - name: Download selected build artifacts
         uses: actions/download-artifact@v8
         with:
@@ -345,7 +335,7 @@ jobs:
           INPUT_RELEASE_REPOSITORY: ${{ inputs.release_repository }}
           INPUT_TAG: ${{ inputs.prerelease_tag }}
           INPUT_TITLE: ${{ inputs.prerelease_title }}
-          PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
+          PUBLISH_MODE: ${{ inputs.publish_mode }}
         run: |
           set -euo pipefail
 
@@ -368,7 +358,7 @@ jobs:
 
           title="${INPUT_TITLE}"
           if [[ -z "${title}" ]]; then
-            if [[ "${PUBLISH_PRERELEASE}" == "true" ]]; then
+            if [[ "${PUBLISH_MODE}" == "prerelease" ]]; then
               title="Annotation Reviewer pre-release ${tag}"
             else
               title="Annotation Reviewer ${tag}"
@@ -408,11 +398,11 @@ jobs:
 
           if gh release view "${tag}" >/dev/null 2>&1; then
             is_prerelease="$(gh release view "${tag}" --json isPrerelease --jq '.isPrerelease')"
-            if [[ "${PUBLISH_PRERELEASE}" == "true" && "${is_prerelease}" != "true" ]]; then
+            if [[ "${PUBLISH_MODE}" == "prerelease" && "${is_prerelease}" != "true" ]]; then
               echo "Release ${tag} already exists and is not a pre-release; refusing to overwrite it." >&2
               exit 1
             fi
-            if [[ "${PUBLISH_PRERELEASE}" == "true" ]]; then
+            if [[ "${PUBLISH_MODE}" == "prerelease" ]]; then
               gh release edit "${tag}" \
                 --prerelease \
                 --latest=false \
@@ -433,7 +423,7 @@ jobs:
               --title "${title}"
               --notes "${notes}"
             )
-            if [[ "${PUBLISH_PRERELEASE}" == "true" ]]; then
+            if [[ "${PUBLISH_MODE}" == "prerelease" ]]; then
               create_args+=(--prerelease --latest=false)
             else
               create_args+=(--latest)
@@ -442,7 +432,7 @@ jobs:
           fi
 
           {
-            if [[ "${PUBLISH_PRERELEASE}" == "true" ]]; then
+            if [[ "${PUBLISH_MODE}" == "prerelease" ]]; then
               echo "### Pre-release published"
             else
               echo "### Release published"
