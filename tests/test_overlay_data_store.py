@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 import pandas as pd
 
@@ -10,11 +11,28 @@ from overlay_data_store import (
     FLAG_MERGE_FINAL,
     OverlayDataStore,
     OverlayStyle,
+    PacketLruCache,
     records_to_arrays,
 )
 
 
 class OverlayBindingStateTests(unittest.TestCase):
+    def test_frame_invalidation_uses_the_frame_field_for_composite_packet_keys(self) -> None:
+        cache = PacketLruCache(1024)
+        packet_4_key = ("packet", 7, ("edit", 3), 4, ("style",))
+        packet_5_key = ("packet", 7, ("edit", 3), 5, ("style",))
+        auto_4_key = ("auto-base", 7, 4, ("style",))
+        unrelated_key = ("trail", 7, (3, 4))
+        for key in (packet_4_key, packet_5_key, auto_4_key, unrelated_key):
+            cache.put(key, SimpleNamespace(cache_bytes=1))
+
+        cache.invalidate_frames([4])
+
+        self.assertIsNone(cache.get(packet_4_key))
+        self.assertIsNone(cache.get(auto_4_key))
+        self.assertIsNotNone(cache.get(packet_5_key))
+        self.assertIsNotNone(cache.get(unrelated_key))
+
     def test_jit_packet_is_reused_within_one_revision_generation(self) -> None:
         store = OverlayDataStore(packet_cache_bytes=8 * 1024 * 1024)
         row = {

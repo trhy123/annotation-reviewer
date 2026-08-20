@@ -14,7 +14,13 @@ import pandas as pd
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QMessageBox, QTableWidgetSelectionRange
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QMessageBox,
+    QTableWidgetSelectionRange,
+)
 
 from manual_binding_model import (
     PERSISTED_MANUAL_ONLY_COLUMN,
@@ -24,6 +30,8 @@ from reviewer_core import EditCommand
 from video_pts_index import VideoPtsIndex
 from visualize_annotation_reviewer import (
     CsvSaveWorker,
+    ExportSettingsDialog,
+    INFO_EVENT_COLORS,
     MainWindow,
     PlaybackState,
     TABLE_ROW_PAYLOAD_ROLE,
@@ -513,6 +521,13 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.change_mode_combo.setCurrentIndex(
             self.window.change_mode_combo.findData("xy")
         )
+        # This is the retained packet key shape that previously tried to cast
+        # cache_token (a tuple) to int while invalidating the staged frame.
+        self.window.overlay_data_store.packet_cache.put(
+            ("packet", 7, ("continuous", 1), 1, ("style",)),
+            SimpleNamespace(cache_bytes=1),
+        )
+        revision_before = int(self.window._annotation_revision)
 
         with (
             patch.object(
@@ -520,7 +535,14 @@ class ReviewerInputStateTests(unittest.TestCase):
                 "question",
                 return_value=QMessageBox.StandardButton.Yes,
             ),
-            patch.object(self.window, "show_frame"),
+            patch.object(
+                self.window,
+                "show_frame",
+                side_effect=AssertionError(
+                    "Continuous staging must not perform a full frame refresh."
+                ),
+            ),
+            patch.object(self.window.overlay_data_store, "invalidate") as invalidate,
         ):
             self.window.current_frame = 1
             self.window.x_edit.setText("100")
@@ -531,6 +553,10 @@ class ReviewerInputStateTests(unittest.TestCase):
             self.window.y_edit.setText("201")
             self.assertTrue(self.window.submit_change_edit("right"))
             self.assertEqual(len(self.window.session.commands), 0)
+            self.assertEqual(self.window._annotation_revision, revision_before)
+            invalidate.assert_not_called()
+
+        with patch.object(self.window, "after_model_changed"):
             self.window.finalize_continuous_change()
 
         rows = self.window.session.working_df.sort_values("frame")
@@ -548,6 +574,25 @@ class ReviewerInputStateTests(unittest.TestCase):
             "1-2",
         )
 
+    def test_change_confirmation_checkbox_cycles_through_three_policies(self) -> None:
+        check = self.window.change_confirm_check
+        check.setCheckState(Qt.CheckState.Checked)
+        self.assertTrue(self.window.edit_confirmation_required("change_position"))
+        self.assertTrue(self.window.edit_confirmation_required("delete"))
+
+        check.nextCheckState()
+        self.assertEqual(check.checkState(), Qt.CheckState.PartiallyChecked)
+        self.assertFalse(self.window.edit_confirmation_required("change_position"))
+        self.assertTrue(self.window.edit_confirmation_required("delete"))
+
+        check.nextCheckState()
+        self.assertEqual(check.checkState(), Qt.CheckState.Unchecked)
+        self.assertFalse(self.window.edit_confirmation_required("change_position"))
+        self.assertFalse(self.window.edit_confirmation_required("delete"))
+
+        check.nextCheckState()
+        self.assertEqual(check.checkState(), Qt.CheckState.Checked)
+
     def test_continuous_draw_preview_is_restored_for_visited_frame(self) -> None:
         self.window.change_continuous_check.setChecked(True)
         self.window.set_change_edit_active(True)
@@ -560,6 +605,64 @@ class ReviewerInputStateTests(unittest.TestCase):
 
         self.window.restore_continuous_draw_preview()
 
+        self.assertEqual(self.window.pending_draw_box, expected)
+        self.assertEqual(self.window.x_edit.text(), "12")
+        self.assertEqual(self.window.y_edit.text(), "13")
+
+    def test_continuous_draw_stages_and_restores_real_pending_box(self) -> None:
+        self.window.session.base_df = pd.DataFrame(
+            {
+                "frame": [3],
+                "track_id": [7],
+                "class": ["bee"],
+                "x": [10.0],
+                "y": [11.0],
+                "w": [30.0],
+                "h": [40.0],
+                "analysis_keep": [1],
+            }
+        )
+        self.window.session.original_columns = list(
+            self.window.session.base_df.columns
+        )
+        self.window.session.rebuild()
+        self.window.current_frame = 3
+        self.window.selected_track_ids = {7}
+        self.window.active_track_id = 7
+        self.window.id_edit.setText("7")
+        self.window.change_continuous_check.setChecked(True)
+        self.window.change_next_frame_check.setChecked(False)
+        self.window.change_mode_combo.setCurrentIndex(
+            self.window.change_mode_combo.findData("draw_change")
+        )
+        self.window.set_change_edit_active(True)
+        expected = {"x": 12.0, "y": 13.0, "w": 30.0, "h": 31.0}
+        self.window.pending_draw_context = "change"
+        self.window.pending_draw_box = dict(expected)
+        self.window._pending_draw_frame = 3
+        self.window.set_box_fields_from_box(expected)
+
+        with (
+            patch.object(
+                QMessageBox,
+                "question",
+                return_value=QMessageBox.StandardButton.Yes,
+            ),
+            patch.object(
+                self.window,
+                "show_frame",
+                side_effect=AssertionError(
+                    "Continuous Draw staging must not perform a full frame refresh."
+                ),
+            ),
+        ):
+            self.assertTrue(self.window.command_apply_change())
+
+        self.assertEqual(self.window._continuous_draw_preview_by_frame[3], expected)
+        self.window.current_frame = 4
+        self.window.restore_continuous_draw_preview()
+        self.window.current_frame = 3
+        self.window.restore_continuous_draw_preview()
         self.assertEqual(self.window.pending_draw_box, expected)
         self.assertEqual(self.window.x_edit.text(), "12")
         self.assertEqual(self.window.y_edit.text(), "13")
@@ -626,15 +729,39 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.session.rebuild()
         self.window.id_interpolate_between_check.setChecked(True)
 
-        anchors, gaps = self.window.merge_interpolation_plan(
-            [1, 2, 3],
-            [(1, 10)],
-        )
+        anchors, gaps = self.window.merge_interpolation_plan(1, [2, 3], [(1, 10)])
 
         self.assertEqual(gaps, [(2, 4), (6, 9)])
         self.assertEqual(
             [int(anchor["frame"]) for anchor in anchors],
             [1, 5, 5, 10],
+        )
+
+    def test_merge_interpolation_plan_skips_target_to_target_gap(self) -> None:
+        self.window.session.base_df = pd.DataFrame(
+            {
+                "frame": [1, 5, 10],
+                "track_id": [1, 1, 2],
+                "class": ["bee", "bee", "bee"],
+                "x": [10.0, 50.0, 100.0],
+                "y": [11.0, 51.0, 101.0],
+                "w": [30.0, 30.0, 30.0],
+                "h": [40.0, 40.0, 40.0],
+                "analysis_keep": [1, 1, 1],
+            }
+        )
+        self.window.session.original_columns = list(
+            self.window.session.base_df.columns
+        )
+        self.window.session.rebuild()
+        self.window.id_interpolate_between_check.setChecked(True)
+
+        anchors, gaps = self.window.merge_interpolation_plan(1, [2], [(1, 10)])
+
+        self.assertEqual(gaps, [(6, 9)])
+        self.assertEqual(
+            [int(anchor["frame"]) for anchor in anchors],
+            [5, 10],
         )
 
     def test_merge_all_sources_interpolates_each_chronological_gap(self) -> None:
@@ -702,6 +829,115 @@ class ReviewerInputStateTests(unittest.TestCase):
             ["bee slip", "loss or blur"],
         )
         self.assertEqual(self.window.active_info_event_labels(1), [])
+
+    def test_information_events_are_compacted_in_frame_order(self) -> None:
+        self.window.session.working_info_events = [
+            {"type": "loss_or_blur", "start": 20, "end": 21},
+            {"type": "bee_slip", "start": 2, "end": 5},
+            {"type": "con_specific_interference", "start": 10, "end": 12},
+        ]
+
+        self.assertEqual(
+            [event["start"] for event in self.window.compact_session_events()],
+            [2, 10, 20],
+        )
+
+    def test_information_event_start_stays_selected_until_end_is_set(self) -> None:
+        self.window.session.working_info_events = []
+        self.window.current_frame = 1
+        event_type = str(self.window.info_event_type_combo.currentData())
+
+        self.window.set_selected_info_event_boundary("start")
+
+        self.assertEqual(self.window.selected_info_event_columns(), [0])
+        self.window.current_frame = 2
+        self.window.update_info_event_focus(center=True)
+        self.assertEqual(self.window.selected_info_event_columns(), [0])
+
+        self.window.set_selected_info_event_boundary("end")
+
+        self.assertEqual(self.window.selected_info_event_columns(), [])
+        self.assertEqual(
+            self.window.normalized_info_events(),
+            [{"type": event_type, "start": 1, "end": 2}],
+        )
+
+    def test_information_event_focus_does_not_recenter_on_every_frame(self) -> None:
+        self.window.session.working_info_events = [
+            {"type": "bee_slip", "start": frame, "end": frame + 1}
+            for frame in range(1, 80, 4)
+        ]
+        self.window.info_events_table.resize(320, 90)
+        self.window.update_info_events_table()
+        self.window.current_frame = 41
+        changes: list[int] = []
+        self.window.info_events_table.horizontalScrollBar().valueChanged.connect(
+            changes.append
+        )
+
+        self.window.update_info_event_focus(center=True, force_center=True)
+        for _ in range(10):
+            self.window.update_info_event_focus(center=True)
+
+        self.assertLessEqual(len(changes), 1)
+
+    def test_information_event_colors_and_pixel_scroll_mode(self) -> None:
+        self.window.session.working_info_events = [
+            {"type": event_type, "start": index + 1, "end": index + 1}
+            for index, event_type in enumerate(INFO_EVENT_COLORS)
+        ]
+        self.window.update_info_events_table()
+
+        self.assertEqual(
+            self.window.info_events_table.horizontalScrollMode(),
+            QAbstractItemView.ScrollMode.ScrollPerPixel,
+        )
+        for event_type, rgb in INFO_EVENT_COLORS.items():
+            index = self.window.info_event_type_combo.findData(event_type)
+            self.assertGreaterEqual(index, 0)
+            combo_color = self.window.info_event_type_combo.itemData(
+                index,
+                Qt.ItemDataRole.ForegroundRole,
+            )
+            self.assertEqual(combo_color.getRgb()[:3], rgb)
+        for column in range(self.window.info_events_table.columnCount()):
+            item = self.window.info_events_table.item(0, column)
+            self.assertIsNotNone(item)
+            event_type = item.text()
+            self.assertEqual(
+                item.foreground().color().getRgb()[:3],
+                INFO_EVENT_COLORS[event_type],
+            )
+
+    def test_export_range_start_end_preserves_custom_text(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            settings = QSettings(
+                str(Path(temp_dir) / "export-test.ini"),
+                QSettings.Format.IniFormat,
+            )
+            settings.setValue("export/range_text", "10-20")
+            settings.setValue("export/range_start_end", 0)
+            dialog = ExportSettingsDialog(
+                settings,
+                min_frame=1,
+                max_frame=100,
+                analysis_start=5,
+                analysis_end=90,
+            )
+            try:
+                self.assertEqual(dialog.range_edit.text(), "10-20")
+                self.assertTrue(dialog.range_edit.isEnabled())
+
+                dialog.range_start_end_check.setChecked(True)
+                self.assertEqual(dialog.range_edit.text(), "5-90")
+                self.assertFalse(dialog.range_edit.isEnabled())
+                self.assertEqual(dialog.values()["range_text"], "10-20")
+
+                dialog.range_start_end_check.setChecked(False)
+                self.assertEqual(dialog.range_edit.text(), "10-20")
+                self.assertTrue(dialog.range_edit.isEnabled())
+            finally:
+                dialog.close()
 
     def test_manual_only_review_ranges_are_written_to_csv_state(self) -> None:
         self.window.manual_binding_model.manual_only_frames = {
