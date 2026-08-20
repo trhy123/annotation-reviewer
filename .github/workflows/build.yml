@@ -43,6 +43,14 @@ on:
         required: true
         default: false
         type: boolean
+      release_repository:
+        description: Repository that receives the GitHub release
+        required: true
+        default: build
+        type: choice
+        options:
+          - build
+          - source
       prerelease_tag:
         description: Optional release tag; blank uses build-<run number>
         required: false
@@ -332,13 +340,26 @@ jobs:
       - name: Publish or update release
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          BUILD_REPO_TOKEN: ${{ github.token }}
+          SOURCE_RELEASE_TOKEN: ${{ secrets.SOURCE_RELEASE_TOKEN }}
+          INPUT_RELEASE_REPOSITORY: ${{ inputs.release_repository }}
           INPUT_TAG: ${{ inputs.prerelease_tag }}
           INPUT_TITLE: ${{ inputs.prerelease_title }}
           PUBLISH_PRERELEASE: ${{ inputs.publish_prerelease }}
         run: |
           set -euo pipefail
+
+          if [[ "${INPUT_RELEASE_REPOSITORY}" == "source" ]]; then
+            if [[ -z "${SOURCE_RELEASE_TOKEN}" ]]; then
+              echo "SOURCE_RELEASE_TOKEN is required when publishing to the source repository." >&2
+              exit 1
+            fi
+            export GH_TOKEN="${SOURCE_RELEASE_TOKEN}"
+            export GH_REPO="trhy123/annotation-reviewer"
+          else
+            export GH_TOKEN="${BUILD_REPO_TOKEN}"
+            export GH_REPO="${GITHUB_REPOSITORY}"
+          fi
 
           tag="${INPUT_TAG}"
           if [[ -z "${tag}" ]]; then
