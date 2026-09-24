@@ -13,10 +13,18 @@ from pathlib import Path
 from typing import Any, Callable
 
 import cv2
+from video_frame_reader import OrdinalVideoCapture
 import numpy as np
 import pandas as pd
 
 from reviewer_core import display_track_id, safe_float, safe_int
+from scale_calibration import (
+    axis_offset_cm,
+    axis_pixel_for_offset_cm,
+    calibration_local_scale,
+    calibration_mean_scale,
+    normalize_calibration,
+)
 from gpu_overlay_engine import global_gpu_overlay_engine
 from gl_export_renderer import (
     OffscreenFrameRequest,
@@ -2478,6 +2486,74 @@ def _manual_match_for_display(item: dict[str, Any]) -> bool:
     )
 
 
+def _metric_axis_ticks_for_video(
+    video_info: dict[str, Any],
+    origin_x: float,
+    origin_y: float,
+    width_px: float,
+    height_px: float,
+    tick_min_spacing_px: float,
+) -> tuple[float, list[tuple[float, float]], list[tuple[float, float]]]:
+    """Return Scale-aware axis ticks without inventing 2-D calibration constraints."""
+    fallback = safe_float(video_info.get("scale") or video_info.get("scale_px_per_cm"), math.nan)
+    calibration = normalize_calibration(video_info.get("scale_calibration"), fallback)
+    if calibration is None:
+        return math.nan, [], []
+    local = calibration_local_scale(calibration, origin_x, origin_y, fallback)
+    if not math.isfinite(local) or local <= 0:
+        local = calibration_mean_scale(calibration, fallback)
+    if not math.isfinite(local) or local <= 0:
+        return math.nan, [], []
+    step_cm = 1.0
+    for candidate in (0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000):
+        if float(candidate) * local >= max(1.0, float(tick_min_spacing_px)):
+            step_cm = float(candidate)
+            break
+    if not isinstance(calibration, dict):
+        step_px = step_cm * float(calibration)
+        if step_px <= 0:
+            return step_cm, [], []
+        n_left = int(math.ceil((0.0 - origin_x) / step_px))
+        n_right = int(math.floor((float(width_px) - origin_x) / step_px))
+        x_ticks = [(origin_x + n * step_px, n * step_cm) for n in range(n_left, n_right + 1) if n != 0]
+        n_top = int(math.ceil((0.0 - origin_y) / step_px))
+        n_bottom = int(math.floor((float(height_px) - origin_y) / step_px))
+        y_ticks = [(origin_y + n * step_px, -n * step_cm) for n in range(n_top, n_bottom + 1) if n != 0]
+        return step_cm, x_ticks, y_ticks
+
+    left_cm = axis_offset_cm(calibration, origin_x, 0.0, origin_y, horizontal=True)
+    right_cm = axis_offset_cm(calibration, origin_x, float(width_px), origin_y, horizontal=True)
+    top_down_cm = axis_offset_cm(calibration, origin_y, 0.0, origin_x, horizontal=False)
+    bottom_down_cm = axis_offset_cm(calibration, origin_y, float(height_px), origin_x, horizontal=False)
+    x_ticks: list[tuple[float, float]] = []
+    y_ticks: list[tuple[float, float]] = []
+    if math.isfinite(left_cm) and math.isfinite(right_cm):
+        n_min = int(math.ceil(min(left_cm, right_cm) / step_cm))
+        n_max = int(math.floor(max(left_cm, right_cm) / step_cm))
+        for n in range(n_min, n_max + 1):
+            if n == 0:
+                continue
+            target = float(n * step_cm)
+            px = axis_pixel_for_offset_cm(
+                calibration, origin_x, target, origin_y, 0.0, float(width_px), horizontal=True
+            )
+            if math.isfinite(px):
+                x_ticks.append((float(px), target))
+    if math.isfinite(top_down_cm) and math.isfinite(bottom_down_cm):
+        n_min = int(math.ceil(min(top_down_cm, bottom_down_cm) / step_cm))
+        n_max = int(math.floor(max(top_down_cm, bottom_down_cm) / step_cm))
+        for n in range(n_min, n_max + 1):
+            if n == 0:
+                continue
+            down_target = float(n * step_cm)
+            py = axis_pixel_for_offset_cm(
+                calibration, origin_y, down_target, origin_x, 0.0, float(height_px), horizontal=False
+            )
+            if math.isfinite(py):
+                y_ticks.append((float(py), -down_target))
+    return step_cm, x_ticks, y_ticks
+
+
 def _draw_display_axes(frame: np.ndarray, video_info: dict[str, Any], options: dict[str, Any]) -> None:
     if not bool(options.get("show_axes", False)):
         return
@@ -2511,33 +2587,17 @@ def _draw_display_axes(frame: np.ndarray, video_info: dict[str, Any], options: d
     cv2.line(overlay, (int(round(hx)), 0), (int(round(hx)), h), color, width, cv2.LINE_AA)
     cv2.addWeighted(overlay, alpha, frame, 1.0 - alpha, 0.0, frame)
     _put_text_alpha_outline(frame, "hive (0,0)" if bool(options.get("axis_origin_is_hive", False)) else "origin (0,0)", (int(hx) + 6, int(hy) - 6), cv2.FONT_HERSHEY_SIMPLEX, label_scale, label_color, 1)
-    scale_px_per_cm = safe_float(video_info.get("scale") or video_info.get("scale_px_per_cm"))
-    if not math.isfinite(scale_px_per_cm) or scale_px_per_cm <= 0:
-        return
-    step_cm = 1.0
-    for candidate in [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000]:
-        if candidate * scale_px_per_cm >= tick_min_spacing:
-            step_cm = float(candidate)
-            break
-    step_px = step_cm * scale_px_per_cm
-    if step_px <= 0:
-        return
-    n_left = int(math.ceil((0 - hx) / step_px))
-    n_right = int(math.floor((w - hx) / step_px))
-    for n in range(n_left, n_right + 1):
-        if n == 0:
-            continue
-        x = int(round(hx + n * step_px))
+    _step_cm, x_ticks, y_ticks = _metric_axis_ticks_for_video(
+        video_info, hx, hy, w, h, tick_min_spacing
+    )
+    for x_px, value_cm in x_ticks:
+        x = int(round(x_px))
         cv2.line(frame, (x, int(round(hy - tick_len))), (x, int(round(hy + tick_len))), color, max(1, width - 1), cv2.LINE_AA)
-        _put_text_alpha_outline(frame, f"{n * step_cm:g}", (x + 2, int(round(hy + tick_len + 13))), cv2.FONT_HERSHEY_SIMPLEX, label_scale, label_color, 1)
-    n_top = int(math.ceil((0 - hy) / step_px))
-    n_bottom = int(math.floor((h - hy) / step_px))
-    for n in range(n_top, n_bottom + 1):
-        if n == 0:
-            continue
-        y = int(round(hy + n * step_px))
+        _put_text_alpha_outline(frame, f"{value_cm:g}", (x + 2, int(round(hy + tick_len + 13))), cv2.FONT_HERSHEY_SIMPLEX, label_scale, label_color, 1)
+    for y_px, value_cm in y_ticks:
+        y = int(round(y_px))
         cv2.line(frame, (int(round(hx - tick_len)), y), (int(round(hx + tick_len)), y), color, max(1, width - 1), cv2.LINE_AA)
-        _put_text_alpha_outline(frame, f"{-n * step_cm:g}", (int(round(hx + tick_len + 3)), y - 2), cv2.FONT_HERSHEY_SIMPLEX, label_scale, label_color, 1)
+        _put_text_alpha_outline(frame, f"{value_cm:g}", (int(round(hx + tick_len + 3)), y - 2), cv2.FONT_HERSHEY_SIMPLEX, label_scale, label_color, 1)
 
 
 def _draw_manual_points(frame: np.ndarray, frame_id: int, options: dict[str, Any]) -> None:
@@ -2706,34 +2766,17 @@ def _augment_gl_export_packet(
                 label_size,
                 outline_width=max(1.0, safe_float(axis.get("label_outline_width"), 1.0)),
             )
-            scale_px = safe_float(video_info.get("scale") or video_info.get("scale_px_per_cm"), math.nan)
-            if math.isfinite(scale_px) and scale_px > 0.0:
-                minimum = max(1.0, safe_float(axis.get("tick_min_spacing"), 55.0))
-                tick_len = max(0.0, safe_float(axis.get("tick_len"), 8.0))
-                step_cm = 1.0
-                for candidate in (0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000):
-                    if candidate * scale_px >= minimum:
-                        step_cm = float(candidate)
-                        break
-                step_px = step_cm * scale_px
-                for index in range(
-                    int(math.ceil((0.0 - origin_x) / step_px)),
-                    int(math.floor((source_width - origin_x) / step_px)) + 1,
-                ):
-                    if index == 0:
-                        continue
-                    x = origin_x + index * step_px
-                    add_segment((x, origin_y - tick_len), (x, origin_y + tick_len), (*rgb, axis_alpha), max(1.0, axis_width - 1.0))
-                    add_text((x, origin_y), f"{index * step_cm:g}", (*label_rgb, 255), label_size, outline_width=1.0)
-                for index in range(
-                    int(math.ceil((0.0 - origin_y) / step_px)),
-                    int(math.floor((source_height - origin_y) / step_px)) + 1,
-                ):
-                    if index == 0:
-                        continue
-                    y = origin_y + index * step_px
-                    add_segment((origin_x - tick_len, y), (origin_x + tick_len, y), (*rgb, axis_alpha), max(1.0, axis_width - 1.0))
-                    add_text((origin_x, y), f"{-index * step_cm:g}", (*label_rgb, 255), label_size, outline_width=1.0)
+            minimum = max(1.0, safe_float(axis.get("tick_min_spacing"), 55.0))
+            tick_len = max(0.0, safe_float(axis.get("tick_len"), 8.0))
+            _step_cm, x_ticks, y_ticks = _metric_axis_ticks_for_video(
+                video_info, origin_x, origin_y, source_width, source_height, minimum
+            )
+            for x, value_cm in x_ticks:
+                add_segment((x, origin_y - tick_len), (x, origin_y + tick_len), (*rgb, axis_alpha), max(1.0, axis_width - 1.0))
+                add_text((x, origin_y), f"{value_cm:g}", (*label_rgb, 255), label_size, outline_width=1.0)
+            for y, value_cm in y_ticks:
+                add_segment((origin_x - tick_len, y), (origin_x + tick_len, y), (*rgb, axis_alpha), max(1.0, axis_width - 1.0))
+                add_text((origin_x, y), f"{value_cm:g}", (*label_rgb, 255), label_size, outline_width=1.0)
 
     if bool(display_options.get("show_camera_markers", False)):
         markers_by_frame = display_options.get("camera_markers_by_frame", {}) or {}
@@ -3307,6 +3350,7 @@ def export_annotated_video(
     preset: str | None = None,
     render_workers: int = 1,
     progress_callback: Callable[[int, int], None] | None = None,
+    warning_callback: Callable[[str], None] | None = None,
     trail_options: dict[str, Any] | None = None,
     display_options: dict[str, Any] | None = None,
     ffmpeg_path: str | None = None,
@@ -3320,13 +3364,15 @@ def export_annotated_video(
         ffmpeg_exe = shutil.which(ffmpeg_exe) or ffmpeg_exe
     if not ffmpeg_exe:
         raise RuntimeError("ffmpeg was not found on PATH.")
-    cap = cv2.VideoCapture(str(video_path))
+    cap = OrdinalVideoCapture(str(video_path), ffmpeg=ffmpeg_exe)
     if not cap.isOpened():
         raise RuntimeError(f"Could not open video: {video_path}")
     width = int(video_info.get("width") or cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
     height = int(video_info.get("height") or cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
     fps = float(video_info.get("fps") or cap.get(cv2.CAP_PROP_FPS) or 25.0)
-    total_frames = int(video_info.get("total_frames") or cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1)
+    cap._index()
+    total_frames = int(cap.index.frame_count if cap.index is not None else
+                       video_info.get("total_frames") or cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1)
     selected_ranges: list[tuple[int, int]] = []
     requested_ranges = frame_ranges if frame_ranges is not None else [(1, total_frames)]
     normalized_requested_ranges = sorted(
@@ -3355,6 +3401,8 @@ def export_annotated_video(
     retained_gl_export = export_backend in {"auto", "opengl"}
     prepared_trail_options = None
     if not retained_gl_export:
+        if warning_callback and getattr((display_options or {}).get('_retained_trail_config'), 'shader', False):
+            warning_callback('Export shader fallback: CPU export uses the existing trail renderer.')
         prepared_trail_options = prepare_configured_trail_options(df, trail_options)
         if prepared_trail_options:
             prepared_trail_options = dict(prepared_trail_options)
@@ -3407,6 +3455,9 @@ def export_annotated_video(
             retained_trail_config = options.get("_retained_trail_config")
             if not isinstance(retained_trail_config, TrailRenderConfig):
                 retained_trail_config = TrailRenderConfig()
+            if retained_trail_config.shader and warning_callback and any(spec.enabled and 'wav' in spec.line_style.lower()
+                    for spec in (retained_trail_config.before,retained_trail_config.after)):
+                warning_callback('Export shader fallback: wavy trails use the existing renderer.')
             retained_match_colors = {
                 int(key): tuple(int(part) for part in list(value)[:4])
                 for key, value in dict(
@@ -3680,6 +3731,10 @@ def export_annotated_video(
                     )
                 )
             rendered = gl_compositor.render_batch(requests)
+            error = gl_compositor.overlay_renderer.temporal_error
+            if error and warning_callback and not getattr(gl_compositor,'_shader_warned',False):
+                warning_callback('Export shader fallback: '+error)
+                gl_compositor._shader_warned=True
             return [(int(fid), frame) for fid, frame in rendered]
         staged_frames: list[np.ndarray] = []
         staged_trails: list[list[dict[str, Any]]] = []

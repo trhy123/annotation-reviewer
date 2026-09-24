@@ -5,3 +5,4 @@ opencv-python-headless>=4.10,<5
 numpy>=1.26,<3
 pandas>=2.2,<4
 psutil>=6,<8
+scipy>=1.14,<2

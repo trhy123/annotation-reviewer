@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Iterable
 
@@ -379,6 +380,28 @@ void main() {
 }
 """
 
+# Temporal gradients reuse the ordinary line extrusion and Camera transform.
+TEMPORAL_TRAIL_VERTEX = TRAIL_VERTEX.replace(
+    "attribute lowp vec4 i_color;\nattribute highp vec3 i_params;",
+    """attribute highp vec2 i_frames;
+uniform highp vec4 u_near;
+uniform highp vec4 u_far;
+uniform highp vec4 u_time;
+uniform highp vec4 u_trail;
+uniform highp float u_after;""").replace("void main() {", """void main() {
+    highp float near_frame = u_after > 0.5 ? min(i_frames.x, i_frames.y) : max(i_frames.x, i_frames.y);
+    highp float age = u_after > 0.5 ? near_frame-u_time.x : u_time.x-near_frame;
+    highp float denominator = max(1.0, u_after > 0.5 ? u_time.z-u_time.x : u_time.x-u_time.y);
+    highp float ratio = u_trail.w > 0.5 ? 0.0 : clamp(age/denominator, 0.0, 1.0);
+    lowp vec4 i_color = floor(mix(u_near, u_far, ratio)+0.5)/255.0;
+    highp vec3 i_params = vec3(mix(u_trail.x, u_trail.y, ratio), u_trail.z, 0.0);
+    if (i_params.x <= 0.0 || (u_trail.w < 0.5 && (age < 0.0 || (u_time.w > 0.0 && age > u_time.w)))) {
+        gl_Position = vec4(2.0,2.0,0.0,1.0);
+        v_color=vec4(0.0);v_style=0.0;v_along=0.0;
+        return;
+    }
+""")
+
 TEXT_VERTEX = """
 attribute highp vec2 a_unit;
 attribute highp vec2 i_anchor;
@@ -745,6 +768,9 @@ class GlOverlayRenderer:
     def __init__(self):
         self.geometry_program: QOpenGLShaderProgram | None = None
         self.trail_program: QOpenGLShaderProgram | None = None
+        self.temporal_program = None
+        self.temporal_error = ''
+        self.temporal_buffers = OrderedDict()
         self.text_program: QOpenGLShaderProgram | None = None
         self.vao = QOpenGLVertexArrayObject()
         self.quad_vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
@@ -797,6 +823,11 @@ class GlOverlayRenderer:
         try:
             for buffer in (self.quad_vbo, self.geometry_vbo, self.trail_vbo, self.text_vbo):
                 buffer.destroy()
+            for buffer,_capacity,_count in self.temporal_buffers.values():
+                buffer.destroy()
+            self.temporal_buffers.clear()
+            self.temporal_program = None
+            self.temporal_error = ''
             self.vao.destroy()
             self.atlas.destroy()
         finally:
@@ -845,6 +876,16 @@ class GlOverlayRenderer:
         if self.packet is None:
             return RenderMetrics() if collect_metrics else None
         self.initialize()
+        temporal = self.packet.shader_trails
+        if temporal and self.temporal_program is None and not self.temporal_error:
+            try:
+                self.temporal_program = self._program(TEMPORAL_TRAIL_VERTEX, TRAIL_FRAGMENT)
+            except Exception as exc:
+                self.temporal_error = str(exc)
+        if temporal and self.temporal_error:
+            parts = [build_trail_instances(self.packet)] + [batch.cpu_instances(self.packet.frame_id) for batch in temporal]
+            self._trail_instances = np.concatenate(parts)
+            self._trail_dirty = True
         context = QOpenGLContext.currentContext()
         if context is None:
             raise RuntimeError("OpenGL overlay render called without a current context.")
@@ -958,6 +999,31 @@ class GlOverlayRenderer:
                     pixel_ratio=pixel_ratio,
                 )
                 draw_calls += 1
+            if draw_trails and temporal and self.temporal_program is not None:
+                for batch in temporal:
+                    if not batch.visible(self.packet.frame_id):
+                        continue
+                    entry = self.temporal_buffers.pop(batch.key, None)
+                    if entry is None:
+                        buffer = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+                        if not buffer.create():
+                            raise RuntimeError('Could not allocate temporal trail buffer')
+                        buffer.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
+                        capacity, count = _upload_buffer(buffer, batch.vertices, 0)
+                        entry = (buffer, capacity, len(batch.vertices))
+                        upload_bytes += count
+                    self.temporal_buffers[batch.key] = entry
+                    self._draw_instances(gl, self.temporal_program, entry[0],
+                        (('i_segment',0,4),('i_frames',4,2)),stride_floats=6,instance_count=entry[2],
+                        draw_rect=draw_rect,viewport=viewport,source_to_output=source_to_output,
+                        output_size=output_size,pixel_ratio=pixel_ratio,
+                        temporal_uniforms=batch.uniforms(self.packet.frame_id))
+                    draw_calls += 1
+            # Old dirty blocks must not accumulate during a long session.
+            active = {batch.key for batch in temporal}
+            for key in list(self.temporal_buffers):
+                if key not in active:
+                    self.temporal_buffers.pop(key)[0].destroy()
             if collect_metrics:
                 geometry_ms = (time.perf_counter() - started) * 1000.0
 
@@ -1012,7 +1078,7 @@ class GlOverlayRenderer:
             text_ms=max(0.0, float(text_ms)),
             draw_calls=int(draw_calls),
             geometry_instances=int(len(self._geometry_instances)),
-            trail_instances=int(len(self._trail_instances)),
+            trail_instances=int(len(self._trail_instances)+sum(len(batch.vertices) for batch in temporal)),
             text_glyphs=int(len(self._text_instances)),
         )
         return self.last_metrics
@@ -1032,6 +1098,7 @@ class GlOverlayRenderer:
         output_size: tuple[int, int] | None,
         pixel_ratio: float,
         texture_program: bool = False,
+        temporal_uniforms: dict | None = None,
     ) -> None:
         program.bind()
         self._set_common_uniforms(
@@ -1043,6 +1110,13 @@ class GlOverlayRenderer:
             output_size=output_size,
             pixel_ratio=pixel_ratio,
         )
+        if temporal_uniforms:
+            for name, value in temporal_uniforms.items():
+                location = program.uniformLocation(name)
+                if isinstance(value, tuple):
+                    gl.glUniform4f(location, *map(float,value))
+                else:
+                    gl.glUniform1f(location, float(value))
         if texture_program:
             gl.glUniform1i(program.uniformLocation("u_atlas"), 0)
             gl.glUniform2f(

@@ -70,13 +70,15 @@ def install_native_stderr_filter() -> None:
 install_native_stderr_filter()
 
 import cv2
+from video_frame_reader import OrdinalVideoCapture
 import numpy as np
 import pandas as pd
-from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, QPoint, QPointF, QRectF, Qt, QThread, QTimer, Signal, Slot, qInstallMessageHandler, QProcess, QProcessEnvironment, QSettings
-from PySide6.QtGui import QAction, QColor, QDoubleValidator, QFont, QIcon, QImage, QIntValidator, QKeySequence, QOpenGLContext, QPainter, QPalette, QPen, QPolygon
+from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, QPoint, QPointF, QRectF, QSize, QSizeF, Qt, QThread, QTimer, Signal, Slot, qInstallMessageHandler, QProcess, QProcessEnvironment, QSettings
+from PySide6.QtGui import QAction, QColor, QDoubleValidator, QFont, QIcon, QImage, QIntValidator, QKeySequence, QOpenGLContext, QPainter, QPainterPath, QTransform, QPalette, QPen, QPixmap, QPolygon, QPolygonF
 from PySide6.QtOpenGL import QOpenGLFramebufferObject
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QAbstractItemView,
     QApplication,
     QButtonGroup,
@@ -108,6 +110,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QSlider,
     QStackedLayout,
+    QStackedWidget,
     QStyledItemDelegate,
     QSplitter,
     QTableWidget,
@@ -283,6 +286,7 @@ class ExactPausedFrameDecoder:
         self._condition = threading.Condition()
         self._pending: tuple[int, str, int] | None = None
         self._closed = False
+        self._reset_requested = False
         self._capture: cv2.VideoCapture | None = None
         self._capture_path = ""
         self._last_frame = 0
@@ -303,8 +307,8 @@ class ExactPausedFrameDecoder:
     def reset(self) -> None:
         with self._condition:
             self._pending = None
-            self._cache.clear()
-        self._release_capture()
+            self._reset_requested = True
+            self._condition.notify()
 
     def close(self) -> None:
         with self._condition:
@@ -312,7 +316,6 @@ class ExactPausedFrameDecoder:
             self._pending = None
             self._condition.notify_all()
         self._thread.join(timeout=1.0)
-        self._release_capture()
 
     def _release_capture(self) -> None:
         capture = self._capture
@@ -369,10 +372,17 @@ class ExactPausedFrameDecoder:
     def _run(self) -> None:
         while True:
             with self._condition:
-                while self._pending is None and not self._closed:
+                while self._pending is None and not self._closed and not self._reset_requested:
                     self._condition.wait()
                 if self._closed:
+                    self._release_capture()
                     return
+                if self._reset_requested:
+                    self._reset_requested = False
+                    self._cache.clear()
+                    self._release_capture()
+                if self._pending is None:
+                    continue
                 generation, path, frame_id = self._pending
                 self._pending = None
             try:
@@ -381,7 +391,9 @@ class ExactPausedFrameDecoder:
             except Exception as exc:
                 frame = None
                 error = str(exc)
-            self._result_callback(int(generation), int(frame_id), frame, error)
+            with self._condition:
+                if not self._closed and not self._reset_requested:
+                    self._result_callback(int(generation), int(frame_id), frame, error)
 from gl_video_renderer import GlVideoFrameRenderer, VideoRenderMetrics
 from trail_overlay_store import (
     TrailModeSpec,
@@ -416,12 +428,35 @@ from reviewer_render import (
     warp_perspective_gpu,
 )
 
+from scale_calibration import (
+    axis_offset_cm,
+    axis_pixel_for_offset_cm,
+    bar_point_at_cm,
+    calibration_bars,
+    calibration_constraints,
+    calibration_diagnostics,
+    calibration_display_text,
+    calibration_lines,
+    calibration_local_scale,
+    calibration_mean_scale,
+    calibration_range,
+    calibration_to_json_value,
+    calibration_type,
+    compact_json as compact_scale_json,
+    derive_calibration,
+    fit_bar,
+    grid_polylines,
+    nice_tick_step_cm,
+    normalize_calibration,
+)
+
 
 APP_ICON_FILENAME = "AnnotationReviewerIcon.ico"
 APP_USER_MODEL_ID = "AnnotationReviewer.AnnotationReviewer"
 OBSOLETE_REVIEWER_METADATA_COLUMN = "annotation_reviewer_metadata"
 REVIEWER_METADATA_COLUMN = "info_points"
 INFO_EVENTS_COLUMN = "info_events"
+SCALE_CALIBRATION_COLUMN = "scale_calibration"
 REVIEWER_METADATA_KEYS = (
     "analysis_start_frame",
     "analysis_end_frame",
@@ -818,7 +853,11 @@ def update_boutlist_cells_preserve_text(path: Path, row_idx: int, updates: dict[
         raise IndexError(f"boutlist row index out of range: {row_idx}")
     for key in updates:
         if key not in fieldnames:
-            fieldnames.append(key)
+            if key == SCALE_CALIBRATION_COLUMN and "scale_px_per_cm" in fieldnames:
+                insert_at = fieldnames.index("scale_px_per_cm") + 1
+                fieldnames.insert(insert_at, key)
+            else:
+                fieldnames.append(key)
             for row in rows:
                 row[key] = ""
     for key, value in updates.items():
@@ -980,6 +1019,13 @@ def ensure_settings_ini() -> None:
         "display/axis_label_font_size": "10.0",
         "display/axis_label_color": "255,255,255",
         "display/axis_label_outline_width": "0.5",
+        "display/metric_grid_enabled": "0",
+        "display/metric_grid_color": "255,255,255",
+        "display/metric_grid_width": "1.0",
+        "display/metric_grid_alpha": "120",
+        "display/metric_grid_style": "solid",
+        "display/metric_grid_size_cm": "5.0",
+        "display/metric_grid_outline_width": "0.0",
         "display/trail_before_enabled": "0",
         "display/trail_before_style": "solid",
         "display/trail_before_apply_colors_to_all": "0",
@@ -1362,13 +1408,16 @@ def configure_decoder_combo(widget: QComboBox) -> QComboBox:
 def open_video_capture(path: Path | str) -> cv2.VideoCapture:
     path_text = str(path)
     cap = None
+    settings=QSettings(str(SETTINGS_INI_PATH),QSettings.Format.IniFormat)
+    ffmpeg=resolve_ffmpeg_executable(str(settings.value('decoder/ffmpeg_path','ffmpeg')))
+    ffprobe=resolve_ffprobe_executable(str(settings.value('decoder/ffprobe_path','ffprobe')),ffmpeg or 'ffmpeg')
     try:
         use_ffmpeg = str(QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat).value("playback/use_ffmpeg_backend", "1")).lower() not in {"0", "false", "no"}
     except Exception:
         use_ffmpeg = True
     if use_ffmpeg and hasattr(cv2, "CAP_FFMPEG"):
         try:
-            cap = cv2.VideoCapture(path_text, cv2.CAP_FFMPEG)
+            cap = OrdinalVideoCapture(path_text, cv2.CAP_FFMPEG,ffmpeg=ffmpeg,ffprobe=ffprobe)
         except Exception:
             cap = None
     if cap is None or not cap.isOpened():
@@ -1377,7 +1426,7 @@ def open_video_capture(path: Path | str) -> cv2.VideoCapture:
                 cap.release()
         except Exception:
             pass
-        cap = cv2.VideoCapture(path_text)
+        cap = OrdinalVideoCapture(path_text,ffmpeg=ffmpeg,ffprobe=ffprobe)
     try:
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 3)
     except Exception:
@@ -1458,7 +1507,7 @@ def probe_video_codec_name(
         except Exception:
             pass
     try:
-        cap = cv2.VideoCapture(str(video_path))
+        cap = OrdinalVideoCapture(str(video_path))
         if cap.isOpened():
             fourcc_int = int(cap.get(cv2.CAP_PROP_FOURCC))
             fourcc = "".join(chr((fourcc_int >> (8 * i)) & 0xFF) for i in range(4)).strip().lower()
@@ -1894,6 +1943,7 @@ class LibMpvOpenGLRenderer:
 class ZoomVideoCanvas(QOpenGLWidget):
     mouseVideoMoved = Signal(int, int)
     mouseVideoClicked = Signal(int, int, bool, bool)
+    mouseVideoRightClicked = Signal(int, int, bool, bool)
     confirmRequested = Signal()
     wheelFrame = Signal(int)
     boxDrawn = Signal(dict)
@@ -1902,6 +1952,9 @@ class ZoomVideoCanvas(QOpenGLWidget):
     cameraAnchorDragStarted = Signal(int)
     cameraAnchorMoved = Signal(int, float, float)
     cameraAnchorDragFinished = Signal(int, float, float)
+    scalePointDragStarted = Signal(int, int, float, float)
+    scalePointDragged = Signal(int, int, float, float)
+    scalePointDragFinished = Signal(int, int, float, float)
     viewChanged = Signal()
     mpvFrameReady = Signal()
     mpvFrameStaged = Signal(int, int)
@@ -1997,6 +2050,12 @@ class ZoomVideoCanvas(QOpenGLWidget):
         self.overlay_axis_label_font_size = 11
         self.overlay_axis_label_color = QColor(255, 255, 255)
         self.overlay_axis_label_outline_width = 1
+        self.scale_bar_overlay: list[dict[str, Any]] = []
+        self.scale_bar_overlay_visible = False
+        self.scale_angle_overlay: list[dict[str, Any]] = []
+        self.metric_grid_overlay: list[list[list[float]]] = []
+        self.metric_grid_overlay_visible = False
+        self.metric_grid_style: dict[str, Any] = {}
         self.overlay_geometry_rasterized = False
         self.pending_box: dict[str, float] | None = None
         self.pending_box_color = QColor(255, 230, 0)
@@ -2008,10 +2067,14 @@ class ZoomVideoCanvas(QOpenGLWidget):
         self.camera_anchor_select_locked = False
         self._active_camera_anchor_index: int | None = None
         self._active_camera_anchor_position: tuple[float, float] | None = None
+        self.scale_bar_edit_enabled = False
+        self._active_scale_point: tuple[int, int] | None = None
+        self._active_scale_point_position: tuple[float, float] | None = None
         self.video_to_display_matrix: np.ndarray | None = None
         self.display_to_video_matrix: np.ndarray | None = None
         self.overlay_gpu_enabled = False
         self.gl_overlay_renderer = GlOverlayRenderer()
+        self.gl_tracking_renderer = GlOverlayRenderer()
         self.gl_static_overlay_renderer = GlOverlayRenderer()
         self.gl_video_renderer = GlVideoFrameRenderer()
         self.gl_video_enabled = False
@@ -2515,12 +2578,16 @@ class ZoomVideoCanvas(QOpenGLWidget):
         finally:
             self.doneCurrent()
 
-    def render_gl_overlay(self, painter: QPainter) -> bool:
-        if not self.gl_overlay_enabled or self.gl_overlay_packet is None:
+    def render_gl_overlay(self, painter: QPainter, *, tracking_packet=None) -> bool:
+        packet = self.gl_overlay_packet if tracking_packet is None else tracking_packet
+        renderer = self.gl_overlay_renderer if tracking_packet is None else self.gl_tracking_renderer
+        if tracking_packet is not None:
+            renderer.set_packet(packet)
+        if not self.gl_overlay_enabled or packet is None:
             return False
         if (
             self.gl_overlay_expected_frame is not None
-            and int(self.gl_overlay_packet.frame_id) != int(self.gl_overlay_expected_frame)
+            and int(packet.frame_id) != int(self.gl_overlay_expected_frame)
         ):
             return False
         native_painting = False
@@ -2528,7 +2595,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
             pixel_ratio = max(1.0, float(self.devicePixelRatioF()))
             painter.beginNativePainting()
             native_painting = True
-            metrics = self.gl_overlay_renderer.render(
+            metrics = renderer.render(
                 draw_rect=(
                     float(self._draw_rect.x()) * pixel_ratio,
                     float(self._draw_rect.y()) * pixel_ratio,
@@ -2547,20 +2614,27 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     else None
                 ),
                 pixel_ratio=pixel_ratio,
-                draw_geometry=self.gl_overlay_draw_geometry,
-                draw_trails=self.gl_overlay_draw_trails,
-                draw_text=self.gl_overlay_draw_text,
+                draw_geometry=True if tracking_packet is not None else self.gl_overlay_draw_geometry,
+                draw_trails=True if tracking_packet is not None else self.gl_overlay_draw_trails,
+                draw_text=False if tracking_packet is not None else self.gl_overlay_draw_text,
                 collect_metrics=self.profile_metrics_enabled,
             )
+            if packet.shader_trails:
+                message = 'Shader fallback: '+renderer.temporal_error if renderer.temporal_error else 'Shader: active (OpenGL)'
+                if getattr(self,'_trail_shader_message',None) != message:
+                    self._trail_shader_message=message
+                    window=self.window()
+                    QTimer.singleShot(0,lambda w=window,m=message: w.report_trail_shader_status(m) if hasattr(w,'report_trail_shader_status') else None)
             if metrics is not None:
                 self.glOverlayMetrics.emit(metrics)
-            self.gl_overlay_draw_serial += 1
-            self.gl_overlay_last_drawn_frame = int(self.gl_overlay_packet.frame_id)
+            if tracking_packet is None:
+                self.gl_overlay_draw_serial += 1
+                self.gl_overlay_last_drawn_frame = int(packet.frame_id)
             return True
         except Exception as exc:
             self.gl_overlay_last_error = str(exc)
             self.gl_overlay_enabled = False
-            self.gl_overlay_renderer.set_packet(None)
+            renderer.set_packet(None)
             self.glOverlayFailed.emit(self.gl_overlay_last_error)
             return False
         finally:
@@ -2607,6 +2681,12 @@ class ZoomVideoCanvas(QOpenGLWidget):
             or self.overlay_video_info.get("scale_px_per_cm"),
             math.nan,
         )
+        calibration_signature = compact_scale_json(
+            calibration_to_json_value(
+                self.overlay_video_info.get("scale_calibration"),
+                scale_px_per_cm,
+            )
+        )
         return (
             bool(self.overlay_show_axes),
             round(float(self.overlay_axis_width), 4),
@@ -2623,6 +2703,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 if math.isfinite(scale_px_per_cm)
                 else None
             ),
+            calibration_signature,
         )
 
     def static_overlay_state_signature(self) -> tuple[Any, ...]:
@@ -2641,6 +2722,12 @@ class ZoomVideoCanvas(QOpenGLWidget):
             round(float(scale_px_per_cm), 7)
             if math.isfinite(scale_px_per_cm)
             else None
+        )
+        calibration_signature = compact_scale_json(
+            calibration_to_json_value(
+                self.overlay_video_info.get("scale_calibration"),
+                scale_px_per_cm,
+            )
         )
         axis_step_signature = None
         if (
@@ -2673,6 +2760,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
             self._qcolor_rgba(self.overlay_axis_label_color),
             round(float(self.overlay_axis_label_outline_width), 4),
             scale_signature,
+            calibration_signature,
             axis_step_signature,
             round(float(self.devicePixelRatioF()), 4),
         )
@@ -2746,28 +2834,13 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     -6.0,
                 )
             )
-            scale_px_per_cm = safe_float(
-                self.overlay_video_info.get("scale")
-                or self.overlay_video_info.get("scale_px_per_cm"),
-                math.nan,
-            )
+            _step_cm, x_ticks, y_ticks = self.metric_axis_ticks(hx, hy, width, height)
             display_scale = max(1.0e-9, self.display_scale())
-            if (
-                self.overlay_axis_width > 0
-                and math.isfinite(scale_px_per_cm)
-                and scale_px_per_cm > 0
-            ):
-                step_cm = self.nice_cm_step(scale_px_per_cm * display_scale)
-                step_px = step_cm * scale_px_per_cm
+            if self.overlay_axis_width > 0 and (x_ticks or y_ticks):
                 tick_half = float(self.overlay_axis_tick_len) / display_scale
                 tick_width = max(0.5, float(self.overlay_axis_width) - 1.0)
                 axis_rgba = self._qcolor_rgba(axis_color)
-                n_left = int(math.ceil((0.0 - hx) / step_px))
-                n_right = int(math.floor((float(width) - hx) / step_px))
-                for n in range(n_left, n_right + 1):
-                    if n == 0:
-                        continue
-                    x = hx + n * step_px
+                for x, value_cm in x_ticks:
                     add_segment(
                         (x, hy - tick_half, x, hy + tick_half),
                         axis_rgba,
@@ -2775,24 +2848,13 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     )
                     text.append(
                         TextInstance(
-                            x,
-                            hy,
-                            f"{n * step_cm:g}",
-                            self._qcolor_rgba(label_color),
-                            self.overlay_axis_label_font_size,
-                            500,
+                            x, hy, f"{value_cm:g}", self._qcolor_rgba(label_color),
+                            self.overlay_axis_label_font_size, 500,
                             (0, 0, 0, int(self.overlay_axis_alpha)),
-                            self.overlay_axis_label_outline_width,
-                            2.0,
-                            14.0,
+                            self.overlay_axis_label_outline_width, 2.0, 14.0,
                         )
                     )
-                n_top = int(math.ceil((0.0 - hy) / step_px))
-                n_bottom = int(math.floor((float(height) - hy) / step_px))
-                for n in range(n_top, n_bottom + 1):
-                    if n == 0:
-                        continue
-                    y = hy + n * step_px
+                for y, value_cm in y_ticks:
                     add_segment(
                         (hx - tick_half, y, hx + tick_half, y),
                         axis_rgba,
@@ -2800,16 +2862,10 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     )
                     text.append(
                         TextInstance(
-                            hx,
-                            y,
-                            f"{-n * step_cm:g}",
-                            self._qcolor_rgba(label_color),
-                            self.overlay_axis_label_font_size,
-                            500,
+                            hx, y, f"{value_cm:g}", self._qcolor_rgba(label_color),
+                            self.overlay_axis_label_font_size, 500,
                             (0, 0, 0, int(self.overlay_axis_alpha)),
-                            self.overlay_axis_label_outline_width,
-                            7.0,
-                            -2.0,
+                            self.overlay_axis_label_outline_width, 7.0, -2.0,
                         )
                     )
 
@@ -3830,6 +3886,273 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 return float(step)
         return 1000.0
 
+    def metric_axis_ticks(
+        self,
+        hx: float,
+        hy: float,
+        width: float,
+        height: float,
+    ) -> tuple[float, list[tuple[float, float]], list[tuple[float, float]]]:
+        """Return non-uniform X/Y tick pixels and signed centimetre labels."""
+        fallback = safe_float(
+            self.overlay_video_info.get("scale") or self.overlay_video_info.get("scale_px_per_cm"),
+            math.nan,
+        )
+        calibration = normalize_calibration(
+            self.overlay_video_info.get("scale_calibration"),
+            fallback,
+        )
+        if calibration is None:
+            return math.nan, [], []
+        local = calibration_local_scale(calibration, hx, hy, fallback)
+        if not math.isfinite(local) or local <= 0:
+            local = calibration_mean_scale(calibration, fallback)
+        if not math.isfinite(local) or local <= 0:
+            return math.nan, [], []
+        step_cm = self.nice_cm_step(local * max(1.0e-9, self.display_scale()))
+        if not isinstance(calibration, dict):
+            step_px = step_cm * float(calibration)
+            n_left = int(math.ceil((0.0 - hx) / step_px))
+            n_right = int(math.floor((float(width) - hx) / step_px))
+            x_ticks = [(hx + n * step_px, n * step_cm) for n in range(n_left, n_right + 1) if n != 0]
+            n_top = int(math.ceil((0.0 - hy) / step_px))
+            n_bottom = int(math.floor((float(height) - hy) / step_px))
+            # Image Y increases downward; displayed experimental Y increases upward.
+            y_ticks = [(hy + n * step_px, -n * step_cm) for n in range(n_top, n_bottom + 1) if n != 0]
+            return step_cm, x_ticks, y_ticks
+
+        left_cm = axis_offset_cm(calibration, hx, 0.0, hy, horizontal=True)
+        right_cm = axis_offset_cm(calibration, hx, float(width), hy, horizontal=True)
+        top_down_cm = axis_offset_cm(calibration, hy, 0.0, hx, horizontal=False)
+        bottom_down_cm = axis_offset_cm(calibration, hy, float(height), hx, horizontal=False)
+        x_ticks: list[tuple[float, float]] = []
+        y_ticks: list[tuple[float, float]] = []
+        if math.isfinite(left_cm) and math.isfinite(right_cm):
+            n_left = int(math.ceil(min(left_cm, right_cm) / step_cm))
+            n_right = int(math.floor(max(left_cm, right_cm) / step_cm))
+            for n in range(n_left, n_right + 1):
+                if n == 0:
+                    continue
+                target = float(n * step_cm)
+                px = axis_pixel_for_offset_cm(
+                    calibration, hx, target, hy, 0.0, float(width), horizontal=True
+                )
+                if math.isfinite(px):
+                    x_ticks.append((float(px), target))
+        if math.isfinite(top_down_cm) and math.isfinite(bottom_down_cm):
+            n_min = int(math.ceil(min(top_down_cm, bottom_down_cm) / step_cm))
+            n_max = int(math.floor(max(top_down_cm, bottom_down_cm) / step_cm))
+            for n in range(n_min, n_max + 1):
+                if n == 0:
+                    continue
+                down_target = float(n * step_cm)
+                py = axis_pixel_for_offset_cm(
+                    calibration, hy, down_target, hx, 0.0, float(height), horizontal=False
+                )
+                if math.isfinite(py):
+                    y_ticks.append((float(py), -down_target))
+        return step_cm, x_ticks, y_ticks
+
+    def set_scale_bar_overlay(
+        self,
+        bars: list[dict[str, Any]] | None,
+        *,
+        visible: bool = True,
+        angles: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.scale_bar_overlay = [dict(bar) for bar in list(bars or [])]
+        self.scale_bar_overlay_visible = bool(visible and self.scale_bar_overlay)
+        self.scale_angle_overlay = [dict(item) for item in list(angles or [])]
+        self.update()
+
+    def set_metric_grid_overlay(
+        self,
+        polylines: list[list[list[float]]] | None,
+        *,
+        visible: bool,
+        style: dict[str, Any] | None = None,
+    ) -> None:
+        self.metric_grid_overlay = [
+            [[float(p[0]), float(p[1])] for p in line if isinstance(p, (list, tuple)) and len(p) >= 2]
+            for line in list(polylines or [])
+        ]
+        self.metric_grid_overlay = [line for line in self.metric_grid_overlay if len(line) >= 2]
+        self.metric_grid_overlay_visible = bool(visible and self.metric_grid_overlay)
+        self.metric_grid_style = dict(style or {})
+        self.update()
+
+    def draw_metric_grid_overlay(self, painter: QPainter) -> None:
+        if not self.metric_grid_overlay_visible or self._image is None:
+            return
+        style = dict(self.metric_grid_style or {})
+        color_raw = style.get("color", (255, 255, 255))
+        try:
+            color = QColor(int(color_raw[0]), int(color_raw[1]), int(color_raw[2]))
+        except Exception:
+            color = QColor(255, 255, 255)
+        color.setAlpha(max(0, min(255, safe_int(style.get("alpha"), 120) or 120)))
+        width = max(0.1, safe_float(style.get("width"), 1.0))
+        outline = max(0.0, safe_float(style.get("outline_width"), 0.0))
+        name = str(style.get("style", "solid") or "solid").lower()
+        pen_style = {
+            "dash": Qt.PenStyle.DashLine,
+            "dashed": Qt.PenStyle.DashLine,
+            "dot": Qt.PenStyle.DotLine,
+            "dotted": Qt.PenStyle.DotLine,
+            "dash-dot": Qt.PenStyle.DashDotLine,
+            "dashdot": Qt.PenStyle.DashDotLine,
+        }.get(name, Qt.PenStyle.SolidLine)
+        for raw_line in self.metric_grid_overlay:
+            pts = [self.video_to_widget_float(float(p[0]), float(p[1])) for p in raw_line]
+            if len(pts) < 2:
+                continue
+            if outline > 0:
+                painter.setPen(QPen(QColor(0, 0, 0, color.alpha()), width + 2.0 * outline, pen_style))
+                for a, b in zip(pts[:-1], pts[1:]):
+                    painter.drawLine(a, b)
+            painter.setPen(QPen(color, width, pen_style))
+            for a, b in zip(pts[:-1], pts[1:]):
+                painter.drawLine(a, b)
+
+    def draw_scale_bar_overlay(self, painter: QPainter) -> None:
+        if not self.scale_bar_overlay_visible or self._image is None:
+            return
+        blue = QColor(0, 0, 255)
+        for bar in self.scale_bar_overlay:
+            points = [
+                (safe_float(point[0], math.nan), safe_float(point[1], math.nan))
+                for point in list(bar.get("points", []) or [])
+                if isinstance(point, (list, tuple)) and len(point) >= 2
+            ]
+            points = [point for point in points if math.isfinite(point[0]) and math.isfinite(point[1])]
+            if len(points) < 2:
+                continue
+            widget_points = [self.video_to_widget_float(x, y) for x, y in points]
+            first, last = widget_points[0], widget_points[-1]
+            dx = float(last.x() - first.x())
+            dy = float(last.y() - first.y())
+            length = max(1.0, math.hypot(dx, dy))
+            ux, uy = dx / length, dy / length
+            nx, ny = -uy, ux
+
+            if bool(bar.get("selected_line", False)):
+                # White semi-transparent capsule outline: rectangle sides plus
+                # semicircular ends.  Its width is deliberately smaller than
+                # the 20-px selected-point halo.
+                half = 7.0
+                outline_pts: list[QPointF] = []
+                theta = math.atan2(uy, ux)
+                # start at first + normal, follow upper side to last + normal
+                outline_pts.append(QPointF(first.x()+nx*half, first.y()+ny*half))
+                outline_pts.append(QPointF(last.x()+nx*half, last.y()+ny*half))
+                for a in np.linspace(theta + math.pi/2, theta - math.pi/2, 13):
+                    outline_pts.append(QPointF(last.x()+math.cos(a)*half, last.y()+math.sin(a)*half))
+                outline_pts.append(QPointF(first.x()-nx*half, first.y()-ny*half))
+                for a in np.linspace(theta - math.pi/2, theta + math.pi/2, 13):
+                    outline_pts.append(QPointF(first.x()+math.cos(a)*half, first.y()+math.sin(a)*half))
+                painter.setPen(QPen(QColor(255,255,255,128), 2.0, Qt.PenStyle.SolidLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                for a,b in zip(outline_pts, outline_pts[1:]+outline_pts[:1]):
+                    painter.drawLine(a,b)
+
+            painter.setPen(QPen(blue, 3.0, Qt.PenStyle.SolidLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            for left, right in zip(widget_points[:-1], widget_points[1:]):
+                painter.drawLine(left, right)
+
+            # Ticks and tick numbers use only the +normal side.  Compared with
+            # the old symmetric ticks, visible length and stroke width are 2x.
+            for tick in list(bar.get("ticks", []) or []):
+                raw = tick.get("point") if isinstance(tick, dict) else None
+                if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+                    continue
+                tx, ty = safe_float(raw[0], math.nan), safe_float(raw[1], math.nan)
+                if not (math.isfinite(tx) and math.isfinite(ty)):
+                    continue
+                point = self.video_to_widget_float(tx, ty)
+                major = bool(tick.get("major", False))
+                tick_len = 32.0 if major else 20.0
+                thickness = 4.0 if major else 2.0
+                painter.setPen(QPen(blue, thickness, Qt.PenStyle.SolidLine))
+                painter.drawLine(
+                    QPointF(point.x(), point.y()),
+                    QPointF(point.x() + nx * tick_len, point.y() + ny * tick_len),
+                )
+                label = str(tick.get("label", "") or "").strip()
+                if major and label:
+                    label_pos = QPoint(
+                        int(round(point.x() + nx * (tick_len + 6.0) + 2.0)),
+                        int(round(point.y() + ny * (tick_len + 6.0) + 2.0)),
+                    )
+                    self.draw_outlined_text(
+                        painter, label_pos, label, blue, size=9, weight=500,
+                        outline=QColor(255, 255, 255, 210), outline_width=1,
+                    )
+
+            # Known segment lengths are shown on the opposite side as a
+            # dimension annotation: |<->| plus its entered centimetre value.
+            for dim in list(bar.get("dimensions", []) or []):
+                r0, r1 = dim.get("p0"), dim.get("p1")
+                if not (isinstance(r0,(list,tuple)) and len(r0)>=2 and isinstance(r1,(list,tuple)) and len(r1)>=2):
+                    continue
+                w0=self.video_to_widget_float(float(r0[0]),float(r0[1]))
+                w1=self.video_to_widget_float(float(r1[0]),float(r1[1]))
+                off=18.0
+                d0=QPointF(w0.x()-nx*off,w0.y()-ny*off)
+                d1=QPointF(w1.x()-nx*off,w1.y()-ny*off)
+                ddx=float(d1.x()-d0.x()); ddy=float(d1.y()-d0.y()); dn=max(1e-9,math.hypot(ddx,ddy))
+                dux,duy=ddx/dn,ddy/dn
+                dnx,dny=-duy,dux
+                painter.setPen(QPen(blue,1.5,Qt.PenStyle.SolidLine))
+                painter.drawLine(d0,d1)
+                cap=5.0
+                painter.drawLine(QPointF(d0.x()-dnx*cap,d0.y()-dny*cap),QPointF(d0.x()+dnx*cap,d0.y()+dny*cap))
+                painter.drawLine(QPointF(d1.x()-dnx*cap,d1.y()-dny*cap),QPointF(d1.x()+dnx*cap,d1.y()+dny*cap))
+                ah=6.0; aw=3.0
+                painter.drawLine(d0,QPointF(d0.x()+dux*ah+dnx*aw,d0.y()+duy*ah+dny*aw))
+                painter.drawLine(d0,QPointF(d0.x()+dux*ah-dnx*aw,d0.y()+duy*ah-dny*aw))
+                painter.drawLine(d1,QPointF(d1.x()-dux*ah+dnx*aw,d1.y()-duy*ah+dny*aw))
+                painter.drawLine(d1,QPointF(d1.x()-dux*ah-dnx*aw,d1.y()-duy*ah-dny*aw))
+                label=str(dim.get("label","") or "")
+                if label:
+                    mid=QPoint(int(round((d0.x()+d1.x())/2-dnx*10)),int(round((d0.y()+d1.y())/2-dny*10)))
+                    self.draw_outlined_text(
+                        painter,mid,label,blue,size=9,weight=500,
+                        outline=QColor(255,255,255,210),outline_width=1,
+                    )
+
+            selected = safe_int(bar.get("selected_point"), None)
+            for index, point in enumerate(widget_points):
+                if selected is not None and int(index) == int(selected):
+                    painter.save()
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(QColor(255, 255, 255, 128))
+                    painter.drawEllipse(QRectF(point.x() - 10, point.y() - 10, 20, 20))
+                    painter.restore()
+                painter.setPen(QPen(blue, 2.0))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(QRectF(point.x() - 6, point.y() - 6, 12, 12))
+        for angle in self.scale_angle_overlay:
+            raw_curve = list(angle.get("curve", []) or [])
+            curve = [
+                self.video_to_widget_float(float(p[0]), float(p[1]))
+                for p in raw_curve
+                if isinstance(p, (list, tuple)) and len(p) >= 2
+            ]
+            if len(curve) >= 2:
+                painter.setPen(QPen(QColor(255, 255, 255, 220), 1.0, Qt.PenStyle.SolidLine))
+                for a, b in zip(curve[:-1], curve[1:]):
+                    painter.drawLine(a, b)
+            label_raw = angle.get("label_point")
+            label = str(angle.get("label", "") or "")
+            if isinstance(label_raw, (list, tuple)) and len(label_raw) >= 2 and label:
+                wp = self.video_to_widget_float(float(label_raw[0]), float(label_raw[1]))
+                self.draw_outlined_text(
+                    painter, QPoint(int(round(wp.x())), int(round(wp.y()))), label,
+                    QColor(255, 255, 255), size=10, weight=600,
+                    outline=QColor(0, 0, 0, 210), outline_width=1,
+                )
+
     def draw_coordinate_axes(self, painter: QPainter) -> None:
         origin_point = self.axis_origin_point or self.hive_point
         if not self.overlay_show_axes or origin_point is None or self._image is None:
@@ -3863,36 +4186,29 @@ class ZoomVideoCanvas(QOpenGLWidget):
             outline=QColor(0, 0, 0),
             outline_width=self.overlay_axis_label_outline_width,
         )
-        scale_px_per_cm = safe_float(self.overlay_video_info.get("scale") or self.overlay_video_info.get("scale_px_per_cm"), math.nan)
-        if not math.isfinite(scale_px_per_cm) or scale_px_per_cm <= 0:
-            return
-        screen_px_per_cm = scale_px_per_cm * self.display_scale()
-        if screen_px_per_cm <= 0:
-            return
-        step_cm = self.nice_cm_step(screen_px_per_cm)
-        step_px = step_cm * scale_px_per_cm
-        if self.overlay_axis_width <= 0:
+        _step_cm, x_ticks, y_ticks = self.metric_axis_ticks(hx, hy, width, height)
+        if self.overlay_axis_width <= 0 or (not x_ticks and not y_ticks):
             return
         painter.setPen(QPen(axis_color, max(0.5, self.overlay_axis_width - 1.0)))
         tick_len = self.overlay_axis_tick_len
-        n_left = int(math.ceil((0 - hx) / step_px))
-        n_right = int(math.floor((width - hx) / step_px))
-        for n in range(n_left, n_right + 1):
-            if n == 0:
-                continue
-            x = hx + n * step_px
+        for x, value_cm in x_ticks:
             p = self.video_to_widget_float(x, hy)
             painter.drawLine(QPointF(p.x(), p.y() - tick_len), QPointF(p.x(), p.y() + tick_len))
-            self.draw_outlined_text(painter, p + QPoint(2, 14), f"{n * step_cm:g}", label_color, size=self.overlay_axis_label_font_size, weight=500, outline=QColor(0, 0, 0, self.overlay_axis_alpha), outline_width=self.overlay_axis_label_outline_width)
-        n_top = int(math.ceil((0 - hy) / step_px))
-        n_bottom = int(math.floor((height - hy) / step_px))
-        for n in range(n_top, n_bottom + 1):
-            if n == 0:
-                continue
-            y = hy + n * step_px
+            self.draw_outlined_text(
+                painter, p + QPoint(2, 14), f"{value_cm:g}", label_color,
+                size=self.overlay_axis_label_font_size, weight=500,
+                outline=QColor(0, 0, 0, self.overlay_axis_alpha),
+                outline_width=self.overlay_axis_label_outline_width,
+            )
+        for y, value_cm in y_ticks:
             p = self.video_to_widget_float(hx, y)
             painter.drawLine(QPointF(p.x() - tick_len, p.y()), QPointF(p.x() + tick_len, p.y()))
-            self.draw_outlined_text(painter, p + QPoint(7, -2), f"{-n * step_cm:g}", label_color, size=self.overlay_axis_label_font_size, weight=500, outline=QColor(0, 0, 0, self.overlay_axis_alpha), outline_width=self.overlay_axis_label_outline_width)
+            self.draw_outlined_text(
+                painter, p + QPoint(7, -2), f"{value_cm:g}", label_color,
+                size=self.overlay_axis_label_font_size, weight=500,
+                outline=QColor(0, 0, 0, self.overlay_axis_alpha),
+                outline_width=self.overlay_axis_label_outline_width,
+            )
 
     def draw_fixed_hud(self, painter: QPainter) -> None:
         if self._image is None:
@@ -4097,8 +4413,10 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 ]
                 painter.drawPolygon(QPolygon(triangle))
             self.draw_camera_motion_marker(painter)
+            self.draw_metric_grid_overlay(painter)
             if not gl_static_overlay_drawn:
                 self.draw_coordinate_axes(painter)
+            self.draw_scale_bar_overlay(painter)
             if self.allow_outside_click:
                 origin = self.video_to_widget_float(0, 0)
                 x_axis = self.video_to_widget_float(self._image.width(), 0)
@@ -4151,6 +4469,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(rect)
             self.draw_fixed_hud(painter)
+            if hasattr(self, "tracking_overlay"):
+                self.tracking_overlay(painter)
         finally:
             painter.end()
 
@@ -4188,6 +4508,20 @@ class ZoomVideoCanvas(QOpenGLWidget):
         wy = self._draw_rect.y() + float(y) / max(1, self._image.height()) * self._draw_rect.height()
         return QPoint(int(round(wx)), int(round(wy)))
 
+    def hit_scale_point_marker(self, pos: QPoint) -> tuple[int, int] | None:
+        if not self.scale_bar_edit_enabled or not self.scale_bar_overlay_visible:
+            return None
+        best: tuple[float, int, int] | None = None
+        for bi, bar in enumerate(self.scale_bar_overlay):
+            for pi, raw in enumerate(list(bar.get("points", []) or [])):
+                if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+                    continue
+                wp = self.video_to_widget_float(float(raw[0]), float(raw[1]))
+                dist = math.hypot(float(pos.x()-wp.x()), float(pos.y()-wp.y()))
+                if dist <= 12.0 and (best is None or dist < best[0]):
+                    best = (dist, int(bi), int(pi))
+        return None if best is None else (best[1], best[2])
+
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position().toPoint()
         if self._middle_drag:
@@ -4196,6 +4530,12 @@ class ZoomVideoCanvas(QOpenGLWidget):
             self._last_mouse = pos
             self.viewChanged.emit()
             self.update()
+            return
+        if self._active_scale_point is not None:
+            x, y = self.widget_to_source_float(pos, allow_outside=True)
+            self._active_scale_point_position = (float(x), float(y))
+            bi, pi = self._active_scale_point
+            self.scalePointDragged.emit(int(bi), int(pi), float(x), float(y))
             return
         if self._active_handle:
             x, y = self.widget_to_source_float(pos, allow_outside=True)
@@ -4221,10 +4561,30 @@ class ZoomVideoCanvas(QOpenGLWidget):
             self._last_mouse = pos
             return
         if event.button() == Qt.MouseButton.RightButton:
-            self.confirmRequested.emit()
+            coord = self.widget_to_video(pos, allow_outside=True)
+            if coord is not None:
+                ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+                shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+                self.mouseVideoRightClicked.emit(coord[0], coord[1], ctrl, shift)
+            else:
+                self.confirmRequested.emit()
             event.accept()
             return
         if event.button() == Qt.MouseButton.LeftButton:
+            # Ctrl+click is reserved for whole-line selection (e.g. real-angle
+            # constraints).  Even when the pointer is over an endpoint/middle
+            # point, let the normal click path reach MainWindow so the owning
+            # line is selected instead of starting a point drag.
+            scale_point = None
+            if not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+                scale_point = self.hit_scale_point_marker(pos)
+            if scale_point is not None:
+                x, y = self.widget_to_source_float(pos, allow_outside=True)
+                self._active_scale_point = (int(scale_point[0]), int(scale_point[1]))
+                self._active_scale_point_position = (float(x), float(y))
+                self.scalePointDragStarted.emit(int(scale_point[0]), int(scale_point[1]), float(x), float(y))
+                event.accept()
+                return
             camera_anchor = self.hit_camera_anchor_marker(pos)
             if camera_anchor is not None:
                 self.cameraAnchorSelected.emit(int(camera_anchor))
@@ -4255,6 +4615,16 @@ class ZoomVideoCanvas(QOpenGLWidget):
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.MiddleButton:
             self._middle_drag = False
+            return
+        if event.button() == Qt.MouseButton.LeftButton and self._active_scale_point is not None:
+            bi, pi = self._active_scale_point
+            position = self._active_scale_point_position
+            if position is None:
+                position = self.widget_to_source_float(event.position().toPoint(), allow_outside=True)
+            self._active_scale_point = None
+            self._active_scale_point_position = None
+            self.scalePointDragFinished.emit(int(bi), int(pi), float(position[0]), float(position[1]))
+            self.update()
             return
         if event.button() == Qt.MouseButton.LeftButton and self._active_handle:
             self._active_handle = None
@@ -4301,6 +4671,834 @@ class ZoomVideoCanvas(QOpenGLWidget):
         else:
             self.wheelFrame.emit(-1 if event.angleDelta().y() > 0 else 1)
         event.accept()
+
+
+class ContentSizedTabs(QTabWidget):
+    """Keep new optional pages out of legacy pages' height calculations."""
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.optional_page = None
+        self.currentChanged.connect(self.updateGeometry)
+
+    def _hint(self, minimum=False):
+        hint = super().minimumSizeHint() if minimum else super().sizeHint()
+        pages = [self.widget(i) for i in range(self.count())]
+        if not pages:
+            return hint
+        heights = {p: (p.minimumSizeHint() if minimum else p.sizeHint()).height() for p in pages}
+        chrome = hint.height()-max(heights.values())
+        chosen = [p for p in pages if p is not self.optional_page]
+        return QSize(hint.width(), max(heights[p] for p in chosen)+chrome)
+
+    def sizeHint(self):
+        return self._hint()
+
+    def minimumSizeHint(self):
+        return self._hint(True)
+
+
+
+class TemplatePreview(QLabel):
+    def __init__(self):
+        super().__init__('No template')
+        self.zoom=1.
+        self.pan=QPointF()
+        self.drag_position=None
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Ignored)
+
+    def setPixmap(self,pixmap):
+        self.zoom=1.;self.pan=QPointF()
+        super().setPixmap(pixmap)
+
+    def paintEvent(self,event):
+        pixmap=self.pixmap()
+        if pixmap is None or pixmap.isNull():
+            return super().paintEvent(event)
+        painter=QPainter(self)
+        scale=min(max(1,self.width()-8)/pixmap.width(),max(1,self.height()-8)/pixmap.height())*self.zoom
+        size=QSizeF(pixmap.width()*scale,pixmap.height()*scale)
+        center=QPointF(self.rect().center())+self.pan
+        target=QRectF(center.x()-size.width()/2,center.y()-size.height()/2,size.width(),size.height())
+        painter.drawPixmap(target,pixmap,QRectF(pixmap.rect()))
+
+    def wheelEvent(self,event):
+        if not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            event.ignore();return
+        old=self.zoom
+        self.zoom=min(100.,max(.1,old*1.2**(event.angleDelta().y()/120)))
+        anchor=event.position()-QPointF(self.rect().center())
+        self.pan=anchor-(anchor-self.pan)*(self.zoom/old)
+        self.update();event.accept()
+
+    def mousePressEvent(self,event):
+        if event.button()==Qt.MouseButton.MiddleButton:
+            self.drag_position=event.position();self.setCursor(Qt.CursorShape.ClosedHandCursor);event.accept()
+        else:super().mousePressEvent(event)
+
+    def mouseMoveEvent(self,event):
+        if self.drag_position is not None:
+            self.pan+=event.position()-self.drag_position;self.drag_position=event.position();self.update();event.accept()
+        else:super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self,event):
+        if event.button()==Qt.MouseButton.MiddleButton:
+            self.drag_position=None;self.unsetCursor();event.accept()
+        else:super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self,event):
+        self.zoom=1.;self.pan=QPointF();self.update();event.accept()
+
+
+class TrajectoryTimelineMarker(QWidget):
+    def __init__(self, slider):
+        super().__init__(slider)
+        self.frame = None
+        self.color = QColor()
+        self.bands=[]
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        slider.installEventFilter(self)
+        self.setGeometry(slider.rect())
+        self.show()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize:
+            self.setGeometry(obj.rect())
+        return False
+
+    def paintEvent(self, event):
+        slider=self.parentWidget()
+        painter=QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        def x_at(frame):
+            return 10+(frame-slider.minimum())/max(1,slider.maximum()-slider.minimum())*max(1,slider.width()-20)
+        for ranges,color,offset in self.bands:
+            painter.setPen(QPen(QColor(*color),5))
+            for first,last in ranges:
+                x1,x2=x_at(first),x_at(last)
+                if x2-x1<2:x1-=1;x2+=1
+                painter.drawLine(QPointF(x1,slider.height()//2+offset),QPointF(x2,slider.height()//2+offset))
+        if self.frame is None:
+            return
+        x=x_at(self.frame)
+        painter.setPen(QPen(self.color,2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QPointF(x,slider.height()/2),5,5)
+        painter.drawLine(QPointF(x,slider.height()/2+6),QPointF(x,slider.height()-1))
+
+
+
+class TrackingActionBar(QWidget):
+    def sizeHint(self):
+        # QTabWidget sizes corner widgets from sizeHint, even when a translated
+        # or state-dependent button label requires a larger minimum width.
+        return super().sizeHint().expandedTo(self.minimumSize())
+
+
+class TrackingCanvasInteraction(QObject):
+    """Shared trajectory tools and Track input in source-video coordinates."""
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.drag = None
+        self.curve_drag = None
+        self.hover_point = None
+        self.pick_key = None
+        self.geometry_key = self.paths_key = None
+        self.segment_start = None
+        self.draw_stroke = None
+        QApplication.instance().installEventFilter(self)
+        window.canvas.tracking_overlay = self.paint
+
+    def source_point(self, pos, *, allow_outside=False):
+        if self.window.canvas._image is None:
+            return None
+        try:
+            x, y = self.window.canvas.widget_to_source_float(pos, allow_outside=allow_outside)
+        except ValueError:
+            return None
+        session = self.window.session
+        if not math.isfinite(x) or not math.isfinite(y):
+            return None
+        # Expanded canvas padding is not source video: do not clamp it onto an edge.
+        if not allow_outside and not (0 <= x < session.width and 0 <= y < session.height):
+            return None
+        return float(x), float(y)
+
+    def point(self, x, y):
+        canvas = self.window.canvas
+        return canvas.video_to_widget_float(*canvas.source_to_display_float(x, y))
+
+    def source_transform(self):
+        canvas = self.window.canvas
+        canvas._update_rects()
+        rect = canvas._draw_rect
+        image = canvas._image
+        screen = np.array([[rect.width()/max(1, image.width()), 0., rect.x()],
+                           [0., rect.height()/max(1, image.height()), rect.y()], [0., 0., 1.]])
+        source = canvas.video_to_display_matrix
+        return screen @ (np.eye(3) if source is None else source)
+
+    def trail_points(self):
+        window, ctrl = self.window, self.window.tracking_controller
+        if ctrl.buffer is None:
+            track_id = window.active_track_id
+            if track_id is None:
+                return np.empty((0, 3))
+            rows = window.session.track_rows(track_id)
+            return rows[['frame', 'x', 'y']].dropna().drop_duplicates('frame').sort_values('frame').to_numpy(float)
+        limit = None if window.before_trail_simple_check.isChecked() else window.trail_frame_limit('before')
+        bounds = None if limit is None else (max(1, window.current_frame-limit-2), window.current_frame+2)
+        key = (ctrl.buffer.token, ctrl.buffer.version, bounds)
+        if key != self.geometry_key:
+            from tracking.trajectory_edit import smooth_segments
+            buffer = ctrl.buffer
+            frames = sorted(buffer.original.keys() | buffer.rows.keys()) if bounds is None else range(bounds[0], bounds[1]+1)
+            points = []
+            for frame in frames:
+                if frame in buffer.deleted:
+                    continue
+                row = buffer.rows.get(frame) or (buffer.original[frame][0] if frame in buffer.original else None)
+                if row and math.isfinite(float(row['x'])) and math.isfinite(float(row['y'])):
+                    points.append((frame, row['x'], row['y']))
+            self.points = np.asarray(points, dtype=float).reshape(-1, 3)
+            self.segments = smooth_segments(self.points)
+            self.geometry_key = key
+        return self.points
+
+    def hover_colors(self):
+        track_id,frame,_,_=self.hover_point
+        window=self.window
+        track_id,frame=int(track_id),int(frame)
+        before=track_id in self.pick_ids('before') and window.trail_before_check.isChecked() and (window.before_trail_simple_check.isChecked() or frame<=window.current_frame)
+        mode='before' if before else 'after'
+        rgb=window.id_rgb(track_id)
+        simple=getattr(window,mode+'_trail_simple_check').isChecked()
+        if simple:
+            color=window.color_tuple(getattr(window,mode+'_start_color')) if getattr(window,mode+'_apply_color_all_check').isChecked() else rgb
+        else:
+            values=self.pick_points[self.pick_points[:,0]==track_id,1]
+            end=float(values.min() if before else values.max())
+            ratio=np.clip(abs(window.current_frame-frame)/max(1.,abs(window.current_frame-end)),0,1)
+            near,far=window.trail_endpoint_rgbs(rgb,mode)
+            step=window.trail_color_bucket_spin.value()
+            color=tuple(int(np.clip(round((near[i]+ratio*(far[i]-near[i]))/step)*step,0,255)) for i in range(3))
+        return QColor(*rgb),QColor(*color)
+
+    def set_hover(self, point):
+        if point == self.hover_point:
+            return
+        self.hover_point=point
+        window=self.window
+        if not hasattr(window,'_trajectory_marker'):
+            window._trajectory_marker=TrajectoryTimelineMarker(window.slider)
+        marker=window._trajectory_marker
+        marker.frame=None
+        if point is not None:
+            track_id,frame,_,_=point
+            ctrl=window.tracking_controller
+            if ctrl.buffer is not None and ctrl.buffer.track_id==int(track_id):
+                row=ctrl.buffer.merged_rows().get(int(frame),{})
+            else:
+                rows=window.session.frame_rows(int(frame))
+                rows=rows[rows.track_id==int(track_id)]
+                row=rows.iloc[0].to_dict() if len(rows) else {}
+            self.hover_label=f"{row.get('class','')} {int(track_id)} ({int(frame)})".strip()
+            marker.frame=int(frame)
+            marker.color=self.hover_colors()[1]
+        marker.raise_();marker.update()
+        window.canvas.update()
+
+    def preview_hit(self, pos):
+        from tracking.trajectory_edit import nearest_frame
+        preview=self.window.tracking_controller.curve_preview
+        if preview is None:
+            return None
+        positions=preview.positions()
+        points=[(f,*positions[f]) for f in preview.frames]
+        matrix=self.source_transform()
+        # nearest_frame expects affine screen coordinates; premap perspective.
+        hom=np.column_stack((np.array(points)[:,1:],np.ones(len(points))))@matrix.T
+        screen=hom[:,:2]/hom[:,2,None]
+        return nearest_frame([(f,*xy) for f,xy in zip(preview.frames,screen)],(pos.x(),pos.y()),np.eye(3)[:2],self.window.current_frame)
+
+
+    def pick_ids(self, mode):
+        window,ctrl=self.window,self.window.tracking_controller
+        ids=window.trail_ids_for_mode(mode)
+        if mode=='before' and ctrl.camera_anchor is None and ctrl.buffer is not None and ctrl.panel.show_trail.isChecked():
+            ids.add(ctrl.buffer.track_id)
+        return ids
+
+    def nearest_trail_point(self, pos):
+        window, ctrl = self.window, self.window.tracking_controller
+        if not window.trajectory_panel.pick_trail.isChecked() or not (window.trail_before_check.isChecked() or window.trail_after_check.isChecked()) or window.canvas._image is None:
+            return None
+        ids = self.pick_ids('before') | self.pick_ids('after')
+        key = (window._annotation_revision, tuple(sorted(ids)),
+               (ctrl.buffer.token, ctrl.buffer.version) if ctrl.buffer else None)
+        if key != self.pick_key:
+            batches = []
+            for track_id in sorted(ids):
+                if ctrl.buffer and track_id == ctrl.buffer.track_id:
+                    if not ctrl.panel.show_trail.isChecked():
+                        continue
+                    rows = ctrl.buffer.merged_rows()
+                    values = np.asarray([(f, r['x'], r['y']) for f, r in rows.items()], dtype=float).reshape(-1, 3)
+                else:
+                    rows = window.session.track_rows(track_id)
+                    values = rows[['frame', 'x', 'y']].dropna().drop_duplicates('frame').to_numpy(float)
+                if len(values):
+                    batches.append(np.column_stack((np.full(len(values), track_id), values)))
+            self.pick_points = np.concatenate(batches) if batches else np.empty((0, 4))
+            self.pick_key = key
+        points = self.pick_points
+        if not len(points):
+            return None
+        matrix = self.source_transform()
+        # Vectorized picking retains original frame order, including self-crossings.
+        hom = np.column_stack((points[:, 2:4], np.ones(len(points)))) @ matrix.T
+        screen = hom[:, :2] / np.where(abs(hom[:, 2,None]) > 1e-9, hom[:, 2,None], np.nan)
+        distance = np.sum((screen - (pos.x(), pos.y())) ** 2, axis=1)
+        visible = np.zeros(len(points), dtype=bool)
+        for mode in ('before', 'after'):
+            if not getattr(window, 'trail_'+mode+'_check').isChecked():
+                continue
+            part = np.isfinite(distance) & np.isin(points[:,0],list(self.pick_ids(mode)))
+            if not getattr(window, mode+'_trail_simple_check').isChecked():
+                part &= points[:,1] <= window.current_frame if mode == 'before' else points[:,1] >= window.current_frame
+                limit = window.trail_frame_limit(mode)
+                if limit is not None: part &= abs(points[:,1]-window.current_frame) <= limit
+            visible |= part
+        distance[~visible] = np.inf
+        best = float(np.min(distance))
+        if best > 12 ** 2:
+            return None
+        ties = np.flatnonzero(np.isclose(distance, best, atol=.01))
+        index = ties[np.argmin(np.abs(points[ties, 1] - window.current_frame))]
+        return tuple(points[index])
+
+    def pick_trail(self, pos):
+        point = self.nearest_trail_point(pos)
+        if point is None:
+            return False
+        track_id, frame, _, _ = point
+        self.window.active_track_id = int(track_id)
+        self.window.selected_track_ids.add(int(track_id))
+        self.window.seek_frame(int(frame))
+        return True
+
+    def paint_trail(self, painter):
+        window, canvas = self.window, self.window.canvas
+        if not window.trail_before_check.isChecked() or not window.tracking_controller.panel.show_trail.isChecked():
+            return
+        style = window.display_control_text(window.before_style_edit).lower()
+        if 'wav' in style:
+            if painter is None:
+                return
+            for segment in window.tracking_trails():
+                color = canvas.tuple_qcolor(segment['color'], segment['alpha'])
+                for first, second in zip(segment['points'], segment['points'][1:]):
+                    canvas.draw_styled_line(painter, self.point(*first), self.point(*second), color, segment['thickness'], style)
+            return
+        self.trail_points()
+        alpha_step, color_step = window.trail_alpha_bucket_spin.value(), window.trail_color_bucket_spin.value()
+        key = (self.geometry_key, window.current_frame, window.vector_trail_style_signature(), alpha_step, color_step)
+        if key != self.paths_key:
+            self.paths = []
+            self.gl_trail_parts = []
+            segments = self.segments
+            simple = window.before_trail_simple_check.isChecked()
+            track_id = window.tracking_controller.buffer.track_id
+            if simple:
+                ratio = np.zeros(len(segments))
+            else:
+                current, limit = window.current_frame, window.trail_frame_limit('before')
+                near = segments[:, 3]
+                segments = segments[(near <= current) & (near >= (current-limit if limit else -np.inf))]
+                ratio = np.clip((current-segments[:, 3])/max(1., current-(window.tracking_controller.buffer.first_frame or current)), 0., 1.) if len(segments) else np.array([])
+            if len(segments):
+                alpha = window.before_start_alpha_spin.value() + ratio*(window.before_end_alpha_spin.value()-window.before_start_alpha_spin.value())
+                width = window.before_start_width_spin.value() + ratio*(window.before_end_width_spin.value()-window.before_start_width_spin.value())
+                if simple:
+                    rgb = window.color_tuple(window.before_start_color) if window.before_apply_color_all_check.isChecked() else window.id_rgb(track_id)
+                    start = end = np.array(rgb)
+                else:
+                    start, end = map(np.array, window.trail_endpoint_rgbs(window.id_rgb(track_id), 'before'))
+                colors = np.clip(np.rint((start + ratio[:, None]*(end-start))/color_step)*color_step, 0, 255).astype(int)
+                styles = np.column_stack([np.clip(np.rint(alpha/alpha_step)*alpha_step, 1, 255), np.maximum(1, np.rint(width*4)), colors]).astype(int)
+                unique, inverse = np.unique(styles, axis=0, return_inverse=True)
+                for index, (a, thickness, r, g, b) in enumerate(unique):
+                    chosen = segments[(inverse == index) & (width > 0)]
+                    style_code = 3 if 'dashdot' in style or 'dash-dot' in style else 1 if 'dash' in style else 2 if 'dot' in style else 0
+                    self.gl_trail_parts.append((chosen[:, [1, 2, 4, 5]], (r, g, b, a), float(thickness)/4, style_code))
+            self.paths_key = key
+        if painter is None:
+            return
+        if getattr(self, '_qt_paths_key', None) != key:
+            self.paths = []
+            for segments, rgba, thickness, style_code in self.gl_trail_parts:
+                path = QPainterPath()
+                previous = None
+                for x1, y1, x2, y2 in segments:
+                    if previous != (x1, y1):
+                        path.moveTo(float(x1), float(y1))
+                    path.lineTo(float(x2), float(y2))
+                    previous = (x2, y2)
+                pen_style = (Qt.PenStyle.SolidLine, Qt.PenStyle.DashLine, Qt.PenStyle.DotLine, Qt.PenStyle.DashDotLine)[style_code]
+                pen = QPen(QColor(*(int(v) for v in rgba)), thickness, pen_style)
+                pen.setCosmetic(True)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                self.paths.append((path, pen))
+            self._qt_paths_key = key
+        matrix = self.source_transform()
+        transform = QTransform(matrix[0, 0], matrix[1, 0], matrix[0, 1], matrix[1, 1], matrix[0, 2], matrix[1, 2])
+        painter.save()
+        painter.setTransform(transform, True)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for path, pen in self.paths:
+            painter.setPen(pen)
+            painter.drawPath(path)
+        painter.restore()
+
+    def track_packet(self):
+        ctrl, window = self.window.tracking_controller, self.window
+        if ctrl.camera_anchor is not None:
+            return None
+        shader = window.trail_shader_check.isChecked() and 'wav' not in window.display_control_text(window.before_style_edit).lower()
+        batches = ()
+        trails = window.trail_before_check.isChecked() and ctrl.panel.show_trail.isChecked()
+        config = window.current_trail_render_config() if trails else None
+        if shader and trails:
+            from trail_shader import PendingTrailGeometry
+            if not hasattr(self,'pending_trail_geometry'):
+                self.pending_trail_geometry=PendingTrailGeometry()
+            spec=config.before
+            color=spec.automatic_styles.get(ctrl.buffer.track_id) or make_entity_style(window.id_rgb(ctrl.buffer.track_id),
+                uniform=window.before_apply_color_all_check.isChecked(),near_rgb=window.color_tuple(window.before_start_color),
+                far_rgb=window.color_tuple(window.before_end_color),far_hsv=window.trail_far_hsv_delta('before'))
+            batches=self.pending_trail_geometry.batches(ctrl.buffer,spec,color)
+        elif not shader:
+            self.paint_trail(None)
+        editing = ctrl.armed or ctrl.panel.edit_template.isChecked() or (ctrl.busy and not ctrl.template_ready)
+        row = None if editing else ctrl.buffer.rows.get(window.current_frame)
+        trails = (window.trail_before_check.isChecked() and ctrl.panel.show_trail.isChecked())
+        key = (ctrl.buffer.token, ctrl.buffer.version, window.current_frame, self.paths_key, trails, editing, shader, config.cache_key() if config else None)
+        if key == getattr(self, 'gl_packet_key', None):
+            return self.gl_packet
+        parts = list(getattr(self, 'gl_trail_parts', [])) if trails and not shader else []
+        rects = np.empty((0, 4), np.float32)
+        if row:
+            x, y, w, h = (row[k] for k in ('x', 'y', 'w', 'h'))
+            rects = np.array([[x-w/2, y-h/2, x+w/2, y+h/2]], np.float32)
+            parts.append((rects.copy(), (0, 255, 220, 255), 2., 0))
+            parts.append((rects[:, [0, 3, 2, 1]].copy(), (0, 255, 220, 255), 2., 0))
+        n = len(rects)
+        xy = np.concatenate([p[0] for p in parts]) if parts else np.empty((0, 4))
+        colors = np.concatenate([np.tile(p[1], (len(p[0]), 1)) for p in parts]) if parts else np.empty((0, 4))
+        self.gl_packet = FrameOverlayPacket(frame_id=window.current_frame,
+            generation=ctrl.buffer.version, revision=hash(key), image_size=(ctrl.session.width, ctrl.session.height),
+            rects=rects, centers=(rects[:, :2]+rects[:, 2:])/2,
+            colors=np.tile(np.array([0,255,220,255], np.uint8), (n,1)),
+            diagonal_colors=np.zeros((n,4), np.uint8), widths=np.full(n,2,np.float32),
+            flags=np.zeros(n,np.uint16), track_ids=np.full(n,ctrl.buffer.track_id,np.int32),
+            class_codes=np.zeros(n,np.uint8), uid_hashes=np.zeros(n,np.uint64), confidences=np.zeros(n,np.float32),
+            trail_segments=np.asarray(xy,np.float32), trail_colors=np.asarray(colors,np.uint8),
+            trail_widths=np.concatenate([np.full(len(p[0]),p[2],np.float32) for p in parts]) if parts else np.empty(0,np.float32),
+            trail_styles=np.concatenate([np.full(len(p[0]),p[3],np.uint8) for p in parts]) if parts else np.empty(0,np.uint8),
+            trail_screen_space=np.zeros(len(xy),np.uint8),shader_trails=batches)
+        self.gl_packet_key = key
+        return self.gl_packet
+
+    def paint_curve(self, painter):
+        preview=self.window.tracking_controller.curve_preview
+        if preview is None:
+            return
+        from tracking.trajectory_edit import smooth_segments
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        matrix=self.source_transform()
+        key=(id(preview),preview.revision,preview.mapping,matrix.tobytes(),self.window.session.width,self.window.session.height)
+        if getattr(self,'curve_paths_key',None)!=key:
+            positions=preview.positions()
+            xy=np.array([positions[f] for f in preview.frames])
+            bounds=np.array([self.window.session.width,self.window.session.height],float)
+            half=np.minimum(np.maximum(1.,np.array([[preview.rows[f]['w'],preview.rows[f]['h']] for f in preview.frames])),bounds)/2
+            xy=np.clip(xy,half,bounds-half)
+            def screen_polygon(points):
+                hom=np.column_stack((points,np.ones(len(points))))@matrix.T
+                mapped=hom[:,:2]/hom[:,2,None]
+                return QPolygonF([QPointF(float(x),float(y)) for x,y in mapped])
+            self.curve_paths=[]
+            cuts=np.flatnonzero(np.diff(preview.frames)!=1)+1
+            for values in (preview.original,xy):
+                path=QPainterPath()
+                for group in np.split(np.column_stack((preview.frames,values)),cuts):
+                    segments=smooth_segments(group)
+                    points=np.vstack((segments[:,1:3],segments[-1,4:6])) if len(segments) else group[:,1:]
+                    path.addPolygon(screen_polygon(points))
+                self.curve_paths.append(path)
+            self.curve_dots=screen_polygon(xy)
+            self.curve_paths_key=key
+        for path,color in zip(self.curve_paths,(QColor(145,145,145,150),QColor(255,130,40))):
+            painter.setPen(QPen(color,2));painter.drawPath(path)
+        pen=QPen(QColor(255,130,40),4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen);painter.drawPoints(self.curve_dots)
+        painter.setPen(QPen(QColor(255,130,40),2))
+        if self.window.trajectory_panel.tool.currentText()=='Transform':
+            tp=self.window.trajectory_panel
+            pivot=self.point(tp.center_x.value(),tp.center_y.value())
+            painter.setPen(QPen(QColor(100,210,255),1.5))
+            painter.drawEllipse(pivot,6,6)
+            painter.drawLine(pivot+QPoint(-10,0),pivot+QPoint(10,0))
+            painter.drawLine(pivot+QPoint(0,-10),pivot+QPoint(0,10))
+            return
+        if self.draw_stroke:
+            painter.setPen(QPen(QColor(100,220,255),2))
+            painter.drawPolyline(QPolygonF([self.point(*point) for point in self.draw_stroke]))
+        if self.window.trajectory_panel.tool.currentText() != 'Edit':
+            return
+        for frame,anchor in preview.anchors.items():
+            center=self.point(*anchor['point'])
+            if frame==preview.selected:
+                painter.setPen(QPen(QColor(255,180,80),1))
+                for part in (() if preview.mode=='Polyline' else ('incoming','outgoing')):
+                    handle=self.point(*anchor[part])
+                    painter.drawLine(center,handle);painter.drawEllipse(handle,4,4)
+            painter.setBrush(QColor(255,130,40) if frame==preview.selected else QColor(30,30,30))
+            painter.drawRect(center.x()-4,center.y()-4,8,8)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+
+    def active_box(self):
+        ctrl = self.window.tracking_controller
+        if ctrl.panel.edit_search.isChecked():
+            return "search", ctrl.search_box()
+        if ctrl.panel.edit_template.isChecked():
+            return "template", ctrl.template_box
+        return None, None
+
+    def hit_handle(self, box, pos, source):
+        from tracking.tracking_geometry import corners
+        for name, (x, y) in corners(box).items():
+            point = self.point(x, y)
+            if abs(pos.x() - point.x()) <= 9 and abs(pos.y() - point.y()) <= 9:
+                return name
+        if source is not None:
+            x, y = source
+            if abs(x - box["x"]) <= box["w"] / 2 and abs(y - box["y"]) <= box["h"] / 2:
+                return "move"
+        return None
+
+    def cancel_drag(self):
+        if self.curve_drag is not None and self.window.tracking_controller.curve_preview is not None:
+            self.window.tracking_controller.curve_preview.end_edit()
+        self.curve_drag = None
+        if self.drag is None:
+            return
+        ctrl = self.window.tracking_controller
+        if self.drag["kind"] == "template":
+            ctrl.template_box = self.drag["box"]
+        else:
+            ctrl.search_size, ctrl.search_offset, ctrl.fixed_search_center = self.drag["search_state"]
+        self.drag = None
+        self.window.canvas.update()
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        ctrl = getattr(self.window, 'tracking_controller', None)
+        if ctrl is None:
+            return False
+        if ctrl.alt_state is not None:
+            if kind == QEvent.Type.KeyRelease and event.key() == Qt.Key.Key_Alt and not event.isAutoRepeat():
+                ctrl.end_alt()
+                return True
+            if kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                ctrl.end_alt(cancel=True)
+                return True
+            if kind == QEvent.Type.WindowDeactivate and watched is self.window:
+                ctrl.end_alt(resume=False)
+        if watched is not self.window.canvas:
+            return False
+        ctrl = self.window.tracking_controller
+        track_page = self.window.command_mode_tabs.currentWidget() is ctrl.panel
+        if kind in (QEvent.Type.Leave, QEvent.Type.Hide, QEvent.Type.WindowDeactivate):
+            ctrl.cursor = None
+            self.draw_stroke = None
+            self.set_hover(None)
+            self.window.canvas.update()
+            self.cancel_drag()
+            if ctrl.held:
+                ctrl.pause()
+                ctrl.status("Guided paused: pointer left the video.")
+            return False
+        if kind not in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
+            return False
+        pos = event.position().toPoint()
+        source = self.source_point(pos)
+        ctrl.cursor = source
+        if ctrl.camera_anchor is not None and self.window.camera_page_active() and not ctrl.manual_active:
+            return False
+        if kind == QEvent.Type.MouseMove:
+            if self.draw_stroke is not None:
+                if self.draw_frame != self.window.current_frame:
+                    self.draw_stroke = None
+                elif source is not None and math.hypot(pos.x()-self.draw_pos.x(),pos.y()-self.draw_pos.y()) >= 2:
+                    self.draw_stroke.append(source);self.draw_pos=pos
+                self.window.canvas.update()
+                return True
+            if self.curve_drag is not None and ctrl.curve_preview is not None:
+                current = self.source_point(pos, allow_outside=True)
+                if current is not None:
+                    ctrl.curve_preview.move(*self.curve_drag, current)
+                    self.window.canvas.update()
+                return True
+            if self.drag is not None:
+                from tracking.tracking_geometry import drag_box
+                current = self.source_point(pos, allow_outside=True)
+                if current is not None:
+                    box = drag_box(self.drag["box"], self.drag["handle"], self.drag["start"], current,
+                        "XYWH", ctrl.session.width, ctrl.session.height)
+                    if self.drag["kind"] == "template":
+                        ctrl.template_box = box
+                    else:
+                        ctrl.set_search_box(box)
+                    self.window.canvas.update()
+                return True
+            if source is None and ctrl.held:
+                ctrl.pause()
+            hover = self.nearest_trail_point(pos)
+            self.set_hover(hover)
+            if ctrl.armed or ctrl.held:
+                self.window.canvas.update()
+            return bool(ctrl.held)
+        if event.button() == Qt.MouseButton.RightButton and ctrl.buffer is not None:
+            if kind == QEvent.Type.MouseButtonPress:
+                ctrl.finish()
+            return True
+        if event.button() != Qt.MouseButton.LeftButton:
+            return False
+        if hasattr(event, 'modifiers') and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            return False
+        if ctrl.curve_preview is None and not (ctrl.manual_active or ctrl.running or ctrl.armed or
+                ctrl.panel.edit_template.isChecked() or ctrl.panel.edit_search.isChecked() or
+                ctrl.panel.mark_offset.isChecked() or event.modifiers() & Qt.KeyboardModifier.AltModifier):
+            window,canvas=self.window,self.window.canvas
+            # Default trail picking must not take clicks from an explicit native edit tool.
+            if (canvas.draw_mode or window.scale_edit_active or window.active_change_keys() or
+                    any(getattr(window,name,False) for name in ('picking_avoid_color','setting_axis_origin','setting_hive','setting_camera_motion_anchor','id_pick_mode')) or
+                    (window.camera_page_active() and window.selected_camera_anchor_index is not None) or
+                    canvas._active_handle or canvas._active_camera_anchor_index is not None or canvas._active_scale_point is not None or
+                    canvas.hit_pending_handle(pos) is not None or canvas.hit_camera_anchor_marker(pos) is not None or canvas.hit_scale_point_marker(pos) is not None):
+                return False
+        if kind == QEvent.Type.MouseButtonRelease:
+            if self.draw_stroke is not None:
+                stroke,self.draw_stroke=self.draw_stroke,None
+                if source is not None:stroke.append(source)
+                ctrl.draw_curve(stroke)
+                self.window.canvas.update()
+                return True
+            if self.curve_drag is not None:
+                if ctrl.curve_preview is not None:
+                    ctrl.curve_preview.end_edit()
+                    self.window.update_tracking_controls()
+                self.curve_drag = None
+                return True
+            if ctrl.buffer is None:
+                return False
+            if self.drag is not None:
+                changed = self.drag["kind"]
+                self.drag = None
+                if changed == "template":
+                    ctrl.set_keyframe(ctrl.template_box)
+                else:
+                    ctrl.status("Search region updated.")
+                return True
+            if ctrl.held:
+                ctrl.pause()
+                ctrl.status("Guided paused. Hold again to continue.")
+            return True
+        if ctrl.curve_preview is not None:
+            preview = ctrl.curve_preview
+            tp=self.window.trajectory_panel
+            if tp.tool.currentText()=='Draw':
+                if source is not None:
+                    ctrl.curve_worker.cancel();ctrl.curve_busy=False
+                    self.draw_stroke=[source];self.draw_pos=pos;self.draw_frame=self.window.current_frame
+                return True
+            if tp.tool.currentText()=='Transform':
+                if tp.pick_center.isChecked() and source is not None:
+                    tp.center_x.setValue(source[0]);tp.center_y.setValue(source[1]);tp.pick_center.setChecked(False)
+                return True
+            if tp.tool.currentText()!='Edit':
+                return True
+            for part in (('point',) if preview.mode == 'Polyline' else ('point', 'incoming', 'outgoing')):
+                for frame, anchor in preview.anchors.items():
+                    if part != 'point' and frame != preview.selected:
+                        continue
+                    point = self.point(*anchor[part])
+                    if math.hypot(pos.x()-point.x(), pos.y()-point.y()) <= 9:
+                        self.window._trajectory_smooth_timer.stop()
+                        ctrl.curve_worker.cancel(); ctrl.curve_busy = False
+                        preview.begin_edit()
+                        self.curve_drag = (frame, part)
+                        preview.selected = frame
+                        self.window.update_tracking_controls()
+                        self.window.canvas.update()
+                        return True
+            frame = self.preview_hit(pos)
+            if frame is not None:
+                self.window._trajectory_smooth_timer.stop()
+                ctrl.curve_worker.cancel(); ctrl.curve_busy = False
+                preview.begin_edit()
+                preview.add_anchor(frame)
+                self.curve_drag = (frame, 'point')
+                self.window.update_tracking_controls()
+                return True
+            return True
+        if self.window.trajectory_panel.pick_segment.isChecked():
+            point = self.nearest_trail_point(pos)
+            if point is not None:
+                track_id, frame = int(point[0]), int(point[1])
+                if self.segment_start is None:
+                    self.segment_start = (track_id, frame)
+                    ctrl.status(f"First endpoint: ID {track_id}, frame {frame}. Pick the second endpoint.")
+                elif track_id != self.segment_start[0]:
+                    ctrl.status("Choose the second endpoint on the same ID.")
+                elif frame != self.segment_start[1]:
+                    self.window.active_track_id = track_id
+                    self.window.selected_track_ids.add(track_id)
+                    start, end = sorted((frame, self.segment_start[1]))
+                    ctrl.panel.curve_start.setValue(start); ctrl.panel.curve_end.setValue(end)
+                    self.segment_start = None
+                    self.window.trajectory_panel.pick_segment.setChecked(False)
+                    ctrl.status(f"Segment {start}-{end} selected. Preview to edit.")
+            return True
+        modifiers = event.modifiers()
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            return False
+        if source is not None and modifiers & Qt.KeyboardModifier.AltModifier:
+            if modifiers & Qt.KeyboardModifier.ShiftModifier:
+                self.window.select_tracking_template()
+                if ctrl.armed:
+                    ctrl.fixed_search_center = source
+                    ctrl.search_offset = (0., 0.)
+                    ctrl.set_keyframe(ctrl.box(*source, *ctrl.template_size))
+            else:
+                if ctrl.camera_anchor is not None:
+                    ctrl.pause()
+                    ctrl.status("Camera target active: use Correct for this anchor, or Finish/Cancel before Alt+click object tracking.")
+                else:
+                    self.window.sync_tracking_selection()
+                    ctrl.alt_point(*source)
+            return True
+        if source is not None and ctrl.panel.mark_offset.isChecked():
+            ctrl.set_mark_offset(*source)
+            return True
+        edit_active = ctrl.panel.edit_template.isChecked() or ctrl.panel.edit_search.isChecked()
+        if ctrl.panel.pick_trail.isChecked() and (not ctrl.manual_active and not ctrl.running and not ctrl.armed and not edit_active):
+            if self.pick_trail(pos):
+                return True
+        if ctrl.buffer is None or (not track_page and not ctrl.manual_active):
+            return False
+        if source is None or ctrl.busy:
+            return True
+        if ctrl.armed:
+            ctrl.fixed_search_center = source
+            ctrl.search_offset = (0., 0.)
+            ctrl.set_keyframe(ctrl.box(*source, *ctrl.template_size))
+        elif ctrl.manual_active:
+            ctrl.manual_point(*source)
+        elif ctrl.panel.guided.isChecked() and ctrl.template_ready:
+            # Explicit box-adjust mode takes precedence; turn it off to guide.
+            if not ctrl.panel.edit_template.isChecked() and not ctrl.panel.edit_search.isChecked():
+                ctrl.held = True
+                ctrl.start_auto()
+                return True
+            self.begin_drag(pos, source)
+        elif not ctrl.running:
+            self.begin_drag(pos, source)
+        return True
+
+    def begin_drag(self, pos, source):
+        ctrl = self.window.tracking_controller
+        kind, box = self.active_box()
+        if box is None:
+            return
+        handle = self.hit_handle(box, pos, source)
+        if handle is None:
+            return
+        ctrl.pause()
+        self.drag = dict(kind=kind, box=dict(box), start=source, handle=handle,
+            search_state=(ctrl.search_size, ctrl.search_offset, ctrl.fixed_search_center))
+        self.window.schedule_tracking_overlay_refresh()
+
+    def paint_box(self, painter, box, *, handles=False):
+        from tracking.tracking_geometry import corners
+        points = [self.point(x, y) for x, y in corners(box).values()]
+        painter.drawPolygon(QPolygon(points))
+        if handles:
+            for point in points:
+                painter.drawRect(point.x() - 4, point.y() - 4, 8, 8)
+
+    def paint(self, painter):
+        ctrl = self.window.tracking_controller
+        painter.save()
+        try:
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            if ctrl.buffer is None:
+                return
+            canvas = self.window.canvas
+            gl_drawn = False
+            if ctrl.camera_anchor is None and canvas.gl_overlay_enabled and 'wav' not in self.window.display_control_text(self.window.before_style_edit).lower():
+                gl_drawn = canvas.render_gl_overlay(painter, tracking_packet=self.track_packet())
+            if not gl_drawn and ctrl.camera_anchor is None:
+                self.paint_trail(painter)
+            self.paint_curve(painter)
+            row = ctrl.buffer.rows.get(self.window.current_frame)
+            editing_template = ctrl.armed or ctrl.panel.edit_template.isChecked() or (ctrl.busy and not ctrl.template_ready)
+            if row and not editing_template and not gl_drawn:
+                painter.setPen(QPen(QColor(0, 255, 220), 2))
+                self.paint_box(painter, row)
+                painter.drawLine(self.point(row['x']-row['w']/2, row['y']-row['h']/2),
+                                 self.point(row['x']+row['w']/2, row['y']+row['h']/2))
+                painter.drawLine(self.point(row['x']-row['w']/2, row['y']+row['h']/2),
+                                 self.point(row['x']+row['w']/2, row['y']-row['h']/2))
+            failed_pose = ctrl.failure is not None and ctrl.failure['frame']==self.window.current_frame
+            current_pose = failed_pose or (ctrl.engine is not None and ctrl.engine.predictor.frame == self.window.current_frame)
+            if current_pose or ctrl.armed:
+                template = ctrl.template_box
+                if ctrl.armed and ctrl.cursor:
+                    template = ctrl.box(*ctrl.cursor, *ctrl.template_size)
+                if template and (failed_pose or ctrl.armed or editing_template):
+                    painter.setPen(QPen(QColor(0, 255, 220), 2))
+                    # A coincident mark/template uses one outline.
+                    if not row or editing_template or any(abs(row[k]-template[k]) > .01 for k in ('x', 'y', 'w', 'h')):
+                        self.paint_box(painter, template, handles=ctrl.panel.edit_template.isChecked() and not ctrl.running)
+                search = ctrl.search_box()
+                if search:
+                    painter.setPen(QPen(QColor(255, 215, 0), 1, Qt.PenStyle.DashLine))
+                    self.paint_box(painter, search, handles=ctrl.panel.edit_search.isChecked() and not ctrl.running)
+        finally:
+            if self.hover_point is not None and ctrl.panel.pick_trail.isChecked() and (self.window.trail_before_check.isChecked() or self.window.trail_after_check.isChecked()):
+                track_id, frame, x, y = self.hover_point
+                ring, text_color = self.hover_colors()
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(ring, 1.5))
+                point = self.point(x, y)
+                painter.drawEllipse(point, 5, 5)
+                painter.setPen(text_color)
+                label = getattr(self, 'hover_label', f"{int(track_id)} ({int(frame)})")
+                x_label = min(point.x()+9, self.window.canvas.width()-painter.fontMetrics().horizontalAdvance(label)-4)
+                y_label = max(painter.fontMetrics().height(), point.y()-8)
+                painter.drawText(QPoint(max(2,x_label),y_label), label)
+                if hasattr(self.window, '_trajectory_marker'):
+                    marker = self.window._trajectory_marker
+                    if marker.color != text_color:
+                        marker.color = text_color
+                        marker.update()
+            painter.restore()
 
 
 class BoutSelectDialog(QDialog):
@@ -4755,6 +5953,7 @@ class CsvSaveWorker(QObject):
         history_entries: list[dict[str, Any]],
         compact_metadata_text: str,
         info_events_text: str,
+        scale_calibration_text: str,
         camera_payload: dict[str, Any],
     ):
         super().__init__()
@@ -4763,6 +5962,7 @@ class CsvSaveWorker(QObject):
         self.history_entries = [dict(entry) for entry in history_entries]
         self.compact_metadata_text = str(compact_metadata_text)
         self.info_events_text = str(info_events_text)
+        self.scale_calibration_text = str(scale_calibration_text)
         self.camera_payload = dict(camera_payload)
 
     def apply_export_only_columns(self) -> None:
@@ -4788,6 +5988,13 @@ class CsvSaveWorker(QObject):
             out.loc[:, INFO_EVENTS_COLUMN] = ""
         if len(out.index) > 0:
             out.at[out.index[0], INFO_EVENTS_COLUMN] = self.info_events_text
+        if SCALE_CALIBRATION_COLUMN not in out.columns:
+            out[SCALE_CALIBRATION_COLUMN] = pd.Series("", index=out.index, dtype=object)
+        else:
+            out[SCALE_CALIBRATION_COLUMN] = out[SCALE_CALIBRATION_COLUMN].astype(object)
+            out.loc[:, SCALE_CALIBRATION_COLUMN] = ""
+        if len(out.index) > 0 and self.scale_calibration_text:
+            out.at[out.index[0], SCALE_CALIBRATION_COLUMN] = self.scale_calibration_text
 
         camera_columns = [
             str(col)
@@ -4843,6 +6050,7 @@ class CsvSaveWorker(QObject):
             if str(col) not in {
                 REVIEWER_METADATA_COLUMN,
                 INFO_EVENTS_COLUMN,
+                SCALE_CALIBRATION_COLUMN,
                 OBSOLETE_REVIEWER_METADATA_COLUMN,
             }
             and not str(col).startswith("camera_motion_")
@@ -4852,6 +6060,7 @@ class CsvSaveWorker(QObject):
         original_columns.append(INFO_EVENTS_COLUMN)
         if camera_enabled:
             original_columns.extend(["camera_motion_dx", "camera_motion_dy"])
+        original_columns.append(SCALE_CALIBRATION_COLUMN)
         if keyframes_text:
             original_columns.append("camera_anchor_keyframes")
         self.session_snapshot.original_columns = list(dict.fromkeys(original_columns))
@@ -4943,6 +6152,7 @@ def _export_video_process_entry(payload: dict[str, Any], progress_queue: Any, ca
                 raise RuntimeError("Export canceled by user.")
             progress_queue.put(("progress", int(frame), int(total)))
 
+        kwargs["warning_callback"] = lambda message: progress_queue.put(("warning", str(message)))
         kwargs["progress_callback"] = callback
         export_annotated_video(
             Path(payload["video_path"]),
@@ -4957,6 +6167,7 @@ def _export_video_process_entry(payload: dict[str, Any], progress_queue: Any, ca
 
 
 class VideoExportWorker(QObject):
+    warning = Signal(str)
     progress = Signal(int, int)
     finished = Signal(str)
     failed = Signal(str)
@@ -5006,6 +6217,7 @@ class VideoExportWorker(QObject):
                 raise RuntimeError("Export canceled by user.")
             self.progress.emit(int(frame), int(total))
 
+        kwargs["warning_callback"] = self.warning.emit
         kwargs["progress_callback"] = callback
         export_annotated_video(
             self.video_path,
@@ -5049,6 +6261,8 @@ class VideoExportWorker(QObject):
                 kind = str(message[0])
                 if kind == "progress" and len(message) >= 3:
                     self.progress.emit(int(message[1]), int(message[2]))
+                elif kind == "warning":
+                    self.warning.emit(str(message[1]))
                 elif kind in {"finished", "failed"}:
                     terminal = tuple(message)
                     break
@@ -5063,6 +6277,8 @@ class VideoExportWorker(QObject):
                         kind = str(message[0])
                         if kind == "progress" and len(message) >= 3:
                             self.progress.emit(int(message[1]), int(message[2]))
+                        elif kind == "warning":
+                            self.warning.emit(str(message[1]))
                         elif kind in {"finished", "failed"}:
                             terminal = tuple(message)
                 if terminal is None:
@@ -5496,7 +6712,7 @@ class BatchDetectionDialog(QDialog):
 
     def probe_total_frames(self, path: str | Path) -> int:
         try:
-            cap = cv2.VideoCapture(str(path))
+            cap = OrdinalVideoCapture(str(path))
             if cap.isOpened():
                 total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
                 cap.release()
@@ -5989,6 +7205,8 @@ class MainWindow(QMainWindow):
         self._binding_table_action_requests: list[dict[str, Any]] = []
         self._binding_table_action_source_active = False
         self._continuous_change_commands: list[EditCommand] = []
+        self._continuous_steps = []
+        self._continuous_redo_steps = []
         self._continuous_change_manual_snapshot_saved = False
         self._continuous_change_manual_changed = False
         self._continuous_change_manual_names: set[str] = set()
@@ -6218,7 +7436,39 @@ class MainWindow(QMainWindow):
         self._loading_depth = 0
         self._registered_table_widgets: dict[str, weakref.ReferenceType[QTableWidget]] = {}
         self._pending_table_widths: dict[str, list[int]] = {}
+        # Scale-edit state belongs to MainWindow (not ZoomVideoCanvas).  Keeping
+        # it initialized before _build_ui() is essential because the Points/
+        # Scale widgets call update_point_buttons() while the UI is being built.
+        self.scale_edit_active = False
+        self.scale_edit_baseline: Any = None
+        self.scale_pending_bars: list[dict[str, Any]] = []
+        self.scale_pending_constraints: list[dict[str, Any]] = []
+        self.scale_pending_space = "source"
+        self.scale_selected_point: tuple[int, int] | None = None
+        self.scale_selected_lines: list[int] = []
+        self.scale_text_user_dirty = False
+        self.scale_segment_editor: QWidget | None = None
+        self.scale_segment_length_edit: QLineEdit | None = None
+        self.scale_segment_editor_target: tuple[int, int] | None = None
+        self.scale_angle_editor: QWidget | None = None
+        self.scale_angle_edit: QLineEdit | None = None
+        self.scale_angle_editor_pair: tuple[int, int] | None = None
+        self.scale_angle_branch = 0
+        self.scale_angle_display_overlays: list[dict[str, Any]] = []
+        self._scale_pending_cache_key: str | None = None
+        self._scale_pending_cache_value: Any = None
+        self._metric_grid_cache: OrderedDict[tuple[Any, ...], list[list[list[float]]]] = OrderedDict()
+        self._scale_drag_active = False
+        self._closing = False
         self._build_ui()
+        self._scale_drag_preview_timer = QTimer(self)
+        self._scale_drag_preview_timer.setSingleShot(True)
+        self._scale_drag_preview_timer.setInterval(40)
+        self._scale_drag_preview_timer.timeout.connect(self.refresh_scale_drag_preview)
+        self._scale_drag_finalize_timer = QTimer(self)
+        self._scale_drag_finalize_timer.setSingleShot(True)
+        self._scale_drag_finalize_timer.setInterval(160)
+        self._scale_drag_finalize_timer.timeout.connect(self.refresh_scale_drag_full)
         self.initialize_table_features()
         self._build_actions()
         self.install_button_focus_fix()
@@ -6243,6 +7493,7 @@ class MainWindow(QMainWindow):
         if self._recovery_enabled:
             self.recovery_timer.start()
             QTimer.singleShot(350, self.offer_crash_recovery)
+        self.trail_shader_changed()
 
     def initialize_table_features(self) -> None:
         table_specs = [
@@ -6636,6 +7887,8 @@ class MainWindow(QMainWindow):
         generation: int,
         elapsed_ms: float,
     ) -> None:
+        if self._closing:
+            return
         if int(generation) != int(self.overlay_snapshot_generation):
             return
         if int(getattr(snapshot, "revision", -1)) != int(self._annotation_revision):
@@ -6722,6 +7975,34 @@ class MainWindow(QMainWindow):
             selected_alpha=int(SELECTED_BOX_FILL_ALPHA),
             id_colors=dict(self.id_color_overrides),
         )
+
+    @Slot(str)
+    def report_trail_shader_status(self, message):
+        if not hasattr(self,'trail_shader_status'):
+            return
+        if self.trail_shader_status.text() != message:
+            self.trail_shader_status.setText(message)
+            self.trail_shader_status.setToolTip(message)
+            if 'fallback' in message.lower():
+                self.statusBar().showMessage(message,8000)
+
+    def trail_shader_changed(self, _value=None):
+        if not hasattr(self,'trail_shader_status'):
+            return
+        if not self.trail_shader_check.isChecked():
+            message='Shader: off (existing trail renderer)'
+        elif not self.opengl_overlay_requested():
+            message='Shader fallback: Qt raster preview; OpenGL export can still use the shader.'
+        elif any(check.isChecked() and 'wav' in self.display_control_text(edit).lower()
+                 for check,edit in ((self.trail_before_check,self.before_style_edit),(self.trail_after_check,self.after_style_edit))):
+            message='Shader fallback: wavy trails use the existing renderer.'
+        else:
+            message='Shader: ready (OpenGL)'
+        self.report_trail_shader_status(message)
+        if hasattr(self,'tracking_input'):
+            self.tracking_input.paths_key=None
+            self.tracking_input.gl_packet_key=None
+        self.invalidate_trail_preview_cache()
 
     def current_trail_render_config(self) -> TrailRenderConfig:
         binding_scope = self.selected_binding_trail_scope()
@@ -6819,6 +8100,7 @@ class MainWindow(QMainWindow):
         return TrailRenderConfig(
             before=mode_spec("before"),
             after=mode_spec("after"),
+            shader=hasattr(self,"trail_shader_check") and self.trail_shader_check.isChecked(),
         )
 
     def packet_manual_points(self, frame_id: int) -> list[dict[str, Any]]:
@@ -6964,6 +8246,15 @@ class MainWindow(QMainWindow):
             in allowed
         ]
 
+    def tracking_hidden_ids(self, frame_id):
+        ctrl = getattr(self, 'tracking_controller', None)
+        if ctrl is None or ctrl.buffer is None:
+            return ()
+        if frame_id in ctrl.buffer.rows or frame_id in ctrl.buffer.deleted or (frame_id==self.current_frame and
+                (ctrl.armed or ctrl.panel.edit_template.isChecked() or (ctrl.busy and not ctrl.template_ready))):
+            return (ctrl.buffer.track_id,)
+        return ()
+
     def build_overlay_packet(
         self,
         frame_id: int,
@@ -7009,6 +8300,7 @@ class MainWindow(QMainWindow):
                 self.authoritative_binding_final_uid_hashes(int(frame_id))
             ),
             cache_token=cache_token,
+            hidden_track_ids=self.tracking_hidden_ids(frame_id),
         )
 
     def overlay_packet_signature(
@@ -7028,6 +8320,7 @@ class MainWindow(QMainWindow):
         )
         return (
             int(self._annotation_revision),
+            (self.tracking_controller.buffer.token, self.tracking_controller.buffer.version) if getattr(self, "tracking_controller", None) and self.tracking_controller.buffer else None,
             style.cache_key(),
             trail_config.cache_key() if trail_config is not None else None,
             tuple(sorted(int(value) for value in self.selected_track_ids)),
@@ -7309,6 +8602,7 @@ class MainWindow(QMainWindow):
         self.canvas = ZoomVideoCanvas()
         self.canvas.mouseVideoMoved.connect(self.update_mouse_coord)
         self.canvas.mouseVideoClicked.connect(self.handle_canvas_click)
+        self.canvas.mouseVideoRightClicked.connect(self.handle_canvas_right_click)
         self.canvas.confirmRequested.connect(self.handle_canvas_confirm_requested)
         self.canvas.wheelFrame.connect(self.step_frame)
         self.canvas.boxDrawn.connect(self.handle_drawn_box)
@@ -7321,7 +8615,11 @@ class MainWindow(QMainWindow):
         self.canvas.cameraAnchorDragFinished.connect(
             self.finish_camera_motion_anchor_drag
         )
+        self.canvas.scalePointDragStarted.connect(self.begin_scale_point_drag)
+        self.canvas.scalePointDragged.connect(self.move_scale_point_drag)
+        self.canvas.scalePointDragFinished.connect(self.finish_scale_point_drag)
         self.canvas.viewChanged.connect(self.sync_player_view_to_canvas)
+        self.canvas.viewChanged.connect(self.refresh_scale_bar_overlay)
         self.canvas.mpvFrameReady.connect(self.handle_mpv_gl_frame_ready)
         self.canvas.mpvFrameStaged.connect(self.handle_mpv_gl_frame_staged)
         self.canvas.glOverlayFailed.connect(self.handle_gl_overlay_failure)
@@ -8144,6 +9442,19 @@ class MainWindow(QMainWindow):
                 }
             )
 
+    @staticmethod
+    def command_history_op_label(command: EditCommand) -> str:
+        return "Scale calibration" if str(command.op) == "set_scale_calibration" else str(command.op)
+
+    @staticmethod
+    def command_history_details_text(command: EditCommand) -> str:
+        if str(command.op) == "set_scale_calibration":
+            display = str(command.params.get("display", "") or "").strip()
+            cal_type = str(command.params.get("scale_type", "") or "").strip()
+            suffix = f" ({cal_type})" if cal_type else ""
+            return f"{command.created_at} Scale calibration{suffix}: {display} px/cm".strip()
+        return command.describe()
+
     def history_entries_for_log(self) -> list[dict[str, Any]]:
         entries = [dict(entry) for entry in self.prior_history_entries]
         for command in self.session.commands:
@@ -8152,10 +9463,10 @@ class MainWindow(QMainWindow):
             entries.append(
                 {
                     "time": str(command.created_at),
-                    "op": str(command.op),
+                    "op": self.command_history_op_label(command),
                     "ids": self.command_history_ids(command),
                     "frames": self.command_history_frames(command),
-                    "details": command.describe(),
+                    "details": self.command_history_details_text(command),
                     "undone": False,
                 }
             )
@@ -8193,10 +9504,10 @@ class MainWindow(QMainWindow):
             rows.append(
                 {
                     "time": str(command.created_at),
-                    "op": str(command.op),
+                    "op": self.command_history_op_label(command),
                     "ids": self.command_history_ids(command),
                     "frames": self.command_history_frames(command),
-                    "details": command.describe(),
+                    "details": self.command_history_details_text(command),
                     "undone": False,
                     "source": "command",
                     "seq": 0,
@@ -8221,10 +9532,10 @@ class MainWindow(QMainWindow):
             rows.append(
                 {
                     "time": str(command.created_at),
-                    "op": str(command.op),
+                    "op": self.command_history_op_label(command),
                     "ids": self.command_history_ids(command),
                     "frames": self.command_history_frames(command),
-                    "details": command.describe(),
+                    "details": self.command_history_details_text(command),
                     "undone": True,
                     "source": "command",
                     "seq": 0,
@@ -8472,6 +9783,40 @@ class MainWindow(QMainWindow):
         axis.addWidget(QLabel("Text outline:"), 4, 2, alignment=Qt.AlignRight)
         axis.addWidget(self.axis_label_outline_spin, 4, 3)
         outer.addWidget(axis_group)
+
+        metric_grid_group = QGroupBox("Metric grid")
+        mg = QGridLayout(metric_grid_group)
+        mg.setContentsMargins(6, 5, 6, 5)
+        mg.setHorizontalSpacing(5)
+        mg.setVerticalSpacing(4)
+        self.metric_grid_check = QCheckBox("Grid")
+        self.metric_grid_check.stateChanged.connect(self.refresh_display)
+        self.metric_grid_color = QColor(255, 255, 255)
+        self.metric_grid_color_btn = QPushButton("Grid color")
+        self.metric_grid_color_btn.clicked.connect(lambda: self.pick_plain_color("metric_grid"))
+        self.update_color_button(self.metric_grid_color_btn, self.metric_grid_color)
+        self.metric_grid_width_spin = dspin(1.0, 0.1, 12.0)
+        self.metric_grid_alpha_spin = spin(120, 0, 255)
+        self.metric_grid_style_combo = QComboBox()
+        self.metric_grid_style_combo.addItems(["solid", "dash", "dot", "dash-dot"])
+        self.metric_grid_style_combo.currentIndexChanged.connect(self.refresh_display)
+        self.metric_grid_size_spin = dspin(5.0, 0.001, 1000000.0)
+        self.metric_grid_outline_spin = dspin(0.0, 0.0, 8.0)
+        for widget in (self.metric_grid_width_spin, self.metric_grid_alpha_spin, self.metric_grid_size_spin, self.metric_grid_outline_spin):
+            widget.valueChanged.connect(self.refresh_display)
+        mg.addWidget(self.metric_grid_check, 0, 0)
+        mg.addWidget(self.metric_grid_color_btn, 0, 1)
+        mg.addWidget(QLabel("Width:"), 0, 2, alignment=Qt.AlignRight)
+        mg.addWidget(self.metric_grid_width_spin, 0, 3)
+        mg.addWidget(QLabel("Alpha:"), 0, 4, alignment=Qt.AlignRight)
+        mg.addWidget(self.metric_grid_alpha_spin, 0, 5)
+        mg.addWidget(QLabel("Size (cm):"), 1, 0, alignment=Qt.AlignRight)
+        mg.addWidget(self.metric_grid_size_spin, 1, 1)
+        mg.addWidget(QLabel("Style:"), 1, 2, alignment=Qt.AlignRight)
+        mg.addWidget(self.metric_grid_style_combo, 1, 3)
+        mg.addWidget(QLabel("Outline:"), 1, 4, alignment=Qt.AlignRight)
+        mg.addWidget(self.metric_grid_outline_spin, 1, 5)
+        outer.addWidget(metric_grid_group)
 
         self.before_start_color = QColor(255, 255, 0)
         self.before_end_color = QColor(140, 70, 0)
@@ -8848,6 +10193,21 @@ class MainWindow(QMainWindow):
         #self.overlay_cache_layers_label = QLabel("Cache trail layers:")
         #overlay.addWidget(self.overlay_cache_layers_label, 9, 0)
         overlay.addWidget(self.overlay_cache_layers_check, 8, 2, 1, 2)
+        self.trail_shader_check = QCheckBox('Gradient shader')
+        self.trail_shader_check.setChecked(str(self.settings.value('display/trail_shader','1')).lower() not in ('0','false','no'))
+        self.trail_shader_check.setToolTip('Compute trail color, width and opacity from picture age on the GPU. Shared by playback, pending Tracking trails and OpenGL video export. Qt raster and unsupported shader configurations use the existing renderer; the status below explains the fallback. No CUDA dependency is required.')
+        self.trail_shader_status = QLabel('Shader: ready')
+        self.trail_shader_status.setMinimumWidth(0)
+        self.trail_shader_status.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        overlay.addWidget(self.trail_shader_status,9,0,1,2)
+        overlay.addWidget(self.trail_shader_check,9,2,1,2)
+        self.trail_shader_check.toggled.connect(self.trail_shader_changed)
+        self.overlay_preview_backend_combo.currentTextChanged.connect(self.trail_shader_changed)
+        self.before_style_edit.currentTextChanged.connect(self.trail_shader_changed)
+        self.after_style_edit.currentTextChanged.connect(self.trail_shader_changed)
+        self.trail_before_check.toggled.connect(self.trail_shader_changed)
+        self.trail_after_check.toggled.connect(self.trail_shader_changed)
+
         self.overlay_gpu_layer_cache_limit_label = QLabel("GPU layer cache limit:")
         self.overlay_gpu_layer_cache_limit_label.setVisible(False)
         self.gpu_layer_cache_limit_spin.setVisible(False)
@@ -9580,7 +10940,7 @@ class MainWindow(QMainWindow):
             "bout_id": self.current_recovery_bout_id(),
             "created_at": time.time(),
             "reason": str(reason),
-            "session": copy.deepcopy(self.session),
+            "session": self.tracking_controller.recovery_session(deferred=True) if hasattr(self, "tracking_controller") else copy.deepcopy(self.session),
             "current_frame": int(self.current_frame),
             "manual_track_path": str(self.manual_track_path) if self.manual_track_path else "",
             "manual_metadata": copy.deepcopy(self.manual_metadata),
@@ -9800,6 +11160,20 @@ class MainWindow(QMainWindow):
             if video_path is not None and Path(video_path).exists():
                 self.load_video(Path(video_path), refresh=False, auto_open_csv=False)
             self.session = restored_session
+            if not hasattr(self.session, "base_scale_calibration"):
+                self.session.base_scale_calibration = normalize_calibration(
+                    getattr(self.session, "base_scale_px_per_cm", math.nan)
+                )
+            if not hasattr(self.session, "scale_calibration"):
+                self.session.scale_calibration = normalize_calibration(
+                    getattr(self.session, "scale_px_per_cm", math.nan)
+                )
+            self.scale_edit_active = False
+            self.scale_edit_baseline = None
+            self.scale_pending_bars = []
+            self.scale_selected_point = None
+            self.scale_text_user_dirty = False
+            self.close_scale_segment_editor()
             self.current_frame = max(1, min(int(payload.get("current_frame", 1)), int(self.session.max_frame)))
             manual_path = str(payload.get("manual_track_path", "")).strip()
             self.manual_track_path = Path(manual_path) if manual_path else None
@@ -10195,6 +11569,7 @@ class MainWindow(QMainWindow):
                 (self.point_fill_use_id_check, "display/point_id_fill", True),
                 (self.avoid_colors_check, "display/avoid_colors_enabled", False),
                 (self.axis_check, "display/axis_enabled", False),
+                (self.metric_grid_check, "display/metric_grid_enabled", False),
                 (self.trail_before_check, "display/trail_before_enabled", False),
                 (self.before_apply_color_all_check, "display/trail_before_apply_colors_to_all", False),
                 (self.before_trail_frames_all_check, "display/trail_before_all_frames", False),
@@ -10219,6 +11594,7 @@ class MainWindow(QMainWindow):
                 (self.overlay_gpu_text_check, "display/overlay_gpu_text", True),
                 (self.overlay_gpu_geometry_check, "display/overlay_gpu_geometry", True),
                 (self.overlay_gpu_trail_check, "display/overlay_gpu_trail", True),
+                (self.trail_shader_check, "display/trail_shader", True),
                 (self.recovery_enabled_check, "recovery/enabled", True),
             ]
             for widget, key, default in bool_items:
@@ -10243,6 +11619,10 @@ class MainWindow(QMainWindow):
                 (self.axis_tick_min_spacing_spin, "display/axis_tick_min_spacing", 55.0),
                 (self.axis_label_font_spin, "display/axis_label_font_size", 10.0),
                 (self.axis_label_outline_spin, "display/axis_label_outline_width", 0.5),
+                (self.metric_grid_width_spin, "display/metric_grid_width", 1.0),
+                (self.metric_grid_alpha_spin, "display/metric_grid_alpha", 120),
+                (self.metric_grid_size_spin, "display/metric_grid_size_cm", 5.0),
+                (self.metric_grid_outline_spin, "display/metric_grid_outline_width", 0.0),
                 (self.before_trail_frames_spin, "display/trail_before_frames", 500),
                 (self.before_start_alpha_spin, "display/trail_before_start_alpha", 200),
                 (self.before_end_alpha_spin, "display/trail_before_end_alpha", 100),
@@ -10312,6 +11692,7 @@ class MainWindow(QMainWindow):
                 (self.overlay_render_mode_combo, "display/overlay_render_mode", "cpu"),
                 (self.overlay_preview_backend_combo, "display/overlay_preview_backend", "OpenGL"),
                 (self.overlay_export_backend_combo, "display/overlay_export_backend", "Auto"),
+                (self.metric_grid_style_combo, "display/metric_grid_style", "solid"),
             ]
             for widget, key, default in combo_items:
                 value = s.value(key, default)
@@ -10351,6 +11732,7 @@ class MainWindow(QMainWindow):
             self.id_outline_color = self.setting_color("display/id_outline_color", QColor(0, 0, 0))
             self.axis_color = self.setting_color("display/axis_color", QColor(255, 255, 255))
             self.axis_label_color = self.setting_color("display/axis_label_color", QColor(255, 255, 255))
+            self.metric_grid_color = self.setting_color("display/metric_grid_color", QColor(255, 255, 255))
             self.before_start_color = self.setting_color("display/trail_before_start_color", QColor(255, 255, 0))
             self.before_end_color = self.setting_color("display/trail_before_end_color", QColor(140, 70, 0))
             self.after_start_color = self.setting_color("display/trail_after_start_color", QColor(0, 255, 0))
@@ -10360,6 +11742,7 @@ class MainWindow(QMainWindow):
                 (self.id_outline_color_btn, self.id_outline_color),
                 (self.axis_color_btn, self.axis_color),
                 (self.axis_label_color_btn, self.axis_label_color),
+                (self.metric_grid_color_btn, self.metric_grid_color),
                 (self.before_start_color_btn, self.before_start_color),
                 (self.before_end_color_btn, self.before_end_color),
                 (self.after_start_color_btn, self.after_start_color),
@@ -10413,6 +11796,13 @@ class MainWindow(QMainWindow):
             "display/axis_label_font_size": f"{float(self.axis_label_font_spin.value()):.3f}",
             "display/axis_label_color": self.color_setting(self.axis_label_color),
             "display/axis_label_outline_width": f"{float(self.axis_label_outline_spin.value()):.3f}",
+            "display/metric_grid_enabled": int(self.metric_grid_check.isChecked()),
+            "display/metric_grid_color": self.color_setting(self.metric_grid_color),
+            "display/metric_grid_width": f"{float(self.metric_grid_width_spin.value()):.3f}",
+            "display/metric_grid_alpha": int(self.metric_grid_alpha_spin.value()),
+            "display/metric_grid_style": self.metric_grid_style_combo.currentText().strip().lower(),
+            "display/metric_grid_size_cm": f"{float(self.metric_grid_size_spin.value()):.6f}",
+            "display/metric_grid_outline_width": f"{float(self.metric_grid_outline_spin.value()):.3f}",
             "display/trail_before_enabled": int(self.trail_before_check.isChecked()),
             "display/trail_before_style": self.display_control_text(self.before_style_edit),
             "display/trail_before_apply_colors_to_all": int(self.before_apply_color_all_check.isChecked()),
@@ -10500,6 +11890,7 @@ class MainWindow(QMainWindow):
             "display/overlay_gpu_text": int(self.overlay_gpu_text_check.isChecked()),
             "display/overlay_gpu_geometry": int(self.overlay_gpu_geometry_check.isChecked()),
             "display/overlay_gpu_trail": int(self.overlay_gpu_trail_check.isChecked()),
+            "display/trail_shader": int(self.trail_shader_check.isChecked()),
             "display/overlay_cache_layers": int(self.overlay_cache_layers_check.isChecked()),
             "display/idle_layer_cache": int(self.idle_layer_cache_check.isChecked()),
             "display/idle_layer_cache_frames": int(self.idle_layer_cache_frames_spin.value()),
@@ -10757,6 +12148,19 @@ class MainWindow(QMainWindow):
             ],
             axis_enabled,
         )
+        grid_enabled = bool(hasattr(self, "metric_grid_check") and self.metric_grid_check.isChecked())
+        if hasattr(self, "metric_grid_color_btn"):
+            self.set_controls_enabled(
+                [
+                    self.metric_grid_color_btn,
+                    self.metric_grid_width_spin,
+                    self.metric_grid_alpha_spin,
+                    self.metric_grid_style_combo,
+                    self.metric_grid_size_spin,
+                    self.metric_grid_outline_spin,
+                ],
+                grid_enabled,
+            )
         self.sync_trail_control_states("before")
         self.sync_trail_control_states("after")
         if hasattr(self, "selection_arrow_always_check"):
@@ -10882,6 +12286,7 @@ class MainWindow(QMainWindow):
             "id_outline": self.id_outline_color,
             "axis": self.axis_color,
             "axis_label": self.axis_label_color,
+            "metric_grid": self.metric_grid_color,
             "point_fill": self.point_fill_color,
         }.get(which, QColor(255, 255, 255))
         color = QColorDialog.getColor(current, self, f"Pick {which} color")
@@ -10896,6 +12301,9 @@ class MainWindow(QMainWindow):
         elif which == "axis_label":
             self.axis_label_color = QColor(color)
             self.update_color_button(self.axis_label_color_btn, self.axis_label_color)
+        elif which == "metric_grid":
+            self.metric_grid_color = QColor(color)
+            self.update_color_button(self.metric_grid_color_btn, self.metric_grid_color)
         elif which == "point_fill":
             self.point_fill_color = QColor(color)
             self.point_fill_use_id_check.setChecked(False)
@@ -11466,11 +12874,19 @@ class MainWindow(QMainWindow):
         return line
 
     def _build_command_panel(self) -> QWidget:
-        tabs = QTabWidget()
+        tabs = ContentSizedTabs()
+        tabs.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.command_mode_tabs = tabs
         tabs.currentChanged.connect(self.command_mode_changed)
         self.edit_tab_widget = self._build_edit_panel()
         tabs.addTab(self.edit_tab_widget, "Edit")
+        from tracking.tracking_controller import TrackingController
+        self.tracking_controller = TrackingController(self, self._build_tracking_panel())
+        self.tracking_input = TrackingCanvasInteraction(self)
+        self.connect_tracking_controls()
+        tabs.addTab(self.tracking_controller.panel, "Tracking")
+        tabs.optional_page = self.tracking_controller.panel
+        tabs.addTab(self._build_detection_panel(), "Detection")
         self.match_tab_widget = self._build_match_panel()
         tabs.addTab(self.match_tab_widget, "Match")
         self.camera_tab_widget = self._build_camera_motion_panel()
@@ -11482,10 +12898,906 @@ class MainWindow(QMainWindow):
         ]:
             control.toggled.connect(lambda _checked=False: self.update_file_panel())
         tabs.addTab(self._build_file_panel(), "File")
-        tabs.addTab(self._build_detection_panel(), "Detection")
         tabs.addTab(self._build_profiler_panel(), "Profiler")
         tabs.setMaximumHeight(safe_int(self.settings.value("ui/command_panel_max_height", "300"), 300) or 300)
         return tabs
+
+    def _build_tracking_panel(self) -> QWidget:
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(2, 1, 2, 1)
+        layout.setSpacing(2)
+        common = QGridLayout()
+        panel.track_id = QLineEdit()
+        panel.target_label = QLabel("Track ID:")
+        panel.track_id.setPlaceholderText("ID")
+        panel.confirm_id = QPushButton("Use ID")
+        panel.new_id = QPushButton("New")
+        for button in (panel.confirm_id, panel.new_id):
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text()) + 14)
+        panel.class_name = QComboBox()
+        panel.class_name.setEditable(True)
+        panel.class_name.addItems(["bee", "hornet"])
+        panel.assist = QComboBox()
+        panel.assist.addItems(["None", "Edge", "YOLO"])
+        panel.assist.setToolTip("Shared by manual and automatic marks. A refinement must contain the specified point, remain nearby and have width/height no more than twice the seed size (minimum allowance 8 px). Otherwise the original box is retained.")
+        for widget, column in ((panel.target_label, 0), (panel.track_id, 1), (panel.confirm_id, 2), (panel.new_id, 3), (QLabel("Class:"), 4), (panel.class_name, 5), (QLabel("Assist:"), 6), (panel.assist, 7)):
+            common.addWidget(widget, 0, column)
+        panel.identity = [panel.track_id, panel.confirm_id, panel.new_id, panel.class_name]
+        panel.box_mode = QComboBox()
+        panel.box_mode.addItems(["Fixed box", "Previous box"])
+        panel.manual_width, panel.manual_height = SimpleIntEdit(), SimpleIntEdit()
+        for edit in (panel.manual_width, panel.manual_height):
+            edit.setRange(1, 65535)
+            edit.setValue(9)
+        panel.auto_next = QCheckBox("Auto next")
+        panel.auto_next.setChecked(True)
+        panel.auto_next.setToolTip("Advance one frame after a manual mark. Alt+click enters manual takeover without adding a template.")
+        panel.overwrite = QCheckBox("Overwrite")
+        panel.overwrite.setToolTip("Allow Auto to replace occupied frames without prompting. Otherwise Auto pauses before an existing point; Resume Auto asks for permission for this run.")
+        panel.show_trail = QCheckBox("Show trail")
+        panel.show_trail.setChecked(self.trail_before_check.isChecked())
+        common.addWidget(panel.box_mode, 1, 0, 1, 2)
+        common.addWidget(QLabel("Box W/H:"), 1, 2)
+        common.addWidget(panel.manual_width, 1, 3)
+        common.addWidget(panel.manual_height, 1, 4)
+        common.addWidget(panel.auto_next, 1, 5)
+        common.addWidget(panel.overwrite, 1, 6, 1, 2)
+        panel.status = QLabel("Select a box to reuse its ID/size, or enter an ID. Alt+click adds points.")
+        panel.status.setWordWrap(False)
+        panel.status.setMinimumWidth(0)
+        panel.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        panel.status.setToolTip(panel.status.text())
+        common.addWidget(panel.status, 2, 0, 1, 8)
+        layout.addLayout(common)
+        panel.subtabs = QTabWidget()
+        panel.subtabs.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Ignored)
+        layout.addWidget(panel.subtabs)
+        corner = TrackingActionBar()
+        buttons = QHBoxLayout(corner)
+        buttons.setContentsMargins(0, 0, 0, 0)
+        buttons.setSpacing(3)
+        panel.cancel, panel.finish, panel.auto_start = QPushButton("Cancel"), QPushButton("Finish"), QPushButton("Start")
+        panel.auto_start.setCheckable(True)
+        panel.cancel.setToolTip("Discard this uncommitted session. Canvas Escape does the same.")
+        panel.finish.setToolTip("Commit pending edits as one History entry. Canvas right-click or Enter does the same.")
+        panel.auto_start.setToolTip("Without a template, start/pause manual adding. With a template, run/pause Auto. Alt+click takes over manually; Resume Auto continues from the correction.")
+        for button in (panel.cancel, panel.finish, panel.auto_start):
+            original_width = max(button.sizeHint().width(), button.fontMetrics().horizontalAdvance("Resume Auto" if button is panel.auto_start else button.text()) + 18)
+            button.setProperty("compactWidth", round(original_width * 2 / 3))
+            button.setFixedHeight(button.sizeHint().height())
+            button.setStyleSheet("QPushButton { padding-left: 3px; padding-right: 3px; }")
+            buttons.addWidget(button)
+        panel.subtabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
+        corner.setMinimumSize(buttons.minimumSize())
+        panel.manual_start = panel.auto_start
+
+        auto = QWidget()
+        ag = QGridLayout(auto)
+        panel.keyframe = QPushButton("Add Template")
+        panel.keyframe.setCheckable(True)
+        panel.keyframe.setToolTip("Click this button, then choose the feature; or use Alt+Shift+left click directly on the video. Modifier keys alone do nothing. Click Run Auto to start. Different frames add templates; recapturing the same frame replaces that template. Manual marks do not add templates.")
+        panel.edit_template, panel.edit_search = QPushButton("Template area"), QPushButton("Search area")
+        panel.edit_template.setCheckable(True)
+        panel.edit_search.setCheckable(True)
+        panel.mark_offset = QPushButton("Mark offset")
+        panel.mark_offset.setCheckable(True)
+        panel.mark_offset.setToolTip("On a recognized/keyframe image, click the final target point relative to the feature. Rotate/scale transform this offset with the template. Numeric offsets are in Match weights.")
+        ag.addWidget(QLabel("Template:"), 0, 0)
+        ag.addWidget(panel.keyframe, 0, 1, 1, 2)
+        ag.addWidget(panel.edit_template, 0, 3, 1, 2)
+        ag.addWidget(panel.edit_search, 0, 5, 1, 2)
+        ag.addWidget(panel.mark_offset, 0, 7, 1, 2)
+        panel.search_mode = QComboBox()
+        panel.search_mode.addItems(["Predict", "Follow", "Fixed", "Cursor"])
+        panel.rate_label = QLabel("0.00x")
+        panel.rate_label.setToolTip("Measured display rate. '(limit Nx)' appears only while inference is waiting for the bottom speed control's frame deadline.")
+        ag.addWidget(QLabel("Search:"), 1, 0)
+        ag.addWidget(panel.search_mode, 1, 1, 1, 2)
+        panel.reverse = QCheckBox("Reverse")
+        panel.reverse.setToolTip("Track toward frame 1. Changing direction pauses Auto and keeps pending points. Manual Auto next also follows this direction during a tracking session.")
+        panel.guided = QCheckBox("Mouse guided")
+        panel.guided.setToolTip("Hold left mouse button to guide the search. Release pauses. Alt+click takes over with manual marking.")
+        ag.addWidget(panel.reverse, 1, 3, 1, 1, alignment=Qt.AlignRight)
+        ag.addWidget(panel.guided, 1, 4, 1, 2, alignment=Qt.AlignRight)
+        ag.addWidget(QLabel("Rate:"), 1, 6, alignment=Qt.AlignRight)
+        ag.addWidget(panel.rate_label, 1, 7, 1, 2)
+        panel.threshold, panel.margin = SimpleFloatEdit(), SimpleFloatEdit()
+        panel.score_value, panel.margin_value = QLabel("Score:  00.0%"), QLabel("Margin: 0.0%")
+        panel.score_value.setToolTip("Best match score, shown as a percentage. Both Score and Margin must reach their thresholds.")
+        panel.margin_value.setToolTip("Best score minus the best competing location's score. Green means at or above the margin threshold.")
+        ag.addWidget(panel.score_value, 2, 0, 1, 1)
+        ag.addWidget(QLabel("≥%:"), 2, 1, alignment=Qt.AlignRight)
+        ag.addWidget(panel.threshold, 2, 2)
+        ag.addWidget(panel.margin_value, 3, 0, 1, 1)
+        ag.addWidget(QLabel("≥%:"), 3, 1, alignment=Qt.AlignRight)
+        ag.addWidget(panel.margin, 3, 2)
+        panel.evolution, panel.tether = SimpleFloatEdit(), SimpleFloatEdit()
+        panel.evolution.setToolTip("Percentage of the accepted match blended into the winning template. 0% keeps its appearance fixed; 100% replaces it with the match before tethering.")
+        panel.tether.setToolTip("Percentage of the original keyframe blended back after Evolution. 100% restores the original template each time.")
+        panel.stop_mode = QComboBox()
+        panel.stop_mode.addItems(["Poor match", "No match", "Never"])
+        ag.addWidget(QLabel("Stop due to:"), 2, 3, alignment=Qt.AlignRight)
+        ag.addWidget(panel.stop_mode, 2, 4, 1, 3)
+        ag.addWidget(panel.show_trail, 2, 7, 1, 2)
+        ag.addWidget(QLabel("Evolution %:"), 3, 3, alignment=Qt.AlignRight)
+        ag.addWidget(panel.evolution, 3, 4)
+        ag.addWidget(QLabel("Tether %:"), 3, 5, alignment=Qt.AlignRight)
+        ag.addWidget(panel.tether, 3, 6)
+        panel.delete_range=QPushButton('Delete')
+        panel.delete_range.setToolTip('Delete pending or existing positions of this target in a frame range. The non-modal range window leaves the timeline usable. Ctrl+Z restores the range before Finish.')
+        ag.addWidget(panel.delete_range,3, 7, 1, 2)
+        ag.setAlignment(Qt.AlignmentFlag.AlignTop)
+        panel.subtabs.addTab(auto, "Track Motion")
+
+        templates = QWidget()
+        tg = QGridLayout(templates)
+        panel.template_list = QListWidget()
+        panel.template_list.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Ignored)
+        panel.template_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        panel.template_list.setIconSize(QSize(56, 42))
+        panel.template_list.setToolTip("Check templates to enable matching; unchecked templates cost no matching time. Select one or more to remove. Selecting previews the image; double-click jumps to its source frame.")
+        panel.template_preview = TemplatePreview()
+        panel.template_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        panel.template_preview.setMinimumSize(0, 0)
+        panel.template_preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        panel.remove_template = QPushButton("Remove selected")
+        panel.only_templates = QPushButton("Use selected only")
+        panel.enable_templates = QPushButton("Enable all")
+        tg.addWidget(panel.remove_template, 0, 0, 1, 3)
+        tg.addWidget(panel.only_templates, 0, 3, 1, 3)
+        tg.addWidget(panel.enable_templates, 0, 6, 1, 2)
+        tg.addWidget(panel.template_list, 1, 0, 2, 5)
+        tg.addWidget(panel.template_preview, 1, 5, 2, 3)
+        tg.setRowStretch(0, 1)
+        panel.subtabs.addTab(templates, "Templates")
+
+        weights = QWidget()
+        wg = QGridLayout(weights)
+        panel.weights = []
+        for index, (name, label, value) in enumerate((("luminance", "Luma %:", 35), ("gradient", "Gradient %:", 30), ("color", "Color %:", 15), ("edge", "Edge %:", 15), ("motion", "Motion %:", 5))):
+            edit = SimpleFloatEdit()
+            edit.setRange(0, 100)
+            edit.setValue(value)
+            panel.weights.append(edit)
+            setattr(panel, name+"_weight", edit)
+            wg.addWidget(QLabel(label), index//4, (index%4)*2, alignment=Qt.AlignRight)
+            wg.addWidget(edit, index//4, (index%4)*2+1)
+        panel.rotation_search, panel.scale_search = QCheckBox("Rotate ±°:"), QCheckBox("Scale ±%:")
+        panel.rotation_range, panel.scale_range = SimpleFloatEdit(), SimpleFloatEdit()
+        panel.rotation_range.setRange(0, 180)
+        panel.rotation_range.setValue(30)
+        panel.scale_range.setRange(0, 75)
+        panel.scale_range.setValue(20)
+        wg.addWidget(panel.rotation_search, 2, 0, alignment=Qt.AlignRight)
+        wg.addWidget(panel.rotation_range, 2, 1)
+        wg.addWidget(panel.scale_search, 2, 2, alignment=Qt.AlignRight)
+        wg.addWidget(panel.scale_range, 2, 3)
+        panel.offset_x, panel.offset_y = SimpleFloatEdit(), SimpleFloatEdit()
+        for edit in (panel.offset_x, panel.offset_y):
+            edit.setRange(-65535, 65535)
+            edit.setToolTip("Target offset in this template's original pixels. The recognized rotation and scale transform the vector.")
+        wg.addWidget(QLabel("Offset X:"), 2, 4, alignment=Qt.AlignRight)
+        wg.addWidget(panel.offset_x, 2, 5)
+        wg.addWidget(QLabel("Offset Y:"), 2, 6, alignment=Qt.AlignRight)
+        wg.addWidget(panel.offset_y, 2, 7)
+        panel.prefetch = QCheckBox('Decode ahead')
+        panel.prefetch.setChecked(str(self.settings.value('tracking/prefetch','1')).lower() not in ('0','false'))
+        panel.prefetch.setToolTip('Decode one following picture while matching the current picture. Queues remain bounded; corrections discard obsolete results.')
+        panel.match_workers = SimpleIntEdit()
+        panel.match_workers.setRange(1,16)
+        panel.match_workers.setValue(int(self.settings.value('tracking/match_workers',4)))
+        panel.match_workers.setToolTip('Independent templates can use 1-16 CPU workers. 1 uses serial matching. Frame order and template evolution remain sequential. More workers may not help very small templates; hover Rate to compare compute time.')
+        wg.addWidget(panel.prefetch, 3, 0, 1, 2)
+        wg.addWidget(QLabel('Match workers:'), 3, 2, 1, 1, alignment=Qt.AlignRight)
+        wg.addWidget(panel.match_workers, 3, 3)
+        panel.prefetch.toggled.connect(lambda value:self.settings.setValue('tracking/prefetch',int(value)))
+        panel.match_workers.valueChanged.connect(lambda value:self.settings.setValue('tracking/match_workers',int(value)))
+        panel.subtabs.addTab(weights, "Match weights")
+        for edit, value in ((panel.threshold, 72), (panel.margin, 6), (panel.evolution, 5), (panel.tether, 10)):
+            edit.setRange(0, 100)
+            edit.setValue(value)
+        for edit in panel.findChildren(SimpleFloatEdit):
+            edit.setDecimals(3)
+            edit.setDisplayDecimals(2)
+        for edit in [*panel.findChildren(SimpleFloatEdit), *panel.findChildren(SimpleIntEdit)]:
+            edit.setAutoMinimumWidth(False)
+            edit.setPreferredWidth(32)
+            edit.setMinimumWidth(0)
+        for combo in panel.findChildren(QComboBox):
+            combo.setMinimumWidth(0)
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(3)
+        for grid in (common, ag, tg, wg):
+            grid.setContentsMargins(2, 1, 2, 1)
+            grid.setHorizontalSpacing(4)
+            grid.setVerticalSpacing(2)
+            for column in range(8):
+                grid.setColumnStretch(column, 1)
+        for name in ("pick_trail", "curve_start", "curve_end", "curve_mode", "edit_curve", "add_anchor", "remove_anchor", "apply_curve", "discard_curve", "anchors", "curve_from_current", "curve_to_current"):
+            setattr(panel, name, getattr(self.trajectory_panel, name))
+        self._tracking_approved_id = None
+        panel.track_id.textChanged.connect(lambda _text: setattr(self, "_tracking_approved_id", None))
+        return panel
+
+    def _build_trajectory_panel(self):
+        panel = QWidget()
+        grid = QGridLayout(panel)
+        grid.setContentsMargins(3, 2, 3, 2)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(2)
+        panel.pick_trail = QCheckBox("Pick trail")
+        panel.pick_trail.setChecked(True)
+        panel.pick_trail.setToolTip("Hover visible ID trails to show a 10 px ID-colored ring, class / ID / frame label and timeline marker. Click to seek. Alt+click remains Tracking manual takeover.")
+        panel.tool = QComboBox()
+        panel.tool.addItems(["Edit", "Draw", "Smooth", "Redistribute", "Transform"])
+        panel.curve_start, panel.curve_end = SimpleIntEdit(), SimpleIntEdit()
+        for edit in (panel.curve_start, panel.curve_end):
+            edit.setRange(1, 2147483647)
+            edit.setAutoMinimumWidth(False)
+            edit.setPreferredWidth(36)
+            edit.setMinimumWidth(0)
+        panel.curve_start.setValue(1)
+        panel.curve_end.setValue(100)
+        panel.edit_curve = QPushButton("Preview")
+        panel.pick_segment = QPushButton("Pick segment")
+        panel.pick_segment.setCheckable(True)
+        panel.pick_segment.setToolTip("Click two visible points on the same ID to choose a local frame interval. Then Preview to edit; points outside the interval stay unchanged.")
+        panel.apply_curve, panel.discard_curve = QPushButton("Apply"), QPushButton("Discard")
+        panel.curve_mode = QComboBox()
+        panel.curve_mode.addItems(["Bezier", "Polyline"])
+        panel.anchors = QComboBox()
+        panel.anchors.setPlaceholderText("Anchor")
+        panel.add_anchor, panel.remove_anchor = QPushButton("Add"), QPushButton("Remove")
+        panel.add_anchor.setToolTip("Add a control anchor at the current frame without changing the path. You can also drag any point or the middle of a segment.")
+        panel.kind = QComboBox()
+        panel.kind.addItems(["Corner", "Smooth"])
+        panel.lock = QCheckBox("Lock")
+        panel.mapping = QComboBox()
+        panel.mapping.addItems(["Keep timing", "Project ordered"])
+        panel.mapping.setToolTip("Keep timing uses original frame-time fractions. Project ordered fits points to the edited curve without reversing frame order; this can change estimated speed.")
+        panel.fill_gaps = QCheckBox("Fill gaps")
+        panel.fill_gaps.setToolTip("Create missing frames inside the chosen interval in this preview. These are curve estimates, not successful automatic detections.")
+        panel.curve_from_current, panel.curve_to_current = QPushButton("From:"), QPushButton("To:")
+        for button in (panel.curve_from_current,panel.curve_to_current):
+            button.setToolTip('Use the current video frame as this endpoint. Either endpoint can be earlier; the interval includes both.')
+        panel.options = QStackedWidget()
+        edit_options = QWidget()
+        eg = QGridLayout(edit_options)
+        for widget,col,span in ((panel.curve_mode,0,2),(panel.anchors,2,2),(panel.kind,4,2),(panel.lock,6,2)):
+            eg.addWidget(widget,0,col,1,span)
+        eg.addWidget(panel.mapping,1,0,1,2)
+        eg.addWidget(panel.fill_gaps,1,2,1,2)
+        eg.addWidget(panel.add_anchor,1,4,1,2)
+        eg.addWidget(panel.remove_anchor,1,6,1,2)
+        smooth_options=QWidget()
+        sg=QGridLayout(smooth_options)
+        panel.algorithm=QComboBox()
+        panel.algorithm.addItems(["Median","Savitzky-Golay","Smoothing spline","Simplify controls"])
+        panel.smooth_window, panel.smooth_order=SimpleIntEdit(),SimpleIntEdit()
+        panel.smooth_window.setRange(3,501); panel.smooth_window.setValue(7)
+        panel.smooth_order.setRange(1,5); panel.smooth_order.setValue(2)
+        for field in (panel.smooth_window,panel.smooth_order):
+            field.setPreferredWidth(36);field.setAutoMinimumWidth(False);field.setMinimumWidth(0)
+        panel.strength,panel.tolerance,panel.max_deviation=SimpleFloatEdit(),SimpleFloatEdit(),SimpleFloatEdit()
+        for field,value in ((panel.strength,1),(panel.tolerance,1),(panel.max_deviation,10)):
+            field.setRange(0,10000);field.setValue(value);field.setPreferredWidth(36);field.setAutoMinimumWidth(False)
+        panel.corners=QCheckBox("Keep corners");panel.corners.setChecked(True)
+        panel.corners.setToolTip("Protect sharp turns. Disable to remove isolated spikes that may otherwise be treated as corners.")
+        panel.algorithm.setToolTip("Median removes spikes; Savitzky-Golay fits short windows; Smoothing spline reduces curvature; Simplify controls uses a geometric tolerance while retaining every frame.")
+        panel.strength.setToolTip("Smoothing spline regularization. Larger values make the result smoother; 0 keeps the original points.")
+        panel.tolerance.setToolTip("Source-pixel tolerance for control-point simplification and corner detection.")
+        panel.max_deviation.setToolTip("Maximum displacement per point in the chosen fitting coordinates; 0 preserves positions.")
+        panel.stabilized=QCheckBox("Stabilized")
+        panel.stabilized.setToolTip("Fit in the existing Camera compensation coordinates and transform each result back to that frame's source coordinates.")
+        for widget,col,span in ((panel.algorithm,0,2),(QLabel("Window:"),2,1),(panel.smooth_window,3,1),(QLabel("Order:"),4,1),(panel.smooth_order,5,1),(panel.corners,6,2)):
+            sg.addWidget(widget,0,col,1,span)
+        for widget,col in ((QLabel("Strength:"),0),(panel.strength,1),(QLabel("Tolerance:"),2),(panel.tolerance,3),(QLabel("Max px:"),4),(panel.max_deviation,5)):
+            sg.addWidget(widget,1,col)
+        sg.addWidget(panel.stabilized,1,6,1,2)
+        transform_options=QWidget()
+        xg=QGridLayout(transform_options)
+        panel.translate_x,panel.translate_y,panel.center_x,panel.center_y,panel.transform_scale,panel.transform_rotation=[SimpleFloatEdit() for _ in range(6)]
+        for field in (panel.translate_x,panel.translate_y,panel.center_x,panel.center_y,panel.transform_rotation):
+            field.setRange(-1000000,1000000)
+        panel.transform_scale.setRange(.01,100000);panel.transform_scale.setValue(100)
+        for field in (panel.translate_x,panel.translate_y,panel.center_x,panel.center_y,panel.transform_scale,panel.transform_rotation):
+            field.setPreferredWidth(36);field.setAutoMinimumWidth(False);field.setMinimumWidth(0)
+        for label,field,col in (('X offset:',panel.translate_x,0),('Y offset:',panel.translate_y,2),('Scale %:',panel.transform_scale,4),('Rotate °:',panel.transform_rotation,6)):
+            xg.addWidget(QLabel(label),0,col,alignment=Qt.AlignRight);xg.addWidget(field,0,col+1)
+        for label,field,col in (('Center X:',panel.center_x,0),('Center Y:',panel.center_y,2)):
+            xg.addWidget(QLabel(label),1,col,alignment=Qt.AlignRight);xg.addWidget(field,1,col+1)
+        panel.pick_center=QPushButton('Pick center');panel.pick_center.setCheckable(True)
+        panel.reset_transform=QPushButton('Reset')
+        panel.pick_center.setToolTip('Click the video to set the transformation pivot in source-image pixels. Positive rotation is counterclockwise; offsets are applied after scaling and rotation.')
+        xg.addWidget(panel.pick_center,1,4,1,2);xg.addWidget(panel.reset_transform,1,6,1,2)
+        draw_options = QWidget()
+        dg = QGridLayout(draw_options)
+        panel.draw_endpoints = QCheckBox('Keep endpoints');panel.draw_endpoints.setChecked(True)
+        panel.draw_tolerance = SimpleFloatEdit();panel.draw_tolerance.setRange(0,100);panel.draw_tolerance.setValue(1)
+        panel.draw_tolerance.setPreferredWidth(36);panel.draw_tolerance.setAutoMinimumWidth(False)
+        dg.addWidget(panel.draw_endpoints,0,0,1,2)
+        dg.addWidget(QLabel('Tolerance px:'),0,2,1,2,alignment=Qt.AlignRight);dg.addWidget(panel.draw_tolerance,0,4)
+        hint = QLabel('Preview, then drag on the video. Apply commits the stroke.')
+        hint.setMinimumWidth(0);hint.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        hint.setToolTip('Choose a frame range and press Preview. Draw with the left mouse button. Each completed stroke has a local Undo; mouse speed is ignored. Middle drag and Ctrl+wheel retain their normal navigation gestures.')
+        dg.addWidget(hint,1,0,1,7)
+        redistribute_options = QWidget()
+        rg = QGridLayout(redistribute_options)
+        panel.redistribute_preset = QComboBox()
+        panel.redistribute_preset.addItems(['Uniform speed','Constant acceleration','Ease in/out','Curvature-aware'])
+        panel.influence,panel.acceleration,panel.turns,panel.transition = [SimpleFloatEdit() for _ in range(4)]
+        for field,value in ((panel.influence,50),(panel.acceleration,0),(panel.turns,50),(panel.transition,50)):
+            field.setRange(-100 if field is panel.acceleration else 0,100);field.setValue(value)
+            field.setPreferredWidth(36);field.setAutoMinimumWidth(False);field.setMinimumWidth(0)
+        panel.endpoints = QComboBox();panel.endpoints.addItems(['Keep','Stop'])
+        panel.redistribute_parameter_label=QLabel('Acceleration %:')
+        panel.redistribute_parameter=QStackedWidget()
+        panel.redistribute_parameter.addWidget(panel.acceleration);panel.redistribute_parameter.addWidget(panel.turns)
+        panel.redistribute_transition_label=QLabel('Transition %:')
+        rg.addWidget(QLabel('Preset:'),0,0,alignment=Qt.AlignRight);rg.addWidget(panel.redistribute_preset,0,1,1,2)
+        rg.addWidget(QLabel('Influence %:'),0,3,1,1,alignment=Qt.AlignRight);rg.addWidget(panel.influence,0,4,1,3)
+        rg.addWidget(panel.redistribute_parameter_label,1,0,1,2,alignment=Qt.AlignRight);rg.addWidget(panel.redistribute_parameter,1,2)
+        rg.addWidget(panel.redistribute_transition_label,1,3,1,1,alignment=Qt.AlignRight);rg.addWidget(panel.transition,1,4)
+        rg.addWidget(QLabel('Ends:'),1,5,alignment=Qt.AlignRight);rg.addWidget(panel.endpoints,1,6)
+        panel.influence.setToolTip('0% retains every original position exactly; 100% follows the chosen preset. Blend arc progress, preserving picture numbers, path order and locked anchors. Missing annotation intervals are processed separately.')
+        panel.acceleration.setToolTip('Constant tangential acceleration: -100% decelerates to rest; 0% is uniform speed; +100% accelerates from rest. This does not impose constant XY acceleration through a turn.')
+        panel.turns.setToolTip('Higher values put more frames near sharper bends. This is a motion assumption, not a measurement of the original flight speed.')
+        panel.transition.setToolTip('Ease: length of the smooth starting/stopping ramps. Curvature-aware: stronger limits on acceleration between straight parts and bends.')
+        panel.endpoints.setToolTip('Keep retains estimated endpoint speed for Ease. Stop requests zero speed at both ends for Ease or Curvature-aware. Endpoint positions are always retained.')
+        for group in (eg,dg,sg,rg,xg):
+            group.setContentsMargins(0,0,0,0);group.setSpacing(2)
+            group.setAlignment(Qt.AlignmentFlag.AlignTop)
+            for col in range(8): group.setColumnStretch(col,1)
+        panel.options.addWidget(edit_options);panel.options.addWidget(draw_options);panel.options.addWidget(smooth_options);panel.options.addWidget(redistribute_options);panel.options.addWidget(transform_options)
+        area=QScrollArea()
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setWidgetResizable(True)
+        area.setWidget(panel.options)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setFixedHeight(max(panel.curve_start.sizeHint().height(),panel.redistribute_preset.sizeHint().height())*2+4)
+        grid.addWidget(panel.pick_trail, 0, 0, 1, 2)
+        grid.addWidget(panel.tool, 0, 2, 1, 2)
+        grid.addWidget(panel.apply_curve, 0, 4, 1, 2)
+        grid.addWidget(panel.discard_curve, 0, 6, 1, 2)
+        grid.addWidget(panel.curve_from_current, 1, 0)
+        grid.addWidget(panel.curve_start, 1, 1)
+        grid.addWidget(panel.curve_to_current, 1, 2)
+        grid.addWidget(panel.curve_end, 1, 3)
+        grid.addWidget(panel.pick_segment, 1, 4, 1, 2)
+        grid.addWidget(panel.edit_curve, 1, 6, 1, 2)
+        grid.addWidget(area, 2, 0, 1, 8)
+        # Whole ID remains available without consuming a permanent control row.
+        panel.pick_segment.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        panel.pick_segment.customContextMenuRequested.connect(lambda _pos:self.trajectory_whole_id())
+        panel.pick_segment.setToolTip(panel.pick_segment.toolTip()+" Right-click this button to use the whole ID.")
+        panel.tool.currentIndexChanged.connect(panel.options.setCurrentIndex)
+        for combo in panel.findChildren(QComboBox):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(2);combo.setMinimumWidth(0)
+        for column in range(8): grid.setColumnStretch(column,1)
+        return panel
+
+
+
+    def connect_tracking_controls(self) -> None:
+        ctrl = self.tracking_controller
+        panel = ctrl.panel
+        panel.new_id.clicked.connect(ctrl.new_id)
+        panel.delete_range.clicked.connect(self.show_tracking_delete_range)
+        panel.confirm_id.clicked.connect(lambda: ctrl.correct_camera() if ctrl.camera_anchor is not None else self.confirm_tracking_id())
+        panel.track_id.returnPressed.connect(self.confirm_tracking_id)
+        panel.assist.currentTextChanged.connect(ctrl.assist_changed)
+        panel.template_list.itemSelectionChanged.connect(self.preview_tracking_template)
+        panel.template_list.itemChanged.connect(self.tracking_template_checked)
+        panel.template_list.itemDoubleClicked.connect(lambda item: ctrl.choose_template(item.data(Qt.ItemDataRole.UserRole)))
+        panel.remove_template.clicked.connect(self.remove_tracking_templates)
+        panel.only_templates.clicked.connect(lambda: self.enable_tracking_templates(selected_only=True))
+        panel.enable_templates.clicked.connect(lambda: self.enable_tracking_templates(selected_only=False))
+        panel.pick_trail.toggled.connect(lambda: self.tracking_input.set_hover(None))
+        tp = self.trajectory_panel
+        tp.tool.currentIndexChanged.connect(self.trajectory_tool_changed)
+        tp.pick_segment.toggled.connect(lambda _checked: setattr(self.tracking_input, 'segment_start', None))
+        tp.kind.currentTextChanged.connect(lambda value: self.trajectory_anchor_option('kind', value))
+        tp.lock.toggled.connect(lambda value: self.trajectory_anchor_option('locked', value))
+        tp.mapping.currentTextChanged.connect(lambda value: self.trajectory_anchor_option('mapping', value))
+        self._trajectory_smooth_timer = QTimer(self)
+        self._trajectory_smooth_timer.setSingleShot(True)
+        self._trajectory_smooth_timer.setInterval(180)
+        self._trajectory_smooth_timer.timeout.connect(self.preview_trajectory_parameters)
+        for widget in (tp.smooth_window, tp.smooth_order, tp.strength, tp.tolerance, tp.max_deviation):
+            widget.valueChanged.connect(self.schedule_trajectory_fit)
+        for field in (tp.influence,tp.acceleration,tp.turns,tp.transition):
+            field.valueChanged.connect(self.schedule_trajectory_fit)
+        tp.redistribute_preset.currentTextChanged.connect(self.redistribute_preset_changed)
+        tp.endpoints.currentTextChanged.connect(self.schedule_trajectory_fit)
+        self.redistribute_preset_changed()
+        tp.algorithm.currentTextChanged.connect(self.schedule_trajectory_fit)
+        tp.corners.toggled.connect(self.schedule_trajectory_fit)
+        tp.stabilized.toggled.connect(self.schedule_trajectory_fit)
+        for widget in (tp.translate_x,tp.translate_y,tp.center_x,tp.center_y,tp.transform_scale,tp.transform_rotation):
+            widget.valueChanged.connect(self.schedule_trajectory_fit)
+        tp.reset_transform.clicked.connect(self.reset_trajectory_transform)
+        tp.curve_start.valueChanged.connect(self.trajectory_scope_changed)
+        tp.curve_end.valueChanged.connect(self.trajectory_scope_changed)
+        tp.pick_center.toggled.connect(lambda checked:self.start_trajectory_edit() if checked and ctrl.curve_preview is None else None)
+        self.trail_before_check.toggled.connect(lambda: self.tracking_input.set_hover(None))
+        self.trail_after_check.toggled.connect(lambda: self.tracking_input.set_hover(None))
+        panel.mark_offset.toggled.connect(lambda checked: self.tracking_point_tool_changed(panel.mark_offset, checked))
+        panel.offset_x.valueChanged.connect(lambda _value: ctrl.offset_changed())
+        panel.offset_y.valueChanged.connect(lambda _value: ctrl.offset_changed())
+        panel.edit_curve.clicked.connect(self.start_trajectory_edit)
+        panel.add_anchor.clicked.connect(lambda: ctrl.curve_anchor())
+        panel.remove_anchor.clicked.connect(lambda: ctrl.curve_anchor(remove=True))
+        panel.apply_curve.clicked.connect(ctrl.apply_curve)
+        panel.discard_curve.clicked.connect(ctrl.discard_curve)
+        panel.curve_from_current.clicked.connect(lambda: panel.curve_start.setValue(self.current_frame))
+        panel.curve_to_current.clicked.connect(lambda: panel.curve_end.setValue(self.current_frame))
+        panel.anchors.currentIndexChanged.connect(self.tracking_anchor_selected)
+        panel.keyframe.clicked.connect(ctrl.arm_keyframe)
+        panel.auto_start.clicked.connect(ctrl.start_auto)
+        panel.reverse.toggled.connect(ctrl.direction_changed)
+        panel.cancel.clicked.connect(ctrl.cancel)
+        panel.finish.clicked.connect(ctrl.finish)
+        panel.show_trail.toggled.connect(self.trail_before_check.setChecked)
+        self.trail_before_check.toggled.connect(panel.show_trail.setChecked)
+        panel.edit_template.toggled.connect(lambda checked: self.tracking_box_mode_changed("template", checked))
+        panel.edit_search.toggled.connect(lambda checked: self.tracking_box_mode_changed("search", checked))
+        panel.guided.toggled.connect(self.tracking_guided_changed)
+        panel.search_mode.currentTextChanged.connect(self.tracking_search_mode_changed)
+        panel.rotation_search.toggled.connect(lambda _checked: ctrl.pause())
+        panel.scale_search.toggled.connect(lambda _checked: ctrl.pause())
+        panel.rotation_range.valueChanged.connect(lambda _value: ctrl.pause())
+        panel.scale_range.valueChanged.connect(lambda _value: ctrl.pause())
+        panel.subtabs.currentChanged.connect(self.tracking_subtab_changed)
+        for edit in (panel.threshold, panel.margin):
+            edit.valueChanged.connect(lambda _value: self.show_tracking_match(getattr(self, '_tracking_last_match', None)))
+        self._tracking_overlay_refresh = QTimer(self)
+        self._tracking_overlay_refresh.setSingleShot(True)
+        self._tracking_overlay_refresh.setInterval(0)
+        self._tracking_overlay_refresh.timeout.connect(lambda: self.show_frame(self.current_frame, update_panels=False) if self.canvas._image is not None else self.canvas.update())
+        self.update_tracking_controls()
+
+    def select_tracking_template(self):
+        ctrl = self.tracking_controller
+        if ctrl.curve_preview is not None:
+            ctrl.status("Apply or discard the curve preview first.")
+            return
+        self.sync_tracking_selection()
+        self.command_mode_tabs.setCurrentWidget(ctrl.panel)
+        ctrl.panel.subtabs.setCurrentIndex(0)
+        if not ctrl.armed:
+            ctrl.arm_keyframe()
+
+    def schedule_tracking_overlay_refresh(self):
+        if hasattr(self, '_tracking_overlay_refresh') and not self._tracking_overlay_refresh.isActive():
+            self._tracking_overlay_refresh.start()
+        self.canvas.update()
+
+    def sync_tracking_selection(self):
+        if not hasattr(self, 'tracking_controller'):
+            return
+        ctrl = self.tracking_controller
+        if ctrl.buffer is not None or self.active_track_id is None:
+            return
+        rows = self.session.frame_rows(self.current_frame)
+        rows = rows[rows.track_id == self.active_track_id] if 'track_id' in rows else rows.iloc[:0]
+        if rows.empty:
+            return
+        row = rows.iloc[0]
+        ctrl.panel.track_id.setText(str(int(self.active_track_id)))
+        ctrl.panel.manual_width.setValue(round(float(row['w'])))
+        ctrl.panel.manual_height.setValue(round(float(row['h'])))
+        ctrl.panel.class_name.setCurrentText(str(row['class']))
+
+    def start_trajectory_edit(self):
+        ctrl = self.tracking_controller
+        target=self.active_track_id
+        if ctrl.camera_anchor is None and ctrl.curve_preview is None and target is not None:
+            if ctrl.buffer is not None and ctrl.buffer.track_id!=int(target):
+                if not ctrl.finish():
+                    return
+                self.active_track_id=int(target)
+                self.selected_track_ids={int(target)}
+            if ctrl.buffer is None:
+                ctrl.panel.track_id.setText(str(int(target)))
+        self.sync_tracking_selection()
+        if self.active_track_id is not None and ctrl.buffer is None:
+            self._tracking_approved_id = (id(self.session), int(self._annotation_revision), int(self.active_track_id))
+        if self.trajectory_panel.tool.currentText() == "Smooth":
+            ctrl.smooth_curve()
+        elif self.trajectory_panel.tool.currentText() == "Redistribute":
+            ctrl.redistribute_curve()
+        elif self.trajectory_panel.tool.currentText() == "Transform":
+            ctrl.transform_curve()
+        elif ctrl.curve_preview is None:
+            ctrl.start_curve()
+        else:
+            ctrl.status("Drag the preview, then Apply or Discard.")
+    def start_camera_anchor_tracking(self):
+        if not self.camera_motion_enable_check.isChecked():
+            self.statusBar().showMessage("Enable Camera compensation first.")
+            return
+        index=self.selected_camera_anchor_index
+        if index is None:
+            self.statusBar().showMessage("Select a Camera Anchor first.")
+            return
+        self.tracking_controller.start_camera(index)
+
+    def trajectory_whole_id(self):
+        ctrl=self.tracking_controller
+        rows=ctrl.buffer.merged_rows() if ctrl.buffer is not None and ctrl.camera_anchor is None else {
+            int(r['frame']):r for r in self.session.track_rows(self.active_track_id).to_dict('records')} if self.active_track_id is not None else {}
+        if rows:
+            self.trajectory_panel.curve_start.setValue(min(rows))
+            self.trajectory_panel.curve_end.setValue(max(rows))
+
+    def trajectory_tool_changed(self, _index):
+        self._trajectory_smooth_timer.stop()
+        self.tracking_controller.curve_worker.cancel();self.tracking_controller.curve_busy=False
+        self.tracking_input.segment_start=None
+        self.tracking_input.draw_stroke=None
+        self.trajectory_panel.pick_segment.setChecked(False)
+        self.trajectory_panel.pick_center.setChecked(False)
+        self.trajectory_panel.center_ready=False
+        self.tracking_controller.transform_revision=None
+        self.schedule_trajectory_fit()
+        self.update_tracking_controls()
+
+    def schedule_trajectory_fit(self, _value=None):
+        if self.trajectory_panel.tool.currentText() in ('Smooth','Redistribute','Transform') and (self.tracking_controller.curve_preview is not None or
+                (self.command_mode_tabs.currentWidget() is self.edit_tab_widget and self.edit_tabs.currentWidget() is self.trajectory_panel and self.active_track_id is not None)):
+            self._trajectory_smooth_timer.start()
+
+    def redistribute_preset_changed(self, _value=None):
+        tp=self.trajectory_panel
+        preset=tp.redistribute_preset.currentText()
+        tp.redistribute_parameter.setCurrentIndex(1 if preset=='Curvature-aware' else 0)
+        tp.redistribute_parameter_label.setText('Turns %:' if preset=='Curvature-aware' else 'Acceleration %:')
+        for widget in (tp.redistribute_parameter,tp.redistribute_parameter_label):
+            widget.setEnabled(preset in ('Constant acceleration','Curvature-aware'))
+        for widget in (tp.transition,tp.redistribute_transition_label,tp.endpoints):
+            widget.setEnabled(preset in ('Ease in/out','Curvature-aware'))
+        self.schedule_trajectory_fit()
+
+    def preview_trajectory_parameters(self):
+        self.start_trajectory_edit()
+
+    def trajectory_scope_changed(self,_value=None):
+        ctrl=self.tracking_controller
+        if ctrl.curve_preview is not None and self.trajectory_panel.tool.currentText()!='Edit':
+            ctrl.curve_worker.cancel();ctrl.curve_preview=None;ctrl.curve_busy=False
+        self.update_tracking_timeline()
+        self.schedule_trajectory_fit()
+
+    def reset_trajectory_transform(self):
+        tp=self.trajectory_panel
+        for field,value in ((tp.translate_x,0),(tp.translate_y,0),(tp.transform_scale,100),(tp.transform_rotation,0)):
+            field.blockSignals(True);field.setValue(value);field.blockSignals(False)
+        self.schedule_trajectory_fit()
+
+    def trajectory_anchor_option(self, name, value):
+        ctrl=self.tracking_controller
+        preview=ctrl.curve_preview
+        if preview is None:
+            return
+        ctrl.curve_worker.cancel();ctrl.curve_busy=False
+        if name=='kind': preview.set_anchor_kind(value)
+        elif name=='locked': preview.set_locked(value)
+        else:
+            preview.begin_edit();preview.mapping=value;preview.end_edit()
+        self.update_tracking_controls()
+        self.canvas.update()
+
+
+
+
+    def preview_tracking_template(self):
+        ctrl, panel = self.tracking_controller, self.tracking_controller.panel
+        item = panel.template_list.currentItem()
+        if not ctrl.engine or item is None:
+            panel.template_preview.clear()
+            panel.template_preview.setText('No template')
+            return
+        sample = ctrl.engine.templates[item.data(Qt.ItemDataRole.UserRole)]
+        rgb = cv2.cvtColor(sample['original'], cv2.COLOR_BGR2RGB)
+        pixmap = QPixmap.fromImage(QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888).copy())
+        panel.template_preview.setPixmap(pixmap)
+        panel.template_preview.setToolTip(f"Frame {sample['frame']}: {rgb.shape[1]} x {rgb.shape[0]} px. Ctrl+wheel zooms at the pointer; middle-drag pans; double-click resets the view.")
+
+    def tracking_template_checked(self, item):
+        ctrl = self.tracking_controller
+        index, enabled = item.data(Qt.ItemDataRole.UserRole), item.checkState() == Qt.CheckState.Checked
+        ctrl.pause()
+        ctrl.engine.templates[index]['enabled'] = enabled
+        self.update_tracking_controls()
+
+    def enable_tracking_templates(self, selected_only=False):
+        ctrl = self.tracking_controller
+        if not ctrl.engine:
+            return
+        selected = {item.data(Qt.ItemDataRole.UserRole) for item in ctrl.panel.template_list.selectedItems()}
+        ctrl.pause()
+        for index, sample in enumerate(ctrl.engine.templates):
+            sample['enabled'] = not selected_only or index in selected
+        self.update_tracking_controls()
+
+    def remove_tracking_templates(self):
+        ctrl = self.tracking_controller
+        if not ctrl.engine:
+            return
+        selected = {item.data(Qt.ItemDataRole.UserRole) for item in ctrl.panel.template_list.selectedItems()}
+        if not selected:
+            return
+        ctrl.pause()
+        active = ctrl.engine.templates[ctrl.engine.active_template]
+        marked = ctrl.engine.marked_box(ctrl.session.width, ctrl.session.height)
+        ctrl.engine.templates = [sample for index, sample in enumerate(ctrl.engine.templates) if index not in selected]
+        if not ctrl.engine.templates:
+            ctrl.engine = None
+            ctrl.template_ready = False
+            ctrl.template_box = None
+        else:
+            ctrl.engine.active_template = next((i for i, sample in enumerate(ctrl.engine.templates) if sample is active), min(ctrl.engine.active_template, len(ctrl.engine.templates)-1))
+            ctrl.engine.correct_position(marked['x'], marked['y'], ctrl.engine.predictor.frame)
+            ctrl.template_box = dict(ctrl.engine.box)
+        ctrl.status('Selected templates removed; annotation points retained.')
+
+    def show_tracking_match(self, match):
+        self._tracking_last_match = match
+        panel = self.tracking_controller.panel
+        for label, name, value, limit in ((panel.score_value, 'Score', match.best_score if match else None, panel.threshold.value()), (panel.margin_value, 'Margin', match.margin if match else None, panel.margin.value())):
+            label.setText(f'{name}: {value*100:.1f}%' if value is not None else f'{name}: -')
+            label.setStyleSheet('color: #18843b;' if value is not None and value*100 >= limit else 'color: #d33838;' if value is not None else '')
+            label.setToolTip(f'{name} >= {limit:g}%. Both Score and Margin must pass. Values describe the last attempted match.')
+
+    def tracking_yolo_launch_spec(self):
+        for proc in self.findChildren(QProcess):
+            if proc.property("detection_job") and (proc.property("launch_pending") or proc.state() != QProcess.ProcessState.NotRunning):
+                self.tracking_controller.status("YOLO assist unavailable during full-video detection; fixed boxes retained.")
+                return None
+        model = resolve_config_path(self.detect_model_edit.text().strip(), DEFAULT_MODEL_PATH)
+        if not model.is_file():
+            self.tracking_controller.status("Choose an existing model in Detection before using YOLO assist; fixed boxes retained.")
+            return None
+        try:
+            program, prefix = self.detection_worker_command()
+        except Exception as exc:
+            self.tracking_controller.status(f"YOLO assist unavailable: {exc}")
+            return None
+        args = [*prefix, "--roi-server", "--model", str(model), "--device", self.detect_device_combo.currentText()]
+        if self.detect_half_check.isChecked():
+            args.append("--half")
+        return program, tuple(args), "1" if self.gpu_tf32_check.isChecked() else "0"
+
+    def confirm_tracking_id(self) -> int | None:
+        panel = self.tracking_controller.panel
+        text = panel.track_id.text().strip()
+        if not text.isdecimal():
+            self.tracking_controller.status("Enter a non-negative integer Track ID.")
+            return None
+        track_id = int(text)
+        if track_id > 9007199254740991:
+            self.tracking_controller.status("Track ID exceeds the exact integer range supported by the annotation data.")
+            return None
+        signature = (id(self.session), int(self._annotation_revision), track_id)
+        if self._tracking_approved_id != signature and track_id in self.session.track_index:
+            answer = QMessageBox.question(self, "Existing Track ID",
+                f"Track ID {track_id} already exists.\n\nContinue tracking this ID? "
+                "Manual corrections replace its boxes on overlapping frames. Auto pauses before existing positions unless Overwrite is enabled. "
+                "One Undo restores the previous boxes.\n\nChoose No to clear the ID field and enter another ID.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                panel.track_id.clear()
+                return None
+        self._tracking_approved_id = signature
+        self.tracking_controller.status(f"Track ID {track_id} ready.")
+        return track_id
+
+    def tracking_settings(self):
+        from tracking.tracking_models import TrackingSettings
+        panel = self.tracking_controller.panel
+        return TrackingSettings(search_mode=panel.search_mode.currentText(), threshold=panel.threshold.value()/100,
+            margin=panel.margin.value()/100, evolution=panel.evolution.value()/100, tether=panel.tether.value()/100,
+            stop=panel.stop_mode.currentText(), weights=tuple(edit.value()/100 for edit in panel.weights),
+            rotation_range=panel.rotation_range.value() if panel.rotation_search.isChecked() else 0.,
+            scale_range=panel.scale_range.value()/100 if panel.scale_search.isChecked() else 0.,
+            mark_offset=(panel.offset_x.value(), panel.offset_y.value()),
+            prefetch=panel.prefetch.isChecked(),match_workers=panel.match_workers.value())
+
+    def update_tracking_controls(self) -> None:
+        if not hasattr(self, "tracking_controller"):
+            return
+        ctrl = self.tracking_controller
+        panel = ctrl.panel
+        if ctrl.buffer is None and hasattr(self,'_tracking_delete_dialog') and self._tracking_delete_dialog.isVisible():
+            self._tracking_delete_dialog.reject()
+        panel.keyframe.setChecked(ctrl.armed)
+        panel.auto_start.setChecked(ctrl.running or (ctrl.engine is None and ctrl.manual_active))
+        panel.auto_start.setText('Pause' if ctrl.running or (ctrl.engine is None and ctrl.manual_active) else 'Resume Auto' if ctrl.engine and ctrl.auto_paused else 'Run Auto' if ctrl.engine else 'Start')
+        corner = panel.subtabs.cornerWidget()
+        margins = corner.layout().contentsMargins()
+        for button in (panel.cancel, panel.finish, panel.auto_start):
+            button.setFixedWidth(max(button.property("compactWidth"), button.fontMetrics().horizontalAdvance(button.text()) + 8))
+        width = sum(button.width() for button in (panel.cancel, panel.finish, panel.auto_start)) + 2 * max(0, corner.layout().spacing()) + margins.left() + margins.right()
+        if corner.minimumWidth() != width:
+            corner.setMinimumWidth(width)
+            corner.adjustSize()
+            panel.subtabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
+            corner.show()
+        camera = ctrl.camera_anchor is not None
+        panel.target_label.setText("Target:" if camera else "Track ID:")
+        panel.confirm_id.setText("Correct" if camera else "Use ID")
+        panel.confirm_id.setEnabled(camera or ctrl.buffer is None)
+        panel.assist.setEnabled(not camera)
+        if hasattr(self, 'camera_track_anchor_btn'):
+            for widget in (self.camera_track_anchor_btn, self.camera_anchor_count_combo, self.camera_active_anchor_combo,
+                           self.camera_motion_add_frame_btn, self.camera_motion_clear_frame_btn, self.camera_motion_clear_all_btn, self.camera_motion_auto_btn, self.camera_motion_table):
+                widget.setEnabled(not camera)
+        panel.cancel.setEnabled(ctrl.buffer is not None)
+        panel.finish.setEnabled(ctrl.buffer is not None)
+        panel.edit_template.setEnabled(bool(ctrl.template_box) and not ctrl.running)
+        panel.edit_search.setEnabled(bool(ctrl.template_box) and not ctrl.running)
+        panel.mark_offset.setEnabled(bool(ctrl.engine) and not ctrl.running)
+        samples = ctrl.engine.templates if ctrl.engine else []
+        signature = (ctrl.engine_token, tuple((sample['frame'], sample['original'].shape, sample.get('enabled', True)) for sample in samples))
+        if signature != getattr(panel, '_template_signature', None):
+            selected_frames = {item.text().split(' / ')[0] for item in panel.template_list.selectedItems()}
+            panel.template_list.blockSignals(True)
+            panel.template_list.clear()
+            for index, sample in enumerate(samples):
+                rgb = cv2.cvtColor(sample['original'], cv2.COLOR_BGR2RGB)
+                icon = QIcon(QPixmap.fromImage(QImage(rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888).copy()))
+                item = QListWidgetItem(icon, f"F{sample['frame']} / {rgb.shape[1]} x {rgb.shape[0]}")
+                item.setData(Qt.ItemDataRole.UserRole, index)
+                item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                item.setCheckState(Qt.CheckState.Checked if sample.get('enabled', True) else Qt.CheckState.Unchecked)
+                panel.template_list.addItem(item)
+                item.setSelected(item.text().split(' / ')[0] in selected_frames)
+            if samples and not panel.template_list.selectedItems():
+                panel.template_list.setCurrentRow(ctrl.engine.active_template)
+            elif panel.template_list.selectedItems():
+                panel.template_list.setCurrentItem(panel.template_list.selectedItems()[0], QItemSelectionModel.SelectionFlag.NoUpdate)
+            panel.template_list.blockSignals(False)
+            panel._template_signature = signature
+            self.preview_tracking_template()
+        if ctrl.engine:
+            offset = samples[ctrl.engine.active_template]['offset']
+            for edit, value in ((panel.offset_x, offset[0]), (panel.offset_y, offset[1])):
+                edit.blockSignals(True)
+                edit.setValue(value)
+                edit.blockSignals(False)
+        preview = ctrl.curve_preview
+        tp = self.trajectory_panel
+        for widget in (panel.curve_mode, tp.fill_gaps, tp.pick_segment):
+            widget.setEnabled(preview is None)
+        for widget in (panel.curve_start,panel.curve_end,panel.curve_from_current,panel.curve_to_current):
+            widget.setEnabled(preview is None or tp.tool.currentText()!='Edit')
+        panel.edit_curve.setEnabled(preview is None or tp.tool.currentText() != 'Edit')
+        panel.edit_curve.setToolTip('Start a preview, then edit handles or draw on the image. Smooth, Redistribute and Transform preview parameter changes automatically. Apply commits the preview as one History step; Ctrl+Z first undoes individual preview edits.')
+        for widget in (panel.add_anchor, panel.remove_anchor, panel.discard_curve, panel.anchors, tp.kind, tp.lock, tp.mapping):
+            widget.setEnabled(preview is not None)
+        panel.apply_curve.setEnabled(preview is not None and not ctrl.curve_busy)
+        panel.anchors.blockSignals(True)
+        panel.anchors.clear()
+        if preview:
+            for frame in sorted(preview.anchors):
+                panel.anchors.addItem(f"F{frame}", frame)
+            panel.anchors.setCurrentIndex(panel.anchors.findData(preview.selected))
+            for widget, value in ((tp.kind, preview.anchors[preview.selected]['kind']), (tp.lock, preview.anchors[preview.selected]['locked'])):
+                widget.blockSignals(True)
+                widget.setChecked(value) if widget is tp.lock else widget.setCurrentText(value)
+                widget.blockSignals(False)
+        panel.anchors.blockSignals(False)
+        self.update_tracking_timeline()
+        self.command_mode_tabs.updateGeometry()
+        panel.subtabs.updateGeometry()
+
+    def tracking_anchor_selected(self, index):
+        ctrl = self.tracking_controller
+        if ctrl.curve_preview is not None and index >= 0:
+            ctrl.curve_preview.selected = int(ctrl.panel.anchors.itemData(index))
+            self.update_tracking_controls()
+            self.canvas.update()
+
+    def confirm_tracking_overwrite(self, frame):
+        ctrl = self.tracking_controller
+        track_id = f"Camera Anchor {ctrl.camera_anchor+1}" if ctrl.camera_anchor is not None else ctrl.buffer.track_id
+        return QMessageBox.question(self, "Overwrite existing positions",
+            f"Track ID {track_id} already has a position at frame {frame}.\n\nAllow this Auto run to replace existing positions? Pausing ends this permission. Other IDs are unaffected; Undo restores previous positions.\n\nEnable Overwrite to allow this without asking on future runs.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+    def tracking_box_mode_changed(self, kind: str, checked: bool) -> None:
+        ctrl = self.tracking_controller
+        if checked:
+            ctrl.pause()
+            ctrl.armed = False
+            ctrl.panel.mark_offset.setChecked(False)
+            other = ctrl.panel.edit_search if kind == "template" else ctrl.panel.edit_template
+            other.setChecked(False)
+        self.tracking_input.cancel_drag()
+        self.canvas.update()
+
+    def reset_tracking_canvas_tools(self):
+        panel = self.tracking_controller.panel
+        for widget in (panel.mark_offset, panel.edit_template, panel.edit_search):
+            widget.setChecked(False)
+
+    def tracking_point_tool_changed(self, selected, checked):
+        if checked:
+            ctrl = self.tracking_controller
+            ctrl.pause()
+            ctrl.armed = False
+            for widget in (ctrl.panel.mark_offset, ctrl.panel.edit_template, ctrl.panel.edit_search):
+                if widget is not selected:
+                    widget.setChecked(False)
+            self.update_tracking_controls()
+
+    def tracking_guided_changed(self, checked: bool) -> None:
+        ctrl = self.tracking_controller
+        ctrl.pause()
+        if checked:
+            ctrl.panel.edit_template.setChecked(False)
+            ctrl.panel.edit_search.setChecked(False)
+        if checked:
+            ctrl.panel.search_mode.setCurrentText("Cursor")
+        elif ctrl.panel.search_mode.currentText() == "Cursor":
+            ctrl.panel.search_mode.setCurrentText("Predict")
+
+    def tracking_search_mode_changed(self, text: str) -> None:
+        ctrl = self.tracking_controller
+        ctrl.pause()
+        ctrl.panel.guided.blockSignals(True)
+        ctrl.panel.guided.setChecked(text == "Cursor")
+        ctrl.panel.guided.blockSignals(False)
+        if text == "Cursor":
+            ctrl.panel.edit_template.setChecked(False)
+            ctrl.panel.edit_search.setChecked(False)
+
+    def tracking_subtab_changed(self, index: int) -> None:
+        ctrl = self.tracking_controller
+        ctrl.pause()
+        ctrl.armed = False
+        ctrl.manual_active = False
+        self.tracking_input.cancel_drag()
+        self.update_tracking_controls()
+
+    def tracking_trails(self) -> list[dict[str, Any]]:
+        ctrl = self.tracking_controller
+        if ctrl.buffer is None or not self.trail_before_check.isChecked():
+            return []
+        frame = self.current_frame
+        buffer = ctrl.buffer
+        simple = self.before_trail_simple_check.isChecked()
+        limit = self.trail_frame_limit("before")
+        first = buffer.first_frame if buffer.first_frame is not None else frame
+        last = buffer.last_frame if buffer.last_frame is not None else frame
+        start = first if simple or limit is None else max(first, frame - limit - 2)
+        end = last if simple else frame
+        points = []
+        frames = sorted(buffer.original.keys() | buffer.rows.keys()) if simple or limit is None else range(start, end + 1)
+        for f in frames:
+            if not start <= f <= end or f in buffer.deleted:
+                continue
+            row = buffer.rows.get(f) or (buffer.original[f][0] if f in buffer.original else None)
+            if row and math.isfinite(safe_float(row.get("x"))) and math.isfinite(safe_float(row.get("y"))):
+                points.append((f, float(row["x"]), float(row["y"])))
+        groups, smoothed, _frames = self.smoothed_trail_group_cache(points)
+        style = self.before_style_edit.currentText() if isinstance(self.before_style_edit, QComboBox) else self.before_style_edit.text()
+        if simple:
+            color = self.color_tuple(self.before_start_color) if self.before_apply_color_all_check.isChecked() else self.id_rgb(buffer.track_id)
+            return [dict(track_id=buffer.track_id, points=[(x, y) for _f, x, y in group],
+                style=style, alpha=self.before_start_alpha_spin.value(), thickness=self.before_start_width_spin.value(), color=color)
+                for group in groups if len(group) > 1]
+        trails = []
+        self.append_dynamic_trails_from_segment_table(trails, self.trail_segment_table_from_smoothed_groups(smoothed),
+            entity_key=buffer.track_id, frame_id=frame, mode="before", frame_limit=limit,
+            first_frame=first, last_frame=last, start_alpha=self.before_start_alpha_spin.value(),
+            end_alpha=self.before_end_alpha_spin.value(), start_width=self.before_start_width_spin.value(),
+            end_width=self.before_end_width_spin.value(), style=style,
+            color_fn=lambda ratio: self.interpolated_trail_color(buffer.track_id, ratio, 1, "before"))
+        return trails
 
     def _build_profiler_panel(self) -> QWidget:
         panel = QWidget()
@@ -11845,7 +14157,7 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(shared)
         layout.addSpacing(12)
-        self.edit_tabs = QTabWidget()
+        self.edit_tabs = ContentSizedTabs()
         self.edit_tabs.setMaximumHeight(160)
         self.edit_tabs.currentChanged.connect(self.edit_page_changed)
         layout.addWidget(self.edit_tabs)
@@ -12059,6 +14371,45 @@ class MainWindow(QMainWindow):
         sl.addWidget(self.swap_field_edits["end"]["b"], 2, 3)
         sl.addWidget(self.use_swap_b_btn, 2, 4)
         self.edit_tabs.addTab(swap, "Swap")
+        self.trajectory_panel = self._build_trajectory_panel()
+        self.edit_tabs.addTab(self.trajectory_panel, "Trajectory")
+        self.edit_tabs.optional_page = self.trajectory_panel
+
+        # Dedicated Scale page.  It is placed immediately to the left of
+        # Points so calibration controls no longer compete with point-review
+        # controls for horizontal space.
+        scale_page = QWidget()
+        scl = QGridLayout(scale_page)
+        scl.setContentsMargins(4, 3, 4, 3)
+        scl.setHorizontalSpacing(5)
+        scl.setVerticalSpacing(3)
+        self.point_scale_edit = QLineEdit()
+        self.point_scale_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.point_scale_edit.setValidator(QDoubleValidator(0.001, 1000000000.0, 12, self.point_scale_edit))
+        self.point_scale_edit.setReadOnly(True)
+        self.point_scale_edit.textEdited.connect(self.scale_text_edited)
+        self.add_scale_bar_btn = QPushButton("Add bar")
+        self.add_scale_bar_btn.setEnabled(False)
+        self.add_scale_bar_btn.clicked.connect(self.add_scale_bar)
+        self.apply_point_scale_btn = QPushButton("Changes")
+        self.apply_point_scale_btn.setCheckable(True)
+        self.apply_point_scale_btn.clicked.connect(self.apply_point_scale)
+        self.scale_condition_label = QLabel("Condition: —")
+        self.scale_condition_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.scale_metric_status_label = QLabel("Scale metric: —")
+        self.scale_metric_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.scale_need_label = QLabel("Inputs: 0 lines · 0 lengths · 0 angles | Need: add an absolute length")
+        self.scale_need_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        scl.addWidget(QLabel("Scale (px/cm):"), 0, 0, alignment=Qt.AlignRight)
+        scl.addWidget(self.point_scale_edit, 0, 1)
+        scl.addWidget(self.add_scale_bar_btn, 0, 2)
+        scl.addWidget(self.apply_point_scale_btn, 0, 3)
+        scl.addWidget(self.scale_condition_label, 0, 4, 1, 2)
+        scl.addWidget(self.scale_metric_status_label, 1, 0, 1, 6)
+        scl.addWidget(self.scale_need_label, 2, 0, 1, 6)
+        scl.setColumnStretch(5, 1)
+        self.scale_tab_widget = scale_page
+        self.edit_tabs.addTab(scale_page, "Scale")
 
         points = QWidget()
         pl = QGridLayout(points)
@@ -12097,37 +14448,23 @@ class MainWindow(QMainWindow):
         self.victim_point_btn.clicked.connect(
             lambda: self.handle_identity_point("victim_id_at_capture")
         )
-        self.point_scale_edit = SimpleFloatEdit()
-        self.point_scale_edit.setRange(0.001, 1000000000.0)
-        self.point_scale_edit.setDecimals(14)
-        self.point_scale_edit.setDisplayDecimals(3)
-        self.point_scale_edit.setAutoMinimumWidth(False)
-        if float(self.session.scale_px_per_cm or 0.0) > 0:
-            self.point_scale_edit.setValue(float(self.session.scale_px_per_cm))
-        else:
-            self.point_scale_edit.setText("")
-        self.apply_point_scale_btn = QPushButton("Apply scale")
-        self.apply_point_scale_btn.clicked.connect(self.apply_point_scale)
         pl.addWidget(self.goto_point_check, 0, 0)
         pl.addWidget(self.set_point_check, 0, 1)
         pl.addWidget(QLabel("Sync Boutlist:"), 0, 2, alignment=Qt.AlignRight)
         pl.addWidget(self.sync_points_from_boutlist_btn, 0, 3)
         pl.addWidget(self.sync_points_to_boutlist_btn, 0, 4)
-        pl.addWidget(self.captor_point_btn, 0, 5)
         pl.addWidget(self.set_start_btn, 1, 0)
         pl.addWidget(self.set_end_btn, 1, 1)
         pl.addWidget(self.capture_btn, 1, 2)
         pl.addWidget(self.hive_btn, 1, 3, 1, 2)
-        pl.addWidget(self.victim_point_btn, 1, 5)
-        pl.addWidget(QLabel("Scale (px/cm): "), 2, 0, alignment=Qt.AlignRight)
-        pl.addWidget(self.point_scale_edit, 2, 1)
-        pl.addWidget(self.apply_point_scale_btn, 2, 2)
+        pl.addWidget(self.captor_point_btn, 2, 0)
+        pl.addWidget(self.victim_point_btn, 2, 1)
         self.review_notes_edit = QLineEdit()
         self.review_notes_edit.setPlaceholderText("Optional review notes")
         self.review_notes_edit.editingFinished.connect(self.commit_review_notes)
-        pl.addWidget(QLabel("Notes:"), 2, 3, alignment=Qt.AlignRight)
-        pl.addWidget(self.review_notes_edit, 2, 4, 1, 2)
-        pl.setColumnStretch(4, 1)
+        pl.addWidget(QLabel("Notes:"), 2, 2, alignment=Qt.AlignRight)
+        pl.addWidget(self.review_notes_edit, 2, 3, 1, 2)
+        pl.setColumnStretch(5, 1)
         ordinary_width = max(
             button.sizeHint().width()
             for button in (
@@ -12136,14 +14473,13 @@ class MainWindow(QMainWindow):
                 self.capture_btn,
                 self.captor_point_btn,
                 self.victim_point_btn,
-                self.apply_point_scale_btn,
             )
         )
         sync_width = max(1, int(round(ordinary_width * 0.6)))
         self.sync_points_from_boutlist_btn.setFixedWidth(sync_width)
         self.sync_points_to_boutlist_btn.setFixedWidth(sync_width)
         self.hive_btn.setFixedWidth(max(1, int(round(ordinary_width * 1.3))))
-        self.point_scale_edit.setFixedWidth(ordinary_width)
+        self.point_scale_edit.setMinimumWidth(max(95, ordinary_width))
         self.points_tab_widget = points
         self.update_point_buttons()
         self.edit_tabs.addTab(points, "Points")
@@ -12456,8 +14792,14 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(QLabel("Number of anchors:"), 2, 0, 1, 2, alignment=Qt.AlignCenter)
         layout.addWidget(self.camera_anchor_count_combo, 2, 2)
-        self.camera_motion_model_label = QLabel("Mode: translation")
-        layout.addWidget(self.camera_motion_model_label, 2, 3, 1, 4)
+        self.camera_motion_model_label = QLabel("Translation")
+        self.camera_motion_model_label.setMinimumWidth(0)
+        self.camera_motion_model_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        layout.addWidget(self.camera_motion_model_label, 2, 3, 1, 2)
+        self.camera_track_anchor_btn = QPushButton("Track anchor")
+        self.camera_track_anchor_btn.setToolTip("Track the selected background anchor in Tracking > Track Motion. Preview first; Finish creates one Camera undo entry.")
+        self.camera_track_anchor_btn.clicked.connect(self.start_camera_anchor_tracking)
+        layout.addWidget(self.camera_track_anchor_btn, 2, 5, 1, 2)
 
         self.camera_motion_table = QTableWidget(0, 0)
         configure_table_headers(self.camera_motion_table, enable_sort=False)
@@ -12969,14 +15311,22 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Updated boutlist: {path.name}")
 
     def current_point_boutlist_fields(self) -> dict[str, Any]:
-        scale = self.current_point_scale_value()
+        scale = calibration_mean_scale(
+            getattr(self.session, "scale_calibration", None),
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+        scale_payload = calibration_to_json_value(
+            getattr(self.session, "scale_calibration", None),
+            scale,
+        )
         fields = {
             "analysis_start_frame": self.session.working_analysis_start_frame,
             "analysis_end_frame": self.session.working_analysis_end_frame,
             "capture_frame": self.session.working_capture_frame,
             "nest_x_px": safe_int(self.session.working_hive_x_px, None),
             "nest_y_px": safe_int(self.session.working_hive_y_px, None),
-            "scale_px_per_cm": scale,
+            "scale_px_per_cm": round(float(scale), 6) if math.isfinite(scale) and scale > 0 else None,
+            "scale_calibration": compact_scale_json(scale_payload) if scale_payload is not None else None,
             "victim_id_at_capture": None,
             "captor_id_at_capture": None,
             "left_censored": False,
@@ -12994,34 +15344,1367 @@ class MainWindow(QMainWindow):
         fields.update(dict(getattr(self.session, "working_info_points", {}) or {}))
         return fields
 
-    def current_point_scale_value(self) -> float | None:
-        editor = getattr(self, "point_scale_edit", None)
-        value = safe_float(editor.text(), math.nan) if editor is not None else safe_float(self.session.scale_px_per_cm, math.nan)
-        if not math.isfinite(value) or value <= 0:
-            return None
-        return round(float(value), 3)
+    def current_committed_scale_calibration(self) -> Any:
+        return normalize_calibration(
+            getattr(self.session, "scale_calibration", None),
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
 
-    def commit_point_scale_editor(self, *, note: str) -> bool:
-        scale = self.current_point_scale_value()
-        if scale is None:
+    def scale_calibration_page_visible(self) -> bool:
+        if self.camera_page_active():
+            return True
+        if not (
+            hasattr(self, "command_mode_tabs")
+            and hasattr(self, "edit_tab_widget")
+            and self.command_mode_tabs.currentWidget() is self.edit_tab_widget
+            and hasattr(self, "edit_tabs")
+        ):
             return False
-        self.point_scale_edit.setValue(scale)
-        old_scale = safe_float(self.session.scale_px_per_cm, math.nan)
-        if math.isfinite(old_scale) and math.isclose(old_scale, scale, rel_tol=0.0, abs_tol=0.0005):
+        return bool(
+            hasattr(self, "scale_tab_widget")
+            and self.edit_tabs.currentWidget() is self.scale_tab_widget
+        )
+
+    def current_scale_storage_space(self) -> str:
+        return "camera_canvas" if self.camera_expanded_canvas_enabled() else "source"
+
+    def scale_space_point_from_source(
+        self,
+        x: float,
+        y: float,
+        *,
+        space: str | None = None,
+        frame_id: int | None = None,
+    ) -> tuple[float, float] | None:
+        target_space = str(space or self.scale_pending_space or "source")
+        if target_space == "camera_canvas":
+            if self.camera_expanded_canvas_enabled():
+                return self.source_point_to_camera_canvas(float(x), float(y), frame_id)
+            # A saved stable-canvas calibration can still be edited after the
+            # camera transform has temporarily been disabled.  With no active
+            # mapping there is no defensible conversion, so leave it untouched.
+            return None
+        return float(x), float(y)
+
+    def scale_space_point_to_display(
+        self,
+        x: float,
+        y: float,
+        *,
+        space: str,
+        frame_id: int | None = None,
+    ) -> tuple[float, float] | None:
+        source_space = str(space or "source")
+        if source_space == "camera_canvas":
+            if self.camera_expanded_canvas_enabled():
+                return float(x), float(y)
+            return self.camera_canvas_point_to_source(float(x), float(y), frame_id)
+        if self.camera_expanded_canvas_enabled():
+            return self.source_point_to_camera_canvas(float(x), float(y), frame_id)
+        return float(x), float(y)
+
+    def scale_pending_calibration(self) -> Any:
+        fallback = calibration_mean_scale(
+            self.scale_edit_baseline,
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+        if self.scale_pending_bars or self.scale_pending_constraints:
+            cache_key = compact_scale_json({
+                "lines": self.scale_pending_bars,
+                "constraints": self.scale_pending_constraints,
+                "space": self.scale_pending_space,
+                "fallback": round(float(fallback), 12) if math.isfinite(fallback) else None,
+            })
+            if cache_key == self._scale_pending_cache_key:
+                return self._scale_pending_cache_value
+            calibration = derive_calibration(
+                self.scale_pending_bars,
+                fallback,
+                coordinate_space=self.scale_pending_space,
+                constraints=self.scale_pending_constraints,
+            )
+            self._scale_pending_cache_key = cache_key
+            self._scale_pending_cache_value = calibration
+            return calibration
+        if self.scale_text_user_dirty and hasattr(self, "point_scale_edit"):
+            value = safe_float(self.point_scale_edit.text(), math.nan)
+            if math.isfinite(value) and value > 0:
+                return float(value)
+        return normalize_calibration(self.scale_edit_baseline, fallback)
+
+    def scale_interactive_preview_calibration(self) -> Any:
+        """Cheap uniform approximation used only while a ruler point is moving."""
+        samples: list[float] = []
+        for line in self.scale_pending_bars:
+            fitted = fit_bar(line)
+            mean = safe_float((fitted or {}).get("mean_px_per_cm"), math.nan)
+            if math.isfinite(mean) and mean > 0:
+                samples.append(float(mean))
+        if samples:
+            return float(np.mean(np.asarray(samples, dtype=float)))
+        return calibration_mean_scale(
+            self.scale_edit_baseline,
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+
+    def refresh_scale_drag_preview(self) -> None:
+        if self._scale_drag_active:
+            self.refresh_metric_grid_overlay(preview=True)
+
+    def refresh_scale_drag_full(self) -> None:
+        if not self._scale_drag_active:
+            return
+        calibration = self.scale_pending_calibration()
+        self.set_scale_field_text(calibration)
+        self.refresh_scale_bar_overlay()
+
+    def set_scale_field_text(self, calibration: Any) -> None:
+        if not hasattr(self, "point_scale_edit"):
+            return
+        text = calibration_display_text(calibration)
+        self.point_scale_edit.blockSignals(True)
+        self.point_scale_edit.setText(text)
+        self.point_scale_edit.blockSignals(False)
+
+    def scale_text_edited(self, _text: str) -> None:
+        if self.scale_edit_active:
+            self.scale_text_user_dirty = True
+
+    def update_scale_status_labels(self) -> None:
+        if not hasattr(self, "scale_metric_status_label"):
+            return
+        calibration = self.scale_pending_calibration() if self.scale_edit_active else self.current_committed_scale_calibration()
+        diag = calibration_diagnostics(calibration)
+        typ = calibration_type(calibration)
+        absolute = bool(diag.get("absolute_scale", False) or isinstance(calibration, (float, int)))
+        ar = safe_int(diag.get("affine_rank"), 0) or 0
+        hr = safe_int(diag.get("homography_rank"), 0) or 0
+        one_d = "2/2 ✓" if typ == "projective_1d" else ("1/2" if absolute and ar < 2 else "—")
+        metric = (
+            f"Scale metric: Abs {'✓' if absolute else '✗'} | 1D proj. {one_d} | "
+            f"Affine {ar}/3{' ✓' if ar >= 3 else ''} | "
+            f"Homography {hr}/5{' ✓' if hr >= 5 else ''} | Selected: {typ}"
+        )
+        self.scale_metric_status_label.setText(metric)
+        n_lines = safe_int(diag.get("line_count"), 0) or 0
+        n_lengths = safe_int(diag.get("length_count"), 0) or 0
+        n_angles = safe_int(diag.get("angle_count"), 0) or 0
+        condition = str(diag.get("condition", "—") or "—")
+        self.scale_condition_label.setText(f"Condition: {condition}")
+        if not absolute:
+            need = "add an absolute segment length"
+        elif typ == "projective_1d":
+            need = "none for current 1D approximation; full 2D is optional"
+        elif typ in {"uniform", "local_field"} and ar < 3:
+            extra = f"full affine: +{3-ar} independent constraint"
+            if ar >= 1:
+                extra += " (another direction length or a real angle)"
+            need = f"none for current approximation; {extra}"
+        elif typ == "affine" and hr < 5:
+            need = f"none for current affine model; homography: +{5-hr} independent projective constraint (optional)"
+        elif condition in {"Poor", "Degenerate"}:
+            need = "none required; adding another direction/position would improve numerical conditioning"
+        else:
+            need = "none; metric definition complete"
+        self.scale_need_label.setText(
+            f"Inputs: {n_lines} lines · {n_lengths} lengths · {n_angles} angles | Need: {need}"
+        )
+        details = [
+            f"Selected model: {typ}",
+            f"Lines: {n_lines}",
+            f"Metric lengths: {n_lengths}",
+            f"Angle constraints: {n_angles}",
+            f"Affine metric rank: {ar}/3",
+            f"Homography metric rank: {hr}/5",
+            f"Condition: {condition}",
+        ]
+        if math.isfinite(safe_float(diag.get("condition_number"), math.nan)):
+            details.append(f"Condition number: {safe_float(diag.get('condition_number')):.4g}")
+        if math.isfinite(safe_float(diag.get("fit_rms_cm"), math.nan)):
+            details.append(f"Fit RMS: {safe_float(diag.get('fit_rms_cm')):.4g} cm")
+        if math.isfinite(safe_float(diag.get("max_abs_length_error_cm"), math.nan)):
+            details.append(f"Max length residual: {safe_float(diag.get('max_abs_length_error_cm')):.4g} cm")
+        if math.isfinite(safe_float(diag.get("angle_rms_deg"), math.nan)):
+            details.append(f"Angle RMS: {safe_float(diag.get('angle_rms_deg')):.4g}°")
+        cv_mean = safe_float(diag.get("cv_length_error_pct"), math.nan)
+        cv_max = safe_float(diag.get("cv_max_length_error_pct"), math.nan)
+        details.append(f"CV length error: {cv_mean:.3g}%" if math.isfinite(cv_mean) else "CV length error: N/A")
+        if math.isfinite(cv_max):
+            details.append(f"Max CV length error: {cv_max:.3g}%")
+        details.append("Fit/CV diagnostics are review aids only; analysis treats entered calibration data as authoritative.")
+        tip = "\n".join(details)
+        self.scale_condition_label.setToolTip(tip)
+        self.scale_metric_status_label.setToolTip(tip)
+        self.scale_need_label.setToolTip(tip)
+
+    def begin_scale_edit(self) -> None:
+        if self.scale_edit_active:
+            return
+        baseline = calibration_to_json_value(
+            self.current_committed_scale_calibration(),
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+        self.scale_edit_baseline = copy.deepcopy(baseline)
+        self.scale_pending_bars = calibration_lines(baseline)
+        self.scale_pending_constraints = calibration_constraints(baseline)
+        if isinstance(baseline, dict):
+            self.scale_pending_space = str(baseline.get("space", "source") or "source")
+        else:
+            self.scale_pending_space = self.current_scale_storage_space()
+        self.scale_selected_point = None
+        self.scale_selected_lines = []
+        self.scale_text_user_dirty = False
+        self.scale_edit_active = True
+        self.close_scale_segment_editor()
+        if hasattr(self, "point_scale_edit"):
+            self.point_scale_edit.setReadOnly(False)
+            self.set_scale_field_text(baseline)
+            self.point_scale_edit.setFocus()
+            self.point_scale_edit.selectAll()
+        if hasattr(self, "apply_point_scale_btn"):
+            self.apply_point_scale_btn.blockSignals(True)
+            self.apply_point_scale_btn.setChecked(True)
+            self.apply_point_scale_btn.setText("Apply")
+            self.apply_point_scale_btn.blockSignals(False)
+        if hasattr(self, "add_scale_bar_btn"):
+            self.add_scale_bar_btn.setEnabled(True)
+        self.refresh_scale_bar_overlay()
+        self.update_scale_status_labels()
+        self.statusBar().showMessage("Scale calibration edit mode: Apply commits all changes as one History operation.")
+
+    def finish_scale_edit_ui(self) -> None:
+        self.close_scale_segment_editor()
+        self.scale_edit_active = False
+        self.scale_edit_baseline = None
+        self.scale_pending_bars = []
+        self.scale_pending_constraints = []
+        self.scale_selected_point = None
+        self.scale_selected_lines = []
+        self.scale_text_user_dirty = False
+        self.close_scale_angle_editor()
+        if hasattr(self, "point_scale_edit"):
+            self.point_scale_edit.setReadOnly(True)
+            self.set_scale_field_text(self.current_committed_scale_calibration())
+        if hasattr(self, "apply_point_scale_btn"):
+            self.apply_point_scale_btn.blockSignals(True)
+            self.apply_point_scale_btn.setChecked(False)
+            self.apply_point_scale_btn.setText("Changes")
+            self.apply_point_scale_btn.blockSignals(False)
+        if hasattr(self, "add_scale_bar_btn"):
+            self.add_scale_bar_btn.setEnabled(False)
+        self.refresh_scale_bar_overlay()
+        self.update_scale_status_labels()
+
+    def cancel_scale_edit(self) -> None:
+        if not self.scale_edit_active:
+            return
+        self.finish_scale_edit_ui()
+        self.statusBar().showMessage("Scale calibration changes cancelled.", 4000)
+
+    def apply_scale_edit(self) -> bool:
+        if not self.scale_edit_active:
             return False
-        if not self.prepare_for_annotation_edit():
+        if self.scale_text_user_dirty:
+            value = safe_float(self.point_scale_edit.text(), math.nan)
+            if not math.isfinite(value) or value <= 0:
+                QMessageBox.warning(
+                    self,
+                    "Invalid scale",
+                    "Scale must be a positive number in pixels per centimetre. "
+                    "A variable Scale range cannot be edited directly; edit its scale bar instead.",
+                )
+                return False
+            if self.scale_pending_bars or self.scale_pending_constraints:
+                answer = QMessageBox.question(
+                    self,
+                    "Replace scale calibration?",
+                    "Setting a single numeric Scale will remove all Scale lines and real-angle constraints. Continue?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    self.set_scale_field_text(self.scale_pending_calibration())
+                    self.scale_text_user_dirty = False
+                    return False
+                self.scale_pending_bars = []
+                self.scale_pending_constraints = []
+                self.scale_selected_point = None
+                self.scale_selected_lines = []
+            calibration: Any = float(value)
+        else:
+            calibration = self.scale_pending_calibration()
+        calibration = normalize_calibration(
+            calibration,
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+        mean = calibration_mean_scale(calibration, math.nan)
+        if calibration is None or not math.isfinite(mean) or mean <= 0:
+            QMessageBox.warning(self, "Invalid scale", "The current Scale calibration does not define a valid positive px/cm scale.")
             return False
-        self.session.add_command(EditCommand("set_scale", {"scale_px_per_cm": scale}, note=note))
-        self.after_model_changed(note)
-        self.update_point_buttons()
+        new_payload = calibration_to_json_value(calibration, mean)
+        old_payload = calibration_to_json_value(
+            self.scale_edit_baseline,
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+        if compact_scale_json(new_payload) == compact_scale_json(old_payload):
+            self.finish_scale_edit_ui()
+            self.statusBar().showMessage("Scale calibration unchanged.", 3000)
+            return True
+        command = EditCommand(
+            "set_scale_calibration",
+            {
+                "scale_calibration": new_payload,
+                "scale_px_per_cm": round(float(mean), 12),
+                "scale_type": calibration_type(new_payload),
+                "display": calibration_display_text(new_payload),
+            },
+            note="Scale calibration",
+        )
+        applied = self.confirm_and_apply(
+            command,
+            confirm=False,
+            preview_override=f"Scale calibration: {calibration_display_text(new_payload)} px/cm.",
+        )
+        if applied:
+            self.finish_scale_edit_ui()
+        return bool(applied)
+
+    def next_scale_line_id(self) -> str:
+        used = {str(line.get("id", "")) for line in self.scale_pending_bars}
+        index = 1
+        while f"L{index}" in used:
+            index += 1
+        return f"L{index}"
+
+    @staticmethod
+    def scale_length_map(line: dict[str, Any]) -> dict[int, float]:
+        result: dict[int, float] = {}
+        points = list(line.get("points", []) or [])
+        raw = line.get("lengths_cm", []) or []
+        # Accept legacy dense lists during migration.
+        if raw and not any(isinstance(item, dict) for item in raw):
+            for idx, value in enumerate(raw[: max(0, len(points) - 1)]):
+                cm = safe_float(value, math.nan)
+                if math.isfinite(cm) and cm > 0:
+                    result[idx] = float(cm)
+            return result
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            idx = safe_int(item.get("segment"), None)
+            cm = safe_float(item.get("cm"), math.nan)
+            if idx is not None and 0 <= idx < len(points) - 1 and math.isfinite(cm) and cm > 0:
+                result[int(idx)] = float(cm)
+        return result
+
+    @staticmethod
+    def write_scale_length_map(line: dict[str, Any], values: dict[int, float]) -> None:
+        valid = [
+            {"segment": int(idx), "cm": float(cm)}
+            for idx, cm in sorted(values.items())
+            if math.isfinite(float(cm)) and float(cm) > 0
+        ]
+        if valid:
+            line["lengths_cm"] = valid
+        else:
+            line.pop("lengths_cm", None)
+        line.pop("segments_cm", None)
+        line.pop("fit", None)
+
+    def add_scale_bar(self) -> None:
+        if not self.scale_edit_active:
+            return
+        if not self.scale_pending_bars:
+            self.scale_pending_space = self.current_scale_storage_space()
+        if self.scale_pending_space == "camera_canvas":
+            geometry = self.camera_canvas_geometry()
+            width = float(geometry.get("width", self.session.width or 1)) if geometry else float(self.session.width or 1)
+            height = float(geometry.get("height", self.session.height or 1)) if geometry else float(self.session.height or 1)
+        else:
+            width = float(self.session.width or 1)
+            height = float(self.session.height or 1)
+        cx = width / 2.0
+        top = height / 4.0
+        bottom = top + height / 2.0
+        # New calibration lines intentionally have no default real length.
+        self.scale_pending_bars.append(
+            {"id": self.next_scale_line_id(), "points": [[cx, top], [cx, bottom]]}
+        )
+        self.scale_selected_point = None
+        self.scale_selected_lines = []
+        self.scale_text_user_dirty = False
+        self.set_scale_field_text(self.scale_pending_calibration())
+        self.update_scale_status_labels()
+        self.refresh_scale_bar_overlay()
+
+    def scale_line_point_fractions(self, bar_index: int) -> list[float]:
+        """Return endpoint-chord fractions for every point on one straight line."""
+        if not (0 <= int(bar_index) < len(self.scale_pending_bars)):
+            return []
+        pts = np.asarray(self.scale_pending_bars[int(bar_index)].get("points", []), dtype=float)
+        if pts.ndim != 2 or len(pts) < 2:
+            return []
+        a, b = pts[0], pts[-1]
+        d = b - a
+        denom = float(np.dot(d, d))
+        if denom <= 1e-12:
+            return [0.0 if i == 0 else 1.0 if i == len(pts)-1 else i/max(1,len(pts)-1) for i in range(len(pts))]
+        result = [float(np.dot(p-a, d)/denom) for p in pts]
+        result[0], result[-1] = 0.0, 1.0
+        return result
+
+    def scale_reline_middle_points(self, bar_index: int, fractions: list[float] | None = None) -> None:
+        """Keep all middle points exactly on the endpoint-defined straight line."""
+        if not (0 <= int(bar_index) < len(self.scale_pending_bars)):
+            return
+        line = self.scale_pending_bars[int(bar_index)]
+        points = [list(map(float, p[:2])) for p in list(line.get("points", []) or []) if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if len(points) < 2:
+            return
+        a = np.asarray(points[0], dtype=float); b = np.asarray(points[-1], dtype=float)
+        d = b-a; denom=float(np.dot(d,d))
+        if denom <= 1e-12:
+            return
+        if fractions is None or len(fractions) != len(points):
+            fractions = [float(np.dot(np.asarray(p)-a,d)/denom) for p in points]
+            fractions[0], fractions[-1] = 0.0, 1.0
+        eps = min(1e-5, 0.1/max(2,len(points)))
+        ts=list(map(float,fractions)); ts[0],ts[-1]=0.0,1.0
+        for i in range(1,len(ts)-1):
+            lo=ts[i-1]+eps; hi=1.0-eps*(len(ts)-1-i)
+            ts[i]=min(max(ts[i],lo),hi)
+        for i in range(len(ts)-2,0,-1):
+            lo=eps*i; hi=ts[i+1]-eps
+            ts[i]=min(max(ts[i],lo),hi)
+        line["points"] = [[float((a+t*d)[0]), float((a+t*d)[1])] for t in ts]
+        line.pop("fit", None)
+
+    def scale_project_middle_point(self, bar_index: int, point_index: int, x: float, y: float) -> tuple[float, float] | None:
+        """Project one middle point onto its ruler and keep point order."""
+        if not (0 <= int(bar_index) < len(self.scale_pending_bars)):
+            return None
+        points = [list(map(float,p[:2])) for p in self.scale_pending_bars[int(bar_index)].get("points", [])]
+        if not (0 < int(point_index) < len(points)-1):
+            return float(x), float(y)
+        a=np.asarray(points[0],float); b=np.asarray(points[-1],float); d=b-a
+        denom=float(np.dot(d,d))
+        if denom <= 1e-12:
+            return None
+        target=np.asarray([float(x),float(y)],float)
+        t=float(np.dot(target-a,d)/denom)
+        # Clamp between adjacent points so middle points cannot cross.
+        def frac(p): return float(np.dot(np.asarray(p,float)-a,d)/denom)
+        prev_t=frac(points[point_index-1]); next_t=frac(points[point_index+1])
+        margin=max(1e-6, 0.25/math.sqrt(denom))  # roughly 0.25 image pixel
+        lo=min(prev_t,next_t)+margin; hi=max(prev_t,next_t)-margin
+        if hi < lo:
+            t=0.5*(prev_t+next_t)
+        else:
+            t=min(max(t,lo),hi)
+        q=a+t*d
+        return float(q[0]),float(q[1])
+
+    def move_scale_point_to(self, bar_index: int, point_index: int, x: float, y: float, *, interactive: bool = False) -> bool:
+        """Move an endpoint freely or a middle point along the straight ruler."""
+        if not self.scale_edit_active or not (0 <= int(bar_index) < len(self.scale_pending_bars)):
+            return False
+        line=self.scale_pending_bars[int(bar_index)]
+        points=[list(map(float,p[:2])) for p in list(line.get("points",[]) or [])]
+        if not (0 <= int(point_index) < len(points)):
+            return False
+        if 0 < int(point_index) < len(points)-1:
+            q=self.scale_project_middle_point(int(bar_index),int(point_index),float(x),float(y))
+            if q is None:
+                return False
+            points[int(point_index)] = [float(q[0]),float(q[1])]
+            line["points"] = points
+        else:
+            fractions=self.scale_line_point_fractions(int(bar_index))
+            points[int(point_index)] = [float(x),float(y)]
+            line["points"] = points
+            self.scale_reline_middle_points(int(bar_index), fractions)
+        line.pop("fit",None)
+        self.scale_text_user_dirty=False
+        if interactive:
+            self.refresh_scale_bar_overlay(interactive=True)
+            self._scale_drag_preview_timer.start()
+            self._scale_drag_finalize_timer.start()
+        else:
+            calibration = self.scale_pending_calibration()
+            self.set_scale_field_text(calibration)
+            self.refresh_scale_bar_overlay()
         return True
+
+    def begin_scale_point_drag(self, bar_index: int, point_index: int, source_x: float, source_y: float) -> None:
+        if not self.scale_edit_active:
+            return
+        key=(int(bar_index),int(point_index))
+        self._scale_drag_was_selected = self.scale_selected_point == key
+        self._scale_drag_moved = False
+        self._scale_drag_start_source = (float(source_x),float(source_y))
+        self._scale_drag_active = True
+        self.scale_selected_point = key
+        self.scale_selected_lines = []
+        self.close_scale_angle_editor()
+        self.refresh_scale_bar_overlay()
+
+    def move_scale_point_drag(self, bar_index: int, point_index: int, source_x: float, source_y: float) -> None:
+        if not self.scale_edit_active:
+            return
+        start=getattr(self,"_scale_drag_start_source",(float(source_x),float(source_y)))
+        if math.hypot(float(source_x)-float(start[0]),float(source_y)-float(start[1])) > 0.15:
+            self._scale_drag_moved=True
+        canonical=self.scale_space_point_from_source(float(source_x),float(source_y),space=self.scale_pending_space,frame_id=int(self.current_frame))
+        if canonical is None:
+            return
+        self.move_scale_point_to(
+            int(bar_index), int(point_index), float(canonical[0]), float(canonical[1]), interactive=True
+        )
+
+    def finish_scale_point_drag(self, bar_index: int, point_index: int, source_x: float, source_y: float) -> None:
+        if not self.scale_edit_active:
+            return
+        key=(int(bar_index),int(point_index))
+        moved=bool(getattr(self,"_scale_drag_moved",False))
+        was_selected=bool(getattr(self,"_scale_drag_was_selected",False))
+        if moved:
+            canonical=self.scale_space_point_from_source(float(source_x),float(source_y),space=self.scale_pending_space,frame_id=int(self.current_frame))
+            if canonical is not None:
+                self.move_scale_point_to(
+                    key[0], key[1], float(canonical[0]), float(canonical[1]), interactive=True
+                )
+        self._scale_drag_active = False
+        self._scale_drag_preview_timer.stop()
+        self._scale_drag_finalize_timer.stop()
+        if moved:
+            # Dropping a middle point near either adjacent point is equivalent
+            # to deleting that middle control point.
+            if 0 <= key[0] < len(self.scale_pending_bars):
+                points=list(self.scale_pending_bars[key[0]].get("points",[]) or [])
+                if 0 < key[1] < len(points)-1:
+                    p=np.asarray(points[key[1]],float)
+                    threshold=10.0/max(0.05,float(self.canvas.display_scale()))
+                    if min(float(np.linalg.norm(p-np.asarray(points[key[1]-1],float))),float(np.linalg.norm(p-np.asarray(points[key[1]+1],float)))) <= threshold:
+                        self.scale_selected_point=key
+                        self.scale_delete_selected_point()
+                        return
+        elif was_selected:
+            self.scale_selected_point=None
+            self.refresh_scale_bar_overlay()
+            return
+        self.scale_selected_point=key if 0 <= key[0] < len(self.scale_pending_bars) else None
+        calibration = self.scale_pending_calibration()
+        self.set_scale_field_text(calibration)
+        self.refresh_scale_bar_overlay()
+
+    def nudge_selected_scale_point(self, dx: int, dy: int) -> bool:
+        if not self.scale_edit_active or self.scale_selected_point is None:
+            return False
+        bi,pi=self.scale_selected_point
+        if not (0 <= bi < len(self.scale_pending_bars)):
+            return False
+        pts=list(self.scale_pending_bars[bi].get("points",[]) or [])
+        if not (0 <= pi < len(pts)):
+            return False
+        p=np.asarray(pts[pi],float)
+        if 0 < pi < len(pts)-1:
+            a=np.asarray(pts[0],float); b=np.asarray(pts[-1],float); u=b-a
+            n=float(np.linalg.norm(u))
+            if n <= 1e-12:
+                return False
+            u=u/n
+            key_vec=np.asarray([float(dx),float(dy)],float)
+            dot=float(np.dot(key_vec,u))
+            if abs(dot) < 1e-9:
+                # Arrow nearly perpendicular to the line: use the line
+                # direction that has the largest component along that key.
+                dot=float(u[0] if dx else u[1] if dy else 0.0)
+            if abs(dot) < 1e-9:
+                return True
+            target=p+u*(1.0 if dot>0 else -1.0)
+        else:
+            target=p+np.asarray([float(dx),float(dy)],float)
+        return self.move_scale_point_to(int(bi),int(pi),float(target[0]),float(target[1]))
+
+    @staticmethod
+    def scale_point_segment_projection(
+        point: tuple[float, float],
+        left: tuple[float, float],
+        right: tuple[float, float],
+    ) -> tuple[float, float, float, float]:
+        px, py = float(point[0]), float(point[1])
+        ax, ay = float(left[0]), float(left[1])
+        bx, by = float(right[0]), float(right[1])
+        dx, dy = bx - ax, by - ay
+        denom = dx * dx + dy * dy
+        if denom <= 1.0e-12:
+            return 0.0, ax, ay, math.hypot(px - ax, py - ay)
+        t = ((px - ax) * dx + (py - ay) * dy) / denom
+        t_clamped = max(0.0, min(1.0, t))
+        qx, qy = ax + t_clamped * dx, ay + t_clamped * dy
+        return float(t_clamped), float(qx), float(qy), float(math.hypot(px - qx, py - qy))
+
+    def scale_hit_test(self, x: float, y: float) -> tuple[str, int, int, float, tuple[float, float]] | None:
+        bars = self.scale_pending_bars if self.scale_edit_active else calibration_bars(self.current_committed_scale_calibration())
+        if not bars:
+            return None
+        threshold = 12.0 / max(0.05, float(self.canvas.display_scale()))
+        best_point: tuple[float, int, int] | None = None
+        for bar_index, bar in enumerate(bars):
+            points = list(bar.get("points", []) or [])
+            for point_index, raw in enumerate(points):
+                if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+                    continue
+                dist = math.hypot(float(x) - float(raw[0]), float(y) - float(raw[1]))
+                if dist <= threshold and (best_point is None or dist < best_point[0]):
+                    best_point = (dist, bar_index, point_index)
+        if best_point is not None:
+            _dist, bi, pi = best_point
+            raw = bars[bi]["points"][pi]
+            return "point", bi, pi, 0.0, (float(raw[0]), float(raw[1]))
+        best_segment: tuple[float, int, int, float, tuple[float, float]] | None = None
+        for bar_index, bar in enumerate(bars):
+            points = list(bar.get("points", []) or [])
+            for segment_index in range(max(0, len(points) - 1)):
+                left = (float(points[segment_index][0]), float(points[segment_index][1]))
+                right = (float(points[segment_index + 1][0]), float(points[segment_index + 1][1]))
+                t, qx, qy, dist = self.scale_point_segment_projection((x, y), left, right)
+                if dist <= threshold and (best_segment is None or dist < best_segment[0]):
+                    best_segment = (dist, bar_index, segment_index, t, (qx, qy))
+        if best_segment is None:
+            return None
+        _dist, bi, si, t, proj = best_segment
+        return "segment", bi, si, t, proj
+
+    def scale_delete_selected_point(self) -> bool:
+        if not self.scale_edit_active or self.scale_selected_point is None:
+            return False
+        bar_index, point_index = self.scale_selected_point
+        if not (0 <= bar_index < len(self.scale_pending_bars)):
+            self.scale_selected_point = None
+            return False
+        line = self.scale_pending_bars[bar_index]
+        points = [list(point) for point in line.get("points", [])]
+        lengths = self.scale_length_map(line)
+        if not (0 <= point_index < len(points)):
+            self.scale_selected_point = None
+            return False
+        if len(points) <= 2:
+            line_id = str(line.get("id", ""))
+            del self.scale_pending_bars[bar_index]
+            self.scale_pending_constraints = [
+                c for c in self.scale_pending_constraints
+                if str(c.get("line_a", "")) != line_id and str(c.get("line_b", "")) != line_id
+            ]
+            self.scale_selected_lines = [i for i in self.scale_selected_lines if i != bar_index]
+            self.scale_selected_lines = [i - 1 if i > bar_index else i for i in self.scale_selected_lines]
+        else:
+            new_lengths: dict[int, float] = {}
+            if point_index == 0:
+                points.pop(0)
+                for idx, cm in lengths.items():
+                    if idx == 0:
+                        continue
+                    new_lengths[idx - 1] = cm
+            elif point_index == len(points) - 1:
+                old_last_seg = len(points) - 2
+                points.pop()
+                for idx, cm in lengths.items():
+                    if idx != old_last_seg:
+                        new_lengths[idx] = cm
+            else:
+                left_idx, right_idx = point_index - 1, point_index
+                left_cm, right_cm = lengths.get(left_idx), lengths.get(right_idx)
+                points.pop(point_index)
+                for idx, cm in lengths.items():
+                    if idx < left_idx:
+                        new_lengths[idx] = cm
+                    elif idx > right_idx:
+                        new_lengths[idx - 1] = cm
+                # A merged segment is known only when both adjacent real
+                # lengths were known; otherwise the new segment remains unknown.
+                if left_cm is not None and right_cm is not None:
+                    new_lengths[left_idx] = float(left_cm + right_cm)
+            line["points"] = points
+            self.write_scale_length_map(line, new_lengths)
+        self.scale_selected_point = None
+        self.scale_text_user_dirty = False
+        self.set_scale_field_text(self.scale_pending_calibration())
+        self.update_scale_status_labels()
+        self.refresh_scale_bar_overlay()
+        return True
+
+    def scale_insert_middle_point(self, bar_index: int, segment_index: int, t: float, point: tuple[float, float]) -> bool:
+        if not self.scale_edit_active or not (0 <= bar_index < len(self.scale_pending_bars)):
+            return False
+        line = self.scale_pending_bars[bar_index]
+        points = [list(value) for value in line.get("points", [])]
+        if not (0 <= segment_index < len(points) - 1):
+            return False
+        lengths = self.scale_length_map(line)
+        fraction = max(0.001, min(0.999, float(t)))
+        points.insert(segment_index + 1, [float(point[0]), float(point[1])])
+        new_lengths: dict[int, float] = {}
+        for idx, cm in lengths.items():
+            if idx < segment_index:
+                new_lengths[idx] = cm
+            elif idx > segment_index:
+                new_lengths[idx + 1] = cm
+        if segment_index in lengths:
+            old_cm = float(lengths[segment_index])
+            new_lengths[segment_index] = old_cm * fraction
+            new_lengths[segment_index + 1] = old_cm * (1.0 - fraction)
+        line["points"] = points
+        self.write_scale_length_map(line, new_lengths)
+        self.scale_selected_point = (bar_index, segment_index + 1)
+        self.scale_text_user_dirty = False
+        self.set_scale_field_text(self.scale_pending_calibration())
+        self.update_scale_status_labels()
+        self.refresh_scale_bar_overlay()
+        return True
+
+    def close_scale_segment_editor(self) -> None:
+        widget = getattr(self, "scale_segment_editor", None)
+        if widget is not None:
+            try:
+                widget.hide()
+                widget.deleteLater()
+            except Exception:
+                pass
+        self.scale_segment_editor = None
+        self.scale_segment_length_edit = None
+        self.scale_segment_editor_target = None
+
+    def open_scale_segment_editor(self, bar_index: int, segment_index: int, source_x: float, source_y: float) -> None:
+        if not self.scale_edit_active or not (0 <= bar_index < len(self.scale_pending_bars)):
+            return
+        line = self.scale_pending_bars[bar_index]
+        points = list(line.get("points", []) or [])
+        if not (0 <= segment_index < len(points) - 1):
+            return
+        lengths = self.scale_length_map(line)
+        self.close_scale_segment_editor()
+        editor = QFrame(self.canvas)
+        editor.setFrameShape(QFrame.Shape.StyledPanel)
+        editor.setStyleSheet("QFrame { background: rgba(245,245,245,235); border: 1px solid #777; } QLineEdit { background: white; color: black; } QPushButton { min-width: 24px; }")
+        layout = QHBoxLayout(editor)
+        layout.setContentsMargins(3, 2, 3, 2)
+        layout.setSpacing(3)
+        line_edit = QLineEdit(editor)
+        line_edit.setValidator(QDoubleValidator(0.000001, 1000000.0, 6, line_edit))
+        if segment_index in lengths:
+            line_edit.setText(f"{float(lengths[segment_index]):g}")
+        else:
+            # For a newly added second/subsequent line, suggest the real length
+            # implied by the calibration already available at this location.
+            # The suggestion is not stored until the user confirms it.
+            p0 = np.asarray(points[segment_index], dtype=float)
+            p1 = np.asarray(points[segment_index + 1], dtype=float)
+            mid = 0.5 * (p0 + p1)
+            pix_len = float(np.linalg.norm(p1 - p0))
+            current_cal = self.scale_pending_calibration()
+            local_scale = calibration_local_scale(current_cal, float(mid[0]), float(mid[1]), math.nan)
+            if math.isfinite(local_scale) and local_scale > 0 and pix_len > 0:
+                line_edit.setText(f"{pix_len / local_scale:.6g}")
+            else:
+                line_edit.setPlaceholderText("cm")
+        line_edit.setFixedWidth(76)
+        confirm = QPushButton("✓", editor)
+        confirm.setFixedWidth(28)
+        layout.addWidget(line_edit)
+        layout.addWidget(confirm)
+        self.scale_segment_editor = editor
+        self.scale_segment_length_edit = line_edit
+        self.scale_segment_editor_target = (int(bar_index), int(segment_index))
+        widget_pos = self.canvas.video_to_widget_float(float(source_x), float(source_y))
+        editor.adjustSize()
+        x = max(0, min(self.canvas.width() - editor.width(), int(round(widget_pos.x())) + 8))
+        y = max(0, min(self.canvas.height() - editor.height(), int(round(widget_pos.y())) + 8))
+        editor.move(x, y)
+        confirm.clicked.connect(self.commit_scale_segment_editor)
+        line_edit.returnPressed.connect(self.commit_scale_segment_editor)
+        editor.show()
+        line_edit.setFocus()
+        if line_edit.text():
+            line_edit.selectAll()
+
+    def commit_scale_segment_editor(self) -> None:
+        target = self.scale_segment_editor_target
+        line_edit = self.scale_segment_length_edit
+        if target is None or line_edit is None:
+            self.close_scale_segment_editor()
+            return
+        bar_index, segment_index = target
+        text = line_edit.text().strip()
+        if not (0 <= bar_index < len(self.scale_pending_bars)):
+            self.close_scale_segment_editor()
+            return
+        line = self.scale_pending_bars[bar_index]
+        lengths = self.scale_length_map(line)
+        if not text:
+            lengths.pop(int(segment_index), None)
+        else:
+            value = safe_float(text, math.nan)
+            if not math.isfinite(value) or value <= 0:
+                QMessageBox.warning(self, "Invalid length", "Scale-bar segment length must be a positive value in centimetres, or blank to clear it.")
+                return
+            lengths[int(segment_index)] = float(value)
+        self.write_scale_length_map(line, lengths)
+        self.close_scale_segment_editor()
+        self.scale_text_user_dirty = False
+        self.set_scale_field_text(self.scale_pending_calibration())
+        self.update_scale_status_labels()
+        self.refresh_scale_bar_overlay()
+
+    def close_scale_angle_editor(self) -> None:
+        widget = getattr(self, "scale_angle_editor", None)
+        if widget is not None:
+            try:
+                widget.hide()
+                widget.deleteLater()
+            except Exception:
+                pass
+        self.scale_angle_editor = None
+        self.scale_angle_edit = None
+        self.scale_angle_editor_pair = None
+
+    def scale_line_direction_pair(self, line_index: int, direction: int) -> tuple[np.ndarray, np.ndarray] | None:
+        if not (0 <= line_index < len(self.scale_pending_bars)):
+            return None
+        points = np.asarray(self.scale_pending_bars[line_index].get("points", []), dtype=float)
+        if points.ndim != 2 or len(points) < 2:
+            return None
+        a = points[0] if int(direction) >= 0 else points[-1]
+        b = points[-1] if int(direction) >= 0 else points[0]
+        vec = b - a
+        norm = float(np.linalg.norm(vec))
+        if norm <= 1.0e-9:
+            return None
+        return a, vec / norm
+
+    def scale_pair_existing_constraint(self, first: int, second: int) -> tuple[int, dict[str, Any]] | None:
+        if not (0 <= first < len(self.scale_pending_bars) and 0 <= second < len(self.scale_pending_bars)):
+            return None
+        id_a = str(self.scale_pending_bars[first].get("id", ""))
+        id_b = str(self.scale_pending_bars[second].get("id", ""))
+        for idx, con in enumerate(self.scale_pending_constraints):
+            ca, cb = str(con.get("line_a", "")), str(con.get("line_b", ""))
+            if {ca, cb} == {id_a, id_b} and str(con.get("type", "")) == "angle":
+                if ca == id_a:
+                    return idx, dict(con)
+                swapped = dict(con)
+                swapped["line_a"], swapped["line_b"] = swapped.get("line_b"), swapped.get("line_a")
+                swapped["dir_a"], swapped["dir_b"] = swapped.get("dir_b"), swapped.get("dir_a")
+                return idx, swapped
+        return None
+
+    def scale_image_angle_deg(self, first: int, second: int, branch: int) -> float:
+        pair_a = self.scale_line_direction_pair(first, 1)
+        pair_b = self.scale_line_direction_pair(second, 1 if int(branch) == 0 else -1)
+        if pair_a is None or pair_b is None:
+            return math.nan
+        ua, ub = pair_a[1], pair_b[1]
+        return math.degrees(math.acos(float(np.clip(np.dot(ua, ub), -1.0, 1.0))))
+
+    def open_scale_angle_editor(self, first: int, second: int) -> None:
+        if not self.scale_edit_active:
+            return
+        if not (0 <= first < len(self.scale_pending_bars) and 0 <= second < len(self.scale_pending_bars)) or first == second:
+            return
+        self.close_scale_angle_editor()
+        existing = self.scale_pair_existing_constraint(first, second)
+        current_text = ""
+        if existing is not None:
+            _idx, con = existing
+            self.scale_angle_branch = 0 if int(con.get("dir_b", 1)) >= 0 else 1
+            current_text = f"{float(con.get('deg', 0.0)):g}"
+        else:
+            self.scale_angle_branch = 0
+        editor = QFrame(self.canvas)
+        editor.setFrameShape(QFrame.Shape.StyledPanel)
+        editor.setStyleSheet("QFrame { background: rgba(245,245,245,238); border: 1px solid #777; } QLineEdit { background: white; color: black; } QPushButton { min-width: 24px; }")
+        layout = QHBoxLayout(editor)
+        layout.setContentsMargins(4, 2, 4, 2)
+        layout.setSpacing(4)
+        image_label = QLabel(editor)
+        real_label = QLabel("Real:", editor)
+        angle_edit = QLineEdit(editor)
+        angle_edit.setValidator(QDoubleValidator(0.0001, 179.9999, 6, angle_edit))
+        angle_edit.setFixedWidth(70)
+        angle_edit.setText(current_text)
+        branch_btn = QPushButton("↔", editor)
+        branch_btn.setFixedWidth(30)
+        confirm = QPushButton("✓", editor)
+        confirm.setFixedWidth(28)
+        layout.addWidget(image_label)
+        layout.addWidget(real_label)
+        layout.addWidget(angle_edit)
+        layout.addWidget(QLabel("°", editor))
+        layout.addWidget(branch_btn)
+        layout.addWidget(confirm)
+        self.scale_angle_editor = editor
+        self.scale_angle_edit = angle_edit
+        self.scale_angle_editor_pair = (int(first), int(second))
+
+        def refresh_image_label() -> None:
+            value = self.scale_image_angle_deg(first, second, self.scale_angle_branch)
+            image_label.setText(f"Image: {value:.2f}°" if math.isfinite(value) else "Image: —")
+            self.refresh_scale_bar_overlay()
+
+        def toggle_branch() -> None:
+            self.scale_angle_branch = 1 - int(self.scale_angle_branch)
+            refresh_image_label()
+
+        branch_btn.clicked.connect(toggle_branch)
+        confirm.clicked.connect(self.commit_scale_angle_editor)
+        angle_edit.returnPressed.connect(self.commit_scale_angle_editor)
+        refresh_image_label()
+        editor.adjustSize()
+        # Keep editor visible even when the mathematical line intersection lies
+        # outside the viewport.  The on-canvas bridge arc identifies the pair.
+        x = max(4, int((self.canvas.width() - editor.width()) / 2))
+        y = max(4, min(self.canvas.height() - editor.height() - 4, 12))
+        editor.move(x, y)
+        editor.show()
+        angle_edit.setFocus()
+        if current_text:
+            angle_edit.selectAll()
+
+    def commit_scale_angle_editor(self) -> None:
+        pair = self.scale_angle_editor_pair
+        edit = self.scale_angle_edit
+        if pair is None or edit is None:
+            self.close_scale_angle_editor()
+            return
+        first, second = pair
+        if not (0 <= first < len(self.scale_pending_bars) and 0 <= second < len(self.scale_pending_bars)):
+            self.close_scale_angle_editor()
+            return
+        existing = self.scale_pair_existing_constraint(first, second)
+        text = edit.text().strip()
+        if not text:
+            if existing is not None:
+                idx, _ = existing
+                if 0 <= idx < len(self.scale_pending_constraints):
+                    self.scale_pending_constraints.pop(idx)
+        else:
+            deg = safe_float(text, math.nan)
+            if not math.isfinite(deg) or not (0.0 < deg < 180.0):
+                QMessageBox.warning(self, "Invalid angle", "Real angle must be between 0 and 180 degrees, or blank to clear the constraint.")
+                return
+            con = {
+                "type": "angle",
+                "line_a": str(self.scale_pending_bars[first].get("id", f"L{first+1}")),
+                "dir_a": 1,
+                "line_b": str(self.scale_pending_bars[second].get("id", f"L{second+1}")),
+                "dir_b": 1 if int(self.scale_angle_branch) == 0 else -1,
+                "deg": float(deg),
+            }
+            if existing is None:
+                self.scale_pending_constraints.append(con)
+            else:
+                idx, _ = existing
+                self.scale_pending_constraints[idx] = con
+        self.close_scale_angle_editor()
+        self.scale_text_user_dirty = False
+        self.set_scale_field_text(self.scale_pending_calibration())
+        self.update_scale_status_labels()
+        self.refresh_scale_bar_overlay()
+
+    def scale_select_line(self, line_index: int) -> None:
+        if not (0 <= line_index < len(self.scale_pending_bars)):
+            return
+        if line_index in self.scale_selected_lines:
+            self.scale_selected_lines.remove(line_index)
+            self.close_scale_angle_editor()
+        else:
+            if len(self.scale_selected_lines) >= 2:
+                self.scale_selected_lines.pop(0)
+            self.scale_selected_lines.append(line_index)
+        self.scale_selected_point = None
+        if len(self.scale_selected_lines) == 2:
+            self.open_scale_angle_editor(self.scale_selected_lines[0], self.scale_selected_lines[1])
+        self.refresh_scale_bar_overlay()
+
+    @staticmethod
+    def scale_line_intersection(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray) -> np.ndarray | None:
+        da, db = a1 - a0, b1 - b0
+        cross = float(da[0] * db[1] - da[1] * db[0])
+        if abs(cross) <= 1.0e-10:
+            return None
+        d = b0 - a0
+        t = float((d[0] * db[1] - d[1] * db[0]) / cross)
+        return a0 + t * da
+
+    def build_scale_angle_overlay(self, first: int, second: int, constraint: dict[str, Any] | None, *, editing: bool = False) -> dict[str, Any] | None:
+        if not (0 <= first < len(self.scale_pending_bars) and 0 <= second < len(self.scale_pending_bars)):
+            return None
+        line_a, line_b = self.scale_pending_bars[first], self.scale_pending_bars[second]
+        pa = np.asarray(line_a.get("points", []), dtype=float); pb = np.asarray(line_b.get("points", []), dtype=float)
+        if pa.ndim != 2 or pb.ndim != 2 or len(pa) < 2 or len(pb) < 2:
+            return None
+        display_a = [self.scale_space_point_to_display(float(x), float(y), space=self.scale_pending_space, frame_id=int(self.current_frame)) for x, y in (pa[0], pa[-1])]
+        display_b = [self.scale_space_point_to_display(float(x), float(y), space=self.scale_pending_space, frame_id=int(self.current_frame)) for x, y in (pb[0], pb[-1])]
+        if any(v is None for v in display_a + display_b):
+            return None
+        a0, a1 = np.asarray(display_a[0], float), np.asarray(display_a[1], float)
+        b0, b1 = np.asarray(display_b[0], float), np.asarray(display_b[1], float)
+        branch = self.scale_angle_branch if editing else (0 if constraint is None or int(constraint.get("dir_b", 1)) >= 0 else 1)
+        da = a1 - a0; db = b1 - b0
+        if np.linalg.norm(da) <= 1e-9 or np.linalg.norm(db) <= 1e-9:
+            return None
+        da = da / np.linalg.norm(da)
+        db = db / np.linalg.norm(db) * (1.0 if branch == 0 else -1.0)
+        intersection = self.scale_line_intersection(a0, a1, b0, b1)
+        width = float(self.session.width or 1); height = float(self.session.height or 1)
+        curve: list[list[float]] = []
+        label_point: np.ndarray
+        if intersection is not None and -2*width <= intersection[0] <= 3*width and -2*height <= intersection[1] <= 3*height:
+            # Circular arc around the true infinite-line intersection.  Radius
+            # is large enough to pull an off-screen intersection arc into view
+            # when practicable, then clipped naturally by the canvas painter.
+            mid_visible = (np.clip(intersection[0], 0, width), np.clip(intersection[1], 0, height))
+            r = max(24.0, min(math.hypot(width, height) * 0.45, math.hypot(mid_visible[0]-intersection[0], mid_visible[1]-intersection[1]) + 48.0))
+            theta0 = math.atan2(da[1], da[0]); theta1 = math.atan2(db[1], db[0])
+            delta = (theta1 - theta0) % (2*math.pi)
+            if delta > math.pi:
+                delta -= 2*math.pi
+            ts = np.linspace(theta0, theta0 + delta, 33)
+            pts = np.column_stack([intersection[0] + r*np.cos(ts), intersection[1] + r*np.sin(ts)])
+            curve = pts.tolist(); label_point = pts[len(pts)//2]
+        else:
+            # Very remote or parallel intersection: display-only quadratic
+            # bridge between the visible lines.  It identifies the constrained
+            # pair but never participates in the angle mathematics.
+            p0 = (a0+a1)/2; p2 = (b0+b1)/2; mid=(p0+p2)/2
+            sep=p2-p0; n=np.array([-sep[1],sep[0]],float); nn=float(np.linalg.norm(n)); n=n/nn if nn>1e-9 else np.array([0.0,-1.0])
+            control = mid + n * min(80.0, max(24.0, float(np.linalg.norm(sep))*0.18))
+            pts=[]
+            for t in np.linspace(0,1,33):
+                q=(1-t)*(1-t)*p0+2*(1-t)*t*control+t*t*p2; pts.append(q.tolist())
+            curve=pts; label_point=np.asarray(pts[len(pts)//2],float)
+        if constraint is not None:
+            label=f"{float(constraint.get('deg',0.0)):g}°"
+        elif editing and self.scale_angle_edit is not None and self.scale_angle_edit.text().strip():
+            label=f"{self.scale_angle_edit.text().strip()}°"
+        else:
+            label="?°" if editing else ""
+        return {"curve":curve,"label_point":label_point.tolist(),"label":label,"pair":[first,second]}
+
+    def scale_angle_label_hit(self, x: float, y: float) -> tuple[int, int] | None:
+        threshold = 18.0 / max(0.05, float(self.canvas.display_scale()))
+        for item in self.scale_angle_display_overlays:
+            p = item.get("label_point")
+            pair = item.get("pair")
+            if isinstance(p, (list, tuple)) and len(p) >= 2 and isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                if math.hypot(float(x)-float(p[0]), float(y)-float(p[1])) <= threshold:
+                    return int(pair[0]), int(pair[1])
+        return None
+
+    def handle_scale_left_click(self, x: float, y: float, *, ctrl: bool = False) -> bool:
+        if not self.scale_edit_active or not self.scale_calibration_page_visible():
+            return False
+        if self.scale_segment_editor is not None:
+            self.close_scale_segment_editor()
+            return True
+        canonical = self.scale_space_point_from_source(float(x), float(y), space=self.scale_pending_space, frame_id=int(self.current_frame))
+        if canonical is None:
+            return False
+        hit = self.scale_hit_test(*canonical)
+        if ctrl and hit is not None:
+            self.scale_select_line(int(hit[1]))
+            return True
+        angle_pair = self.scale_angle_label_hit(float(x), float(y))
+        if angle_pair is not None:
+            self.scale_selected_lines = [int(angle_pair[0]), int(angle_pair[1])]
+            self.open_scale_angle_editor(*angle_pair)
+            return True
+        if hit is not None and hit[0] == "point":
+            _kind, bi, pi, _t, _point = hit
+            key = (int(bi), int(pi))
+            self.scale_selected_point = None if self.scale_selected_point == key else key
+            self.refresh_scale_bar_overlay()
+            return True
+        if self.scale_selected_point is not None:
+            bi, pi = self.scale_selected_point
+            if self.move_scale_point_to(int(bi), int(pi), float(canonical[0]), float(canonical[1])):
+                return True
+        if hit is not None and hit[0] == "segment":
+            _kind, bi, si, _t, proj = hit
+            display_proj = self.scale_space_point_to_display(*proj, space=self.scale_pending_space, frame_id=int(self.current_frame))
+            if display_proj is not None:
+                self.open_scale_segment_editor(int(bi), int(si), float(display_proj[0]), float(display_proj[1]))
+            return True
+        if self.scale_selected_lines:
+            self.scale_selected_lines = []
+            self.close_scale_angle_editor()
+            self.refresh_scale_bar_overlay()
+            return True
+        return False
+
+    def handle_canvas_right_click(self, x: int, y: int, ctrl: bool, shift: bool) -> None:
+        if self.scale_edit_active and self.scale_calibration_page_visible():
+            if self.scale_segment_editor is not None:
+                self.close_scale_segment_editor()
+                return
+            canonical = self.scale_space_point_from_source(float(x), float(y), space=self.scale_pending_space, frame_id=int(self.current_frame))
+            if canonical is not None:
+                hit = self.scale_hit_test(*canonical)
+                if hit is not None and hit[0] == "point":
+                    _kind, bi, pi, _t, _point = hit
+                    key = (int(bi), int(pi))
+                    if self.scale_selected_point == key:
+                        self.scale_delete_selected_point()
+                    else:
+                        self.scale_selected_point = key
+                        self.refresh_scale_bar_overlay()
+                    return
+                if hit is not None and hit[0] == "segment":
+                    _kind, bi, si, t, proj = hit
+                    self.scale_insert_middle_point(int(bi), int(si), float(t), proj)
+                    return
+        self.handle_canvas_confirm_requested()
+
+    def metric_grid_origin_in_scale_space(self, calibration: Any) -> tuple[float, float]:
+        """Return the requested Metric-grid node origin in calibration pixel space."""
+        space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
+        ox = self.axis_origin_x_px
+        oy = self.axis_origin_y_px
+        hx = safe_float(getattr(self.session, "working_hive_x_px", math.nan), math.nan)
+        hy = safe_float(getattr(self.session, "working_hive_y_px", math.nan), math.nan)
+        if ox is None or oy is None:
+            if math.isfinite(hx) and math.isfinite(hy):
+                ox, oy = float(hx), float(hy)
+            else:
+                return 0.0, 0.0
+        x, y = float(ox), float(oy)
+
+        # Hive/Axis coordinates follow the currently displayed camera canvas
+        # when expanded-camera mode is active.  Convert only when their stored
+        # space and the Scale calibration space differ.
+        origin_is_canvas = bool(self.camera_hive_uses_canvas_coordinates())
+        if space == "source" and origin_is_canvas:
+            mapped = self.camera_canvas_point_to_source(x, y, int(self.current_frame))
+            if mapped is not None:
+                return float(mapped[0]), float(mapped[1])
+        elif space == "camera_canvas" and not origin_is_canvas and self.camera_expanded_canvas_enabled():
+            mapped = self.source_point_to_camera_canvas(x, y, int(self.current_frame))
+            if mapped is not None:
+                return float(mapped[0]), float(mapped[1])
+        return x, y
+
+    def refresh_metric_grid_overlay(self, *, preview: bool = False) -> None:
+        """Rebuild the optional metric grid from the authoritative Scale model."""
+        if not hasattr(self, "canvas"):
+            return
+        enabled = bool(hasattr(self, "metric_grid_check") and self.metric_grid_check.isChecked())
+        calibration = (
+            self.scale_interactive_preview_calibration()
+            if preview and self.scale_edit_active
+            else self.scale_pending_calibration()
+            if self.scale_edit_active
+            else self.current_committed_scale_calibration()
+        )
+        mean = calibration_mean_scale(calibration, math.nan)
+        if not enabled or calibration is None or not math.isfinite(mean) or mean <= 0:
+            self.canvas.set_metric_grid_overlay([], visible=False, style={})
+            return
+        space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
+        if space == "camera_canvas":
+            info = self.camera_canvas_geometry()
+            if info is not None:
+                width = float(info.get("width", self.session.width or 1))
+                height = float(info.get("height", self.session.height or 1))
+            else:
+                width = float(self.session.width or 1)
+                height = float(self.session.height or 1)
+        else:
+            width = float(self.session.width or 1)
+            height = float(self.session.height or 1)
+        origin = self.metric_grid_origin_in_scale_space(calibration)
+        grid_cm = max(1.0e-6, float(self.metric_grid_size_spin.value()))
+        payload = calibration_to_json_value(calibration, mean)
+        cache_key = (
+            compact_scale_json(payload) if payload is not None else "",
+            round(width, 6), round(height, 6),
+            round(float(origin[0]), 6), round(float(origin[1]), 6),
+            round(grid_cm, 9),
+            9 if preview else 33,
+        )
+        if cache_key in self._metric_grid_cache:
+            lines = self._metric_grid_cache[cache_key]
+            self._metric_grid_cache.move_to_end(cache_key)
+        else:
+            try:
+                lines = grid_polylines(
+                    calibration,
+                    width,
+                    height,
+                    origin_px=origin,
+                    grid_cm=grid_cm,
+                    samples=9 if preview else 33,
+                )
+            except Exception:
+                lines = []
+            self._metric_grid_cache[cache_key] = lines
+            self._metric_grid_cache.move_to_end(cache_key)
+            while len(self._metric_grid_cache) > 8:
+                self._metric_grid_cache.popitem(last=False)
+        display_lines: list[list[list[float]]] = []
+        for line in lines:
+            mapped_line: list[list[float]] = []
+            for raw in line:
+                if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+                    continue
+                mapped = self.scale_space_point_to_display(
+                    float(raw[0]), float(raw[1]), space=space, frame_id=int(self.current_frame)
+                )
+                if mapped is not None and math.isfinite(mapped[0]) and math.isfinite(mapped[1]):
+                    mapped_line.append([float(mapped[0]), float(mapped[1])])
+            if len(mapped_line) >= 2:
+                display_lines.append(mapped_line)
+        color = self.metric_grid_color if hasattr(self, "metric_grid_color") else QColor(255, 255, 255)
+        style = {
+            "color": (int(color.red()), int(color.green()), int(color.blue())),
+            "alpha": int(self.metric_grid_alpha_spin.value()),
+            "width": float(self.metric_grid_width_spin.value()),
+            "style": self.metric_grid_style_combo.currentText().strip().lower(),
+            "outline_width": float(self.metric_grid_outline_spin.value()),
+        }
+        self.canvas.set_metric_grid_overlay(display_lines, visible=bool(display_lines), style=style)
+
+    def refresh_scale_bar_overlay(self, *, interactive: bool = False) -> None:
+        if not hasattr(self, "canvas"):
+            return
+        visible = self.scale_calibration_page_visible()
+        if not visible:
+            self.close_scale_segment_editor()
+            self.close_scale_angle_editor()
+            self.scale_angle_display_overlays = []
+            self.canvas.scale_bar_edit_enabled = False
+            self.canvas.set_scale_bar_overlay([], visible=False, angles=[])
+            self.refresh_metric_grid_overlay()
+            return
+        if self.scale_edit_active:
+            lines = self.scale_pending_bars if interactive else copy.deepcopy(self.scale_pending_bars)
+            constraints = [] if interactive else copy.deepcopy(self.scale_pending_constraints)
+            space = str(self.scale_pending_space or "source")
+            selected_point = self.scale_selected_point
+            selected_lines = set(int(i) for i in self.scale_selected_lines)
+        else:
+            calibration = self.current_committed_scale_calibration()
+            lines = calibration_lines(calibration)
+            constraints = calibration_constraints(calibration)
+            space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
+            selected_point = None
+            selected_lines = set()
+        overlays: list[dict[str, Any]] = []
+        for line_index, line in enumerate(lines):
+            raw_points = list(line.get("points", []) or [])
+            display_points: list[list[float]] = []
+            for raw in raw_points:
+                if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+                    continue
+                mapped = self.scale_space_point_to_display(float(raw[0]), float(raw[1]), space=space, frame_id=int(self.current_frame))
+                if mapped is not None:
+                    display_points.append([float(mapped[0]), float(mapped[1])])
+            if len(display_points) != len(raw_points) or len(display_points) < 2:
+                continue
+            fitted = None if interactive else fit_bar(line)
+            ticks: list[dict[str, Any]] = []
+            if fitted is not None:
+                local_mean = safe_float(fitted.get("mean_px_per_cm"), math.nan)
+                if math.isfinite(local_mean) and local_mean > 0:
+                    major_step = nice_tick_step_cm(local_mean, self.canvas.display_scale(), target_px=70.0)
+                    minor_step = major_step / 5.0
+                    if minor_step * local_mean * max(self.canvas.display_scale(), 1e-9) < 8.0:
+                        minor_step = major_step / 2.0
+                    length_cm = float(fitted.get("length_cm", 0.0))
+                    if length_cm > 0 and minor_step > 0:
+                        count = int(math.floor(length_cm / minor_step + 1e-9))
+                        for tick_index in range(count + 1):
+                            distance_cm = tick_index * minor_step
+                            if distance_cm > length_cm + 1e-8:
+                                break
+                            point = bar_point_at_cm(fitted, distance_cm)
+                            if point is None:
+                                continue
+                            mapped = self.scale_space_point_to_display(*point, space=space, frame_id=int(self.current_frame))
+                            if mapped is None:
+                                continue
+                            ratio = distance_cm / major_step if major_step > 0 else 0.0
+                            major = abs(ratio - round(ratio)) <= 1e-6
+                            ticks.append({"point":[float(mapped[0]),float(mapped[1])],"major":bool(major),"label":f"{distance_cm:g}" if major else ""})
+                        if not ticks or abs((count * minor_step) - length_cm) > 1e-6:
+                            point = bar_point_at_cm(fitted, length_cm)
+                            if point is not None:
+                                mapped = self.scale_space_point_to_display(*point, space=space, frame_id=int(self.current_frame))
+                                if mapped is not None:
+                                    ticks.append({"point":[float(mapped[0]),float(mapped[1])],"major":True,"label":f"{length_cm:g}"})
+            dimensions: list[dict[str, Any]] = []
+            if not interactive:
+                length_map = self.scale_length_map(line)
+                for seg_index, cm in sorted(length_map.items()):
+                    if not (0 <= int(seg_index) < len(display_points)-1):
+                        continue
+                    dimensions.append({
+                        "p0": [float(display_points[int(seg_index)][0]), float(display_points[int(seg_index)][1])],
+                        "p1": [float(display_points[int(seg_index)+1][0]), float(display_points[int(seg_index)+1][1])],
+                        "label": f"{float(cm):g} cm",
+                    })
+            overlays.append({
+                "points": display_points,
+                "ticks": ticks,
+                "dimensions": dimensions,
+                "selected_point": selected_point[1] if selected_point is not None and selected_point[0] == line_index else None,
+                "selected_line": bool(line_index in selected_lines),
+                "line_id": str(line.get("id", f"L{line_index+1}")),
+            })
+
+        # Build angle overlays from committed/pending constraints.  The helper
+        # operates on pending lines, so temporarily expose the active set when
+        # rendering committed calibration.
+        old_lines = self.scale_pending_bars
+        old_space = self.scale_pending_space
+        self.scale_pending_bars = lines
+        self.scale_pending_space = space
+        angle_overlays: list[dict[str, Any]] = []
+        id_to_index = {str(line.get("id", f"L{i+1}")): i for i, line in enumerate(lines)}
+        for con in constraints:
+            a = id_to_index.get(str(con.get("line_a", "")))
+            b = id_to_index.get(str(con.get("line_b", "")))
+            if a is None or b is None:
+                continue
+            item = self.build_scale_angle_overlay(a, b, con, editing=False)
+            if item is not None:
+                angle_overlays.append(item)
+        if not interactive and self.scale_edit_active and len(self.scale_selected_lines) == 2:
+            a, b = self.scale_selected_lines
+            existing = self.scale_pair_existing_constraint(a, b)
+            con = existing[1] if existing is not None else None
+            item = self.build_scale_angle_overlay(a, b, con, editing=True)
+            if item is not None:
+                # Replace duplicate committed arc for this pair with editing arc.
+                angle_overlays = [x for x in angle_overlays if set(x.get("pair", [])) != {a,b}]
+                angle_overlays.append(item)
+        self.scale_pending_bars = old_lines
+        self.scale_pending_space = old_space
+        self.scale_angle_display_overlays = copy.deepcopy(angle_overlays)
+        self.canvas.scale_bar_edit_enabled = bool(self.scale_edit_active and visible)
+        self.canvas.set_scale_bar_overlay(overlays, visible=visible, angles=angle_overlays)
+        if interactive:
+            return
+        self.refresh_metric_grid_overlay()
+        self.update_scale_status_labels()
 
     def sync_points_to_boutlist(self) -> None:
         path = self.configured_boutlist_path()
         if path is None:
             QMessageBox.information(self, "Boutlist unavailable", "Set an existing default boutlist in Display > Others first.")
             return
-        self.commit_point_scale_editor(note="Sync Scale from Points panel")
+        if self.scale_edit_active:
+            QMessageBox.information(self, "Scale edit pending", "Apply or cancel the current Scale calibration changes before syncing to the boutlist.")
+            return
         fields = self.current_point_boutlist_fields()
         self.prompt_update_boutlist_fields(
             fields,
@@ -13060,6 +16743,17 @@ class MainWindow(QMainWindow):
                 return value.strip().lower() in {"1", "true", "yes", "on"}
             return bool(safe_int(value, 0) or 0)
 
+        def scale_calibration_field() -> Any:
+            text = str(row.get(SCALE_CALIBRATION_COLUMN, "") or "").strip()
+            if text and text.lower() not in {"nan", "none", "null"}:
+                try:
+                    return json.loads(text)
+                except Exception:
+                    numeric = safe_float(text, math.nan)
+                    if math.isfinite(numeric) and numeric > 0:
+                        return float(numeric)
+            return float_field("scale_px_per_cm")
+
         incoming = {
             "analysis_start_frame": int_field("analysis_start_frame"),
             "analysis_end_frame": int_field("analysis_end_frame"),
@@ -13067,6 +16761,7 @@ class MainWindow(QMainWindow):
             "nest_x_px": int_field("nest_x_px"),
             "nest_y_px": int_field("nest_y_px"),
             "scale_px_per_cm": float_field("scale_px_per_cm"),
+            "scale_calibration": scale_calibration_field(),
             "victim_id_at_capture": int_field("victim_id_at_capture"),
             "captor_id_at_capture": int_field("captor_id_at_capture"),
             "left_censored": bool_field("left_censored"),
@@ -13119,12 +16814,21 @@ class MainWindow(QMainWindow):
                     note="Sync Points from boutlist",
                 )
             )
-            if incoming["scale_px_per_cm"] is not None and float(incoming["scale_px_per_cm"]) > 0:
-                incoming["scale_px_per_cm"] = round(float(incoming["scale_px_per_cm"]), 3)
+            incoming_calibration = normalize_calibration(
+                incoming.get("scale_calibration"),
+                incoming.get("scale_px_per_cm"),
+            )
+            incoming_scale = calibration_mean_scale(incoming_calibration, incoming.get("scale_px_per_cm"))
+            if math.isfinite(incoming_scale) and incoming_scale > 0:
                 self.session.add_command(
                     EditCommand(
-                        "set_scale",
-                        {"scale_px_per_cm": float(incoming["scale_px_per_cm"])},
+                        "set_scale_calibration",
+                        {
+                            "scale_calibration": calibration_to_json_value(incoming_calibration, incoming_scale),
+                            "scale_px_per_cm": float(incoming_scale),
+                            "scale_type": calibration_type(incoming_calibration),
+                            "display": calibration_display_text(incoming_calibration),
+                        },
                         note="Sync Points from boutlist",
                     )
                 )
@@ -13172,6 +16876,12 @@ class MainWindow(QMainWindow):
             }
         if command.op == "set_scale":
             return {"scale_px_per_cm": command.params.get("scale_px_per_cm")}
+        if command.op == "set_scale_calibration":
+            payload = command.params.get("scale_calibration")
+            return {
+                "scale_px_per_cm": command.params.get("scale_px_per_cm"),
+                SCALE_CALIBRATION_COLUMN: compact_scale_json(payload) if payload is not None else "",
+            }
         if command.op == "set_info_points":
             return dict(command.params.get("values", {}) or {})
         return {}
@@ -13476,6 +17186,11 @@ class MainWindow(QMainWindow):
         except Exception:
             return
         self.video_pts_index = index
+        if index.exact and index.frame_count:
+            self.session.total_frames = index.frame_count
+            self.refresh_bounds()
+            self.current_frame = min(self.current_frame, index.frame_count)
+            self.set_navigation_widgets_to_frame(self.current_frame)
         if self.profiler_enabled():
             elapsed_ms = max(
                 0.0,
@@ -15052,6 +18767,12 @@ class MainWindow(QMainWindow):
                 or int(self.exact_paused_pending_frame) != int(frame_i)
             ):
                 return
+            if isinstance(self.cap, OrdinalVideoCapture):
+                # A first ordinal index can take longer than a normal seek.
+                # Keep the last verified picture visible; an FPS/PTS fallback
+                # would silently relabel a different picture after a PTS gap.
+                self.statusBar().showMessage(f"Locating decoded picture {frame_i}; waiting for the frame index/decoder...",5000)
+                return
             pending_return = self.exact_paused_return_state
             pending_update_panels = bool(self.exact_paused_update_panels)
             self.cancel_exact_paused_request(clear_visible=False)
@@ -15128,6 +18849,11 @@ class MainWindow(QMainWindow):
         return_state = self.exact_paused_return_state
         self.exact_paused_pending_frame = None
         if error or frame is None:
+            if isinstance(self.cap, OrdinalVideoCapture):
+                self.set_playback_state(PlaybackState.PAUSED)
+                self.statusBar().showMessage(f"Could not verify decoded picture {frame_id}: {error or 'end of stream'}. The last verified picture is retained.",8000)
+                self.set_navigation_widgets_to_frame(self.current_frame)
+                return
             if (
                 return_state == PlaybackState.PLAYING
                 and self.playback_preserves_every_frame()
@@ -15179,7 +18905,10 @@ class MainWindow(QMainWindow):
                 f"ui={(time.perf_counter() - started_at) * 1000.0:.2f} ms"
             )
         if return_state == PlaybackState.PLAYING:
-            if self.playback_preserves_every_frame():
+            if not self.mpv_gl_playback_enabled():
+                self.reset_playback_clock(int(frame_id))
+                if not self.timer.isActive():self.timer.start()
+            elif self.playback_preserves_every_frame():
                 self.schedule_next_playback_tick()
                 if not self.timer.isActive():
                     self.timer.start()
@@ -15328,6 +19057,19 @@ class MainWindow(QMainWindow):
                 if isinstance(events, list):
                     compact["info_events"] = events
                     break
+        if SCALE_CALIBRATION_COLUMN in df.columns:
+            for raw_value in df[SCALE_CALIBRATION_COLUMN].dropna().tolist():
+                text = str(raw_value).strip()
+                if not text:
+                    continue
+                try:
+                    compact["scale_calibration"] = json.loads(text)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    numeric = safe_float(text, math.nan)
+                    if math.isfinite(numeric) and numeric > 0:
+                        compact["scale_calibration"] = float(numeric)
+                if "scale_calibration" in compact:
+                    break
         if compact:
             return compact
         candidates = {
@@ -15369,6 +19111,7 @@ class MainWindow(QMainWindow):
                 "nest_x_px": source.get("nest_x_px", source.get("hive_x_px")),
                 "nest_y_px": source.get("nest_y_px", source.get("hive_y_px")),
                 "scale_px_per_cm": source.get("scale_px_per_cm"),
+                "scale_calibration": source.get("scale_calibration"),
                 "victim_id_at_capture": source.get("victim_id_at_capture"),
                 "captor_id_at_capture": source.get("captor_id_at_capture"),
                 "left_censored": source.get("left_censored"),
@@ -15413,6 +19156,13 @@ class MainWindow(QMainWindow):
             if parsed is not None:
                 payload[key] = parsed
         return payload
+
+    def compact_scale_calibration(self) -> Any:
+        """Return the authoritative compact Scale payload; scalar legacy scale remains in info_points."""
+        return calibration_to_json_value(
+            getattr(self.session, "scale_calibration", None),
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
 
     def compact_session_events(self) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = []
@@ -15486,16 +19236,27 @@ class MainWindow(QMainWindow):
             out[INFO_EVENTS_COLUMN] = out[INFO_EVENTS_COLUMN].astype(object)
             out.loc[:, INFO_EVENTS_COLUMN] = ""
         out.at[out.index[0], INFO_EVENTS_COLUMN] = events_text
+        scale_payload = self.compact_scale_calibration()
+        scale_text = compact_scale_json(scale_payload) if scale_payload is not None else ""
+        if SCALE_CALIBRATION_COLUMN not in out.columns:
+            out[SCALE_CALIBRATION_COLUMN] = pd.Series("", index=out.index, dtype=object)
+        else:
+            out[SCALE_CALIBRATION_COLUMN] = out[SCALE_CALIBRATION_COLUMN].astype(object)
+            out.loc[:, SCALE_CALIBRATION_COLUMN] = ""
+        if scale_text:
+            out.at[out.index[0], SCALE_CALIBRATION_COLUMN] = scale_text
         self.session.original_columns = [
             col for col in self.session.original_columns
             if str(col) not in {
                 REVIEWER_METADATA_COLUMN,
                 INFO_EVENTS_COLUMN,
+                SCALE_CALIBRATION_COLUMN,
                 OBSOLETE_REVIEWER_METADATA_COLUMN,
             }
         ]
         self.session.original_columns.append(REVIEWER_METADATA_COLUMN)
         self.session.original_columns.append(INFO_EVENTS_COLUMN)
+        self.session.original_columns.append(SCALE_CALIBRATION_COLUMN)
 
     def resolve_metadata_conflicts(self, csv_meta: dict[str, Any], override: dict[str, Any] | None) -> dict[str, Any]:
         resolved = dict(csv_meta)
@@ -15526,6 +19287,8 @@ class MainWindow(QMainWindow):
         return resolved
 
     def load_csv(self, path: Path, metadata_override: dict[str, Any] | None = None, *, preserve_manual: bool = True) -> None:
+        if not self.finish_tracking():
+            return
         self.begin_loading("Loading CSV...")
         try:
             self.clear_cross_file_undo_history()
@@ -15860,7 +19623,8 @@ class MainWindow(QMainWindow):
                 "perspective": "perspective homography",
             }
             label = labels.get(self.camera_motion_model_name(), self.camera_motion_model_name())
-            self.camera_motion_model_label.setText(f"Mode: {label}")
+            self.camera_motion_model_label.setText(self.camera_motion_model_name().capitalize())
+            self.camera_motion_model_label.setToolTip(label)
         self.camera_active_anchor_combo.setEnabled(enabled)
         if hasattr(self, "camera_motion_table"):
             self.camera_motion_table.setEnabled(True)
@@ -16529,6 +20293,10 @@ class MainWindow(QMainWindow):
             self.clear_camera_anchor_selection(refresh=True)
 
     def set_camera_motion_anchor_at(self, x: float, y: float) -> None:
+        ctrl = self.tracking_controller
+        if ctrl.camera_anchor is not None:
+            ctrl.quick_correct(x, y)
+            return
         if hasattr(self, "camera_motion_enable_check") and not self.camera_motion_enable_check.isChecked():
             return
         frame = int(self.current_frame)
@@ -16554,6 +20322,11 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Camera anchor {idx + 1} set at frame {frame}: x={points[idx][0]}, y={points[idx][1]}.")
 
     def begin_camera_motion_anchor_drag(self, index: int) -> None:
+        ctrl = self.tracking_controller
+        if ctrl.camera_anchor is not None:
+            ctrl.pause()
+            self._camera_track_drag = None
+            return
         frame = int(self.current_frame)
         idx = max(0, min(int(index), int(self.camera_anchor_count) - 1))
         points = (
@@ -16582,6 +20355,13 @@ class MainWindow(QMainWindow):
     def finish_camera_motion_anchor_drag(
         self, index: int, x: float, y: float
     ) -> None:
+        ctrl = self.tracking_controller
+        if ctrl.camera_anchor is not None:
+            point = getattr(self, '_camera_track_drag', None)
+            if point is not None and int(index) == ctrl.camera_anchor:
+                ctrl.quick_correct(*point)
+            self._camera_track_drag = None
+            return
         del x, y
         state = self._camera_anchor_drag_state
         self._camera_anchor_drag_state = None
@@ -16655,6 +20435,18 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Added camera keyframe at frame {frame} copied from frame {source_frame}.")
 
     def move_camera_motion_anchor(self, index: int, x: float, y: float) -> None:
+        ctrl = self.tracking_controller
+        if ctrl.camera_anchor is not None:
+            if int(index) != ctrl.camera_anchor:
+                return
+            self._camera_track_drag = (x, y)
+            points = self.camera_point_slots(self.camera_motion_keyframes.get(self.current_frame))
+            while len(points) <= index: points.append(None)
+            points[index] = (int(round(x)), int(round(y)))
+            self.camera_motion_keyframes[self.current_frame] = points
+            self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
+            self.camera_anchor_preview_timer.start(16)
+            return
         if self.selected_camera_anchor_index is None or int(index) != int(self.selected_camera_anchor_index):
             return
         state = self._camera_anchor_drag_state
@@ -17511,7 +21303,7 @@ class MainWindow(QMainWindow):
         if self.session.video_path is None:
             QMessageBox.information(self, "No video", "Open a video before estimating camera motion.")
             return
-        cap = cv2.VideoCapture(str(self.session.video_path))
+        cap = OrdinalVideoCapture(str(self.session.video_path))
         if not cap.isOpened():
             QMessageBox.warning(self, "Video open failed", f"Could not open:\n{self.session.video_path}")
             return
@@ -17887,9 +21679,11 @@ class MainWindow(QMainWindow):
         ):
             self.session.base_scale_px_per_cm = float(scale)
             self.session.scale_px_per_cm = float(scale)
+            self.session.base_scale_calibration = float(scale)
+            self.session.scale_calibration = float(scale)
             self.session.metadata["scale_px_per_cm"] = float(scale)
             if hasattr(self, "point_scale_edit"):
-                self.point_scale_edit.setValue(float(scale))
+                self.set_scale_field_text(float(scale))
         hx = safe_float(meta.get("nest_x_px", meta.get("hive_x_px")), math.nan)
         hy = safe_float(meta.get("nest_y_px", meta.get("hive_y_px")), math.nan)
         if math.isfinite(hx) and math.isfinite(hy):
@@ -22780,8 +26574,13 @@ class MainWindow(QMainWindow):
         self.schedule_recovery_snapshot("manual-reopen")
         self.refresh_manual_binding_audit_dialog()
 
+    def finish_tracking(self) -> bool:
+        return not hasattr(self, "tracking_controller") or self.tracking_controller.finish()
+
     def prepare_for_annotation_edit(self) -> bool:
         """Final rows are formal annotations and use the normal Edit pipeline."""
+        if not self.finish_tracking():
+            return False
         if bool(getattr(self, "csv_save_snapshot_pending", False)):
             self.statusBar().showMessage(
                 "Capturing the save snapshot; retry the edit in a moment.",
@@ -22820,6 +26619,8 @@ class MainWindow(QMainWindow):
 
     def reset_loaded_bout_state(self, *, refresh_ui: bool = True) -> None:
         """Clear every Bout-owned state without changing application settings."""
+        if not self.finish_tracking():
+            return
         self.stop_decode_worker()
         self.stop_mpv_gl_player()
         self.stop_native_player()
@@ -22931,6 +26732,8 @@ class MainWindow(QMainWindow):
         auto_open_csv: bool = True,
         replace_bout: bool = False,
     ) -> None:
+        if not self.finish_tracking():
+            return
         if replace_bout:
             self.reset_loaded_bout_state(refresh_ui=False)
         self.cancel_exact_paused_request(clear_visible=True)
@@ -22978,6 +26781,8 @@ class MainWindow(QMainWindow):
             self.end_loading()
 
     def confirm_save_if_dirty(self, action_text: str) -> bool:
+        if not self.finish_tracking():
+            return False
         if self.session.dirty:
             answer = QMessageBox.question(
                 self,
@@ -23178,7 +26983,13 @@ class MainWindow(QMainWindow):
 
     def trail_ids_for_mode(self, mode: str) -> set[int]:
         pinned = self.persistent_before_trail_ids if mode == "before" else self.persistent_after_trail_ids
-        return {int(tid) for tid in (set(self.selected_track_ids) | set(pinned))}
+        ids = {int(tid) for tid in (set(self.selected_track_ids) | set(pinned))}
+        ctrl = getattr(self, "tracking_controller", None)
+        if ctrl is not None and ctrl.buffer is not None:
+            # The transient Track preview combines original and pending points.
+            # Suppress the old retained trail for this ID to avoid double drawing.
+            ids.discard(ctrl.buffer.track_id)
+        return ids
 
     def trail_manual_names_for_mode(self, mode: str) -> set[str]:
         pinned = self.persistent_before_trail_manual_names if mode == "before" else self.persistent_after_trail_manual_names
@@ -24122,6 +27933,74 @@ class MainWindow(QMainWindow):
             contiguous_ranges(auto_frames & manual_frames),
         )
 
+    def tracking_delete_ranges(self):
+        dialog=getattr(self,'_tracking_delete_dialog',None)
+        if dialog is None or not dialog.isVisible():return []
+        try:
+            ranges=parse_frame_ranges(self._tracking_delete_edit.text(),min_frame=1,max_frame=self.session.total_frames,
+                default_start=self.current_frame,default_end=self.current_frame)
+            self._tracking_delete_apply.setEnabled(bool(ranges))
+            return ranges
+        except ValueError:
+            self._tracking_delete_apply.setEnabled(False)
+            return []
+
+    def show_tracking_delete_range(self):
+        ctrl=self.tracking_controller
+        if ctrl.curve_preview is not None:return
+        self.sync_tracking_selection()
+        if not ctrl.begin('Manual'):return
+        ctrl.pause()
+        if not hasattr(self,'_tracking_delete_dialog'):
+            dialog=QDialog(self,Qt.WindowType.Tool)
+            dialog.setWindowTitle('Delete track range')
+            row=QHBoxLayout(dialog)
+            row.addWidget(QLabel('Frames:'))
+            self._tracking_delete_edit=QLineEdit()
+            self._tracking_delete_edit.setToolTip('Frame ranges, e.g. 100-140, 200. Both endpoints are included. The video timeline remains usable while this window is open.')
+            row.addWidget(self._tracking_delete_edit)
+            self._tracking_delete_apply=QPushButton('Delete')
+            row.addWidget(self._tracking_delete_apply)
+            self._tracking_delete_apply.clicked.connect(self.apply_tracking_delete_range)
+            self._tracking_delete_edit.textChanged.connect(self.update_tracking_timeline)
+            dialog.finished.connect(self.update_tracking_timeline)
+            self._tracking_delete_dialog=dialog
+        self._tracking_delete_edit.setText(str(self.current_frame))
+        self._tracking_delete_dialog.show();self._tracking_delete_dialog.raise_()
+        self.update_tracking_timeline()
+
+    def apply_tracking_delete_range(self):
+        ranges=self.tracking_delete_ranges()
+        if ranges and self.tracking_controller.delete_ranges(ranges):
+            self._tracking_delete_dialog.accept()
+        self.update_tracking_timeline()
+
+    def update_tracking_timeline(self,*_args):
+        if not hasattr(self,'slider') or not hasattr(self,'tracking_controller'):return
+        ctrl=self.tracking_controller
+        if not hasattr(self,'_trajectory_marker'):self._trajectory_marker=TrajectoryTimelineMarker(self.slider)
+        marker=self._trajectory_marker;marker.bands=[]
+        if self.command_mode_tabs.currentWidget() is ctrl.panel and ctrl.buffer is not None:
+            buffer=ctrl.buffer
+            if hasattr(buffer, 'visible_intervals'):
+                visible_ranges = buffer.visible_intervals.ranges
+                pending_ranges = buffer.pending_intervals.ranges
+            else:
+                visible_ranges = contiguous_ranges(sorted((buffer.original.keys() | buffer.rows.keys())-buffer.deleted))
+                pending_ranges = contiguous_ranges(sorted(buffer.rows))
+            if ctrl.camera_anchor is None:
+                self.selected_track_ids.add(buffer.track_id)
+                if self.active_track_id is None:self.active_track_id=buffer.track_id
+            self.slider.id_ranges=list(visible_ranges)
+            delete=self.tracking_delete_ranges()
+            overlap=[(max(a,c),min(b,d)) for a,b in visible_ranges for c,d in delete if max(a,c)<=min(b,d)]
+            marker.bands=[(list(pending_ranges),(40,210,80),10),(delete,(0,0,0),15),(overlap,(255,40,40),20)]
+        elif self.command_mode_tabs.currentWidget() is self.edit_tab_widget and self.edit_tabs.currentWidget() is self.trajectory_panel:
+            tp=self.trajectory_panel
+            if ctrl.curve_preview is not None or self.active_track_id is not None:
+                marker.bands=[([tuple(sorted((tp.curve_start.value(),tp.curve_end.value())))],(70,140,255),10)]
+        marker.raise_();marker.update();self.slider.update()
+
     def update_slider_marks(self) -> None:
         if not hasattr(self, "slider"):
             return
@@ -24170,6 +28049,7 @@ class MainWindow(QMainWindow):
             match_overlap_ranges=match_overlap_ranges,
             event_ranges=event_ranges,
         )
+        self.update_tracking_timeline()
 
     def update_camera_keyframe_marks(self) -> None:
         """Update only Camera key marks without rebuilding Binding ranges."""
@@ -24266,66 +28146,35 @@ class MainWindow(QMainWindow):
         ffprobe_text = self.decoder_ffprobe_edit.text().strip() if hasattr(self, "decoder_ffprobe_edit") else str(self.settings.value("decoder/ffprobe_path", "ffprobe"))
         codec, source_codec = auto_ffmpeg_codec(video_path, requested_codec, hwaccel, ffmpeg, ffprobe_text)
         effective_hwaccel = auto_ffmpeg_hwaccel(hwaccel, source_codec)
-        seek_mode = self.decoder_seek_combo.currentText().strip().lower() if hasattr(self, "decoder_seek_combo") else str(self.settings.value("decoder/ffmpeg_seek", "fast")).strip().lower()
-        frame_bytes = int(width) * int(height) * 3
-        attempts = [(effective_hwaccel, codec)]
-        for attempt_hw, attempt_codec in attempts:
-            if self.decode_stop.is_set():
-                return
-            cmd = [ffmpeg, "-hide_banner", "-loglevel", "error"]
-            if threads > 0:
-                cmd += ["-threads", str(int(threads))]
-            if seek_mode != "accurate" and start_sec > 0:
-                cmd += ["-ss", f"{start_sec:.6f}"]
-            cmd += ffmpeg_hwaccel_args(attempt_hw)
-            if attempt_codec:
-                cmd += ["-c:v", attempt_codec]
-            cmd += ["-i", str(video_path)]
-            if seek_mode == "accurate" and start_sec > 0:
-                cmd += ["-ss", f"{start_sec:.6f}"]
-            cmd += ["-an", "-sn", "-dn"]
-            cmd += ffmpeg_rawvideo_format_args(attempt_hw)
-            cmd += ["-f", "rawvideo", "pipe:1"]
-            process = None
-            emitted_frames = 0
-            try:
-                process = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    stdin=subprocess.DEVNULL,
-                    **hidden_subprocess_kwargs(),
-                )
-                if process.stdout is None:
-                    continue
-                frame_id = start_frame - 1
-                while not self.decode_stop.is_set() and frame_id < int(max_frame):
-                    raw = process.stdout.read(frame_bytes)
-                    if len(raw) != frame_bytes:
-                        break
-                    frame_id += 1
-                    frame = np.frombuffer(raw, dtype=np.uint8).reshape((height, width, 3)).copy()
-                    emitted_frames += 1
-                    self.decode_last_frame = frame_id
-                    while not self.decode_stop.is_set():
-                        try:
-                            self.decode_queue.put((frame_id, frame), timeout=0.02)
-                            break
-                        except queue.Full:
-                            continue
-            finally:
-                if process is not None and process.poll() is None:
+        input_args = ffmpeg_hwaccel_args(effective_hwaccel)
+        if codec:
+            input_args += ['-c:v', codec]
+        if threads > 0:
+            input_args += ['-threads', str(threads)]
+        format_args = ffmpeg_rawvideo_format_args(effective_hwaccel)
+        output_filter = format_args[1]+',' if format_args[0] == '-vf' else ''
+        capture = OrdinalVideoCapture(video_path, ffmpeg=ffmpeg,
+            ffprobe=resolve_ffprobe_executable(ffprobe_text, ffmpeg),
+            input_args=input_args, output_filter=output_filter, prefer_ffmpeg=True)
+        try:
+            capture.set(cv2.CAP_PROP_POS_FRAMES, start_frame-1)
+            for frame_id in range(start_frame, int(max_frame)+1):
+                if self.decode_stop.is_set():
+                    break
+                ok, frame = capture.read()
+                if not ok:
+                    break
+                self.decode_last_frame = frame_id
+                while not self.decode_stop.is_set():
                     try:
-                        process.terminate()
-                    except Exception:
-                        pass
-            if emitted_frames > 0:
-                self.decode_error_message = ""
-                return
-            self.decode_error_message = (
-                f"FFmpeg decoded no frames with HW={attempt_hw or 'none'}, codec={attempt_codec or 'auto'}. "
-                "No fallback was applied; change Decoder settings if needed."
-            )
+                        self.decode_queue.put((frame_id, frame), timeout=.02)
+                        break
+                    except queue.Full:
+                        continue
+        except Exception as exc:
+            self.decode_error_message = str(exc)
+        finally:
+            capture.release()
 
     def decode_worker_loop(self, video_path: str, start_frame: int, max_frame: int) -> None:
         backend = self.decoder_backend_combo.currentText().strip().lower() if hasattr(self, "decoder_backend_combo") else str(self.settings.value("decoder/backend", "opencv")).strip().lower()
@@ -24561,7 +28410,15 @@ class MainWindow(QMainWindow):
         frame_override: np.ndarray | None = None,
         force_gl_video: bool = False,
     ) -> None:
+        if self._closing:
+            return
+        if hasattr(self, "tracking_controller") and int(frame_id) != int(self.current_frame):
+            self.tracking_controller.navigation()
         frame_id = max(1, min(int(frame_id), self.session.max_frame))
+        if frame_override is not None:
+            self.frame_cache[frame_id]=np.ascontiguousarray(frame_override)
+            while len(self.frame_cache)>self.frame_cache_limit:
+                self.frame_cache.popitem(last=False)
         profile_on = self.profiler_enabled()
         profile_start = time.perf_counter() if profile_on else 0.0
         profile_last = profile_start
@@ -24581,6 +28438,13 @@ class MainWindow(QMainWindow):
             and self.mpv_available
             and not self.camera_expanded_canvas_enabled()
         )
+        if (frame_override is None and not native and isinstance(self.cap,OrdinalVideoCapture)
+                and frame_id not in self.frame_cache and frame_id != self.last_cap_frame+1
+                and not sequential_skip):
+            self.request_exact_paused_frame(frame_id,update_panels=update_panels,step_seek=False,
+                source='ordinal-navigation',sync_native=False,
+                return_state=PlaybackState.PLAYING if self.playback_is_running() else PlaybackState.PAUSED)
+            return
         if self.camera_expanded_canvas_enabled() and getattr(self.canvas, "native_video_mode", False):
             self.canvas.set_native_video_mode(False)
             self.show_canvas_surface()
@@ -24670,6 +28534,10 @@ class MainWindow(QMainWindow):
                             item["_binding_candidate_preview"] = True
                             item["manual_match_status"] = "matched_preview"
                             item["manual_identity"] = match_names_by_uid.get(uid, "preview")
+            hidden_track_ids = self.tracking_hidden_ids(frame_id)
+            if hidden_track_ids:
+                overlay_items = [item for item in overlay_items if safe_int(item.get('track_id'), -1) not in hidden_track_ids]
+                dynamic_items = [item for item in dynamic_items if safe_int(item.get('track_id'), -1) not in hidden_track_ids]
             if not gl_path and self.manual_match_preview_active:
                 original_items = copy.deepcopy(
                     self.consumed_source_preview_rows_by_frame.get(int(frame_id), [])
@@ -24873,6 +28741,7 @@ class MainWindow(QMainWindow):
                 class_counts=class_counts,
                 request_update=not gl_path,
             )
+            self.refresh_scale_bar_overlay()
             if gl_path:
                 style = self.current_overlay_style(playing=playing)
                 packet_generation = self.prepare_overlay_packet_generation(
@@ -25101,11 +28970,21 @@ class MainWindow(QMainWindow):
     def edit_page_changed(self, _index: int) -> None:
         self.update_slider_marks()
         self.update_point_buttons()
+        self.refresh_scale_bar_overlay()
         if self.info_events_page_active():
             self.update_info_events_table()
             self.update_info_event_focus(center=True, force_center=True)
 
     def command_mode_changed(self, _index: int) -> None:
+        if hasattr(self, "tracking_controller"):
+            if self.command_mode_tabs.currentWidget() is self.tracking_controller.panel:
+                self.tracking_controller.refresh_choices()
+            elif self.command_mode_tabs.currentWidget() is self.edit_tab_widget or (
+                self.tracking_controller.camera_anchor is not None and self.command_mode_tabs.currentWidget() is self.camera_tab_widget):
+                self.tracking_controller.pause()
+            elif not self.tracking_controller.finish():
+                self.command_mode_tabs.setCurrentWidget(self.tracking_controller.panel)
+                return
         self._match_binding_pair_locked = False
         if self.match_page_active():
             self._match_linked_auto_ids.clear()
@@ -25115,6 +28994,8 @@ class MainWindow(QMainWindow):
         if self.camera_page_active():
             self.sync_camera_motion_table_current_key(center=True)
         self.update_slider_marks()
+        self.update_point_buttons()
+        self.refresh_scale_bar_overlay()
         if self.info_events_page_active():
             self.update_info_events_table()
             self.update_info_event_focus(center=True, force_center=True)
@@ -29231,6 +33112,8 @@ class MainWindow(QMainWindow):
                 self.append_avoid_color((int(r), int(g), int(b)))
                 self.statusBar().showMessage(f"Added avoided color rgb({int(r)}, {int(g)}, {int(b)}).")
             return
+        if self.handle_scale_left_click(float(x), float(y), ctrl=bool(ctrl)):
+            return
         if self.setting_axis_origin:
             self.setting_axis_origin = False
             self.canvas.allow_outside_click = False
@@ -29475,6 +33358,7 @@ class MainWindow(QMainWindow):
         self._range_guard = False
 
     def sync_range_after_id_selection(self) -> None:
+        self.sync_tracking_selection()
         self.set_selection_id_edit_text()
         if hasattr(self, "all_frames_check") and self.all_frames_check.isChecked() and (self.selected_track_ids or self.selected_manual_keys):
             self.set_range_to_selected_all()
@@ -29950,7 +33834,7 @@ class MainWindow(QMainWindow):
         edit_selection_state = self.capture_edit_selection_state()
         self._annotation_revision += 1
         metadata_ops = {
-            "set_window", "set_capture", "set_hive", "set_scale",
+            "set_window", "set_capture", "set_hive", "set_scale", "set_scale_calibration",
             "set_info_points", "set_info_events",
         }
         manual_geometry_changed = False
@@ -29963,6 +33847,11 @@ class MainWindow(QMainWindow):
             self.update_point_buttons()
             if hasattr(self, "canvas"):
                 self.canvas.invalidate_gl_static_overlay()
+        if command is not None and command.op in {"set_scale", "set_scale_calibration"}:
+            self.update_point_buttons()
+            if hasattr(self, "canvas"):
+                self.canvas.invalidate_gl_static_overlay()
+            self.refresh_scale_bar_overlay()
         if command is not None and command.op == "set_info_points":
             self.update_point_buttons()
         if command is not None and command.op == "set_info_events":
@@ -30848,6 +34737,7 @@ class MainWindow(QMainWindow):
         # Continuous controls staging.  Auto next only controls navigation and
         # must not select a different commit path.
         continuous_batch = bool(self.change_continuous_check.isChecked())
+        local_before = self.continuous_snapshot(tid, ranges, auto_target) if continuous_batch else None
         try:
             if not continuous_batch:
                 self.begin_processing()
@@ -31020,6 +34910,10 @@ class MainWindow(QMainWindow):
                 )
             if status_parts:
                 if continuous_batch:
+                    self._continuous_steps.append(dict(before=local_before,
+                        after=self.continuous_snapshot(tid, ranges, auto_target),
+                        commands=list(commands), manual=bool(changed_manual), frame=self.current_frame))
+                    self._continuous_redo_steps.clear()
                     self._continuous_change_manual_changed |= bool(
                         changed_manual
                     )
@@ -31164,10 +35058,6 @@ class MainWindow(QMainWindow):
 
     def refresh_continuous_change_preview(self) -> None:
         """Refresh staged geometry without compiling global snapshots."""
-        # The pending rectangle is the immediate staged preview. Re-entering
-        # show_frame here is both expensive and unsafe while the staged command
-        # still contains tuple ranges; ordinary navigation will build the JIT
-        # packet from working data when another frame is visited.
         self.update_change_preview()
         self.restore_continuous_draw_preview()
 
@@ -31203,13 +35093,82 @@ class MainWindow(QMainWindow):
             resize_mode="xywh",
         )
 
+    def continuous_snapshot(self, track_id, ranges, auto_target):
+        # Only touched rows/coordinates are retained, never the full annotation file.
+        rows = pd.DataFrame()
+        if auto_target:
+            index = self.session.affected_index(EditCommand('update_box',
+                dict(track_id=track_id, ranges=ranges, box={})))
+            rows = self.session.working_df.loc[index].copy()
+        manual = []
+        if self.manual_bundle is not None:
+            for index, track in enumerate(self.manual_bundle.tracks):
+                mask = self.manual_track_edit_mask(track, ranges)
+                if mask.any():
+                    columns = [c for c in ('x_px', 'y_px') if c in track]
+                    manual.append((index, track.loc[mask, columns].copy()))
+        return dict(rows=rows, manual=manual, dirty=self.session.dirty)
+
+    def undo_continuous_step(self, redo=False):
+        source, target = (self._continuous_redo_steps, self._continuous_steps) if redo else (self._continuous_steps, self._continuous_redo_steps)
+        if not source:
+            return bool(target)
+        step = source.pop()
+        saved, replaced = (step['after'], step['before']) if redo else (step['before'], step['after'])
+        rows, other = saved['rows'], replaced['rows']
+        saved_ids = set(rows['_review_uid'].astype(str)) if not rows.empty else set()
+        other_ids = set(other['_review_uid'].astype(str)) if not other.empty else set()
+        removed = other_ids - saved_ids
+        if removed:
+            self.session.working_df.drop(index=[self.session.uid_index[u] for u in removed if u in self.session.uid_index], inplace=True)
+        additions = []
+        for _, row in rows.iterrows():
+            uid = str(row['_review_uid'])
+            index = self.session.uid_index.get(uid)
+            if index is None or uid not in other_ids:
+                additions.append(row)
+            else:
+                self.session.working_df.loc[index, row.index] = row
+        if additions:
+            self.session.working_df = pd.concat((self.session.working_df, pd.DataFrame(additions)), ignore_index=True)
+        if removed or additions:
+            self.session.rebuild_indexes()
+        for index, values in saved['manual']:
+            self.manual_bundle.tracks[index].loc[values.index, values.columns] = values
+        if saved['manual']:
+            self.refresh_manual_points_for_frames(self._continuous_change_frames)
+            self._manual_rows_cache_key = None
+        if redo:
+            self._continuous_change_commands.extend(step['commands'])
+        elif step['commands']:
+            del self._continuous_change_commands[-len(step['commands']):]
+        target.append(step)
+        self._continuous_change_manual_changed = any(item['manual'] for item in self._continuous_steps)
+        self.session.dirty = saved['dirty'] if not self._continuous_steps else True
+        self._continuous_draw_preview_by_frame.pop(step['frame'], None)
+        self._vector_trails_frame_cache_key = None
+        self.invalidate_manual_overlay_caches(refresh=False, schedule=False)
+        # Rendering/navigation is deferred; the coordinate journal itself is tiny.
+        QTimer.singleShot(0, lambda: self.seek_frame(step['frame']))
+        self.statusBar().showMessage('Redo position step' if redo else 'Undo position step', 3000)
+        return True
+
     def finalize_continuous_change(self) -> None:
+        self._continuous_steps.clear()
+        self._continuous_redo_steps.clear()
         commands = list(self._continuous_change_commands)
         manual_changed = bool(self._continuous_change_manual_changed)
         manual_names = set(self._continuous_change_manual_names)
         manual_frames = set(self._continuous_change_frames)
         messages = list(self._continuous_change_messages)
         if not commands and not manual_changed:
+            if self._continuous_change_manual_snapshot_saved and self.manual_undo_stack:
+                self.manual_undo_stack.pop()
+            self._continuous_change_manual_snapshot_saved = False
+            self._continuous_change_manual_names.clear()
+            self._continuous_change_frames.clear()
+            self._continuous_change_messages.clear()
+            self._continuous_draw_preview_by_frame.clear()
             return
         combined = self.combined_change_command(
             commands,
@@ -31591,27 +35550,27 @@ class MainWindow(QMainWindow):
         self.update_point_buttons()
 
     def apply_point_scale(self) -> None:
-        scale = self.current_point_scale_value()
-        if scale is None:
-            QMessageBox.warning(self, "Invalid scale", "Scale must be a positive number in pixels per centimetre.")
-            return
-        self.point_scale_edit.setValue(scale)
-        self.confirm_and_apply(
-            EditCommand("set_scale", {"scale_px_per_cm": scale}, note="Set display scale"),
-            preview_override=f"Set scale to {scale:g} px/cm.",
-        )
+        if self.scale_edit_active:
+            self.apply_scale_edit()
+        else:
+            self.begin_scale_edit()
 
     def update_point_buttons(self) -> None:
         if not hasattr(self, "set_point_check"):
             return
         if not self.goto_point_check.isChecked() and not self.set_point_check.isChecked():
             self.goto_point_check.setChecked(True)
-        if hasattr(self, "point_scale_edit") and not self.point_scale_edit.hasFocus():
-            scale = float(self.session.scale_px_per_cm or 0.0)
-            if math.isfinite(scale) and scale > 0:
-                self.point_scale_edit.setValue(scale)
-            else:
-                self.point_scale_edit.setText("")
+        if hasattr(self, "point_scale_edit"):
+            self.point_scale_edit.setReadOnly(not self.scale_edit_active)
+            if not self.scale_edit_active and not self.point_scale_edit.hasFocus():
+                self.set_scale_field_text(self.current_committed_scale_calibration())
+        if hasattr(self, "apply_point_scale_btn"):
+            self.apply_point_scale_btn.blockSignals(True)
+            self.apply_point_scale_btn.setChecked(bool(self.scale_edit_active))
+            self.apply_point_scale_btn.setText("Apply" if self.scale_edit_active else "Changes")
+            self.apply_point_scale_btn.blockSignals(False)
+        if hasattr(self, "add_scale_bar_btn"):
+            self.add_scale_bar_btn.setEnabled(bool(self.scale_edit_active))
 
         def frame_text(value: Any) -> str:
             frame = safe_int(value, None)
@@ -32712,6 +36671,8 @@ class MainWindow(QMainWindow):
         self.sync_video_to_frame(target, update_panels=True)
 
     def step_frame(self, delta: int) -> None:
+        if hasattr(self, "tracking_controller"):
+            self.tracking_controller.navigation()
         self.pending_seek_frame = None
         self.timeline_seek_resume_intent = None
         self.mpv_gl_resume_after_seek = False
@@ -32742,6 +36703,8 @@ class MainWindow(QMainWindow):
         self.native_seek_frame(int(self.current_frame))
 
     def toggle_play(self) -> None:
+        if not self.finish_tracking():
+            return
         if self.playback_is_running():
             self.timer.stop()
             if hasattr(self, "mpv_gl_correct_speed_warmup_timer"):
@@ -32872,6 +36835,8 @@ class MainWindow(QMainWindow):
                 self.start_decode_worker(frame_i + 1)
 
     def begin_timeline_seek(self) -> None:
+        if hasattr(self, 'tracking_controller'):
+            self.tracking_controller.navigation()
         # Capture this once, before the first preview seek changes PLAYING into
         # the transient SEEKING state.  Every preview and the final release use
         # the same intent, so scrubbing cannot accidentally pause playback.
@@ -32885,6 +36850,8 @@ class MainWindow(QMainWindow):
         self.sync_play_button_state()
 
     def queue_seek_frame(self, frame: int) -> None:
+        if hasattr(self, 'tracking_controller'):
+            self.tracking_controller.navigation()
         self.pending_seek_frame = int(frame)
         delay_ms = max(1, safe_int(self.settings.value("playback/scrub_preview_ms", "33"), 33) or 33)
         if not self.seek_preview_timer.isActive():
@@ -32913,6 +36880,8 @@ class MainWindow(QMainWindow):
         *,
         preserve_playback: bool | None = None,
     ) -> None:
+        if hasattr(self, "tracking_controller"):
+            self.tracking_controller.navigation()
         self.pending_seek_frame = None
         if self.seek_preview_timer.isActive():
             self.seek_preview_timer.stop()
@@ -32956,6 +36925,8 @@ class MainWindow(QMainWindow):
         self.reset_playback_clock(target)
 
     def sync_video_to_frame(self, frame: int, *, update_panels: bool = True) -> None:
+        if hasattr(self, "tracking_controller"):
+            self.tracking_controller.navigation()
         target = max(1, min(int(frame), self.session.max_frame))
         if not self._binding_table_selection_active:
             self._binding_navigation_refresh_frame = None
@@ -33352,7 +37323,7 @@ class MainWindow(QMainWindow):
         self.start_detection_process(Path(self.session.video_path), output_dir)
 
     def start_detection_process(self, video_path: Path, output_dir: Path, *, batch_dialog: BatchDetectionDialog | None = None) -> QProcess | None:
-        if batch_dialog is None and self.detection_process is not None and self.detection_process.state() != QProcess.ProcessState.NotRunning:
+        if batch_dialog is None and self.detection_process is not None and (self.detection_process.property("launch_pending") or self.detection_process.state() != QProcess.ProcessState.NotRunning):
             QMessageBox.information(self, "Detection running", "Stop the current detection process first.")
             return self.detection_process
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -33380,9 +37351,13 @@ class MainWindow(QMainWindow):
         control = Path(tempfile.gettempdir()) / f"annotation_reviewer_detection_{os.getpid()}_{int(time.time() * 1000)}.ctl"
         control.write_text("run", encoding="utf-8")
         proc = QProcess(self)
+        proc.setProperty("detection_job", True)
+        proc.setProperty("launch_pending", True)
         try:
             worker_program, worker_prefix_args = self.detection_worker_command()
         except Exception as exc:
+            proc.setProperty("launch_pending", False)
+            proc.deleteLater()
             QMessageBox.critical(self, "Detection worker unavailable", str(exc))
             return None
         proc.setProgram(worker_program)
@@ -33454,7 +37429,14 @@ class MainWindow(QMainWindow):
             self.detect_stop_btn.setEnabled(True)
             self.detect_status_label.setText(f"Starting detection: {video_path.name}")
             self.detect_progress.setValue(0)
-        proc.start()
+        def launch_after_roi_release():
+            proc.setProperty("launch_pending", False)
+            if self.tracking_controller.closed or control.read_text(encoding="utf-8").strip() == "stop":
+                self.detection_finished(proc, -1, QProcess.ExitStatus.NormalExit)
+                return
+            proc.start()
+
+        self.tracking_controller.yolo.stop_then(launch_after_roi_release)
         return proc
 
     def handle_detection_stdout(self, proc: QProcess) -> None:
@@ -33768,6 +37750,12 @@ class MainWindow(QMainWindow):
         return False
 
     def undo(self) -> None:
+        if self.tracking_controller.undo_point():
+            return
+        if self.undo_continuous_step():
+            return
+        if not self.finish_tracking():
+            return
         count = self.history_selected_step_count(redo=False)
         self.begin_loading(
             "Undoing change..." if count == 1 else f"Undoing {count} changes..."
@@ -33782,6 +37770,12 @@ class MainWindow(QMainWindow):
             self.update_history_table()
 
     def redo(self) -> None:
+        if self.tracking_controller.undo_point(redo=True):
+            return
+        if self.undo_continuous_step(redo=True):
+            return
+        if not self.finish_tracking():
+            return
         count = self.history_selected_step_count(redo=True)
         self.begin_loading(
             "Redoing change..." if count == 1 else f"Redoing {count} changes..."
@@ -33801,6 +37795,8 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentWidget(self.history_table.parentWidget())
 
     def cancel_pending_modes(self) -> None:
+        if hasattr(self, "tracking_controller"):
+            self.tracking_controller.pause()
         self.finalize_continuous_change()
         self.id_pick_mode = False
         self.id_pick_first = None
@@ -33948,6 +37944,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Export settings saved.", 4000)
 
     def save_edited_csv(self) -> None:
+        if not self.finish_tracking():
+            return
         if self.session.working_df.empty:
             QMessageBox.warning(self, "Nothing to save", "Open or create annotations first.")
             return
@@ -33992,6 +37990,8 @@ class MainWindow(QMainWindow):
                 ensure_ascii=True,
                 separators=(",", ":"),
             )
+            scale_payload = self.compact_scale_calibration()
+            scale_calibration_text = compact_scale_json(scale_payload) if scale_payload is not None else ""
             camera_payload = self.camera_save_payload()
             # Freeze scalar/list state here.  The large dataframe is copied as
             # the worker's first operation so Save As does not block Qt.
@@ -34022,6 +38022,7 @@ class MainWindow(QMainWindow):
             history_entries,
             compact_metadata_text,
             info_events_text,
+            scale_calibration_text,
             camera_payload,
         )
         worker.moveToThread(thread)
@@ -34171,6 +38172,8 @@ class MainWindow(QMainWindow):
         thread.start(QThread.Priority.LowPriority)
 
     def export_video(self) -> None:
+        if not self.finish_tracking():
+            return
         if self.session.video_path is None or self.session.working_df.empty:
             QMessageBox.warning(self, "Cannot export", "Open both video and annotation CSV first.")
             return
@@ -34385,6 +38388,7 @@ class MainWindow(QMainWindow):
 
         thread.started.connect(worker.run)
         progress.cancelRequested.connect(worker.cancel)
+        worker.warning.connect(self.report_trail_shader_status, Qt.ConnectionType.QueuedConnection)
         worker.progress.connect(
             relay.accept_progress,
             Qt.ConnectionType.QueuedConnection,
@@ -34412,6 +38416,54 @@ class MainWindow(QMainWindow):
     def keyPressEvent(self, event) -> None:  # noqa: N802
         key = event.key()
         mods = event.modifiers()
+        ctrl = self.tracking_controller
+        if ctrl.curve_preview is not None and not isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox, QComboBox)):
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                ctrl.apply_curve(); return
+            if key == Qt.Key.Key_Escape:
+                ctrl.discard_curve(); return
+            if key == Qt.Key.Key_Delete:
+                ctrl.curve_anchor(remove=True); return
+        if ctrl.buffer is not None and not isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox, QComboBox)):
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                ctrl.finish()
+                return
+            if key == Qt.Key.Key_Escape:
+                ctrl.cancel()
+                return
+            if key == Qt.Key.Key_Delete:
+                ctrl.delete_point()
+                return
+        if key == Qt.Key.Key_Delete and self.scale_edit_active and self.scale_selected_point is not None:
+            if self.scale_delete_selected_point():
+                return
+        if key == Qt.Key.Key_Escape and self.scale_edit_active:
+            if self.scale_angle_editor is not None:
+                self.close_scale_angle_editor()
+                self.refresh_scale_bar_overlay()
+            elif self.scale_segment_editor is not None:
+                self.close_scale_segment_editor()
+            elif self.scale_selected_point is not None:
+                self.scale_selected_point = None
+                self.refresh_scale_bar_overlay()
+            elif self.scale_selected_lines:
+                self.scale_selected_lines = []
+                self.close_scale_angle_editor()
+                self.refresh_scale_bar_overlay()
+            else:
+                self.cancel_scale_edit()
+            return
+        if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and self.scale_angle_editor is not None:
+            self.commit_scale_angle_editor()
+            return
+        if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter} and self.scale_segment_editor is not None:
+            self.commit_scale_segment_editor()
+            return
+        if self.scale_edit_active and self.scale_selected_point is not None and key in {Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down} and not (mods & Qt.KeyboardModifier.ControlModifier):
+            dx = -1 if key == Qt.Key.Key_Left else (1 if key == Qt.Key.Key_Right else 0)
+            dy = -1 if key == Qt.Key.Key_Up else (1 if key == Qt.Key.Key_Down else 0)
+            if self.nudge_selected_scale_point(dx, dy):
+                return
         if self.selected_camera_anchor_index is not None and key in {Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down} and not (mods & Qt.KeyboardModifier.ControlModifier):
             points = self.normalise_camera_points(self.camera_motion_keyframes.get(int(self.current_frame)) or self.interpolated_camera_anchors(int(self.current_frame)))
             if not points or int(self.selected_camera_anchor_index) >= len(points):
@@ -34486,6 +38538,9 @@ class MainWindow(QMainWindow):
         super().keyPressEvent(event)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if not self.finish_tracking():
+            event.ignore()
+            return
         if self.csv_save_thread is not None and self.csv_save_thread.isRunning():
             QMessageBox.information(
                 self,
@@ -34525,10 +38580,17 @@ class MainWindow(QMainWindow):
                 self.detection_process.kill()
             except Exception:
                 pass
+        self._closing = True
+        self._trajectory_smooth_timer.stop()
+        QApplication.instance().removeEventFilter(self.tracking_input)
+        self._tracking_overlay_refresh.stop()
+        self.overlay_snapshot_generation += 1
         self.stop_decode_worker()
         self.stop_mpv_gl_player()
         self.stop_native_player()
         if hasattr(self, "exact_paused_decoder"):
+            if hasattr(self, "tracking_controller"):
+                self.tracking_controller.shutdown()
             self.exact_paused_decoder.close()
         if self.cap is not None:
             self.cap.release()
@@ -34551,6 +38613,7 @@ class MainWindow(QMainWindow):
             try:
                 self.canvas.makeCurrent()
                 self.canvas.gl_overlay_renderer.destroy()
+                self.canvas.gl_tracking_renderer.destroy()
                 self.canvas.gl_static_overlay_renderer.destroy()
                 self.canvas.gl_video_renderer.release()
                 self.canvas.doneCurrent()
@@ -34561,6 +38624,24 @@ class MainWindow(QMainWindow):
         if hasattr(self, "recovery_store"):
             self.recovery_store.complete_clean_shutdown()
         event.accept()
+
+
+def write_startup_error_log(exc: BaseException) -> Path:
+    """Persist startup exceptions so packaged GUI failures are never silent."""
+    try:
+        base = PROJECT_DIR if PROJECT_DIR.exists() else Path.cwd()
+    except Exception:
+        base = Path.cwd()
+    path = base / "annotation_reviewer_startup_error.log"
+    try:
+        path.write_text(
+            "Annotation Reviewer startup failed\n\n"
+            + "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+    return path
 
 
 def main() -> int:
@@ -34578,10 +38659,20 @@ def main() -> int:
         app_icon = QIcon(str(icon_path))
         if not app_icon.isNull():
             app.setWindowIcon(app_icon)
-    window = MainWindow()
-    if not app_icon.isNull():
-        window.setWindowIcon(app_icon)
-    window.show()
+    try:
+        window = MainWindow()
+        if not app_icon.isNull():
+            window.setWindowIcon(app_icon)
+        window.show()
+    except BaseException as exc:
+        log_path = write_startup_error_log(exc)
+        message = f"Annotation Reviewer could not start.\n\n{type(exc).__name__}: {exc}\n\nDetails: {log_path}"
+        try:
+            QMessageBox.critical(None, "Annotation Reviewer startup failed", message)
+        except Exception:
+            print(message, file=sys.stderr)
+            traceback.print_exc()
+        return 1
     return app.exec()
 
 

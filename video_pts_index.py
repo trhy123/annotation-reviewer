@@ -7,12 +7,13 @@ import math
 import os
 import subprocess
 import tempfile
+from uuid import uuid4
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
 
-PTS_CACHE_VERSION = 2
+PTS_CACHE_VERSION = 3
 
 
 def _hidden_subprocess_kwargs() -> dict[str, object]:
@@ -56,7 +57,8 @@ def _normalise_pts(
     expected_frames: int,
 ) -> tuple[float, ...]:
     values = list(raw_values)
-    frame_count = max(len(values), max(0, int(expected_frames)))
+    # Container duration * nominal FPS is not a count of decoded pictures.
+    frame_count = len(values)
     if frame_count <= 0:
         return tuple()
     fps = float(nominal_fps) if math.isfinite(nominal_fps) and nominal_fps > 0 else 25.0
@@ -111,6 +113,16 @@ class VideoPtsIndex:
     pts: tuple[float, ...]
     nominal_fps: float
     exact: bool
+    raw_pts: tuple[float | None, ...] = ()
+    keyframes: tuple[int, ...] = ()
+
+    @property
+    def seekable(self) -> bool:
+        return bool(self.raw_pts) and all(
+            value is not None and math.isfinite(value)
+            and (i == 0 or value > self.raw_pts[i-1])
+            for i, value in enumerate(self.raw_pts)
+        )
 
     @property
     def frame_count(self) -> int:
@@ -183,7 +195,8 @@ def load_or_build_video_pts_index(
         if cached.get("signature") == signature:
             pts = tuple(float(value) for value in cached.get("pts", ()))
             if pts:
-                return VideoPtsIndex(str(path), pts, float(nominal_fps), True)
+                return VideoPtsIndex(str(path), pts, float(nominal_fps), True,
+                                     tuple(cached.get("raw_pts", ())), tuple(cached.get("keyframes", ())))
     except Exception:
         pass
 
@@ -194,9 +207,9 @@ def load_or_build_video_pts_index(
         "-select_streams",
         f"v:{int(stream_index)}",
         "-show_entries",
-        "frame=best_effort_timestamp_time",
+        "frame=best_effort_timestamp_time,key_frame",
         "-of",
-        "csv=p=0",
+        "json",
         str(path),
     ]
     completed = subprocess.run(
@@ -206,14 +219,28 @@ def load_or_build_video_pts_index(
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=180.0,
+        timeout=600.0,
         check=False,
         **_hidden_subprocess_kwargs(),
     )
     if completed.returncode != 0:
         detail = completed.stderr.strip() or f"ffprobe exited with {completed.returncode}"
         raise RuntimeError(detail)
-    raw = _parse_ffprobe_pts(completed.stdout)
+    if completed.stdout.lstrip().startswith('{'):
+        records = json.loads(completed.stdout).get('frames', [])
+        raw = []
+        keyframes = []
+        for i, record in enumerate(records):
+            try:
+                value = float(record.get('best_effort_timestamp_time'))
+                raw.append(value if math.isfinite(value) else None)
+            except (ValueError, TypeError):
+                raw.append(None)
+            if record.get('key_frame') == 1:
+                keyframes.append(i+1)
+    else:
+        raw = _parse_ffprobe_pts(completed.stdout)
+        keyframes = []
     pts = _normalise_pts(
         raw,
         nominal_fps=float(nominal_fps),
@@ -221,8 +248,8 @@ def load_or_build_video_pts_index(
     )
     if not pts:
         raise RuntimeError("ffprobe returned no video-frame timestamps")
-    payload = {"signature": signature, "pts": pts}
-    temporary = cache_path.with_suffix(".tmp")
+    payload = {"signature": signature, "pts": pts, "raw_pts": raw, "keyframes": keyframes}
+    temporary = cache_path.with_suffix(f".{uuid4().hex}.tmp")
     try:
         temporary.write_text(
             json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
@@ -234,4 +261,4 @@ def load_or_build_video_pts_index(
             temporary.unlink(missing_ok=True)
         except Exception:
             pass
-    return VideoPtsIndex(str(path), pts, float(nominal_fps), True)
+    return VideoPtsIndex(str(path), pts, float(nominal_fps), True, tuple(raw), tuple(keyframes))

@@ -1431,22 +1431,29 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.point_scale_edit.setText(value)
 
         self.assertTrue(self.window.point_scale_edit.hasAcceptableInput())
-        self.assertAlmostEqual(self.window.point_scale_edit.value(), float(value), places=12)
+        self.assertAlmostEqual(float(self.window.point_scale_edit.text()), float(value), places=12)
 
         self.window.point_scale_edit.editingFinished.emit()
 
-        self.assertEqual(self.window.point_scale_edit.text(), "50.123")
-        self.assertEqual(self.window.current_point_boutlist_fields()["scale_px_per_cm"], 50.123)
+        self.assertEqual(self.window.point_scale_edit.text(), value)
+        # Editing text alone is not a calibration commit: use the explicit Apply flow.
+        self.window.begin_scale_edit()
+        self.window.point_scale_edit.setText(value)
+        self.window.scale_text_edited(value)
+        self.window.apply_scale_edit()
+        fields = self.window.current_point_boutlist_fields()
+        self.assertEqual(fields["scale_px_per_cm"], round(float(value), 6))
+        self.assertIn(value, fields["scale_calibration"])
 
-    def test_scale_editor_rounds_and_strips_trailing_zeroes(self) -> None:
+    def test_scale_editor_preserves_entered_precision_without_silent_rounding(self) -> None:
         self.window.point_scale_edit.setText("27.46750000000000")
 
         self.window.point_scale_edit.editingFinished.emit()
 
-        self.assertEqual(self.window.point_scale_edit.text(), "27.468")
+        self.assertEqual(float(self.window.point_scale_edit.text()), 27.4675)
         self.window.point_scale_edit.setText("27.40000000000000")
         self.window.point_scale_edit.editingFinished.emit()
-        self.assertEqual(self.window.point_scale_edit.text(), "27.4")
+        self.assertEqual(float(self.window.point_scale_edit.text()), 27.4)
 
     def test_zero_scale_updates_string_boutlist_without_dtype_assignment(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1496,7 +1503,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.sync_compact_session_metadata_for_save()
 
         saved = self.window.session.working_df
-        self.assertEqual(saved.columns[-2:].tolist(), ["info_points", "info_events"])
+        self.assertEqual(saved.columns[-3:].tolist(), ["info_points", "info_events", "scale_calibration"])
         self.assertEqual(saved.loc[1, "info_points"], "")
         self.assertEqual(saved.loc[1, "info_events"], "")
         payload = json.loads(saved.loc[0, "info_points"])
@@ -1637,6 +1644,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             [],
             '{"capture_frame":2}',
             '[{"type":"bee_slip","start":1,"end":2}]',
+            "50.123456789012",
             {
                 "enabled": True,
                 "motion_by_frame": {1: (0, 0), 2: (4, -3)},
@@ -1667,6 +1675,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             [],
             "{}",
             "[]",
+            "50.123456789012",
             {
                 "enabled": True,
                 "motion_by_frame": {},
@@ -1708,6 +1717,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             [],
             '{"capture_frame":2}',
             "[]",
+            "50.123456789012",
             {
                 "enabled": True,
                 "motion_by_frame": {1: (0, 0), 2: (4, -3)},

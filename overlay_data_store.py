@@ -168,6 +168,7 @@ class FrameOverlayPacket:
     trail_widths: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.float32))
     trail_styles: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.uint8))
     trail_screen_space: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.uint8))
+    shader_trails: tuple = ()
     cache_bytes: int = 0
 
     @property
@@ -176,6 +177,7 @@ class FrameOverlayPacket:
             self.rects.size == 0
             and self.manual_points.size == 0
             and self.trail_segments.size == 0
+            and not self.shader_trails
             and not self.text
         )
 
@@ -679,11 +681,13 @@ class OverlayDataStore:
         matched_uid_colors: Mapping[int, Sequence[int]] | None = None,
         authoritative_binding_final_uid_hashes: Iterable[int] | None = None,
         cache_token: Any | None = None,
+        hidden_track_ids: Iterable[int] = (),
     ) -> FrameOverlayPacket:
         with self._lock:
             snapshot = self._snapshot
             manual_snapshot = self._manual_snapshot
             layer_key = tuple(sorted(self._dirty_layers.items()))
+        hidden_tracks = frozenset(int(value) for value in hidden_track_ids)
         selected = frozenset(int(value) for value in selected_uid_hashes)
         selected_tracks = frozenset(int(value) for value in selected_track_ids)
         selected_manual = frozenset(
@@ -711,13 +715,15 @@ class OverlayDataStore:
         )
         has_precompiled_trails = bool(
             trail_geometry is not None
-            and int(len(getattr(trail_geometry, "segments", ()))) > 0
+            and (int(len(getattr(trail_geometry, "segments", ()))) > 0
+                 or bool(getattr(trail_geometry, 'shader_batches', ())))
         )
         cache_key = (
             "packet",
             snapshot.revision if snapshot is not None else -1,
             cache_token,
             int(frame_id),
+            hidden_tracks,
             style.cache_key(),
             selected,
             selected_tracks,
@@ -728,6 +734,7 @@ class OverlayDataStore:
             tuple(sorted(manual_colors.items())),
             len(trails),
             int(len(getattr(trail_geometry, "segments", ()))) if trail_geometry is not None else 0,
+            tuple(batch.key for batch in getattr(trail_geometry, 'shader_batches', ())),
             tuple(int(value) for value in image_size),
             bool(use_snapshot),
             tuple(sorted(match_colors.items())),
@@ -771,7 +778,7 @@ class OverlayDataStore:
                 )
             except (TypeError, ValueError):
                 revision = -1
-        elif not dynamic_items and authoritative_final_hashes is None:
+        elif not dynamic_items and authoritative_final_hashes is None and not hidden_tracks:
             auto_key = (
                 "auto-base",
                 int(snapshot.revision),
@@ -830,6 +837,11 @@ class OverlayDataStore:
             confidences = confidences[order]
             flags = flags[order]
             hashes = hashes[order]
+
+        if hidden_tracks and track_ids.size:
+            keep = ~np.isin(track_ids, list(hidden_tracks))
+            base_xywh, track_ids, classes = base_xywh[keep], track_ids[keep], classes[keep]
+            confidences, flags, hashes = confidences[keep], flags[keep], hashes[keep]
 
         if authoritative_final_hashes is not None and hashes.size:
             bind_derived = (flags & FLAG_BIND_DERIVED) != 0
@@ -1004,6 +1016,7 @@ class OverlayDataStore:
             trail_colors=trail_rgba,
             trail_widths=trail_widths,
             trail_styles=trail_styles,
+            shader_trails=tuple(getattr(trail_geometry, 'shader_batches', ())),
             cache_bytes=int(cache_bytes),
         )
         if packet_cacheable:

@@ -247,13 +247,14 @@ class TrailModeSpec:
 class TrailRenderConfig:
     before: TrailModeSpec = field(default_factory=TrailModeSpec)
     after: TrailModeSpec = field(default_factory=TrailModeSpec)
+    shader: bool = False
 
     @property
     def enabled(self) -> bool:
         return bool(self.before.enabled or self.after.enabled)
 
     def cache_key(self) -> tuple[Any, ...]:
-        return self.before.cache_key(), self.after.cache_key()
+        return self.before.cache_key(), self.after.cache_key(), self.shader
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,10 +264,11 @@ class TrailGeometry:
     widths: np.ndarray = field(default_factory=lambda: _empty_f32())
     styles: np.ndarray = field(default_factory=lambda: _empty_u8())
     cache_bytes: int = 0
+    shader_batches: tuple = ()
 
     @property
     def empty(self) -> bool:
-        return self.segments.size == 0
+        return self.segments.size == 0 and not self.shader_batches
 
 
 class TrailGeometryCache:
@@ -515,6 +517,8 @@ class TrailOverlayStore:
             snapshot = self._snapshot
         if snapshot is None or not config.enabled:
             return TrailGeometry()
+        if config.shader and not any('wav' in spec.line_style.lower() for spec in (config.before,config.after) if spec.enabled):
+            return self._shader_geometry(snapshot, config)
         frame_key: int | str = int(frame_id)
         active_specs = [spec for spec in (config.before, config.after) if spec.enabled]
         if active_specs and all(spec.simple for spec in active_specs):
@@ -567,6 +571,37 @@ class TrailOverlayStore:
             cache_bytes=cache_bytes,
         )
         self.geometry_cache.put(cache_key, geometry)
+        return geometry
+
+    def _shader_geometry(self, snapshot, config):
+        from trail_shader import TrailShaderBatch
+        key = (int(snapshot.revision), 'shader-static', config.cache_key())
+        cached = self.geometry_cache.get(key)
+        if cached is not None:
+            return cached
+        batches = []
+        for mode,spec in (('before',config.before),('after',config.after)):
+            if not spec.enabled:
+                continue
+            entities = [(snapshot.automatic.get(tid),spec.automatic_styles.get(tid),tid in spec.range_automatic_ids)
+                        for tid in spec.automatic_ids]
+            entities += [(snapshot.manual.get(name),spec.manual_styles.get(name),name in spec.range_manual_names)
+                         for name in spec.manual_names]
+            for entity,color,limited in entities:
+                if entity is None or color is None:
+                    continue
+                segments = entity.raw_segments if spec.simple else entity.smooth_segments
+                frames = entity.raw_segment_frames if spec.simple else entity.smooth_segment_frames
+                if limited and spec.allowed_ranges:
+                    mask = np.zeros(len(frames),bool)
+                    for a,b in spec.allowed_ranges:
+                        mask |= (frames.min(axis=1)>=min(a,b)) & (frames.max(axis=1)<=max(a,b))
+                    segments,frames = segments[mask],frames[mask]
+                if len(segments):
+                    vertices = np.ascontiguousarray(np.column_stack((segments,frames)),np.float32)
+                    batches.append(TrailShaderBatch((key,entity.key,mode),vertices,spec,color,entity.first_frame,entity.last_frame,mode))
+        geometry = TrailGeometry(shader_batches=tuple(batches),cache_bytes=sum(b.vertices.nbytes for b in batches))
+        self.geometry_cache.put(key,geometry)
         return geometry
 
     def _append_mode(

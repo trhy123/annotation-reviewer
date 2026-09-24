@@ -250,6 +250,9 @@ class SessionRecoveryStore:
         }
 
     def _split_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from tracking.tracking_models import DeferredTrackingRecovery
+        if isinstance(payload.get('session'), DeferredTrackingRecovery):
+            payload = dict(payload, session=payload['session'].materialize())
         meta = {key: payload.get(key) for key in _RECOVERY_META_KEYS if key in payload}
         history = {
             key: payload.get(key)
@@ -440,6 +443,9 @@ class SessionRecoveryStore:
         self.discard_selected_session(path)
 
     def save_manual(self, path: Path, payload: dict[str, Any]) -> Path:
+        from tracking.tracking_models import DeferredTrackingRecovery
+        if isinstance(payload.get('session'), DeferredTrackingRecovery):
+            payload = dict(payload, session=payload['session'].materialize())
         target = Path(path)
         if target.suffix.lower() not in {".pkl", ".pickle"}:
             target = target.with_suffix(".pkl")

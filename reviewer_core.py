@@ -12,6 +12,13 @@ from typing import Any, Iterable
 import numpy as np
 import pandas as pd
 
+from scale_calibration import (
+    calibration_mean_scale,
+    calibration_to_json_value,
+    normalize_calibration,
+    pixels_to_metric,
+)
+
 
 PROJECT_DIR = Path(__file__).resolve().parent
 SCRIPT_DIR = PROJECT_DIR.parent.parent
@@ -50,6 +57,21 @@ OBSOLETE_BIND_SOURCE_COLUMNS = {
     "manual_binding_source_confidence",
     "manual_binding_source_detected",
 }
+
+def copy_scale_calibration(value: Any) -> Any:
+    """Return an independent normalized calibration object for live session state.
+
+    Derived diagnostics are intentionally retained in memory so UI refreshes do
+    not repeatedly refit/CV an unchanged matrix model.  CSV/Boutlist writers
+    still call ``calibration_to_json_value`` and therefore persist only the
+    compact canonical fields.
+    """
+    normalized = normalize_calibration(value)
+    if isinstance(normalized, dict):
+        return json.loads(json.dumps(normalized))
+    return normalized
+
+
 VIDEO_EXTENSIONS = {
     ".avi",
     ".mp4",
@@ -380,6 +402,9 @@ class EditCommand:
     note: str = ""
 
     def describe(self) -> str:
+        if self.op == "tracking_session":
+            count = len(self.params.get("added_rows", [])) + len(self.params.get("modified_rows", []))
+            return f"{self.created_at} {self.note}: ID {self.params.get('track_id')}, {count} frame(s)"
         body = ", ".join(f"{key}={value}" for key, value in self.params.items())
         return f"{self.created_at} {self.op}: {body}".strip()
 
@@ -449,6 +474,8 @@ class AnnotationSession:
         self.height = 0
         self.base_scale_px_per_cm = 0.0
         self.scale_px_per_cm = 0.0
+        self.base_scale_calibration: float | dict[str, Any] | None = None
+        self.scale_calibration: float | dict[str, Any] | None = None
         self.analysis_start_frame: int | None = None
         self.analysis_end_frame: int | None = None
         self.capture_frame: int | None = None
@@ -508,7 +535,17 @@ class AnnotationSession:
     def _load_metadata_values(self) -> None:
         meta = self.metadata
         self.base_scale_px_per_cm = safe_float(meta.get("scale_px_per_cm"), 0.0)
+        self.base_scale_calibration = normalize_calibration(
+            meta.get("scale_calibration"),
+            self.base_scale_px_per_cm,
+        )
+        resolved_scale = calibration_mean_scale(
+            self.base_scale_calibration,
+            self.base_scale_px_per_cm,
+        )
+        self.base_scale_px_per_cm = float(resolved_scale) if math.isfinite(resolved_scale) and resolved_scale > 0 else 0.0
         self.scale_px_per_cm = self.base_scale_px_per_cm
+        self.scale_calibration = copy_scale_calibration(self.base_scale_calibration)
         self.analysis_start_frame = safe_int(meta.get("analysis_start_frame"), None)
         self.analysis_end_frame = safe_int(meta.get("analysis_end_frame"), None)
         if self.analysis_end_frame is not None and self.analysis_end_frame <= 0:
@@ -592,6 +629,8 @@ class AnnotationSession:
             "width": self.width,
             "height": self.height,
             "scale": self.scale_px_per_cm,
+            "scale_px_per_cm": self.scale_px_per_cm,
+            "scale_calibration": copy_scale_calibration(self.scale_calibration),
             "has_scale": bool(self.scale_px_per_cm > 0),
             "analysis_start_frame": self.working_analysis_start_frame,
             "analysis_end_frame": self.working_analysis_end_frame,
@@ -601,7 +640,7 @@ class AnnotationSession:
         }
 
     def rebuild(self) -> None:
-        if self.base_df.empty:
+        if self.base_df.empty and not any(command.op == "tracking_session" for command in self.commands):
             self.working_df = pd.DataFrame()
             self.working_analysis_start_frame = self.analysis_start_frame
             self.working_analysis_end_frame = self.analysis_end_frame
@@ -611,9 +650,10 @@ class AnnotationSession:
             self.working_info_points = dict(self.info_points)
             self.working_info_events = [dict(event) for event in self.info_events]
             self.scale_px_per_cm = self.base_scale_px_per_cm
+            self.scale_calibration = copy_scale_calibration(self.base_scale_calibration)
             for command in self.commands:
                 if command.op in {
-                    "set_window", "set_capture", "set_hive", "set_scale",
+                    "set_window", "set_capture", "set_hive", "set_scale", "set_scale_calibration",
                     "set_info_points", "set_info_events",
                 }:
                     self._apply_command(self.working_df, command)
@@ -645,6 +685,7 @@ class AnnotationSession:
         self.working_info_points = dict(self.info_points)
         self.working_info_events = [dict(event) for event in self.info_events]
         self.scale_px_per_cm = self.base_scale_px_per_cm
+        self.scale_calibration = copy_scale_calibration(self.base_scale_calibration)
         for command in self.commands:
             df = self._apply_command(df, command)
         self.working_df = self.recompute_derived(df).reset_index(drop=True)
@@ -668,6 +709,12 @@ class AnnotationSession:
             return f"Set hive point to x={command.params.get('x')} y={command.params.get('y')}."
         if command.op == "set_scale":
             return f"Set scale to {safe_float(command.params.get('scale_px_per_cm'), 0.0):g} px/cm."
+        if command.op == "set_scale_calibration":
+            scale = safe_float(command.params.get("scale_px_per_cm"), math.nan)
+            kind = str(command.params.get("scale_type", "calibration") or "calibration")
+            display = str(command.params.get("display", "") or "").strip()
+            suffix = display if display else (f"{scale:g} px/cm" if math.isfinite(scale) else kind)
+            return f"Scale calibration: {suffix}."
         if command.op == "set_info_points":
             keys = ", ".join(sorted(str(key) for key in command.params.get("values", {})))
             return f"Update information points: {keys or 'none'}."
@@ -984,6 +1031,14 @@ class AnnotationSession:
                 if child.op:
                     out = self._apply_command(out, child)
             return out.reset_index(drop=True)
+        if op == "tracking_session":
+            remove_uids = {str(row["_review_uid"]) for row in params.get("removed_rows", [])}
+            if remove_uids and "_review_uid" in out:
+                out = out.loc[~out["_review_uid"].astype(str).isin(remove_uids)].copy()
+            rows = list(params.get("added_rows", [])) + list(params.get("modified_rows", []))
+            if rows:
+                out = pd.concat([out, pd.DataFrame(rows)], ignore_index=True, sort=False)
+            return out.reset_index(drop=True)
         if op == "binding_delta":
             remove_uids = {
                 str(value)
@@ -1094,6 +1149,14 @@ class AnnotationSession:
             scale = safe_float(params.get("scale_px_per_cm"), math.nan)
             if math.isfinite(scale) and scale > 0:
                 self.scale_px_per_cm = float(scale)
+                self.scale_calibration = float(scale)
+            return out
+        if op == "set_scale_calibration":
+            calibration = normalize_calibration(params.get("scale_calibration"), params.get("scale_px_per_cm"))
+            scale = calibration_mean_scale(calibration, params.get("scale_px_per_cm"))
+            if math.isfinite(scale) and scale > 0:
+                self.scale_px_per_cm = float(scale)
+                self.scale_calibration = copy_scale_calibration(calibration)
             return out
         if op == "set_info_points":
             values = dict(params.get("values", {}) or {})
@@ -1516,10 +1579,13 @@ class AnnotationSession:
             out["y2"] = out["y"] + (out["h"] / 2.0)
         if "area" in out.columns:
             out["area"] = out["w"] * out["h"]
-        if "x_cm" in out.columns and self.scale_px_per_cm > 0:
-            out["x_cm"] = out["x"] / float(self.scale_px_per_cm)
-        if "y_cm" in out.columns and self.scale_px_per_cm > 0:
-            out["y_cm"] = out["y"] / float(self.scale_px_per_cm)
+        if self.scale_px_per_cm > 0 and ("x_cm" in out.columns or "y_cm" in out.columns):
+            xy = out[["x", "y"]].to_numpy(dtype=float)
+            metric = pixels_to_metric(self.scale_calibration or self.scale_px_per_cm, xy)
+            if "x_cm" in out.columns:
+                out["x_cm"] = metric[:, 0]
+            if "y_cm" in out.columns:
+                out["y_cm"] = metric[:, 1]
         keep = bool_keep_mask(out)
         kept = out[keep].copy()
         bee_counts = kept[kept["class"].eq("bee")].groupby("frame").size()
@@ -1658,6 +1724,7 @@ INCREMENTAL_OPS = {
     "set_capture",
     "set_hive",
     "set_scale",
+    "set_scale_calibration",
     "set_info_points",
     "set_info_events",
 }
@@ -1942,7 +2009,7 @@ class IndexedAnnotationSession(AnnotationSession):
 
     def apply_incremental(self, command: EditCommand) -> bool:
         metadata_ops = {
-            "set_window", "set_capture", "set_hive", "set_scale",
+            "set_window", "set_capture", "set_hive", "set_scale", "set_scale_calibration",
             "set_info_points", "set_info_events",
         }
         if (
@@ -2044,6 +2111,16 @@ class IndexedAnnotationSession(AnnotationSession):
             scale = safe_float(params.get("scale_px_per_cm"), math.nan)
             if math.isfinite(scale) and scale > 0:
                 self.scale_px_per_cm = float(scale)
+                self.scale_calibration = float(scale)
+            self._recompute_geometry(self.working_df.index)
+            return True
+        if op == "set_scale_calibration":
+            calibration = normalize_calibration(params.get("scale_calibration"), params.get("scale_px_per_cm"))
+            scale = calibration_mean_scale(calibration, params.get("scale_px_per_cm"))
+            if math.isfinite(scale) and scale > 0:
+                self.scale_px_per_cm = float(scale)
+                self.scale_calibration = copy_scale_calibration(calibration)
+            self._recompute_geometry(self.working_df.index)
             return True
         if op in {"set_info_points", "set_info_events"}:
             self._apply_command(self.working_df, command)
@@ -2211,10 +2288,13 @@ class IndexedAnnotationSession(AnnotationSession):
             df.loc[idx, "y2"] = y + h / 2.0
         if "area" in df.columns:
             df.loc[idx, "area"] = w * h
-        if "x_cm" in df.columns and self.scale_px_per_cm > 0:
-            df.loc[idx, "x_cm"] = x / float(self.scale_px_per_cm)
-        if "y_cm" in df.columns and self.scale_px_per_cm > 0:
-            df.loc[idx, "y_cm"] = y / float(self.scale_px_per_cm)
+        if self.scale_px_per_cm > 0 and ("x_cm" in df.columns or "y_cm" in df.columns):
+            xy = np.column_stack([x.to_numpy(dtype=float), y.to_numpy(dtype=float)])
+            metric = pixels_to_metric(self.scale_calibration or self.scale_px_per_cm, xy)
+            if "x_cm" in df.columns:
+                df.loc[idx, "x_cm"] = metric[:, 0]
+            if "y_cm" in df.columns:
+                df.loc[idx, "y_cm"] = metric[:, 1]
 
     def _recompute_frame_counts(self, frame: int) -> None:
         df = self.working_df

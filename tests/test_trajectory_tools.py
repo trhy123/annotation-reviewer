@@ -1,0 +1,505 @@
+import os
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
+import copy
+import tempfile
+import time
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+import cv2
+import numpy as np
+import pandas as pd
+from PySide6.QtCore import Qt, QEvent
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtWidgets import QApplication
+from tracking.trajectory_edit import CurvePreview, smooth_positions, ordered_projection
+from tracking.camera_tracking import CameraAnchorBuffer
+import test_tracking_interactive as fixtures
+from test_tracking_pose import pattern, scene
+from visualize_annotation_reviewer import MainWindow
+
+
+def rows(count=15):
+    return {f:dict(frame=f,x=20.+f*4,y=50.+15*np.sin(f/3),w=9.,h=11.,**{'class':'hornet'}) for f in range(1,count+1)}
+
+
+class CurveGeometryTests(unittest.TestCase):
+    def test_initial_preview_preserves_every_coordinate(self):
+        original=rows()
+        curve=CurvePreview(original,1,15)
+        self.assertFalse(curve.changed_positions())
+        for f,p in curve.positions().items():
+            np.testing.assert_array_equal(p,(original[f]['x'],original[f]['y']))
+
+    def test_one_drag_many_updates_is_one_delta_undo(self):
+        original=rows()
+        curve=CurvePreview(original,1,15)
+        curve.add_anchor(8)
+        initial=copy.deepcopy(curve.positions())
+        count=len(curve.undo_steps)
+        curve.begin_edit()
+        for y in range(55,80): curve.move(8,'point',(52,y))
+        curve.end_edit()
+        self.assertEqual(len(curve.undo_steps),count+1)
+        changed=copy.deepcopy(curve.positions())
+        curve.undo()
+        self.assertEqual(curve.positions(),initial)
+        curve.undo(redo=True)
+        self.assertEqual(curve.positions(),changed)
+        self.assertLess(len(curve.undo_steps[-1][0]),len(original))
+
+    def test_drag_line_into_sharp_turn_retains_frames_and_endpoints(self):
+        original={f:dict(frame=f,x=10.*f,y=40.,w=9,h=9) for f in range(1,10)}
+        curve=CurvePreview(original,1,9)
+        curve.begin_edit();curve.add_anchor(5);curve.move(5,'point',(50,90));curve.end_edit()
+        self.assertEqual(set(curve.positions()),set(original))
+        self.assertEqual(curve.positions()[5],(50.,90.))
+        self.assertEqual(curve.positions()[1],(10.,40.))
+        self.assertGreater(curve.positions()[4][1],40)
+        curve.undo()
+        self.assertFalse(curve.changed_positions())
+
+    def test_gap_endpoints_do_not_deform_disconnected_segment(self):
+        original=rows()
+        original={f:r for f,r in original.items() if f not in (6,7,8)}
+        curve=CurvePreview(original,1,15)
+        curve.move(1,'outgoing',(80,120))
+        for f in range(9,16):
+            self.assertEqual(curve.positions()[f],(original[f]['x'],original[f]['y']))
+        self.assertEqual(set(curve.positions()),set(original))
+
+    def test_explicit_fill_retains_frame_metadata_without_mutating_input(self):
+        original={f:r for f,r in rows().items() if f in (1,5,9)}
+        curve=CurvePreview(original,1,9,fill=True)
+        self.assertEqual(curve.frames,list(range(1,10)))
+        self.assertEqual(curve.added,{2,3,4,6,7,8})
+        self.assertEqual(set(original),{1,5,9})
+        self.assertEqual(curve.rows[3]['w'],9)
+
+    def test_smooth_handles_are_collinear_corner_handles_independent(self):
+        curve=CurvePreview(rows(),1,15)
+        curve.add_anchor(8);curve.set_anchor_kind('Smooth')
+        curve.move(8,'outgoing',(65,80))
+        a=curve.anchors[8]
+        incoming,outgoing=a['incoming']-a['point'],a['outgoing']-a['point']
+        self.assertAlmostEqual(float(incoming[0]*outgoing[1]-incoming[1]*outgoing[0]),0.,places=6)
+        curve.set_anchor_kind('Corner')
+        incoming=a['incoming'].copy()
+        curve.move(8,'outgoing',(55,100))
+        np.testing.assert_array_equal(a['incoming'],incoming)
+
+    def test_locked_control_survives_move_and_bulk_fit(self):
+        curve=CurvePreview(rows(),1,15)
+        curve.add_anchor(8);curve.set_locked(True)
+        point=curve.positions()[8]
+        curve.move(8,'point',(0,0))
+        self.assertEqual(curve.positions()[8],point)
+        curve.set_positions(curve.original+10)
+        self.assertEqual(curve.positions()[8],point)
+
+    def test_monotone_projection_never_reverses_on_crossing(self):
+        t=np.linspace(0,2*np.pi,128)
+        path=np.column_stack((np.sin(t),np.sin(2*t)))
+        target=path[::3]+.02
+        projected=ordered_projection(target,path)
+        indices=[int(np.argmin(np.linalg.norm(path-p,axis=1))) for p in projected]
+        self.assertTrue(all(a<=b for a,b in zip(indices,indices[1:])))
+        np.testing.assert_array_equal(projected[0],path[0])
+        np.testing.assert_array_equal(projected[-1],path[-1])
+
+    def test_each_smoothing_method_preserves_count_endpoints_and_maximum_shift(self):
+        n=101; frames=np.arange(1,n+1); xy=np.column_stack((frames,np.sin(frames/10)+(-1.)**frames*2))
+        for method in ('Median','Savitzky-Golay','Smoothing spline','Simplify controls'):
+            with self.subTest(method=method):
+                value=smooth_positions(frames,xy,method,window=7,strength=10,tolerance=3,max_deviation=1,preserve_corners=False)
+                self.assertEqual(value.shape,xy.shape)
+                np.testing.assert_array_equal(value[[0,-1]],xy[[0,-1]])
+                self.assertLessEqual(np.max(np.linalg.norm(value-xy,axis=1)),1.000001)
+                self.assertLess(np.std(np.diff(value[:,1])),np.std(np.diff(xy[:,1])))
+
+    def test_smoothing_respects_gaps_locked_points_and_short_segments(self):
+        frames=np.array([1,2,3,8,9,10,11,12])
+        xy=np.column_stack((frames,[0,50,0,10,15,50,15,10]))
+        value=smooth_positions(frames,xy,'Smoothing spline',strength=10,locked=(5,),preserve_corners=False)
+        np.testing.assert_array_equal(value[:3],xy[:3])
+        np.testing.assert_array_equal(value[5],xy[5])
+
+    def test_removing_control_can_be_undone(self):
+        curve=CurvePreview(rows(),1,15)
+        curve.add_anchor(8);before=copy.deepcopy(curve.positions())
+        curve.remove_anchor(8);curve.undo()
+        self.assertEqual(curve.positions(),before)
+
+
+class TrajectoryGuiTests(unittest.TestCase):
+    setUpClass=classmethod(lambda cls:setattr(cls,'app',QApplication.instance() or QApplication([])))
+    setUp=fixtures.TrackingInteractiveTests.setUp
+    tearDown=fixtures.TrackingInteractiveTests.tearDown
+    mouse=fixtures.TrackingInteractiveTests.mouse
+    populate=fixtures.TrackingInteractiveTests.populate
+
+    def setup_curve(self):
+        self.populate()
+        self.panel.curve_start.setValue(1);self.panel.curve_end.setValue(9)
+        self.ctrl.start_curve()
+        return self.ctrl.curve_preview
+
+    def pump(self,condition):
+        end=time.monotonic()+10
+        while not condition() and time.monotonic()<end:
+            self.app.processEvents();time.sleep(.005)
+        self.assertTrue(condition(),'background operation timed out')
+
+    def test_hover_default_color_label_and_timeline_marker(self):
+        self.populate()
+        self.window.current_frame=9
+        self.window.trail_before_check.setChecked(True)
+        self.window.before_trail_simple_check.setChecked(True)
+        self.window.before_apply_color_all_check.setChecked(True)
+        self.window.before_start_color.setRgb(80,130,190)
+        self.mouse(QEvent.Type.MouseMove,50,60)
+        interaction=self.window.tracking_input
+        self.assertTrue(self.panel.pick_trail.isChecked())
+        self.assertEqual(interaction.hover_label,'bee 1 (4)')
+        ring,text=interaction.hover_colors()
+        self.assertEqual(ring.getRgb()[:3],self.window.id_rgb(1))
+        self.assertEqual(text.getRgb()[:3],(80,130,190))
+        self.assertEqual(self.window._trajectory_marker.frame,4)
+        self.panel.pick_trail.setChecked(False)
+        self.assertIsNone(self.window._trajectory_marker.frame)
+
+    def test_gradient_label_interpolates_hover_frame(self):
+        self.populate()
+        self.window.current_frame=9
+        self.window.trail_before_check.setChecked(True)
+        self.window.before_trail_simple_check.setChecked(False)
+        self.window.before_apply_color_all_check.setChecked(True)
+        self.window.before_start_color.setRgb(0,0,0);self.window.before_end_color.setRgb(200,160,80)
+        self.window.trail_color_bucket_spin.setValue(1)
+        self.mouse(QEvent.Type.MouseMove,50,60)
+        self.assertEqual(self.window.tracking_input.hover_colors()[1].getRgb()[:3],(125,100,50))
+
+    def test_pick_two_endpoints_sets_range_on_same_id(self):
+        self.populate();self.window.current_frame=9
+        self.window.trail_before_check.setChecked(True)
+        tp=self.window.trajectory_panel;tp.pick_segment.setChecked(True)
+        self.mouse(QEvent.Type.MouseButtonPress,40,60)
+        self.mouse(QEvent.Type.MouseButtonPress,65,60)
+        self.assertEqual((tp.curve_start.value(),tp.curve_end.value()),(2,7))
+        self.assertFalse(tp.pick_segment.isChecked())
+
+    def test_default_picking_yields_to_existing_canvas_edit_tools(self):
+        self.populate();self.window.current_frame=9;self.window.trail_before_check.setChecked(True)
+        for owner,attribute in ((self.window,'setting_camera_motion_anchor'),(self.window,'scale_edit_active'),(self.window,'setting_hive'),(self.window.canvas,'draw_mode')):
+            with self.subTest(tool=attribute):
+                setattr(owner,attribute,True)
+                self.assertFalse(self.mouse(QEvent.Type.MouseButtonPress,50,60))
+                setattr(owner,attribute,False)
+
+    def test_untouched_preview_apply_has_no_command(self):
+        self.setup_curve()
+        before=len(self.window.session.commands)
+        self.ctrl.apply_curve()
+        self.assertEqual(len(self.window.session.commands),before)
+        self.assertIsNone(self.ctrl.curve_preview)
+
+    def test_preview_local_undo_then_one_history_apply(self):
+        curve=self.setup_curve()
+        self.ctrl.finish()  # must not commit while preview active
+        curve.begin_edit();curve.add_anchor(5);curve.move(5,'point',(55,100));curve.end_edit()
+        self.window.undo()
+        self.assertFalse(curve.changed_positions())
+        self.window.redo()
+        self.assertEqual(curve.positions()[5],(55.,100.))
+        # Commit preexisting pending marks first; curve itself is one extra command.
+        count=len(self.window.session.commands)
+        self.ctrl.apply_curve()
+        self.assertEqual(len(self.window.session.commands),count+2)
+        self.window.undo()
+        self.assertAlmostEqual(self.window.session.frame_rows(5).iloc[0].y,60)
+
+    def test_drag_middle_point_creates_control_and_one_preview_step(self):
+        curve=self.setup_curve()
+        self.mouse(QEvent.Type.MouseButtonPress,55,60)
+        self.mouse(QEvent.Type.MouseMove,55,90)
+        self.mouse(QEvent.Type.MouseMove,55,100)
+        self.mouse(QEvent.Type.MouseButtonRelease,55,100)
+        self.assertEqual(len(curve.undo_steps),1)
+        self.assertAlmostEqual(curve.positions()[5][1],100,delta=.3)
+        self.window.undo()
+        self.assertFalse(curve.changed_positions())
+
+    def test_initial_handles_can_be_dragged_without_moving_anchor_first(self):
+        curve=self.setup_curve()
+        frame=curve.frames[0];curve.selected=frame
+        anchor=curve.anchors[frame]
+        self.assertGreater(np.linalg.norm(anchor['outgoing']-anchor['point']),5)
+        self.mouse(QEvent.Type.MouseButtonPress,*anchor['outgoing'])
+        self.assertEqual(self.window.tracking_input.curve_drag,(frame,'outgoing'))
+        self.mouse(QEvent.Type.MouseMove,48,85)
+        self.mouse(QEvent.Type.MouseButtonRelease,48,85)
+        self.assertEqual(curve.positions()[frame],(35.,60.))
+        self.assertTrue(curve.changed_positions())
+
+    def test_smoothing_async_discard_rejects_old_result(self):
+        curve=self.setup_curve()
+        tp=self.window.trajectory_panel;tp.tool.setCurrentText('Smooth')
+        with patch.object(self.ctrl.curve_worker,'submit') as submit:
+            self.ctrl.smooth_curve()
+        result=submit.call_args.args[0];result['xy']=curve.original+10
+        self.ctrl.discard_curve()
+        self.ctrl.accept_curve(result)
+        self.assertIsNone(self.ctrl.curve_preview)
+
+    def test_background_smoothing_does_not_write_before_apply_and_undo_is_local(self):
+        curve=self.setup_curve();tp=self.window.trajectory_panel
+        curve.add_anchor(5);curve.move(5,'point',(55,100))
+        count=len(self.window.session.commands)
+        tp.corners.setChecked(False);tp.algorithm.setCurrentText('Median');tp.max_deviation.setValue(100)
+        self.ctrl.smooth_curve()
+        self.pump(lambda:not self.ctrl.curve_busy)
+        self.assertEqual(len(self.window.session.commands),count)
+        after=copy.deepcopy(curve.positions())
+        self.window.undo()
+        self.assertNotEqual(curve.positions(),after)
+        self.window.redo()
+        self.assertEqual(curve.positions(),after)
+
+    def test_undo_cancels_scheduled_parameter_fit(self):
+        curve=self.setup_curve();curve.move(1,'point',(35,70))
+        self.window.trajectory_panel.tool.setCurrentText('Smooth')
+        self.window.trajectory_panel.strength.setValue(2)
+        self.assertTrue(self.window._trajectory_smooth_timer.isActive())
+        self.window.undo()
+        self.assertFalse(self.window._trajectory_smooth_timer.isActive())
+
+    def test_queued_fit_from_before_cancel_cannot_replace_preview(self):
+        curve=self.setup_curve()
+        with patch.object(self.ctrl.curve_worker,'submit') as submit:self.ctrl.smooth_curve()
+        result=submit.call_args.args[0]
+        result.update(xy=curve.original+10,fit_serial=self.ctrl.curve_worker.serial)
+        self.ctrl.curve_worker.cancel()
+        self.ctrl.accept_curve(result)
+        self.assertFalse(curve.changed_positions())
+
+    def test_selecting_another_id_uses_that_trajectory(self):
+        self.populate()
+        self.window.session.base_df=pd.DataFrame([dict(frame=f,track_id=2,x=80+f,y=90,w=9,h=11,**{'class':'hornet'}) for f in range(1,10)])
+        self.window.session.rebuild()
+        self.window.active_track_id=2;self.window.selected_track_ids={2}
+        self.panel.curve_start.setValue(1);self.panel.curve_end.setValue(9)
+        self.window.start_trajectory_edit()
+        self.assertEqual(self.ctrl.buffer.track_id,2)
+        self.assertEqual(self.ctrl.curve_preview.positions()[5],(85.,90.))
+
+    def test_hidden_after_pinned_points_are_not_pickable_as_before(self):
+        self.ctrl.cancel()
+        self.window.session.base_df=pd.DataFrame([dict(frame=f,track_id=2,x=40+f*5,y=60,w=9,h=11,**{'class':'hornet'}) for f in range(1,10)])
+        self.window.session.rebuild();self.window.active_track_id=None;self.window.selected_track_ids=set()
+        self.window.persistent_after_trail_ids={2};self.window.current_frame=9
+        self.window.trail_before_check.setChecked(True);self.window.trail_after_check.setChecked(True)
+        self.window.before_trail_simple_check.setChecked(True);self.window.after_trail_simple_check.setChecked(False)
+        pos=self.window.tracking_input.point(60,60)
+        self.assertIsNone(self.window.tracking_input.nearest_trail_point(pos))
+        self.window.after_trail_simple_check.setChecked(True)
+        self.assertIsNotNone(self.window.tracking_input.nearest_trail_point(pos))
+
+    def test_curve_paint_cache_and_edge_clipping_match_written_centers(self):
+        curve=self.setup_curve();curve.move(1,'point',(-30,-40))
+        image=QImage(720,560,QImage.Format.Format_RGB32);painter=QPainter(image)
+        try:
+            interaction=self.window.tracking_input
+            interaction.paint_curve(painter);cached=interaction.curve_paths
+            point=interaction.point(4.5,5.5)
+            self.assertAlmostEqual(interaction.curve_dots[0].x(),point.x(),delta=1)
+            self.assertAlmostEqual(interaction.curve_dots[0].y(),point.y(),delta=1)
+            interaction.paint_curve(painter)
+            self.assertIs(interaction.curve_paths,cached)
+        finally:painter.end()
+
+    def start_camera(self,slot=1):
+        self.ctrl.cancel()
+        self.window.camera_anchor_count=2
+        self.window.camera_motion_keyframes={1:[(30,40),(70,60)],10:[(40,40),(80,60)]}
+        self.window.camera_motion_enable_check.blockSignals(True)
+        self.window.camera_motion_enable_check.setChecked(True)
+        self.window.camera_motion_enable_check.blockSignals(False)
+        self.window.selected_camera_anchor_index=slot
+        self.assertTrue(self.ctrl.start_camera(slot))
+        self.panel.auto_next.setChecked(False)
+
+    def test_camera_buffer_never_builds_annotation_command(self):
+        buffer=CameraAnchorBuffer({1:[(20,30),None],2:[None,(40,50)]},1)
+        self.assertEqual(set(buffer.original),{2})
+        with self.assertRaises(RuntimeError): buffer.command()
+
+    def test_camera_preview_cancel_restores_all_slots_and_never_adds_object_rows(self):
+        self.start_camera()
+        original=copy.deepcopy(self.window.camera_motion_keyframes)
+        self.window.current_frame=5
+        self.ctrl.quick_correct(90,80)
+        self.assertEqual(self.window.camera_motion_keyframes[5][1],(90,80))
+        self.assertEqual(self.window.camera_motion_keyframes[1][0],(30,40))
+        self.assertTrue(self.window.session.working_df.empty)
+        self.ctrl.cancel()
+        self.assertEqual(self.window.camera_motion_keyframes,original)
+        self.assertTrue(self.window.session.working_df.empty)
+
+    def test_camera_finish_uses_one_camera_history_and_undo_restores(self):
+        self.start_camera()
+        original=copy.deepcopy(self.window.camera_motion_keyframes)
+        self.window.current_frame=5;self.ctrl.quick_correct(90,80)
+        self.window.current_frame=6;self.ctrl.quick_correct(92,81)
+        self.assertEqual(len(self.window.camera_undo_stack),0)
+        self.assertTrue(self.ctrl.finish())
+        self.assertEqual(len(self.window.camera_undo_stack),1)
+        self.assertEqual(len(self.window.session.commands),0)
+        self.window.undo()
+        self.assertEqual(self.window.camera_motion_keyframes,original)
+        self.window.redo()
+        self.assertEqual(self.window.camera_motion_keyframes[5][1],(90,80))
+
+    def test_camera_point_undo_and_edge_position(self):
+        self.start_camera()
+        self.window.current_frame=5;self.ctrl.quick_correct(0,0)
+        self.assertEqual(self.window.camera_motion_keyframes[5][1],(0,0))
+        self.window.undo()
+        self.assertNotIn(5,self.window.camera_motion_keyframes)
+        self.window.redo()
+        self.assertEqual(self.window.camera_motion_keyframes[5][1],(0,0))
+
+    def test_camera_page_switch_retains_preview_and_alt_click_does_not_mark(self):
+        self.start_camera()
+        buffer=self.ctrl.buffer
+        self.window.command_mode_tabs.setCurrentWidget(self.window.camera_tab_widget)
+        self.assertIs(self.ctrl.buffer,buffer)
+        self.window.command_mode_tabs.setCurrentWidget(self.panel)
+        self.mouse(QEvent.Type.MouseButtonPress,70,80,Qt.KeyboardModifier.AltModifier)
+        self.assertFalse(self.ctrl.buffer.rows)
+        self.assertIs(self.ctrl.buffer,buffer)
+
+    def test_camera_template_preserves_anchor_offset(self):
+        self.start_camera()
+        with patch.object(self.ctrl.worker,'submit') as submit:
+            self.ctrl.set_keyframe(dict(x=60,y=50,w=20,h=20))
+        request=submit.call_args.args[0]
+        self.assertEqual(request['settings'].mark_offset,(10.,10.))
+
+    def test_camera_offset_reaches_pixel_zero_and_refreshes_preview(self):
+        from tracking.tracking_engine import TrackingEngine
+        from tracking.tracking_models import TrackingSettings
+        self.start_camera()
+        self.ctrl.engine=TrackingEngine(scene(pattern()),1,dict(x=90,y=70,w=32,h=24),TrackingSettings())
+        self.ctrl.set_mark_offset(0,0)
+        self.assertEqual(self.window.camera_motion_keyframes[1][1],(0,0))
+        self.assertIsNone(self.window.tracking_input.track_packet())
+        self.panel.offset_x.setValue(-80)
+        self.assertEqual(self.window.camera_motion_keyframes[1][1],(10,0))
+
+    def test_camera_drag_is_one_local_step(self):
+        self.start_camera()
+        self.window.current_frame=5
+        self.window.begin_camera_motion_anchor_drag(1)
+        for x in range(85,90):self.window.move_camera_motion_anchor(1,x,80)
+        self.window.finish_camera_motion_anchor_drag(1,89,80)
+        self.assertEqual(len(self.ctrl.buffer.undo_steps),1)
+        self.assertFalse(self.window.camera_undo_stack)
+        self.window.undo()
+        self.assertNotIn(5,self.window.camera_motion_keyframes)
+
+    def test_stabilized_smoothing_maps_back_to_source_per_frame(self):
+        self.populate()
+        self.panel.curve_start.setValue(1);self.panel.curve_end.setValue(9)
+        self.ctrl.start_curve()
+        tp=self.window.trajectory_panel
+        tp.stabilized.setChecked(True)
+        self.window.camera_motion_enable_check.blockSignals(True)
+        self.window.camera_motion_enable_check.setChecked(True)
+        self.window.camera_motion_enable_check.blockSignals(False)
+        self.window.camera_motion_keyframes={}
+        self.window.camera_motion_by_frame={f:dict(active=True,dx=5*f,dy=0) for f in range(1,10)}
+        tp.algorithm.setCurrentText('Smoothing spline');tp.corners.setChecked(False)
+        original=copy.deepcopy(self.ctrl.curve_preview.positions())
+        self.ctrl.smooth_curve();self.pump(lambda:not self.ctrl.curve_busy)
+        for f,p in self.ctrl.curve_preview.positions().items():
+            np.testing.assert_allclose(p,original[f],atol=1e-6)
+
+    def test_smoothing_parameter_changes_reuse_seed_instead_of_compounding(self):
+        curve=self.setup_curve()
+        curve.add_anchor(5);curve.move(5,'point',(55,100))
+        tp=self.window.trajectory_panel
+        tp.corners.setChecked(False);tp.algorithm.setCurrentText('Median')
+        self.ctrl.smooth_curve();self.pump(lambda:not self.ctrl.curve_busy)
+        first=copy.deepcopy(curve.positions())
+        self.ctrl.smooth_curve();self.pump(lambda:not self.ctrl.curve_busy)
+        self.assertEqual(curve.positions(),first)
+
+
+class CameraVideoTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
+
+    def pump(self,condition):
+        deadline=time.monotonic()+12
+        while not condition() and time.monotonic()<deadline:
+            self.app.processEvents();time.sleep(.005)
+        self.assertTrue(condition(),'camera tracking timed out')
+
+    def test_reverse_camera_tracking_expanded_canvas_csv_roundtrip(self):
+        from visualize_annotation_reviewer import CsvSaveWorker
+        with tempfile.TemporaryDirectory() as folder:
+            video=Path(folder)/'camera.avi'
+            writer=cv2.VideoWriter(str(video),cv2.VideoWriter_fourcc(*'MJPG'),25,(180,140))
+            self.assertTrue(writer.isOpened())
+            feature=np.random.default_rng(4).integers(0,255,(16,16,3),dtype=np.uint8)
+            for i in range(12):
+                frame=np.full((140,180,3),30,np.uint8)
+                frame[50:66,40+2*i:56+2*i]=feature
+                writer.write(frame)
+            writer.release()
+            w=MainWindow();w._recovery_enabled=False
+            ctrl=w.tracking_controller
+            try:
+                w.render_mode_combo.setCurrentText('cpu_frames')
+                w.settings.setValue('decoder/backend','opencv')
+                w.load_video(video,auto_open_csv=False)
+                w.session.base_df=pd.DataFrame([dict(frame=f,track_id=42,x=120.,y=100.,w=10.,h=10.,detected=True,confidence=1.,**{'class':'bee'}) for f in (1,12)])
+                w.session.original_columns=list(w.session.base_df)
+                w.session.rebuild()
+                original=w.session.working_df.copy(deep=True)
+                w.current_frame=12
+                w.camera_motion_keyframes={12:[(70,58)]}
+                w.camera_anchor_count=1;w.selected_camera_anchor_index=0
+                for check in (w.camera_motion_enable_check,w.camera_canvas_expand_check):
+                    check.blockSignals(True);check.setChecked(True);check.blockSignals(False)
+                self.assertTrue(ctrl.start_camera(0))
+                ctrl.panel.reverse.setChecked(True)
+                ctrl.set_keyframe(dict(x=70,y=58,w=16,h=16))
+                self.pump(lambda:ctrl.template_ready)
+                ctrl.start_auto()
+                self.pump(lambda:not ctrl.running)
+                self.assertEqual(w.current_frame,1,ctrl.panel.status.text())
+                self.assertEqual(len(ctrl.buffer.rows),12)
+                for f,points in w.camera_motion_keyframes.items():
+                    self.assertLessEqual(abs(points[0][0]-(48+(f-1)*2)),1)
+                geometry=w.camera_canvas_geometry()
+                self.assertGreater(geometry['width'],180)
+                self.assertTrue(ctrl.finish())
+                expected=copy.deepcopy(w.camera_motion_keyframes)
+                self.assertEqual(w.session.track_rows(42).shape,original.shape)
+                self.assertEqual(set(w.session.working_df.track_id),{42})
+                output=Path(folder)/'anchors.csv'
+                worker=CsvSaveWorker(copy.copy(w.session),output,[], '{}','[]','',w.camera_save_payload())
+                errors=[];worker.failed.connect(errors.append);worker.run()
+                self.assertFalse(errors)
+                saved=pd.read_csv(output)
+                self.assertEqual(len(saved),2)
+                self.assertTrue(saved.camera_anchor_keyframes.iloc[0])
+                w.session.load_csv(str(output))
+                w.load_camera_motion_from_working_df()
+                self.assertEqual(w.camera_motion_keyframes,expected)
+            finally:
+                w.idle_layer_cache_check.blockSignals(True);w.idle_layer_cache_check.setChecked(False)
+                ctrl.cancel();ctrl.shutdown()
+                if ctrl.worker.thread:ctrl.worker.thread.join(timeout=5)
+                w.session.dirty=False;w.close();self.app.processEvents()

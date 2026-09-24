@@ -299,6 +299,7 @@ def main() -> int:
         pass
     parser = argparse.ArgumentParser()
     parser.add_argument("--probe-device", action="store_true", help="Report worker device availability as JSON and exit.")
+    parser.add_argument("--roi-server", action="store_true", help="Keep one model loaded for Track ROI requests on stdin.")
     parser.add_argument("--video", type=Path)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--model", type=Path, default=default_model_path())
@@ -331,6 +332,20 @@ def main() -> int:
         payload = device_probe_payload(args.device)
         emit("device_probe", **payload)
         return 0 if payload.get("ok") else 2
+    if args.roi_server:
+        try:
+            if not args.model.is_file():
+                raise FileNotFoundError(f"model not found: {args.model}")
+            device, half_supported = resolve_device(args.device)
+            from ultralytics import YOLO
+            from tracking.yolo_roi import serve_roi
+
+            model = YOLO(str(args.model))
+            serve_roi(model, sys.stdin, emit, device=device, half=bool(args.half and half_supported))
+            return 0
+        except Exception as exc:
+            emit("error", error=str(exc))
+            return 1
     if args.video is None or args.output_dir is None:
         emit("error", error="--video and --output-dir are required unless --probe-device is used")
         return 2

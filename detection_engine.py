@@ -2860,7 +2860,7 @@ class BeeBehaviorAnalyzer:
                         cmd += ["-c:v", attempt_codec]
                     cmd += ["-i", str(video_path), "-an", "-sn", "-dn"]
                     cmd += _ffmpeg_rawvideo_format_args(attempt_hw)
-                    cmd += ["-f", "rawvideo", "pipe:1"]
+                    cmd += ["-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]
                     process = subprocess.Popen(
                         cmd,
                         stdout=subprocess.PIPE,

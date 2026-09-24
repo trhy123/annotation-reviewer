@@ -33,6 +33,9 @@ GUI_INTERNAL_MODULES = (
     "manual_track_matching",
     "overlay_data_store",
     "trail_overlay_store",
+    "trail_shader",
+    "video_frame_reader",
+    "video_pts_index",
     "timeline_widgets",
     "session_recovery",
 )
@@ -162,7 +165,7 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
         "--hidden-import", "PySide6.QtOpenGL", "--hidden-import", "PySide6.QtOpenGLWidgets",
         "--exclude-module", "torch", "--exclude-module", "torchvision",
         "--exclude-module", "ultralytics", "--exclude-module", "skimage",
-        "--exclude-module", "scipy", "--exclude-module", "matplotlib",
+        "--hidden-import", "scipy.interpolate", "--hidden-import", "scipy.signal", "--hidden-import", "scipy.ndimage", "--exclude-module", "matplotlib",
         "--exclude-module", "IPython", "--exclude-module", "notebook",
         "--exclude-module", "PySide6.QtWebEngineCore", "--exclude-module", "PySide6.QtWebEngineWidgets",
         "--exclude-module", "PySide6.QtQml", "--exclude-module", "PySide6.QtQuick",

@@ -40,11 +40,10 @@ class VideoPtsIndexTests(unittest.TestCase):
             nominal_fps=25.0,
             expected_frames=4,
         )
-        self.assertEqual(len(pts), 4)
+        self.assertEqual(len(pts), 3)  # Estimated duration must not create pictures.
         self.assertAlmostEqual(pts[0], 0.0)
         self.assertAlmostEqual(pts[1], 0.04)
         self.assertAlmostEqual(pts[2], 0.08)
-        self.assertAlmostEqual(pts[3], 0.12)
 
     def test_ffprobe_blank_separator_lines_are_not_frames(self) -> None:
         raw = video_pts_index._parse_ffprobe_pts(
