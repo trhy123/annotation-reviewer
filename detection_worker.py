@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import argparse
 import csv
+from datetime import datetime
+import hashlib
+from importlib import metadata as package_metadata
 import json
 import math
 import multiprocessing as mp
 import os
 import re
+import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -171,15 +176,91 @@ def device_probe_payload(requested: str = "auto") -> dict[str, Any]:
         }
 
 
+def worker_runtime_info() -> dict[str, Any]:
+    return {
+        "source": str(Path(__file__).resolve()),
+        "compiled": "__compiled__" in globals(),
+        "frozen": bool(getattr(sys, "frozen", False)),
+        "executable": sys.executable,
+        "python_version": sys.version,
+    }
+
+
+def collect_provenance(model: Path | None) -> dict[str, Any]:
+    def git(*arguments: str) -> str | None:
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(PROJECT_DIR), *arguments],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return result.stdout.strip() if result.returncode == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+
+    versions = {}
+    for name in ("ultralytics", "torch", "numpy", "opencv-python"):
+        try:
+            versions[name] = package_metadata.version(name)
+        except package_metadata.PackageNotFoundError:
+            versions[name] = None
+    model_info: dict[str, Any] = {"path": str(model) if model else None}
+    if model is not None:
+        # Stream once: even multi-GB weights never need to be held in memory.
+        digest = hashlib.sha256()
+        with model.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        model_info.update(sha256=digest.hexdigest(), size_bytes=model.stat().st_size)
+    sources = {}
+    for name in ("detection_worker.py", "detection_engine.py", "raw_detection_cache.py", "detection_config.py"):
+        source = PROJECT_DIR / name
+        if source.is_file():
+            sources[name] = hashlib.sha256(source.read_bytes()).hexdigest()
+    return {
+        "worker": worker_runtime_info(),
+        "code": {"commit": git("rev-parse", "HEAD"), "upstream": git("remote", "get-url", "origin"),
+                 "working_tree": git("status", "--porcelain"), "source_sha256": sources},
+        "packages": versions,
+        "model": model_info,
+    }
+
+
 def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     # Keep the device probe lightweight; import the full Ultralytics/scientific
     # stack only when inference actually starts.
     from detection_engine import BeeBehaviorAnalyzer, CSV_COLUMN_ORDER, _save_sorted_csv
+    from detection_config import load_config
+    from raw_detection_cache import RawCacheWriter, read_metadata
 
-    if int(args.motion_max_dim or 0) > 0:
-        os.environ["DETECTION_MOTION_MAX_DIM"] = str(int(args.motion_max_dim))
-    os.environ["DETECTION_REID"] = "1" if str(args.reid).strip().lower() in {"1", "true", "yes", "on"} else "0"
-    if torch is not None:
+    mode = getattr(args, "mode", "raw-postprocess")
+    raw_only = mode == "raw-only"
+    replay = mode == "replay"
+    source_metadata = read_metadata(args.raw_cache) if replay else {}
+    overrides = None
+    if getattr(args, "postprocess_config", None):
+        overrides = json.loads(Path(args.postprocess_config).read_text(encoding="utf-8-sig"))
+    effective_config = load_config(preset=getattr(args, "preset", "legacy"), overrides=overrides)
+    settings_names = (
+        "decode_backend", "ffmpeg_path", "ffprobe_path", "ffmpeg_hwaccel", "ffmpeg_video_codec",
+        "ffmpeg_threads", "motion_max_dim", "reid", "scale", "pipeline", "yolo_batch_size",
+        "batch_wait", "predict_workers",
+    )
+    settings = {name: getattr(args, name) for name in settings_names}
+    if replay:
+        recorded = source_metadata.get("worker_settings", {})
+        for name in settings_names:
+            if name in recorded:
+                settings[name] = recorded[name]
+        # Engine metadata describes the settings actually used for decoding.
+        for name in settings_names[:8]:
+            if name in source_metadata:
+                settings[name] = source_metadata[name]
+        if "has_scale" in source_metadata:
+            settings["scale"] = source_metadata["scale"] if source_metadata["has_scale"] else None
+    os.environ["DETECTION_MOTION_MAX_DIM"] = str(int(settings["motion_max_dim"] or 0))
+    os.environ["DETECTION_REID"] = "1" if str(settings["reid"]).strip().lower() in {"1", "true", "yes", "on"} else "0"
+    if torch is not None and not replay:
         try:
             allow_tf32 = str(os.environ.get("ANNOTATION_REVIEWER_ALLOW_TF32", "1")).strip().lower() not in {"0", "false", "no", "off"}
             torch.backends.cudnn.benchmark = True
@@ -189,15 +270,69 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
                 torch.set_float32_matmul_precision("high")
         except Exception:
             pass
-    analyzer = BeeBehaviorAnalyzer(model_path=str(args.model), scale_dict={}, load_model=True)
+    analyzer = None
+    raw_writer = None
     last_emit = 0.0
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    out_csv = output_dir / f"{clean_video_stem_for_detection(args.video)}_detections_{stamp}.csv"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex[:8]
+    stub = output_dir / f"{clean_video_stem_for_detection(args.video)[:60]}_detections_{stamp}"
+    out_csv = Path(str(stub) + ".csv")
+    partial_csv = Path(str(stub) + ".partial.csv")
+    raw_cache = Path(args.raw_cache).resolve() if replay else Path(str(stub) + ".raw.sqlite")
+    sidecar = Path(str(stub) + ".metadata.json")
+    run_metadata = {
+        "mode": mode, "state": "running", "video": str(Path(args.video).resolve()),
+        "raw_cache": str(raw_cache), "postprocess_config": effective_config,
+        "worker_settings": settings, "device": device, "half": half,
+        "preview_end": int(getattr(args, "preview_end", 0)),
+        "worker": worker_runtime_info(),
+    }
+    # Exclusive creation reserves this run's artifact names, including its sidecar.
+    with sidecar.open("x", encoding="utf-8") as stream:
+        json.dump(jsonable(run_metadata), stream, ensure_ascii=False, indent=2)
     last_seen_frame = 0
     rows_written = 0
     csv_header_written = False
+    final_csv_published = False
+
+    def artifacts() -> dict[str, Any]:
+        raw_metadata = raw_writer.metadata if raw_writer is not None else source_metadata
+        return {
+            "csv": (str(out_csv) if final_csv_published else
+                    str(partial_csv) if not raw_only and csv_header_written else ""),
+            "partial_csv": str(partial_csv) if not raw_only and csv_header_written else "",
+            "raw_cache": str(raw_cache), "metadata": str(sidecar),
+            "raw_state": raw_metadata.get("state"),
+            "raw_complete": bool(raw_metadata.get("complete", False)), "mode": mode,
+            "raw_frames": int(raw_metadata.get("frame_count", 0)),
+            "raw_detections": int(raw_metadata.get("detection_count", 0)),
+        }
+
+    def save_metadata(state: str, **values: Any) -> None:
+        run_metadata.update(state=state, **values)
+        run_metadata.update(artifacts())
+        if raw_writer is not None:
+            run_metadata["raw_metadata"] = dict(raw_writer.metadata)
+        temporary = Path(str(sidecar) + "." + uuid.uuid4().hex[:8] + ".tmp")
+        created = False
+        try:
+            with temporary.open("x", encoding="utf-8") as stream:
+                created = True
+                json.dump(jsonable(run_metadata), stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, sidecar)
+        finally:
+            if created and temporary.exists():
+                temporary.unlink()
+        args._worker_artifacts = artifacts()
+
+    def flush_raw(state: str) -> None:
+        # The engine finishes raw capture before postpasses. Never downgrade it
+        # when a postpass, CSV export, or user interruption subsequently fails.
+        if raw_writer is not None and raw_writer.metadata.get("state") != "complete":
+            raw_writer.flush(state)
 
     def csv_scalar(value: Any) -> Any:
         if value is None:
@@ -212,13 +347,11 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
 
     def append_detection_rows(rows: list[dict[str, Any]]) -> None:
         nonlocal rows_written, csv_header_written
-        if not rows:
+        if raw_only or not rows:
             return
-        out_csv.parent.mkdir(parents=True, exist_ok=True)
-        file_exists = out_csv.exists() and out_csv.stat().st_size > 0
-        write_header = not csv_header_written and not file_exists
+        write_header = not csv_header_written
         encoding = "utf-8-sig" if write_header else "utf-8"
-        with out_csv.open("a", encoding=encoding, newline="") as f:
+        with partial_csv.open("x" if write_header else "a", encoding=encoding, newline="") as f:
             writer = csv.DictWriter(f, fieldnames=CSV_COLUMN_ORDER, extrasaction="ignore")
             if write_header:
                 writer.writeheader()
@@ -236,12 +369,19 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         if rows:
             append_detection_rows(rows)
         state = read_control(args.control_file)
+        if state == "pause":
+            flush_raw("paused")
+            save_metadata("paused")
+            emit("paused", frame=frame_id, total=total_frames, rows=rows_written, **artifacts())
         while state == "pause":
-            emit("paused", frame=frame_id, total=total_frames, csv=str(out_csv) if rows_written else "", rows=rows_written)
             time.sleep(0.15)
             state = read_control(args.control_file)
         if state == "stop":
             raise KeyboardInterrupt("Detection stopped by user")
+        if run_metadata["state"] == "paused":
+            flush_raw("running")
+            save_metadata("running")
+            emit("resumed", frame=frame_id, total=total_frames, **artifacts())
         now = time.perf_counter()
         interval = float(args.progress_interval)
         if interval <= 0 or now - last_emit >= interval or frame_id >= total_frames:
@@ -249,47 +389,99 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
                 "progress",
                 frame=frame_id,
                 total=total_frames,
-                rows=(rows if bool(args.emit_progress_rows) else []),
+                rows=(rows if bool(args.emit_progress_rows) and not raw_only else []),
                 camera_motion=camera_motion,
                 video=str(args.video),
                 device=device,
+                **artifacts(),
             )
             last_emit = now
 
     try:
+        provenance = collect_provenance(None if replay else Path(args.model))
+        run_metadata["provenance"] = provenance
+        if replay:
+            run_metadata["source_metadata"] = source_metadata
+        else:
+            raw_writer = RawCacheWriter(raw_cache, metadata={
+                "worker_settings": settings, "provenance": provenance,
+                "postprocess_config": effective_config,
+            })
+        save_metadata("running")
+        emit("started", video=str(args.video), model="" if replay else str(args.model),
+             output_dir=str(output_dir), device=device, half=half,
+             worker=worker_runtime_info(), **artifacts())
+        analyzer = BeeBehaviorAnalyzer(model_path="" if replay else str(args.model), scale_dict={},
+                                       load_model=not replay, postprocess_config=effective_config,
+                                       bee_class_id=int(source_metadata.get("bee_class_id", 0)),
+                                       hornet_class_id=int(source_metadata.get("hornet_class_id", 1)))
         all_data, _frame_details, video_info = analyzer.process_video(
             str(args.video),
-            scale_value=args.scale,
+            scale_value=settings["scale"],
             job_tag="[GUI]",
             show_progress=False,
             device=device,
             half=half,
-            yolo_batch_size=max(1, int(args.yolo_batch_size)),
-            yolo_batch_wait_s=max(0.0, float(args.batch_wait)),
-            yolo_predict_workers=max(1, int(args.predict_workers)),
-            yolo_pipeline=str(args.pipeline),
-            decode_backend=str(args.decode_backend),
-            ffmpeg_path=str(args.ffmpeg_path),
-            ffprobe_path=str(args.ffprobe_path),
-            ffmpeg_hwaccel=str(args.ffmpeg_hwaccel),
-            ffmpeg_video_codec=str(args.ffmpeg_video_codec),
-            ffmpeg_threads=max(0, int(args.ffmpeg_threads)),
+            yolo_batch_size=max(1, int(settings["yolo_batch_size"])),
+            yolo_batch_wait_s=max(0.0, float(settings["batch_wait"])),
+            yolo_predict_workers=max(1, int(settings["predict_workers"])),
+            yolo_pipeline=str(settings["pipeline"]),
+            decode_backend=str(settings["decode_backend"]),
+            ffmpeg_path=str(settings["ffmpeg_path"]),
+            ffprobe_path=str(settings["ffprobe_path"]),
+            ffmpeg_hwaccel=str(settings["ffmpeg_hwaccel"]),
+            ffmpeg_video_codec=str(settings["ffmpeg_video_codec"]),
+            ffmpeg_threads=max(0, int(settings["ffmpeg_threads"])),
+            raw_cache_writer=raw_writer,
+            replay_cache=str(raw_cache) if replay else None,
+            raw_only=raw_only,
+            preview_end=int(getattr(args, "preview_end", 0)),
             progress_callback=progress,
             stop_callback=should_stop,
         )
-        if rows_written <= 0 and all_data:
-            _save_sorted_csv(all_data, str(out_csv))
-            rows_written = len(all_data)
-        emit("done", csv=str(out_csv), rows=len(all_data), video_info=video_info, device=device)
-        return out_csv
+        if should_stop():
+            raise KeyboardInterrupt("Detection stopped by user")
+        if raw_writer is not None and raw_writer.metadata.get("state") in {"running", "paused"}:
+            raw_writer.finish("complete")
+        if not raw_only:
+            temporary_csv = Path(str(stub) + ".final.tmp.csv")
+            created = False
+            try:
+                with temporary_csv.open("x", encoding="utf-8"):
+                    created = True
+                _save_sorted_csv(all_data, str(temporary_csv))
+                with temporary_csv.open("rb+") as stream:
+                    os.fsync(stream.fileno())
+                # A hard link publishes the complete file atomically and refuses
+                # an existing destination; unlike replace it cannot overwrite.
+                os.link(temporary_csv, out_csv)
+                final_csv_published = True
+            finally:
+                if created and temporary_csv.exists():
+                    temporary_csv.unlink()
+        final_rows = int(raw_writer.metadata["detection_count"]) if raw_only else len(all_data)
+        save_metadata("complete", rows=final_rows, video_info=video_info)
+        emit("done", rows=final_rows, video_info=video_info, device=device, **artifacts())
+        return raw_cache if raw_only else out_csv
     except KeyboardInterrupt:
-        emit("stopped", csv=str(out_csv) if rows_written else "", rows=rows_written, frame=int(last_seen_frame), error="Detection stopped by user")
-        return out_csv
+        flush_raw("interrupted")
+        save_metadata("interrupted", rows=rows_written)
+        emit("stopped", rows=rows_written, frame=int(last_seen_frame),
+             error="Detection stopped by user", **artifacts())
+        return partial_csv if partial_csv.exists() else raw_cache
+    except Exception as exc:
+        flush_raw("failed")
+        save_metadata("failed", error=f"{type(exc).__name__}: {exc}", rows=rows_written)
+        raise
     finally:
         try:
-            analyzer.close()
+            if analyzer is not None:
+                analyzer.close()
         except Exception:
             pass
+        finally:
+            if raw_writer is not None:
+                raw_writer.close()
 
 
 def main() -> int:
@@ -303,6 +495,11 @@ def main() -> int:
     parser.add_argument("--video", type=Path)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--model", type=Path, default=default_model_path())
+    parser.add_argument("--mode", choices=["raw-only", "raw-postprocess", "replay"], default="raw-postprocess")
+    parser.add_argument("--raw-cache", type=Path, help="Existing upstream cache to replay.")
+    parser.add_argument("--preset", default="legacy", help="legacy or bee-hornet-revised (or a saved config's preset name)")
+    parser.add_argument("--postprocess-config", type=Path, help="JSON postprocessing overrides.")
+    parser.add_argument("--preview-end", type=int, default=0, help="Last frame to process (0 means all).")
     parser.add_argument("--scale", type=float, default=None)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--half", action="store_true")
@@ -352,17 +549,25 @@ def main() -> int:
     if not args.video.exists():
         emit("error", error=f"video not found: {args.video}")
         return 2
-    if not args.model.exists():
+    if args.preview_end < 0:
+        emit("error", error="--preview-end must be nonnegative")
+        return 2
+    if args.mode == "replay" and (args.raw_cache is None or not args.raw_cache.is_file()):
+        emit("error", error="--raw-cache must name an existing cache in replay mode")
+        return 2
+    if args.mode != "replay" and args.raw_cache is not None:
+        emit("error", error="--raw-cache is an input for replay mode only")
+        return 2
+    if args.mode != "replay" and not args.model.is_file():
         emit("error", error=f"model not found: {args.model}")
         return 2
 
     try:
-        device, half_supported = resolve_device(args.device)
+        device, half_supported = ("cpu", False) if args.mode == "replay" else resolve_device(args.device)
     except Exception as exc:
         emit("error", error=str(exc), requested_device=str(args.device))
         return 2
     half = bool(args.half and half_supported)
-    emit("started", video=str(args.video), model=str(args.model), output_dir=str(args.output_dir), device=device, half=half)
     try:
         run_once(args, device, half)
         return 0
@@ -370,7 +575,7 @@ def main() -> int:
         emit("stopped", error=str(exc))
         return 130
     except Exception as exc:
-        emit("error", error=str(exc))
+        emit("error", error=str(exc), **getattr(args, "_worker_artifacts", {}))
         return 1
 
 

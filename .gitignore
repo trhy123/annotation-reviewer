@@ -12,3 +12,4 @@ runtime/
 cache/
 detection_results/
 settings.ini
+tests/.real-regression/

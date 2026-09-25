@@ -1,0 +1,164 @@
+"""Transactional upstream detections; independent of the reviewed CSV store.
+
+Frames (including empty frames) and their ordered detections commit together.
+Only committed frames are visible to a concurrent replay reader. A hard kill can
+lose the current batch, never leave half of a committed frame.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sqlite3
+import time
+
+SCHEMA_VERSION = 1
+
+
+def _connect_read(path):
+    path = Path(path).resolve()
+    connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)
+    if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        connection.close()
+        raise ValueError("Not a supported upstream raw detection cache (CSV cannot be replayed).")
+    return connection
+
+
+def _metadata(connection):
+    return {key: json.loads(value) for key, value in connection.execute("SELECT key,value FROM metadata")}
+
+
+def read_metadata(path):
+    connection = _connect_read(path)
+    try:
+        return _metadata(connection)
+    finally:
+        connection.close()
+
+
+class RawCacheWriter:
+    def __init__(self, path, metadata=None, commit_frames=32):
+        self.path = Path(path).resolve()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # Reserve the name without ever opening an existing cache for writing.
+        descriptor = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(descriptor)
+        self.connection = sqlite3.connect(str(self.path), timeout=10)
+        self.connection.execute("PRAGMA journal_mode=WAL")
+        self.connection.execute("PRAGMA synchronous=FULL")
+        self.connection.executescript("""
+            CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE frames(frame INTEGER PRIMARY KEY, has_track_ids INTEGER NOT NULL,
+                                detection_count INTEGER NOT NULL);
+            CREATE TABLE raw_detections(
+                frame INTEGER NOT NULL, det_index INTEGER NOT NULL, raw_track_id INTEGER,
+                class_id INTEGER NOT NULL, confidence REAL NOT NULL,
+                x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+                PRIMARY KEY(frame,det_index), FOREIGN KEY(frame) REFERENCES frames(frame));
+        """)
+        self.connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        self.commit_frames = max(1, int(commit_frames))
+        self.pending_frames = 0
+        self.last_commit = time.monotonic()
+        self.metadata = dict(metadata or {})
+        self.metadata.update(schema_version=SCHEMA_VERSION, state="running", complete=False,
+                             first_frame=0, last_frame=0, frame_count=0, detection_count=0,
+                             coordinate_format="xywh_center_pixels", confidence_scale="0..1",
+                             cache_boundary="upstream model.track/predict before custom_nms",
+                             created_at=time.time())
+        self.flush()
+
+    def update_metadata(self, values):
+        self.metadata.update(values)
+
+    def add_frame(self, frame_id, payload):
+        frame_id = int(frame_id)
+        if frame_id <= int(self.metadata["last_frame"]):
+            raise ValueError("Raw cache frames must be appended in increasing order.")
+        boxes = payload["xywh"]
+        ids = payload.get("id")
+        classes, confidence = payload["cls"], payload["conf"]
+        count = len(boxes)
+        if len(classes) != count or len(confidence) != count or (ids is not None and len(ids) != count):
+            raise ValueError("Inconsistent upstream detection arrays.")
+        records = [(frame_id, i, None if ids is None else int(ids[i]), int(classes[i]),
+                    float(confidence[i]), *(float(v) for v in box)) for i, box in enumerate(boxes)]
+        with_frame = self.connection
+        with_frame.execute("INSERT INTO frames VALUES (?,?,?)", (frame_id, int(ids is not None), count))
+        with_frame.executemany("INSERT INTO raw_detections VALUES (?,?,?,?,?,?,?,?,?)", records)
+        if not self.metadata["first_frame"]:
+            self.metadata["first_frame"] = frame_id
+        self.metadata["last_frame"] = frame_id
+        self.metadata["frame_count"] += 1
+        self.metadata["detection_count"] += count
+        self.pending_frames += 1
+        if self.pending_frames >= self.commit_frames or time.monotonic() - self.last_commit >= 1.0:
+            self.flush()
+
+    def flush(self, state=None):
+        if self.connection is None:
+            return
+        if state is not None:
+            self.metadata["state"] = state
+            self.metadata["complete"] = state == "complete"
+        self.metadata["updated_at"] = time.time()
+        self.connection.executemany("INSERT OR REPLACE INTO metadata VALUES (?,?)",
+                                    [(k, json.dumps(v, ensure_ascii=False, allow_nan=False))
+                                     for k, v in self.metadata.items()])
+        self.connection.commit()
+        self.pending_frames = 0
+        self.last_commit = time.monotonic()
+
+    def finish(self, state="complete"):
+        if state == "complete":
+            total = int(self.metadata.get("total_frames", 0))
+            contiguous = self.metadata["first_frame"] == 1 and self.metadata["frame_count"] == self.metadata["last_frame"]
+            if not contiguous or (total > 0 and self.metadata["last_frame"] < total):
+                state = "incomplete"
+        self.flush(state)
+
+    def close(self):
+        if self.connection is not None:
+            if self.metadata["state"] in ("running", "paused"):
+                self.flush("interrupted")
+            else:
+                self.flush()
+            self.connection.close()
+            self.connection = None
+
+
+class RawCacheReader:
+    """One stable read snapshot, also safe while an inference writer is paused."""
+    def __init__(self, path):
+        self.connection = _connect_read(path)
+        self.connection.execute("BEGIN")
+        self.metadata = _metadata(self.connection)
+        if int(self.metadata.get("first_frame", 0)) != 1:
+            self.close()
+            raise ValueError("Replay requires a committed cache starting at frame 1.")
+
+    def frames(self, end_frame=0):
+        end = int(self.metadata["last_frame"])
+        if int(end_frame) > 0:
+            end = min(end, int(end_frame))
+        expected = 1
+        for frame, has_ids, count in self.connection.execute(
+                "SELECT frame,has_track_ids,detection_count FROM frames WHERE frame<=? ORDER BY frame", (end,)):
+            if frame != expected:
+                raise ValueError(f"Raw cache is missing frame {expected}; cannot replay through a hole.")
+            rows = self.connection.execute(
+                "SELECT raw_track_id,class_id,confidence,x,y,w,h FROM raw_detections WHERE frame=? ORDER BY det_index",
+                (frame,)).fetchall()
+            if len(rows) != count:
+                raise ValueError(f"Raw cache detection count mismatch at frame {frame}.")
+            yield frame, {"id": [r[0] for r in rows] if has_ids else None,
+                          "cls": [r[1] for r in rows], "conf": [r[2] for r in rows],
+                          "xywh": [list(r[3:]) for r in rows]}
+            expected += 1
+        if expected != end + 1:
+            raise ValueError("Raw cache ends before its recorded last frame.")
+
+    def close(self):
+        if self.connection is not None:
+            self.connection.close()
+            self.connection = None

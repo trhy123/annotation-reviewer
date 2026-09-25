@@ -70,6 +70,7 @@ def install_native_stderr_filter() -> None:
 install_native_stderr_filter()
 
 import cv2
+from detection_settings_dialog import DetectionUIController, install_batch_controls, add_batch_caches, prepare_batch
 from video_frame_reader import OrdinalVideoCapture
 import numpy as np
 import pandas as pd
@@ -6672,12 +6673,21 @@ class BatchDetectionDialog(QDialog):
         self.sync_output_controls()
         self.handle_auto_parallel_changed(self.auto_parallel_check.isChecked())
         self.refresh_table()
+        install_batch_controls(self)
 
     def add_videos(self) -> None:
+        if self.mode_combo.currentData() == "replay":
+            add_batch_caches(self)
+            return
         paths, _ = QFileDialog.getOpenFileNames(self, "Add videos", self.main.remembered_dir("paths/last_video_dir", SCRIPT_DIR), video_file_filter())
         self.add_video_paths(paths)
 
     def add_video_paths(self, paths: list[str]) -> None:
+        if self.active_processes:
+            return
+        if self.mode_combo.currentData() == "replay":
+            add_batch_caches(self, paths)
+            return
         existing = {str(Path(job.get("video", "")).resolve()).lower() for job in self.jobs if job.get("video")}
         for path in paths:
             if Path(path).suffix.lower() in VIDEO_EXTENSIONS:
@@ -6812,9 +6822,11 @@ class BatchDetectionDialog(QDialog):
     def job_frames_text(self, job: dict[str, Any]) -> str:
         frame = safe_int(job.get("frame"), 0) or 0
         total = safe_int(job.get("total"), 0) or 0
-        return f"{frame}/{total}" if total > 0 else str(frame)
+        return (f"{frame}/{total}" if total > 0 else str(frame)) + (" (cached prefix)" if job.get("cached_prefix") else "")
 
     def start_batch(self) -> None:
+        if not prepare_batch(self):
+            return
         self.paths = [str(job.get("video", "")) for job in self.jobs]
         if not self.paths:
             QMessageBox.information(self, "No videos", "Add or drop one or more videos first.")
@@ -6952,6 +6964,11 @@ class BatchDetectionDialog(QDialog):
             return
         job = self.jobs[idx]
         event = str(payload.get("event", ""))
+        if payload.get("raw_cache"):
+            job["raw_cache"] = str(payload["raw_cache"])
+            job["output"] = str(payload["raw_cache"])
+        if proc is not None and proc.property("worker_backend"):
+            job["backend"] = proc.property("worker_backend")
         if event == "progress":
             frame = safe_int(payload.get("frame"), 0) or 0
             total = safe_int(payload.get("total"), 1) or 1
@@ -6962,7 +6979,7 @@ class BatchDetectionDialog(QDialog):
         elif event == "done":
             job["status"] = "done"
             job["frame"] = safe_int(job.get("total"), safe_int(job.get("frame"), 0) or 0) or 0
-            job["output"] = str(payload.get("csv", ""))
+            job["output"] = str(payload.get("csv") or payload.get("raw_cache") or "")
             self.update_job_row(idx)
         elif event == "partial":
             csv_text = str(payload.get("csv", "")).strip()
@@ -6991,7 +7008,8 @@ class BatchDetectionDialog(QDialog):
         elapsed = time.perf_counter() - self.started_at if self.started_at > 0 else 0.0
         done_jobs = len(self.completed_indices)
         running = len(self.active_processes)
-        self.setWindowTitle(f"Batch detection - {done_jobs}/{len(self.jobs)} items - {percent}% - {elapsed/60:.1f} min - {running} running")
+        backend = "/".join(sorted({job["backend"] for job in self.jobs if job.get("backend")}))
+        self.setWindowTitle(f"Batch detection ({backend or 'ready'}) - {done_jobs}/{len(self.jobs)} items - {percent}% - {elapsed/60:.1f} min - {running} running")
         if self.started_at > 0 and not self.stop_requested and self.next_index < len(self.paths) and running < self.max_parallel_jobs():
             QTimer.singleShot(0, self.start_more)
 
@@ -14916,7 +14934,8 @@ class MainWindow(QMainWindow):
         dl.addWidget(self.detect_pause_btn, 4, 2)
         dl.addWidget(self.detect_stop_btn, 4, 3)
         dl.addWidget(self.detect_progress, 4, 4, 1, 3)
-        dl.addWidget(self.detect_status_label, 5, 0, 1, 7)
+        dl.addWidget(self.detect_status_label, 6, 0, 1, 7)
+        self.detection_ui = DetectionUIController(self, dl)
         self.sync_detection_pipeline_controls()
         return panel
 
@@ -37248,7 +37267,7 @@ class MainWindow(QMainWindow):
             PROJECT_DIR / executable_name,
         ]
         if not bool(getattr(sys, "frozen", False)) and "__compiled__" not in globals():
-            candidates.append(Path(__file__).resolve().parent / "detection_worker.py")
+            candidates.insert(0, Path(__file__).resolve().parent / "detection_worker.py")
 
         for worker_path in candidates:
             if not worker_path.exists():
@@ -37316,6 +37335,9 @@ class MainWindow(QMainWindow):
         return resolved or "cpu"
 
     def start_single_detection(self) -> None:
+        if self.detect_mode_combo.currentData() == "replay":
+            self.detection_ui.start_replay()
+            return
         if self.session.video_path is None:
             QMessageBox.information(self, "No video", "Open a video before starting detection.")
             return
@@ -37326,14 +37348,18 @@ class MainWindow(QMainWindow):
         if batch_dialog is None and self.detection_process is not None and (self.detection_process.property("launch_pending") or self.detection_process.state() != QProcess.ProcessState.NotRunning):
             QMessageBox.information(self, "Detection running", "Stop the current detection process first.")
             return self.detection_process
+        prepared = self.detection_ui.prepare_launch(video_path, output_dir, batch_dialog)
+        if prepared is None:
+            return None
+        video_path, output_dir, mode_args, mode = prepared
         output_dir.mkdir(parents=True, exist_ok=True)
-        self.settings.setValue("detection/output_dir", config_path_value(output_dir))
+        self.settings.setValue("detection/output_dir", config_path_value(output_dir.parent))
         if hasattr(self, "detect_model_edit"):
             self.settings.setValue("detection/model_path", config_path_value(self.detect_model_edit.text().strip()))
-        launch_device = self.resolve_detection_device_for_launch()
+        launch_device = "cpu" if mode == "replay" else self.resolve_detection_device_for_launch()
         if launch_device is None:
             return None
-        if hasattr(self, "detect_device_combo"):
+        if mode != "replay" and hasattr(self, "detect_device_combo"):
             self.settings.setValue("detection/device", launch_device)
         if hasattr(self, "detect_pipeline_combo"):
             self.settings.setValue("detection/pipeline", self.detect_pipeline_combo.currentText())
@@ -37348,10 +37374,12 @@ class MainWindow(QMainWindow):
         if hasattr(self, "detect_predict_workers_spin"):
             self.settings.setValue("detection/predict_workers", int(self.detect_predict_workers_spin.value()))
         self.settings.sync()
-        control = Path(tempfile.gettempdir()) / f"annotation_reviewer_detection_{os.getpid()}_{int(time.time() * 1000)}.ctl"
+        control = output_dir / "detection.ctl"
         control.write_text("run", encoding="utf-8")
         proc = QProcess(self)
         proc.setProperty("detection_job", True)
+        proc.setProperty("detection_mode", mode)
+        proc.setProperty("video_path", str(video_path))
         proc.setProperty("launch_pending", True)
         try:
             worker_program, worker_prefix_args = self.detection_worker_command()
@@ -37361,12 +37389,14 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Detection worker unavailable", str(exc))
             return None
         proc.setProgram(worker_program)
+        proc.setProperty("worker_backend", "source" if worker_prefix_args else "compiled")
         self.apply_gpu_runtime_settings()
         process_env = QProcessEnvironment.systemEnvironment()
         process_env.insert("ANNOTATION_REVIEWER_ALLOW_TF32", "1" if getattr(self, "gpu_tf32_check", None) is not None and self.gpu_tf32_check.isChecked() else "0")
         proc.setProcessEnvironment(process_env)
         args = [
             *worker_prefix_args,
+            *mode_args,
             "--video",
             str(video_path),
             "--output-dir",
@@ -37418,6 +37448,7 @@ class MainWindow(QMainWindow):
         proc.readyReadStandardOutput.connect(lambda p=proc: self.handle_detection_stdout(p))
         proc.readyReadStandardError.connect(lambda p=proc: self.handle_detection_stderr(p))
         proc.finished.connect(lambda exit_code, status, p=proc: self.detection_finished(p, exit_code, status))
+        proc.errorOccurred.connect(lambda error, p=proc: self.detection_ui.worker_error(p, error))
         if batch_dialog is None:
             self.detection_process = proc
             self.detection_control_file = control
@@ -37427,7 +37458,7 @@ class MainWindow(QMainWindow):
             self.detect_start_btn.setEnabled(False)
             self.detect_pause_btn.setEnabled(True)
             self.detect_stop_btn.setEnabled(True)
-            self.detect_status_label.setText(f"Starting detection: {video_path.name}")
+            self.detect_status_label.setText(f"Starting detection ({proc.property('worker_backend')}): {video_path.name}")
             self.detect_progress.setValue(0)
         def launch_after_roi_release():
             proc.setProperty("launch_pending", False)
@@ -37467,6 +37498,8 @@ class MainWindow(QMainWindow):
             self.detect_status_label.setText(text[-220:])
 
     def handle_detection_event(self, payload: dict[str, Any], *, batch: bool = False, proc: QProcess | None = None) -> None:
+        if self.detection_ui.handle_event(payload, batch=batch, proc=proc):
+            return
         event = str(payload.get("event", ""))
         if event == "started":
             if hasattr(self, "detect_status_label"):
@@ -37481,7 +37514,7 @@ class MainWindow(QMainWindow):
             self.temporary_detection_rows_by_frame[int(frame)] = [dict(row, _review_uid=f"detect:{frame}:{i}") for i, row in enumerate(rows) if isinstance(row, dict)]
             if hasattr(self, "detect_progress"):
                 self.detect_progress.setValue(max(0, min(100, int(frame * 100 / max(1, total)))))
-                self.detect_status_label.setText(f"Detection {payload.get('device')}: frame {frame}/{total}")
+                self.detect_status_label.setText(f"Detection {payload.get('device')} ({proc.property('worker_backend') if proc else 'worker'}): frame {frame}/{total}")
             show_detection_frame = hasattr(self, "detect_show_frame_check") and self.detect_show_frame_check.isChecked()
             if self.session.video_path is not None and not batch and show_detection_frame:
                 self.show_frame(int(frame), update_panels=False, sequential_skip=True)
@@ -38581,6 +38614,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
         self._closing = True
+        self.detection_ui.close()
         self._trajectory_smooth_timer.stop()
         QApplication.instance().removeEventFilter(self.tracking_input)
         self._tracking_overlay_refresh.stop()

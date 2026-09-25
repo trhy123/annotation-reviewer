@@ -38,6 +38,9 @@ GUI_INTERNAL_MODULES = (
     "video_pts_index",
     "timeline_widgets",
     "session_recovery",
+    "detection_settings_dialog",
+    "detection_config",
+    "raw_detection_cache",
 )
 
 MEDIA_RUNTIME_REPO = "trhy123/annotation-reviewer-media-runtime"
@@ -162,6 +165,7 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
         "--additional-hooks-dir", PACKAGING_ROOT / "hooks",
         "--runtime-hook", PACKAGING_ROOT / "hooks" / "runtime-gui.py",
         "--add-data", f"{APP_ICON}{os.pathsep}packaging",
+        "--add-data", f"{ROOT / 'presets'}{os.pathsep}presets",
         "--hidden-import", "PySide6.QtOpenGL", "--hidden-import", "PySide6.QtOpenGLWidgets",
         "--exclude-module", "torch", "--exclude-module", "torchvision",
         "--exclude-module", "ultralytics", "--exclude-module", "skimage",
@@ -201,6 +205,7 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
         "--additional-hooks-dir", PACKAGING_ROOT / "hooks",
         "--runtime-hook", PACKAGING_ROOT / "hooks" / "runtime-worker.py",
         "--collect-data", "ultralytics",
+        "--add-data", f"{ROOT / 'presets'}{os.pathsep}presets",
         "--hidden-import", "skimage.metrics", "--hidden-import", "scipy.optimize",
         "--hidden-import", "matplotlib.backends.backend_agg",
         "--hidden-import", "ultralytics.trackers", "--hidden-import", "ultralytics.models.yolo",

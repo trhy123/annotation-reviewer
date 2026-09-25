@@ -1,4 +1,5 @@
 from datetime import date
+from detection_config import load_config
 import os
 import time
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'TRUE'
@@ -13,6 +14,7 @@ import multiprocessing as mp
 import threading
 import shutil
 import subprocess
+from raw_detection_cache import RawCacheReader
 from queue import Empty, Full, Queue
 import cv2
 import numpy as np
@@ -230,7 +232,7 @@ def _result_to_payload(result):
         }
     ids = None
     if result.boxes.id is not None:
-        ids = result.boxes.id.cpu().numpy().astype(np.int32)
+        ids = result.boxes.id.cpu().numpy().astype(np.int64)
     return {
         "xywh": result.boxes.xywh.cpu().numpy().astype(np.float32),
         "id": ids,
@@ -419,7 +421,13 @@ def bbox_distance(box1, box2):
     return float(np.hypot(box1[0] - box2[0], box1[1] - box2[1]))
 
 class BeeBehaviorAnalyzer:
-    def __init__(self, model_path, scale_dict, bee_class_id=0, hornet_class_id=1, load_model=True):
+    def __init__(self, model_path, scale_dict, bee_class_id=0, hornet_class_id=1, load_model=True, postprocess_config=None):
+        config = postprocess_config
+        self.postprocess_config = load_config('legacy') if config is None else load_config(
+            config.get('preset', 'legacy'), overrides=config
+        )
+        self.parameters = self.postprocess_config['parameters']
+        self.modules = self.postprocess_config['modules']
         self.model = None
         self.model_path = model_path
         if load_model:
@@ -429,11 +437,12 @@ class BeeBehaviorAnalyzer:
         self.bee_class_id = bee_class_id
         self.hornet_class_id = hornet_class_id
         self.track_colors = {}
-        self.enable_relink_debug = bool(ENABLE_RELINK_DEBUG)
+        self.enable_relink_debug = bool(self.parameters["ENABLE_RELINK_DEBUG"])
         self.reset_video_state()
 
     def reset_video_state(self):
         self.track_memory = {}
+        self.dormant_tracks = {}
         self.slip_candidates = {}
         self.raw_to_stable = {}
         self.next_stable_id = 1
@@ -450,7 +459,7 @@ class BeeBehaviorAnalyzer:
         self.prev_frame_bee_centers = []
         self.frame_width = 0
         self.frame_height = 0
-        self.current_edge_margin = float(EDGE_MARGIN_PX)
+        self.current_edge_margin = float(self.parameters["EDGE_MARGIN_PX"])
         self.current_median_bee_w = 40.0
         self.current_fps = 25.0
         self.current_scale_px_per_cm = 0.0
@@ -463,12 +472,12 @@ class BeeBehaviorAnalyzer:
 
     def _configure_temporal_windows(self, fps):
         fps_use = max(1.0, float(fps) if fps else 25.0)
-        self.max_lost_frames = max(1, int(np.ceil(MAX_LOST_SECONDS * fps_use)))
-        self.retrieval_window = max(1, int(np.ceil(RETRIEVAL_WINDOW_SECONDS * fps_use)))
-        self.max_drop_interp_frames = max(1, int(np.ceil(MAX_DROP_INTERP_SECONDS * fps_use)))
-        self.min_reappear_delay_frames = max(1, int(np.ceil(MIN_REAPPEAR_DELAY_SECONDS * fps_use)))
-        self.pending_empty_confirm_frames = max(1, int(np.ceil(PENDING_EMPTY_CONFIRM_SECONDS * fps_use)))
-        self.hornet_occlusion_hold_frames = max(1, int(np.ceil(HORNET_OCCLUSION_HOLD_SECONDS * fps_use)))
+        self.max_lost_frames = max(1, int(np.ceil(self.parameters["MAX_LOST_SECONDS"] * fps_use)))
+        self.retrieval_window = max(1, int(np.ceil(self.parameters["RETRIEVAL_WINDOW_SECONDS"] * fps_use)))
+        self.max_drop_interp_frames = max(1, int(np.ceil(self.parameters["MAX_DROP_INTERP_SECONDS"] * fps_use)))
+        self.min_reappear_delay_frames = max(1, int(np.ceil(self.parameters["MIN_REAPPEAR_DELAY_SECONDS"] * fps_use)))
+        self.pending_empty_confirm_frames = max(1, int(np.ceil(self.parameters["PENDING_EMPTY_CONFIRM_SECONDS"] * fps_use)))
+        self.hornet_occlusion_hold_frames = max(1, int(np.ceil(self.parameters["HORNET_OCCLUSION_HOLD_SECONDS"] * fps_use)))
         self.current_fps = float(fps_use)
 
     def close(self):
@@ -496,7 +505,9 @@ class BeeBehaviorAnalyzer:
         return self.track_colors[track_id]
 
     # ---------------------- ROI Utilities ----------------------
-    def extract_roi(self, frame, x, y, w, h, expand=REID_ROI_EXPANSION):
+    def extract_roi(self, frame, x, y, w, h, expand=None):
+        if expand is None:
+            expand = self.parameters['REID_ROI_EXPANSION']
         h_frame, w_frame = frame.shape[:2]
         x1 = max(0, int(x - w / 2 - expand))
         y1 = max(0, int(y - h / 2 - expand))
@@ -527,9 +538,11 @@ class BeeBehaviorAnalyzer:
 
     def roi_is_empty(self, roi_old, roi_now):
         sim = self.compare_roi(roi_old, roi_now)
-        return sim < REID_SIMILARITY_THRESH
+        return sim < self.parameters["REID_SIMILARITY_THRESH"]
 
     def _is_hornet_occluding(self, box, detections, iou_thresh=0.15):
+        if not self.modules['species_rules']:
+            return False
         bx, by, bw, bh = box
         diag_ref = max(1.0, float(np.hypot(bw, bh)))
         for det in detections:
@@ -552,25 +565,27 @@ class BeeBehaviorAnalyzer:
         return max(1.0, 5.0 * max(1.0, float(self.current_median_bee_w)))
 
     def _relink_roi_similarity(self, roi_old, roi_new):
-        if not ENABLE_RELINK_ROI_SIM:
+        if not self.modules["roi_similarity"]:
             return 0.0
         return self.compare_roi(roi_old, roi_new)
 
     def _relink_score_gate(self, gate_with_appearance, gate_without_appearance):
-        return gate_with_appearance if ENABLE_RELINK_ROI_SIM else gate_without_appearance
+        return gate_with_appearance if self.modules["roi_similarity"] else gate_without_appearance
 
     def _memory_ref_cls(self, mem):
         return int(mem.get("dominant_cls", mem.get("cls", self.bee_class_id)))
 
     def _effective_det_cls(self, det, ref_cls):
+        if not self.modules['species_rules']:
+            return int(det.get('cls', -1))
         det_cls = int(det.get("cls", -1))
         det_conf = float(det.get("conf", 0.0))
         ref_cls_i = int(ref_cls)
         if ref_cls_i == int(self.bee_class_id) and det_cls == int(self.hornet_class_id):
-            if det_conf < float(HORNET_CLASS_SWITCH_MIN_CONF):
+            if det_conf < float(self.parameters["HORNET_CLASS_SWITCH_MIN_CONF"]):
                 return int(self.bee_class_id)
         if ref_cls_i == int(self.hornet_class_id) and det_cls == int(self.bee_class_id):
-            if det_conf < float(BEE_CLASS_SWITCH_MIN_CONF):
+            if det_conf < float(self.parameters["BEE_CLASS_SWITCH_MIN_CONF"]):
                 return int(self.hornet_class_id)
         return det_cls
 
@@ -581,7 +596,7 @@ class BeeBehaviorAnalyzer:
 
     def _is_edge_exit_track(self, mem):
         history = list(mem.get("history", []))
-        hist_need = max(4, int(EDGE_EXIT_HISTORY_FRAMES))
+        hist_need = max(4, int(self.parameters["EDGE_EXIT_HISTORY_FRAMES"]))
         if len(history) < hist_need:
             return False
         boxes = [np.array(box, dtype=float) for _, box in history[-hist_need:]]
@@ -591,14 +606,14 @@ class BeeBehaviorAnalyzer:
         ]
         if not distances or distances[-1] > float(self.current_edge_margin):
             return False
-        tol = float(EDGE_EXIT_MONO_TOL_PX)
+        tol = float(self.parameters["EDGE_EXIT_MONO_TOL_PX"])
         deltas = [float(distances[idx] - distances[idx - 1]) for idx in range(1, len(distances))]
         inward_steps = sum(1 for dv in deltas if dv <= tol)
         min_inward = max(2, int(np.ceil(0.65 * len(deltas))))
         if inward_steps < min_inward:
             return False
         total_drop = float(distances[0] - distances[-1])
-        min_drop = max(float(EDGE_EXIT_MIN_TOTAL_DROP_PX), 0.20 * float(self.current_edge_margin))
+        min_drop = max(float(self.parameters["EDGE_EXIT_MIN_TOTAL_DROP_PX"]), 0.20 * float(self.current_edge_margin))
         return total_drop >= min_drop
 
     def _overlap_det_priority(self, det):
@@ -620,21 +635,25 @@ class BeeBehaviorAnalyzer:
         return float(dist_px / float(self.current_scale_px_per_cm) / dt)
 
     def _drop_speed_ok(self, old_x, old_y, new_x, new_y, frames_diff, ref_h=1.0):
+        if not self.modules['drop_relink'] or not self.modules['species_rules']:
+            return False
         speed_cm_s = self._drop_speed_cm_s(old_x, old_y, new_x, new_y, frames_diff)
         if speed_cm_s is not None:
-            return float(DROP_SPEED_MIN_CM_S) <= speed_cm_s <= float(DROP_SPEED_MAX_CM_S)
+            return float(self.parameters["DROP_SPEED_MIN_CM_S"]) <= speed_cm_s <= float(self.parameters["DROP_SPEED_MAX_CM_S"])
         dy = float(new_y) - float(old_y)
         h_ref = max(1.0, float(ref_h))
         speed_h = dy / max(1.0, float(frames_diff) * h_ref)
-        return float(DROP_SPEED_MIN_H_PER_FRAME_FALLBACK) <= speed_h <= float(DROP_SPEED_MAX_H_PER_FRAME_FALLBACK)
+        return float(self.parameters["DROP_SPEED_MIN_H_PER_FRAME_FALLBACK"]) <= speed_h <= float(self.parameters["DROP_SPEED_MAX_H_PER_FRAME_FALLBACK"])
 
     def _is_likely_duplicate_new_detection(self, det, active_stable_ids, frame_id):
+        if not self.modules['duplicate_suppression']:
+            return False
         dbox = det["box"]
         dcls = int(det.get("cls", -1))
         for sid, mem in self.track_memory.items():
             if not mem.get("confirmed", False):
                 continue
-            if sid not in active_stable_ids and (frame_id - int(mem.get("last_frame", frame_id))) > int(DUPLICATE_RECENT_FRAMES):
+            if sid not in active_stable_ids and (frame_id - int(mem.get("last_frame", frame_id))) > int(self.parameters["DUPLICATE_RECENT_FRAMES"]):
                 continue
             mem_cls = int(mem.get("dominant_cls", mem["cls"]))
             if mem_cls != dcls:
@@ -652,20 +671,22 @@ class BeeBehaviorAnalyzer:
             inter_w = max(0.0, min(ox2, nx2) - max(ox1, nx1))
             inter_h = max(0.0, min(oy2, ny2) - max(oy1, ny1))
             contain = (inter_w * inter_h) / max(1.0, float(dbox[2] * dbox[3]))
-            if iou >= float(NEW_TRACK_SUPPRESS_IOU) or contain >= 0.82:
+            if iou >= float(self.parameters["NEW_TRACK_SUPPRESS_IOU"]) or contain >= 0.82:
                 return True
             if dx <= 0.28 * w_ref and dy <= 0.55 * h_ref:
                 return True
         return False
 
     def _is_cross_class_conflict_new_detection(self, det, active_stable_ids, frame_id):
+        if not self.modules['duplicate_suppression'] or not self.modules['species_rules']:
+            return False
         dbox = det["box"]
         dcls = int(det.get("cls", -1))
         dconf = float(det.get("conf", 0.0))
         for sid, mem in self.track_memory.items():
             if not mem.get("confirmed", False):
                 continue
-            if sid not in active_stable_ids and (frame_id - int(mem.get("last_frame", frame_id))) > int(DUPLICATE_RECENT_FRAMES):
+            if sid not in active_stable_ids and (frame_id - int(mem.get("last_frame", frame_id))) > int(self.parameters["DUPLICATE_RECENT_FRAMES"]):
                 continue
             mem_cls = int(mem.get("dominant_cls", mem["cls"]))
             if mem_cls == dcls:
@@ -682,7 +703,7 @@ class BeeBehaviorAnalyzer:
             if not recent_host:
                 continue
             host_conf = float(mem.get("conf", 0.0))
-            switch_conf = float(BEE_CLASS_SWITCH_MIN_CONF) if mem_cls == int(self.hornet_class_id) else float(HORNET_CLASS_SWITCH_MIN_CONF)
+            switch_conf = float(self.parameters["BEE_CLASS_SWITCH_MIN_CONF"]) if mem_cls == int(self.hornet_class_id) else float(self.parameters["HORNET_CLASS_SWITCH_MIN_CONF"])
             overlap_iou = compute_iou(mbox, dbox)
             decisive_conf = max(switch_conf + 0.08, host_conf + 0.16)
             if dconf < decisive_conf:
@@ -692,6 +713,8 @@ class BeeBehaviorAnalyzer:
         return False
 
     def _best_hornet_occlusion_anchor(self, box, detections, frame_id):
+        if not self.modules['species_rules']:
+            return None
         bx, by, bw, bh = [float(v) for v in box]
         diag_ref = max(1.0, float(np.hypot(bw, bh)))
         best_rank = None
@@ -737,6 +760,8 @@ class BeeBehaviorAnalyzer:
         return best_box
 
     def _overlaps_recent_locked_opposite(self, det, target_cls, frame_id):
+        if not self.modules['species_rules']:
+            return False
         dbox = det["box"]
         target_cls_i = int(target_cls)
         for sid, mem in self.track_memory.items():
@@ -770,12 +795,12 @@ class BeeBehaviorAnalyzer:
     def adaptive_nms_iou(self, frame):
         blur = self.estimate_blur(frame)
         if blur < 20:
-            return max(0.45, CUSTOM_NMS_IOU - 0.12)
+            return max(0.45, self.parameters["CUSTOM_NMS_IOU"] - 0.12)
         if blur < 40:
-            return max(0.50, CUSTOM_NMS_IOU - 0.08)
+            return max(0.50, self.parameters["CUSTOM_NMS_IOU"] - 0.08)
         if blur > 120:
-            return min(0.72, CUSTOM_NMS_IOU + 0.05)
-        return CUSTOM_NMS_IOU
+            return min(0.72, self.parameters["CUSTOM_NMS_IOU"] + 0.05)
+        return self.parameters["CUSTOM_NMS_IOU"]
 
     def custom_nms(self, boxes, track_ids, classes, confidences, nms_iou):
         detections = []
@@ -789,11 +814,15 @@ class BeeBehaviorAnalyzer:
             })
         detections.sort(key=lambda d: d["conf"], reverse=True)
 
+        if not self.modules['duplicate_suppression']:
+            return detections
         keep = []
         for det in detections:
             replaced = False
             dropped = False
             for i, k in enumerate(keep):
+                if not self.modules['species_rules'] and k['cls'] != det['cls']:
+                    continue
                 iou = compute_iou(det["box"], k["box"])
                 if iou <= nms_iou:
                     continue
@@ -801,9 +830,9 @@ class BeeBehaviorAnalyzer:
                     det["review_duplicate_conflict"] = 1
                     keep[i]["review_duplicate_conflict"] = 1
                     allow_override = (
-                        (not NEVER_SUPPRESS_BEE_BY_HORNET)
-                        and det["conf"] >= float(HORNET_OVERRIDE_MIN_CONF)
-                        and (det["conf"] - k["conf"]) >= float(HORNET_OVERRIDE_CONF_MARGIN)
+                        (not self.parameters["NEVER_SUPPRESS_BEE_BY_HORNET"])
+                        and det["conf"] >= float(self.parameters["HORNET_OVERRIDE_MIN_CONF"])
+                        and (det["conf"] - k["conf"]) >= float(self.parameters["HORNET_OVERRIDE_CONF_MARGIN"])
                     )
                     if allow_override:
                         keep[i] = det
@@ -828,7 +857,7 @@ class BeeBehaviorAnalyzer:
     def _split_main_and_low_conf_detections(self, detections):
         main = []
         low = []
-        main_thr = float(MAIN_DET_CONF_THRESHOLD)
+        main_thr = float(self.parameters["MAIN_DET_CONF_THRESHOLD"])
         low_thr = float(YOLO_INPUT_CONF_THRESHOLD)
         for det in detections:
             c = float(det.get("conf", 0.0))
@@ -839,13 +868,13 @@ class BeeBehaviorAnalyzer:
         return main, low
 
     def _low_conf_hint_score(self, slip_info, low_conf_detections):
-        if not bool(ENABLE_LOW_CONF_HINTS) or not low_conf_detections:
+        if not bool(self.modules["low_conf_hints"]) or not low_conf_detections:
             return 0.0
         cls_id = int(slip_info.get("cls", self.bee_class_id))
         ref_raw_id = int(slip_info.get("raw_track_id", -1))
         old_box = np.array(slip_info.get("last_position", [0.0, 0.0, 1.0, 1.0]), dtype=float)
         old_x, old_y = float(old_box[0]), float(old_box[1])
-        max_dist = max(8.0, float(LOW_CONF_HINT_MAX_DIST) * max(1.0, float(self.current_median_bee_w)))
+        max_dist = max(8.0, float(self.parameters["LOW_CONF_HINT_MAX_DIST"]) * max(1.0, float(self.current_median_bee_w)))
         best = 0.0
         for det in low_conf_detections:
             if int(self._effective_det_cls(det, cls_id)) != cls_id:
@@ -855,7 +884,7 @@ class BeeBehaviorAnalyzer:
             if dist > max_dist:
                 continue
             conf = float(det.get("conf", 0.0))
-            conf_norm = max(0.0, min(1.0, conf / max(1e-6, float(MAIN_DET_CONF_THRESHOLD))))
+            conf_norm = max(0.0, min(1.0, conf / max(1e-6, float(self.parameters["MAIN_DET_CONF_THRESHOLD"]))))
             dist_norm = 1.0 - (dist / max(1e-6, max_dist))
             dy = float(dbox[1] - old_y)
             dy_bonus = 0.10 if dy > 0.0 else -0.05
@@ -882,7 +911,7 @@ class BeeBehaviorAnalyzer:
                 continue
             comp_box = np.array(mem.get("bbox", det_box), dtype=float)
             comp_dist = float(bbox_distance(det_box, comp_box))
-            margin_px = float(RELINK_COMPETE_MARGIN) * max(1.0, min(float(det_box[2]), float(comp_box[2])))
+            margin_px = float(self.parameters["RELINK_COMPETE_MARGIN"]) * max(1.0, min(float(det_box[2]), float(comp_box[2])))
             if comp_dist + margin_px < float(relink_dist):
                 gap = (float(relink_dist) - float(comp_dist)) / max(1.0, margin_px)
                 penalty = max(penalty, min(0.35, 0.12 + 0.10 * max(0.0, gap)))
@@ -890,13 +919,13 @@ class BeeBehaviorAnalyzer:
 
     def _is_duplicate_overlap(self, box_a, box_b):
         iou = compute_iou(box_a, box_b)
-        if iou >= float(NEW_TRACK_SUPPRESS_IOU):
+        if iou >= float(self.parameters["NEW_TRACK_SUPPRESS_IOU"]):
             return True
         dx = abs(float(box_a[0]) - float(box_b[0]))
         dy = abs(float(box_a[1]) - float(box_b[1]))
         w_ref = max(1.0, min(float(box_a[2]), float(box_b[2])))
         h_ref = max(1.0, min(float(box_a[3]), float(box_b[3])))
-        if dx <= float(NEW_TRACK_SUPPRESS_DX_FACTOR) * w_ref and dy <= float(NEW_TRACK_SUPPRESS_DY_FACTOR) * h_ref:
+        if dx <= float(self.parameters["NEW_TRACK_SUPPRESS_DX_FACTOR"]) * w_ref and dy <= float(self.parameters["NEW_TRACK_SUPPRESS_DY_FACTOR"]) * h_ref:
             return True
         ax1, ay1 = float(box_a[0] - box_a[2] / 2), float(box_a[1] - box_a[3] / 2)
         ax2, ay2 = float(box_a[0] + box_a[2] / 2), float(box_a[1] + box_a[3] / 2)
@@ -955,18 +984,18 @@ class BeeBehaviorAnalyzer:
     def _stable_gate(self, det_box, mem, frame_id=None):
         mem_box = mem["bbox"] if isinstance(mem, dict) else mem
         area_ref = max(1.0, mem_box[2] * mem_box[3])
-        dist_gate = STABLE_MATCH_DIST_FACTOR * np.sqrt(area_ref)
+        dist_gate = self.parameters["STABLE_MATCH_DIST_FACTOR"] * np.sqrt(area_ref)
         size_ratio_w = max(det_box[2], mem_box[2]) / max(1.0, min(det_box[2], mem_box[2]))
         size_ratio_h = max(det_box[3], mem_box[3]) / max(1.0, min(det_box[3], mem_box[3]))
-        size_gate = STABLE_SIZE_RATIO_BASE
+        size_gate = self.parameters["STABLE_SIZE_RATIO_BASE"]
         if isinstance(mem, dict):
             use_frame = int(mem.get("last_frame", 0) if frame_id is None else frame_id)
             if use_frame <= int(mem.get("size_relax_until", -1)):
-                size_gate = STABLE_SIZE_RATIO_RELAXED
+                size_gate = self.parameters["STABLE_SIZE_RATIO_RELAXED"]
         size_ok = size_ratio_w < size_gate and size_ratio_h < size_gate
         iou = compute_iou(det_box, mem_box)
         dist = bbox_distance(det_box, mem_box)
-        return (dist <= dist_gate or iou >= STABLE_MATCH_IOU_MIN) and size_ok
+        return (dist <= dist_gate or iou >= self.parameters["STABLE_MATCH_IOU_MIN"]) and size_ok
 
     def _coarse_match_candidate(self, mem, det, frame_id):
         """Cheap prefilter before expensive conflict/overlap checks."""
@@ -987,7 +1016,7 @@ class BeeBehaviorAnalyzer:
         loose_y = max(100.0, scale * (4.2 + 0.60 * min(frames_diff, 12)))
         if dx <= loose_x and dy <= loose_y:
             return True
-        return compute_iou(det_box, mem_box) >= max(0.003, float(STABLE_MATCH_IOU_MIN) * 0.15)
+        return compute_iou(det_box, mem_box) >= max(0.003, float(self.parameters["STABLE_MATCH_IOU_MIN"]) * 0.15)
 
     def _allow_direct_track_match(self, mem, det, frame_id):
         if mem.get("state") in ("dead", "pending_lost"):
@@ -1007,7 +1036,7 @@ class BeeBehaviorAnalyzer:
         new_x, new_y = [float(v) for v in det["box"][:2]]
         dy = float(new_y - old_y)
         dx = abs(float(new_x - old_x))
-        min_dy = max(float(PENDING_DROP_HINT_MIN_DY_PX), float(PENDING_DROP_HINT_MIN_DY_FACTOR) * max(1.0, old_h))
+        min_dy = max(float(self.parameters["PENDING_DROP_HINT_MIN_DY_PX"]), float(self.parameters["PENDING_DROP_HINT_MIN_DY_FACTOR"]) * max(1.0, old_h))
         if (
             frames_diff >= 2
             and dy >= min_dy
@@ -1018,6 +1047,8 @@ class BeeBehaviorAnalyzer:
         return True
 
     def _is_recent_hornet_occluded_bee(self, mem, frame_id):
+        if not self.modules['hornet_occlusion'] or not self.modules['species_rules']:
+            return False
         if int(mem.get("dominant_cls", mem.get("cls", self.bee_class_id))) != int(self.bee_class_id):
             return False
         if not mem.get("confirmed", False):
@@ -1033,6 +1064,8 @@ class BeeBehaviorAnalyzer:
         return max(1, int(self.max_lost_frames), min(int(self.hornet_occlusion_hold_frames), int(self.retrieval_window)))
 
     def _mark_hornet_occlusion_contact(self, mem, frame_id, detections):
+        if not self.modules['hornet_occlusion'] or not self.modules['species_rules']:
+            return False
         if int(mem.get("dominant_cls", mem.get("cls", self.bee_class_id))) != int(self.bee_class_id):
             return False
         anchor_box = self._best_hornet_occlusion_anchor(mem.get("bbox", [0.0, 0.0, 1.0, 1.0]), detections, frame_id)
@@ -1053,6 +1086,12 @@ class BeeBehaviorAnalyzer:
         return refs
 
     def _should_hold_bee_occlusion(self, mem, frame_id, detections):
+        if not self.modules['hornet_occlusion'] or not self.modules['species_rules']:
+            return False
+        if (self.modules['separate_identity_memory']
+                and frame_id - mem.get('last_frame', frame_id) >
+                float(self.parameters['HORNET_IDENTITY_MEMORY_SECONDS']) * self.current_fps):
+            return False
         if int(mem.get("dominant_cls", mem.get("cls", self.bee_class_id))) != int(self.bee_class_id):
             return False
         box = np.array(mem.get("bbox", [0.0, 0.0, 1.0, 1.0]), dtype=float)
@@ -1079,7 +1118,7 @@ class BeeBehaviorAnalyzer:
             iou = float(compute_iou(ref_box, det_box))
             size_ratio_w = max(float(det_box[2]), float(base_box[2])) / max(1.0, min(float(det_box[2]), float(base_box[2])))
             size_ratio_h = max(float(det_box[3]), float(base_box[3])) / max(1.0, min(float(det_box[3]), float(base_box[3])))
-            size_ok = size_ratio_w < max(float(STABLE_SIZE_RATIO_RELAXED), 4.2) and size_ratio_h < max(float(STABLE_SIZE_RATIO_RELAXED), 4.2)
+            size_ok = size_ratio_w < max(float(self.parameters["STABLE_SIZE_RATIO_RELAXED"]), 4.2) and size_ratio_h < max(float(self.parameters["STABLE_SIZE_RATIO_RELAXED"]), 4.2)
             if size_ok and (dist <= dist_gate or iou >= 0.01):
                 return True
         return False
@@ -1114,7 +1153,7 @@ class BeeBehaviorAnalyzer:
             return False
         owner_cls = int(owner.get("dominant_cls", owner.get("cls", -1)))
         det_cls_eff = int(self._effective_det_cls(det, owner_cls))
-        if owner_cls == int(self.bee_class_id) and det_cls_eff == int(self.bee_class_id):
+        if self.modules['species_rules'] and owner_cls == int(self.bee_class_id) and det_cls_eff == int(self.bee_class_id):
             return False
         recent_limit = max(int(self._hornet_occlusion_recovery_limit()), 2)
         owner_recent = (
@@ -1128,6 +1167,8 @@ class BeeBehaviorAnalyzer:
         return bool(owner_recent)
 
     def _try_hornet_occlusion_resume(self, frame_id, det, active_stable_ids):
+        if not self.modules['hornet_occlusion'] or not self.modules['species_rules']:
+            return None
         if int(det.get("cls", -1)) != int(self.bee_class_id):
             return None
         best_sid = None
@@ -1173,13 +1214,15 @@ class BeeBehaviorAnalyzer:
             diag[key] += 1
 
     def _has_downward_reappear_hint(self, mem, detections):
+        if not self.modules['drop_relink'] or not self.modules['species_rules']:
+            return False
         if int(self._memory_ref_cls(mem)) != int(self.bee_class_id):
             return False
         last_box = mem["bbox"]
         cls_id = self._memory_ref_cls(mem)
         ref_raw_id = int(mem.get("raw_track_id", -1))
         old_x, old_y, old_w, old_h = [float(v) for v in last_box]
-        min_dy = max(1.0, min(float(PENDING_DROP_HINT_MIN_DY_PX), float(PENDING_DROP_HINT_MIN_DY_FACTOR) * max(1.0, old_h)))
+        min_dy = max(1.0, min(float(self.parameters["PENDING_DROP_HINT_MIN_DY_PX"]), float(self.parameters["PENDING_DROP_HINT_MIN_DY_FACTOR"]) * max(1.0, old_h)))
         max_dx = self._drop_max_dx_px()
         for det in detections:
             if int(self._effective_det_cls(det, cls_id)) != int(cls_id):
@@ -1195,7 +1238,7 @@ class BeeBehaviorAnalyzer:
                 max(1.0, float(old_w * old_h)),
                 max(1.0, float(w * h))
             ) / max(1.0, min(float(old_w * old_h), float(w * h)))
-            if area_ratio > float(PENDING_DROP_HINT_MAX_AREA_RATIO):
+            if area_ratio > float(self.parameters["PENDING_DROP_HINT_MAX_AREA_RATIO"]):
                 continue
             if not self._drop_speed_ok(old_x, old_y, x, y, 1, ref_h=old_h):
                 continue
@@ -1206,6 +1249,8 @@ class BeeBehaviorAnalyzer:
         return False
 
     def _update_recent_bee_history(self, frame_id, detections):
+        if not self.modules['species_rules']:
+            return
         centers = []
         for det in detections:
             if int(det.get("cls", -1)) != int(self.bee_class_id):
@@ -1213,7 +1258,7 @@ class BeeBehaviorAnalyzer:
             x, y, w, h = [float(v) for v in det["box"]]
             centers.append((x, y, max(1.0, min(w, h))))
         self.recent_bee_centers.append((int(frame_id), centers))
-        keep = max(1, int(DROP_OCCUPANCY_LOOKBACK_FRAMES))
+        keep = max(1, int(self.parameters["DROP_OCCUPANCY_LOOKBACK_FRAMES"]))
         if len(self.recent_bee_centers) > keep:
             self.recent_bee_centers = self.recent_bee_centers[-keep:]
 
@@ -1242,6 +1287,9 @@ class BeeBehaviorAnalyzer:
         return motion
 
     def _detect_camera_motion_from_bees(self, detections, phase_motion):
+        if not self.modules['species_rules']:
+            self.current_camera_motion = {'active': False, 'dx': 0.0, 'dy': 0.0, 'support': 0}
+            return dict(self.current_camera_motion)
         bee_points = []
         for det in detections:
             if int(det.get("cls", -1)) != int(self.bee_class_id):
@@ -1253,8 +1301,8 @@ class BeeBehaviorAnalyzer:
         prev_points = list(self.prev_frame_bee_centers)
         self.prev_frame_bee_centers = list(bee_points)
         if (
-            len(prev_points) < int(CAMERA_MOTION_MIN_SUPPORT)
-            or len(bee_points) < int(CAMERA_MOTION_MIN_SUPPORT)
+            len(prev_points) < int(self.parameters["CAMERA_MOTION_MIN_SUPPORT"])
+            or len(bee_points) < int(self.parameters["CAMERA_MOTION_MIN_SUPPORT"])
             or not bool(phase_motion.get("valid", False))
         ):
             self.current_camera_motion = dict(result)
@@ -1263,13 +1311,13 @@ class BeeBehaviorAnalyzer:
         phase_dx = float(phase_motion.get("dx", 0.0))
         phase_dy = float(phase_motion.get("dy", 0.0))
         phase_mag = float(phase_motion.get("mag", 0.0))
-        if phase_mag < float(CAMERA_MOTION_MIN_MAG_PX):
+        if phase_mag < float(self.parameters["CAMERA_MOTION_MIN_MAG_PX"]):
             self.current_camera_motion = dict(result)
             return result
 
         match_gate = max(
             6.0,
-            float(CAMERA_MOTION_MATCH_DIST_FACTOR) * max(1.0, float(self.current_median_bee_w)) + 0.5 * phase_mag,
+            float(self.parameters["CAMERA_MOTION_MATCH_DIST_FACTOR"]) * max(1.0, float(self.current_median_bee_w)) + 0.5 * phase_mag,
         )
         used_curr = set()
         displacements = []
@@ -1293,7 +1341,7 @@ class BeeBehaviorAnalyzer:
             cx, cy = bee_points[best_idx]
             displacements.append((float(cx - px), float(cy - py)))
 
-        if len(displacements) < int(CAMERA_MOTION_MIN_SUPPORT):
+        if len(displacements) < int(self.parameters["CAMERA_MOTION_MIN_SUPPORT"]):
             self.current_camera_motion = dict(result)
             return result
 
@@ -1301,22 +1349,22 @@ class BeeBehaviorAnalyzer:
         dy_vals = np.array([d[1] for d in displacements], dtype=np.float32)
         med_dx = float(np.median(dx_vals))
         med_dy = float(np.median(dy_vals))
-        residual_gate = max(3.0, float(CAMERA_MOTION_RESIDUAL_FACTOR) * max(1.0, float(self.current_median_bee_w)))
+        residual_gate = max(3.0, float(self.parameters["CAMERA_MOTION_RESIDUAL_FACTOR"]) * max(1.0, float(self.current_median_bee_w)))
         support = 0
         for dx, dy in displacements:
             if float(np.hypot(dx - med_dx, dy - med_dy)) <= residual_gate:
                 support += 1
-        if support < max(int(CAMERA_MOTION_MIN_SUPPORT), int(np.ceil(float(CAMERA_MOTION_SUPPORT_RATIO) * len(displacements)))):
+        if support < max(int(self.parameters["CAMERA_MOTION_MIN_SUPPORT"]), int(np.ceil(float(self.parameters["CAMERA_MOTION_SUPPORT_RATIO"]) * len(displacements)))):
             self.current_camera_motion = dict(result)
             return result
 
         med_mag = float(np.hypot(med_dx, med_dy))
-        if med_mag < float(CAMERA_MOTION_MIN_MAG_PX):
+        if med_mag < float(self.parameters["CAMERA_MOTION_MIN_MAG_PX"]):
             self.current_camera_motion = dict(result)
             return result
 
         align_cos = ((med_dx * phase_dx) + (med_dy * phase_dy)) / max(1e-6, med_mag * phase_mag)
-        if align_cos < float(CAMERA_MOTION_PHASE_ALIGN_COS):
+        if align_cos < float(self.parameters["CAMERA_MOTION_PHASE_ALIGN_COS"]):
             self.current_camera_motion = dict(result)
             return result
 
@@ -1334,7 +1382,7 @@ class BeeBehaviorAnalyzer:
         return result
 
     def _recent_bee_presence_count(self, x, y, ref_size):
-        r = max(6.0, float(ref_size) * float(DROP_OCCUPANCY_RADIUS_FACTOR))
+        r = max(6.0, float(ref_size) * float(self.parameters["DROP_OCCUPANCY_RADIUS_FACTOR"]))
         rr = r * r
         cnt = 0
         for _, centers in self.recent_bee_centers:
@@ -1376,10 +1424,10 @@ class BeeBehaviorAnalyzer:
         try:
             rs = cv2.resize(roi, (48, 48))
             hsv = cv2.cvtColor(rs, cv2.COLOR_BGR2HSV)
-            hist_hs = cv2.calcHist([hsv], [0, 1], None, [REID_HSV_BINS[0], REID_HSV_BINS[1]], [0, 180, 0, 256]).flatten()
+            hist_hs = cv2.calcHist([hsv], [0, 1], None, [self.parameters["REID_HSV_BINS"][0], self.parameters["REID_HSV_BINS"][1]], [0, 180, 0, 256]).flatten()
             hist_hs = hist_hs / (np.linalg.norm(hist_hs) + 1e-6)
             gray = cv2.cvtColor(rs, cv2.COLOR_BGR2GRAY)
-            hist_g = cv2.calcHist([gray], [0], None, [REID_GRAY_BINS], [0, 256]).flatten()
+            hist_g = cv2.calcHist([gray], [0], None, [self.parameters["REID_GRAY_BINS"]], [0, 256]).flatten()
             hist_g = hist_g / (np.linalg.norm(hist_g) + 1e-6)
             gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
             gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
@@ -1517,7 +1565,7 @@ class BeeBehaviorAnalyzer:
             if linear_sum_assignment is not None:
                 rows, cols = linear_sum_assignment(cost_mat)
                 for r, c in zip(rows, cols):
-                    if cost_mat[r, c] > MATCH_COST_GATE:
+                    if cost_mat[r, c] > self.parameters["MATCH_COST_GATE"]:
                         continue
                     sid = remain_tracks[r]
                     di = remain_det_idx[c]
@@ -1534,7 +1582,7 @@ class BeeBehaviorAnalyzer:
                 for cost, r, c in pairs:
                     if r in used_r or c in used_c:
                         continue
-                    if cost > MATCH_COST_GATE:
+                    if cost > self.parameters["MATCH_COST_GATE"]:
                         continue
                     sid = remain_tracks[r]
                     di = remain_det_idx[c]
@@ -1558,13 +1606,15 @@ class BeeBehaviorAnalyzer:
         return False, dist, dy, dist_gate
 
     def _try_drop_relink(self, frame, frame_id, det, low_conf_detections=None, diag=None):
+        if not self.modules['drop_relink'] or not self.modules['species_rules']:
+            return None
         if int(det.get("cls", -1)) != int(self.bee_class_id):
             return None
         x, y, w, h = det["box"]
         roi_new = None
-        if ENABLE_RELINK_ROI_SIM:
+        if self.modules["roi_similarity"]:
             roi_new, _ = self.extract_roi(frame, x, y, w, h)
-        score_gate = self._relink_score_gate(DROP_RELINK_SIM_THRESH, DROP_RELINK_SCORE_GATE_NO_APP)
+        score_gate = self._relink_score_gate(self.parameters["DROP_RELINK_SIM_THRESH"], self.parameters["DROP_RELINK_SCORE_GATE_NO_APP"])
         candidates = []
 
         for slip_id, slip_info in list(self.slip_candidates.items()):
@@ -1606,7 +1656,7 @@ class BeeBehaviorAnalyzer:
                 max(1.0, float(old_w * old_h)),
                 max(1.0, float(w * h))
             ) / max(1.0, min(float(old_w * old_h), float(w * h)))
-            if area_ratio > float(PENDING_DROP_HINT_MAX_AREA_RATIO):
+            if area_ratio > float(self.parameters["PENDING_DROP_HINT_MAX_AREA_RATIO"]):
                 self._relink_diag_hit(diag, "size")
                 continue
             occ_count = self._recent_bee_presence_count(x, y, min(old_w, float(w)))
@@ -1615,16 +1665,16 @@ class BeeBehaviorAnalyzer:
             if not self._drop_speed_ok(old_x, old_y, x, y, frames_diff, ref_h=old_h):
                 self._relink_diag_hit(diag, "timing")
                 continue
-            if occ_count >= int(DROP_OCCUPANCY_STRONG_COUNT):
-                min_dy = float(DROP_OCCUPANCY_MIN_DY_FACTOR) * max(1.0, old_h)
-                min_dist = float(DROP_OCCUPANCY_DIST_FACTOR) * max(1.0, old_h)
+            if occ_count >= int(self.parameters["DROP_OCCUPANCY_STRONG_COUNT"]):
+                min_dy = float(self.parameters["DROP_OCCUPANCY_MIN_DY_FACTOR"]) * max(1.0, old_h)
+                min_dist = float(self.parameters["DROP_OCCUPANCY_DIST_FACTOR"]) * max(1.0, old_h)
                 if dy < min_dy and dist < min_dist:
                     self._relink_diag_hit(diag, "dist")
                     continue
 
             occupy_pen = 0.07 * max(0.0, float(occ_count))
             compete_pen = self._soft_compete_penalty(det["box"], slip_id, frame_id, dist)
-            low_conf_bonus = float(LOW_CONF_HINT_WEIGHT) * float(self._low_conf_hint_score(slip_info, low_conf_detections))
+            low_conf_bonus = float(self.parameters["LOW_CONF_HINT_WEIGHT"]) * float(self._low_conf_hint_score(slip_info, low_conf_detections))
             same_raw_bonus = 0.24 if int(det.get("raw_track_id", -999999)) == int(slip_info.get("raw_track_id", -1)) and int(slip_info.get("raw_track_id", -1)) >= 0 else 0.0
 
             score = (
@@ -1632,8 +1682,8 @@ class BeeBehaviorAnalyzer:
                 -0.0004 * max(0.0, dy)
                 +0.0016 * max(0.0, min(old_w, float(w)) * 2.0 - horizontal_shift)
                 +0.0010 * min(frames_diff, 30.0)
-                +(0.0025 * float(DROP_EMPTY_PRIOR_BONUS) if is_sparse_target else 0.0)
-                +(0.55 * sim if ENABLE_RELINK_ROI_SIM else 0.0)
+                +(0.0025 * float(self.parameters["DROP_EMPTY_PRIOR_BONUS"]) if is_sparse_target else 0.0)
+                +(0.55 * sim if self.modules["roi_similarity"] else 0.0)
                 +low_conf_bonus
                 +same_raw_bonus
                 -occupy_pen
@@ -1657,13 +1707,15 @@ class BeeBehaviorAnalyzer:
         return int(candidates[0][5])
 
     def _try_general_relink(self, frame, frame_id, det, low_conf_detections=None, diag=None):
+        if not self.modules['general_relink'] or not self.modules['species_rules']:
+            return None
         if int(det.get("cls", -1)) != int(self.bee_class_id):
             return None
         x, y, w, h = det["box"]
         roi_new = None
-        if ENABLE_RELINK_ROI_SIM:
+        if self.modules["roi_similarity"]:
             roi_new, _ = self.extract_roi(frame, x, y, w, h)
-        score_gate = self._relink_score_gate(GENERAL_RELINK_SIM_THRESH, GENERAL_RELINK_SCORE_GATE_NO_APP)
+        score_gate = self._relink_score_gate(self.parameters["GENERAL_RELINK_SIM_THRESH"], self.parameters["GENERAL_RELINK_SCORE_GATE_NO_APP"])
         candidates = []
 
         for slip_id, slip_info in list(self.slip_candidates.items()):
@@ -1686,7 +1738,7 @@ class BeeBehaviorAnalyzer:
                 continue
 
             old_box = np.array(slip_info['last_position'], dtype=float)
-            invalid, dist, dy, dist_gate = self._geometry_hard_invalid(old_box, det["box"], dist_factor=float(GENERAL_RELINK_DIST_FACTOR) * 1.15)
+            invalid, dist, dy, dist_gate = self._geometry_hard_invalid(old_box, det["box"], dist_factor=float(self.parameters["GENERAL_RELINK_DIST_FACTOR"]) * 1.15)
             if invalid:
                 self._relink_diag_hit(diag, "dist")
                 continue
@@ -1700,7 +1752,7 @@ class BeeBehaviorAnalyzer:
             sim = self._relink_roi_similarity(slip_info.get('last_roi'), roi_new)
             occupy_pen = 0.05 * max(0.0, float(occ_count))
             compete_pen = self._soft_compete_penalty(det["box"], slip_id, frame_id, dist)
-            low_conf_bonus = float(LOW_CONF_HINT_WEIGHT) * float(self._low_conf_hint_score(slip_info, low_conf_detections))
+            low_conf_bonus = float(self.parameters["LOW_CONF_HINT_WEIGHT"]) * float(self._low_conf_hint_score(slip_info, low_conf_detections))
             same_raw_bonus = 0.18 if int(det.get("raw_track_id", -999999)) == int(slip_info.get("raw_track_id", -1)) and int(slip_info.get("raw_track_id", -1)) >= 0 else 0.0
 
             score = (
@@ -1708,8 +1760,8 @@ class BeeBehaviorAnalyzer:
                 +0.0010 * min(frames_diff, 30.0)
                 +0.0011 * max(0.0, dy)
                 -0.0016 * max(0.0, -dy)
-                +(0.0020 * float(DROP_EMPTY_PRIOR_BONUS) if is_sparse_target else 0.0)
-                +(0.70 * sim if ENABLE_RELINK_ROI_SIM else 0.0)
+                +(0.0020 * float(self.parameters["DROP_EMPTY_PRIOR_BONUS"]) if is_sparse_target else 0.0)
+                +(0.70 * sim if self.modules["roi_similarity"] else 0.0)
                 +low_conf_bonus
                 +same_raw_bonus
                 -occupy_pen
@@ -1733,6 +1785,8 @@ class BeeBehaviorAnalyzer:
         return int(candidates[0][5])
 
     def _try_relaxed_nearest_relink(self, frame_id, det, low_conf_detections=None, diag=None):
+        if not self.modules['general_relink'] or not self.modules['species_rules']:
+            return None
         x, y, w, h = det["box"]
         best_match_id = None
         best_rank = None
@@ -1757,7 +1811,7 @@ class BeeBehaviorAnalyzer:
             speed_pen = 0.0 if self._drop_speed_ok(old_x, old_y, x, y, max(1, frames_diff), ref_h=old_h) else 0.08
             edge_pen = 0.08 if bool(slip_info.get("edge_disappear", False)) else 0.0
             compete_pen = self._soft_compete_penalty(det["box"], slip_id, frame_id, dist)
-            low_conf_bonus = float(LOW_CONF_HINT_WEIGHT) * float(self._low_conf_hint_score(slip_info, low_conf_detections))
+            low_conf_bonus = float(self.parameters["LOW_CONF_HINT_WEIGHT"]) * float(self._low_conf_hint_score(slip_info, low_conf_detections))
 
             score = (
                 dist / max(1.0, dist_gate)
@@ -1790,7 +1844,7 @@ class BeeBehaviorAnalyzer:
         x, y, w, h = det["box"]
         roi, _ = self.extract_roi(frame, x, y, w, h)
         cls = det["cls"]
-        init_hits = int(TENTATIVE_MIN_HITS) if start_confirmed else 1
+        init_hits = int(self.parameters["TENTATIVE_MIN_HITS"]) if start_confirmed else 1
         self.track_memory[stable_id] = {
             "last_frame": frame_id,
             "bbox": np.array(det["box"], dtype=float),
@@ -1845,15 +1899,15 @@ class BeeBehaviorAnalyzer:
         mem["bee_streak"] = int(bee_streak)
         cls_now = int(cls_raw)
         if (
-            mem.get("confirmed", False)
+            self.modules['species_rules'] and mem.get("confirmed", False)
             and int(mem.get("dominant_cls", cls_raw)) == int(self.bee_class_id)
             and cls_raw == int(self.hornet_class_id)
-            and det_conf < float(HORNET_CLASS_SWITCH_MIN_CONF)
+            and det_conf < float(self.parameters["HORNET_CLASS_SWITCH_MIN_CONF"])
             and hornet_streak < 2
         ):
             cls_now = int(self.bee_class_id)
         if (
-            mem.get("confirmed", False)
+            self.modules['species_rules'] and mem.get("confirmed", False)
             and int(mem.get("dominant_cls", cls_raw)) == int(self.hornet_class_id)
             and cls_raw == int(self.bee_class_id)
         ):
@@ -1861,13 +1915,13 @@ class BeeBehaviorAnalyzer:
 
         det_box_use = np.array(det["box"], dtype=float)
         if (
-            int(mem.get("dominant_cls", cls_now)) == int(self.bee_class_id)
-            and det_conf < float(LOW_CONF_SMOOTH_CONF)
+            self.modules['species_rules'] and int(mem.get("dominant_cls", cls_now)) == int(self.bee_class_id)
+            and det_conf < float(self.parameters["LOW_CONF_SMOOTH_CONF"])
         ):
             shift = float(np.hypot(float(det_box_use[0] - prev_box[0]), float(det_box_use[1] - prev_box[1])))
-            max_shift = float(LOW_CONF_SMOOTH_MAX_SHIFT_H) * max(1.0, float(prev_box[3]))
+            max_shift = float(self.parameters["LOW_CONF_SMOOTH_MAX_SHIFT_H"]) * max(1.0, float(prev_box[3]))
             if shift <= max_shift:
-                alpha = max(0.10, min(0.50, float(det_conf) / max(1e-6, float(LOW_CONF_SMOOTH_CONF)) * 0.50))
+                alpha = max(0.10, min(0.50, float(det_conf) / max(1e-6, float(self.parameters["LOW_CONF_SMOOTH_CONF"])) * 0.50))
                 det_box_use = prev_box * (1.0 - alpha) + det_box_use * alpha
                 x, y, w, h = [float(v) for v in det_box_use]
                 roi, _ = self.extract_roi(frame, x, y, w, h)
@@ -1888,8 +1942,8 @@ class BeeBehaviorAnalyzer:
         prev_area = max(1.0, float(prev_box[2] * prev_box[3]))
         new_area = max(1.0, float(w * h))
         area_ratio = max(prev_area, new_area) / min(prev_area, new_area)
-        if area_ratio >= float(STABLE_SIZE_RELAX_TRIGGER):
-            mem["size_relax_until"] = max(int(mem.get("size_relax_until", -1)), int(frame_id + STABLE_SIZE_RELAX_FRAMES))
+        if area_ratio >= float(self.parameters["STABLE_SIZE_RELAX_TRIGGER"]):
+            mem["size_relax_until"] = max(int(mem.get("size_relax_until", -1)), int(frame_id + self.parameters["STABLE_SIZE_RELAX_FRAMES"]))
         hist = mem.setdefault("history", [])
         hist.append((frame_id, np.array(det["box"], dtype=float)))
         if len(hist) > 8:
@@ -1899,10 +1953,124 @@ class BeeBehaviorAnalyzer:
         if mem["cls_votes"].get(cls_now, 0) >= mem["cls_votes"].get(mem["dominant_cls"], 0):
             mem["dominant_cls"] = cls_now
 
-        need_hits = int(TENTATIVE_MIN_HITS)
+        need_hits = int(self.parameters["TENTATIVE_MIN_HITS"])
         if not mem["confirmed"] and mem["hits"] >= max(1, need_hits):
             mem["confirmed"] = True
             mem["confirmed_at"] = int(frame_id)
+
+    def _is_static_track(self, mem):
+        if self.modules['species_rules'] and self._memory_ref_cls(mem) != int(self.bee_class_id):
+            return False
+        history = mem.get("history", [])
+        need = int(self.parameters["STATIC_HISTORY_MIN_HITS"])
+        if not mem.get("confirmed", False) or len(history) < need or self._is_edge_exit_track(mem):
+            return False
+        boxes = np.asarray([box for _, box in history], dtype=float)
+        span = float(np.hypot(np.ptp(boxes[:, 0]), np.ptp(boxes[:, 1])))
+        size = max(1.0, min(float(mem["bbox"][2]), float(mem["bbox"][3])))
+        return span <= float(self.parameters["STATIC_MAX_DISPLACEMENT_FACTOR"]) * size
+
+    def _has_hornet_identity_memory(self, mem):
+        anchor = int(mem.get('hornet_occl_anchor_frame', -1))
+        return (self.modules['separate_identity_memory'] and self.modules['species_rules']
+                and self.modules['hornet_occlusion'] and self._memory_ref_cls(mem) == int(self.bee_class_id)
+                and anchor >= 0 and int(mem['last_frame']) - anchor <= self.retrieval_window)
+
+    def _dormant_memory_limit(self, mem):
+        seconds = float(self.parameters['DORMANT_STATIC_SECONDS']) if self.modules['dormant_static_relink'] else 0.0
+        if self._has_hornet_identity_memory(mem):
+            seconds = max(seconds, float(self.parameters['HORNET_IDENTITY_MEMORY_SECONDS']))
+        return seconds * self.current_fps
+
+    def _prune_dormant_tracks(self, frame_id):
+        for sid, mem in list(self.dormant_tracks.items()):
+            if frame_id - mem["last_frame"] > self._dormant_memory_limit(mem) or self.current_camera_motion.get("active", False):
+                del self.dormant_tracks[sid]
+
+    def _remember_dormant_track(self, stable_id, mem, frame_id):
+        if not self._is_static_track(mem):
+            return
+        limit = self._dormant_memory_limit(mem)
+        if frame_id - mem["last_frame"] > limit or self.current_camera_motion.get("active", False):
+            return
+        self.dormant_tracks[stable_id] = dict(mem, state="dormant")
+        # Remove every historical raw-ID alias; dormant matching never trusts it.
+        for raw_id, sid in list(self.raw_to_stable.items()):
+            if sid == stable_id:
+                del self.raw_to_stable[raw_id]
+
+    def _try_dormant_static_relink(self, frame_id, det, active_stable_ids, detections=None):
+        if not self.modules["dormant_static_relink"] and not (
+                self.modules['separate_identity_memory'] and self.modules['hornet_occlusion']):
+            return None
+        self._prune_dormant_tracks(frame_id)
+        if self.current_camera_motion.get("active", False):
+            return None
+        if float(det.get("conf", 0.0)) < float(self.parameters["MAIN_DET_CONF_THRESHOLD"]):
+            return None
+        for sid in active_stable_ids:
+            active = self.track_memory.get(sid)
+            if active is not None and self._memory_ref_cls(active) == int(det["cls"]) and self._is_duplicate_overlap(active["bbox"], det["box"]):
+                return None
+        # Include expiring tracks: assignment precedes retirement in this frame.
+        candidates = dict(self.dormant_tracks)
+        candidates.update({
+            sid: mem for sid, mem in self.track_memory.items()
+            if frame_id - mem["last_frame"] > self.max_lost_frames
+        })
+        matches = []
+        for sid, mem in candidates.items():
+            if sid in active_stable_ids or not self._is_static_track(mem):
+                continue
+            if not 0 < frame_id - mem["last_frame"] <= self._dormant_memory_limit(mem):
+                continue
+            if int(det["cls"]) != self._memory_ref_cls(mem) or self._raw_id_claim_conflict(det, sid, frame_id):
+                continue
+            old = mem["bbox"]
+            new = det["box"]
+            size_ratio = max(max(float(old[i]), float(new[i])) / max(1.0, min(float(old[i]), float(new[i]))) for i in (2, 3))
+            size = max(1.0, min(float(old[2]), float(old[3]), float(new[2]), float(new[3])))
+            if size_ratio > float(self.parameters["STATIC_RELINK_SIZE_RATIO"]):
+                continue
+            if bbox_distance(old, new) > float(self.parameters["STATIC_RELINK_DIST_FACTOR"]) * size:
+                continue
+            matches.append(sid)
+        # Ambiguous stationary neighbours cannot establish identity.
+        if len(matches) != 1:
+            return None
+        sid = matches[0]
+        old = candidates[sid]['bbox']
+        for other in detections or []:
+            if other is det or int(other['cls']) != self._memory_ref_cls(candidates[sid]):
+                continue
+            box = other['box']
+            size = max(1.0, min(float(old[2]), float(old[3]), float(box[2]), float(box[3])))
+            ratio = max(max(float(old[i]), float(box[i])) / max(1.0, min(float(old[i]), float(box[i]))) for i in (2, 3))
+            if (ratio <= float(self.parameters['STATIC_RELINK_SIZE_RATIO'])
+                    and bbox_distance(old, box) <= float(self.parameters['STATIC_RELINK_DIST_FACTOR']) * size):
+                return None
+        self.track_memory[sid] = candidates[sid]
+        self.dormant_tracks.pop(sid, None)
+        self.slip_candidates.pop(sid, None)
+        return sid
+
+    def _cap_missing_interpolation(self, all_data, frame_details, current_rows, frame_id):
+        if not self.modules["separate_identity_memory"]:
+            return
+        remove_ids = {
+            sid for sid, mem in self.track_memory.items()
+            if frame_id - mem["last_frame"] > (
+                float(self.parameters['HORNET_POSITION_HOLD_SECONDS']) * self.current_fps
+                if self._has_hornet_identity_memory(mem) else self.max_lost_frames)
+        }
+        current_rows[:] = [
+            row for row in current_rows
+            if row.get("detected", 0) or row["track_id"] not in remove_ids
+        ]
+        for sid in remove_ids:
+            self._remove_track_interp_in_range(
+                all_data, frame_details, sid, self.track_memory[sid]["last_frame"] + 1, frame_id - 1
+            )
 
     def _clamp_drop_bbox(self, old_box, new_box):
         old_x, old_y, old_w, old_h = old_box
@@ -1914,7 +2082,9 @@ class BeeBehaviorAnalyzer:
             return np.array([new_x, new_y, old_w, old_h], dtype=float)
         return np.array([new_x, new_y, new_w, new_h], dtype=float)
 
-    def _is_near_edge(self, box, width, height, margin=EDGE_MARGIN_PX):
+    def _is_near_edge(self, box, width, height, margin=None):
+        if margin is None:
+            margin = self.parameters['EDGE_MARGIN_PX']
         x, y, w, h = box
         return (x - w / 2 <= margin or x + w / 2 >= width - margin or
                 y - h / 2 <= margin or y + h / 2 >= height - margin)
@@ -1947,6 +2117,8 @@ class BeeBehaviorAnalyzer:
         return (dists[2] > dists[1] + 1.0) and (dists[1] > dists[0] + 1.0)
 
     def _prime_pending_candidates(self, frame, frame_id, active_stable_ids, detections):
+        if not self.modules['species_rules']:
+            return
         for stable_id, mem in list(self.track_memory.items()):
             if stable_id in active_stable_ids:
                 continue
@@ -1979,6 +2151,8 @@ class BeeBehaviorAnalyzer:
                 self.slip_candidates[stable_id] = slip
 
     def _apply_conservation_relink(self, frame, frame_id, detections, unmatched_indices, width, height, camera_shift):
+        if not self.modules['general_relink'] or not self.modules['species_rules']:
+            return {}
         if camera_shift > 12.0:
             return {}
 
@@ -2002,7 +2176,7 @@ class BeeBehaviorAnalyzer:
             return {}
 
         candidate_pairs = []
-        score_gate = self._relink_score_gate(CONSERVE_RELINK_MIN_SCORE, CONSERVE_RELINK_SCORE_GATE_NO_APP)
+        score_gate = self._relink_score_gate(self.parameters["CONSERVE_RELINK_MIN_SCORE"], self.parameters["CONSERVE_RELINK_SCORE_GATE_NO_APP"])
         for i in unmatched_indices:
             det = detections[i]
             raw_id = det.get("raw_track_id", -1)
@@ -2012,7 +2186,7 @@ class BeeBehaviorAnalyzer:
                 continue
 
             roi_new = None
-            if ENABLE_RELINK_ROI_SIM:
+            if self.modules["roi_similarity"]:
                 roi_new, _ = self.extract_roi(frame, det["box"][0], det["box"][1], det["box"][2], det["box"][3])
 
             for sid in pending_ids:
@@ -2027,7 +2201,7 @@ class BeeBehaviorAnalyzer:
                 dx = float(new_x - old_x)
                 dy = float(new_y - old_y)
                 dist = float(np.hypot(dx, dy))
-                if dist > GENERAL_RELINK_DIST_FACTOR * np.sqrt(max(1.0, float(old_w * old_h))):
+                if dist > self.parameters["GENERAL_RELINK_DIST_FACTOR"] * np.sqrt(max(1.0, float(old_w * old_h))):
                     continue
                 if abs(dx) > min(float(old_w), float(new_w)) * 5.0:
                     continue
@@ -2042,8 +2216,8 @@ class BeeBehaviorAnalyzer:
                     +0.0015 * max(0.0, dy)
                     +0.0010 * min(frames_diff, 30.0)
                     -0.0010 * max(0.0, float(occ_count))
-                    +(0.0020 * float(DROP_EMPTY_PRIOR_BONUS) if sparse_target else 0.0)
-                    +(0.70 * sim if ENABLE_RELINK_ROI_SIM else 0.0)
+                    +(0.0020 * float(self.parameters["DROP_EMPTY_PRIOR_BONUS"]) if sparse_target else 0.0)
+                    +(0.70 * sim if self.modules["roi_similarity"] else 0.0)
                 )
                 if score >= score_gate:
                     candidate_pairs.append((
@@ -2069,7 +2243,9 @@ class BeeBehaviorAnalyzer:
         return forced
 
     def _global_pending_relink(self, frame, frame_id, detections, unmatched_indices, width, height, camera_shift, low_conf_detections=None, diag=None):
-        if not GLOBAL_RELINK_ENABLE:
+        if not self.modules['drop_relink'] or not self.modules['species_rules']:
+            return {}
+        if not self.modules["global_relink"]:
             return {}
 
         pending_ids = []
@@ -2134,15 +2310,15 @@ class BeeBehaviorAnalyzer:
                 occ_count = self._recent_bee_presence_count(x, y, min(old_w, w))
                 sparse_target = self._is_recent_region_sparse(x, y, min(old_w, w))
                 compete_pen = self._soft_compete_penalty(det["box"], sid, frame_id, dist)
-                low_conf_bonus = float(LOW_CONF_HINT_WEIGHT) * float(self._low_conf_hint_score(slip, low_conf_detections))
+                low_conf_bonus = float(self.parameters["LOW_CONF_HINT_WEIGHT"]) * float(self._low_conf_hint_score(slip, low_conf_detections))
                 same_raw_bonus = 0.22 if int(det.get("raw_track_id", -999999)) == int(slip.get("raw_track_id", -1)) and int(slip.get("raw_track_id", -1)) >= 0 else 0.0
                 speed_cm_s = self._drop_speed_cm_s(old_x, old_y, x, y, frames_diff)
                 if speed_cm_s is not None:
-                    speed_mid = 0.5 * (float(DROP_SPEED_MIN_CM_S) + float(DROP_SPEED_MAX_CM_S))
+                    speed_mid = 0.5 * (float(self.parameters["DROP_SPEED_MIN_CM_S"]) + float(self.parameters["DROP_SPEED_MAX_CM_S"]))
                     speed_dev = abs(speed_cm_s - speed_mid) / max(1.0, speed_mid)
                 else:
                     speed_h_per_frame = dy / max(1.0, float(frames_diff) * max(1.0, old_h))
-                    speed_mid_h = 0.5 * (float(DROP_SPEED_MIN_H_PER_FRAME_FALLBACK) + float(DROP_SPEED_MAX_H_PER_FRAME_FALLBACK))
+                    speed_mid_h = 0.5 * (float(self.parameters["DROP_SPEED_MIN_H_PER_FRAME_FALLBACK"]) + float(self.parameters["DROP_SPEED_MAX_H_PER_FRAME_FALLBACK"]))
                     speed_dev = abs(speed_h_per_frame - speed_mid_h) / max(1e-6, speed_mid_h)
 
                 norm_dx = horizontal_shift / max(1.0, max_dx)
@@ -2158,9 +2334,9 @@ class BeeBehaviorAnalyzer:
                     - same_raw_bonus
                 )
                 if sparse_target:
-                    cost -= 0.06 * float(DROP_EMPTY_PRIOR_BONUS)
+                    cost -= 0.06 * float(self.parameters["DROP_EMPTY_PRIOR_BONUS"])
 
-                if cost > float(GLOBAL_RELINK_COST_GATE):
+                if cost > float(self.parameters["GLOBAL_RELINK_COST_GATE"]):
                     self._relink_diag_hit(diag, "score")
                     continue
 
@@ -2232,6 +2408,12 @@ class BeeBehaviorAnalyzer:
             return
 
         gap_len = end_frame - start_frame - 1
+        if self.modules['capped_interpolation']:
+            cap_seconds = self.parameters['MAX_DROP_INTERP_SECONDS'] if source == 'drop_interp' else self.parameters['MAX_INTERP_SECONDS']
+            max_gap = max(0, int(np.floor(float(cap_seconds) * self.current_fps)))
+            if gap_len > max_gap:
+                self._remove_track_interp_in_range(all_data, frame_details, stable_id, start_frame + 1, end_frame - 1)
+                return
         if source == "drop_interp" and gap_len > self.max_drop_interp_frames:
             source = "interp"
 
@@ -2411,7 +2593,7 @@ class BeeBehaviorAnalyzer:
         ignored_track_ids = set()
 
         for tid, rows in detect_rows_by_track.items():
-            if len(rows) <= 0 or len(rows) > int(GHOST_ROLLBACK_MAX_DETECTED_FRAMES):
+            if len(rows) <= 0 or len(rows) > int(self.parameters["GHOST_ROLLBACK_MAX_DETECTED_FRAMES"]):
                 continue
 
             overlap_hits = 0
@@ -2437,9 +2619,9 @@ class BeeBehaviorAnalyzer:
                     contain_ab = self._box_contain_ratio(box, other_box)
                     contain_ba = self._box_contain_ratio(other_box, box)
                     if (
-                        iou >= float(POST_DUP_IOU)
-                        or contain_ab >= float(POST_DUP_CONTAIN)
-                        or contain_ba >= float(POST_DUP_CONTAIN)
+                        iou >= float(self.parameters["POST_DUP_IOU"])
+                        or contain_ab >= float(self.parameters["POST_DUP_CONTAIN"])
+                        or contain_ba >= float(self.parameters["POST_DUP_CONTAIN"])
                     ):
                         score = max(iou, contain_ab, contain_ba)
                         if score > best_score:
@@ -2449,12 +2631,12 @@ class BeeBehaviorAnalyzer:
                     overlap_hits += 1
                     host_ids[best_host] = host_ids.get(best_host, 0) + 1
 
-            need_hits = max(1, int(np.ceil(float(GHOST_ROLLBACK_OVERLAP_RATIO) * len(rows))))
+            need_hits = max(1, int(np.ceil(float(self.parameters["GHOST_ROLLBACK_OVERLAP_RATIO"]) * len(rows))))
             if overlap_hits < need_hits:
                 continue
             # Require at least one clearly longer host to reduce false suppression.
             has_long_host = any(
-                detect_counts.get(host_id, 0) >= (len(rows) + int(GHOST_ROLLBACK_HOST_EXTRA_FRAMES))
+                detect_counts.get(host_id, 0) >= (len(rows) + int(self.parameters["GHOST_ROLLBACK_HOST_EXTRA_FRAMES"]))
                 for host_id in host_ids.keys()
             )
             if not has_long_host:
@@ -2504,7 +2686,7 @@ class BeeBehaviorAnalyzer:
                     iou = compute_iou(bi, bj)
                     dist = bbox_distance(bi, bj)
                     min_w = max(1.0, min(float(bi[2]), float(bj[2])))
-                    if iou < float(POST_SPLIT_MERGE_PAIR_IOU) and dist > float(POST_SPLIT_MERGE_PAIR_DIST_FACTOR) * min_w:
+                    if iou < float(self.parameters["POST_SPLIT_MERGE_PAIR_IOU"]) and dist > float(self.parameters["POST_SPLIT_MERGE_PAIR_DIST_FACTOR"]) * min_w:
                         continue
                     pair = (min(ti, tj), max(ti, tj), ci)
                     conflict_frames.setdefault(pair, set()).add(int(frame_id))
@@ -2525,14 +2707,14 @@ class BeeBehaviorAnalyzer:
             return None
 
         for (tid_a, tid_b, cls_name), fset in conflict_frames.items():
-            if len(fset) < int(POST_SPLIT_MERGE_MIN_PAIR_FRAMES):
+            if len(fset) < int(self.parameters["POST_SPLIT_MERGE_MIN_PAIR_FRAMES"]):
                 continue
             frames = sorted(int(f) for f in fset)
             segments = []
             seg_start = frames[0]
             prev = frames[0]
             for f in frames[1:]:
-                if (f - prev) <= (int(POST_SPLIT_MERGE_MAX_GAP_FRAMES) + 1):
+                if (f - prev) <= (int(self.parameters["POST_SPLIT_MERGE_MAX_GAP_FRAMES"]) + 1):
                     prev = f
                     continue
                 segments.append((seg_start, prev))
@@ -2542,7 +2724,7 @@ class BeeBehaviorAnalyzer:
 
             for seg_start, seg_end in segments:
                 seg_len = int(seg_end - seg_start + 1)
-                if seg_len < int(POST_SPLIT_MERGE_MIN_SEG_FRAMES):
+                if seg_len < int(self.parameters["POST_SPLIT_MERGE_MIN_SEG_FRAMES"]):
                     continue
                 seg_frames = list(range(int(seg_start), int(seg_end) + 1))
 
@@ -2560,7 +2742,7 @@ class BeeBehaviorAnalyzer:
                         two_count += 1
 
                 two_ratio = float(two_count) / max(1.0, float(seg_len))
-                if two_ratio >= float(POST_SPLIT_MERGE_TWO_RATIO_THRESHOLD):
+                if two_ratio >= float(self.parameters["POST_SPLIT_MERGE_TWO_RATIO_THRESHOLD"]):
                     # Dual-track segment: fill short missing gaps by interpolation.
                     for tid, observed in ((tid_a, a_rows), (tid_b, b_rows)):
                         if len(observed) < 2:
@@ -2569,7 +2751,7 @@ class BeeBehaviorAnalyzer:
                             f1, r1 = observed[k]
                             f2, r2 = observed[k + 1]
                             gap = int(f2 - f1 - 1)
-                            if gap <= 0 or gap > int(POST_SPLIT_MERGE_MAX_FILL_GAP_FRAMES):
+                            if gap <= 0 or gap > int(self.parameters["POST_SPLIT_MERGE_MAX_FILL_GAP_FRAMES"]):
                                 continue
                             b1 = self._row_to_box(r1)
                             b2 = self._row_to_box(r2)
@@ -2612,7 +2794,7 @@ class BeeBehaviorAnalyzer:
 
     def _run_post_ignore_module(self, frame_details, video_name, scale):
         # Fully decoupled from online tracker state: post-process only.
-        if not bool(ENABLE_POST_IGNORE_MODULE):
+        if not bool(self.modules["post_ignore"]):
             return
         for details in frame_details.values():
             details.setdefault("ignored", [])
@@ -2714,8 +2896,12 @@ class BeeBehaviorAnalyzer:
         ffmpeg_threads=0,
         progress_callback=None,
         stop_callback=None,
+        raw_cache_writer=None,
+        replay_cache=None,
+        raw_only=False,
+        preview_end=0,
     ):
-        if self.model is None:
+        if self.model is None and replay_cache is None:
             raise RuntimeError("Model not loaded; cannot run process_video.")
         self.reset_video_state()
         self.track_colors.clear()
@@ -2743,6 +2929,49 @@ class BeeBehaviorAnalyzer:
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        replay_reader = None
+        if replay_cache is not None:
+            try:
+                replay_reader = RawCacheReader(replay_cache)
+                recorded = replay_reader.metadata
+                for key, value in (("width", width), ("height", height), ("total_frames", total_frames)):
+                    if key in recorded and int(recorded[key]) != value:
+                        raise ValueError(f"Replay source video {key} differs from the cached source.")
+                fingerprint = recorded.get("video_fingerprint", {})
+                stat = os.stat(video_path)
+                if fingerprint and (int(fingerprint["size"]) != stat.st_size or int(fingerprint["mtime_ns"]) != stat.st_mtime_ns):
+                    raise ValueError("Replay source video changed since inference; use the original video.")
+                if scale_value is None and recorded.get("has_scale"):
+                    scale, has_scale = float(recorded["scale"]), True
+                fps = int(recorded.get("fps", fps))
+                total_frames = int(recorded["last_frame"])
+                if int(preview_end) > 0:
+                    total_frames = min(total_frames, int(preview_end))
+            except BaseException:
+                if replay_reader is not None:
+                    replay_reader.close()
+                cap.release()
+                raise
+        if raw_cache_writer is not None:
+            stat = os.stat(video_path)
+            raw_cache_writer.update_metadata({
+                "video_path": os.path.abspath(video_path), "video_name": video_name,
+                "video_fingerprint": {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns},
+                "fps": fps, "source_fps": float(cap.get(cv2.CAP_PROP_FPS)),
+                "width": width, "height": height, "total_frames": total_frames,
+                "scale": float(scale), "has_scale": bool(has_scale),
+                "bee_class_id": int(self.bee_class_id), "hornet_class_id": int(self.hornet_class_id),
+                "tracker": TRACKER_TYPE, "upstream_conf": YOLO_INPUT_CONF_THRESHOLD,
+                "upstream_iou": IOU_THRESHOLD, "pipeline": str(yolo_pipeline),
+                "device": str(device), "half": bool(half),
+                "batch_size": int(yolo_batch_size), "predict_workers": int(yolo_predict_workers),
+                "decode_backend": str(decode_backend), "ffmpeg_path": str(ffmpeg_path),
+                "ffprobe_path": str(ffprobe_path), "ffmpeg_hwaccel": str(ffmpeg_hwaccel),
+                "ffmpeg_video_codec": str(ffmpeg_video_codec), "ffmpeg_threads": int(ffmpeg_threads),
+                "reid": os.environ.get("DETECTION_REID", "0"),
+                "motion_max_dim": os.environ.get("DETECTION_MOTION_MAX_DIM", "480"),
+            })
+            raw_cache_writer.flush()
         self.frame_width = int(width)
         self.frame_height = int(height)
         self._configure_temporal_windows(fps)
@@ -2944,7 +3173,6 @@ class BeeBehaviorAnalyzer:
                 return results
 
             def tracked_frame_batches():
-                nonlocal frame_id
                 stop_reader = threading.Event()
                 prefetch_frames = max(8, min(256, max(batch_size * 2, batch_size + 8)))
                 frame_queue: Queue = Queue(maxsize=prefetch_frames)
@@ -2952,25 +3180,24 @@ class BeeBehaviorAnalyzer:
                 reader_errors = []
 
                 def reader_loop():
-                    nonlocal frame_id
                     debug_end = DEBUG_FRAME_END
                     try:
                         if decode_mode == "ffmpeg":
                             source_iter = ffmpeg_frame_iter()
                         else:
                             def opencv_iter():
-                                nonlocal frame_id
+                                decoded_frame_id = 0
                                 while cap.isOpened() and not stop_reader.is_set() and not should_stop_processing():
                                     ret, frame = cap.read()
                                     if not ret:
                                         break
-                                    frame_id += 1
-                                    if frame_id < max(1, DEBUG_FRAME_START):
+                                    decoded_frame_id += 1
+                                    if decoded_frame_id < max(1, DEBUG_FRAME_START):
                                         continue
-                                    if debug_end > 0 and frame_id > debug_end:
+                                    if debug_end > 0 and decoded_frame_id > debug_end:
                                         print(f"DEBUG mode stopped early at frame {debug_end}")
                                         break
-                                    yield int(frame_id), frame
+                                    yield int(decoded_frame_id), frame
                             source_iter = opencv_iter()
 
                         for fid, frame in source_iter:
@@ -3323,11 +3550,54 @@ class BeeBehaviorAnalyzer:
                         stop_active_ffmpeg_process()
                     reader.join(timeout=1.0)
 
+            def replay_frames():
+                if decode_mode == "ffmpeg":
+                    source_frames = ffmpeg_frame_iter()
+                else:
+                    def read_frames():
+                        for fid in range(1, total_frames + 1):
+                            raise_if_stopped()
+                            ok, image = cap.read()
+                            if not ok:
+                                raise RuntimeError(f"Replay could not decode source frame {fid}.")
+                            yield fid, image
+                    source_frames = read_frames()
+                try:
+                    for fid, payload in replay_reader.frames(total_frames):
+                        raise_if_stopped()
+                        try:
+                            decoded_id, image = next(source_frames)
+                        except StopIteration:
+                            raise RuntimeError(f"Replay could not decode source frame {fid}.") from None
+                        if decoded_id != fid:
+                            raise RuntimeError("Replay decode frame does not match cache frame.")
+                        for field in ("xywh", "cls", "conf"):
+                            payload[field] = np.asarray(payload[field], dtype=np.float32)
+                        yield fid, image, _ResultProxy(payload)
+                finally:
+                    source_frames.close()
+
             processed_frame_count = 0
-            for frame_id, frame, yolo_result in tracked_frame_batches():
+            frame_stream = replay_frames() if replay_reader is not None else tracked_frame_batches()
+            for frame_id, frame, yolo_result in frame_stream:
                 raise_if_stopped()
                 processed_frame_count += 1
                 profile_mark("frame_start", frame_id)
+                if raw_cache_writer is not None:
+                    if processed_frame_count == 1:
+                        predictor_args = getattr(getattr(self.model, "predictor", None), "args", None)
+                        effective_upstream = {}
+                        for key in ("imgsz", "max_det", "agnostic_nms", "classes", "rect", "iou", "conf", "tracker", "vid_stride", "augment"):
+                            value = getattr(predictor_args, key, None)
+                            if value is None or isinstance(value, (str, int, float, bool, list, tuple)):
+                                effective_upstream[key] = value
+                        raw_cache_writer.update_metadata({"effective_upstream": effective_upstream,
+                                                         "class_names": getattr(self.model, "names", {})})
+                    raw_cache_writer.add_frame(frame_id, _result_to_payload(yolo_result))
+                if raw_only:
+                    if progress_callback is not None:
+                        progress_callback(int(frame_id), int(total_frames), [], {})
+                    continue
 
                 current_frame_data = []
                 ignored_frame_data = []
@@ -3365,6 +3635,7 @@ class BeeBehaviorAnalyzer:
                 profile_mark("motion_done", frame_id)
 
                 assignments = self._match_to_existing_tracks(detections, frame_id)
+                self._prune_dormant_tracks(frame_id)
                 matched_indices = set(assignments.keys())
                 profile_mark(f"match_done assigned={len(assignments)}", frame_id)
 
@@ -3419,6 +3690,10 @@ class BeeBehaviorAnalyzer:
                                 low_conf_detections=low_conf_detections, diag=relink_diag
                             )
                             relink_source = "drop_relink"
+                    if relink_id is None:
+                        relink_id = self._try_dormant_static_relink(frame_id, det, active_stable_ids, detections)
+                        if relink_id is not None:
+                            relink_source = 'static_relink'
                     if relink_id is not None and relink_id in self.track_memory:
                         slip_info = self.slip_candidates.get(relink_id, None)
                         prev_cls = int(self.track_memory[relink_id].get("dominant_cls", self.track_memory[relink_id].get("cls", det["cls"])))
@@ -3436,7 +3711,7 @@ class BeeBehaviorAnalyzer:
                         )
 
                         self._update_track(relink_id, det, frame, frame_id)
-                        self.track_memory[relink_id]["id_lock_until"] = frame_id + int(DROP_RELINK_ID_LOCK_FRAMES)
+                        self.track_memory[relink_id]["id_lock_until"] = frame_id + int(self.parameters["DROP_RELINK_ID_LOCK_FRAMES"])
                         active_stable_ids.add(relink_id)
                         if relink_id in self.slip_candidates:
                             del self.slip_candidates[relink_id]
@@ -3449,7 +3724,7 @@ class BeeBehaviorAnalyzer:
                         start_frame = self.track_memory[overlap_reuse_id]['last_frame']
                         start_box = np.array(self.track_memory[overlap_reuse_id]['bbox'], dtype=float)
                         is_downward = float(det["box"][1]) >= float(start_box[1])
-                        interp_source = "drop_interp" if (prev_cls == self.bee_class_id and is_downward) else "interp"
+                        interp_source = "drop_interp" if (self.modules['species_rules'] and self.modules['drop_relink'] and prev_cls == self.bee_class_id and is_downward) else "interp"
                         self._retrofit_interpolation_sequence(
                             all_data, frame_details, video_name, scale, overlap_reuse_id, cls_name,
                             start_frame, start_box, frame_id, det["box"], interp_source
@@ -3457,7 +3732,7 @@ class BeeBehaviorAnalyzer:
                         self._update_track(overlap_reuse_id, det, frame, frame_id)
                         self.track_memory[overlap_reuse_id]["id_lock_until"] = max(
                             int(self.track_memory[overlap_reuse_id].get("id_lock_until", 0)),
-                            int(frame_id + DROP_RELINK_ID_LOCK_FRAMES)
+                            int(frame_id + self.parameters["DROP_RELINK_ID_LOCK_FRAMES"])
                         )
                         active_stable_ids.add(overlap_reuse_id)
                         if overlap_reuse_id in self.slip_candidates:
@@ -3466,12 +3741,12 @@ class BeeBehaviorAnalyzer:
 
                     suppress_duplicate = self._is_likely_duplicate_new_detection(det, active_stable_ids, frame_id)
                     suppress_cross_class = self._is_cross_class_conflict_new_detection(det, active_stable_ids, frame_id)
-                    suppress_raw_owner = self._raw_id_claim_conflict(det, -1, frame_id)
+                    suppress_raw_owner = self.modules['duplicate_suppression'] and self._raw_id_claim_conflict(det, -1, frame_id)
                     if suppress_duplicate or suppress_cross_class or suppress_raw_owner:
                         det["review_duplicate_conflict"] = 1
                         if suppress_cross_class:
                             det["review_class_conflict"] = 1
-                        if bool(ENABLE_POST_IGNORE_MODULE):
+                        if bool(self.modules["post_ignore"]):
                             ignored_frame_data.append({
                                 "x": int(round(float(det["box"][0]))),
                                 "y": int(round(float(det["box"][1]))),
@@ -3521,15 +3796,15 @@ class BeeBehaviorAnalyzer:
                 profile_mark(f"active_rows_done rows={len(current_frame_data)}", frame_id)
 
                 med_bee_area = np.median(bee_areas) if bee_areas else 0
-                area_threshold = med_bee_area * SIZE_RELAX_AREA_MULT if med_bee_area > 0 else 0
+                area_threshold = med_bee_area * self.parameters["SIZE_RELAX_AREA_MULT"] if med_bee_area > 0 else 0
                 for item in current_frame_data:
-                    if item['class'] == 'bee' and item['detected'] == 1 and area_threshold > 0 and item['area'] > area_threshold:
+                    if self.modules['species_rules'] and item['class'] == 'bee' and item['detected'] == 1 and area_threshold > 0 and item['area'] > area_threshold:
                         item['review_large_area'] = 1
                         sid = int(item['track_id'])
                         if sid in self.track_memory:
                             self.track_memory[sid]["size_relax_until"] = max(
                                 int(self.track_memory[sid].get("size_relax_until", -1)),
-                                int(frame_id + STABLE_SIZE_RELAX_FRAMES)
+                                int(frame_id + self.parameters["STABLE_SIZE_RELAX_FRAMES"])
                             )
 
                 for stable_id, mem in list(self.track_memory.items()):
@@ -3539,7 +3814,7 @@ class BeeBehaviorAnalyzer:
                         continue
                     if not mem.get("confirmed", False):
                         frames_lost_tmp = frame_id - int(mem.get("last_frame", frame_id))
-                        if frames_lost_tmp >= int(TENTATIVE_MAX_MISS_FRAMES):
+                        if frames_lost_tmp >= int(self.parameters["TENTATIVE_MAX_MISS_FRAMES"]):
                             first_frame_tmp = int(mem.get("first_frame", mem.get("last_frame", frame_id)))
                             last_frame_tmp = int(mem.get("last_frame", frame_id))
                             self._rollback_unconfirmed_track(
@@ -3598,6 +3873,7 @@ class BeeBehaviorAnalyzer:
                                 continue
                         self._remove_post_disappear_interp(all_data, frame_details, stable_id, mem['last_frame'], frame_id - 1)
                         self._mark_last_detected_frame_as_last(frame_details, stable_id, mem['last_frame'])
+                        self._remember_dormant_track(stable_id, mem, frame_id)
                         mem["state"] = "dead"
                         if stable_id in self.slip_candidates:
                             del self.slip_candidates[stable_id]
@@ -3617,7 +3893,7 @@ class BeeBehaviorAnalyzer:
                         continue
 
                     if frames_lost <= self.max_lost_frames:
-                        if int(mem.get("dominant_cls", mem['cls'])) != int(self.bee_class_id):
+                        if not self.modules['species_rules'] or int(mem.get("dominant_cls", mem['cls'])) != int(self.bee_class_id):
                             current_frame_data.append(
                                 self._build_track_item(
                                     video_name, scale, frame_id, stable_id, -1, 0, np.nan, w * h,
@@ -3666,6 +3942,7 @@ class BeeBehaviorAnalyzer:
                                 continue
                         self._remove_post_disappear_interp(all_data, frame_details, stable_id, mem['last_frame'], frame_id - 1)
                         self._mark_last_detected_frame_as_last(frame_details, stable_id, mem['last_frame'])
+                        self._remember_dormant_track(stable_id, mem, frame_id)
                         mem["state"] = "dead"
                         if stable_id in self.slip_candidates:
                             del self.slip_candidates[stable_id]
@@ -3674,6 +3951,7 @@ class BeeBehaviorAnalyzer:
                             del self.raw_to_stable[raw_id]
                         del self.track_memory[stable_id]
 
+                self._cap_missing_interpolation(all_data, frame_details, current_frame_data, frame_id)
                 profile_mark(f"lost_tracks_done rows={len(current_frame_data)}", frame_id)
 
                 camera_motion_row = {
@@ -3687,7 +3965,7 @@ class BeeBehaviorAnalyzer:
                 hornet_count = sum(1 for item in current_frame_data if item['class'] == 'hornet')
                 frame_details[frame_id] = {
                     'data': current_frame_data,
-                    'ignored': (ignored_frame_data if bool(ENABLE_POST_IGNORE_MODULE) else []),
+                    'ignored': (ignored_frame_data if bool(self.modules["post_ignore"]) else []),
                     'motion_arrows': [],
                     'camera_motion': dict(frame_camera_motion),
                     'bee_count': bee_count,
@@ -3712,7 +3990,16 @@ class BeeBehaviorAnalyzer:
                         dict(frame_camera_motion),
                     )
                 profile_mark("progress_done", frame_id)
+            raise_if_stopped()
+            if raw_cache_writer is not None:
+                raw_cache_writer.finish("complete")
         finally:
+            if "frame_stream" in locals():
+                frame_stream.close()
+            if replay_reader is not None:
+                replay_reader.close()
+            if raw_cache_writer is not None and raw_cache_writer.metadata.get("state") not in ("complete", "incomplete"):
+                raw_cache_writer.flush("interrupted")
             cap.release()
             gc.collect()
 
@@ -3747,10 +4034,10 @@ class BeeBehaviorAnalyzer:
         self._trim_terminal_interp_tails(all_data, frame_details)
         profile_mark("trim_terminal_done")
 
-        if bool(ENABLE_GHOST_ROLLBACK):
+        if bool(self.modules["ghost_rollback"]):
             self._post_ignore_short_overlaps(
                 frame_details,
-                emit_ignored=bool(ENABLE_POST_IGNORE_MODULE)
+                emit_ignored=bool(self.modules["post_ignore"])
             )
         profile_mark("post_ignore_short_overlaps_done")
         self._run_post_ignore_module(frame_details, video_name, scale)
