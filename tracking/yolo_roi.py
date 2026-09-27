@@ -54,7 +54,7 @@ def serve_roi(model, requests, emit, *, device, half=False):
     """One serial request at a time; the GUI owns the single latest waiting slot."""
     import json
 
-    capture, path = None, None
+    capture, path, capture_mode = None, None, None
     try:
         names = model.names
         emit("roi_ready", protocol=1, device=str(device), half=half,
@@ -70,16 +70,30 @@ def serve_roi(model, requests, emit, *, device, half=False):
                     break
                 if request.get("action") != "refine":
                     raise ValueError("Unknown ROI action")
-                if request["path"] != path:
+                preview = 'picture_seconds' in request
+                if request["path"] != path or preview != capture_mode or (preview and request['picture_seconds'] == 0):
                     if capture is not None:
                         capture.release()
                     path = request["path"]
-                    capture = OrdinalVideoCapture(path)
+                    capture = cv2.VideoCapture(path) if preview else OrdinalVideoCapture(path)
+                    capture_mode = preview
                 frame = int(request["frame"])
                 if frame < 1:
                     raise ValueError("Frame numbers start at 1")
-                capture.set(cv2.CAP_PROP_POS_FRAMES, frame - 1)
+                if preview:
+                    seconds = float(request['picture_seconds'])
+                    if not math.isfinite(seconds) or seconds < 0:
+                        raise ValueError('Invalid picture timestamp')
+                    if seconds > 0:
+                        capture.set(cv2.CAP_PROP_POS_MSEC, max(0., seconds-.5)*1000)
+                else:
+                    capture.set(cv2.CAP_PROP_POS_FRAMES, frame - 1)
                 ok, image = capture.read()
+                if preview:
+                    while ok and capture.get(cv2.CAP_PROP_POS_MSEC)/1000 < seconds-.00001:
+                        ok, image = capture.read()
+                    if ok and abs(capture.get(cv2.CAP_PROP_POS_MSEC)/1000-seconds) > .00001:
+                        raise RuntimeError('ROI decoder could not verify the selected preview picture')
                 if not ok:
                     raise RuntimeError(f"Cannot decode frame {frame}")
                 box = refine_roi(model, image, request["box"], request["class_name"], device=device, half=half)

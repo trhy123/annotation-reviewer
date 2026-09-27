@@ -423,8 +423,8 @@ def bbox_distance(box1, box2):
 class BeeBehaviorAnalyzer:
     def __init__(self, model_path, scale_dict, bee_class_id=0, hornet_class_id=1, load_model=True, postprocess_config=None):
         config = postprocess_config
-        self.postprocess_config = load_config('legacy') if config is None else load_config(
-            config.get('preset', 'legacy'), overrides=config
+        self.postprocess_config = load_config('Default') if config is None else load_config(
+            config.get('preset', 'Default'), overrides=config
         )
         self.parameters = self.postprocess_config['parameters']
         self.modules = self.postprocess_config['modules']

@@ -198,10 +198,13 @@ void main() {
     }
 
     if (marker < 1.5) {
-        highp float edge = min(min(abs(p.x), abs(size_px.x - p.x)),
-                               min(abs(p.y), abs(size_px.y - p.y)));
-        if (marker > 0.5 && inside_rect > 0.5 && edge <= width * 0.5) {
-            output_color = v_color;
+        // Center the unchanged stroke width on the boundary. Clipping its
+        // outer half made one-pixel edges disappear at fractional zooms.
+        highp vec2 q = abs(p - size_px * 0.5) - size_px * 0.5;
+        highp float edge = abs(max(q.x, q.y));
+        highp float coverage = clamp(width * 0.5 + 0.5 - edge, 0.0, 1.0);
+        if (marker > 0.5 && coverage > 0.0) {
+            output_color = vec4(v_color.rgb, max(output_color.a, v_color.a * coverage));
         }
         if (matched > 0.5) {
             highp float diagonal = min(

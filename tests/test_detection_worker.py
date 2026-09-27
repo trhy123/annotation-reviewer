@@ -34,7 +34,7 @@ class DetectionWorkerTests(unittest.TestCase):
         self.model.write_bytes(b"model weights")
         self.args = argparse.Namespace(
             video=self.video, model=self.model, output_dir=self.root / "output",
-            mode="raw-postprocess", raw_cache=None, preset="legacy", postprocess_config=None,
+            mode="raw-postprocess", raw_cache=None, preset="Default", postprocess_config=None,
             preview_end=0, scale=None, device="cpu", half=False, motion_max_dim=480, reid="0",
             control_file="", progress_interval=0, emit_progress_rows=True,
             yolo_batch_size=1, batch_wait=0.35, predict_workers=1, pipeline="track_batch",
@@ -156,6 +156,14 @@ class DetectionWorkerTests(unittest.TestCase):
     def metadata(self):
         return json.loads(Path(self.event("started")["metadata"]).read_text(encoding="utf-8"))
 
+    def test_named_run_artifacts_match_enclosing_directory(self):
+        self.args.output_dir = self.root / "source_detections_20260926_160000"
+        self.args.run_name = self.args.output_dir.name
+        result = self.run_worker()
+        self.assertEqual(result, self.args.output_dir / (self.args.run_name + ".csv"))
+        for suffix in (".raw.sqlite", ".metadata.json", ".partial.csv"):
+            self.assertTrue((self.args.output_dir / (self.args.run_name + suffix)).is_file())
+
     def test_final_csv_uses_postpass_rows_and_is_atomic(self):
         original = self.save_csv.side_effect
 
@@ -182,6 +190,21 @@ class DetectionWorkerTests(unittest.TestCase):
         self.assertTrue(self.instances[0].closed)
         self.assertEqual(self.constructor_kwargs["postprocess_config"], load_config())
         self.assertFalse(list(self.args.output_dir.glob("*.tmp*")))
+
+    def test_throttled_progress_keeps_all_preview_frames_and_reports_rate(self):
+        self.args.progress_interval = 1e12
+        self.run_worker()
+        progress = self.event("progress")
+        self.assertEqual([item["frame"] for item in progress["preview_frames"]], [1, 2])
+        self.assertEqual([len(item["rows"]) for item in progress["preview_frames"]], [2, 1])
+        self.assertGreater(progress["rate"], 0)
+        self.assertEqual(progress["rows"], progress["preview_frames"][-1]["rows"])
+
+    def test_stopped_progress_flushes_buffered_preview_frames(self):
+        self.args.progress_interval = 1e12
+        self.failure = "interrupt"
+        self.run_worker()
+        self.assertEqual([item["frame"] for item in self.event("stopped")["preview_frames"]], [1])
 
     def test_empty_final_still_replaces_nonempty_provisional_result(self):
         self.empty_final = True

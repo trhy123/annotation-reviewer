@@ -1,4 +1,4 @@
-"""Opt-in, bounded real-video Legacy regression; run with unittest, not pytest.
+"""Opt-in, bounded real-video Default regression; run with unittest, not pytest.
 
 Set DETECTION_REAL_REGRESSION=1. All generated artifacts stay in a new directory
 under tests/.real-regression; the source video and historical engine are read-only.
@@ -86,7 +86,7 @@ class KnownSequenceModel:
 
 @unittest.skipUnless(os.environ.get("DETECTION_REAL_REGRESSION") == "1",
                      "Set DETECTION_REAL_REGRESSION=1 to run local real-video inference")
-class RealLegacyRegressionTests(unittest.TestCase):
+class RealDefaultRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import cv2
@@ -108,15 +108,15 @@ class RealLegacyRegressionTests(unittest.TestCase):
         cls.source_stat = cls.video.stat()
         parent = ROOT / "tests" / ".real-regression"
         parent.mkdir(exist_ok=True)
-        cls.work = Path(tempfile.mkdtemp(prefix="legacy-", dir=parent))
+        cls.work = Path(tempfile.mkdtemp(prefix="Default-", dir=parent))
         cls.clip = cls.work / "sample.mp4"
         cls.cache = cls.work / "normal.sqlite"
         cls.source_hashes = {str(p.relative_to(ROOT)): digest(p) for p in (
             ROOT / "detection_engine.py", ROOT / "detection_config.py",
-            ROOT / "raw_detection_cache.py", ROOT / "presets" / "legacy.json")}
+            ROOT / "raw_detection_cache.py", ROOT / "presets" / "Default.json")}
         historical_source = subprocess.check_output(
             ["git", "show", "50ebf75:detection_engine.py"], cwd=ROOT).decode("utf-8-sig")
-        cls.baseline = types.ModuleType("legacy_50ebf75")
+        cls.baseline = types.ModuleType("Default_50ebf75")
         cls.baseline.__file__ = str(ROOT / "detection_engine.py")
         exec(compile(historical_source, "50ebf75:detection_engine.py", "exec"), cls.baseline.__dict__)
 
@@ -218,13 +218,13 @@ class RealLegacyRegressionTests(unittest.TestCase):
         self.assertEqual(canonical(left[1]), canonical(right[1]), "frame_details differ")
         self.report["comparisons"][label] = {"exact": True, "rows": len(left[0]), "frames": count}
 
-    def test_legacy_matches_prechange_known_real_sequence(self):
+    def test_Default_matches_prechange_known_real_sequence(self):
         baseline = self.known_run(self.baseline)
         current = self.known_run(self.engine)
         self.assert_output_equal(baseline, current, "baseline_vs_current_known_sequence")
         self.assert_output_equal(baseline, self.normal, "baseline_vs_normal_real_yolo")
 
-    def test_normal_raw_cache_replay_exactly_matches_normal_legacy(self):
+    def test_normal_raw_cache_replay_exactly_matches_normal_Default(self):
         from raw_detection_cache import RawCacheReader
         reader = RawCacheReader(self.cache)
         try:
@@ -236,7 +236,7 @@ class RealLegacyRegressionTests(unittest.TestCase):
             reader.close()
         self.assert_output_equal(self.normal, self.replay(self.cache), "normal_vs_cache_replay")
 
-    def test_raw_only_known_sequence_cache_replays_to_normal_legacy(self):
+    def test_raw_only_known_sequence_cache_replays_to_normal_Default(self):
         from raw_detection_cache import RawCacheWriter
         cache = self.work / "raw-only.sqlite"
         writer = RawCacheWriter(cache)
@@ -256,7 +256,7 @@ class RealLegacyRegressionTests(unittest.TestCase):
         def worker(mode, cache=None):
             command = [sys.executable, str(ROOT / "detection_worker.py"), "--mode", mode,
                        "--video", str(self.clip), "--output-dir", str(self.work / "cli"),
-                       "--preset", "legacy", "--device", "cuda:0", "--batch-wait", "0"]
+                       "--preset", "Default", "--device", "cuda:0", "--batch-wait", "0"]
             command += ["--raw-cache", str(cache)] if cache else ["--model", str(self.model_path)]
             result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=60)

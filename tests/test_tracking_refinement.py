@@ -232,8 +232,8 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual((tp.curve_start.value(),tp.curve_end.value()),(8,2))
         self.ctrl.start_curve()
         self.assertEqual(self.ctrl.curve_preview.frames,list(range(2,9)))
-        self.assertEqual(tp.curve_from_current.text(),'From:')
-        self.assertEqual(tp.curve_to_current.text(),'To:')
+        self.assertEqual(tp.curve_from_current.text(),'A:')
+        self.assertEqual(tp.curve_to_current.text(),'B:')
 
     def test_smooth_parameters_start_preview_without_preview_button(self):
         self.activate_trajectory('Smooth')

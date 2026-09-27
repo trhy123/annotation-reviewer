@@ -4,24 +4,88 @@ from __future__ import annotations
 import copy
 import json
 import sqlite3
-import tempfile
+from detection_artifacts import create_run_directory
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess
+from PySide6.QtCore import QObject, QProcess, QEvent, Qt
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout,
-    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea,
-    QSizePolicy, QSpinBox, QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFileDialog,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QScrollArea,
+    QSizePolicy, QWidget, QAbstractSpinBox,
 )
 
 
 MODES = (("Raw only", "raw-only"), ("Raw + Postprocess", "raw-postprocess"), ("Replay", "replay"))
-PRESETS = (("Legacy", "legacy"), ("Bee/Hornet Revised", "bee_hornet_revised"))
+PRESETS = (("Default", "Default"), ("Bee/Hornet Revised", "bee_hornet_revised"))
 MAIN_PARAMETERS = ("MAX_LOST_SECONDS", "RETRIEVAL_WINDOW_SECONDS", "DORMANT_STATIC_SECONDS",
                    "MAX_INTERP_SECONDS", "MAX_DROP_INTERP_SECONDS", "STATIC_RELINK_DIST_FACTOR",
                    "STATIC_MAX_DISPLACEMENT_FACTOR", "HORNET_IDENTITY_MEMORY_SECONDS",
                    "HORNET_POSITION_HOLD_SECONDS")
 CACHE_FILTER = "Raw detection cache (*.sqlite *.sqlite3 *.db);;All files (*)"
+SETTING_TIPS = {
+    "species_rules": 'Enable class protections and vertical-wall assumptions. Disabling this alone does not create a validated generic preset.',
+    "drop_relink": 'Use the existing downward-drop relink rules. Does not change ByteTrack or force gap interpolation.',
+    "general_relink": 'Reconnect returning detections to stable IDs using the ordinary relink rules.',
+    "duplicate_suppression": 'Suppress duplicate detections and unnecessary new IDs.',
+    "hornet_occlusion": 'Enable protection and recovery for bees occluded by hornets.',
+    "dormant_static_relink": 'Remember confirmed stationary bees; long-gap recovery requires a close, unambiguous position and size match.',
+    "capped_interpolation": 'Cap gap interpolation after a confirmed relink. Disabling permits the original longer gap filling.',
+    "separate_identity_memory": 'Keep identity memory without continuing to emit the last position after the short hold.',
+    "roi_similarity": 'Compare video ROI appearance during relinking. Requires the original video, not a YOLO rerun.',
+    "low_conf_hints": 'Use low-confidence detections as hints for existing tracks.',
+    "global_relink": 'Use global relink assignment to resolve competing identity candidates.',
+    "post_ignore": 'Enable the final overlap/split-merge cleanup pass.',
+    "ghost_rollback": 'Roll back short-lived duplicate or ghost tracks in the final pass.',
+    "MAX_LOST_SECONDS": 'Short position-hold window in seconds. Identity memory may last longer.',
+    "RETRIEVAL_WINDOW_SECONDS": 'Ordinary relink window in seconds; separate from long stationary memory.',
+    "DORMANT_STATIC_SECONDS": 'Stationary identity memory in seconds since the last real detection. Does not fill the gap.',
+    "MAX_INTERP_SECONDS": 'Maximum ordinary relink gap eligible for interpolation (seconds). Requires capped interpolation.',
+    "MAX_DROP_INTERP_SECONDS": 'Maximum confirmed drop-relink gap eligible for interpolation (seconds).',
+    "STATIC_RELINK_DIST_FACTOR": 'Maximum static recovery distance, as a multiple of the shorter box edge. Larger values risk incorrect matches.',
+    "STATIC_MAX_DISPLACEMENT_FACTOR": 'Maximum recent displacement to qualify as stationary, relative to the shorter box edge.',
+    "HORNET_IDENTITY_MEMORY_SECONDS": 'Identity memory for stationary bees occluded by hornets, in seconds; not a position hold.',
+    "HORNET_POSITION_HOLD_SECONDS": 'Maximum position hold after hornet occlusion in seconds, independent of identity memory.',
+}
+
+
+class NoWheelInputs(QObject):
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Wheel:
+            event.ignore()
+            return True
+        return False
+
+
+def protect_inputs(root):
+    guard = NoWheelInputs(root)
+    root._detection_wheel_guard = guard
+    for widget in [root, *root.findChildren(QWidget)]:
+        if isinstance(widget, (QComboBox, QAbstractSpinBox, QLineEdit)):
+            widget.installEventFilter(guard)
+            if isinstance(widget, QComboBox):
+                widget.view().viewport().installEventFilter(guard)
+
+
+def configure_status_area(main, grid):
+    grid.setAlignment(Qt.AlignmentFlag.AlignTop)
+    label = main.detect_status_label
+    grid.removeWidget(label)
+    label.setWordWrap(False)
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+    label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
+    label.setMinimumHeight(label.fontMetrics().lineSpacing() * 2 + 4)
+    scroll = QScrollArea()
+    scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(label)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+    scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setFixedHeight(label.minimumHeight() + scroll.horizontalScrollBar().sizeHint().height() + 2)
+    scroll.setToolTip('Unwrapped status text. Scroll horizontally for complete paths; select text to copy. Rate is processing speed relative to real time.')
+    grid.addWidget(scroll, 6, 0, 1, 7)
+    main.detect_status_scroll = scroll
 
 
 def mode_combo(parent=None, mode="raw-postprocess"):
@@ -29,6 +93,8 @@ def mode_combo(parent=None, mode="raw-postprocess"):
     for label, value in MODES:
         combo.addItem(label, value)
     combo.setCurrentIndex(max(0, combo.findData(mode)))
+    combo.setToolTip('Raw only caches YOLO/tracker output; Raw + Postprocess also creates CSV; Replay reuses a cache without running YOLO.')
+    protect_inputs(combo)
     return combo
 
 
@@ -49,215 +115,68 @@ def cache_metadata(path):
     return metadata
 
 
-class DetectionSettingsDialog(QDialog):
-    def __init__(self, controller):
-        super().__init__(controller.main)
-        self.controller = controller
-        self.setWindowTitle("Replayable postprocess settings")
-        self.resize(570, 660)
-        layout = QVBoxLayout(self)
-        explanation = QLabel("These switches and parameters can be replayed from the raw cache.\n"
-                             "Model, device, pipeline and inference batch settings require a new raw run.\n"
-                             "Preview current endpoint → wait for Done → Load result… to inspect boxes and tracks.")
-        explanation.setWordWrap(True)
-        layout.addWidget(explanation)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Preset"))
-        self.preset_combo = QComboBox()
-        for label, value in PRESETS:
-            self.preset_combo.addItem(label, value)
-        row.addWidget(self.preset_combo, 1)
-        self.reset_btn = QPushButton("Reset")
-        self.reset_btn.clicked.connect(self.reset_preset)
-        row.addWidget(self.reset_btn)
-        self.load_preset_btn = QPushButton("Load preset…")
-        self.load_preset_btn.clicked.connect(self.load_preset)
-        row.addWidget(self.load_preset_btn)
-        layout.addLayout(row)
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        layout.addWidget(self.scroll, 1)
-        self.info = QLabel("Preview ends at the current video frame. Results load only on request.")
-        self.info.setWordWrap(True)
-        layout.addWidget(self.info)
-        actions = QHBoxLayout()
-        self.preview_btn = QPushButton("Preview current endpoint")
-        self.apply_btn = QPushButton("Apply Full")
-        self.save_btn = QPushButton("Save As…")
-        self.save_btn.setToolTip("Save the effective postprocess settings as JSON.")
-        self.load_btn = QPushButton("Load result…")
-        self.stop_btn = QPushButton("Stop replay")
-        self.preview_btn.clicked.connect(lambda: self.run_replay(True))
-        self.apply_btn.clicked.connect(lambda: self.run_replay(False))
-        self.save_btn.clicked.connect(self.save_as)
-        self.load_btn.clicked.connect(controller.load_result)
-        self.stop_btn.clicked.connect(controller.stop_replay)
-        for button in (self.preview_btn, self.apply_btn, self.stop_btn):
-            actions.addWidget(button)
-        layout.addLayout(actions)
-        footer = QHBoxLayout()
-        footer.addWidget(self.save_btn)
-        footer.addWidget(self.load_btn)
-        close = QPushButton("Use settings / Close")
-        close.clicked.connect(self.use_settings)
-        footer.addWidget(close)
-        layout.addLayout(footer)
-        config = controller.effective_config()
-        self.preset_combo.setCurrentIndex(max(0, self.preset_combo.findData(config["preset"].replace("-", "_"))))
-        self.populate(config)
-        self.preset_combo.currentIndexChanged.connect(self.reset_preset)
-        self.refresh_state()
-
-    def populate(self, config):
-        self.base_config = copy.deepcopy(config)
-        self.editors = {}
-        content = QWidget()
-        form = QFormLayout(content)
-
-        def add_fields(values, prefix):
-            for key, value in values.items():
-                path = (*prefix, key)
-                if isinstance(value, dict):
-                    add_fields(value, path)
-                    continue
-                label = " / ".join(path[1:]).replace("_", " ")
-                if isinstance(value, bool):
-                    editor = QCheckBox()
-                    editor.setChecked(value)
-                elif isinstance(value, int) and not key.endswith(("_SECONDS", "_FACTOR")):
-                    editor = QSpinBox()
-                    editor.setRange(-2147483647, 2147483647)
-                    editor.setValue(value)
-                elif isinstance(value, (int, float)):
-                    editor = QDoubleSpinBox()
-                    editor.setDecimals(6)
-                    editor.setRange(-1e12, 1e12)
-                    editor.setValue(value)
-                else:
-                    editor = QLineEdit(json.dumps(value, ensure_ascii=False))
-                    editor.setToolTip("JSON value")
-                editor.setObjectName(".".join(path))
-                self.editors[path] = editor
-                form.addRow(label, editor)
-
-        for section in ("modules", "parameters"):
-            form.addRow(QLabel(section.title()))
-            values = config[section]
-            if section == "parameters":
-                values = {key: values[key] for key in MAIN_PARAMETERS if key in values}
-            add_fields(values, (section,))
-        self.scroll.setWidget(content)
-
-    def effective_config(self):
-        from detection_config import load_config
-
-        config = copy.deepcopy(self.base_config)
-        for path, editor in self.editors.items():
-            target = config
-            for key in path[:-1]:
-                target = target[key]
-            if isinstance(editor, QCheckBox):
-                value = editor.isChecked()
-            elif isinstance(editor, (QSpinBox, QDoubleSpinBox)):
-                value = editor.value()
-            else:
-                value = json.loads(editor.text())
-            target[path[-1]] = value
-        return load_config(preset=self.preset_combo.currentData(), overrides=config)
-
-    def reset_preset(self, *_):
-        from detection_config import load_config
-
-        self.populate(load_config(preset=self.preset_combo.currentData()))
-
-    def use_settings(self):
-        try:
-            self.controller.config = self.effective_config()
-        except (ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "Invalid detection settings", str(exc))
-            return
-        self.accept()
-
-    def run_replay(self, preview):
-        try:
-            self.controller.config = self.effective_config()
-        except (ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "Invalid detection settings", str(exc))
-            return
-        self.controller.start_replay(preview=preview)
-        self.refresh_state()
-
-    def save_as(self):
-        try:
-            config = self.effective_config()
-            path, _ = QFileDialog.getSaveFileName(self, "Save effective detection settings", "detection-config.json", "JSON (*.json)")
-            if path:
-                Path(path).write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "Save settings failed", str(exc))
-
-    def load_preset(self):
-        from detection_config import load_config
-
-        path, _ = QFileDialog.getOpenFileName(self, "Load detection settings", "", "JSON (*.json)")
-        if not path:
-            return
-        try:
-            values = json.loads(Path(path).read_text(encoding="utf-8"))
-            config = load_config(values["preset"], overrides=values)
-            self.preset_combo.setCurrentIndex(self.preset_combo.findData(config["preset"]))
-            self.populate(config)
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "Invalid detection settings", str(exc))
-
-    def refresh_state(self):
-        available = bool(self.controller.raw_cache)
-        running = self.controller.replay_process is not None
-        self.preview_btn.setEnabled(available and not running)
-        self.apply_btn.setEnabled(available and not running)
-        self.stop_btn.setEnabled(running)
-        self.load_btn.setEnabled(self.controller.result_path is not None and not running)
-        self.info.setText(self.controller.detail or "Choose a raw cache to preview or apply postprocessing. Results load only on request.")
-
-
 class DetectionUIController(QObject):
-    def __init__(self, main, grid):
+    def __init__(self, main, dialog_type):
         super().__init__(main)
         self.main = main
+        self.dialog_type = dialog_type
         self.config = None
         self.raw_cache = None
+        self.raw_video = None
         self.result_path = None
         self.result_video = None
         self.replay_process = None
         self.dialog = None
         self.detail = ""
-        row = QHBoxLayout()
-        main.detect_mode_combo = mode_combo(main)
-        row.addWidget(QLabel("Detection:"))
-        row.addWidget(main.detect_mode_combo)
-        settings = QPushButton("Settings…")
-        settings.clicked.connect(self.open_settings)
-        row.addWidget(settings)
-        cache = QPushButton("Raw cache…")
-        cache.clicked.connect(self.choose_cache)
-        row.addWidget(cache)
-        self.load_btn = QPushButton("Load result…")
-        self.load_btn.setEnabled(False)
-        self.load_btn.clicked.connect(self.load_result)
-        row.addWidget(self.load_btn)
-        self.cache_label = QLabel("No raw cache")
-        self.cache_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.cache_label.setMaximumWidth(240)
-        row.addWidget(self.cache_label, 1)
-        grid.addLayout(row, 5, 0, 1, 7)
-        main.detect_status_label.setWordWrap(True)
-        main.detect_model_edit.setToolTip("Upstream model: changing this requires a new raw inference run.")
-        main.detect_pipeline_combo.setToolTip("Upstream inference pipeline: changing this requires a new raw run.")
+        self.restore_config()
+        # A cache is a video-scoped input, never an application preference.
+        main.settings.remove("detection/raw_cache")
+        main.settings.sync()
+
+    def restore_config(self):
+        from detection_config import load_config
+        try:
+            saved = self.main.settings.value("detection/postprocess_config", "")
+            values = json.loads(str(saved)) if saved else None
+            preset = values["preset"] if values else str(self.main.settings.value("detection/preset", "Default"))
+            self.config = load_config(preset, overrides=values)
+        except (ValueError, TypeError, KeyError):
+            self.config = load_config("Default")
+            self.set_config(self.config)
+
+    def set_config(self, config):
+        self.config = copy.deepcopy(config)
+        self.main.settings.setValue("detection/preset", config["preset"])
+        self.main.settings.setValue("detection/postprocess_config", json.dumps(config, ensure_ascii=False))
+        self.main.settings.sync()
+
+    def bind_settings(self):
+        fields = {
+            "mode": "detect_mode_combo", "model_path": "detect_model_edit", "output_dir": "detect_output_edit",
+            "device": "detect_device_combo", "pipeline": "detect_pipeline_combo", "half": "detect_half_check",
+            "show_frame": "detect_show_frame_check", "yolo_batch_size": "detect_batch_size_spin",
+            "batch_wait_s": "detect_batch_wait_spin", "predict_workers": "detect_predict_workers_spin",
+        }
+        for key, name in fields.items():
+            widget = getattr(self.main, name)
+            if isinstance(widget, QComboBox):
+                signal = widget.currentIndexChanged
+                getter = widget.currentData if key == "mode" else widget.currentText
+            elif isinstance(widget, QCheckBox):
+                signal, getter = widget.toggled, widget.isChecked
+            elif hasattr(widget, "valueChanged"):
+                signal, getter = widget.valueChanged, widget.value
+            else:
+                signal, getter = widget.editingFinished, widget.text
+            def persist(*_, field=key, value=getter):
+                self.main.settings.setValue("detection/" + field, value())
+                self.main.settings.sync()
+            signal.connect(persist)
 
     def effective_config(self):
         from detection_config import load_config
 
-        return copy.deepcopy(self.config) if self.config is not None else load_config(preset="legacy")
+        return copy.deepcopy(self.config) if self.config is not None else load_config(preset="Default")
 
     def open_settings(self):
         if self.dialog is not None and self.dialog.isVisible():
@@ -265,26 +184,52 @@ class DetectionUIController(QObject):
             self.dialog.activateWindow()
             return
         try:
-            self.dialog = DetectionSettingsDialog(self)
+            self.dialog = self.dialog_type(self)
         except (ImportError, ValueError, TypeError, KeyError) as exc:
             QMessageBox.warning(self.main, "Detection settings unavailable", str(exc))
             return
         self.dialog.show()
 
     def choose_cache(self):
-        path, _ = QFileDialog.getOpenFileName(self.main, "Choose upstream raw detection cache", "", CACHE_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self.main, "Choose upstream raw detection cache", str(self.raw_cache or ""), CACHE_FILTER)
         if path:
-            try:
-                metadata = cache_metadata(path)
-                self.raw_cache = Path(path)
-                self.show_cache(metadata)
-            except Exception as exc:
-                QMessageBox.warning(self.main, "Invalid raw cache", str(exc))
+            self.mount_cache(path)
+        self.cache_btn.setChecked(self.raw_cache is not None)
+
+    def mount_cache(self, path):
+        try:
+            metadata = cache_metadata(path)
+            video = Path(metadata["video_path"]).resolve()
+            current = self.main.session.video_path
+            data = getattr(self.main.session, "working_df", None)
+            if (current is None or Path(current).resolve() != video) and (
+                    self.main.session.dirty or (data is not None and not data.empty)):
+                raise ValueError("This cache belongs to another video. Open that video first; current annotations have been kept.")
+            self.main.preview_raw_cache(Path(path), metadata)
+            if self.main.session.video_path is None or Path(self.main.session.video_path).resolve() != video:
+                return False
+            self.raw_cache, self.raw_video = Path(path).resolve(), video
+            self.show_cache(metadata)
+            return True
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            QMessageBox.warning(self.main, "Invalid raw cache", str(exc))
+            return False
+
+    def clear_cache(self):
+        self.raw_cache = self.raw_video = None
+        self.main._raw_preview_cache = None
+        self.show_cache({})
 
     def show_cache(self, metadata):
-        complete = "complete" if metadata.get("complete") else "cached prefix"
-        self.cache_label.setText(f"Cache: {metadata.get('state', 'available')} · {complete} · frame {metadata.get('last_frame', '?')}")
-        self.cache_label.setToolTip(str(self.raw_cache or ""))
+        mounted = self.raw_cache is not None
+        self.cache_btn.setChecked(mounted)
+        state = "complete" if metadata.get("complete") else "cached prefix"
+        self.cache_btn.setToolTip((f"{self.raw_cache}\n{state}; committed through frame {metadata.get('last_frame', '?')}\nChoose another raw cache; File > Detection > Close detaches it."
+                                  if mounted else "Choose an upstream SQLite cache for this video. Raw preview is read-only; Replay does not run YOLO."))
+        changed = getattr(self, "_displayed_cache", None) != self.raw_cache
+        self._displayed_cache = self.raw_cache
+        if changed and hasattr(self.main, "update_file_panel"):
+            self.main.update_file_panel()
         if self.dialog:
             self.dialog.refresh_state()
 
@@ -297,14 +242,14 @@ class DetectionUIController(QObject):
                     raise ValueError("Replay needs an upstream raw cache. Choose Raw cache… or run Raw only first.")
                 metadata = cache_metadata(cache)
                 video = Path(metadata["video_path"])
-            config = batch.run_config if batch is not None else self.effective_config()
+            config = self.effective_config()
             # Each run owns a fresh directory, including its effective config. Reviewed CSVs cannot be overwritten.
             output = Path(output)
             output.mkdir(parents=True, exist_ok=True)
-            run_dir = Path(tempfile.mkdtemp(prefix=f"{mode}_", dir=str(output)))
-            config_path = run_dir / "postprocess-config.json"
+            run_dir = create_run_directory(output, video)
+            config_path = run_dir / (run_dir.name + ".postprocess.json")
             config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
-            args = ["--mode", mode, "--preset", config["preset"].replace("_", "-"), "--postprocess-config", str(config_path)]
+            args = ["--mode", mode, "--run-name", run_dir.name, "--preset", config["preset"].replace("_", "-"), "--postprocess-config", str(config_path)]
             if mode == "replay":
                 args += ["--raw-cache", str(cache)]
                 if metadata.get("state") != "complete":
@@ -334,8 +279,8 @@ class DetectionUIController(QObject):
             config = self.effective_config()
             output = Path(self.main.detect_output_edit.text().strip() or "detection_results")
             output.mkdir(parents=True, exist_ok=True)
-            run_dir = Path(tempfile.mkdtemp(prefix="preview_" if preview else "replay_", dir=str(output)))
-            config_path = run_dir / "postprocess-config.json"
+            run_dir = create_run_directory(output, video)
+            config_path = run_dir / (run_dir.name + ".postprocess.json")
             config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
             control = run_dir / "replay.ctl"
             control.write_text("run", encoding="utf-8")
@@ -343,7 +288,7 @@ class DetectionUIController(QObject):
             proc = QProcess(self)
             proc.setProgram(program)
             args = [*prefix, "--mode", "replay", "--raw-cache", str(self.raw_cache), "--video", str(video),
-                    "--output-dir", str(run_dir), "--preset", config["preset"].replace("_", "-"), "--postprocess-config", str(config_path),
+                    "--output-dir", str(run_dir), "--run-name", run_dir.name, "--preset", config["preset"].replace("_", "-"), "--postprocess-config", str(config_path),
                     "--control-file", str(control)]
             incomplete = metadata.get("state") != "complete"
             if preview or incomplete:
@@ -354,6 +299,10 @@ class DetectionUIController(QObject):
             proc.setProperty("worker_backend", "source" if prefix else "compiled")
             proc.setProperty("video_path", str(video))
             proc.setProperty("detection_mode", "replay")
+            proc.setProperty("is_preview", bool(preview))
+            proc.setProperty("auto_load_empty", bool(not preview and self.session_is_empty()
+                and self.main.session.video_path is not None
+                and Path(self.main.session.video_path).resolve() == video.resolve()))
             proc.setProperty("scope_label", f"cached prefix through frame {endpoint} (incomplete cache)" if incomplete else f"through frame {endpoint}")
             proc.readyReadStandardOutput.connect(lambda: self.read_replay_stdout(proc))
             proc.readyReadStandardError.connect(lambda: self.set_status(bytes(proc.readAllStandardError()).decode("utf-8", errors="replace")[-500:]))
@@ -370,8 +319,13 @@ class DetectionUIController(QObject):
             return None
 
     def set_status(self, text):
-        self.detail = text
-        self.main.detect_status_label.setText(text)
+        self.detail = str(text).replace("\r", " ")
+        if "\n" not in self.detail and " · " in self.detail:
+            self.detail = self.detail.replace(" · ", "\n", 1)
+        lines = self.detail.splitlines()
+        self.detail = "\n".join([lines[0], " · ".join(lines[1:])]) if len(lines) > 1 else self.detail
+        self.main.detect_status_label.setText(self.detail)
+        self.main.detect_status_label.setToolTip(self.detail)
         if self.dialog:
             self.dialog.refresh_state()
 
@@ -432,8 +386,10 @@ class DetectionUIController(QObject):
         backend = proc.property("worker_backend") or "worker"
         if payload.get("raw_cache"):
             proc.setProperty("raw_cache", str(payload["raw_cache"]))
-            if not batch:
+            if not batch and (self.main.session.video_path is not None and proc.property("video_path")
+                              and Path(self.main.session.video_path).resolve() == Path(proc.property("video_path")).resolve()):
                 self.raw_cache = Path(payload["raw_cache"])
+                self.raw_video = Path(proc.property("video_path")).resolve() if proc.property("video_path") else None
                 metadata = {"state": payload.get("raw_state") or event, "complete": payload.get("raw_complete", False),
                             "last_frame": payload.get("last_frame", payload.get("frame", "?"))}
                 if event in {"paused", "done", "stopped"}:
@@ -445,6 +401,21 @@ class DetectionUIController(QObject):
                 self.show_cache(metadata)
         if batch:
             return True
+        same_video = (self.main.session.video_path is not None and proc.property("video_path")
+                      and Path(self.main.session.video_path).resolve() == Path(proc.property("video_path")).resolve())
+        if proc is not self.replay_process and same_video:
+            for item in payload.get("preview_frames", []):
+                fid = int(item["frame"])
+                self.main.temporary_detection_rows_by_frame[fid] = [
+                    dict(row, _review_uid=f"detect:{fid}:{index}")
+                    for index, row in enumerate(item.get("rows", []))]
+        if event == "started":
+            self.main._raw_preview_cache = None
+            if proc.property("auto_load_empty") is None:
+                proc.setProperty("auto_load_empty", bool(same_video and self.session_is_empty()
+                                                         and not proc.property("is_preview")))
+            self.result_path = None
+            self.load_btn.setEnabled(False)
         if event in {"partial", "paused", "done", "stopped"}:
             csv_path = payload.get("csv") or payload.get("partial_csv")
             if csv_path:
@@ -458,11 +429,29 @@ class DetectionUIController(QObject):
             result = str(csv_path or payload.get("raw_cache") or "")
             scope = f" · {proc.property('scope_label')}" if proc.property("scope_label") else ""
             self.set_status(f"{event.title()} ({backend}){suffix}{scope} · {result}" + (" · Load result… to review" if csv_path else ""))
+            if (event == "done" and csv_path and same_video and proc.property("auto_load_empty")
+                    and self.session_is_empty()):
+                if self.load_result(confirm=False):
+                    self.set_status(f"Done ({backend}){suffix}{scope} · Loaded for review · {result}")
+            elif (event == "done" and csv_path and same_video and not proc.property("is_preview")
+                  and not proc.property("result_prompted")):
+                proc.setProperty("result_prompted", True)
+                if QMessageBox.question(self.main, "Detection complete",
+                        "The final detection result is ready. Load it now?\n\n"
+                        "Existing unsaved annotations must be saved before replacement.",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                    self.load_result(confirm=False)
             return True
         if event == "progress":
             frame, total = int(payload.get("frame", 0)), max(1, int(payload.get("total", 1)))
             self.main.detect_progress.setValue(max(0, min(100, frame * 100 // total)))
-            self.set_status(f"{proc.property('detection_mode')} ({backend}) · frame {frame}/{total}")
+            rate = payload.get("rate")
+            rate_text = f" ({float(rate):.2f}x)" if rate is not None else ""
+            self.set_status(f"Detection {payload.get('device', 'cpu')} ({backend}): frame {frame}/{total}{rate_text}")
+            if (proc is not self.replay_process and same_video and self.main.detect_show_frame_check.isChecked()
+                    and proc.property("detection_mode") == "raw-only"):
+                self.main.sync_video_to_frame(frame, update_panels=False)
             # Separate replay must never replace the raw inference overlay or control state.
             return proc is self.replay_process or proc.property("detection_mode") == "raw-only"
         if event in {"started", "error", "fallback"}:
@@ -470,7 +459,12 @@ class DetectionUIController(QObject):
             return True
         return False
 
-    def load_result(self):
+    def session_is_empty(self):
+        session = self.main.session
+        data = getattr(session, "working_df", None)
+        return data is not None and data.empty and session.csv_path is None and not session.dirty
+
+    def load_result(self, *, confirm=True):
         if self.result_path is None:
             return
         if not self.main.finish_tracking():
@@ -481,7 +475,7 @@ class DetectionUIController(QObject):
         if not self.result_path.is_file():
             QMessageBox.warning(self.main, "Result missing", str(self.result_path))
             return
-        if QMessageBox.question(self.main, "Load detection result", f"Replace the currently displayed annotations with:\n{self.result_path}\n\nExisting saved CSV files will remain unchanged.",
+        if confirm and QMessageBox.question(self.main, "Load detection result", f"Replace the currently displayed annotations with:\n{self.result_path}\n\nExisting saved CSV files will remain unchanged.",
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
@@ -490,25 +484,33 @@ class DetectionUIController(QObject):
             if self.main.session.video_path is None or Path(self.main.session.video_path).resolve() != Path(self.result_video).resolve():
                 return
         self.main.load_detection_result_csv(self.result_path)
+        return self.main.session.csv_path is not None and Path(self.main.session.csv_path).resolve() == self.result_path.resolve()
 
 
 def install_batch_controls(dialog):
     row = QHBoxLayout()
-    dialog.mode_combo = mode_combo(dialog, dialog.main.detect_mode_combo.currentData())
+    dialog.mode_combo = mode_combo(dialog, str(dialog.main.settings.value(
+        "detection/batch_mode", dialog.main.detect_mode_combo.currentData())))
+    def save_mode(*_):
+        dialog.main.settings.setValue("detection/batch_mode", dialog.mode_combo.currentData())
+        dialog.main.settings.sync()
+    dialog.mode_combo.currentIndexChanged.connect(save_mode)
     row.addWidget(QLabel("Mode:"))
     row.addWidget(dialog.mode_combo)
     row.addWidget(QLabel("Replay reads video paths from cache metadata."), 1)
     dialog.layout().insertLayout(0, row)
     dialog.mode_combo.currentIndexChanged.connect(lambda: dialog.add_btn.setText("Add caches" if dialog.mode_combo.currentData() == "replay" else "Add videos"))
     dialog.add_btn.setText("Add caches" if dialog.mode_combo.currentData() == "replay" else "Add videos")
+    protect_inputs(dialog)
+    dialog.out_dir_edit.editingFinished.connect(lambda: (
+        dialog.main.settings.setValue("detection/output_dir", dialog.out_dir_edit.text()),
+        dialog.main.settings.sync()))
 
 
 def add_batch_caches(dialog, paths=None):
-    if dialog.active_processes:
-        return
     if paths is None:
         paths, _ = QFileDialog.getOpenFileNames(dialog, "Add upstream raw caches", "", CACHE_FILTER)
-    existing = {str(Path(job["raw_cache"]).resolve()) for job in dialog.jobs if job.get("raw_cache")}
+    existing = {str(Path(job["raw_cache"]).resolve()) for job in dialog.jobs if job.get("raw_cache") and not job.get("removed")}
     errors = []
     for path in paths:
         try:
@@ -527,20 +529,20 @@ def add_batch_caches(dialog, paths=None):
         QMessageBox.warning(dialog, "Invalid raw caches", "\n".join(errors))
 
 
-def prepare_batch(dialog):
-    if dialog.active_processes:
-        return False
+def prepare_batch(dialog, indices=None):
     try:
         mode = dialog.mode_combo.currentData()
-        for job in dialog.jobs:
+        for index, job in enumerate(dialog.jobs):
+            if job.get("removed") or (indices is not None and index not in indices):
+                continue
             if mode == "replay":
                 if not job.get("raw_cache"):
-                    raise ValueError("Replay requires cache entries. Clear video entries and use Add caches.")
+                    raise ValueError("Replay requires cache entries. Remove video entries and use Add caches.")
                 metadata = cache_metadata(job["raw_cache"])
                 job.update(video=metadata["video_path"], total=int(metadata["last_frame"]),
                            cached_prefix=metadata.get("state") != "complete")
             elif job.get("cache_input"):
-                raise ValueError("Raw inference requires video entries. Clear cache entries and use Add videos.")
+                raise ValueError("Raw inference requires video entries. Remove cache entries and use Add videos.")
         dialog.run_mode = mode
         dialog.run_config = dialog.main.detection_ui.effective_config()
         return True

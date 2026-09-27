@@ -9,16 +9,19 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+import pandas as pd
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QProcess, QSettings, QTimer
+from PySide6.QtCore import QProcess, QSettings, QTimer, QPoint, QPointF, Qt
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from detection_config import load_config
+from visualize_annotation_reviewer import DetectionSettingsDialog
 from detection_settings_dialog import (
-    DetectionSettingsDialog, MAIN_PARAMETERS, add_batch_caches, prepare_batch,
+    MAIN_PARAMETERS, add_batch_caches, prepare_batch,
 )
 from raw_detection_cache import RawCacheWriter
 from visualize_annotation_reviewer import BatchDetectionDialog, MainWindow
@@ -51,7 +54,7 @@ class DetectionHarness(QWidget):
         self.timer = QTimer(self)
         self.tracking_controller = SimpleNamespace(closed=False, yolo=SimpleNamespace(stop_then=lambda callback: callback()))
         for name in ("choose_detection_model_file", "choose_detection_output_dir", "open_batch_detection_dialog",
-                     "apply_gpu_runtime_settings", "load_detection_result_csv", "load_video", "show_frame",
+                     "apply_gpu_runtime_settings", "load_detection_result_csv", "load_video", "show_frame", "sync_video_to_frame",
                      "register_table_widget", "remember_dir"):
             setattr(self, name, Mock())
         self.resolve_detection_device_for_launch = Mock(return_value="cpu")
@@ -66,6 +69,9 @@ class DetectionUITests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        question = patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No)
+        self.result_question = question.start()
+        self.addCleanup(question.stop)
         self.temp = tempfile.TemporaryDirectory()
         self.directory = Path(self.temp.name)
         self.video = self.directory / "video.mp4"
@@ -95,8 +101,134 @@ class DetectionUITests(unittest.TestCase):
         combo = self.main.detect_mode_combo
         self.assertEqual([combo.itemData(i) for i in range(combo.count())], ["raw-only", "raw-postprocess", "replay"])
         layout = self.main.panel.layout()
-        self.assertIsNotNone(layout.itemAtPosition(5, 0).layout())
-        self.assertIs(layout.itemAtPosition(6, 0).widget(), self.main.detect_status_label)
+        self.assertIs(layout.itemAtPosition(4, 1).widget(), combo)
+        self.assertIs(layout.itemAtPosition(4, 4).widget(), self.main.detect_batch_btn)
+        self.assertIs(layout.itemAtPosition(4, 5).widget(), self.ui.cache_btn)
+        self.assertIs(layout.itemAtPosition(5, 3).widget(), self.ui.load_btn)
+        self.assertIs(layout.itemAtPosition(6, 0).widget(), self.main.detect_status_scroll)
+        self.assertFalse(self.main.detect_status_label.wordWrap())
+
+    def test_config_mode_and_fields_persist_without_starting_inference(self):
+        dialog = DetectionSettingsDialog(self.ui)
+        dialog.preset_combo.setCurrentIndex(1)
+        dialog.editors[("parameters", "MAX_INTERP_SECONDS")].setValue(.4)
+        self.main.detect_mode_combo.setCurrentIndex(0)
+        self.main.detect_batch_wait_spin.setValue(.7)
+        self.main.detect_show_frame_check.setChecked(False)
+        restored = DetectionHarness(self.directory)
+        try:
+            self.assertEqual(restored.detection_ui.effective_config()["preset"], "bee_hornet_revised")
+            self.assertEqual(restored.detection_ui.effective_config()["parameters"]["MAX_INTERP_SECONDS"], .4)
+            self.assertEqual(restored.detect_mode_combo.currentData(), "raw-only")
+            self.assertAlmostEqual(restored.detect_batch_wait_spin.value(), .7)
+            self.assertFalse(restored.detect_show_frame_check.isChecked())
+        finally:
+            restored.detection_ui.close()
+            restored.close()
+            dialog.close()
+
+    def test_new_inputs_ignore_wheel_and_have_help(self):
+        dialog = DetectionSettingsDialog(self.ui)
+        targets = [dialog.preset_combo, self.main.detect_mode_combo,
+                   dialog.editors[("parameters", "MAX_INTERP_SECONDS")]]
+        for widget in targets:
+            getter = widget.currentIndex if hasattr(widget, "currentIndex") else widget.value
+            before = getter()
+            event = QWheelEvent(QPointF(2, 2), QPointF(2, 2), QPoint(), QPoint(0, -120),
+                                Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+                                Qt.ScrollPhase.NoScrollPhase, False)
+            self.app.sendEvent(widget, event)
+            self.assertEqual(getter(), before)
+            self.assertTrue(widget.toolTip())
+        for widget in dialog.editors.values():
+            self.assertTrue(widget.toolTip())
+        dialog.close()
+
+    def test_progress_batches_cover_skipped_frames_and_sync_real_video(self):
+        proc = QProcess(self.main)
+        proc.setProperty("detection_mode", "raw-postprocess")
+        proc.setProperty("video_path", str(self.video))
+        proc.setProperty("worker_backend", "source")
+        self.main.detect_show_frame_check.setChecked(True)
+        frames = [{"frame": f, "rows": [{"frame": f, "track_id": 7}]} for f in range(1, 7)]
+        self.main.handle_detection_event(dict(event="progress", frame=6, total=20, device="cuda:0",
+                                             rate=.45, rows=frames[-1]["rows"], preview_frames=frames), proc=proc)
+        self.assertEqual(set(self.main.temporary_detection_rows_by_frame), set(range(1, 7)))
+        self.main.sync_video_to_frame.assert_called_once_with(6, update_panels=False)
+        self.main.show_frame.assert_not_called()
+        self.assertIn("(0.45x)", self.main.detect_status_label.text())
+
+    def test_empty_session_autoload_and_existing_annotations_protected(self):
+        result = self.directory / "final.csv"
+        result.write_text("frame,track_id\n1,7\n", encoding="utf-8")
+        self.main.session.working_df = pd.DataFrame()
+        proc = QProcess(self.main)
+        proc.setProperty("detection_mode", "raw-postprocess")
+        proc.setProperty("video_path", str(self.video))
+        self.ui.handle_event({"event": "started"}, proc=proc)
+        self.ui.handle_event({"event": "done", "csv": str(result), "rows": 1}, proc=proc)
+        self.main.load_detection_result_csv.assert_called_once_with(result)
+        self.main.load_detection_result_csv.reset_mock()
+        self.main.session.working_df = pd.DataFrame({"frame": [1], "track_id": [8]})
+        proc.setProperty("auto_load_empty", False)
+        self.ui.handle_event({"event": "started"}, proc=proc)
+        self.ui.handle_event({"event": "done", "csv": str(result), "rows": 1}, proc=proc)
+        self.main.load_detection_result_csv.assert_not_called()
+
+    def test_existing_annotations_prompt_once_and_accept_loads(self):
+        result = self.directory / "final.csv"
+        result.touch()
+        self.main.session.working_df = pd.DataFrame({"frame": [1], "track_id": [8]})
+        self.result_question.return_value = QMessageBox.StandardButton.Yes
+        proc = QProcess(self.main)
+        proc.setProperty("detection_mode", "raw-postprocess")
+        proc.setProperty("video_path", str(self.video))
+        self.ui.handle_event({"event": "started"}, proc=proc)
+        self.ui.handle_event({"event": "done", "csv": str(result)}, proc=proc)
+        self.ui.handle_event({"event": "done", "csv": str(result)}, proc=proc)
+        self.result_question.assert_called_once()
+        self.main.load_detection_result_csv.assert_called_once_with(result)
+
+    def test_default_label_generic_english_tip_and_alias(self):
+        from detection_config import load_config
+        dialog = DetectionSettingsDialog(self.ui)
+        self.assertEqual(dialog.preset_combo.itemText(0), "Default")
+        self.assertNotIn("Revised", dialog.preset_combo.toolTip())
+        dialog.preset_combo.setCurrentIndex(1)
+        self.assertIn("Select a postprocessing preset", dialog.preset_combo.toolTip())
+        self.assertEqual(load_config("Default")["preset"], "Default")
+        with self.assertRaises(ValueError):
+            load_config("legacy")
+        for widget in dialog.findChildren(QWidget):
+            self.assertFalse(any('\u4e00' <= c <= '\u9fff' for c in widget.toolTip()))
+        dialog.close()
+
+    def test_changes_during_run_and_preview_prevent_autoload(self):
+        result = self.directory / "final.csv"
+        result.touch()
+        self.main.session.working_df = pd.DataFrame()
+        proc = QProcess(self.main)
+        proc.setProperty("detection_mode", "raw-postprocess")
+        proc.setProperty("video_path", str(self.video))
+        self.ui.handle_event({"event": "started"}, proc=proc)
+        self.main.session.dirty = True
+        self.ui.handle_event({"event": "done", "csv": str(result)}, proc=proc)
+        self.main.load_detection_result_csv.assert_not_called()
+        self.main.session.dirty = False
+        proc.setProperty("is_preview", True)
+        proc.setProperty("auto_load_empty", None)
+        self.ui.handle_event({"event": "started"}, proc=proc)
+        self.ui.handle_event({"event": "done", "csv": str(result)}, proc=proc)
+        self.main.load_detection_result_csv.assert_not_called()
+
+    def test_status_has_two_unwrapped_lines_and_horizontal_scroll(self):
+        self.main.panel.resize(600, 280)
+        self.main.panel.show()
+        self.ui.set_status("Done\n" + "very-long-output-path/" * 35)
+        self.app.processEvents()
+        self.assertEqual(self.main.detect_status_label.text().count("\n"), 1)
+        self.assertGreater(self.main.detect_status_scroll.horizontalScrollBar().maximum(), 0)
+        self.assertLess(self.main.detect_status_scroll.height(), 70)
 
     def test_source_worker_precedes_existing_configured_executable(self):
         compiled = self.directory / "DetectionWorker.exe"
@@ -122,7 +254,7 @@ class DetectionUITests(unittest.TestCase):
         dialog.reset_preset()
         self.assertEqual(dialog.effective_config(), load_config("bee_hornet_revised"))
         dialog.preset_combo.setCurrentIndex(0)
-        self.assertEqual(dialog.effective_config(), load_config("legacy"))
+        self.assertEqual(dialog.effective_config(), load_config("Default"))
         dialog.close()
 
     def test_no_cache_replay_is_validated_without_device_probe(self):
@@ -185,7 +317,7 @@ class DetectionUITests(unittest.TestCase):
             args = self.args(proc)
             outputs.append(args["--output-dir"])
             self.assertEqual(args["--preview-end"], "10")
-            self.assertLess(len(Path(outputs[-1]).name), 30)
+            self.assertTrue(Path(outputs[-1]).name.startswith("video_detections_"))
             self.ui.replay_finished(proc, 0)
         self.assertNotEqual(*outputs)
 
@@ -199,8 +331,9 @@ class DetectionUITests(unittest.TestCase):
             self.assertEqual(proc.property("worker_backend"), "source")
             self.main.handle_detection_event({"event": "done", "rows": 12, "csv": "", "raw_cache": str(self.cache), "raw_state": "complete"}, proc=proc)
             self.assertEqual(self.ui.raw_cache, self.cache)
-            self.assertIn("cached prefix", self.ui.cache_label.text())
-            self.assertIn("frame 10", self.ui.cache_label.text())
+            self.assertIn("cached prefix", self.ui.cache_btn.toolTip())
+            self.assertIn("frame 10", self.ui.cache_btn.toolTip())
+            self.assertTrue(self.ui.cache_btn.isChecked())
             self.assertIn("12 rows", self.main.detect_status_label.text())
             self.main.load_detection_result_csv.assert_not_called()
             self.main.detection_finished(proc, 0, QProcess.ExitStatus.NormalExit)
@@ -275,13 +408,14 @@ class DetectionUITests(unittest.TestCase):
         writer.close()
         proc = QProcess(self.main)
         proc.setProperty("detection_mode", "raw-only")
+        proc.setProperty("video_path", str(self.video))
         self.main.handle_detection_event({"event": "done", "csv": "", "raw_cache": str(complete_cache),
                                           "raw_state": "complete", "raw_complete": True, "rows": 0}, proc=proc)
-        self.assertIn("complete", self.ui.cache_label.text())
-        self.assertNotIn("cached prefix", self.ui.cache_label.text())
-        self.assertIn("frame 1", self.ui.cache_label.text())
+        self.assertIn("complete", self.ui.cache_btn.toolTip())
+        self.assertNotIn("cached prefix", self.ui.cache_btn.toolTip())
+        self.assertIn("frame 1", self.ui.cache_btn.toolTip())
 
-    def test_real_main_window_loads_legacy_csv_and_explicit_replay_result(self):
+    def test_real_main_window_loads_Default_csv_and_explicit_replay_result(self):
         import visualize_annotation_reviewer as reviewer
 
         ini = self.directory / "real-window.ini"
@@ -290,24 +424,64 @@ class DetectionUITests(unittest.TestCase):
         settings.setValue("paths/recovery_dir", str(self.directory / "recovery"))
         settings.setValue("paths/overlay_cache_dir", str(self.directory / "layers"))
         settings.sync()
-        legacy = self.directory / "legacy.csv"
-        legacy.write_text("frame,track_id,class,x,y,w,h,confidence,detected\n1,7,bee,20,30,10,12,0.9,1\n", encoding="utf-8")
+        Default = self.directory / "Default.csv"
+        Default.write_text("frame,track_id,class,x,y,w,h,confidence,detected\n1,7,bee,20,30,10,12,0.9,1\n", encoding="utf-8")
         replay_result = self.directory / "replay.csv"
         replay_result.write_text("frame,track_id,class,x,y,w,h,confidence,detected\n1,9,hornet,40,50,20,25,0.8,1\n", encoding="utf-8")
-        original = legacy.read_bytes()
+        original = Default.read_bytes()
         with patch.object(reviewer, "SETTINGS_INI_PATH", ini), patch.object(reviewer, "ensure_settings_ini"), \
                 patch.object(QMessageBox, "critical") as critical:
             window = MainWindow()
             try:
-                window.load_csv(legacy)
+                window.load_csv(Default)
                 critical.assert_not_called()
                 self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7})
+                with patch.object(reviewer.QFileDialog, "getOpenFileName", return_value=("", "")) as chooser:
+                    window.open_csv_dialog()
+                    self.assertEqual(chooser.call_args.args[2], str(Default))
+                    window.session.video_path = self.video
+                    window.open_video_dialog()
+                    self.assertEqual(chooser.call_args.args[2], str(self.video))
+                    window.manual_track_path = Default
+                    window.open_trk_dialog()
+                    self.assertEqual(chooser.call_args.args[2], str(Default))
+                    window.manual_track_path = None
+                with patch.object(QMessageBox, "exec", return_value=0), \
+                     patch.object(QMessageBox, "clickedButton", new=lambda box: next(b for b in box.buttons() if b.text() == "Append")):
+                    window.import_csv_dialog(replay_result)
+                critical.assert_not_called()
+                self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7, 9})
+                self.assertEqual(window.file_csv_stack.currentIndex(), 1)
+                self.assertEqual(window.file_csv_combo.count(), 2)
+                window.file_csv_combo.setCurrentIndex(window.file_csv_combo.findData(str(replay_result.resolve())))
+                with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+                    window.close_selected_csv_source()
+                self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7})
+                window.session.undo()
+                self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7, 9})
+                window.session.undo()
+                self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7})
+                window.session.dirty = False
+                reviewed = window.session.working_df.copy()
+                with patch.object(window, "sync_video_to_frame") as sync:
+                    self.assertTrue(window.detection_ui.mount_cache(self.cache))
+                    sync.assert_called_once()
+                self.assertIsNotNone(window._raw_preview_cache)
+                self.assertEqual(window.file_csv_combo.count(), 2)
+                window.file_csv_combo.setCurrentIndex(window.file_csv_combo.findData(str(self.cache.resolve())))
+                with patch.object(window, "show_frame"):
+                    window.close_selected_csv_source()
+                self.assertIsNone(window.detection_ui.raw_cache)
+                self.assertFalse(window.detection_ui.cache_btn.isChecked())
+                self.assertTrue(self.cache.exists())
+                self.assertEqual(window.detection_preview_rows(1), [])
+                pd.testing.assert_frame_equal(window.session.working_df, reviewed)
                 window.detection_ui.result_path = replay_result
                 with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
                     window.detection_ui.load_result()
                 critical.assert_not_called()
                 self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {9})
-                self.assertEqual(legacy.read_bytes(), original)
+                self.assertEqual(Default.read_bytes(), original)
             finally:
                 window.session.dirty = False
                 window._recovery_enabled = False

@@ -1765,7 +1765,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             saved = pd.read_csv(output)
 
         self.assertEqual(len(saved.index), row_count)
-        self.assertEqual(saved.columns.tolist(), source.columns.tolist())
+        self.assertEqual(saved.columns.tolist(), source.columns.tolist() + ["info_video", "info_points"])
         self.assertEqual(saved.iloc[-1]["frame"], row_count)
 
     def test_direct_save_drops_obsolete_metadata_and_never_writes_patch(self) -> None:

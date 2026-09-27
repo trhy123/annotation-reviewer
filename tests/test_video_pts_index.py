@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -72,6 +74,32 @@ class VideoPtsIndexTests(unittest.TestCase):
             video_pts_index._cache_path(second),
         )
 
+    def test_regular_mp4_uses_sample_table_without_full_frame_decode(self):
+        payload = {'streams': [{'codec_name': 'h264', 'nb_frames': '3', 'field_order': 'progressive'}],
+                   'packets': [{'pts_time': '2.000', 'flags': 'K_'},
+                               {'pts_time': '2.080', 'flags': '__'},
+                               {'pts_time': '2.040', 'flags': '__'}]}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'regular.mp4'
+            path.write_bytes(b'video')
+            with patch.object(video_pts_index, '_cache_root', return_value=Path(folder)), patch.object(
+                    video_pts_index, '_run_probe', return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), '')) as run:
+                index = video_pts_index.load_or_build_video_pts_index(path, ffprobe_path='ffprobe', nominal_fps=25, expected_frames=3)
+                self.assertEqual(index.frame_count, 3)
+                self.assertEqual(index.raw_pts, (2., 2.04, 2.08))
+                self.assertEqual(run.call_count, 1)
+
+    def test_gap_or_damaged_packet_table_is_not_accepted_as_ordinal_index(self):
+        payload = {'streams': [{'codec_name': 'h264', 'nb_frames': '3', 'field_order': 'progressive'}],
+                   'packets': [{'pts_time': '0.000', 'flags': 'K_'},
+                               {'pts_time': '0.040', 'flags': '__'},
+                               {'pts_time': '0.840', 'flags': '__'}]}
+        with patch.object(video_pts_index, '_run_probe', return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), '')):
+            self.assertIsNone(video_pts_index._packet_frame_index(Path('gap.mp4'), 'ffprobe', 25, 0))
+        payload['packets'][-1] = {'pts_time': '0.080', 'flags': '_C'}
+        with patch.object(video_pts_index, '_run_probe', return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), '')):
+            self.assertIsNone(video_pts_index._packet_frame_index(Path('damaged.mp4'), 'ffprobe', 25, 0))
+
     def test_ffprobe_result_is_cached(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "video.mp4"
@@ -85,7 +113,7 @@ class VideoPtsIndexTests(unittest.TestCase):
             )()
             with (
                 patch.object(video_pts_index, "_cache_root", return_value=cache_dir),
-                patch.object(video_pts_index.subprocess, "run", return_value=completed) as run,
+                patch.object(video_pts_index, "_run_probe", return_value=completed) as run,
             ):
                 first = video_pts_index.load_or_build_video_pts_index(
                     path,
@@ -102,7 +130,7 @@ class VideoPtsIndexTests(unittest.TestCase):
         self.assertAlmostEqual(first.pts[0], 0.0)
         self.assertAlmostEqual(first.pts[1], 0.04)
         self.assertEqual(first.pts, second.pts)
-        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_count, 2)  # Packet check, then decoded-frame fallback; shared on reuse.
 
 
 if __name__ == "__main__":

@@ -1,0 +1,295 @@
+"""Picture identities for edits made while the decoded-frame index is building.
+
+References are plain dictionaries so History and recovery snapshots retain them.
+The source CSV is already in ordinal coordinates and is never relabelled here.
+"""
+import bisect
+import copy
+import math
+import threading
+from pathlib import Path
+
+
+class UnresolvedPicture(ValueError):
+    pass
+
+
+class VideoTimeline:
+    def __init__(self, path, fps, future):
+        self.path = str(Path(path).resolve())
+        self.fps = float(fps) if fps > 0 else 25.
+        self.future = future
+        self.identities = {}
+        self.active = False
+        self.epoch = 0
+        self.lock = threading.RLock()
+
+    def remember(self, frame, *, seconds=None, ordinal=None):
+        if ordinal is not None:
+            ref = {'ordinal': int(ordinal)}
+            if seconds is not None and math.isfinite(seconds) and seconds >= 0:
+                ref['seconds'] = float(seconds)
+        elif seconds is not None and math.isfinite(seconds) and seconds >= 0:
+            ref = {'seconds': float(seconds)}
+        else:
+            ref = {'unresolved': int(frame)}
+        with self.lock:
+            self.identities[int(frame)] = ref
+        return ref
+
+    def reference(self, frame):
+        frame = int(frame)
+        with self.lock:
+            if self.active:
+                return {'ordinal': frame}
+            return dict(self.identities.get(frame, {'seconds': (frame-1)/self.fps, 'boundary': True}))
+
+    def mapper(self, index):
+        return PictureMapper(index)
+
+    def snapshot_identities(self):
+        with self.lock:
+            return {f: dict(ref) for f, ref in self.identities.items()} if not self.active else {}
+
+    def activate(self):
+        with self.lock:
+            self.active = True
+            self.epoch += 1
+            self.identities.clear()
+
+
+class PictureMapper:
+    def __init__(self, index):
+        self.index = index
+        raw = index.raw_pts or index.pts
+        first = next((t for t in raw if t is not None and math.isfinite(t)), 0.)
+        self.pictures = sorted((float(t)-first, i+1) for i, t in enumerate(raw)
+                               if t is not None and math.isfinite(t))
+        self.times = [t for t, _ in self.pictures]
+
+    def __call__(self, ref):
+        if 'ordinal' in ref:
+            return int(ref['ordinal'])
+        if 'seconds' not in ref or not self.times:
+            raise UnresolvedPicture('A preview picture has no usable timestamp; its edits remain pending.')
+        t = float(ref['seconds'])
+        i = bisect.bisect_left(self.times, t)
+        candidates = range(max(0, i-1), min(len(self.times), i+2))
+        nearest = min(candidates, key=lambda j: abs(self.times[j]-t))
+        if not ref.get('boundary'):
+            if abs(self.times[nearest]-t) > .00001:
+                raise UnresolvedPicture(f'Preview timestamp {t:.6f} is absent from the decoded index.')
+            lo = bisect.bisect_left(self.times, t-.00001)
+            hi = bisect.bisect_right(self.times, t+.00001)
+            if hi-lo != 1:
+                raise UnresolvedPicture(f'Preview timestamp {t:.6f} identifies multiple pictures.')
+        return self.pictures[nearest][1]
+
+
+_timelines = {}
+_lock = threading.Lock()
+
+
+def get_video_timeline(path):
+    if not path:
+        return None
+    with _lock:
+        return _timelines.get(str(Path(path).resolve()))
+
+
+def begin_video_timeline(path, fps, future):
+    key = str(Path(path).resolve())
+    with _lock:
+        book = _timelines.get(key)
+        if book is None or book.future is not future:
+            book = VideoTimeline(path, fps, future)
+            _timelines[key] = book
+        return book
+
+
+_FRAME_KEYS = {'frame_a', 'frame_b', 'frame', 'start_frame', 'end_frame', 'capture_frame', 'template_frame',
+               'analysis_start_frame', 'analysis_end_frame', 'from_frame', 'to_frame'}
+_RANGE_KEYS = {'ranges', 'gap_ranges'}
+
+
+def picture_fields(value, path=(), parent=''):
+    if isinstance(value, dict):
+        if path and '_picture_refs' in value:
+            return
+        for key, child in value.items():
+            if key.startswith('_picture'):
+                continue
+            loc = path+(key,)
+            if key in _FRAME_KEYS or (key in {'start', 'end'} and parent == 'events'):
+                if isinstance(child, (int, float)) and math.isfinite(child) and child > 0:
+                    yield loc, int(child)
+            elif key in _RANGE_KEYS:
+                for i, bounds in enumerate(child or []):
+                    for j, frame in enumerate(bounds):
+                        yield loc+(i, j), int(frame)
+            else:
+                yield from picture_fields(child, loc, key)
+    elif isinstance(value, (tuple, list)):
+        for i, child in enumerate(value):
+            yield from picture_fields(child, path+(i,), parent)
+
+
+def _replace_at(value, path, replacement):
+    key, *tail = path
+    if isinstance(value, tuple):
+        items = list(value)
+        items[key] = _replace_at(items[key], tail, replacement) if tail else replacement
+        return tuple(items)
+    value[key] = _replace_at(value[key], tail, replacement) if tail else replacement
+    return value
+
+
+def capture_picture_refs(params, timeline):
+    """Freeze identities now, not from a mutable navigation cache at save time."""
+    if timeline is None or timeline.active or '_picture_refs' in params:
+        return
+    params['_picture_refs'] = [(list(path), timeline.reference(frame))
+                               for path, frame in picture_fields(params)]
+
+
+def capture_command_pictures(session, command):
+    timeline = get_video_timeline(getattr(session, 'video_path', None))
+    # Imported detector output already counts decoded pictures independently.
+    if command.params.get('import_source_csv'):
+        return
+    capture_picture_refs(command.params, timeline)
+
+
+def has_picture_refs(value):
+    if isinstance(value, dict):
+        return '_picture_refs' in value or any(has_picture_refs(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(has_picture_refs(v) for v in value)
+    return False
+
+
+def resolve_picture_refs(params, mapper):
+    result = copy.deepcopy(params)
+    refs = result.pop('_picture_refs', [])
+    for path, ref in refs:
+        result = _replace_at(result, path, mapper(ref))
+    def children(value):
+        if isinstance(value, dict):
+            if '_picture_refs' in value:
+                return resolve_picture_refs(value, mapper)
+            return {k: children(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [children(v) for v in value]
+        if isinstance(value, tuple):
+            return tuple(children(v) for v in value)
+        return value
+    result = children(result)
+    return result
+
+
+def reconcile_session(session, timeline, index):
+    """Prepare all History replacements before mutation, then replay once.
+
+    Replaying range/interpolation commands recomputes their frame-dependent
+    results. The original CSV and pre-existing commands retain their ordinals.
+    """
+    mapper = timeline.mapper(index)
+    commands = session.commands+session.redo_commands
+    replacements = []
+    for command in commands:
+        if has_picture_refs(command.params):
+            params = resolve_picture_refs(command.params, mapper)
+            if command.op == 'tracking_session':
+                params['_picture_rebase'] = True
+            replacements.append((command, command.params, params))
+    was_dirty = session.dirty
+    try:
+        for command, _, params in replacements:
+            command.params = params
+        session.rebuild()
+        session.dirty |= was_dirty
+    except Exception:
+        for command, original, _ in replacements:
+            command.params = original
+        session.rebuild()
+        raise
+    return mapper
+
+
+def remap_camera_keyframes(points, baseline, references, mapper):
+    result = copy.deepcopy(points)
+    additions = []
+    for frame, ref in references.items():
+        frame = int(frame)
+        if frame not in points:
+            continue
+        additions.append((mapper(ref), points[frame]))
+        if frame in baseline:
+            result[frame] = copy.deepcopy(baseline[frame])
+        else:
+            result.pop(frame, None)
+    for frame, value in additions:
+        result[frame] = copy.deepcopy(value)
+    return result
+
+
+def reconcile_staged_steps(session, steps, timeline, mapper):
+    """Replay Continuous edits, reconstructing small before/after row deltas."""
+    import pandas as pd
+    result = []
+    for old in steps:
+        step = dict(old)
+        commands = []
+        for command in old['commands']:
+            command = copy.copy(command)
+            params = copy.deepcopy(command.params)
+            capture_picture_refs(params, timeline)
+            command.params = resolve_picture_refs(params, mapper)
+            commands.append(command)
+
+        def touched():
+            df = session.working_df
+            if df.empty:
+                return df.copy()
+            mask = pd.Series(False, index=df.index)
+            for command in commands:
+                for a, b in command.params.get('ranges', []):
+                    mask |= df['frame'].between(min(a, b), max(a, b)) & df['track_id'].eq(command.params.get('track_id'))
+            return df.loc[mask].copy()
+        before = touched()
+        for command in commands:
+            if not session.apply_incremental(command):
+                session.working_df = session._apply_command(session.working_df, command)
+                session.rebuild_indexes()
+        step['before'] = dict(old['before'], rows=before)
+        step['after'] = dict(old['after'], rows=touched())
+        step['commands'] = commands
+        step['frame'] = mapper(timeline.reference(old['frame']))
+        result.append(step)
+    return result
+
+
+def stamp_manual_rows(rows, timeline, shift):
+    if timeline is not None and not timeline.active:
+        for row in rows:
+            row['_picture_manual'] = dict(reference=timeline.reference(
+                int(row['manual_frame_in_video'])+int(shift)), shift=int(shift))
+
+
+def remap_manual_bundle(bundle, mapper):
+    """Only newly created points carry provenance; imported source rows stay fixed."""
+    if bundle is None or not any('_picture_manual' in t for t in bundle.tracks):
+        return bundle
+    import pandas as pd
+    result = copy.deepcopy(bundle)
+    for track in result.tracks:
+        if '_picture_manual' not in track:
+            continue
+        for index, value in track['_picture_manual'].items():
+            if isinstance(value, dict):
+                frame = mapper(value['reference'])-value['shift']
+                track.at[index, 'manual_frame_in_video'] = frame
+                track.at[index, 'frame_reverse_abs'] = frame
+        track.drop(columns=['_picture_manual'], inplace=True)
+    result.raw_df = pd.concat(result.tracks, ignore_index=True) if result.tracks else pd.DataFrame()
+    return result

@@ -68,7 +68,7 @@ class CachePipelineTests(unittest.TestCase):
         finally:
             writer.close()
 
-    def test_legacy_capture_and_replay_equal_and_cache_contains_filtered_rows(self):
+    def test_Default_capture_and_replay_equal_and_cache_contains_filtered_rows(self):
         rows, _, _ = self.run_capture()
         replay, _, _ = self.analyzer(False).process_video(str(self.video), replay_cache=self.cache, show_progress=False)
         pd.testing.assert_frame_equal(pd.DataFrame(rows), pd.DataFrame(replay), check_exact=True)

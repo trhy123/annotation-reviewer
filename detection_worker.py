@@ -240,7 +240,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     overrides = None
     if getattr(args, "postprocess_config", None):
         overrides = json.loads(Path(args.postprocess_config).read_text(encoding="utf-8-sig"))
-    effective_config = load_config(preset=getattr(args, "preset", "legacy"), overrides=overrides)
+    effective_config = load_config(preset=getattr(args, "preset", "Default"), overrides=overrides)
     settings_names = (
         "decode_backend", "ffmpeg_path", "ffprobe_path", "ffmpeg_hwaccel", "ffmpeg_video_codec",
         "ffmpeg_threads", "motion_max_dim", "reid", "scale", "pipeline", "yolo_batch_size",
@@ -276,7 +276,10 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex[:8]
-    stub = output_dir / f"{clean_video_stem_for_detection(args.video)[:60]}_detections_{stamp}"
+    run_name = getattr(args, "run_name", None)
+    if run_name and (Path(run_name).name != run_name or run_name != output_dir.name):
+        raise ValueError("Run name must equal the output directory name.")
+    stub = output_dir / (run_name or f"{clean_video_stem_for_detection(args.video)[:60]}_detections_{stamp}")
     out_csv = Path(str(stub) + ".csv")
     partial_csv = Path(str(stub) + ".partial.csv")
     raw_cache = Path(args.raw_cache).resolve() if replay else Path(str(stub) + ".raw.sqlite")
@@ -295,6 +298,9 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     rows_written = 0
     csv_header_written = False
     final_csv_published = False
+    preview_frames = []
+    processing_started_at = time.perf_counter()
+    paused_seconds = 0.0
 
     def artifacts() -> dict[str, Any]:
         raw_metadata = raw_writer.metadata if raw_writer is not None else source_metadata
@@ -364,18 +370,25 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         return read_control(args.control_file) == "stop"
 
     def progress(frame_id: int, total_frames: int, rows: list[dict[str, Any]], camera_motion: dict[str, Any]) -> None:
-        nonlocal last_emit, last_seen_frame
+        nonlocal last_emit, last_seen_frame, paused_seconds
         last_seen_frame = int(frame_id)
         if rows:
             append_detection_rows(rows)
+        if bool(args.emit_progress_rows) and not raw_only:
+            preview_frames.append({"frame": int(frame_id), "rows": rows})
         state = read_control(args.control_file)
         if state == "pause":
+            pause_started = time.perf_counter()
             flush_raw("paused")
             save_metadata("paused")
-            emit("paused", frame=frame_id, total=total_frames, rows=rows_written, **artifacts())
+            emit("paused", frame=frame_id, total=total_frames, rows=rows_written,
+                 preview_frames=list(preview_frames), **artifacts())
+            preview_frames.clear()
         while state == "pause":
             time.sleep(0.15)
             state = read_control(args.control_file)
+        if run_metadata["state"] == "paused":
+            paused_seconds += time.perf_counter() - pause_started
         if state == "stop":
             raise KeyboardInterrupt("Detection stopped by user")
         if run_metadata["state"] == "paused":
@@ -383,6 +396,9 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
             save_metadata("running")
             emit("resumed", frame=frame_id, total=total_frames, **artifacts())
         now = time.perf_counter()
+        raw_metadata = raw_writer.metadata if raw_writer is not None else source_metadata
+        fps = float(raw_metadata.get("source_fps") or raw_metadata.get("fps") or 25.0)
+        elapsed = max(1e-6, now - processing_started_at - paused_seconds)
         interval = float(args.progress_interval)
         if interval <= 0 or now - last_emit >= interval or frame_id >= total_frames:
             emit(
@@ -390,12 +406,15 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
                 frame=frame_id,
                 total=total_frames,
                 rows=(rows if bool(args.emit_progress_rows) and not raw_only else []),
+                preview_frames=list(preview_frames),
+                rate=float(frame_id) / max(1.0, fps) / elapsed,
                 camera_motion=camera_motion,
                 video=str(args.video),
                 device=device,
                 **artifacts(),
             )
             last_emit = now
+            preview_frames.clear()
 
     try:
         provenance = collect_provenance(None if replay else Path(args.model))
@@ -415,6 +434,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
                                        load_model=not replay, postprocess_config=effective_config,
                                        bee_class_id=int(source_metadata.get("bee_class_id", 0)),
                                        hornet_class_id=int(source_metadata.get("hornet_class_id", 1)))
+        processing_started_at = time.perf_counter()
         all_data, _frame_details, video_info = analyzer.process_video(
             str(args.video),
             scale_value=settings["scale"],
@@ -467,6 +487,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         flush_raw("interrupted")
         save_metadata("interrupted", rows=rows_written)
         emit("stopped", rows=rows_written, frame=int(last_seen_frame),
+             preview_frames=list(preview_frames),
              error="Detection stopped by user", **artifacts())
         return partial_csv if partial_csv.exists() else raw_cache
     except Exception as exc:
@@ -496,8 +517,9 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--model", type=Path, default=default_model_path())
     parser.add_argument("--mode", choices=["raw-only", "raw-postprocess", "replay"], default="raw-postprocess")
+    parser.add_argument("--run-name", help="Use the enclosing run directory name for all output artifacts")
     parser.add_argument("--raw-cache", type=Path, help="Existing upstream cache to replay.")
-    parser.add_argument("--preset", default="legacy", help="legacy or bee-hornet-revised (or a saved config's preset name)")
+    parser.add_argument("--preset", default="Default", help="Default or bee-hornet-revised (or a saved config's preset name)")
     parser.add_argument("--postprocess-config", type=Path, help="JSON postprocessing overrides.")
     parser.add_argument("--preview-end", type=int, default=0, help="Last frame to process (0 means all).")
     parser.add_argument("--scale", type=float, default=None)

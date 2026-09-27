@@ -1,5 +1,5 @@
 {
-  "preset": "legacy",
+  "preset": "Default",
   "version": 1,
   "modules": {
     "species_rules": true,

@@ -67,13 +67,13 @@ class TrackingWorker(QObject):
                             prefetched = None
                         if capture is not None:
                             capture.release()
-                        capture = OrdinalVideoCapture(request["path"])
+                        capture = OrdinalVideoCapture(request["path"], preview=True)
                         path = request["path"]
                     frame = request["frame"]
                     started = time.perf_counter()
                     if prefetched is not None:
                         value = prefetched[1].result()
-                        image = value if prefetched[0] == frame else None
+                        image = value if prefetched[0] == frame and prefetched[2] == getattr(capture.timeline, "epoch", 0) else None
                         prefetched = None
                     else:
                         image = None
@@ -91,7 +91,7 @@ class TrackingWorker(QObject):
                         workers = wanted
                     following = frame + request.get('direction', 1)
                     if action in ('match', 'keyframe') and request['settings'].prefetch and following >= 1:
-                        prefetched = (following, decoder.submit(capture.read_frame, following))
+                        prefetched = (following, decoder.submit(capture.read_frame, following), getattr(capture.timeline, "epoch", 0))
                     started = time.perf_counter()
                     if action == "keyframe":
                         engine = copy.deepcopy(request.get("engine"))

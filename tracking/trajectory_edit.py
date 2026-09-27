@@ -324,6 +324,38 @@ class CurvePreview:
         return dict(base=self.base, anchors={f:self._copy(a) for f,a in self.anchors.items()},
                     edited=set(self.edited), selected=self.selected, mapping=self.mapping)
 
+    def remapped(self, mapper):
+        """Retain editable handles and the lightweight gesture journal."""
+        import copy
+        from video_timeline import resolve_picture_refs, UnresolvedPicture
+        result = copy.deepcopy(self)
+        rows = {f: resolve_picture_refs(r, mapper) for f, r in result.rows.items()}
+        labels = {f: int(r['frame']) for f, r in rows.items()}
+        frames = [labels[f] for f in self.frames]
+        if any(b <= a for a, b in zip(frames, frames[1:])):
+            raise UnresolvedPicture('Trajectory preview contains repeated pictures; finish or discard this preview before reconciling.')
+        pairs = lambda values: {(labels[a], labels[b]) for a, b in values}
+        def state(value):
+            value['edited'] = pairs(value['edited'])
+            value['selected'] = labels[value['selected']]
+            if 'anchors' in value:
+                value['anchors'] = {labels[f]: a for f, a in value['anchors'].items()}
+            return value
+        result.rows = {labels[f]: r for f, r in rows.items()}
+        result.frames = frames
+        result.index = {f: i for i, f in enumerate(frames)}
+        result.anchors = {labels[f]: a for f, a in result.anchors.items()}
+        result.edited = pairs(result.edited)
+        result.added = {labels[f] for f in result.added}
+        result.selected = labels[result.selected]
+        for name in ('undo_steps', 'redo_steps'):
+            setattr(result, name, [({labels[f]: a for f, a in changes.items()}, state(before), state(after))
+                                  for changes, before, after in getattr(result, name)])
+        if result._gesture is not None:
+            result._gesture = state(result._gesture)
+        result.revision += 1
+        return result
+
     def begin_edit(self):
         if self._gesture is None:
             self._gesture = self.snapshot()

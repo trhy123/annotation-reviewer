@@ -14,6 +14,8 @@ class SeekSlider(QSlider):
     seekStarted = Signal()
     seekRequested = Signal(int)
     seekCommitted = Signal(int)
+    frameHovered = Signal(int)
+    hoverLeft = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(Qt.Orientation.Horizontal, parent)
@@ -32,6 +34,7 @@ class SeekSlider(QSlider):
         self.capture_frame: int | None = None
         self.camera_keyframes: list[int] = []
         self._dragging = False
+        self.setMouseTracking(True)
 
     def set_marks(
         self,
@@ -89,7 +92,12 @@ class SeekSlider(QSlider):
             self.seekRequested.emit(frame)
             event.accept()
             return
+        self.frameHovered.emit(self.frame_for_x(int(event.position().x())))
         super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self.hoverLeft.emit()
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton and self._dragging:

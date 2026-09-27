@@ -41,6 +41,8 @@ GUI_INTERNAL_MODULES = (
     "detection_settings_dialog",
     "detection_config",
     "raw_detection_cache",
+    "annotation_import",
+    "detection_artifacts",
 )
 
 MEDIA_RUNTIME_REPO = "trhy123/annotation-reviewer-media-runtime"

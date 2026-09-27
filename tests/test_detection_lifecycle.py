@@ -274,9 +274,9 @@ class LifecycleTests(unittest.TestCase):
     def test_long_static_gap_keeps_id_without_synthetic_rows(self):
         for cls in (0,):
             frames = [[detection(cls=cls)] for _ in range(4)] + [[] for _ in range(16)] + [[detection(cls=cls, raw=20)] for _ in range(4)]
-            _, legacy, _ = run_frames(frames)
+            _, Default, _ = run_frames(frames)
             _, revised, _ = run_frames(frames, load_config("revised"))
-            self.assertEqual(len({r["track_id"] for r in legacy if r["detected"]}), 2)
+            self.assertEqual(len({r["track_id"] for r in Default if r["detected"]}), 2)
             self.assertEqual(len({r["track_id"] for r in revised if r["detected"]}), 1)
             self.assertFalse([r for r in revised if 4 < r["frame"] < 21])
 
@@ -329,7 +329,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertEqual({r["source"] for r in rows if not r["detected"]}, {"drop_interp"})
 
 
-class LegacyBaselineTests(unittest.TestCase):
+class DefaultBaselineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         root = Path(engine.__file__).parent
@@ -348,7 +348,7 @@ class LegacyBaselineTests(unittest.TestCase):
         exec(compile(ast.fix_missing_locations(tree), old.__file__, "exec"), old.__dict__)
         cls.old = old.BeeBehaviorAnalyzer
 
-    def test_legacy_rows_equal_checkpoint_for_lifecycle_sequences(self):
+    def test_Default_rows_equal_checkpoint_for_lifecycle_sequences(self):
         fixtures = [
             [[detection()] for _ in range(5)],
             [[detection()]],
@@ -364,7 +364,7 @@ class LegacyBaselineTests(unittest.TestCase):
                 _, rows, _ = run_frames(frames)
                 pd.testing.assert_frame_equal(pd.DataFrame(old_rows), pd.DataFrame(rows))
 
-    def test_legacy_long_drop_interpolation_keeps_old_fallback(self):
+    def test_Default_long_drop_interpolation_keeps_old_fallback(self):
         for cls in (self.old, engine.BeeBehaviorAnalyzer):
             a = cls("", {}, load_model=False)
             a._configure_temporal_windows(25)

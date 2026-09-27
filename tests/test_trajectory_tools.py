@@ -179,14 +179,12 @@ class TrajectoryGuiTests(unittest.TestCase):
         self.mouse(QEvent.Type.MouseMove,50,60)
         self.assertEqual(self.window.tracking_input.hover_colors()[1].getRgb()[:3],(125,100,50))
 
-    def test_pick_two_endpoints_sets_range_on_same_id(self):
-        self.populate();self.window.current_frame=9
-        self.window.trail_before_check.setChecked(True)
-        tp=self.window.trajectory_panel;tp.pick_segment.setChecked(True)
-        self.mouse(QEvent.Type.MouseButtonPress,40,60)
-        self.mouse(QEvent.Type.MouseButtonPress,65,60)
-        self.assertEqual((tp.curve_start.value(),tp.curve_end.value()),(2,7))
-        self.assertFalse(tp.pick_segment.isChecked())
+    def test_whole_id_shortcut_sets_both_endpoints(self):
+        self.populate()
+        self.window.active_track_id = 1
+        self.window.trajectory_whole_id()
+        tp = self.window.trajectory_panel
+        self.assertEqual((tp.curve_start.value(), tp.curve_end.value()), (1, 9))
 
     def test_default_picking_yields_to_existing_canvas_edit_tools(self):
         self.populate();self.window.current_frame=9;self.window.trail_before_check.setChecked(True)

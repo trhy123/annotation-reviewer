@@ -18,7 +18,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from video_pts_index import load_or_build_video_pts_index, _hidden_subprocess_kwargs
+from video_pts_index import load_or_build_video_pts_index, request_video_pts_index, _hidden_subprocess_kwargs
+from video_timeline import get_video_timeline, begin_video_timeline
 
 
 def _media_executable(name):
@@ -30,7 +31,7 @@ def _media_executable(name):
 
 
 class OrdinalVideoCapture:
-    def __init__(self, path, api=None, *, ffmpeg=None, ffprobe=None, input_args=(), output_filter='', prefer_ffmpeg=False):
+    def __init__(self, path, api=None, *, ffmpeg=None, ffprobe=None, input_args=(), output_filter='', prefer_ffmpeg=False, preview=False):
         self.path = str(path)
         self.cap = cv2.VideoCapture(self.path) if api is None else cv2.VideoCapture(self.path, api)
         self.ffmpeg = ffmpeg or _media_executable('ffmpeg')
@@ -49,6 +50,18 @@ class OrdinalVideoCapture:
         self.cache_bytes = 0
         self.fallback_reason = ''
         self.closed = False
+        self.preview = preview
+        self.timeline = None
+        self.timeline_epoch = 0
+        self.cache_refs = {}
+        self.cv_counted = True
+        if preview and self.ffprobe:
+            try:
+                future = request_video_pts_index(self.path, ffprobe_path=self.ffprobe,
+                    nominal_fps=self.cap.get(cv2.CAP_PROP_FPS), expected_frames=0)
+                self.timeline = begin_video_timeline(self.path, self.cap.get(cv2.CAP_PROP_FPS), future)
+            except OSError as exc:
+                self.fallback_reason = str(exc)
 
     def isOpened(self):
         return not self.closed and self.cap.isOpened()
@@ -88,8 +101,63 @@ class OrdinalVideoCapture:
         self.cache[frame] = image
         self.cache_bytes += image.nbytes
         while self.cache_bytes > 96*1024*1024 and len(self.cache) > 1:
-            self.cache_bytes -= self.cache.popitem(last=False)[1].nbytes
+            old, value = self.cache.popitem(last=False)
+            self.cache_bytes -= value.nbytes
+            self.cache_refs.pop(old, None)
         return image
+
+    def _preview_frame(self, frame):
+        """Fast preview with the returned picture's timestamp, never the seek target's.
+
+        Already visited pictures are sought by their saved identity. Sequential
+        reads from the beginning can record an exact ordinal immediately.
+        """
+        book = self.timeline
+        if frame in self.cache:
+            ref = self.cache_refs.get(frame)
+            if ref is not None:
+                with book.lock:
+                    book.identities[frame] = dict(ref)
+            self.cache.move_to_end(frame)
+            return self.cache[frame]
+        sequential = frame == self.cv_position+1
+        with book.lock:
+            ref = book.identities.get(frame)
+        if not sequential:
+            self.cv_counted = False
+            if frame == 1:
+                self.cap.release()
+                self.cap = cv2.VideoCapture(self.path)
+                self.cv_counted = True
+            elif ref and 'seconds' in ref:
+                self.cap.set(cv2.CAP_PROP_POS_MSEC, max(0., ref['seconds']-.5)*1000.)
+            else:
+                self.cap.set(cv2.CAP_PROP_POS_FRAMES, frame-1)
+        ok, image = self.cap.read()
+        if not ok:
+            return None
+        seconds = self.cap.get(cv2.CAP_PROP_POS_MSEC)/1000.
+        if ref and 'seconds' in ref:
+            if sequential and abs(seconds-ref['seconds']) > .00001:
+                # A different decoder may have already visited this preview label.
+                self.cv_counted = False
+                self.cap.set(cv2.CAP_PROP_POS_MSEC, max(0., ref['seconds']-.5)*1000.)
+                ok, image = self.cap.read()
+                if not ok:
+                    return None
+                seconds = self.cap.get(cv2.CAP_PROP_POS_MSEC)/1000.
+            while seconds < ref['seconds']-.00001:
+                ok, image = self.cap.read()
+                if not ok:
+                    return None
+                seconds = self.cap.get(cv2.CAP_PROP_POS_MSEC)/1000.
+            if abs(seconds-ref['seconds']) > .00001:
+                raise RuntimeError('Preview decoder could not return the previously selected picture.')
+        self.cv_position = frame
+        identity = book.remember(frame, ordinal=frame if self.cv_counted else None,
+                                 seconds=seconds if seconds > 0 or frame == 1 else None)
+        self.cache_refs[frame] = identity
+        return self._remember(frame, image)
 
     def _stop_pipe(self):
         process, self.process = self.process, None
@@ -160,6 +228,19 @@ class OrdinalVideoCapture:
     def read_frame(self, frame):
         if self.closed or frame < 1:
             return None
+        if self.timeline is not None:
+            if not self.timeline.active:
+                return self._preview_frame(frame)
+            if self.timeline_epoch != self.timeline.epoch:
+                self._stop_pipe()
+                self.cache.clear()
+                self.cache_refs.clear()
+                self.cache_bytes = 0
+                self.cv_position = -1
+                self.index = self.timeline.future.result()
+                self.index_checked = True
+                self.seekable = self.index.seekable
+                self.timeline_epoch = self.timeline.epoch
         if self.index is not None and frame > self.index.frame_count:
             return None
         if frame in self.cache:

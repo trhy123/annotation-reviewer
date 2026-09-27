@@ -74,6 +74,8 @@ class YoloROIClient(QObject):
             self.completed.emit(dict(request, box=None, error="Selected class is not present in the Detection model"))
             return
         payload = {key: request[key] for key in ("action", "path", "frame", "box", "class_name", "request_id")}
+        if 'picture_seconds' in request:
+            payload['picture_seconds'] = request['picture_seconds']
         # Metadata stays in this process; the worker only receives source-frame input.
         self.process.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
         self.timeout.start(60000)

@@ -245,7 +245,7 @@ class TrackingInteractiveTests(unittest.TestCase):
         self.ctrl.running = self.ctrl.busy = True
         self.ctrl.last_display_time = 10.
         result = self.result()
-        with patch('tracking.tracking_controller.time.perf_counter', return_value=10.01), patch.object(self.window, 'playback_interval_sec', return_value=.04):
+        with patch('tracking.tracking_controller.time.perf_counter', return_value=10.01), patch.object(self.ctrl, 'match_interval', return_value=.04):
             self.ctrl.accept(result)
         self.assertIs(self.ctrl.pending_result, result)
         self.assertNotIn(2, self.ctrl.buffer.rows)
@@ -259,7 +259,7 @@ class TrackingInteractiveTests(unittest.TestCase):
         self.ctrl.last_display_time = 10.
         self.ctrl.rate_points.append((10., 1))
         self.ctrl.pending_result = self.result()
-        with patch('tracking.tracking_controller.time.perf_counter', return_value=10.08), patch.object(self.window, 'playback_interval_sec', return_value=.08), patch.object(self.ctrl, 'display'), patch.object(self.ctrl.worker, 'submit'):
+        with patch('tracking.tracking_controller.time.perf_counter', return_value=10.08), patch.object(self.ctrl, 'match_interval', return_value=.08), patch.object(self.ctrl, 'display'), patch.object(self.ctrl.worker, 'submit'):
             self.ctrl.tick()
         self.assertIn(2, self.ctrl.buffer.rows)
         self.assertTrue(self.panel.rate_label.text().startswith('0.50x'))
@@ -307,6 +307,7 @@ class TrackingInteractiveTests(unittest.TestCase):
     def test_curve_preview_discard_does_not_mutate_pending_rows(self):
         self.populate()
         before = copy.deepcopy(self.ctrl.buffer.rows)
+        self.panel.curve_start.setValue(1)
         self.panel.curve_end.setValue(9)
         self.ctrl.start_curve()
         self.ctrl.curve_preview.move(1, 'outgoing', (50, 100))
@@ -316,6 +317,7 @@ class TrackingInteractiveTests(unittest.TestCase):
 
     def test_curve_apply_is_one_undo_after_pending_session(self):
         self.populate()
+        self.panel.curve_start.setValue(1)
         self.panel.curve_end.setValue(9)
         self.ctrl.start_curve()
         self.ctrl.curve_preview.move(1, 'outgoing', (50, 110))
@@ -343,6 +345,7 @@ class TrackingInteractiveTests(unittest.TestCase):
         with patch.object(self.window, 'seek_frame') as seek:
             self.mouse(QEvent.Type.MouseButtonPress, 50, 60)
             seek.assert_called_once_with(4)
+        self.panel.curve_start.setValue(1)
         self.panel.curve_end.setValue(9)
         self.ctrl.start_curve()
         self.mouse(QEvent.Type.MouseButtonPress, 35, 60)

@@ -57,6 +57,7 @@ class TrackingBuffer:
     """Only Python dictionaries change on the manual input path."""
 
     def __init__(self, session, track_id, class_name, mode):
+        self.video_path = getattr(session, 'video_path', None)
         self.track_id = int(track_id)
         self.class_name = class_name.strip().lower()
         if not self.class_name:
@@ -98,6 +99,17 @@ class TrackingBuffer:
             if key in row:
                 row[key] = float("nan")
         row.update(position_source=source, **scores)
+        from video_timeline import get_video_timeline, capture_picture_refs
+        book = get_video_timeline(self.video_path)
+        if book is not None and not book.active:
+            row.pop('_picture_refs', None)
+            if source in {'curve_edit', 'curve_fill'}:
+                # These points belong to an existing annotation trajectory,
+                # whose frame membership is already ordinal.
+                row['_picture_refs'] = [(['frame'], {'ordinal': frame})]
+            else:
+                capture_picture_refs(row, book)
+            row['_picture_serial'] = self.version+1
         if bool(row.get("_bind_derived", False)) and pd.notna(row.get("_bind_derived")):
             row["_bind_modified"] = True
         self.rows[frame] = row
@@ -114,6 +126,8 @@ class TrackingBuffer:
 
     def record(self, frame, before):
         step = dict(frame=frame, before=before, after=self.snapshot(frame))
+        from video_timeline import get_video_timeline, capture_picture_refs
+        capture_picture_refs(step, get_video_timeline(self.video_path))
         self.undo_steps.append(step)
         self.redo_steps.clear()
         self.frame_steps[frame] = step
@@ -208,6 +222,33 @@ class TrackingBuffer:
         for frame in self.deleted:
             removed.extend(self.original.get(frame, []))
         return command
+
+    def remapped(self, timeline, mapper):
+        """Prepare a remapped copy without discarding local point Undo/Redo."""
+        import copy
+        from video_timeline import capture_picture_refs, resolve_picture_refs
+        result = copy.deepcopy(self)
+        rows = {}
+        for row in sorted(result.rows.values(), key=lambda r: r.get('_picture_serial', 0)):
+            capture_picture_refs(row, timeline)
+            row = resolve_picture_refs(row, mapper)
+            rows[int(row['frame'])] = row
+        result.rows = rows
+        result.deleted = {mapper(timeline.reference(f)) for f in self.deleted}
+        result.undo_steps = [resolve_picture_refs(s, mapper) for s in result.undo_steps]
+        result.redo_steps = [resolve_picture_refs(s, mapper) for s in result.redo_steps]
+        result.frame_steps = {}
+        result.revisions = {}
+        result.visible_intervals = FrameIntervals(result.original.keys() | rows.keys())
+        result.pending_intervals = FrameIntervals(rows)
+        result.changes.clear()
+        result.recovery_blocks.clear()
+        result.recovery_dirty.clear()
+        for frame in rows.keys() | result.deleted:
+            result.touch(frame)
+        result.first_frame = min(result.original.keys() | rows.keys(), default=None)
+        result.last_frame = max(result.original.keys() | rows.keys(), default=None)
+        return result
 
 
 def centered_box(x, y, width, height, image_width, image_height):

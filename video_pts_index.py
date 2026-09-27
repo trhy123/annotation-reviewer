@@ -7,6 +7,10 @@ import math
 import os
 import subprocess
 import tempfile
+import threading
+import atexit
+from concurrent.futures import Future
+from collections import OrderedDict
 from uuid import uuid4
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +18,85 @@ from typing import Iterable
 
 
 PTS_CACHE_VERSION = 3
+
+_index_jobs = OrderedDict()
+_index_jobs_lock = threading.Lock()
+_index_slots = threading.Semaphore(2)
+_probe_processes = set()
+_probe_lock = threading.Lock()
+_probe_shutdown = False
+
+
+def _stop_probes():
+    global _probe_shutdown
+    with _probe_lock:
+        _probe_shutdown = True
+        for process in tuple(_probe_processes):
+            if process.poll() is None:
+                process.kill()
+
+
+atexit.register(_stop_probes)
+
+
+def _run_probe(command, **kwargs):
+    """Keep ownership of background subprocesses through application exit."""
+    timeout = kwargs.pop('timeout', None)
+    kwargs.pop('check', None)
+    with _probe_lock:
+        if _probe_shutdown:
+            raise RuntimeError('Video indexing is shutting down')
+        process = subprocess.Popen(command, **kwargs)
+        _probe_processes.add(process)
+    try:
+        try:
+            out, error = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, out, error)
+    finally:
+        with _probe_lock:
+            _probe_processes.discard(process)
+
+
+def request_video_pts_index(video_path, *, ffprobe_path, nominal_fps, expected_frames=0, stream_index=0):
+    """Share one background scan per source revision, including across readers.
+
+    Daemon workers do not hold application shutdown hostage to a long scan.
+    Readers must explicitly choose whether to wait for the returned Future.
+    """
+    signature = _source_signature(Path(video_path), stream_index)
+    key = json.dumps(signature, sort_keys=True)
+    with _index_jobs_lock:
+        future = _index_jobs.get(key)
+        if future is not None:
+            _index_jobs.move_to_end(key)
+            return future
+        future = Future()
+        _index_jobs[key] = future
+        for old_key, old in list(_index_jobs.items()):
+            if len(_index_jobs) <= 8:
+                break
+            if old.done():
+                del _index_jobs[old_key]
+
+    def build():
+        try:
+            with _index_slots:
+                result = _load_or_build_video_pts_index(video_path, ffprobe_path=ffprobe_path,
+                    nominal_fps=nominal_fps, expected_frames=expected_frames, stream_index=stream_index)
+            future.set_result(result)
+        except Exception as exc:
+            future.set_exception(exc)
+    threading.Thread(target=build, daemon=True, name='video-frame-index').start()
+    return future
+
+
+def load_or_build_video_pts_index(video_path, *, ffprobe_path, nominal_fps, expected_frames, stream_index=0):
+    return request_video_pts_index(video_path, ffprobe_path=ffprobe_path, nominal_fps=nominal_fps,
+        expected_frames=expected_frames, stream_index=stream_index).result()
 
 
 def _hidden_subprocess_kwargs() -> dict[str, object]:
@@ -179,7 +262,46 @@ class VideoPtsIndex:
         return cls(str(video_path), pts, fps, False)
 
 
-def load_or_build_video_pts_index(
+def _packet_frame_index(path, ffprobe_path, nominal_fps, stream_index):
+    """Cheap container check. Only accept a complete, regular MP4 sample table.
+
+    Transport streams, timestamp gaps, ambiguous packets and damaged inputs
+    still require decoded-picture counting. A packet is not generally a frame.
+    """
+    if path.suffix.lower() not in {'.mp4', '.mov', '.m4v', '.mts', '.m2ts', '.ts'}:
+        return None
+    result = _run_probe([str(ffprobe_path), '-v', 'error', '-select_streams', f'v:{stream_index}',
+        '-show_entries', 'packet=pts_time,flags:stream=codec_name,nb_frames,field_order', '-of', 'json', str(path)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
+        timeout=120., check=False, **_hidden_subprocess_kwargs())
+    if result.returncode or result.stderr.strip():
+        return None
+    try:
+        payload = json.loads(result.stdout)
+        stream = payload.get('streams', [{}])[0]
+        packets = payload.get('packets', [])
+        if path.suffix.lower() not in {'.mp4', '.mov', '.m4v'}:
+            return None
+        if (stream.get('codec_name') not in {'h264', 'hevc'} or
+                stream.get('field_order') not in {'progressive', 'unknown', None} or
+                int(stream.get('nb_frames', 0)) != len(packets) or not packets):
+            return None
+        records = sorted((float(p['pts_time']), p.get('flags', '')) for p in packets)
+        raw = tuple(t for t, flags in records)
+        step = 1. / nominal_fps
+        if any(not math.isfinite(t) or 'C' in flags or 'D' in flags for t, flags in records):
+            return None
+        if any(abs(b-a-step) > max(2e-6, step*.001) for a, b in zip(raw, raw[1:])):
+            return None
+        keys = tuple(i+1 for i, (_, flags) in enumerate(records) if 'K' in flags)
+        if not keys or keys[0] != 1:
+            return None
+        return raw, keys
+    except (ValueError, TypeError, KeyError, IndexError):
+        return None
+
+
+def _load_or_build_video_pts_index(
     video_path: str | Path,
     *,
     ffprobe_path: str,
@@ -200,6 +322,24 @@ def load_or_build_video_pts_index(
     except Exception:
         pass
 
+    try:
+        packet_index = _packet_frame_index(path, ffprobe_path, nominal_fps, stream_index)
+    except (OSError, subprocess.TimeoutExpired):
+        packet_index = None
+    if packet_index is not None:
+        raw, keyframes = packet_index
+        pts = tuple(t-raw[0] for t in raw)
+        payload = {'signature': signature, 'pts': pts, 'raw_pts': raw, 'keyframes': keyframes}
+        temporary = cache_path.with_suffix(f'.{uuid4().hex}.tmp')
+        try:
+            temporary.write_text(json.dumps(payload, separators=(',', ':')), encoding='utf-8')
+            os.replace(temporary, cache_path)
+        except OSError:
+            pass
+        finally:
+            temporary.unlink(missing_ok=True)
+        return VideoPtsIndex(str(path), pts, float(nominal_fps), True, raw, keyframes)
+
     command = [
         str(ffprobe_path),
         "-v",
@@ -212,7 +352,7 @@ def load_or_build_video_pts_index(
         "json",
         str(path),
     ]
-    completed = subprocess.run(
+    completed = _run_probe(
         command,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

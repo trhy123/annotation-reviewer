@@ -36,6 +36,28 @@ def read_metadata(path):
         connection.close()
 
 
+def preview_frame(path, frame):
+    """Read one committed frame without loading the complete cache or running YOLO."""
+    connection = _connect_read(path)
+    try:
+        names = _metadata(connection).get("class_names", {})
+        rows = connection.execute(
+            "SELECT det_index,raw_track_id,class_id,confidence,x,y,w,h "
+            "FROM raw_detections WHERE frame=? ORDER BY det_index", (int(frame),)).fetchall()
+        result = []
+        for index, track_id, cls, confidence, x, y, w, h in rows:
+            name = (names.get(str(cls), names.get(cls, str(cls))) if isinstance(names, dict)
+                    else names[cls] if 0 <= cls < len(names) else str(cls))
+            result.append({"frame": int(frame), "track_id": track_id if track_id is not None else -(index + 1),
+                           "raw_track_id": track_id, "class": name, "confidence": confidence * 100,
+                           "x": x, "y": y, "w": w, "h": h,
+                           "x1": x - w / 2, "y1": y - h / 2, "x2": x + w / 2, "y2": y + h / 2,
+                           "detected": 1, "source": "raw", "_review_uid": f"raw:{frame}:{index}"})
+        return result
+    finally:
+        connection.close()
+
+
 class RawCacheWriter:
     def __init__(self, path, metadata=None, commit_frames=32):
         self.path = Path(path).resolve()

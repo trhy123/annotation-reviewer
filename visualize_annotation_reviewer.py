@@ -6,6 +6,7 @@ import os
 import queue
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -70,8 +71,14 @@ def install_native_stderr_filter() -> None:
 install_native_stderr_filter()
 
 import cv2
-from detection_settings_dialog import DetectionUIController, install_batch_controls, add_batch_caches, prepare_batch
+from detection_settings_dialog import (DetectionUIController, install_batch_controls, add_batch_caches, prepare_batch,
+    PRESETS, MAIN_PARAMETERS, SETTING_TIPS, mode_combo, protect_inputs, configure_status_area)
+from PySide6.QtWidgets import QSpinBox, QDoubleSpinBox
+from PySide6.QtWidgets import QStackedWidget
 from video_frame_reader import OrdinalVideoCapture
+from video_pts_index import request_video_pts_index
+from video_timeline import (get_video_timeline, begin_video_timeline, reconcile_session,
+                            capture_picture_refs, resolve_picture_refs, reconcile_staged_steps, remap_camera_keyframes, stamp_manual_rows, remap_manual_bundle, UnresolvedPicture)
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import QEvent, QItemSelectionModel, QObject, QPoint, QPointF, QRectF, QSize, QSizeF, Qt, QThread, QTimer, Signal, Slot, qInstallMessageHandler, QProcess, QProcessEnvironment, QSettings
@@ -187,11 +194,14 @@ from reviewer_core import (
     EditCommand,
     VIDEO_EXTENSIONS,
     V5AnnotationSession,
+    bout_identifier,
+    bout_id_matches_filename,
     bool_keep_mask,
     clean_id_text,
     contiguous_ranges,
     dataframe_uid_delta,
     display_track_id,
+    infer_bout_id_from_csv,
     parse_frame_ranges,
     ranges_to_text,
     read_boutlist,
@@ -657,7 +667,7 @@ INTEGER_BOUTLIST_FIELDS = {
 }
 
 BOUTLIST_PATH_FIELDS = {
-    "detection_csv",
+    "detection_file",
     "origin_video_file",
     "manual_track_file",
     "trk_file",
@@ -852,6 +862,24 @@ def update_boutlist_cells_preserve_text(path: Path, row_idx: int, updates: dict[
         rows = list(reader)
     if row_idx < 0 or row_idx >= len(rows):
         raise IndexError(f"boutlist row index out of range: {row_idx}")
+    if "detection_csv" in updates or "detection_file" in updates:
+        updates = dict(updates)
+        old_update = updates.pop("detection_csv", None)
+        if old_update is not None:
+            if "detection_file" in updates and updates["detection_file"] != old_update:
+                raise ValueError("Conflicting detection file updates.")
+            updates["detection_file"] = old_update
+        if "detection_csv" in fieldnames:
+            for row in rows:
+                old, new = row.get("detection_csv", ""), row.get("detection_file", "")
+                if old.strip() and new.strip() and old.strip() != new.strip():
+                    raise ValueError("Conflicting detection_file and detection_csv values in boutlist.")
+                row["detection_file"] = new if new.strip() else old
+                row.pop("detection_csv", None)
+            if "detection_file" not in fieldnames:
+                fieldnames[fieldnames.index("detection_csv")] = "detection_file"
+            else:
+                fieldnames.remove("detection_csv")
     for key in updates:
         if key not in fieldnames:
             if key == SCALE_CALIBRATION_COLUMN and "scale_px_per_cm" in fieldnames:
@@ -1283,6 +1311,16 @@ class SimpleIntEdit(QLineEdit):
         self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
 
+class OptionalFrameEdit(SimpleIntEdit):
+    """An unset trajectory endpoint stays empty after focus leaves the field."""
+    def value(self):
+        return super().value() if self.text().strip() else 0
+
+    def _normalize_text(self):
+        if self.text().strip():
+            super()._normalize_text()
+
+
 class SimpleFloatEdit(QLineEdit):
     valueChanged = Signal(float)
 
@@ -1418,7 +1456,7 @@ def open_video_capture(path: Path | str) -> cv2.VideoCapture:
         use_ffmpeg = True
     if use_ffmpeg and hasattr(cv2, "CAP_FFMPEG"):
         try:
-            cap = OrdinalVideoCapture(path_text, cv2.CAP_FFMPEG,ffmpeg=ffmpeg,ffprobe=ffprobe)
+            cap = OrdinalVideoCapture(path_text, cv2.CAP_FFMPEG,ffmpeg=ffmpeg,ffprobe=ffprobe,preview=True)
         except Exception:
             cap = None
     if cap is None or not cap.isOpened():
@@ -1427,7 +1465,7 @@ def open_video_capture(path: Path | str) -> cv2.VideoCapture:
                 cap.release()
         except Exception:
             pass
-        cap = OrdinalVideoCapture(path_text,ffmpeg=ffmpeg,ffprobe=ffprobe)
+        cap = OrdinalVideoCapture(path_text,ffmpeg=ffmpeg,ffprobe=ffprobe,preview=True)
     try:
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 3)
     except Exception:
@@ -4887,10 +4925,11 @@ class TrackingCanvasInteraction(QObject):
             color=tuple(int(np.clip(round((near[i]+ratio*(far[i]-near[i]))/step)*step,0,255)) for i in range(3))
         return QColor(*rgb),QColor(*color)
 
-    def set_hover(self, point):
-        if point == self.hover_point:
+    def set_hover(self, point, source='trail'):
+        if point == self.hover_point and source == getattr(self, 'hover_source', 'trail'):
             return
         self.hover_point=point
+        self.hover_source=source
         window=self.window
         if not hasattr(window,'_trajectory_marker'):
             window._trajectory_marker=TrajectoryTimelineMarker(window.slider)
@@ -4932,10 +4971,8 @@ class TrackingCanvasInteraction(QObject):
             ids.add(ctrl.buffer.track_id)
         return ids
 
-    def nearest_trail_point(self, pos):
+    def pickable_trail_points(self):
         window, ctrl = self.window, self.window.tracking_controller
-        if not window.trajectory_panel.pick_trail.isChecked() or not (window.trail_before_check.isChecked() or window.trail_after_check.isChecked()) or window.canvas._image is None:
-            return None
         ids = self.pick_ids('before') | self.pick_ids('after')
         key = (window._annotation_revision, tuple(sorted(ids)),
                (ctrl.buffer.token, ctrl.buffer.version) if ctrl.buffer else None)
@@ -4943,8 +4980,6 @@ class TrackingCanvasInteraction(QObject):
             batches = []
             for track_id in sorted(ids):
                 if ctrl.buffer and track_id == ctrl.buffer.track_id:
-                    if not ctrl.panel.show_trail.isChecked():
-                        continue
                     rows = ctrl.buffer.merged_rows()
                     values = np.asarray([(f, r['x'], r['y']) for f, r in rows.items()], dtype=float).reshape(-1, 3)
                 else:
@@ -4956,29 +4991,55 @@ class TrackingCanvasInteraction(QObject):
             self.pick_key = key
         points = self.pick_points
         if not len(points):
-            return None
-        matrix = self.source_transform()
-        # Vectorized picking retains original frame order, including self-crossings.
-        hom = np.column_stack((points[:, 2:4], np.ones(len(points)))) @ matrix.T
-        screen = hom[:, :2] / np.where(abs(hom[:, 2,None]) > 1e-9, hom[:, 2,None], np.nan)
-        distance = np.sum((screen - (pos.x(), pos.y())) ** 2, axis=1)
+            return points
         visible = np.zeros(len(points), dtype=bool)
         for mode in ('before', 'after'):
             if not getattr(window, 'trail_'+mode+'_check').isChecked():
                 continue
-            part = np.isfinite(distance) & np.isin(points[:,0],list(self.pick_ids(mode)))
+            part = np.all(np.isfinite(points[:, 1:]), axis=1) & np.isin(points[:,0],list(self.pick_ids(mode)))
             if not getattr(window, mode+'_trail_simple_check').isChecked():
                 part &= points[:,1] <= window.current_frame if mode == 'before' else points[:,1] >= window.current_frame
-                limit = window.trail_frame_limit(mode)
-                if limit is not None: part &= abs(points[:,1]-window.current_frame) <= limit
             visible |= part
-        distance[~visible] = np.inf
+        if not window.pick_all_check.isChecked():
+            visible &= points[:, 1] >= window.current_frame-window.pick_before_edit.value()
+            visible &= points[:, 1] <= window.current_frame+window.pick_after_edit.value()
+        return points[visible]
+
+    def nearest_trail_point(self, pos):
+        window = self.window
+        if not window.pick_trail_check.isChecked() or window.canvas._image is None:
+            return None
+        points = self.pickable_trail_points()
+        if not len(points):
+            return None
+        matrix = self.source_transform()
+        hom = np.column_stack((points[:, 2:4], np.ones(len(points)))) @ matrix.T
+        screen = hom[:, :2] / np.where(abs(hom[:, 2,None]) > 1e-9, hom[:, 2,None], np.nan)
+        distance = np.sum((screen - (pos.x(), pos.y())) ** 2, axis=1)
+        distance[~np.isfinite(distance)] = np.inf
         best = float(np.min(distance))
         if best > 12 ** 2:
             return None
         ties = np.flatnonzero(np.isclose(distance, best, atol=.01))
         index = ties[np.argmin(np.abs(points[ties, 1] - window.current_frame))]
         return tuple(points[index])
+
+    def progress_hover(self, frame):
+        window = self.window
+        point = None
+        if window.pick_progress_check.isChecked() and window.canvas._image is not None:
+            points = self.pickable_trail_points()
+            if len(points):
+                distance = abs(points[:, 1]-frame)
+                ties = np.flatnonzero(distance == distance.min())
+                active = ties[points[ties, 0] == window.active_track_id]
+                index = int(active[0] if len(active) else ties[0])
+                point = tuple(points[index])
+        self.set_hover(point, source='progress')
+
+    def progress_leave(self):
+        if getattr(self, 'hover_source', 'trail') == 'progress':
+            self.set_hover(None)
 
     def pick_trail(self, pos):
         point = self.nearest_trail_point(pos)
@@ -5358,24 +5419,6 @@ class TrackingCanvasInteraction(QObject):
                 self.window.update_tracking_controls()
                 return True
             return True
-        if self.window.trajectory_panel.pick_segment.isChecked():
-            point = self.nearest_trail_point(pos)
-            if point is not None:
-                track_id, frame = int(point[0]), int(point[1])
-                if self.segment_start is None:
-                    self.segment_start = (track_id, frame)
-                    ctrl.status(f"First endpoint: ID {track_id}, frame {frame}. Pick the second endpoint.")
-                elif track_id != self.segment_start[0]:
-                    ctrl.status("Choose the second endpoint on the same ID.")
-                elif frame != self.segment_start[1]:
-                    self.window.active_track_id = track_id
-                    self.window.selected_track_ids.add(track_id)
-                    start, end = sorted((frame, self.segment_start[1]))
-                    ctrl.panel.curve_start.setValue(start); ctrl.panel.curve_end.setValue(end)
-                    self.segment_start = None
-                    self.window.trajectory_panel.pick_segment.setChecked(False)
-                    ctrl.status(f"Segment {start}-{end} selected. Preview to edit.")
-            return True
         modifiers = event.modifiers()
         if modifiers & Qt.KeyboardModifier.ControlModifier:
             return False
@@ -5482,7 +5525,7 @@ class TrackingCanvasInteraction(QObject):
                     painter.setPen(QPen(QColor(255, 215, 0), 1, Qt.PenStyle.DashLine))
                     self.paint_box(painter, search, handles=ctrl.panel.edit_search.isChecked() and not ctrl.running)
         finally:
-            if self.hover_point is not None and ctrl.panel.pick_trail.isChecked() and (self.window.trail_before_check.isChecked() or self.window.trail_after_check.isChecked()):
+            if self.hover_point is not None and (self.window.pick_progress_check.isChecked() if getattr(self, 'hover_source', 'trail') == 'progress' else ctrl.panel.pick_trail.isChecked()) and (self.window.trail_before_check.isChecked() or self.window.trail_after_check.isChecked()):
                 track_id, frame, x, y = self.hover_point
                 ring, text_color = self.hover_colors()
                 painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -5956,6 +5999,7 @@ class CsvSaveWorker(QObject):
         info_events_text: str,
         scale_calibration_text: str,
         camera_payload: dict[str, Any],
+        frame_range: tuple[int, int] | None = None,
     ):
         super().__init__()
         self.session_snapshot = session_snapshot
@@ -5965,12 +6009,21 @@ class CsvSaveWorker(QObject):
         self.info_events_text = str(info_events_text)
         self.scale_calibration_text = str(scale_calibration_text)
         self.camera_payload = dict(camera_payload)
+        self.frame_range = frame_range
 
     def apply_export_only_columns(self) -> None:
         """Build large CSV-only columns on the save thread."""
         # MainWindow already froze this dataframe before starting the thread.
         # Do not make a second full copy before the export-only transforms.
         out = self.session_snapshot.working_df
+        if self.frame_range is not None:
+            start, end = self.frame_range
+            if start > end:
+                raise ValueError("Start must not be after End.")
+            frames = pd.to_numeric(out["frame"], errors="coerce")
+            out = out.loc[frames.between(start, end)].copy()
+            if out.empty:
+                raise ValueError("There are no annotations between Start and End. Nothing was exported.")
         # The compact info_points payload fully replaces the old metadata
         # column.  Drop it even when it was present in the source CSV.
         if OBSOLETE_REVIEWER_METADATA_COLUMN in out.columns:
@@ -6594,6 +6647,8 @@ class BatchDetectionDialog(QDialog):
         self.active_processes: dict[QProcess, int] = {}
         self.current_index = -1
         self.next_index = 0
+        self.queue_order: list[int] = []
+        self._dispatching = False
         self.paths: list[str] = []
         self.jobs: list[dict[str, Any]] = []
         self.completed_indices: set[int] = set()
@@ -6604,8 +6659,8 @@ class BatchDetectionDialog(QDialog):
         self.summary_timer.timeout.connect(self.update_batch_summary)
         layout = QVBoxLayout(self)
         self.table = DropVideoTableWidget()
-        self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(["Progress", "Frames", "Video", "Output"])
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels(["Progress", "Frames", "Video", "Output", "Order"])
         configure_table_headers(self.table)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
@@ -6620,12 +6675,15 @@ class BatchDetectionDialog(QDialog):
         self.table.setColumnWidth(1, 75)
         self.table.setColumnWidth(2, 750)
         self.table.setColumnWidth(3, 750)
+        self.table.setColumnWidth(4, 55)
+        self.table.horizontalHeader().moveSection(4, 0)
         self.table.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
         self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
         self.table.setWordWrap(False)
         self.table.setItemDelegate(ClipNoEllipsisDelegate(self.table))
         self.table.verticalHeader().setDefaultSectionSize(26)
         self.main.register_table_widget(self.table, "batch_detection")
+        self.table.horizontalHeader().moveSection(self.table.horizontalHeader().visualIndex(4), 0)
         copy_action = QAction("Copy", self)
         copy_action.setShortcut(QKeySequence("Ctrl+C"))
         copy_action.triggered.connect(self.copy_selected_cells)
@@ -6633,13 +6691,16 @@ class BatchDetectionDialog(QDialog):
         layout.addWidget(self.table, 1)
         row = QHBoxLayout()
         self.add_btn = QPushButton("Add videos")
-        self.clear_btn = QPushButton("Clear")
+        self.clear_btn = QPushButton("Remove")
         self.out_dir_edit = QLineEdit(str(resolve_config_path(self.main.settings.value("detection/output_dir", DEFAULT_DETECTION_OUTPUT_CONFIG), DETECTION_RESULTS_DIR)))
         self.browse_btn = QPushButton("Choose")
         self.start_btn = QPushButton("Start processing")
+        self.delay_btn = QPushButton("Delay")
+        self.pause_btn = QPushButton("Pause")
         self.stop_btn = QPushButton("Stop")
         self.parallel_spin = SimpleIntEdit()
         self.parallel_spin.setRange(1, 64)
+        self.parallel_spin.setFixedWidth(42)
         self.parallel_spin.setValue(max(1, safe_int(self.main.settings.value("detection/parallel_jobs", "2"), 2) or 2))
         self.auto_parallel_check = QCheckBox("Auto")
         self.auto_parallel_check.setChecked(str(self.main.settings.value("detection/auto_parallel_jobs", "0")).lower() not in {"0", "false", "no"})
@@ -6651,6 +6712,19 @@ class BatchDetectionDialog(QDialog):
         self.browse_btn.clicked.connect(self.choose_output_dir)
         self.start_btn.clicked.connect(self.start_batch)
         self.stop_btn.clicked.connect(self.stop_current)
+        self.pause_btn.clicked.connect(self.pause_current)
+        self.delay_btn.clicked.connect(self.delay_selected)
+        self.table.itemSelectionChanged.connect(self.update_queue_controls)
+        remove_action = QAction("Remove selected tasks", self.table)
+        remove_action.setShortcut(QKeySequence("Delete"))
+        remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        remove_action.triggered.connect(self.clear_jobs)
+        self.table.addAction(remove_action)
+        self.clear_btn.setToolTip("Remove selected tasks only. Running tasks stop first; output files are never deleted. Delete has the same effect.")
+        self.delay_btn.setToolTip("Move selected queued tasks to the end. Running and completed tasks are unchanged.")
+        self.start_btn.setToolTip("Start/resume selected tasks, or all tasks if nothing is selected. Selected queued tasks move to the front. New launches use the current Detection settings.")
+        self.pause_btn.setToolTip("Pause selected tasks, or all if nothing is selected. Paused workers keep their process/GPU slot; Start resumes them.")
+        self.stop_btn.setToolTip("Stop selected tasks, or all if nothing is selected. Restarting a stopped task creates a new run from frame 1.")
         self.same_folder_check.toggled.connect(self.sync_output_controls)
         self.parallel_spin.valueChanged.connect(lambda v: self.main.settings.setValue("detection/parallel_jobs", int(v)))
         self.auto_parallel_check.toggled.connect(self.handle_auto_parallel_changed)
@@ -6664,7 +6738,9 @@ class BatchDetectionDialog(QDialog):
         row.addWidget(QLabel("Jobs"))
         row.addWidget(self.parallel_spin)
         row.addWidget(self.auto_parallel_check)
+        row.addWidget(self.delay_btn)
         row.addWidget(self.start_btn)
+        row.addWidget(self.pause_btn)
         row.addWidget(self.stop_btn)
         layout.addLayout(row)
         self.progress = QProgressBar()
@@ -6683,12 +6759,10 @@ class BatchDetectionDialog(QDialog):
         self.add_video_paths(paths)
 
     def add_video_paths(self, paths: list[str]) -> None:
-        if self.active_processes:
-            return
         if self.mode_combo.currentData() == "replay":
             add_batch_caches(self, paths)
             return
-        existing = {str(Path(job.get("video", "")).resolve()).lower() for job in self.jobs if job.get("video")}
+        existing = {str(Path(job.get("video", "")).resolve()).lower() for job in self.jobs if job.get("video") and not job.get("removed")}
         for path in paths:
             if Path(path).suffix.lower() in VIDEO_EXTENSIONS:
                 key = str(Path(path).resolve()).lower()
@@ -6732,14 +6806,90 @@ class BatchDetectionDialog(QDialog):
             pass
         return 0
 
-    def clear_jobs(self) -> None:
-        if self.active_processes:
-            QMessageBox.information(self, "Batch running", "Stop the current batch before clearing the table.")
+    def selected_job_indices(self):
+        return sorted({int(self.table.item(index.row(), 0).data(TABLE_SOURCE_ROW_ROLE))
+                       for index in self.table.selectionModel().selectedRows()
+                       if self.table.item(index.row(), 0) is not None})
+
+    def sync_queue(self):
+        active = set(self.active_processes.values())
+        queued = {i for i, job in enumerate(self.jobs) if not job.get("removed")
+                  and i not in active and job.get("status", "pending") in {"pending", "paused"}}
+        self.queue_order = [i for i in self.queue_order if i in queued]
+        self.queue_order.extend(i for i in sorted(queued) if i not in self.queue_order)
+        self.paths = [str(job.get("video", "")) for job in self.jobs]
+
+    def order_text(self, index):
+        if index in self.active_processes.values():
+            return "0"
+        return str(self.queue_order.index(index) + 1) if index in self.queue_order else ""
+
+    def update_queue_controls(self):
+        selected = self.selected_job_indices()
+        targets = selected or [i for i, j in enumerate(self.jobs) if not j.get("removed")]
+        self.clear_btn.setEnabled(bool(selected))
+        self.delay_btn.setEnabled(bool(selected))
+        self.start_btn.setEnabled(any(self.jobs[i].get("status") not in {"running", "starting", "pausing", "stopping", "removing"} for i in targets))
+        actionable = any(self.jobs[i].get("status", "pending") in {"pending", "paused", "pausing", "starting", "running"} for i in targets)
+        self.stop_btn.setEnabled(actionable)
+        self.pause_btn.setEnabled(actionable)
+
+    def send_control(self, proc, command):
+        control = proc.property("control_file")
+        if not control:
+            return False
+        try:
+            Path(str(control)).write_text(command, encoding="utf-8")
+            index = self.active_processes.get(proc)
+            if index is not None:
+                self.jobs[index]["control_requested"] = command
+            return True
+        except OSError as exc:
+            QMessageBox.warning(self, "Task control failed", str(exc))
+            return False
+
+    def request_stop(self, proc, index, *, remove=False):
+        if not self.send_control(proc, "stop"):
             return
-        self.jobs.clear()
-        self.paths.clear()
-        self.completed_indices.clear()
-        self.next_index = 0
+        remove = remove or self.jobs[index].get("remove_requested", False)
+        self.jobs[index]["remove_requested"] = remove
+        self.jobs[index]["status"] = "removing" if remove else "stopping"
+        # Capture these exact processes; later launches must never be killed by an old timer.
+        def force(kill=False):
+            if proc in self.active_processes and proc.state() != QProcess.ProcessState.NotRunning:
+                proc.kill() if kill else proc.terminate()
+        QTimer.singleShot(10000, force)
+        QTimer.singleShot(30000, lambda: force(True))
+
+    def clear_jobs(self) -> None:
+        selected = self.selected_job_indices()
+        for index in selected:
+            proc = next((p for p, i in self.active_processes.items() if i == index), None)
+            if proc is not None:
+                self.request_stop(proc, index, remove=True)
+            else:
+                self.jobs[index]["removed"] = True
+        self.refresh_table()
+
+    def delay_selected(self):
+        self.sync_queue()
+        selected = set(self.selected_job_indices())
+        tail = [i for i in self.queue_order if i in selected]
+        self.queue_order = [i for i in self.queue_order if i not in selected] + tail
+        self.refresh_table()
+
+    def pause_current(self):
+        selected = self.selected_job_indices()
+        targets = set(selected or [i for i, j in enumerate(self.jobs) if not j.get("removed")])
+        if not selected:
+            self.stop_requested = True
+        for proc, index in list(self.active_processes.items()):
+            if index in targets and self.jobs[index].get("status") not in {"stopping", "removing", "done"}:
+                if self.send_control(proc, "pause"):
+                    self.jobs[index]["status"] = "pausing"
+        for index in targets - set(self.active_processes.values()):
+            if self.jobs[index].get("status", "pending") == "pending":
+                self.jobs[index]["status"] = "paused"
         self.refresh_table()
 
     def sync_output_controls(self) -> None:
@@ -6759,22 +6909,24 @@ class BatchDetectionDialog(QDialog):
             self.main.settings.sync()
 
     def refresh_table(self) -> None:
+        selected = set(self.selected_job_indices())
+        self.sync_queue()
+        self.table.blockSignals(True)
         self.table.setRowCount(0)
-        self.table.setRowCount(len(self.jobs))
-        for row, job in enumerate(self.jobs):
-            progress = self.job_progress_text(job)
-            frames = self.job_frames_text(job)
-            values = [progress, frames, str(job.get("video", "")), str(job.get("output", ""))]
-            for col, value in enumerate(values):
-                item = self.table.item(row, col)
-                if item is None:
-                    item = QTableWidgetItem()
-                    self.table.setItem(row, col, item)
-                item.setText(value)
+        visible = [(i, j) for i, j in enumerate(self.jobs) if not j.get("removed")]
+        self.table.setRowCount(len(visible))
+        for row, (index, job) in enumerate(visible):
+            values = [self.job_progress_text(job), self.job_frames_text(job), str(job.get("video", "")), str(job.get("output", "")), self.order_text(index)]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
                 item.setToolTip(value)
-                item.setData(TABLE_SOURCE_ROW_ROLE, int(row))
-                apply_table_item_alignment(item, self.table.horizontalHeaderItem(col).text() if self.table.horizontalHeaderItem(col) else "")
+                item.setData(TABLE_SOURCE_ROW_ROLE, index)
+                self.table.setItem(row, column, item)
+            if index in selected:
+                self.table.selectionModel().select(self.table.model().index(row, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+        self.table.blockSignals(False)
         schedule_configured_table_sort(self.table)
+        self.update_queue_controls()
 
     def update_job_row(self, idx: int) -> None:
         if idx < 0 or idx >= len(self.jobs):
@@ -6791,6 +6943,7 @@ class BatchDetectionDialog(QDialog):
             self.job_frames_text(job),
             str(job.get("video", "")),
             str(job.get("output", "")),
+            self.order_text(idx),
         ]
         for col, value in enumerate(values):
             item = self.table.item(visual_row, col)
@@ -6816,7 +6969,8 @@ class BatchDetectionDialog(QDialog):
         frame = safe_int(job.get("frame"), 0) or 0
         total = safe_int(job.get("total"), 0) or 0
         if total > 0:
-            return f"{int(max(0, min(100, frame * 100 / total)))}%"
+            percent = f"{int(max(0, min(100, frame * 100 / total)))}%"
+            return percent if status == "running" else f"{status} {percent}"
         return status
 
     def job_frames_text(self, job: dict[str, Any]) -> str:
@@ -6825,27 +6979,31 @@ class BatchDetectionDialog(QDialog):
         return (f"{frame}/{total}" if total > 0 else str(frame)) + (" (cached prefix)" if job.get("cached_prefix") else "")
 
     def start_batch(self) -> None:
-        if not prepare_batch(self):
+        selected = self.selected_job_indices()
+        targets = selected or [i for i, j in enumerate(self.jobs) if not j.get("removed") and j.get("status") != "done"]
+        if not targets and not selected:
+            targets = [i for i, j in enumerate(self.jobs) if not j.get("removed")]
+        if not targets:
             return
-        self.paths = [str(job.get("video", "")) for job in self.jobs]
-        if not self.paths:
-            QMessageBox.information(self, "No videos", "Add or drop one or more videos first.")
+        launches = [i for i in targets if i not in self.active_processes.values()]
+        if not prepare_batch(self, launches):
             return
-        self.current_index = -1
-        self.next_index = 0
-        self.completed_indices.clear()
-        self.active_processes.clear()
+        for proc, index in list(self.active_processes.items()):
+            if index in targets and self.jobs[index].get("status") in {"paused", "pausing"}:
+                if self.send_control(proc, "run"):
+                    self.jobs[index]["status"] = "running"
+        for index in launches:
+            job = self.jobs[index]
+            if job.get("status") != "pending":
+                job.update(status="pending", frame=0, done=False, remove_requested=False)
+            self.completed_indices.discard(index)
+        self.sync_queue()
+        if selected:
+            front = [i for i in self.queue_order if i in targets]
+            self.queue_order = front + [i for i in self.queue_order if i not in front]
         self.stop_requested = False
-        self.started_at = time.perf_counter()
-        for job in self.jobs:
-            job["status"] = "pending"
-            job["frame"] = 0
-            job["output"] = ""
-            job["done"] = False
-        self.start_btn.setEnabled(False)
-        self.stop_btn.setEnabled(True)
-        self.add_btn.setEnabled(False)
-        self.clear_btn.setEnabled(False)
+        if not self.started_at:
+            self.started_at = time.perf_counter()
         self.summary_timer.start()
         self.refresh_table()
         self.start_more()
@@ -6920,36 +7078,31 @@ class BatchDetectionDialog(QDialog):
         return Path(self.out_dir_edit.text())
 
     def start_more(self) -> None:
-        if self.stop_requested:
+        if self.stop_requested or self._dispatching:
             return
-        while self.next_index < len(self.paths) and len(self.active_processes) < self.max_parallel_jobs():
-            idx = self.next_index
-            self.next_index += 1
-            self.current_index = idx
-            self.jobs[idx]["status"] = "starting"
-            self.update_job_row(idx)
-            proc = self.main.start_detection_process(
-                Path(self.paths[idx]),
-                self.output_dir_for_job(self.paths[idx]),
-                batch_dialog=self,
-            )
-            if proc is not None:
-                proc.setProperty("batch_index", idx)
-                self.active_processes[proc] = idx
-            else:
-                self.jobs[idx]["status"] = "stopped"
-                self.jobs[idx]["output"] = "Detection was not started."
-                self.completed_indices.add(idx)
-                self.stop_requested = True
-                self.update_job_row(idx)
-                break
-        if len(self.completed_indices) >= len(self.paths):
-            self.progress.setValue(100)
-            self.start_btn.setEnabled(True)
-            self.stop_btn.setEnabled(False)
-            self.add_btn.setEnabled(True)
-            self.clear_btn.setEnabled(True)
-            self.summary_timer.stop()
+        self._dispatching = True
+        try:
+            self.sync_queue()
+            while len(self.active_processes) < self.max_parallel_jobs():
+                index = next((i for i in self.queue_order if self.jobs[i].get("status", "pending") == "pending"), None)
+                if index is None:
+                    break
+                self.queue_order.remove(index)
+                self.current_index = index
+                job = self.jobs[index]
+                if not prepare_batch(self, [index]):
+                    job["status"] = "error"
+                    continue
+                job["status"] = "starting"
+                proc = self.main.start_detection_process(Path(job["video"]), self.output_dir_for_job(job["video"]), batch_dialog=self)
+                if proc is not None:
+                    proc.setProperty("batch_index", index)
+                    self.active_processes[proc] = index
+                else:
+                    job.update(status="error", output="Detection was not started.")
+            self.refresh_table()
+        finally:
+            self._dispatching = False
         self.update_batch_summary()
 
     def handle_worker_event(self, payload: dict[str, Any], proc: QProcess | None = None) -> None:
@@ -6972,9 +7125,14 @@ class BatchDetectionDialog(QDialog):
         if event == "progress":
             frame = safe_int(payload.get("frame"), 0) or 0
             total = safe_int(payload.get("total"), 1) or 1
-            job["status"] = "running"
+            if job.get("status") not in {"pausing", "paused", "stopping", "removing"}:
+                job["status"] = "running"
             job["frame"] = frame
             job["total"] = max(total, safe_int(job.get("total"), 0) or 0)
+            self.update_job_row(idx)
+        elif event == "paused":
+            if job.get("status") not in {"stopping", "removing"} and job.get("control_requested") != "run":
+                job["status"] = "paused"
             self.update_job_row(idx)
         elif event == "done":
             job["status"] = "done"
@@ -6996,73 +7154,266 @@ class BatchDetectionDialog(QDialog):
         self.update_batch_summary()
 
     def update_batch_summary(self) -> None:
-        total_frames = sum(max(0, safe_int(job.get("total"), 0) or 0) for job in self.jobs)
-        done_frames = 0
-        for idx, job in enumerate(self.jobs):
-            if idx in self.completed_indices or str(job.get("status")) == "done":
-                done_frames += max(0, safe_int(job.get("total"), 0) or 0)
-            else:
-                done_frames += max(0, min(safe_int(job.get("frame"), 0) or 0, safe_int(job.get("total"), 0) or 0))
-        percent = int(done_frames * 100 / max(1, total_frames)) if total_frames > 0 else 0
-        self.progress.setValue(max(0, min(100, percent)))
-        elapsed = time.perf_counter() - self.started_at if self.started_at > 0 else 0.0
-        done_jobs = len(self.completed_indices)
-        running = len(self.active_processes)
-        backend = "/".join(sorted({job["backend"] for job in self.jobs if job.get("backend")}))
-        self.setWindowTitle(f"Batch detection ({backend or 'ready'}) - {done_jobs}/{len(self.jobs)} items - {percent}% - {elapsed/60:.1f} min - {running} running")
-        if self.started_at > 0 and not self.stop_requested and self.next_index < len(self.paths) and running < self.max_parallel_jobs():
+        visible = [job for job in self.jobs if not job.get("removed")]
+        total = sum(max(0, int(job.get("total", 0))) for job in visible)
+        processed = sum(max(0, min(int(job.get("frame", 0)), int(job.get("total", 0)))) for job in visible)
+        percent = int(processed * 100 / max(1, total))
+        self.progress.setValue(percent)
+        elapsed = time.perf_counter() - self.started_at if self.started_at else 0
+        done = sum(job.get("status") == "done" for job in visible)
+        backend = "/".join(sorted({job["backend"] for job in visible if job.get("backend")}))
+        self.setWindowTitle(f"Batch detection ({backend or 'ready'}) - {done}/{len(visible)} items - {percent}% - {elapsed/60:.1f} min - {len(self.active_processes)} active")
+        self.sync_queue()
+        self.update_queue_controls()
+        pending = any(self.jobs[i].get("status", "pending") == "pending" for i in self.queue_order)
+        if self.started_at and not self.stop_requested and pending and len(self.active_processes) < self.max_parallel_jobs():
             QTimer.singleShot(0, self.start_more)
+        if not self.active_processes and not pending:
+            self.summary_timer.stop()
 
     def process_finished(self, proc: QProcess, worker_done: bool) -> None:
-        idx = self.active_processes.pop(proc, safe_int(proc.property("batch_index"), -1))
-        if idx is not None and idx >= 0 and idx < len(self.jobs):
-            if idx not in self.completed_indices:
-                self.completed_indices.add(idx)
-            if worker_done and self.jobs[idx].get("status") not in {"done"}:
-                self.jobs[idx]["status"] = "done"
-            elif not worker_done and self.jobs[idx].get("status") not in {"error", "stopped", "done"}:
-                self.jobs[idx]["status"] = "stopped" if self.stop_requested else "error"
-            self.update_job_row(idx)
-        if not self.stop_requested:
-            self.start_more()
-        elif not self.active_processes:
-            self.start_btn.setEnabled(True)
-            self.stop_btn.setEnabled(False)
-            self.add_btn.setEnabled(True)
-            self.clear_btn.setEnabled(True)
-            self.summary_timer.stop()
+        index = self.active_processes.pop(proc, None)
+        if index is None:
+            return
+        job = self.jobs[index]
+        if job.get("remove_requested"):
+            job["removed"] = True
+        elif worker_done or job.get("status") == "done":
+            job["status"] = "done"
+        elif job.get("status") != "error":
+            job["status"] = "stopped"
+        self.completed_indices.add(index)
+        self.refresh_table()
+        self.start_more()
         self.update_batch_summary()
 
     def stop_current(self) -> None:
-        self.stop_requested = True
-        self.stop_btn.setEnabled(False)
-        for proc in list(self.active_processes.keys()):
+        selected = self.selected_job_indices()
+        targets = set(selected or [i for i, j in enumerate(self.jobs) if not j.get("removed")])
+        if not selected:
+            self.stop_requested = True
+        for proc, index in list(self.active_processes.items()):
+            if index in targets:
+                self.request_stop(proc, index)
+        for index in targets - set(self.active_processes.values()):
+            if self.jobs[index].get("status", "pending") in {"pending", "paused"}:
+                self.jobs[index]["status"] = "stopped"
+        self.refresh_table()
+
+
+class DetectionSettingsDialog(QDialog):
+    def __init__(self, controller):
+        super().__init__(controller.main)
+        self.controller = controller
+        self.setWindowTitle("Replayable postprocess settings")
+        self.resize(570, 660)
+        layout = QVBoxLayout(self)
+        explanation = QLabel("These switches and parameters can be replayed from the raw cache.\n"
+                             "Model, device, pipeline and inference batch settings require a new raw run.\n"
+                             "Preview current endpoint → wait for Done → Load result… to inspect boxes and tracks.")
+        explanation.setWordWrap(True)
+        layout.addWidget(explanation)
+        self.raw_preview_check = QCheckBox("Show raw cache preview (read-only)")
+        self.raw_preview_check.setChecked(bool(getattr(controller.main, "_raw_preview_cache", None)))
+        self.raw_preview_check.setToolTip("Display upstream boxes without changing reviewed annotations. Uncheck to hide the raw overlay.")
+        self.raw_preview_check.toggled.connect(self.toggle_raw_preview)
+        layout.addWidget(self.raw_preview_check)
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Preset"))
+        self.preset_combo = _QtQComboBox()
+        self.preset_combo.setToolTip('Select a postprocessing preset. Effective settings are saved in settings.ini and restored on restart.')
+        for label, value in PRESETS:
+            self.preset_combo.addItem(label, value)
+        row.addWidget(self.preset_combo, 1)
+        self.reset_btn = QPushButton("Reset")
+        self.reset_btn.setToolTip('Reset all modules and parameters to the selected preset and remember the settings.')
+        self.reset_btn.clicked.connect(self.reset_preset)
+        row.addWidget(self.reset_btn)
+        self.load_preset_btn = QPushButton("Load preset…")
+        self.load_preset_btn.setToolTip('Load saved postprocessing settings from JSON and remember them for subsequent runs.')
+        self.load_preset_btn.clicked.connect(self.load_preset)
+        row.addWidget(self.load_preset_btn)
+        layout.addLayout(row)
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        layout.addWidget(self.scroll, 1)
+        self.info = QLabel("Preview reprocesses frame 1 through the current frame, including video decoding. It is not an instant local preview. Results load only on request.")
+        self.info.setWordWrap(True)
+        layout.addWidget(self.info)
+        actions = QHBoxLayout()
+        self.preview_btn = QPushButton("Preview current endpoint")
+        self.preview_btn.setToolTip('Replay committed raw frames from frame 1 to the current frame without YOLO. Does not replace reviewed annotations.')
+        self.apply_btn = QPushButton("Apply Full")
+        self.apply_btn.setToolTip('Replay all committed cache frames into a new CSV. Interrupted caches contain only their committed prefix.')
+        self.save_btn = QPushButton("Save As…")
+        self.save_btn.setToolTip("Save the effective postprocess settings as JSON.")
+        self.load_btn = QPushButton("Load result…")
+        self.load_btn.setToolTip('Load results into the review session to select, edit and export them. Existing disk files remain unchanged.')
+        self.stop_btn = QPushButton("Stop replay")
+        self.stop_btn.setToolTip('Stop this replay without stopping a separate raw inference task.')
+        self.preview_btn.clicked.connect(lambda: self.run_replay(True))
+        self.apply_btn.clicked.connect(lambda: self.run_replay(False))
+        self.save_btn.clicked.connect(self.save_as)
+        self.load_btn.clicked.connect(controller.load_result)
+        self.stop_btn.clicked.connect(controller.stop_replay)
+        for button in (self.preview_btn, self.apply_btn, self.stop_btn):
+            actions.addWidget(button)
+        layout.addLayout(actions)
+        footer = QHBoxLayout()
+        footer.addWidget(self.save_btn)
+        footer.addWidget(self.load_btn)
+        close = QPushButton("Use settings / Close")
+        close.setToolTip('Save valid settings and close. Active tasks keep the configuration with which they started.')
+        close.clicked.connect(self.use_settings)
+        footer.addWidget(close)
+        layout.addLayout(footer)
+        config = controller.effective_config()
+        self.preset_combo.setCurrentIndex(max(0, self.preset_combo.findData(config["preset"].replace("-", "_"))))
+        self.populate(config)
+        self.preset_combo.currentIndexChanged.connect(self.reset_preset)
+        protect_inputs(self)
+        self.refresh_state()
+
+    def toggle_raw_preview(self, checked):
+        main = self.controller.main
+        if checked and self.controller.raw_cache:
+            from detection_settings_dialog import cache_metadata
             try:
-                control_path = Path(str(proc.property("control_file") or ""))
-                if control_path.exists():
-                    control_path.write_text("stop", encoding="utf-8")
-            except Exception:
-                pass
+                main.preview_raw_cache(self.controller.raw_cache, cache_metadata(self.controller.raw_cache))
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                QMessageBox.warning(self, "Raw preview unavailable", str(exc))
+        else:
+            main._raw_preview_cache = None
+            main.show_frame(main.current_frame, update_panels=True)
 
-        def terminate_running() -> None:
-            for proc in list(self.active_processes.keys()):
-                if proc.state() != QProcess.ProcessState.NotRunning:
-                    try:
-                        proc.terminate()
-                    except Exception:
-                        pass
+    def populate(self, config):
+        self.base_config = copy.deepcopy(config)
+        self.editors = {}
+        content = QWidget()
+        form = QFormLayout(content)
 
-        def kill_running() -> None:
-            for proc in list(self.active_processes.keys()):
-                if proc.state() != QProcess.ProcessState.NotRunning:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
+        def add_fields(values, prefix):
+            for key, value in values.items():
+                path = (*prefix, key)
+                if isinstance(value, dict):
+                    add_fields(value, path)
+                    continue
+                label = " / ".join(path[1:]).replace("_", " ")
+                if isinstance(value, bool):
+                    editor = QCheckBox()
+                    editor.setChecked(value)
+                elif isinstance(value, int) and not key.endswith(("_SECONDS", "_FACTOR")):
+                    editor = QSpinBox()
+                    editor.setRange(-2147483647, 2147483647)
+                    editor.setValue(value)
+                elif isinstance(value, (int, float)):
+                    editor = QDoubleSpinBox()
+                    editor.setDecimals(6)
+                    editor.setRange(-1e12, 1e12)
+                    editor.setValue(value)
+                else:
+                    editor = QLineEdit(json.dumps(value, ensure_ascii=False))
+                    editor.setToolTip("JSON value")
+                editor.setObjectName(".".join(path))
+                editor.setToolTip(SETTING_TIPS.get(key, 'Replayable postprocessing parameter; does not change upstream YOLO output.'))
+                self.editors[path] = editor
+                form.addRow(label, editor)
 
-        QTimer.singleShot(2000, terminate_running)
-        QTimer.singleShot(6000, kill_running)
-        self.stop_btn.setEnabled(False)
+        for section in ("modules", "parameters"):
+            form.addRow(QLabel(section.title()))
+            values = config[section]
+            if section == "parameters":
+                values = {key: values[key] for key in MAIN_PARAMETERS if key in values}
+            add_fields(values, (section,))
+        self.scroll.setWidget(content)
+        protect_inputs(content)
+        for editor in self.editors.values():
+            signal = (editor.toggled if isinstance(editor, QCheckBox) else
+                      editor.valueChanged if isinstance(editor, (QSpinBox, QDoubleSpinBox)) else editor.editingFinished)
+            signal.connect(self.persist_edits)
+
+    def persist_edits(self, *_):
+        try:
+            self.controller.set_config(self.effective_config())
+        except (ValueError, TypeError, KeyError):
+            pass  # Incomplete edits never replace the last valid saved settings.
+
+    def effective_config(self):
+        from detection_config import load_config
+
+        config = copy.deepcopy(self.base_config)
+        for path, editor in self.editors.items():
+            target = config
+            for key in path[:-1]:
+                target = target[key]
+            if isinstance(editor, QCheckBox):
+                value = editor.isChecked()
+            elif isinstance(editor, (QSpinBox, QDoubleSpinBox)):
+                value = editor.value()
+            else:
+                value = json.loads(editor.text())
+            target[path[-1]] = value
+        return load_config(preset=self.preset_combo.currentData(), overrides=config)
+
+    def reset_preset(self, *_):
+        from detection_config import load_config
+
+        self.populate(load_config(preset=self.preset_combo.currentData()))
+        self.persist_edits()
+
+    def use_settings(self):
+        try:
+            self.controller.set_config(self.effective_config())
+        except (ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Invalid detection settings", str(exc))
+            return
+        self.accept()
+
+    def run_replay(self, preview):
+        try:
+            self.controller.set_config(self.effective_config())
+        except (ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Invalid detection settings", str(exc))
+            return
+        self.controller.start_replay(preview=preview)
+        self.refresh_state()
+
+    def save_as(self):
+        try:
+            config = self.effective_config()
+            path, _ = QFileDialog.getSaveFileName(self, "Save effective detection settings", "detection-config.json", "JSON (*.json)")
+            if path:
+                Path(path).write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Save settings failed", str(exc))
+
+    def load_preset(self):
+        from detection_config import load_config
+
+        path, _ = QFileDialog.getOpenFileName(self, "Load detection settings", "", "JSON (*.json)")
+        if not path:
+            return
+        try:
+            values = json.loads(Path(path).read_text(encoding="utf-8"))
+            config = load_config(values["preset"], overrides=values)
+            self.preset_combo.setCurrentIndex(self.preset_combo.findData(config["preset"]))
+            self.populate(config)
+            self.persist_edits()
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Invalid detection settings", str(exc))
+
+    def refresh_state(self):
+        available = bool(self.controller.raw_cache)
+        running = self.controller.replay_process is not None
+        self.raw_preview_check.setEnabled(available)
+        self.preview_btn.setEnabled(available and not running)
+        self.apply_btn.setEnabled(available and not running)
+        self.stop_btn.setEnabled(running)
+        self.load_btn.setEnabled(self.controller.result_path is not None and not running)
+        self.info.setText(self.controller.detail or "Choose a raw cache to preview or apply postprocessing. Results load only on request.")
+
+
+
 
 
 class MainWindow(QMainWindow):
@@ -7090,6 +7441,9 @@ class MainWindow(QMainWindow):
         self.frame_cache: OrderedDict[int, np.ndarray] = OrderedDict()
         self.frame_cache_limit = 8
         self.pending_bout_metadata: dict[str, Any] | None = None
+        self.selected_boutlist_path: Path | None = None
+        self.selected_boutlist_row_index: int | None = None
+        self.selected_boutlist_row_snapshot: dict[str, str] | None = None
         ensure_settings_ini()
         self.settings = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
         # Migrate runtime-directory settings back to their portable textual form.
@@ -7222,6 +7576,7 @@ class MainWindow(QMainWindow):
         self._match_binding_field_context: dict[str, Any] | None = None
         self._binding_table_action_requests: list[dict[str, Any]] = []
         self._binding_table_action_source_active = False
+        self._continuous_change_track_id = None
         self._continuous_change_commands: list[EditCommand] = []
         self._continuous_steps = []
         self._continuous_redo_steps = []
@@ -7409,10 +7764,6 @@ class MainWindow(QMainWindow):
         self.video_pts_future_generation = 0
         self.video_pts_future: Future[VideoPtsIndex] | None = None
         self.video_pts_build_started_at = 0.0
-        self.video_pts_executor = ThreadPoolExecutor(
-            max_workers=1,
-            thread_name_prefix="video-pts",
-        )
         self.video_pts_poll_timer = QTimer(self)
         self.video_pts_poll_timer.setInterval(80)
         self.video_pts_poll_timer.timeout.connect(self.poll_video_pts_index)
@@ -8178,7 +8529,7 @@ class MainWindow(QMainWindow):
                 )
             )
         dynamic_items.extend(
-            copy.deepcopy(self.temporary_detection_rows_by_frame.get(frame_i, []))
+            copy.deepcopy(self.detection_preview_rows(frame_i))
         )
         return base_items, dynamic_items
 
@@ -8426,7 +8777,7 @@ class MainWindow(QMainWindow):
         }
         dynamic_items_by_frame: dict[int, list[dict[str, Any]]] = {}
         manual_points_by_frame: dict[int, list[dict[str, Any]] | None] = {}
-        if not auto_snapshot_ready or self.manual_match_preview_active or self.temporary_detection_rows_by_frame:
+        if not auto_snapshot_ready or self.manual_match_preview_active or self.temporary_detection_rows_by_frame or getattr(self, "_raw_preview_cache", None):
             for target_frame in frames:
                 _base, dynamic = self.packet_gl_dynamic_items(
                     int(target_frame),
@@ -9477,7 +9828,8 @@ class MainWindow(QMainWindow):
         entries = [dict(entry) for entry in self.prior_history_entries]
         for command in self.session.commands:
             if str(command.op) == "binding_delta":
-                continue
+                if not command.params.get("import_source_csv"):
+                    continue
             entries.append(
                 {
                     "time": str(command.created_at),
@@ -9844,8 +10196,38 @@ class MainWindow(QMainWindow):
         self.persistent_after_trail_ids: set[int] = set()
         self.persistent_before_trail_manual_names: set[str] = set()
         self.persistent_after_trail_manual_names: set[str] = set()
+        self.pick_trail_check = QCheckBox("Pick trail")
+        self.pick_trail_check.setChecked(str(self.settings.value('display/pick_trail', '1')).lower() not in ('0', 'false'))
+        self.pick_trail_check.setToolTip("Hover a trail position within the picking range to identify its ID/frame; click to seek. Alt+click remains Tracking manual takeover.")
+        self.pick_trail_check.toggled.connect(lambda value: self.settings.setValue('display/pick_trail', int(value)))
         outer.addWidget(self._build_trail_group("before"))
         outer.addWidget(self._build_trail_group("after"))
+        self.trajectory_pick_group = QGroupBox("Trajectory picking")
+        picking = QHBoxLayout(self.trajectory_pick_group)
+        picking.setContentsMargins(6, 5, 6, 5)
+        picking.setSpacing(5)
+        self.pick_progress_check = QCheckBox("Pick progress bar")
+        self.pick_progress_check.setChecked(str(self.settings.value('display/pick_progress', '0')).lower() in ('1', 'true'))
+        self.pick_progress_check.setToolTip("Hover the progress bar to mark the nearest trajectory point within the picking range without seeking. Prefer the active ID when frame distances tie.")
+        self.pick_before_edit, self.pick_after_edit = SimpleIntEdit(), SimpleIntEdit()
+        for field, side in ((self.pick_before_edit, 'before'), (self.pick_after_edit, 'after')):
+            field.setRange(0, 2147483647)
+            field.setValue(int(self.settings.value('display/pick_'+side+'_frames', 500)))
+            field.setAutoMinimumWidth(False)
+            field.setPreferredWidth(50)
+            field.setToolTip("Maximum pickable frames " + side + " the current video frame; 0 allows only the current frame on this side. Disabled trail directions remain unpickable; trail display length does not limit picking.")
+            field.valueChanged.connect(lambda value, side=side: self.settings.setValue('display/pick_'+side+'_frames', value))
+        self.pick_all_check = QCheckBox("All")
+        self.pick_all_check.setChecked(str(self.settings.value('display/pick_all', '0')).lower() in ('1', 'true'))
+        for widget in (self.pick_trail_check, self.pick_progress_check, QLabel("Before:"), self.pick_before_edit, QLabel("After:"), self.pick_after_edit, self.pick_all_check):
+            picking.addWidget(widget)
+        picking.addStretch(1)
+        outer.addWidget(self.trajectory_pick_group)
+        self.pick_progress_check.toggled.connect(lambda value: self.settings.setValue('display/pick_progress', int(value)))
+        self.pick_all_check.toggled.connect(lambda value: self.settings.setValue('display/pick_all', int(value)))
+        for field in (self.pick_before_edit, self.pick_after_edit):
+            self.pick_all_check.toggled.connect(lambda value, field=field: field.setEnabled(not value))
+            field.setEnabled(not self.pick_all_check.isChecked())
         decoder_group = QGroupBox("Decoder")
         decoder = QGridLayout(decoder_group)
         decoder.setContentsMargins(6, 5, 6, 5)
@@ -10937,7 +11319,7 @@ class MainWindow(QMainWindow):
 
     def current_recovery_bout_id(self) -> str:
         metadata = getattr(self.session, "metadata", {}) or {}
-        value = str(metadata.get("bout_id", "")).strip()
+        value = bout_identifier(metadata)
         if value:
             return value
         df = getattr(self.session, "working_df", pd.DataFrame())
@@ -10960,6 +11342,8 @@ class MainWindow(QMainWindow):
             "reason": str(reason),
             "session": self.tracking_controller.recovery_session(deferred=True) if hasattr(self, "tracking_controller") else copy.deepcopy(self.session),
             "current_frame": int(self.current_frame),
+            "video_picture_identities": get_video_timeline(self.session.video_path).snapshot_identities()
+                if get_video_timeline(self.session.video_path) is not None and not get_video_timeline(self.session.video_path).active else {},
             "manual_track_path": str(self.manual_track_path) if self.manual_track_path else "",
             "manual_metadata": copy.deepcopy(self.manual_metadata),
             "manual_alignment_controls": {
@@ -10990,6 +11374,8 @@ class MainWindow(QMainWindow):
             "manual_history_entries": copy.deepcopy(self.manual_history_entries),
             "prior_history_entries": copy.deepcopy(self.prior_history_entries),
             "history_sequence": int(self._history_sequence),
+            "camera_picture_refs": copy.deepcopy(getattr(self, '_camera_picture_refs', {})),
+            "camera_timeline_base": copy.deepcopy(getattr(self, '_camera_timeline_base', {})),
             "camera_motion_keyframes": copy.deepcopy(self.camera_motion_keyframes),
             "camera_motion_by_frame": (
                 {}
@@ -11178,6 +11564,14 @@ class MainWindow(QMainWindow):
             if video_path is not None and Path(video_path).exists():
                 self.load_video(Path(video_path), refresh=False, auto_open_csv=False)
             self.session = restored_session
+            book = get_video_timeline(self.session.video_path)
+            if book is not None and payload.get('video_picture_identities'):
+                with book.lock:
+                    book.identities.update({int(f): dict(ref) for f, ref in payload['video_picture_identities'].items()})
+                    book.active = False
+                self.video_pts_future = book.future
+                self.video_pts_future_generation = self.video_pts_generation
+                self.video_pts_poll_timer.start()
             if not hasattr(self.session, "base_scale_calibration"):
                 self.session.base_scale_calibration = normalize_calibration(
                     getattr(self.session, "base_scale_px_per_cm", math.nan)
@@ -11226,6 +11620,8 @@ class MainWindow(QMainWindow):
                 payload.get("prior_history_entries", [])
             )
             self._history_sequence = int(payload.get("history_sequence", 0))
+            self._camera_picture_refs = copy.deepcopy(payload.get('camera_picture_refs', {}))
+            self._camera_timeline_base = copy.deepcopy(payload.get('camera_timeline_base', {}))
             self.camera_motion_keyframes = copy.deepcopy(payload.get("camera_motion_keyframes", {}))
             self.camera_motion_by_frame = copy.deepcopy(payload.get("camera_motion_by_frame", {}))
             self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
@@ -12537,7 +12933,7 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "id_edit") or getattr(self, "_id_text_guard", False):
             return
         raw_text = self.id_edit.text()
-        ids = self.parse_id_text(raw_text) & self.all_track_ids()
+        ids = self.parse_id_text(raw_text)
         manual_names = set(self.parse_manual_id_text(raw_text)) & set(
             self.manual_track_names()
         )
@@ -12777,6 +13173,8 @@ class MainWindow(QMainWindow):
         self.slider.seekStarted.connect(self.begin_timeline_seek)
         self.slider.seekRequested.connect(self.queue_seek_frame)
         self.slider.seekCommitted.connect(self.commit_timeline_seek)
+        self.slider.frameHovered.connect(self.tracking_input.progress_hover)
+        self.slider.hoverLeft.connect(self.tracking_input.progress_leave)
         layout.addWidget(self.slider)
 
         row = QHBoxLayout()
@@ -12969,6 +13367,7 @@ class MainWindow(QMainWindow):
         panel.status.setToolTip(panel.status.text())
         common.addWidget(panel.status, 2, 0, 1, 8)
         layout.addLayout(common)
+        layout.addSpacing(12)
         panel.subtabs = QTabWidget()
         panel.subtabs.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Ignored)
         layout.addWidget(panel.subtabs)
@@ -13145,23 +13544,23 @@ class MainWindow(QMainWindow):
         grid.setContentsMargins(3, 2, 3, 2)
         grid.setHorizontalSpacing(4)
         grid.setVerticalSpacing(2)
-        panel.pick_trail = QCheckBox("Pick trail")
-        panel.pick_trail.setChecked(True)
+        panel.pick_trail = self.pick_trail_check
         panel.pick_trail.setToolTip("Hover visible ID trails to show a 10 px ID-colored ring, class / ID / frame label and timeline marker. Click to seek. Alt+click remains Tracking manual takeover.")
         panel.tool = QComboBox()
         panel.tool.addItems(["Edit", "Draw", "Smooth", "Redistribute", "Transform"])
-        panel.curve_start, panel.curve_end = SimpleIntEdit(), SimpleIntEdit()
+        panel.curve_start, panel.curve_end = OptionalFrameEdit(), OptionalFrameEdit()
         for edit in (panel.curve_start, panel.curve_end):
             edit.setRange(1, 2147483647)
             edit.setAutoMinimumWidth(False)
             edit.setPreferredWidth(36)
             edit.setMinimumWidth(0)
-        panel.curve_start.setValue(1)
-        panel.curve_end.setValue(100)
+        panel.curve_start.clear()
+        panel.curve_end.clear()
         panel.edit_curve = QPushButton("Preview")
-        panel.pick_segment = QPushButton("Pick segment")
+        panel.pick_segment = QPushButton("Set")
         panel.pick_segment.setCheckable(True)
-        panel.pick_segment.setToolTip("Click two visible points on the same ID to choose a local frame interval. Then Preview to edit; points outside the interval stay unchanged.")
+        panel.pick_segment.setChecked(True)
+        panel.pick_segment.setToolTip("Pressed Set: endpoint buttons store the current frame. Released Set: endpoint buttons seek to the stored frame. Right-click selects the whole ID. All frames in the Edit header also selects the whole ID.")
         panel.apply_curve, panel.discard_curve = QPushButton("Apply"), QPushButton("Discard")
         panel.curve_mode = QComboBox()
         panel.curve_mode.addItems(["Bezier", "Polyline"])
@@ -13177,9 +13576,9 @@ class MainWindow(QMainWindow):
         panel.mapping.setToolTip("Keep timing uses original frame-time fractions. Project ordered fits points to the edited curve without reversing frame order; this can change estimated speed.")
         panel.fill_gaps = QCheckBox("Fill gaps")
         panel.fill_gaps.setToolTip("Create missing frames inside the chosen interval in this preview. These are curve estimates, not successful automatic detections.")
-        panel.curve_from_current, panel.curve_to_current = QPushButton("From:"), QPushButton("To:")
+        panel.curve_from_current, panel.curve_to_current = QPushButton("A:"), QPushButton("B:")
         for button in (panel.curve_from_current,panel.curve_to_current):
-            button.setToolTip('Use the current video frame as this endpoint. Either endpoint can be earlier; the interval includes both.')
+            button.setToolTip('Set mode: store the current frame. Go mode: seek to this endpoint. Either endpoint can be earlier. All frames overrides the interval.')
         panel.options = QStackedWidget()
         edit_options = QWidget()
         eg = QGridLayout(edit_options)
@@ -13275,17 +13674,24 @@ class MainWindow(QMainWindow):
         area.setWidget(panel.options)
         area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         area.setFixedHeight(max(panel.curve_start.sizeHint().height(),panel.redistribute_preset.sizeHint().height())*2+4)
-        grid.addWidget(panel.pick_trail, 0, 0, 1, 2)
-        grid.addWidget(panel.tool, 0, 2, 1, 2)
-        grid.addWidget(panel.apply_curve, 0, 4, 1, 2)
-        grid.addWidget(panel.discard_curve, 0, 6, 1, 2)
-        grid.addWidget(panel.curve_from_current, 1, 0)
-        grid.addWidget(panel.curve_start, 1, 1)
-        grid.addWidget(panel.curve_to_current, 1, 2)
-        grid.addWidget(panel.curve_end, 1, 3)
-        grid.addWidget(panel.pick_segment, 1, 4, 1, 2)
-        grid.addWidget(panel.edit_curve, 1, 6, 1, 2)
-        grid.addWidget(area, 2, 0, 1, 8)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(3)
+        for widget in (panel.pick_segment, panel.curve_from_current, panel.curve_start, panel.curve_to_current, 
+                       panel.curve_end, panel.edit_curve, panel.tool, panel.apply_curve, panel.discard_curve):
+            compact = widget in (panel.pick_segment, panel.curve_from_current, panel.curve_to_current)
+            action = widget in (panel.edit_curve, panel.apply_curve, panel.discard_curve)
+            widget.setMinimumWidth(widget.sizeHint().width() if widget in (panel.edit_curve, panel.apply_curve, panel.discard_curve) else 0)
+            widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            if compact:
+                widget.setMaximumWidth(widget.fontMetrics().horizontalAdvance(widget.text()) + 20)
+            if action:
+                width = widget.fontMetrics().horizontalAdvance(widget.text()) + 24
+                widget.setMinimumWidth(width)
+                widget.setMaximumWidth(width)
+            row.addWidget(widget, 0 if compact or action else (2 if widget is panel.tool else 1))
+        grid.addLayout(row, 0, 0, 1, 8)
+        grid.addWidget(area, 1, 0, 1, 8)
         # Whole ID remains available without consuming a permanent control row.
         panel.pick_segment.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         panel.pick_segment.customContextMenuRequested.connect(lambda _pos:self.trajectory_whole_id())
@@ -13294,6 +13700,8 @@ class MainWindow(QMainWindow):
         for combo in panel.findChildren(QComboBox):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(2);combo.setMinimumWidth(0)
+        panel.tool.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        panel.tool.setMinimumWidth(panel.tool.sizeHint().width())
         for column in range(8): grid.setColumnStretch(column,1)
         return panel
 
@@ -13316,7 +13724,8 @@ class MainWindow(QMainWindow):
         panel.pick_trail.toggled.connect(lambda: self.tracking_input.set_hover(None))
         tp = self.trajectory_panel
         tp.tool.currentIndexChanged.connect(self.trajectory_tool_changed)
-        tp.pick_segment.toggled.connect(lambda _checked: setattr(self.tracking_input, 'segment_start', None))
+        self.all_frames_check.toggled.connect(self.trajectory_scope_changed)
+        tp.pick_segment.toggled.connect(lambda _checked: self.update_tracking_controls())
         tp.kind.currentTextChanged.connect(lambda value: self.trajectory_anchor_option('kind', value))
         tp.lock.toggled.connect(lambda value: self.trajectory_anchor_option('locked', value))
         tp.mapping.currentTextChanged.connect(lambda value: self.trajectory_anchor_option('mapping', value))
@@ -13337,9 +13746,12 @@ class MainWindow(QMainWindow):
         for widget in (tp.translate_x,tp.translate_y,tp.center_x,tp.center_y,tp.transform_scale,tp.transform_rotation):
             widget.valueChanged.connect(self.schedule_trajectory_fit)
         tp.reset_transform.clicked.connect(self.reset_trajectory_transform)
-        tp.curve_start.valueChanged.connect(self.trajectory_scope_changed)
-        tp.curve_end.valueChanged.connect(self.trajectory_scope_changed)
+        tp.curve_start.textChanged.connect(self.trajectory_scope_changed)
+        tp.curve_end.textChanged.connect(self.trajectory_scope_changed)
         tp.pick_center.toggled.connect(lambda checked:self.start_trajectory_edit() if checked and ctrl.curve_preview is None else None)
+        for signal in (self.pick_trail_check.toggled, self.pick_progress_check.toggled,
+                       self.pick_all_check.toggled, self.pick_before_edit.valueChanged, self.pick_after_edit.valueChanged):
+            signal.connect(lambda _value: self.tracking_input.set_hover(None))
         self.trail_before_check.toggled.connect(lambda: self.tracking_input.set_hover(None))
         self.trail_after_check.toggled.connect(lambda: self.tracking_input.set_hover(None))
         panel.mark_offset.toggled.connect(lambda checked: self.tracking_point_tool_changed(panel.mark_offset, checked))
@@ -13350,8 +13762,8 @@ class MainWindow(QMainWindow):
         panel.remove_anchor.clicked.connect(lambda: ctrl.curve_anchor(remove=True))
         panel.apply_curve.clicked.connect(ctrl.apply_curve)
         panel.discard_curve.clicked.connect(ctrl.discard_curve)
-        panel.curve_from_current.clicked.connect(lambda: panel.curve_start.setValue(self.current_frame))
-        panel.curve_to_current.clicked.connect(lambda: panel.curve_end.setValue(self.current_frame))
+        panel.curve_from_current.clicked.connect(lambda: self.trajectory_endpoint(self.trajectory_panel.curve_start))
+        panel.curve_to_current.clicked.connect(lambda: self.trajectory_endpoint(self.trajectory_panel.curve_end))
         panel.anchors.currentIndexChanged.connect(self.tracking_anchor_selected)
         panel.keyframe.clicked.connect(ctrl.arm_keyframe)
         panel.auto_start.clicked.connect(ctrl.start_auto)
@@ -13443,6 +13855,25 @@ class MainWindow(QMainWindow):
             return
         self.tracking_controller.start_camera(index)
 
+    def trajectory_endpoint(self, field):
+        if not self.trajectory_panel.pick_segment.isChecked():
+            if field.text().strip():
+                self.seek_frame(field.value())
+        else:
+            self.all_frames_check.setChecked(False)
+            field.setValue(self.current_frame)
+
+    def trajectory_range(self):
+        panel = self.trajectory_panel
+        if self.all_frames_check.isChecked():
+            ctrl = self.tracking_controller
+            rows = ctrl.buffer.merged_rows() if ctrl.buffer is not None else {
+                int(row['frame']): row for row in self.session.track_rows(self.active_track_id).to_dict('records')}
+            return (min(rows), max(rows)) if rows else None
+        if not panel.curve_start.text().strip() or not panel.curve_end.text().strip():
+            return None
+        return tuple(sorted((panel.curve_start.value(), panel.curve_end.value())))
+
     def trajectory_whole_id(self):
         ctrl=self.tracking_controller
         rows=ctrl.buffer.merged_rows() if ctrl.buffer is not None and ctrl.camera_anchor is None else {
@@ -13456,7 +13887,6 @@ class MainWindow(QMainWindow):
         self.tracking_controller.curve_worker.cancel();self.tracking_controller.curve_busy=False
         self.tracking_input.segment_start=None
         self.tracking_input.draw_stroke=None
-        self.trajectory_panel.pick_segment.setChecked(False)
         self.trajectory_panel.pick_center.setChecked(False)
         self.trajectory_panel.center_ready=False
         self.tracking_controller.transform_revision=None
@@ -13688,10 +14118,12 @@ class MainWindow(QMainWindow):
                 edit.blockSignals(False)
         preview = ctrl.curve_preview
         tp = self.trajectory_panel
-        for widget in (panel.curve_mode, tp.fill_gaps, tp.pick_segment):
+        for widget in (panel.curve_mode, tp.fill_gaps):
             widget.setEnabled(preview is None)
-        for widget in (panel.curve_start,panel.curve_end,panel.curve_from_current,panel.curve_to_current):
+        for widget in (panel.curve_start, panel.curve_end):
             widget.setEnabled(preview is None or tp.tool.currentText()!='Edit')
+        for widget in (panel.curve_from_current, panel.curve_to_current):
+            widget.setEnabled(preview is None or tp.tool.currentText()!='Edit' or not tp.pick_segment.isChecked())
         panel.edit_curve.setEnabled(preview is None or tp.tool.currentText() != 'Edit')
         panel.edit_curve.setToolTip('Start a preview, then edit handles or draw on the image. Smooth, Redistribute and Transform preview parameter changes automatically. Apply commits the preview as one History step; Ctrl+Z first undoes individual preview edits.')
         for widget in (panel.add_anchor, panel.remove_anchor, panel.discard_curve, panel.anchors, tp.kind, tp.lock, tp.mapping):
@@ -13916,7 +14348,17 @@ class MainWindow(QMainWindow):
             btn = QPushButton("Select")
             btn.clicked.connect(callback)
             layout.addWidget(QLabel(label), row, 0)
-            layout.addWidget(edit, row, 1)
+            if label == "Detection:":
+                self.file_csv_combo = QComboBox()
+                self.file_csv_combo.setMinimumWidth(0)
+                self.file_csv_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                self.file_csv_stack = QStackedWidget()
+                self.file_csv_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                self.file_csv_stack.addWidget(edit)
+                self.file_csv_stack.addWidget(self.file_csv_combo)
+                layout.addWidget(self.file_csv_stack, row, 1)
+            else:
+                layout.addWidget(edit, row, 1)
             layout.addWidget(btn, row, 2)
             if close_callback is not None:
                 close_btn = QPushButton("Close")
@@ -13926,7 +14368,7 @@ class MainWindow(QMainWindow):
             return edit, info
 
         self.file_video_edit, self.file_video_info_label = add_file_row(0, "Video:", self.open_video_dialog, self.close_current_video)
-        self.file_csv_edit, self.file_csv_info_label = add_file_row(2, "CSV:", self.open_csv_dialog, self.close_current_annotation)
+        self.file_csv_edit, self.file_csv_info_label = add_file_row(2, "Detection:", self.select_csv_source, self.close_selected_csv_source)
         self.file_manual_edit, self.file_manual_info_label = add_file_row(4, "Manual:", self.open_trk_dialog, self.close_current_manual_track)
         self.file_demo_edit = QLineEdit()
         self.file_demo_edit.setReadOnly(True)
@@ -14076,6 +14518,23 @@ class MainWindow(QMainWindow):
             demo_text = "To be saved"
         self.file_video_edit.setText(video_text)
         self.file_csv_edit.setText(csv_text)
+        from annotation_import import source_entries
+        sources = source_entries(self.session.working_df)
+        cache = getattr(getattr(self, "detection_ui", None), "raw_cache", None)
+        if cache is not None:
+            sources.append((str(cache), None))
+        selected = self.file_csv_combo.currentData()
+        self.file_csv_combo.blockSignals(True)
+        self.file_csv_combo.clear()
+        for source, count in sources:
+            label = f"{source} (Raw cache, read-only)" if count is None else f"{source or 'Unsaved annotations'} ({count} rows)"
+            self.file_csv_combo.addItem(label, source)
+        self.file_csv_combo.setCurrentIndex(max(0, self.file_csv_combo.findData(selected)))
+        self.file_csv_combo.blockSignals(False)
+        self.file_csv_stack.setCurrentIndex(1 if len(sources) > 1 else 0)
+        if len(sources) == 1:
+            self.file_csv_edit.setText((sources[0][0] or "Unsaved annotations") + (" (Raw cache, read-only)" if sources[0][1] is None else " (Modified session)" if self.session.dirty else ""))
+        self.file_csv_combo.setToolTip("Select a source, then Select to replace it or Close to remove its rows. Annotation changes can be undone. Closing a raw cache only detaches it. Disk files remain unchanged. Save As exports annotations, not raw cache rows.")
         self.file_manual_edit.setText(manual_text)
         self.file_demo_edit.setText(demo_text)
         self.file_video_info_label.setText(self.file_video_info_text())
@@ -14810,14 +15269,14 @@ class MainWindow(QMainWindow):
 
         layout.addWidget(QLabel("Number of anchors:"), 2, 0, 1, 2, alignment=Qt.AlignCenter)
         layout.addWidget(self.camera_anchor_count_combo, 2, 2)
+        self.camera_track_anchor_btn = QPushButton("Track")
+        self.camera_track_anchor_btn.setToolTip("Track the selected background anchor in Tracking > Track Motion. Preview first; Finish creates one Camera undo entry.")
+        self.camera_track_anchor_btn.clicked.connect(self.start_camera_anchor_tracking)
+        layout.addWidget(self.camera_track_anchor_btn, 2, 3, 1, 1)
         self.camera_motion_model_label = QLabel("Translation")
         self.camera_motion_model_label.setMinimumWidth(0)
         self.camera_motion_model_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        layout.addWidget(self.camera_motion_model_label, 2, 3, 1, 2)
-        self.camera_track_anchor_btn = QPushButton("Track anchor")
-        self.camera_track_anchor_btn.setToolTip("Track the selected background anchor in Tracking > Track Motion. Preview first; Finish creates one Camera undo entry.")
-        self.camera_track_anchor_btn.clicked.connect(self.start_camera_anchor_tracking)
-        layout.addWidget(self.camera_track_anchor_btn, 2, 5, 1, 2)
+        layout.addWidget(self.camera_motion_model_label, 2, 4, 1, 3)
 
         self.camera_motion_table = QTableWidget(0, 0)
         configure_table_headers(self.camera_motion_table, enable_sort=False)
@@ -14929,13 +15388,42 @@ class MainWindow(QMainWindow):
         dl.addWidget(self.detect_batch_wait_spin, 3, 4)
         dl.addWidget(QLabel("Workers:"), 3, 5, alignment=Qt.AlignRight)
         dl.addWidget(self.detect_predict_workers_spin, 3, 6)
-        dl.addWidget(self.detect_batch_btn, 4, 0)
-        dl.addWidget(self.detect_start_btn, 4, 1)
-        dl.addWidget(self.detect_pause_btn, 4, 2)
-        dl.addWidget(self.detect_stop_btn, 4, 3)
-        dl.addWidget(self.detect_progress, 4, 4, 1, 3)
+        self.detection_ui = DetectionUIController(self, DetectionSettingsDialog)
+        controller = self.detection_ui
+        self.detect_mode_combo = mode_combo(self, str(self.settings.value("detection/mode", "raw-postprocess")))
+        self.detect_settings_btn = QPushButton("Settings")
+        self.detect_settings_btn.setToolTip("Edit replayable postprocessing parameters. Preview replays frame 1 through the current frame; Apply Full processes the whole cache.")
+        self.detect_settings_btn.clicked.connect(controller.open_settings)
+        controller.cache_btn = QPushButton("Choose raw")
+        controller.cache_btn.setCheckable(True)
+        controller.cache_btn.clicked.connect(controller.choose_cache)
+        controller.load_btn = QPushButton("Load result")
+        controller.load_btn.setEnabled(False)
+        controller.load_btn.setToolTip("Load the generated CSV for editing and saving. Existing annotations require confirmation.")
+        controller.load_btn.clicked.connect(controller.load_result)
+        dl.addWidget(QLabel("Detection:"), 4, 0)
+        dl.addWidget(self.detect_mode_combo, 4, 1, 1, 2)
+        dl.addWidget(self.detect_settings_btn, 4, 3)
+        dl.addWidget(self.detect_batch_btn, 4, 4)
+        dl.addWidget(controller.cache_btn, 4, 5, 1, 2)
+        dl.addWidget(self.detect_start_btn, 5, 0)
+        dl.addWidget(self.detect_pause_btn, 5, 1)
+        dl.addWidget(self.detect_stop_btn, 5, 2)
+        dl.addWidget(controller.load_btn, 5, 3)
+        dl.addWidget(self.detect_progress, 5, 4, 1, 3)
         dl.addWidget(self.detect_status_label, 6, 0, 1, 7)
-        self.detection_ui = DetectionUIController(self, dl)
+        configure_status_area(self, dl)
+        controller.bind_settings()
+        protect_inputs(panel)
+        controller.show_cache({})
+        self.detect_model_edit.setToolTip("Upstream model: changing this requires a new raw inference run.")
+        self.detect_pipeline_combo.setToolTip("Upstream inference pipeline: changing this requires a new raw run.")
+        self.detect_show_frame_check.setToolTip('Follow inference progress with synchronized video and overlays. Disabling does not stop inference.')
+        self.detect_output_edit.setToolTip('Output directory for raw caches, CSVs and provenance. Each run uses a separate destination.')
+        self.detect_device_combo.setToolTip('Upstream inference device. Changes affect the next inference run; replay needs no GPU.')
+        self.detect_half_check.setToolTip('Use half precision when supported. Changing this requires a new inference run.')
+        self.detect_batch_size_spin.setToolTip('Maximum upstream inference batch size. Larger batches may require more memory and startup time.')
+        self.detect_batch_wait_spin.setToolTip('Maximum batch formation wait in seconds. Applies to the next inference run, not postprocessing.')
         self.sync_detection_pipeline_controls()
         return panel
 
@@ -14994,8 +15482,16 @@ class MainWindow(QMainWindow):
     def dropEvent(self, event) -> None:  # noqa: N802
         for url in event.mimeData().urls():
             path = Path(url.toLocalFile())
-            if path.suffix.lower() == ".csv":
-                self.load_csv(path)
+            if path.is_dir():
+                from detection_artifacts import final_result_csvs
+                candidates = final_result_csvs(path)
+                chosen = self.choose_matching_detection_csv(path, candidates)
+                if chosen:
+                    self.import_csv_dialog(chosen)
+                elif not candidates:
+                    QMessageBox.information(self, "No final CSV", "This folder has no completed annotation CSV. Use Choose raw to preview a raw-only cache.")
+            elif path.suffix.lower() in {".csv", ".sqlite", ".sqlite3", ".db"}:
+                self.import_csv_dialog(path)
             elif path.suffix.lower() in VIDEO_EXTENSIONS:
                 if self.confirm_save_if_dirty("opening another video"):
                     self.load_video(path, replace_bout=True)
@@ -15004,24 +15500,111 @@ class MainWindow(QMainWindow):
         event.acceptProposedAction()
 
     def open_video_dialog(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Open source video", self.remembered_dir("paths/last_video_dir", SCRIPT_DIR), video_file_filter())
+        current = self.session.video_path
+        start = str(current) if current and Path(current).is_file() else self.remembered_dir("paths/last_video_dir", SCRIPT_DIR)
+        path, _ = QFileDialog.getOpenFileName(self, "Open source video", start, video_file_filter())
         if path:
             self.remember_dir("paths/last_video_dir", path)
             if self.confirm_save_if_dirty("opening another video"):
                 self.load_video(Path(path), replace_bout=True)
 
     def open_csv_dialog(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Open annotation CSV", self.remembered_dir("paths/last_csv_dir", DETECTION_RESULTS_DIR), "CSV files (*.csv);;All files (*.*)")
+        current = self.session.csv_path
+        start = str(current) if current and Path(current).is_file() else self.remembered_dir("paths/last_csv_dir", DETECTION_RESULTS_DIR)
+        path, _ = QFileDialog.getOpenFileName(self, "Open detection file", start, "Detection files (*.csv *.sqlite *.sqlite3 *.db);;All files (*.*)")
         if path:
             self.remember_dir("paths/last_csv_dir", path)
-            self.load_csv(Path(path))
+            self.import_csv_dialog(Path(path))
+
+    def select_csv_source(self) -> None:
+        source = self.file_csv_combo.currentData()
+        if source and self.detection_ui.raw_cache is not None and Path(source) == self.detection_ui.raw_cache:
+            self.detection_ui.choose_cache()
+            return
+        if source is None or source == "":
+            self.open_csv_dialog()
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Select detection file", str(source), "Detection files (*.csv *.sqlite *.sqlite3 *.db);;All files (*.*)")
+        if not path or not self.finish_tracking():
+            return
+        if Path(path).suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
+            self.detection_ui.mount_cache(path)
+            return
+        if QMessageBox.question(self, "Replace source", f"Replace only this source's annotations?\n{source}\n\nOther sources and unsaved new tracks remain. This can be undone.",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        from annotation_import import source_mask, csv_append_command
+        try:
+            mask = source_mask(self.session.working_df, source)
+            command, _ = csv_append_command(Path(path), self.session.working_df.loc[~mask])
+            command.params["remove_uids"] = self.session.working_df.loc[mask, "_review_uid"].astype(str).tolist()
+            command.note = f"Replace source: {Path(source).name} with {Path(path).name}"
+            self.confirm_and_apply(command, confirm=False, preview_override=command.note)
+            self.update_file_panel()
+        except Exception as exc:
+            QMessageBox.warning(self, "Source replacement failed", str(exc))
+
+    def close_selected_csv_source(self) -> None:
+        source = self.file_csv_combo.currentData()
+        if source and self.detection_ui.raw_cache is not None and Path(source) == self.detection_ui.raw_cache:
+            self.detection_ui.clear_cache()
+            self.show_frame(self.current_frame)
+            return
+        if source is None:
+            self.close_current_annotation()
+            return
+        if not self.finish_tracking():
+            return
+        if QMessageBox.question(self, "Close source", f"Remove this source's rows, including edits, from the current review?\n{source or 'Unsaved annotations'}\n\nOther sources remain. Undo restores the rows. No disk file is deleted.",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        from annotation_import import remove_source_command
+        command = remove_source_command(self.session.working_df, source)
+        self.confirm_and_apply(command, confirm=False, preview_override=command.note)
+        self.update_file_panel()
+
+    def import_csv_dialog(self, path: Path) -> None:
+        if path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
+            self.detection_ui.mount_cache(path)
+            return
+        if not self.finish_tracking():
+            return
+        if self.session.working_df.empty and not self.session.dirty:
+            self.load_csv(path)
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Import annotation CSV")
+        box.setText(f"Import {path.name} into this review?")
+        box.setInformativeText("Append keeps current annotations and assigns new IDs to conflicts. "
+                               "Sources must use the same video, frame numbering and pixel coordinates. "
+                               "The import can be undone; Save As exports the combined annotations.")
+        append = box.addButton("Append", QMessageBox.ButtonRole.AcceptRole)
+        replace = box.addButton("Replace", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is replace:
+            if self.confirm_save_if_dirty("replacing annotations"):
+                self.load_csv(path)
+        elif box.clickedButton() is append:
+            from annotation_import import csv_append_command
+            try:
+                command, remap = csv_append_command(path, self.session.working_df)
+                if self.confirm_and_apply(command, confirm=False, preview_override=f"Append {path.name}"):
+                    self.update_file_panel()
+                    count = sum(old != new for old, new in remap.items())
+                    self.statusBar().showMessage(f"Appended {path.name}; {count} conflicting IDs reassigned. Save As to export combined results.")
+            except Exception as exc:
+                QMessageBox.warning(self, "CSV import failed", str(exc))
 
     def open_trk_dialog(self) -> None:
         start_dir = resolve_config_path(self.settings.value("paths/last_trk_dir", "detection_results"), DETECTION_RESULTS_DIR)
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Open manual track file",
-            str(start_dir if start_dir.exists() else SCRIPT_DIR),
+            str(self.manual_track_path if self.manual_track_path and Path(self.manual_track_path).is_file()
+                else start_dir if start_dir.exists() else SCRIPT_DIR),
             "Manual track files (*.trk *.csv *.txt *.tsv);;All files (*.*)",
         )
         if path:
@@ -15149,13 +15732,20 @@ class MainWindow(QMainWindow):
             self.reset_loaded_bout_state(refresh_ui=False)
             self.session.boutlist_path = Path(path)
             self.pending_bout_metadata = row.to_dict()
+            self.pending_bout_metadata["bout_id"] = bout_identifier(row)
+            self.selected_boutlist_path = Path(path).resolve()
+            self.selected_boutlist_row_index = int(dialog.selected_index)
+            self.selected_boutlist_row_snapshot = row.to_dict()
             video = self.resolve_video_from_boutlist(str(row.get("origin_video_file", "")).strip(), Path(path))
-            csv_name = str(row.get("detection_csv", "")).strip()
+            csv_name = str(row.get("detection_file", "")).strip()
             csv_path = self.resolve_csv_from_boutlist(csv_name, Path(path))
             if video and video.exists():
                 self.load_video(video, auto_open_csv=False)
             if csv_name and csv_path and csv_path.exists():
-                self.load_csv(csv_path, metadata_override=row.to_dict(), preserve_manual=False)
+                if csv_path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
+                    self.detection_ui.mount_cache(csv_path)
+                else:
+                    self.load_csv(csv_path, metadata_override=self.pending_bout_metadata, preserve_manual=False)
                 trk_path = self.resolve_trk_from_boutlist(str(row.get("manual_track_file", "")).strip(), Path(path))
                 if trk_path and trk_path.exists():
                     self.load_manual_track(trk_path, metadata_override=row.to_dict(), quiet=True)
@@ -15167,7 +15757,7 @@ class MainWindow(QMainWindow):
     def update_window_title(self) -> None:
         label = ""
         meta = self.session.metadata
-        bout_id = str(meta.get("bout_id", "")).strip()
+        bout_id = bout_identifier(meta)
         if bout_id and bout_id.lower() != "nan":
             label = f"Current Bout: {bout_id}"
         elif self.session.video_path:
@@ -15202,7 +15792,7 @@ class MainWindow(QMainWindow):
             candidates.extend([SCRIPT_DIR / raw, SCRIPT_DIR / "detection_results" / raw])
         stem = raw.stem
         merged = SCRIPT_DIR / f"{stem}_manual_merged.csv"
-        if merged.exists():
+        if raw.suffix.lower() == ".csv" and merged.exists():
             return merged
         for candidate in candidates:
             if candidate.exists():
@@ -15237,31 +15827,81 @@ class MainWindow(QMainWindow):
         return session_path if session_path.exists() else None
 
     def locate_current_boutlist_row(self, table: pd.DataFrame) -> int | None:
+        self._ambiguous_boutlist_rows = []
         if table.empty:
             return None
+        selected_path = getattr(self, "selected_boutlist_path", None)
+        selected_index = getattr(self, "selected_boutlist_row_index", None)
+        if selected_path is not None and selected_index is not None:
+            source_path = table.attrs.get("source_path")
+            if source_path is None or Path(source_path).resolve() != selected_path:
+                return None
+            if selected_index not in table.index:
+                return None
+            snapshot = getattr(self, "selected_boutlist_row_snapshot", None)
+            if snapshot is None or any(str(table.at[selected_index, key]) != str(value)
+                                       for key, value in snapshot.items() if key in table.columns):
+                return None
+            return selected_index
         meta = dict(self.session.metadata)
         if self.pending_bout_metadata:
             meta.update(self.pending_bout_metadata)
-        bout_id = str(meta.get("bout_id", "")).strip()
-        if bout_id and "bout_id" in table.columns:
-            mask = table["bout_id"].astype(str).str.strip().eq(bout_id)
-            if mask.any():
-                return int(table.index[mask][0])
-        if self.session.csv_path is not None and "detection_csv" in table.columns:
+        if self.session.csv_path is not None and "detection_file" in table.columns:
             csv_name = self.session.csv_path.name.lower()
             csv_stem = self.session.csv_path.stem.lower()
-            det = table["detection_csv"].astype(str).str.strip()
+            det = table["detection_file"].astype(str).str.strip()
             mask = det.apply(lambda value: Path(value).name.lower() == csv_name or Path(value).stem.lower() == csv_stem)
-            if mask.any():
+            if mask.sum() == 1:
                 return int(table.index[mask][0])
+            if mask.sum() > 1:
+                self._ambiguous_boutlist_rows = [int(index) for index in table.index[mask]]
+                return None
+        bout_id = bout_identifier(meta)
+        if bout_id:
+            mask = table.apply(lambda row: bout_identifier(row) == bout_id, axis=1)
+            if mask.sum() == 1:
+                return int(table.index[mask][0])
+            if mask.sum() > 1:
+                self._ambiguous_boutlist_rows = [int(index) for index in table.index[mask]]
+                return None
         if self.session.video_path is not None and "origin_video_file" in table.columns:
             video_name = self.session.video_path.name.lower()
             video_stem = self.session.video_path.stem.lower()
             origin = table["origin_video_file"].astype(str).str.strip()
             mask = origin.apply(lambda value: Path(value).name.lower() == video_name or Path(value).stem.lower() == video_stem)
-            if mask.any():
+            if mask.sum() == 1:
                 return int(table.index[mask][0])
+            if mask.sum() > 1:
+                self._ambiguous_boutlist_rows = [int(index) for index in table.index[mask]]
         return None
+
+    def locate_or_choose_current_boutlist_row(self, table: pd.DataFrame) -> int | None:
+        row_idx = self.locate_current_boutlist_row(table)
+        if row_idx is not None or getattr(self, "selected_boutlist_row_index", None) is not None:
+            return row_idx
+        candidates = getattr(self, "_ambiguous_boutlist_rows", [])
+        if not candidates:
+            return None
+        labels = [
+            f"Row {index + 1} (CSV line {index + 2}) | "
+            + " | ".join(f"{key}: {table.at[index, key]}" for key in
+                       ("trial_id", "bout_id", "phase", "detection_file", "origin_video_file")
+                       if key in table.columns and str(table.at[index, key]).strip())
+            for index in candidates
+        ]
+        choice, accepted = QInputDialog.getItem(
+            self, "Choose boutlist row", "Multiple boutlist rows match. Select the row to update:",
+            labels, 0, False,
+        )
+        if not accepted:
+            return None
+        index = candidates[labels.index(choice)]
+        source_path = table.attrs.get("source_path")
+        if source_path:
+            self.selected_boutlist_path = Path(source_path).resolve()
+            self.selected_boutlist_row_index = index
+            self.selected_boutlist_row_snapshot = table.loc[index].to_dict()
+        return index
 
     def prompt_update_boutlist_fields(
         self,
@@ -15271,15 +15911,26 @@ class MainWindow(QMainWindow):
         notify_no_changes: bool = False,
         include_empty: bool = False,
     ) -> None:
-        path = self.configured_boutlist_path()
+        book = get_video_timeline(self.session.video_path)
+        if book is not None and not book.active:
+            pending = copy.deepcopy(fields)
+            capture_picture_refs(pending, book)
+            self._pending_boutlist_updates = getattr(self, '_pending_boutlist_updates', []) + [
+                (pending, reason, notify_no_changes, include_empty)]
+            self.statusBar().showMessage("Boutlist update queued until frame mapping is verified.", 6000)
+            return
+        path = getattr(self, "selected_boutlist_path", None) or self.configured_boutlist_path()
         if path is None or not fields:
             return
         try:
             table = read_boutlist(path)
         except Exception:
             return
-        row_idx = self.locate_current_boutlist_row(table)
+        row_idx = self.locate_or_choose_current_boutlist_row(table)
         if row_idx is None:
+            if getattr(self, "selected_boutlist_row_index", None) is not None:
+                QMessageBox.warning(self, "Boutlist row changed",
+                                    "The selected boutlist row has changed. Reopen the boutlist before updating it.")
             return
         updates: dict[str, Any] = {}
         for key, value in fields.items():
@@ -15319,6 +15970,8 @@ class MainWindow(QMainWindow):
                 f"The annotation file was not affected, but the boutlist could not be updated:\n{exc}",
             )
             return
+        if getattr(self, "selected_boutlist_row_index", None) == row_idx:
+            self.selected_boutlist_row_snapshot = read_boutlist(path).iloc[row_idx].to_dict()
         for key, value in updates.items():
             # The file was already updated through text-preserving csv I/O.
             # Do not assign back into this short-lived pandas table: pandas
@@ -16733,7 +17386,7 @@ class MainWindow(QMainWindow):
         )
 
     def sync_points_from_boutlist(self) -> None:
-        path = self.configured_boutlist_path()
+        path = getattr(self, "selected_boutlist_path", None) or self.configured_boutlist_path()
         if path is None:
             QMessageBox.information(self, "Boutlist unavailable", "Set an existing default boutlist in Display > Others first.")
             return
@@ -16742,7 +17395,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Boutlist read failed", str(exc))
             return
-        row_idx = self.locate_current_boutlist_row(table)
+        row_idx = self.locate_or_choose_current_boutlist_row(table)
         if row_idx is None:
             QMessageBox.information(self, "Bout not found", "The current video/CSV could not be located in the configured boutlist.")
             return
@@ -16940,7 +17593,7 @@ class MainWindow(QMainWindow):
         )
 
     def sync_manual_metadata_from_boutlist(self) -> None:
-        path = self.configured_boutlist_path()
+        path = getattr(self, "selected_boutlist_path", None) or self.configured_boutlist_path()
         if path is None:
             QMessageBox.information(
                 self,
@@ -16953,7 +17606,7 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "Boutlist read failed", str(exc))
             return
-        row_idx = self.locate_current_boutlist_row(table)
+        row_idx = self.locate_or_choose_current_boutlist_row(table)
         if row_idx is None:
             QMessageBox.information(
                 self,
@@ -17166,15 +17819,176 @@ class MainWindow(QMainWindow):
             self.video_pts_index = self.fallback_video_pts_index()
             return
         self.video_pts_future_generation = generation
-        self.video_pts_future = self.video_pts_executor.submit(
-            load_or_build_video_pts_index,
+        self.video_pts_future = request_video_pts_index(
             Path(path),
             ffprobe_path=str(ffprobe),
             nominal_fps=safe_float(self.session.fps, 25.0),
             expected_frames=int(self.session.max_frame),
         )
+        begin_video_timeline(path, self.session.fps, self.video_pts_future)
+        self._pending_index_outputs = []
+        self._pending_boutlist_updates = []
+        self._timeline_index_error = ''
+        self.video_pts_poll_timer.setInterval(80)
+        for name in ('_camera_timeline_base', '_camera_timeline_last', '_camera_picture_refs'):
+            if hasattr(self, name):
+                delattr(self, name)
         if not self.video_pts_poll_timer.isActive():
             self.video_pts_poll_timer.start()
+
+    def defer_until_picture_index(self, action: str) -> bool:
+        book = get_video_timeline(self.session.video_path)
+        if book is None or book.active:
+            return False
+        pending = getattr(self, '_pending_index_outputs', [])
+        if action not in pending:
+            pending.append(action)
+        self._pending_index_outputs = pending
+        self.statusBar().showMessage("Output queued until picture identities are verified. Preview and editing remain available.", 8000)
+        return True
+
+    def reconcile_picture_timeline(self, book, index):
+        mapper = book.mapper(index)
+        frame = mapper(book.reference(self.current_frame))
+        controller = self.tracking_controller
+        buffer = controller.buffer.remapped(book, mapper) if controller.buffer is not None else None
+        curve = controller.curve_preview.remapped(mapper) if controller.curve_preview is not None else None
+        engine = copy.deepcopy(controller.engine)
+        if engine is not None:
+            engine.predictor.frame = mapper(book.reference(engine.predictor.frame))
+            for sample in engine.templates:
+                sample['frame'] = mapper(sample.pop('_picture_ref', book.reference(sample['frame'])))
+        cached = OrderedDict()
+        for old, image in self.frame_cache.items():
+            try:
+                cached[mapper(book.reference(old))] = image
+            except UnresolvedPicture:
+                pass  # An unused preview is not an annotation transaction.
+        # Check all staged commands before modifying committed History.
+        staged = []
+        for command in self._continuous_change_commands:
+            params = copy.deepcopy(command.params)
+            capture_picture_refs(params, book)
+            staged.append((command, resolve_picture_refs(params, mapper)))
+        manual_bundle = remap_manual_bundle(self.manual_bundle, mapper)
+        def remap_snapshot(snapshot):
+            result = dict(snapshot)
+            if snapshot.get('manual_bundle') is not None:
+                bundle = remap_manual_bundle(snapshot['manual_bundle'], mapper)
+                result['manual_bundle'] = bundle
+                if bundle is not snapshot['manual_bundle']:
+                    alignment = copy.copy(self.current_manual_alignment())
+                    alignment.frame_shift = int(snapshot.get('match_controls', {}).get('shift', alignment.frame_shift))
+                    result['manual_points_by_frame'] = manual_points_by_frame(bundle.tracks, alignment)
+                    result['_manual_rows_cache_key'] = None
+            refs = snapshot.get('camera_picture_refs', {})
+            if refs:
+                result['camera_motion_keyframes'] = remap_camera_keyframes(
+                    snapshot.get('camera_motion_keyframes', {}), snapshot.get('camera_timeline_base', {}), refs, mapper)
+                result['camera_motion_by_frame'] = {}
+                result['camera_picture_refs'] = {}
+                result['camera_timeline_base'] = {}
+            if '_picture_session_commands' in snapshot:
+                shadow = copy.copy(self.session)
+                shadow.base_df = snapshot.get('session_base_df', self.session.base_df)
+                shadow.commands = copy.deepcopy(snapshot['_picture_session_commands'])
+                shadow.redo_commands = copy.deepcopy(snapshot.get('session_redo_commands', []))
+                reconcile_session(shadow, book, index)
+                result['session_working_df'] = shadow.working_df
+                if 'session_commands' in snapshot:
+                    result['session_commands'] = shadow.commands
+                    result['session_redo_commands'] = shadow.redo_commands
+                result.pop('_picture_session_commands', None)
+            return result
+        history = {name: [remap_snapshot(item) for item in getattr(self, name)]
+                   for name in ('manual_undo_stack', 'manual_redo_stack', 'camera_undo_stack', 'camera_redo_stack')}
+        camera = remap_camera_keyframes(self.camera_motion_keyframes,
+            getattr(self, '_camera_timeline_base', {}), getattr(self, '_camera_picture_refs', {}), mapper)
+        camera_snapshot = remap_snapshot(controller.camera_snapshot) if controller.camera_anchor is not None else None
+        was_playing = self.playback_resume_intent()
+        pending_frame = self.exact_paused_pending_frame
+        target = mapper(book.reference(pending_frame)) if pending_frame is not None else frame
+        # Resolve/replay into a detached session before publishing any state.
+        prepared = copy.copy(self.session)
+        prepared.commands = copy.deepcopy(self.session.commands)
+        prepared.redo_commands = copy.deepcopy(self.session.redo_commands)
+        reconcile_session(prepared, book, index)
+        steps = reconcile_staged_steps(prepared, self._continuous_steps, book, mapper)
+        shadow = copy.copy(prepared)
+        shadow.working_df = prepared.working_df.copy()
+        shadow.rebuild_indexes()
+        redo = reconcile_staged_steps(shadow, list(reversed(self._continuous_redo_steps)), book, mapper)
+        continuous_frames = {mapper(book.reference(f)) for f in self._continuous_change_frames}
+        continuous_preview = {mapper(book.reference(f)): box
+            for f, box in self._continuous_draw_preview_by_frame.items()}
+        blocked = mapper(book.reference(controller.blocked_frame)) if controller.blocked_frame is not None else None
+        failure = copy.deepcopy(controller.failure)
+        if failure is not None and 'frame' in failure:
+            failure['frame'] = mapper(book.reference(failure['frame']))
+        curve_bounds = [mapper(book.reference(field.value())) if field.text().strip() else None
+            for field in (self.trajectory_panel.curve_start, self.trajectory_panel.curve_end)]
+        self.session.__dict__.update(prepared.__dict__)
+        self.manual_bundle = manual_bundle
+        if manual_bundle is not None:
+            self.manual_points_by_frame = manual_points_by_frame(manual_bundle.tracks, self.current_manual_alignment())
+            self._manual_rows_cache_key = None
+        self._continuous_steps = steps
+        self._continuous_change_commands = [c for step in steps for c in step['commands']]
+        self._continuous_redo_steps = list(reversed(redo))
+        self._continuous_change_frames = continuous_frames
+        self._continuous_draw_preview_by_frame = continuous_preview
+        for name, values in history.items():
+            setattr(self, name, values)
+        self.camera_motion_keyframes = camera
+        self._camera_picture_refs = {}
+        self._camera_timeline_base = copy.deepcopy(camera)
+        self._camera_timeline_last = copy.deepcopy(camera)
+        self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
+        if camera_snapshot is not None:
+            controller.camera_snapshot = camera_snapshot
+        controller.generation += 1
+        controller.worker.cancel_pending()
+        controller.refiner.cancel_pending()
+        controller.curve_worker.cancel()
+        controller.busy = controller.curve_busy = False
+        controller.pending_result = None
+        controller.buffer, controller.engine, controller.curve_preview = buffer, engine, curve
+        if buffer is not None and controller.camera_anchor is None:
+            buffer.original = {}
+            for row in self.session.track_rows(buffer.track_id).to_dict('records'):
+                buffer.original.setdefault(int(row['frame']), []).append(row)
+            from tracking.tracking_models import FrameIntervals
+            frames = (buffer.original.keys() | buffer.rows.keys()) - buffer.deleted
+            buffer.visible_intervals = FrameIntervals(frames)
+            buffer.first_frame = min(frames, default=None)
+            buffer.last_frame = max(frames, default=None)
+        controller.blocked_frame = blocked
+        controller.failure = failure
+        self.cancel_exact_paused_request(clear_visible=False)
+        self.exact_paused_decoder.reset()
+        self.stop_decode_worker()
+        book.activate()
+        self.video_pts_index = index
+        self.session.total_frames = index.frame_count
+        self.session.video_frame_count_verified = True
+        self.session.video_duration_seconds = index.frame_to_pts(index.frame_count) + (1. / max(self.session.fps, 1.))
+        self.frame_cache = cached
+        self.last_cap_frame = -1
+        self.current_frame = frame
+        for field, value in zip((self.trajectory_panel.curve_start, self.trajectory_panel.curve_end), curve_bounds):
+            field.blockSignals(True)
+            field.setValue(value) if value is not None else field.clear()
+            field.blockSignals(False)
+        self.after_model_changed("Frame index ready; preview edits reconciled.")
+        self.set_navigation_widgets_to_frame(frame)
+        self.set_playback_state(PlaybackState.PAUSED)
+        if target != frame:
+            self.request_exact_paused_frame(target, update_panels=True, step_seek=False,
+                source='index-ready', return_state=PlaybackState.PLAYING if was_playing else PlaybackState.PAUSED)
+        elif was_playing:
+            self.toggle_play()
+        if controller.running:
+            controller.timer.start()
 
     def poll_video_pts_index(self) -> None:
         future = self.video_pts_future
@@ -17183,42 +17997,56 @@ class MainWindow(QMainWindow):
             return
         if not future.done():
             return
-        self.video_pts_future = None
-        self.video_pts_poll_timer.stop()
         if int(self.video_pts_future_generation) != int(self.video_pts_generation):
+            self.video_pts_future = None
+            self.video_pts_poll_timer.stop()
+            return
+        # Publish between gestures/results, never halfway through a mouse drag.
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
+        controller = getattr(self, 'tracking_controller', None)
+        if controller is not None and (controller.busy or controller.curve_busy):
             return
         try:
             index = future.result()
-        except Exception as exc:
-            self.video_pts_index = self.fallback_video_pts_index()
-            self.statusBar().showMessage(
-                f"Frame timestamp index unavailable; using nominal FPS: {exc}",
-                6000,
-            )
-            return
-        path = self.session.video_path
-        if path is None:
-            return
-        try:
-            if Path(index.video_path).resolve() != Path(path).resolve():
+            path = self.session.video_path
+            if path is None or Path(index.video_path).resolve() != Path(path).resolve():
+                self.video_pts_future = None
                 return
-        except Exception:
+            book = get_video_timeline(path)
+            updates = [(resolve_picture_refs(fields, book.mapper(index)), reason, notify, include)
+                for fields, reason, notify, include in getattr(self, '_pending_boutlist_updates', [])]
+            if book is not None and not book.active:
+                self.reconcile_picture_timeline(book, index)
+            else:
+                self.video_pts_index = index
+                self.session.total_frames = index.frame_count
+                self.session.video_frame_count_verified = True
+                self.session.video_duration_seconds = index.frame_to_pts(index.frame_count) + (1. / max(self.session.fps, 1.))
+                self.refresh_bounds()
+        except Exception as exc:
+            self.video_pts_poll_timer.setInterval(2000)
+            message = f"Frame mapping pending: {exc}. Edits are retained; final output is waiting."
+            if message != getattr(self, '_timeline_index_error', ''):
+                self._timeline_index_error = message
+                self.statusBar().showMessage(message, 10000)
             return
-        self.video_pts_index = index
-        if index.exact and index.frame_count:
-            self.session.total_frames = index.frame_count
-            self.refresh_bounds()
-            self.current_frame = min(self.current_frame, index.frame_count)
-            self.set_navigation_widgets_to_frame(self.current_frame)
-        if self.profiler_enabled():
-            elapsed_ms = max(
-                0.0,
-                (time.perf_counter() - float(self.video_pts_build_started_at)) * 1000.0,
-            )
-            self.profiler_records.append(
-                f"PTS index ready: frames={index.frame_count} exact={int(index.exact)} "
-                f"elapsed={elapsed_ms:.2f} ms"
-            )
+        self.video_pts_future = None
+        self.video_pts_poll_timer.stop()
+        if getattr(self, "_video_count_warning", ""):
+            self.statusBar().showMessage(self._video_count_warning, 12000)
+        self._pending_boutlist_updates = []
+        generation = self.video_pts_generation
+        for fields, reason, notify, include in updates:
+            QTimer.singleShot(0, lambda fields=fields, reason=reason, notify=notify, include=include, token=generation:
+                self.prompt_update_boutlist_fields(fields, reason=reason, notify_no_changes=notify, include_empty=include)
+                if token == self.video_pts_generation else None)
+        pending, self._pending_index_outputs = getattr(self, '_pending_index_outputs', []), []
+        generation = self.video_pts_generation
+        for action in pending:
+            QTimer.singleShot(0, lambda name=action, token=generation:
+                getattr(self, name)() if token == self.video_pts_generation else None)
+
 
     def render_mode(self) -> str:
         if hasattr(self, "render_mode_combo"):
@@ -17235,6 +18063,10 @@ class MainWindow(QMainWindow):
         return "complete" if value in {"complete", "no_drop", "no-frame-drop"} else "speed"
 
     def playback_preserves_every_frame(self) -> bool:
+        book = get_video_timeline(self.session.video_path)
+        # Pending edits must refer to the decoded picture, including during playback.
+        if book is not None and not book.active:
+            return True
         return self.playback_frame_policy() == "complete"
 
     def apply_native_playback_policy(self) -> None:
@@ -17782,7 +18614,7 @@ class MainWindow(QMainWindow):
                 self.show_frame(int(self.current_frame), update_panels=False)
 
     def set_navigation_widgets_to_frame(self, frame: int) -> None:
-        frame_i = max(1, min(int(frame), self.session.max_frame))
+        frame_i = self.navigation_frame(frame)
         self.current_frame = frame_i
         if hasattr(self, "slider"):
             self.slider.blockSignals(True)
@@ -17879,7 +18711,7 @@ class MainWindow(QMainWindow):
 
     def commit_mpv_gl_live_frame(self, frame: int, *, source: str) -> None:
         """Pair the latest absolute mpv frame with one lightweight direct paint."""
-        frame_i = max(1, min(int(frame), self.session.max_frame))
+        frame_i = self.navigation_frame(frame)
         self.ensure_mpv_gl_correct_speed_video_surface()
         started_at = time.perf_counter()
         if (
@@ -17938,7 +18770,7 @@ class MainWindow(QMainWindow):
         """Stage a playing frame without allowing a raw mpv repaint through."""
         if self.mpv_gl_renderer is None:
             return
-        frame_i = max(1, min(int(frame), self.session.max_frame))
+        frame_i = self.navigation_frame(frame)
         self.mpv_gl_present_generation += 1
         token = int(self.mpv_gl_present_generation)
         self.mpv_gl_live_stage_token = token
@@ -17984,7 +18816,7 @@ class MainWindow(QMainWindow):
         staged_token: int | None = None,
     ) -> bool:
         """Present one confirmed mpv frame only with its matching UI state."""
-        frame_i = max(1, min(int(frame), self.session.max_frame))
+        frame_i = self.navigation_frame(frame)
         if staged_token is not None:
             self.canvas.begin_composite_commit(frame_i, int(staged_token))
             started_at = time.perf_counter()
@@ -18072,7 +18904,7 @@ class MainWindow(QMainWindow):
         step_seek: bool = False,
         final_state: PlaybackState | None = None,
     ) -> None:
-        frame_i = max(1, min(int(frame), self.session.max_frame))
+        frame_i = self.navigation_frame(frame)
         self.cancel_exact_paused_request(clear_visible=False)
         if hasattr(self, "canvas"):
             self.canvas.set_mpv_direct_render(False)
@@ -18160,7 +18992,7 @@ class MainWindow(QMainWindow):
             self.mpv_gl_seek_poll_timer.start()
 
     def schedule_mpv_gl_post_load_seek(self, frame: int, *, update_panels: bool = False) -> None:
-        frame_i = max(1, min(int(frame), self.session.max_frame))
+        frame_i = self.navigation_frame(frame)
 
         def run_seek() -> None:
             if not self.mpv_gl_playback_enabled() or not self.mpv_available or self.mpv_gl_renderer is None:
@@ -18424,7 +19256,7 @@ class MainWindow(QMainWindow):
 
     def start_mpv_gl_correct_speed_warmup(self, frame: int) -> None:
         """Prime retained Overlay packets before releasing libmpv's clock."""
-        frame_i = max(1, min(int(frame), self.session.max_frame))
+        frame_i = self.navigation_frame(frame)
         if (
             not self.mpv_gl_playback_enabled()
             or self.mpv_gl_renderer is None
@@ -18734,7 +19566,10 @@ class MainWindow(QMainWindow):
         video_path = self.session.video_path
         if video_path is None:
             return
-        frame_i = max(1, min(int(frame), self.session.max_frame))
+        frame_i = self.navigation_frame(frame)
+        if source != 'nearby-picture':
+            self._nearby_picture_origin = frame_i
+            self._nearby_picture_failed = set()
         if return_state is None:
             return_state = (
                 PlaybackState.PLAYING
@@ -18869,6 +19704,17 @@ class MainWindow(QMainWindow):
         self.exact_paused_pending_frame = None
         if error or frame is None:
             if isinstance(self.cap, OrdinalVideoCapture):
+                if return_state != PlaybackState.PLAYING and getattr(self.session, 'video_frame_count_verified', False):
+                    failed = getattr(self, '_nearby_picture_failed', set())
+                    failed.add(int(frame_id))
+                    self._nearby_picture_failed = failed
+                    origin = getattr(self, '_nearby_picture_origin', int(frame_id))
+                    candidates = [origin + delta for distance in range(1, 9) for delta in (-distance, distance)]
+                    nearby = next((f for f in candidates if 1 <= f <= self.session.max_frame and f not in failed), None)
+                    if nearby is not None:
+                        self.request_exact_paused_frame(nearby, update_panels=update_panels, step_seek=False,
+                            source='nearby-picture', return_state=PlaybackState.PAUSED)
+                        return
                 self.set_playback_state(PlaybackState.PAUSED)
                 self.statusBar().showMessage(f"Could not verify decoded picture {frame_id}: {error or 'end of stream'}. The last verified picture is retained.",8000)
                 self.set_navigation_widgets_to_frame(self.current_frame)
@@ -18901,6 +19747,10 @@ class MainWindow(QMainWindow):
                 ),
             )
             return
+        if getattr(self, '_nearby_picture_failed', set()):
+            origin = getattr(self, '_nearby_picture_origin', frame_id)
+            self.statusBar().showMessage(f"Could not decode frame {origin}; showing verified nearby frame {frame_id}. Annotations were not moved.", 10000)
+            self._nearby_picture_failed = set()
         started_at = time.perf_counter()
         frame_array = np.ascontiguousarray(frame)
         self.frame_cache[int(frame_id)] = frame_array
@@ -18986,6 +19836,8 @@ class MainWindow(QMainWindow):
         for suffix in ["_detections_manual_merged", "_manual_merged", "_detections"]:
             if stem.lower().endswith(suffix):
                 keys.add(stem[: -len(suffix)].lower())
+        keys.add(infer_bout_id_from_csv(path, df).lower())
+        keys.add(stem.split("__", 1)[0].lower())
         if df is not None and "bout_id" in df.columns:
             vals = df["bout_id"].dropna().astype(str).str.strip()
             keys.update(v.lower() for v in vals.tolist() if v)
@@ -18997,11 +19849,11 @@ class MainWindow(QMainWindow):
             return {}
         df = self.session.base_df if not self.session.base_df.empty else None
         keys = self.normalized_csv_keys(csv_path, df)
-        best: tuple[int, dict[str, Any]] | None = None
+        scored: list[tuple[int, dict[str, Any]]] = []
         for _, row in table.iterrows():
             score = 0
-            det = str(row.get("detection_csv", "")).strip()
-            bout_id = str(row.get("bout_id", "")).strip()
+            det = str(row.get("detection_file", "")).strip()
+            bout_id = bout_identifier(row)
             if det:
                 det_path = Path(det)
                 det_keys = self.normalized_csv_keys(det_path)
@@ -19011,11 +19863,17 @@ class MainWindow(QMainWindow):
                     score = max(score, 80)
                 if csv_path.stem.lower().startswith(det_path.stem.lower()) or det_path.stem.lower().startswith(csv_path.stem.lower()):
                     score = max(score, 60)
-            if bout_id and bout_id.lower() in keys:
+            if bout_id and (bout_id.lower() in keys or bout_id_matches_filename(bout_id, infer_bout_id_from_csv(csv_path, df))):
                 score = max(score, 90)
-            if score and (best is None or score > best[0]):
-                best = (score, {str(k): v for k, v in row.to_dict().items()})
-        return best[1] if best else {}
+            if score:
+                metadata = {str(k): v for k, v in row.to_dict().items()}
+                metadata["bout_id"] = bout_id
+                scored.append((score, metadata))
+        if not scored:
+            return {}
+        highest = max(score for score, _ in scored)
+        matches = [metadata for score, metadata in scored if score == highest]
+        return matches[0] if len(matches) == 1 else {}
 
     def infer_unique_metadata_from_loaded_csv(self) -> dict[str, Any]:
         df = self.session.working_df
@@ -19305,6 +20163,33 @@ class MainWindow(QMainWindow):
         resolved.update(override_clean)
         return resolved
 
+    def preview_raw_cache(self, path: Path, metadata: dict) -> None:
+        video = Path(metadata["video_path"])
+        if self.session.video_path is None or Path(self.session.video_path).resolve() != video.resolve():
+            if not self.session.working_df.empty or self.session.dirty:
+                QMessageBox.information(self, "Raw preview video", "Open the cache's video before previewing it. Current annotations have been kept.")
+                return
+            self.load_video(video, refresh=False, auto_open_csv=False)
+        if self.session.video_path is None or Path(self.session.video_path).resolve() != video.resolve():
+            return
+        self._raw_preview_cache = (Path(path), video.resolve())
+        self.temporary_detection_rows_by_frame.clear()
+        target = max(1, min(int(self.current_frame), int(metadata["last_frame"])))
+        self.sync_video_to_frame(target, update_panels=True)
+        self.detection_ui.set_status(f"Raw preview (read-only): {path}\nRaw IDs are not postprocessed stable IDs. Load a CSV to return to reviewed results.")
+
+    def detection_preview_rows(self, frame: int) -> list[dict]:
+        preview = getattr(self, "_raw_preview_cache", None)
+        if preview and self.session.video_path and Path(self.session.video_path).resolve() == preview[1]:
+            from raw_detection_cache import preview_frame
+            try:
+                return preview_frame(preview[0], frame)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                self._raw_preview_cache = None
+                self.detection_ui.set_status(f"Raw preview unavailable: {exc}")
+                return []
+        return self.temporary_detection_rows_by_frame.get(frame, [])
+
     def load_csv(self, path: Path, metadata_override: dict[str, Any] | None = None, *, preserve_manual: bool = True) -> None:
         if not self.finish_tracking():
             return
@@ -19312,6 +20197,10 @@ class MainWindow(QMainWindow):
         try:
             self.clear_cross_file_undo_history()
             self.session.load_csv(path)
+            self.clear_file_visual_state()
+            from annotation_import import tag_loaded_sources
+            tag_loaded_sources(self.session, path)
+            self._raw_preview_cache = None
             self.load_prior_history_from_log(path)
             self._persisted_manual_ignored_frames = (
                 self.read_persisted_manual_ignored_frames()
@@ -19516,6 +20405,12 @@ class MainWindow(QMainWindow):
 
     def mark_camera_motion_modified(self, reason: str = "Camera anchors changed") -> None:
         """Mark camera data dirty without rewriting the full annotation table."""
+        book = get_video_timeline(self.session.video_path)
+        if book is not None and not book.active and hasattr(self, '_camera_timeline_last'):
+            for frame, points in self.camera_motion_keyframes.items():
+                if points != self._camera_timeline_last.get(frame):
+                    self._camera_picture_refs[frame] = book.reference(frame)
+            self._camera_timeline_last = copy.deepcopy(self.camera_motion_keyframes)
         if self.session.working_df is None or self.session.working_df.empty:
             return
         self.session.dirty = True
@@ -26609,23 +27504,10 @@ class MainWindow(QMainWindow):
         return True
 
     def matching_detection_csvs_for_video(self, video_path: Path) -> list[Path]:
-        stem = Path(video_path).stem
+        from detection_artifacts import matching_results
         folder = Path(video_path).parent
-        if not folder.exists():
-            return []
-        candidates = []
-        pattern = re.compile(r"^(?P<prefix>.+?)_detections?_\d{8}_\d{6}(?:$|_)", re.IGNORECASE)
-        for csv_path in folder.glob("*.csv"):
-            if not csv_path.is_file():
-                continue
-            lower_name = csv_path.name.lower()
-            if "_partial_detections" in lower_name or "_partial_detection" in lower_name:
-                continue
-            match = pattern.match(csv_path.stem)
-            prefix = match.group("prefix") if match else ""
-            if prefix == stem or csv_path.stem.lower().startswith(f"{stem.lower()}_detections"):
-                candidates.append(csv_path)
-        return sorted(candidates, key=lambda p: (p.stat().st_mtime if p.exists() else 0, p.name.lower()), reverse=True)
+        output = Path(self.detect_output_edit.text())
+        return matching_results(video_path, [folder, folder / "csv", folder.parent / "csv", output])
 
     def choose_matching_detection_csv(self, video_path: Path, candidates: list[Path]) -> Path | None:
         if not candidates:
@@ -26636,10 +27518,35 @@ class MainWindow(QMainWindow):
         choice, ok = QInputDialog.getItem(self, "Choose annotation CSV", f"Multiple detection CSVs match:\n{video_path.name}", items, 0, False)
         return Path(choice) if ok and choice else None
 
+    def clear_file_visual_state(self):
+        self.axis_origin_x_px = self.axis_origin_y_px = None
+        self.setting_axis_origin = False
+        self.anchor_a = self.anchor_b = None
+        self._continuous_change_track_id = None
+        self._continuous_change_commands.clear()
+        self._continuous_steps.clear()
+        self._continuous_redo_steps.clear()
+        self._continuous_draw_preview_by_frame.clear()
+        self._continuous_change_frames.clear()
+        self._continuous_change_manual_changed = False
+        self._continuous_change_manual_snapshot_saved = False
+        self._continuous_change_manual_names.clear()
+        self._continuous_change_messages.clear()
+        self.canvas.axis_origin_point = self.canvas.hive_point = None
+        self.canvas.invalidate_gl_static_overlay()
+        self.update_axis_origin_label()
+        self.tracking_input.set_hover(None)
+        self.tracking_input.pick_key = None
+        for field in (self.trajectory_panel.curve_start, self.trajectory_panel.curve_end):
+            field.blockSignals(True)
+            field.clear()
+            field.blockSignals(False)
+
     def reset_loaded_bout_state(self, *, refresh_ui: bool = True) -> None:
         """Clear every Bout-owned state without changing application settings."""
         if not self.finish_tracking():
             return
+        self.detection_ui.clear_cache()
         self.stop_decode_worker()
         self.stop_mpv_gl_player()
         self.stop_native_player()
@@ -26668,8 +27575,12 @@ class MainWindow(QMainWindow):
         self.trail_overlay_store.clear()
         self.cancel_idle_layer_cache(clear_memory=True)
 
+        self.clear_file_visual_state()
         self.session = V5AnnotationSession()
         self.pending_bout_metadata = None
+        self.selected_boutlist_path = None
+        self.selected_boutlist_row_index = None
+        self.selected_boutlist_row_snapshot = None
         self.current_frame = 1
         self.last_cap_frame = 0
         self.last_export_path = None
@@ -26773,7 +27684,11 @@ class MainWindow(QMainWindow):
             total = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1)
             width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
             height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            if self.session.video_path is None or Path(self.session.video_path).resolve() != Path(path).resolve():
+                self.clear_file_visual_state()
             self.session.set_video_info(path, fps=fps, total_frames=total, width=width, height=height)
+            if self.detection_ui.raw_cache is not None and self.detection_ui.raw_video != Path(path).resolve():
+                self.detection_ui.clear_cache()
             self.start_video_pts_index_build(Path(path))
             self.last_export_path = None
             self.frame_cache.clear()
@@ -26893,6 +27808,7 @@ class MainWindow(QMainWindow):
             self.cap.release()
         self.cap = None
         self.session.video_path = None
+        self.detection_ui.clear_cache()
         self.session.metadata.pop("video_path", None)
         self.session.metadata.pop("origin_video_file", None)
         self.session.total_frames = max(1, safe_int(pd.to_numeric(self.session.working_df.get("frame", pd.Series(dtype=float)), errors="coerce").max(), 1) or 1)
@@ -27004,7 +27920,7 @@ class MainWindow(QMainWindow):
         pinned = self.persistent_before_trail_ids if mode == "before" else self.persistent_after_trail_ids
         ids = {int(tid) for tid in (set(self.selected_track_ids) | set(pinned))}
         ctrl = getattr(self, "tracking_controller", None)
-        if ctrl is not None and ctrl.buffer is not None:
+        if mode == "before" and ctrl is not None and ctrl.buffer is not None:
             # The transient Track preview combines original and pending points.
             # Suppress the old retained trail for this ID to avoid double drawing.
             ids.discard(ctrl.buffer.track_id)
@@ -27887,11 +28803,24 @@ class MainWindow(QMainWindow):
             "show_hud": True,
         }
 
+    def navigation_frame(self, frame):
+        target = max(1, min(int(frame), self.session.max_frame))
+        if target != int(frame):
+            self.statusBar().showMessage(f"Frame {frame} is outside the video; showing frame {target}. CSV rows are retained.", 8000)
+        return target
+
     def refresh_bounds(self) -> None:
         max_frame = max(1, int(self.session.max_frame))
         self.slider.setRange(1, max_frame)
         self.frame_spin.setRange(1, max_frame)
         self.frame_count_label.setText(f"/ {max_frame}")
+        last = int(pd.to_numeric(self.session.working_df['frame'], errors='coerce').max()) if not self.session.working_df.empty else 0
+        mismatch = getattr(self.session, 'video_frame_count_verified', False) and last > max_frame
+        message = f"CSV contains frame {last}, but this video has {max_frame} decoded pictures. Navigation is limited to the video; CSV rows are retained." if mismatch else ''
+        self.frame_count_label.setToolTip(message)
+        if message and message != getattr(self, '_video_count_warning', ''):
+            self.statusBar().showMessage(message, 12000)
+        self._video_count_warning = message
         self.update_slider_marks()
 
     def current_selected_ranges(self) -> list[tuple[int, int]]:
@@ -28017,7 +28946,8 @@ class MainWindow(QMainWindow):
         elif self.command_mode_tabs.currentWidget() is self.edit_tab_widget and self.edit_tabs.currentWidget() is self.trajectory_panel:
             tp=self.trajectory_panel
             if ctrl.curve_preview is not None or self.active_track_id is not None:
-                marker.bands=[([tuple(sorted((tp.curve_start.value(),tp.curve_end.value())))],(70,140,255),10)]
+                bounds = self.trajectory_range()
+                marker.bands=[([bounds],(70,140,255),10)] if bounds else []
         marker.raise_();marker.update();self.slider.update()
 
     def update_slider_marks(self) -> None:
@@ -28087,7 +29017,7 @@ class MainWindow(QMainWindow):
         self.slider.update()
 
     def read_video_frame(self, frame_id: int, *, sequential_skip: bool = False) -> np.ndarray | None:
-        frame_id = max(1, min(int(frame_id), self.session.max_frame))
+        frame_id = self.navigation_frame(frame_id)
         if frame_id in self.frame_cache:
             frame = self.frame_cache.pop(frame_id)
             self.frame_cache[frame_id] = frame
@@ -28174,7 +29104,7 @@ class MainWindow(QMainWindow):
         output_filter = format_args[1]+',' if format_args[0] == '-vf' else ''
         capture = OrdinalVideoCapture(video_path, ffmpeg=ffmpeg,
             ffprobe=resolve_ffprobe_executable(ffprobe_text, ffmpeg),
-            input_args=input_args, output_filter=output_filter, prefer_ffmpeg=True)
+            input_args=input_args, output_filter=output_filter, prefer_ffmpeg=True, preview=True)
         try:
             capture.set(cv2.CAP_PROP_POS_FRAMES, start_frame-1)
             for frame_id in range(start_frame, int(max_frame)+1):
@@ -28433,7 +29363,7 @@ class MainWindow(QMainWindow):
             return
         if hasattr(self, "tracking_controller") and int(frame_id) != int(self.current_frame):
             self.tracking_controller.navigation()
-        frame_id = max(1, min(int(frame_id), self.session.max_frame))
+        frame_id = self.navigation_frame(frame_id)
         if frame_override is not None:
             self.frame_cache[frame_id]=np.ascontiguousarray(frame_override)
             while len(self.frame_cache)>self.frame_cache_limit:
@@ -28569,7 +29499,7 @@ class MainWindow(QMainWindow):
                 )
                 # Originals are diagnostic context; merged results remain on top.
                 overlay_items = original_items + candidate_items + overlay_items
-            temporary_items = list(self.temporary_detection_rows_by_frame.get(frame_id, []))
+            temporary_items = list(self.detection_preview_rows(frame_id))
             if not gl_path:
                 overlay_items.extend(temporary_items)
             trail_config = self.current_trail_render_config() if gl_path else None
@@ -30145,6 +31075,9 @@ class MainWindow(QMainWindow):
                     "working_hive_y_px": self.session.working_hive_y_px,
                 },
             })
+        book = get_video_timeline(self.session.video_path)
+        if book is not None and not book.active:
+            snapshot['_picture_session_commands'] = copy.deepcopy(self.session.commands)
         return snapshot
 
     def restore_manual_state(self, snapshot: dict[str, Any]) -> None:
@@ -30280,6 +31213,8 @@ class MainWindow(QMainWindow):
                 int(entry.get("seq", 0)) for entry in self.manual_history_entries
                 if str(entry.get("kind", "")) == "camera" and not bool(entry.get("undone", False))
             },
+            "camera_picture_refs": copy.deepcopy(getattr(self, '_camera_picture_refs', {})),
+            "camera_timeline_base": copy.deepcopy(getattr(self, '_camera_timeline_base', {})),
             "camera_motion_keyframes": copy.deepcopy(self.camera_motion_keyframes),
             "camera_motion_by_frame": (
                 {}
@@ -30304,6 +31239,9 @@ class MainWindow(QMainWindow):
         if include_session_df:
             snapshot["session_working_df"] = self.session.working_df.copy(deep=True)
             snapshot["session_dirty"] = bool(self.session.dirty)
+        book = get_video_timeline(self.session.video_path)
+        if book is not None and not book.active:
+            snapshot['_picture_session_commands'] = copy.deepcopy(self.session.commands)
         return snapshot
 
     def restore_camera_state(self, snapshot: dict[str, Any]) -> None:
@@ -30311,6 +31249,8 @@ class MainWindow(QMainWindow):
         for entry in self.manual_history_entries:
             if str(entry.get("kind", "")) == "camera":
                 entry["undone"] = int(entry.get("seq", 0)) not in active_history_seqs
+        self._camera_picture_refs = copy.deepcopy(snapshot.get('camera_picture_refs', {}))
+        self._camera_timeline_base = copy.deepcopy(snapshot.get('camera_timeline_base', {}))
         self.camera_motion_keyframes = copy.deepcopy(snapshot.get("camera_motion_keyframes", {}))
         self.camera_motion_by_frame = copy.deepcopy(snapshot.get("camera_motion_by_frame", {}))
         self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
@@ -30356,6 +31296,12 @@ class MainWindow(QMainWindow):
         self.update_window_title()
 
     def push_camera_undo(self) -> None:
+        book = get_video_timeline(self.session.video_path)
+        if book is not None and not book.active:
+            if not hasattr(self, '_camera_timeline_base'):
+                self._camera_timeline_base = copy.deepcopy(self.camera_motion_keyframes)
+                self._camera_picture_refs = {}
+            self._camera_timeline_last = copy.deepcopy(self.camera_motion_keyframes)
         self.camera_undo_stack.append(self.camera_state_snapshot())
         self.camera_redo_stack.clear()
         self.update_history_table()
@@ -30712,6 +31658,7 @@ class MainWindow(QMainWindow):
                     "manual_input_interpolated": 0,
                 }
             )
+        stamp_manual_rows(rows, get_video_timeline(self.session.video_path), alignment.frame_shift)
         merged = pd.concat([base, pd.DataFrame(rows)], ignore_index=True).sort_values(["manual_frame_in_video", "point_order"], na_position="last").reset_index(drop=True)
         if target_idx is None:
             self.manual_bundle.tracks.append(merged)
@@ -34692,7 +35639,10 @@ class MainWindow(QMainWindow):
         manual_count = self.manual_selected_row_count(ranges)
         manual_names = sorted(self.manual_selection_names_for_edit())
         manual_xy_keys = [key for key in keys if key in {"x", "y"}]
-        tid = self.selected_or_field_id()
+        typed_ids = self.parse_id_text(self.id_edit.text())
+        tid = next(iter(typed_ids)) if len(typed_ids) == 1 else self.selected_or_field_id()
+        if tid is None and not self.id_edit.text().strip() and self.change_continuous_check.isChecked():
+            tid = self._continuous_change_track_id
         auto_target = tid is not None or not manual_count
         if manual_count and not manual_xy_keys and not auto_target:
             self.statusBar().showMessage("No position change: manual points only store x/y; w/h were ignored.", 5000)
@@ -34872,8 +35822,10 @@ class MainWindow(QMainWindow):
                         raise RuntimeError(
                             f"Continuous edit cannot stage {command.op}."
                         )
+                    capture_picture_refs(command.params, get_video_timeline(self.session.video_path))
                     self._continuous_change_commands.append(command)
                 if commands:
+                    self._continuous_change_track_id = tid
                     self.session.dirty = True
             else:
                 if commands:
@@ -35173,6 +36125,7 @@ class MainWindow(QMainWindow):
         return True
 
     def finalize_continuous_change(self) -> None:
+        self._continuous_change_track_id = None
         self._continuous_steps.clear()
         self._continuous_redo_steps.clear()
         commands = list(self._continuous_change_commands)
@@ -35945,12 +36898,19 @@ class MainWindow(QMainWindow):
             check.setChecked(bool(current.get(key, False)))
             checks[key] = check
             layout.addWidget(check)
+        target_only = QCheckBox("Export only the target segment (Start–End, inclusive)")
+        target_only.setObjectName("csv_export_target_only")
+        target_only.setChecked(str(self.settings.value("save_csv/target_only", "false")).lower() in {"true", "1"})
+        target_only.setToolTip("Exclude annotations before Start and after End from the exported CSV only. Keep original frame numbers and all in-memory annotations.")
+        layout.addWidget(target_only)
         buttons = QDialogButtonBox()
         buttons.addButton("Confirm", QDialogButtonBox.ButtonRole.AcceptRole).clicked.connect(dialog.accept)
         buttons.addButton("Back", QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(dialog.reject)
         layout.addWidget(buttons)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
+        self.settings.setValue("save_csv/target_only", target_only.isChecked())
+        self.settings.sync()
         self.commit_info_points(
             {key: check.isChecked() for key, check in checks.items()},
             note="Verify review status",
@@ -36410,6 +37370,7 @@ class MainWindow(QMainWindow):
                     )
                     added += 1
             if new_rows:
+                stamp_manual_rows(new_rows, get_video_timeline(self.session.video_path), alignment.frame_shift)
                 work = pd.concat([work, pd.DataFrame(new_rows)], ignore_index=True)
             self.manual_bundle.tracks[idx] = work.sort_values(["manual_frame_in_video", "point_order"], na_position="last").reset_index(drop=True)
             break
@@ -36751,6 +37712,11 @@ class MainWindow(QMainWindow):
             ):
                 self.show_frame(self.current_frame, update_panels=True)
             return
+        if self.exact_paused_pending_frame is not None:
+            self.exact_paused_return_state = PlaybackState.PLAYING
+            self.mpv_gl_resume_after_seek = self.mpv_gl_playback_enabled() and not self.playback_preserves_every_frame()
+            self.sync_play_button_state()
+            return
         play_from_frame = (
             1
             if self.playback_state == PlaybackState.EOF
@@ -36907,7 +37873,7 @@ class MainWindow(QMainWindow):
         if not self._binding_table_selection_active:
             self._binding_navigation_refresh_frame = None
             self._binding_navigation_snapshot = None
-        target = max(1, min(int(frame), self.session.max_frame))
+        target = self.navigation_frame(frame)
         if self.mpv_gl_playback_enabled() and self.mpv_available:
             was_running = (
                 self.playback_resume_intent()
@@ -36946,7 +37912,7 @@ class MainWindow(QMainWindow):
     def sync_video_to_frame(self, frame: int, *, update_panels: bool = True) -> None:
         if hasattr(self, "tracking_controller"):
             self.tracking_controller.navigation()
-        target = max(1, min(int(frame), self.session.max_frame))
+        target = self.navigation_frame(frame)
         if not self._binding_table_selection_active:
             self._binding_navigation_refresh_frame = None
             self._binding_navigation_snapshot = None
@@ -37380,6 +38346,9 @@ class MainWindow(QMainWindow):
         proc.setProperty("detection_job", True)
         proc.setProperty("detection_mode", mode)
         proc.setProperty("video_path", str(video_path))
+        proc.setProperty("auto_load_empty", bool(batch_dialog is None
+            and self.detection_ui.session_is_empty() and self.session.video_path is not None
+            and Path(self.session.video_path).resolve() == video_path.resolve()))
         proc.setProperty("launch_pending", True)
         try:
             worker_program, worker_prefix_args = self.detection_worker_command()
@@ -37495,7 +38464,7 @@ class MainWindow(QMainWindow):
     def handle_detection_stderr(self, proc: QProcess) -> None:
         text = bytes(proc.readAllStandardError()).decode("utf-8", errors="replace").strip()
         if text and hasattr(self, "detect_status_label"):
-            self.detect_status_label.setText(text[-220:])
+            self.detection_ui.set_status(text[-220:])
 
     def handle_detection_event(self, payload: dict[str, Any], *, batch: bool = False, proc: QProcess | None = None) -> None:
         if self.detection_ui.handle_event(payload, batch=batch, proc=proc):
@@ -37510,14 +38479,21 @@ class MainWindow(QMainWindow):
         elif event == "progress":
             frame = safe_int(payload.get("frame"), 0) or 0
             total = safe_int(payload.get("total"), 1) or 1
+            if (proc is not None and proc.property("video_path") and self.session.video_path is not None
+                    and Path(proc.property("video_path")).resolve() != Path(self.session.video_path).resolve()):
+                return
             rows = payload.get("rows", []) or []
             self.temporary_detection_rows_by_frame[int(frame)] = [dict(row, _review_uid=f"detect:{frame}:{i}") for i, row in enumerate(rows) if isinstance(row, dict)]
             if hasattr(self, "detect_progress"):
                 self.detect_progress.setValue(max(0, min(100, int(frame * 100 / max(1, total)))))
-                self.detect_status_label.setText(f"Detection {payload.get('device')} ({proc.property('worker_backend') if proc else 'worker'}): frame {frame}/{total}")
+                rate_text = f" ({float(payload['rate']):.2f}x)" if payload.get("rate") is not None else ""
+                self.detection_ui.set_status(f"Detection {payload.get('device')} ({proc.property('worker_backend') if proc else 'worker'}): frame {frame}/{total}{rate_text}")
             show_detection_frame = hasattr(self, "detect_show_frame_check") and self.detect_show_frame_check.isChecked()
-            if self.session.video_path is not None and not batch and show_detection_frame:
-                self.show_frame(int(frame), update_panels=False, sequential_skip=True)
+            same_video = (self.session.video_path is not None and
+                          (proc is None or not proc.property("video_path") or
+                           Path(self.session.video_path).resolve() == Path(proc.property("video_path")).resolve()))
+            if same_video and not batch and show_detection_frame:
+                self.sync_video_to_frame(int(frame), update_panels=False)
             elif self.session.video_path is not None and not batch and not self.timer.isActive() and int(frame) == int(self.current_frame):
                 self.show_frame(int(self.current_frame), update_panels=False)
         elif event == "partial":
@@ -37629,8 +38605,11 @@ class MainWindow(QMainWindow):
             )
 
     def open_batch_detection_dialog(self) -> None:
-        self.batch_dialog = BatchDetectionDialog(self)
-        self.batch_dialog.exec()
+        if self.batch_dialog is None:
+            self.batch_dialog = BatchDetectionDialog(self)
+        self.batch_dialog.setWindowModality(Qt.WindowModality.NonModal)
+        self.batch_dialog.show()
+        self.batch_dialog.raise_()
 
     def history_selected_step_count(self, *, redo: bool) -> int:
         if not hasattr(self, "history_table"):
@@ -37977,8 +38956,18 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Export settings saved.", 4000)
 
     def save_edited_csv(self) -> None:
+        if self.defer_until_picture_index("save_edited_csv"):
+            return
         if not self.finish_tracking():
             return
+        if self.session.working_df.empty:
+            controller = self.detection_ui
+            if controller.result_path is not None and controller.result_video and self.session.video_path is not None and Path(controller.result_video).resolve() == Path(self.session.video_path).resolve():
+                if not controller.load_result():
+                    return
+            elif self.detection_process is not None:
+                QMessageBox.information(self, "Detection preview", "Detection is still running. Pause or stop to load its partial result, or wait for the final result before saving annotations.")
+                return
         if self.session.working_df.empty:
             QMessageBox.warning(self, "Nothing to save", "Open or create annotations first.")
             return
@@ -37993,6 +38982,9 @@ class MainWindow(QMainWindow):
                 "The review verification was not confirmed. No file was saved.",
             )
             return
+        target_only = str(self.settings.value("save_csv/target_only", "false")).lower() in {"true", "1"}
+        frame_range = (int(self.session.working_analysis_start_frame or 1),
+                       int(self.session.effective_analysis_end() or self.session.max_frame)) if target_only else None
         stamp = time.strftime("%Y%m%d_%H%M%S")
         stem = self.clean_detection_save_stem()
         default_dir = (
@@ -38057,6 +39049,7 @@ class MainWindow(QMainWindow):
             info_events_text,
             scale_calibration_text,
             camera_payload,
+            frame_range=frame_range,
         )
         worker.moveToThread(thread)
         relay = CsvSaveGuiRelay(self)
@@ -38093,10 +39086,10 @@ class MainWindow(QMainWindow):
 
             prompts: list[Callable[[], None]] = [
                 lambda: self.prompt_update_boutlist_fields(
-                    {"detection_csv": str(Path(csv_out).resolve())},
+                    {"detection_file": str(Path(csv_out).resolve())},
                     reason=(
                         "The edited annotation CSV was saved. Use it as this "
-                        "bout's detection_csv?"
+                        "bout's detection_file?"
                     ),
                 )
             ]
@@ -38165,7 +39158,7 @@ class MainWindow(QMainWindow):
 
         def on_finished(result: object) -> None:
             post_save["result"] = result
-            if int(self._annotation_revision) == int(save_revision):
+            if not target_only and int(self._annotation_revision) == int(save_revision):
                 self.session.dirty = False
             self.update_window_title()
             finish_save_ui()
@@ -38205,6 +39198,8 @@ class MainWindow(QMainWindow):
         thread.start(QThread.Priority.LowPriority)
 
     def export_video(self) -> None:
+        if self.defer_until_picture_index("export_video"):
+            return
         if not self.finish_tracking():
             return
         if self.session.video_path is None or self.session.working_df.empty:
@@ -38574,6 +39569,11 @@ class MainWindow(QMainWindow):
         if not self.finish_tracking():
             event.ignore()
             return
+        batch = getattr(self, "batch_dialog", None)
+        if batch is not None and batch.active_processes:
+            QMessageBox.information(self, "Batch still running", "Stop or finish active batch tasks before exiting. Closing the batch window only hides it; tasks continue.")
+            event.ignore()
+            return
         if self.csv_save_thread is not None and self.csv_save_thread.isRunning():
             QMessageBox.information(
                 self,
@@ -38641,8 +39641,6 @@ class MainWindow(QMainWindow):
             self.overlay_snapshot_executor.shutdown(wait=False, cancel_futures=True)
         if hasattr(self, "video_pts_poll_timer"):
             self.video_pts_poll_timer.stop()
-        if hasattr(self, "video_pts_executor"):
-            self.video_pts_executor.shutdown(wait=False, cancel_futures=True)
         if hasattr(self, "canvas") and hasattr(self.canvas, "gl_overlay_renderer"):
             try:
                 self.canvas.makeCurrent()

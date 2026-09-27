@@ -27,6 +27,8 @@ DEFAULT_BOUTLIST_PATH = SCRIPT_DIR / "boutlist.csv"
 REQUIRED_COLUMNS = ["frame", "track_id", "class", "detected", "confidence", "x", "y", "w", "h"]
 REVIEW_COLUMNS = ["review_edit_status", "review_edit_time", "review_edit_op", "review_edit_note"]
 INTERNAL_COLUMNS = [
+    "_picture_refs",
+    "_picture_serial",
     "_review_uid",
     "_source_row_index",
     "_bind_transaction_id",
@@ -339,16 +341,36 @@ def bool_keep_mask(df: pd.DataFrame) -> pd.Series:
 
 
 def infer_bout_id_from_csv(csv_path: Path, df: pd.DataFrame | None = None) -> str:
-    if df is not None and "bout_id" in df.columns:
-        values = df["bout_id"].dropna().astype(str).str.strip()
-        values = values[values.ne("")]
-        if not values.empty:
-            return values.iloc[0]
+    if df is not None:
+        for column in ("bout_id", "trial_id"):
+            if column in df.columns:
+                values = df[column].dropna().astype(str).str.strip()
+                values = values[values.ne("")]
+                if not values.empty:
+                    return values.iloc[0]
     stem = csv_path.stem
     for suffix in ["_detections_manual_merged", "_detections"]:
         if suffix in stem:
             return stem.split(suffix)[0]
     return stem
+
+
+def bout_identifier(row: Any) -> str:
+    """Bout identifier in older and newer lists."""
+    for column in ("bout_id", "trial_id"):
+        value = str(row.get(column, "") or "").strip()
+        if value and value.lower() != "nan":
+            return value
+    return ""
+
+
+def bout_id_matches_filename(identifier: str, filename_id: str) -> bool:
+    if not identifier or not filename_id:
+        return False
+    return filename_id == identifier or any(
+        filename_id.startswith(identifier + separator)
+        for separator in ("__", "_detections", ".")
+    )
 
 
 def read_boutlist(path: Path = DEFAULT_BOUTLIST_PATH) -> pd.DataFrame:
@@ -366,6 +388,24 @@ def read_boutlist(path: Path = DEFAULT_BOUTLIST_PATH) -> pd.DataFrame:
     unnamed = [col for col in df.columns if str(col).startswith("Unnamed")]
     if unnamed:
         df = df.drop(columns=unnamed)
+    identifiers = [column for column in ("bout_id", "trial_id") if column in df.columns]
+    if len(identifiers) > 1:
+        values = df[identifiers].apply(lambda column: column.str.strip())
+        first = values.replace("", pd.NA).bfill(axis=1).iloc[:, 0]
+        conflicts = values.apply(lambda column: column.ne("") & column.ne(first))
+        if conflicts.any(axis=None):
+            raise ValueError("Conflicting bout_id and trial_id values in boutlist.")
+    if "detection_csv" in df.columns:
+        if "detection_file" in df.columns:
+            old = df["detection_csv"].str.strip()
+            new = df["detection_file"].str.strip()
+            if (old.ne("") & new.ne("") & old.ne(new)).any():
+                raise ValueError("Conflicting detection_file and detection_csv values in boutlist.")
+            df["detection_file"] = new.mask(new.eq(""), old)
+            df = df.drop(columns=["detection_csv"])
+        else:
+            df = df.rename(columns={"detection_csv": "detection_file"})
+    df.attrs["source_path"] = str(path.resolve())
     return df
 
 
@@ -379,18 +419,22 @@ def find_bout_metadata(csv_path: Path, df: pd.DataFrame | None = None, boutlist_
     source_stem = csv_stem.replace("_manual_merged", "")
     bout_id = infer_bout_id_from_csv(csv_path, df)
 
-    candidates = pd.Series(False, index=boutlist.index)
-    if "detection_csv" in boutlist.columns:
-        det = boutlist["detection_csv"].astype(str)
-        candidates |= det.eq(csv_name) | det.eq(source_name)
-        candidates |= det.str.replace(".csv", "", regex=False).eq(csv_stem)
-        candidates |= det.str.replace(".csv", "", regex=False).eq(source_stem)
-    if "bout_id" in boutlist.columns and bout_id:
-        candidates |= boutlist["bout_id"].astype(str).eq(bout_id)
-    matched = boutlist[candidates]
-    if matched.empty:
+    # Prefer an explicit detection file to an inferred ID; never use row order
+    # to resolve an ambiguous match.
+    if "detection_file" in boutlist.columns:
+        det = boutlist["detection_file"].astype(str).map(lambda value: Path(value).name)
+        exact = boutlist[det.isin((csv_name, source_name))]
+        if len(exact) == 1:
+            row = exact.iloc[0].to_dict()
+            row["bout_id"] = bout_identifier(row)
+            return {str(k): v for k, v in row.items()}
+    candidates = boutlist[boutlist.apply(
+        lambda row: bout_id_matches_filename(bout_identifier(row), bout_id), axis=1
+    )]
+    if len(candidates) != 1:
         return {}
-    row = matched.iloc[0].to_dict()
+    row = candidates.iloc[0].to_dict()
+    row["bout_id"] = bout_identifier(row)
     return {str(k): v for k, v in row.items()}
 
 
@@ -402,6 +446,8 @@ class EditCommand:
     note: str = ""
 
     def describe(self) -> str:
+        if self.op == "binding_delta" and self.params.get("import_source_csv"):
+            return f"{self.created_at} {self.note}: {len(self.params.get('add_rows', []))} row(s)"
         if self.op == "tracking_session":
             count = len(self.params.get("added_rows", [])) + len(self.params.get("modified_rows", []))
             return f"{self.created_at} {self.note}: ID {self.params.get('track_id')}, {count} frame(s)"
@@ -501,6 +547,8 @@ class AnnotationSession:
 
     @property
     def max_frame(self) -> int:
+        if getattr(self, "video_frame_count_verified", False) and self.total_frames > 0:
+            return int(self.total_frames)
         candidates = [self.total_frames]
         if not self.working_df.empty:
             candidates.append(safe_int(pd.to_numeric(self.working_df["frame"], errors="coerce").max(), 1) or 1)
@@ -614,6 +662,8 @@ class AnnotationSession:
         return None
 
     def set_video_info(self, video_path: str | Path, *, fps: float, total_frames: int, width: int, height: int) -> None:
+        self.video_frame_count_verified = False
+        self.video_duration_seconds = None
         self.video_path = Path(video_path)
         self.fps = float(fps) if fps and fps > 0 else self.fps
         self.total_frames = max(1, int(total_frames or 1))
@@ -746,6 +796,8 @@ class AnnotationSession:
         return f"{command.op} will affect {count} row(s), frames: {frame_text}."
 
     def add_command(self, command: EditCommand) -> None:
+        from video_timeline import capture_command_pictures
+        capture_command_pictures(self, command)
         self.commands.append(command)
         self.redo_commands = []
         self.rebuild()
@@ -1032,6 +1084,28 @@ class AnnotationSession:
                     out = self._apply_command(out, child)
             return out.reset_index(drop=True)
         if op == "tracking_session":
+            if params.get("_picture_rebase"):
+                # Pending edits target pictures, not the provisional row UID
+                # displayed before the timeline was verified.
+                rows = list(params.get("added_rows", [])) + list(params.get("modified_rows", []))
+                frames = {int(r["frame"]) for r in rows + list(params.get("removed_rows", []))}
+                if not out.empty:
+                    mask = out["frame"].isin(frames) & out["track_id"].eq(params["track_id"])
+                    originals = {int(r["frame"]): r for r in out.loc[mask].to_dict("records")}
+                    out = out.loc[~mask].copy()
+                else:
+                    originals = {}
+                unique = {}
+                for row in sorted(rows, key=lambda r: r.get("_picture_serial", 0)):
+                    row = dict(row)
+                    row.pop("_picture_serial", None)
+                    original = originals.get(int(row["frame"]))
+                    if original:
+                        row["_review_uid"] = original["_review_uid"]
+                    unique[int(row["frame"])] = row
+                if unique:
+                    out = pd.concat([out, pd.DataFrame(unique.values())], ignore_index=True, sort=False)
+                return out.reset_index(drop=True)
             remove_uids = {str(row["_review_uid"]) for row in params.get("removed_rows", [])}
             if remove_uids and "_review_uid" in out:
                 out = out.loc[~out["_review_uid"].astype(str).isin(remove_uids)].copy()
@@ -1626,6 +1700,11 @@ class AnnotationSession:
         history_entries: list[dict[str, Any]] | None = None,
         copy_working: bool = True,
     ) -> tuple[Path, Path, Path | None]:
+        from video_timeline import has_picture_refs
+        if any(has_picture_refs(c.params) for c in self.commands):
+            raise RuntimeError('Picture identities are still being verified. Final CSV output must wait for the frame index.')
+        if '_picture_refs' in self.working_df and any(isinstance(v, list) and v for v in self.working_df['_picture_refs']):
+            raise RuntimeError('Some annotation pictures have not been mapped to decoded frame numbers yet.')
         csv_out = Path(csv_out)
         out_dir = csv_out.parent
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1633,10 +1712,24 @@ class AnnotationSession:
         source_stem = self.csv_path.stem if self.csv_path is not None else csv_out.stem
         log_out = out_dir / f"{csv_out.stem}_edit_log.txt"
         export = self.working_df.copy() if copy_working else self.working_df
+        # Compact video metadata lives in the first CSV row, like info_points.
+        if 'info_points' not in export:
+            export['info_points'] = ''
+        export['info_video'] = ''
+        if len(export.index):
+            fps = float(self.fps) if self.fps and self.fps > 0 else None
+            count = int(self.total_frames) if self.total_frames and self.total_frames > 0 else None
+            duration = getattr(self, 'video_duration_seconds', None)
+            if duration is None and fps and count:
+                duration = count / fps
+            metadata = dict(fps=fps, frames=count,
+                duration_s=round(float(duration), 6) if duration is not None else None,
+                size=[int(self.width or 0), int(self.height or 0)])
+            export.at[export.index[0], 'info_video'] = json.dumps(metadata, separators=(',', ':'), allow_nan=False)
         excluded_columns = (
             set(INTERNAL_COLUMNS)
             | OBSOLETE_BIND_SOURCE_COLUMNS
-            | {"camera_motion_active", "annotation_reviewer_metadata"}
+            | {"camera_motion_active", "annotation_reviewer_metadata", "import_source_csv"}
         )
         available_columns = [
             col for col in export.columns if col not in excluded_columns
@@ -1649,6 +1742,8 @@ class AnnotationSession:
         # copies from DataFrame.drop() and column reindexing. This matters for
         # long sessions where the worker has already frozen one deep snapshot.
         export_columns = ordered_cols + extra_cols
+        export_columns.remove("info_video")
+        export_columns.insert(export_columns.index("info_points"), "info_video")
         # pandas' internal chunksize loop can retain the GIL for the complete
         # conversion.  Write explicit chunks so the GUI thread can process
         # repaints and the worker's completion signal between conversions.
@@ -1673,6 +1768,11 @@ class AnnotationSession:
         with log_out.open("w", encoding="utf-8") as fh:
             fh.write(f"source_csv={self.csv_path}\n")
             fh.write(f"edited_csv={csv_out}\n")
+            if "import_source_csv" in export.columns:
+                sources = export["import_source_csv"].fillna("").astype(str)
+                counts = {source: int(count) for source, count in sources.value_counts(sort=False).items() if source}
+                if counts:
+                    fh.write("import_sources_json=" + json.dumps(counts, ensure_ascii=False, separators=(",", ":")) + "\n")
             if history_entries is None:
                 entries = [
                     {
@@ -1871,6 +1971,8 @@ class IndexedAnnotationSession(AnnotationSession):
         self.working_df.loc[idx, "review_edit_note"] = note
 
     def add_command(self, command: EditCommand) -> None:
+        from video_timeline import capture_command_pictures
+        capture_command_pictures(self, command)
         previous_redo = list(self.redo_commands)
         self.commands.append(command)
         self.redo_commands = []
@@ -1901,6 +2003,8 @@ class IndexedAnnotationSession(AnnotationSession):
         the user works, then add one replayable/undoable transaction without
         applying those updates a second time.
         """
+        from video_timeline import capture_command_pictures
+        capture_command_pictures(self, command)
         self.commands.append(command)
         self.redo_commands = []
         self.dirty = bool(self.commands)

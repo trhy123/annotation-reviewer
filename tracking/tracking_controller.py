@@ -112,6 +112,7 @@ class TrackingController(QObject):
             if self.camera_anchor is not None:
                 from .camera_tracking import CameraAnchorBuffer
                 self.buffer = CameraAnchorBuffer(self.camera_snapshot["camera_motion_keyframes"], self.camera_anchor)
+                self.buffer.video_path = window.session.video_path
             else:
                 self.buffer = TrackingBuffer(window.session, track_id, self.panel.class_name.currentText(), mode)
         except ValueError as exc:
@@ -398,6 +399,12 @@ class TrackingController(QObject):
             buffer_token=self.buffer.token, row_token=self.buffer.revisions[frame],
             box={key: float(row[key]) for key in ("x", "y", "w", "h")}, box_seed={key: float(row[key]) for key in ("x", "y", "w", "h")}, class_name=self.buffer.class_name, assist=assist)
         if assist == "YOLO":
+            from video_timeline import get_video_timeline
+            book = get_video_timeline(self.path)
+            if book is not None and not book.active:
+                ref = book.reference(frame)
+                if 'seconds' in ref:
+                    refine['picture_seconds'] = ref['seconds']
             if self.prepare_yolo():
                 self.yolo.submit(refine)
         elif assist == "Edge":
@@ -477,6 +484,10 @@ class TrackingController(QObject):
                 y=min(max(0.,engine.box['y']+dy),self.session.height-1))
         if action == "keyframe":
             self.engine = result["engine"]
+            from video_timeline import get_video_timeline
+            book = get_video_timeline(self.path)
+            if book is not None and not book.active:
+                self.engine.templates[self.engine.active_template]['_picture_ref'] = book.reference(frame)
             self.template_box = dict(self.engine.box)
             self.template_size = (self.template_box["w"], self.template_box["h"])
             self.template_ready = True
@@ -816,13 +827,17 @@ class TrackingController(QObject):
         if self.camera_anchor is not None:
             self.status("Finish or cancel Camera tracking before editing an object trajectory.")
             return
+        bounds = self.window.trajectory_range()
+        if bounds is None:
+            self.status("Set From and To, or select All frames before Preview.")
+            return
         if self.buffer is None and not self.begin("Curve"):
             return
         self.pause()
         self.window.reset_tracking_canvas_tools()
         self.manual_active = False
         try:
-            start,end=sorted((panel.curve_start.value(),panel.curve_end.value()))
+            start,end = bounds
             self.curve_preview=CurvePreview(self.buffer.merged_rows(),start,end,mode=panel.curve_mode.currentText(),
                 mapping=panel.mapping.currentText(),fill=panel.fill_gaps.isChecked() and panel.tool.currentText()=="Edit")
         except ValueError as exc:

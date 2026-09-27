@@ -9,13 +9,15 @@ def _preset_name(preset):
     name = str(preset).strip().lower().replace('-', '_').replace('/', '_').replace(' ', '_')
     if name == "revised":
         name = "bee_hornet_revised"
+    if name == "default":
+        name = "Default"
     return name
 
 
-def load_config(preset="legacy", overrides=None):
+def load_config(preset="Default", overrides=None):
     """Return a fresh JSON dict; overrides merge modules/parameters by key."""
     name = _preset_name(preset)
-    if name not in ("legacy", "bee_hornet_revised"):
+    if name not in ("Default", "bee_hornet_revised"):
         raise ValueError(f"Unknown detection preset: {preset}")
     with (Path(__file__).parent / "presets" / f"{name}.json").open(encoding="utf-8") as stream:
         config = json.load(stream)
