@@ -651,6 +651,8 @@ class BeeBehaviorAnalyzer:
         dbox = det["box"]
         dcls = int(det.get("cls", -1))
         for sid, mem in self.track_memory.items():
+            if self.modules['conservative_assignment'] and sid not in active_stable_ids:
+                continue  # A rejected old identity must not erase a new observation.
             if not mem.get("confirmed", False):
                 continue
             if sid not in active_stable_ids and (frame_id - int(mem.get("last_frame", frame_id))) > int(self.parameters["DUPLICATE_RECENT_FRAMES"]):
@@ -807,9 +809,11 @@ class BeeBehaviorAnalyzer:
 
     def custom_nms(self, boxes, track_ids, classes, confidences, nms_iou):
         detections = []
-        for box, tid, cls, conf in zip(boxes, track_ids, classes, confidences):
+        for det_index, (box, tid, cls, conf) in enumerate(zip(boxes, track_ids, classes, confidences)):
             detections.append({
                 "box": np.array(box, dtype=float),
+                "observed_box": np.array(box, dtype=float),
+                "det_index": det_index,
                 "raw_track_id": int(tid),
                 "cls": int(cls),
                 "conf": float(conf),
@@ -941,6 +945,8 @@ class BeeBehaviorAnalyzer:
         return contain >= 0.82
 
     def _try_overlap_first_reuse(self, frame_id, det, active_stable_ids):
+        if not self.modules['overlap_id_reuse']:
+            return None
         det_box = np.array(det["box"], dtype=float)
         det_cls = int(det.get("cls", -1))
         best_sid = None
@@ -1025,6 +1031,8 @@ class BeeBehaviorAnalyzer:
         if mem.get("state") in ("dead", "pending_lost"):
             return False
         frames_diff = int(frame_id - int(mem.get("last_frame", frame_id)))
+        if frames_diff > 1 and not self.modules['gap_recovery']:
+            return False
         direct_limit = int(self.max_lost_frames)
         if (
             int(mem.get("dominant_cls", mem.get("cls", self.bee_class_id))) == int(self.bee_class_id)
@@ -1156,7 +1164,8 @@ class BeeBehaviorAnalyzer:
             return False
         owner_cls = int(owner.get("dominant_cls", owner.get("cls", -1)))
         det_cls_eff = int(self._effective_det_cls(det, owner_cls))
-        if self.modules['species_rules'] and owner_cls == int(self.bee_class_id) and det_cls_eff == int(self.bee_class_id):
+        if (self.modules['species_rules'] and not self.modules['conservative_assignment']
+                and owner_cls == int(self.bee_class_id) and det_cls_eff == int(self.bee_class_id)):
             return False
         recent_limit = max(int(self._hornet_occlusion_recovery_limit()), 2)
         owner_recent = (
@@ -1170,6 +1179,8 @@ class BeeBehaviorAnalyzer:
         return bool(owner_recent)
 
     def _try_hornet_occlusion_resume(self, frame_id, det, active_stable_ids):
+        if not self.modules['gap_recovery']:
+            return None
         if not self.modules['hornet_occlusion'] or not self.modules['species_rules']:
             return None
         if int(det.get("cls", -1)) != int(self.bee_class_id):
@@ -1479,6 +1490,7 @@ class BeeBehaviorAnalyzer:
         return float(total), float(app_sim)
 
     def _match_to_existing_tracks(self, detections, frame_id):
+        self._association_detections = detections
         assignments = {}
         used_stable = set()
 
@@ -1494,6 +1506,8 @@ class BeeBehaviorAnalyzer:
             if stable_id in used_stable:
                 continue
             mem = self.track_memory[stable_id]
+            if not self._association_allowed(stable_id, det, frame_id, used_stable):
+                continue
             if not self._allow_direct_track_match(mem, det, frame_id):
                 continue
             if self._raw_id_claim_conflict(det, stable_id, frame_id):
@@ -1544,6 +1558,8 @@ class BeeBehaviorAnalyzer:
                 hornet_resume = self._is_recent_hornet_occluded_bee(mem, frame_id)
                 for c, di in enumerate(remain_det_idx):
                     det = detections[di]
+                    if not self._association_allowed(sid, det, frame_id, used_stable):
+                        continue
                     if not self._allow_direct_track_match(mem, det, frame_id):
                         continue
                     if not self._coarse_match_candidate(mem, det, frame_id):
@@ -1599,6 +1615,56 @@ class BeeBehaviorAnalyzer:
 
         return assignments
 
+    def _association_allowed(self, sid, det, frame_id, used=()):
+        mem = self.track_memory.get(sid)
+        if mem is None or sid in used or int(mem['last_frame']) >= frame_id:
+            return False
+        reserved = getattr(self, '_association_reservations', {})
+        if sid in reserved and reserved[sid] is not det:
+            return False
+        gap = frame_id - int(mem['last_frame'])
+        if gap > 1 and not self.modules['gap_recovery']:
+            det['_rejection_reason'] = 'gap_recovery_disabled'
+            return False
+        if not self.modules['conservative_assignment']:
+            return True
+        def cost(memory, target):
+            ref = self._predict_track_box(memory, frame_id) if frame_id-int(memory['last_frame']) <= self.max_lost_frames else memory['bbox']
+            size = max(1.0, float(np.sqrt(max(1.0, ref[2]*ref[3]))))
+            return float(bbox_distance(ref, target['box'])/size)
+        chosen = cost(mem, det)
+        if gap <= self.max_lost_frames and chosen > float(self.parameters['ADJACENT_RESIDUAL_FACTOR']):
+            det['_rejection_reason'] = 'prediction_residual'
+            return False
+        margin = float(self.parameters['ASSIGNMENT_AMBIGUITY_MARGIN'])
+        alternatives = [cost(other, det) for other_sid, other in self.track_memory.items()
+            if other_sid != sid and other_sid not in used and other.get('state') != 'dead'
+            and self._memory_ref_cls(other) == self._memory_ref_cls(mem)
+            and (self.modules['gap_recovery'] or frame_id-int(other['last_frame']) == 1)
+            and 0 < frame_id-int(other['last_frame']) <= self.max_lost_frames]
+        alternatives.extend(cost(mem, other) for other in getattr(self, '_association_detections', [])
+            if other is not det and int(other['cls']) == int(det['cls']))
+        if alternatives and min(alternatives)-chosen < margin:
+            det['_rejection_reason'] = 'ambiguous_candidates'
+            return False
+        return True
+
+    def _record_association(self, sid, det, frame_id, previous, box):
+        callback = getattr(self, '_diagnostic_callback', None)
+        if callback is None:
+            return
+        observed = det.get('observed_box', det['box'])
+        shifted = float(np.linalg.norm(np.asarray(box)-np.asarray(observed)))
+        gap = frame_id-int(previous['last_frame']) if previous else 0
+        changed = previous is None or previous.get('raw_track_id') != det.get('raw_track_id')
+        if changed or gap > 1 or shifted > 1e-6 or det.get('_rejection_reason'):
+            callback(dict(frame=int(frame_id), track_id=int(sid), det_index=det.get('det_index', -1),
+                route=det.get('_association_route', 'new' if previous is None else 'adjacent_match'),
+                raw_track_id=int(det['raw_track_id']), previous_raw_id=previous.get('raw_track_id') if previous else None,
+                gap_frames=max(0, gap-1), previous_frame=previous.get('last_frame') if previous else None,
+                observed_box=[float(v) for v in observed], output_box=[float(v) for v in box],
+                coordinate_adjustment=shifted, rejection_reason=det.get('_rejection_reason')))
+
     def _geometry_hard_invalid(self, old_box, new_box, dist_factor):
         ox, oy, ow, oh = [float(v) for v in old_box]
         nx, ny, nw, nh = [float(v) for v in new_box]
@@ -1612,6 +1678,8 @@ class BeeBehaviorAnalyzer:
         return False, dist, dy, dist_gate
 
     def _try_drop_relink(self, frame, frame_id, det, low_conf_detections=None, diag=None):
+        if not self.modules['gap_recovery']:
+            return None
         if not self.modules['drop_relink'] or not self.modules['species_rules']:
             return None
         if int(det.get("cls", -1)) != int(self.bee_class_id):
@@ -1713,6 +1781,8 @@ class BeeBehaviorAnalyzer:
         return int(candidates[0][5])
 
     def _try_general_relink(self, frame, frame_id, det, low_conf_detections=None, diag=None):
+        if not self.modules['gap_recovery']:
+            return None
         if not self.modules['general_relink'] or not self.modules['species_rules']:
             return None
         if int(det.get("cls", -1)) != int(self.bee_class_id):
@@ -1791,6 +1861,8 @@ class BeeBehaviorAnalyzer:
         return int(candidates[0][5])
 
     def _try_relaxed_nearest_relink(self, frame_id, det, low_conf_detections=None, diag=None):
+        if not self.modules['gap_recovery']:
+            return None
         if not self.modules['general_relink'] or not self.modules['species_rules']:
             return None
         x, y, w, h = det["box"]
@@ -1880,6 +1952,9 @@ class BeeBehaviorAnalyzer:
             "confirmed_at": int(frame_id) if start_confirmed else None,
         }
         self.track_memory[stable_id]["cls_votes"][cls] += 1
+        self.track_memory[stable_id]['raw_det_index'] = det.get('det_index', -1)
+        self.track_memory[stable_id]['association_route'] = 'new'
+        self._record_association(stable_id, det, frame_id, None, det['box'])
         self.raw_to_stable[det["raw_track_id"]] = stable_id
         return stable_id
 
@@ -1921,6 +1996,8 @@ class BeeBehaviorAnalyzer:
 
         det_box_use = np.array(det["box"], dtype=float)
         if (
+            not self.modules['preserve_observed_boxes']
+            and
             self.modules['species_rules'] and int(mem.get("dominant_cls", cls_now)) == int(self.bee_class_id)
             and det_conf < float(self.parameters["LOW_CONF_SMOOTH_CONF"])
         ):
@@ -1932,6 +2009,13 @@ class BeeBehaviorAnalyzer:
                 x, y, w, h = [float(v) for v in det_box_use]
                 roi, _ = self.extract_roi(frame, x, y, w, h)
 
+        if self.modules['preserve_observed_boxes']:
+            det_box_use = np.array(det.get('observed_box', det['box']), dtype=float)
+            x, y, w, h = [float(v) for v in det_box_use]
+            roi, _ = self.extract_roi(frame, x, y, w, h)
+        self._record_association(stable_id, det, frame_id, mem, det_box_use)
+        mem['raw_det_index'] = det.get('det_index', -1)
+        mem['association_route'] = det.get('_association_route', 'adjacent_match')
         mem["last_frame"] = frame_id
         mem["bbox"] = np.array(det_box_use, dtype=float)
         mem["roi"] = roi
@@ -1942,6 +2026,10 @@ class BeeBehaviorAnalyzer:
         mem["hits"] += 1
         mem["detected_count"] = int(mem.get("detected_count", 0)) + 1
         mem["raw_track_id"] = det["raw_track_id"]
+        if self.modules['conservative_assignment']:
+            for raw, owner in list(self.raw_to_stable.items()):
+                if owner == stable_id and raw != det['raw_track_id']:
+                    del self.raw_to_stable[raw]
         self.raw_to_stable[det["raw_track_id"]] = stable_id
         mem["reid"] = det.get("reid")
         mem["cls"] = int(cls_now)
@@ -2006,6 +2094,8 @@ class BeeBehaviorAnalyzer:
                 del self.raw_to_stable[raw_id]
 
     def _try_dormant_static_relink(self, frame_id, det, active_stable_ids, detections=None):
+        if not self.modules['gap_recovery']:
+            return None
         if not self.modules["dormant_static_relink"] and not (
                 self.modules['separate_identity_memory'] and self.modules['hornet_occlusion']):
             return None
@@ -2162,6 +2252,8 @@ class BeeBehaviorAnalyzer:
                 self.slip_candidates[stable_id] = slip
 
     def _apply_conservation_relink(self, frame, frame_id, detections, unmatched_indices, width, height, camera_shift):
+        if not self.modules['gap_recovery']:
+            return {}
         if not self.modules['general_relink'] or not self.modules['species_rules']:
             return {}
         if camera_shift > 12.0:
@@ -2254,6 +2346,8 @@ class BeeBehaviorAnalyzer:
         return forced
 
     def _global_pending_relink(self, frame, frame_id, detections, unmatched_indices, width, height, camera_shift, low_conf_detections=None, diag=None):
+        if not self.modules['gap_recovery']:
+            return {}
         if not self.modules['drop_relink'] or not self.modules['species_rules']:
             return {}
         if not self.modules["global_relink"]:
@@ -2416,6 +2510,8 @@ class BeeBehaviorAnalyzer:
 
     def _retrofit_interpolation_sequence(self, all_data, frame_details, video_name, scale, stable_id,
                                          cls_name, start_frame, start_box, end_frame, end_box, source):
+        if not self.modules['gap_interpolation']:
+            return
         if end_frame <= start_frame + 1:
             return
 
@@ -3649,6 +3745,7 @@ class BeeBehaviorAnalyzer:
                     confidences = yolo_result.boxes.conf.cpu().numpy()
                     detections_all = self.custom_nms(boxes, track_ids, classes, confidences, nms_iou)
                 detections, low_conf_detections = self._split_main_and_low_conf_detections(detections_all)
+                self._association_reservations = {}
                 profile_mark(f"detections_ready n={len(detections)} low={len(low_conf_detections)}", frame_id)
                 bee_heights = [float(d["box"][3]) for d in detections if int(d.get("cls", -1)) == int(self.bee_class_id)]
                 bee_widths = [float(d["box"][2]) for d in detections if int(d.get("cls", -1)) == int(self.bee_class_id)]
@@ -3673,6 +3770,7 @@ class BeeBehaviorAnalyzer:
 
                 for i, stable_id in assignments.items():
                     det = detections[i]
+                    det['_association_route'] = 'raw_id' if self.raw_to_stable.get(det['raw_track_id']) == stable_id else 'short_match'
                     start_frame = self.track_memory[stable_id]['last_frame']
                     start_box = np.array(self.track_memory[stable_id]['bbox'], dtype=float)
                     prev_cls = int(self.track_memory[stable_id].get("dominant_cls", self.track_memory[stable_id].get("cls", det["cls"])))
@@ -3700,6 +3798,7 @@ class BeeBehaviorAnalyzer:
                     low_conf_detections=low_conf_detections, diag=relink_diag
                 )
                 global_relink_map = {int(di): (int(sid), str(src)) for di, (sid, src) in global_relink_map.items()}
+                self._association_reservations = {sid: detections[di] for di, (sid, _) in global_relink_map.items()}
                 profile_mark(f"global_relink_done n={len(global_relink_map)}", frame_id)
 
                 for i, det in enumerate(detections):
@@ -3709,7 +3808,7 @@ class BeeBehaviorAnalyzer:
                         relink_id, relink_source = global_relink_map[i]
                     else:
                         relink_id = self._try_hornet_occlusion_resume(frame_id, det, active_stable_ids)
-                        relink_source = "general_relink"
+                        relink_source = "hornet_resume"
                         if relink_id is None:
                             relink_id = self._try_general_relink(
                                 frame, frame_id, det,
@@ -3726,13 +3825,16 @@ class BeeBehaviorAnalyzer:
                         relink_id = self._try_dormant_static_relink(frame_id, det, active_stable_ids, detections)
                         if relink_id is not None:
                             relink_source = 'static_relink'
+                    if relink_id is not None and not self._association_allowed(relink_id, det, frame_id, active_stable_ids):
+                        relink_id = None
                     if relink_id is not None and relink_id in self.track_memory:
+                        det['_association_route'] = relink_source
                         slip_info = self.slip_candidates.get(relink_id, None)
                         prev_cls = int(self.track_memory[relink_id].get("dominant_cls", self.track_memory[relink_id].get("cls", det["cls"])))
                         cls_name = 'bee' if prev_cls == self.bee_class_id else 'hornet'
                         start_frame = self.track_memory[relink_id]['last_frame']
                         start_box = np.array(self.track_memory[relink_id]['bbox'], dtype=float)
-                        if slip_info is not None and relink_source == "drop_relink":
+                        if slip_info is not None and relink_source == "drop_relink" and not self.modules['preserve_observed_boxes']:
                             det["box"] = self._clamp_drop_bbox(slip_info['last_position'], det["box"])
                         is_downward = slip_info is not None and float(det["box"][1]) >= float(slip_info['last_position'][1])
                         is_bee_track = prev_cls == self.bee_class_id
@@ -3750,7 +3852,10 @@ class BeeBehaviorAnalyzer:
                         continue
 
                     overlap_reuse_id = self._try_overlap_first_reuse(frame_id, det, active_stable_ids)
+                    if overlap_reuse_id is not None and not self._association_allowed(overlap_reuse_id, det, frame_id, active_stable_ids):
+                        overlap_reuse_id = None
                     if overlap_reuse_id is not None and overlap_reuse_id in self.track_memory:
+                        det['_association_route'] = 'overlap_reuse'
                         prev_cls = int(self.track_memory[overlap_reuse_id].get("dominant_cls", self.track_memory[overlap_reuse_id].get("cls", det["cls"])))
                         cls_name = 'bee' if prev_cls == self.bee_class_id else 'hornet'
                         start_frame = self.track_memory[overlap_reuse_id]['last_frame']
@@ -3774,6 +3879,9 @@ class BeeBehaviorAnalyzer:
                     suppress_duplicate = self._is_likely_duplicate_new_detection(det, active_stable_ids, frame_id)
                     suppress_cross_class = self._is_cross_class_conflict_new_detection(det, active_stable_ids, frame_id)
                     suppress_raw_owner = self.modules['duplicate_suppression'] and self._raw_id_claim_conflict(det, -1, frame_id)
+                    if self.modules['conservative_assignment']:
+                        owner = self.track_memory.get(self.raw_to_stable.get(det['raw_track_id']), {})
+                        suppress_raw_owner = suppress_raw_owner and owner.get('last_frame') == frame_id
                     if suppress_duplicate or suppress_cross_class or suppress_raw_owner:
                         det["review_duplicate_conflict"] = 1
                         if suppress_cross_class:
@@ -3824,6 +3932,9 @@ class BeeBehaviorAnalyzer:
                     )
                     item['review_class_conflict'] = review_class_conflict
                     item['review_duplicate_conflict'] = review_duplicate_conflict
+                    if diagnostic_callback is not None:
+                        item['raw_det_index'] = mem.get('raw_det_index', -1)
+                        item['association_route'] = mem.get('association_route', 'unknown')
                     current_frame_data.append(item)
                 profile_mark(f"active_rows_done rows={len(current_frame_data)}", frame_id)
 
@@ -3984,6 +4095,8 @@ class BeeBehaviorAnalyzer:
                         del self.track_memory[stable_id]
 
                 self._cap_missing_interpolation(all_data, frame_details, current_frame_data, frame_id)
+                if not self.modules['position_hold']:
+                    current_frame_data[:] = [row for row in current_frame_data if row.get('detected')]
                 profile_mark(f"lost_tracks_done rows={len(current_frame_data)}", frame_id)
 
                 camera_motion_row = {
@@ -4143,7 +4256,7 @@ def _export_annotated_video(frame_details, video_info, output_dir, job_tag="", o
     )
 
 
-def _save_sorted_csv(all_data, csv_path):
+def _csv_dataframe(all_data, include_diagnostics=False):
     df = pd.DataFrame(all_data)
     for col in CSV_COLUMN_ORDER:
         if col not in df.columns:
@@ -4183,8 +4296,11 @@ def _save_sorted_csv(all_data, csv_path):
             inplace=True,
             kind="mergesort"
         )
-    df = df[CSV_COLUMN_ORDER]
-    df.to_csv(csv_path, index=False, encoding="utf-8-sig")
+    return df if include_diagnostics else df[CSV_COLUMN_ORDER]
+
+
+def _save_sorted_csv(all_data, csv_path):
+    _csv_dataframe(all_data).to_csv(csv_path, index=False, encoding="utf-8-sig")
 
 
 def _build_output_stub(job_index):

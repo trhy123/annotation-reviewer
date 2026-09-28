@@ -17,10 +17,19 @@ def _preset_name(preset):
 def load_config(preset="Default", overrides=None):
     """Return a fresh JSON dict; overrides merge modules/parameters by key."""
     name = _preset_name(preset)
-    if name not in ("Default", "bee_hornet_revised"):
+    if name not in ("Default", "bee_hornet_revised", "precision_first"):
         raise ValueError(f"Unknown detection preset: {preset}")
     with (Path(__file__).parent / "presets" / f"{name}.json").open(encoding="utf-8") as stream:
         config = json.load(stream)
+    # Older sidecars remain valid; these defaults reproduce their old behavior.
+    for key, value in {
+        'gap_recovery': True, 'position_hold': True, 'gap_interpolation': True,
+        'preserve_observed_boxes': False, 'conservative_assignment': False,
+        'overlap_id_reuse': True,
+    }.items():
+        config['modules'].setdefault(key, value)
+    config['parameters'].setdefault('ASSIGNMENT_AMBIGUITY_MARGIN', 0.20)
+    config['parameters'].setdefault('ADJACENT_RESIDUAL_FACTOR', 1.0)
     if overrides is not None:
         if not isinstance(overrides, dict):
             raise ValueError("Config overrides must be a dict")
