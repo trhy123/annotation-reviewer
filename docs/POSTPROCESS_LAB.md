@@ -18,6 +18,8 @@ edits the open reviewed annotations. No YOLO inference runs in the lab.
    recalled with their configurations during the current session. Zoom and pan
    use the existing player. Click a box for source detection ordinal, matching
    path and rejected candidates. Review operations are disabled in this layer.
+   Clicking a Raw box also shows B's rejection/suppression diagnostics, marked
+   with its config hash and stale state; missing output is not counted as a fix.
 5. **Full Verify** runs the entire committed cache and the normal final cleanup
    path. It immediately displays the final preview and creates a separate CSV.
 6. **Load result** is optional for viewing; use it only to import the result into
@@ -105,3 +107,10 @@ manual-track UI interactions still require a real-window smoke test. Offscreen
 Qt tests alone do not establish these behaviors. The five-second P95 hot-preview
 target is not yet met on dense cases. Parameter/identity quality must be judged
 on actual representative trajectories, not smooth appearance or ID counts.
+
+Measured dense-video hot P95 (five repeats): 7.74 s for the first ten seconds;
+14.46 s for a middle ten-second interval including 15-second preroll. Cold
+feature runs were 26.78 s and 65.72 s respectively, excluding Python import and
+using an existing timestamp index. Canonical prefix output matched pre-lab
+559dc2b exactly. Full 51-video candidate validation and held-out identity review
+remain pending; precision_first is experimental, not a recommended default.

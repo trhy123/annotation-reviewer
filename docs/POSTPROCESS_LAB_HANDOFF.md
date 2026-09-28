@@ -9,6 +9,10 @@ Development checkout: postprocess-lab-work. Original was rechecked clean at
 must not be overwritten. The historical detection-work checkout is unrelated,
 dirty work and must not be reset. Before syncing, recheck original HEAD/status.
 
+Integration completed through 4c9b0916ea20f6fffd11e1ee87d23c895b658bd8: GitHub
+push succeeded and original E checkout fast-forwarded cleanly. settings.ini SHA256
+remained 8A52CA2341943E8D6ECCED38E9187E4AE25A9741FCD0592F861E2BD1C820556E.
+
 ## Implemented
 
 - deca48f: incremental missing cleanup, removal of repeated flat-history scans,
@@ -18,6 +22,12 @@ dirty work and must not be reset. Before syncing, recheck original HEAD/status.
   stale-alias release, shared occupancy and diagnostic observation ordinals.
 - 37a36f8: persistent lab/UI implementation; pushed with preceding two commits
   to origin/main without force. Original E checkout sync is a separate step.
+- 6115f20: audit, performance, sheet and identity-pair tools.
+- d81bd89: suppression diagnostics visible from Raw clicks; playback tests now
+  explicitly select non-loop EOF and MPV prerequisites instead of saved settings.
+- 4c9b091: precision-only missing cross-class hosts cannot suppress a new raw
+  observation; active host class protection unchanged. Added failing-then-passing
+  regression test. Legacy remains unchanged.
 - Persistent cancellable lab worker, exact-key blur/motion/lossless ROI caching,
   bounded frames/features, local context replay, full final-pass CSV parity.
 - Non-modal main-GUI lab controls: Raw/A/B, pin, five-history recall, debounce,
@@ -61,6 +71,13 @@ videos, raw caches, reviewed CSVs and boutlist have not been edited.
 - Latest focused tests: 52 lab tests pass (includes imported lifecycle tests),
   plus 2 new clip-selection tests; detection 101 total, 4 skipped (97 executed);
   video/PTS/reader 29 pass; raw cache 7 pass. Offscreen Qt warnings expected.
+- Full suite at d81bd89: 649 tests, OK, 4 skipped (645 executed). After the small
+  4c9b091 algorithm fix, lab suite 57 passes and detection 101 / 4 skipped passes.
+- clip-17 recheck after 4c9b091: runs/run-20260928-214018-d9cad5b4ee under the
+  tune-v1 directory. f1389 raw539 remains suppressed by active cross-class
+  conflict, not a missing host; this real case is NOT fixed. Do not weaken class
+  protection globally without further inspection. The earlier four-way pilot
+  was before 4c9b091; rerun selected cases before freezing a recommendation.
 
 ## Remaining acceptance work — do not claim complete
 
@@ -72,8 +89,8 @@ videos, raw caches, reviewed CSVs and boutlist have not been edited.
    remaining association/ROI work. Do not skip frames to meet the target.
 4. Freeze a justified candidate, then inspect the 12 held-out clips without
    tuning on them. Full 51-cache final candidate replay is NOT yet performed.
-5. Checkpoint/commit current preview and evaluation code, push without force,
-   and fast-forward original only if it remains clean. Report actual hashes.
+5. Implementation commits are pushed and integrated; further changes must repeat
+   the clean-state check/checkpoint discipline. Do not overwrite settings.ini.
 
 ## Runtime and continuation
 
