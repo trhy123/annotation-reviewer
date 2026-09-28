@@ -3900,6 +3900,14 @@ class BeeBehaviorAnalyzer:
                         owner = self.track_memory.get(self.raw_to_stable.get(det['raw_track_id']), {})
                         suppress_raw_owner = suppress_raw_owner and owner.get('last_frame') == frame_id
                     if suppress_duplicate or suppress_cross_class or suppress_raw_owner:
+                        if diagnostic_callback is not None:
+                            reasons = [name for name, enabled in (
+                                ('duplicate_overlap', suppress_duplicate),
+                                ('cross_class_conflict', suppress_cross_class),
+                                ('raw_owner_conflict', suppress_raw_owner)) if enabled]
+                            diagnostic_callback(dict(frame=int(frame_id), track_id=-1,
+                                det_index=det.get('det_index', -1), route='suppressed_observation',
+                                raw_track_id=int(det['raw_track_id']), rejection_reason=','.join(reasons)))
                         det["review_duplicate_conflict"] = 1
                         if suppress_cross_class:
                             det["review_class_conflict"] = 1

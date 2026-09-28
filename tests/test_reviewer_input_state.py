@@ -2912,6 +2912,9 @@ class ReviewerInputStateTests(unittest.TestCase):
         )
 
     def test_speed_mpv_eof_commits_the_real_final_frame(self) -> None:
+        # EOF (not loop-boundary) behavior must not depend on saved UI settings.
+        self.window.loop_check.setChecked(False)
+        self.window.detection_ui.lab.enabled = False
         self.window.session.total_frames = 10
         self.window.session.fps = 25.0
         self.window.current_frame = 8
@@ -3161,6 +3164,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         frame = np.zeros((8, 8, 3), dtype=np.uint8)
 
         with (
+            patch.object(self.window, "mpv_gl_playback_enabled", return_value=True),
             patch.object(self.window, "show_frame"),
             patch.object(
                 self.window,

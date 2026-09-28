@@ -144,6 +144,17 @@ class LabUITests(unittest.TestCase):
         self.assertEqual(Path(request['output_root']), self.root / 'postprocess_lab')
         self.assertFalse(self.lab.debounce.isActive())
 
+    def test_raw_box_exposes_candidate_rejections_without_import(self):
+        self.lab.b = ResultReader(self.result)
+        self.lab.view = 'Raw'
+        self.lab.stale = True
+        raw = dict(x=10, y=20, w=4, h=6, track_id=99, raw_det_index=2)
+        with patch('raw_detection_cache.preview_frame', return_value=[raw]):
+            inspected = self.lab.inspect(10, 20)
+        self.assertEqual(inspected['events'], [{'kind': 'matched'}])
+        self.assertEqual(inspected['events_layer'], 'B (stale)')
+        self.assertEqual(inspected['events_config_hash'], 'abc')
+
     def test_manual_edit_is_kept_when_lab_enable_is_refused(self):
         self.lab.enabled = False
         buffer = object()

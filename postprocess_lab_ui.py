@@ -340,9 +340,13 @@ class PostprocessLabController(QObject):
             if bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]:
                 result = dict(row)
                 reader = self.a if self.view == 'A' else self.b
-                if self.view != 'Raw' and reader:
+                if reader and self.same_video(reader.result['video']):
                     try:
-                        result['events'] = reader.events(self.main.current_frame, row['track_id'], row['_lab_det_index'])
+                        result['events'] = reader.events(self.main.current_frame, row['track_id'],
+                            row.get('_lab_det_index', row.get('raw_det_index', -1)))
+                        if self.view == 'Raw':
+                            result['events_config_hash'] = reader.result.get('config_hash')
+                            result['events_layer'] = 'B (stale)' if self.stale else 'B'
                     except (ValueError, sqlite3.Error) as exc:
                         result['events_error'] = str(exc)
                 return result

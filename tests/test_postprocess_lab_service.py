@@ -74,6 +74,17 @@ class LabServiceTests(unittest.TestCase):
         self.assertEqual((result['compute_start'], result['compute_end']), (1, 12))
         self.assertTrue(self.read_result(result)['frame'].between(3, 7).all())
 
+    def test_suppressed_raw_observations_remain_diagnosable(self):
+        with patch.object(engine.BeeBehaviorAnalyzer, '_is_likely_duplicate_new_detection', return_value=True):
+            result = self.service.run(self.request)
+        with contextlib.closing(sqlite3.connect(result['result_path'])) as db:
+            events = [json.loads(row[0]) for row in db.execute('SELECT data FROM events')]
+        suppressed = [event for event in events if event['route']=='suppressed_observation']
+        self.assertTrue(suppressed)
+        self.assertTrue(all(event['det_index'] >= 0 for event in suppressed))
+        self.assertTrue(all('duplicate_overlap' in event['rejection_reason'] for event in suppressed))
+        self.assertEqual(result['row_count'], 0)
+
     def test_cancel_does_not_publish_result(self):
         with self.assertRaises(KeyboardInterrupt):
             self.service.run(self.request, cancelled=lambda: True)
