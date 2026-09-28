@@ -508,6 +508,9 @@ class BeeBehaviorAnalyzer:
     def extract_roi(self, frame, x, y, w, h, expand=None):
         if expand is None:
             expand = self.parameters['REID_ROI_EXPANSION']
+        cache = getattr(self, '_frame_features', None)
+        if cache is not None:
+            return cache.roi(self._processing_frame, x, y, w, h, expand)
         h_frame, w_frame = frame.shape[:2]
         x1 = max(0, int(x - w / 2 - expand))
         y1 = max(0, int(y - h / 2 - expand))
@@ -1491,6 +1494,10 @@ class BeeBehaviorAnalyzer:
 
     def _match_to_existing_tracks(self, detections, frame_id):
         self._association_detections = detections
+        self._association_costs = {}
+        self._association_cost_frame = frame_id
+        self._association_recent = [(sid, mem) for sid, mem in self.track_memory.items()
+            if mem.get('state') != 'dead' and 0 < frame_id-int(mem['last_frame']) <= self.max_lost_frames]
         assignments = {}
         used_stable = set()
 
@@ -1616,28 +1623,39 @@ class BeeBehaviorAnalyzer:
         return assignments
 
     def _association_allowed(self, sid, det, frame_id, used=()):
+        def reject(reason):
+            callback = getattr(self, '_diagnostic_callback', None)
+            if callback is not None:
+                callback(dict(frame=int(frame_id), track_id=int(sid), det_index=det.get('det_index', -1),
+                    route='rejected_candidate', rejection_reason=reason, raw_track_id=int(det['raw_track_id'])))
+            return False
         mem = self.track_memory.get(sid)
         if mem is None or sid in used or int(mem['last_frame']) >= frame_id:
-            return False
+            return reject('identity_already_occupied_or_unavailable')
         reserved = getattr(self, '_association_reservations', {})
         if sid in reserved and reserved[sid] is not det:
-            return False
+            return reject('identity_reserved_for_other_detection')
         gap = frame_id - int(mem['last_frame'])
         if gap > 1 and not self.modules['gap_recovery']:
-            det['_rejection_reason'] = 'gap_recovery_disabled'
-            return False
+            return reject('gap_recovery_disabled')
         if not self.modules['conservative_assignment']:
             return True
+        cache = getattr(self, '_association_costs', {}) if getattr(self, '_association_cost_frame', None) == frame_id else {}
         def cost(memory, target):
+            key = (id(memory), int(memory['last_frame']), tuple(float(v) for v in target['box']))
+            if key in cache:
+                return cache[key]
             ref = self._predict_track_box(memory, frame_id) if frame_id-int(memory['last_frame']) <= self.max_lost_frames else memory['bbox']
             size = max(1.0, float(np.sqrt(max(1.0, ref[2]*ref[3]))))
-            return float(bbox_distance(ref, target['box'])/size)
+            value = float(bbox_distance(ref, target['box'])/size)
+            cache[key] = value
+            return value
         chosen = cost(mem, det)
         if gap <= self.max_lost_frames and chosen > float(self.parameters['ADJACENT_RESIDUAL_FACTOR']):
-            det['_rejection_reason'] = 'prediction_residual'
-            return False
+            return reject('prediction_residual')
         margin = float(self.parameters['ASSIGNMENT_AMBIGUITY_MARGIN'])
-        alternatives = [cost(other, det) for other_sid, other in self.track_memory.items()
+        recent = self._association_recent if getattr(self, '_association_cost_frame', None) == frame_id else self.track_memory.items()
+        alternatives = [cost(other, det) for other_sid, other in recent
             if other_sid != sid and other_sid not in used and other.get('state') != 'dead'
             and self._memory_ref_cls(other) == self._memory_ref_cls(mem)
             and (self.modules['gap_recovery'] or frame_id-int(other['last_frame']) == 1)
@@ -1645,8 +1663,7 @@ class BeeBehaviorAnalyzer:
         alternatives.extend(cost(mem, other) for other in getattr(self, '_association_detections', [])
             if other is not det and int(other['cls']) == int(det['cls']))
         if alternatives and min(alternatives)-chosen < margin:
-            det['_rejection_reason'] = 'ambiguous_candidates'
-            return False
+            return reject('ambiguous_candidates')
         return True
 
     def _record_association(self, sid, det, frame_id, previous, box):
@@ -1657,13 +1674,13 @@ class BeeBehaviorAnalyzer:
         shifted = float(np.linalg.norm(np.asarray(box)-np.asarray(observed)))
         gap = frame_id-int(previous['last_frame']) if previous else 0
         changed = previous is None or previous.get('raw_track_id') != det.get('raw_track_id')
-        if changed or gap > 1 or shifted > 1e-6 or det.get('_rejection_reason'):
+        if changed or gap > 1 or shifted > 1e-6:
             callback(dict(frame=int(frame_id), track_id=int(sid), det_index=det.get('det_index', -1),
                 route=det.get('_association_route', 'new' if previous is None else 'adjacent_match'),
                 raw_track_id=int(det['raw_track_id']), previous_raw_id=previous.get('raw_track_id') if previous else None,
                 gap_frames=max(0, gap-1), previous_frame=previous.get('last_frame') if previous else None,
                 observed_box=[float(v) for v in observed], output_box=[float(v) for v in box],
-                coordinate_adjustment=shifted, rejection_reason=det.get('_rejection_reason')))
+                coordinate_adjustment=shifted, rejection_reason=None))
 
     def _geometry_hard_invalid(self, old_box, new_box, dist_factor):
         ox, oy, ow, oh = [float(v) for v in old_box]

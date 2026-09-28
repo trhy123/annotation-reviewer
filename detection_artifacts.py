@@ -1,8 +1,24 @@
 """Readable run names and bounded discovery of final detection results."""
 from datetime import datetime
 import json
+import hashlib
 from pathlib import Path
 import re
+
+
+def identical_video_content(first, second):
+    first, second = Path(first).resolve(), Path(second).resolve()
+    if not first.is_file() or not second.is_file() or first.stat().st_size != second.stat().st_size:
+        return False
+    if first == second:
+        return True
+    def digest(path):
+        result = hashlib.sha256()
+        with path.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(4*1024*1024), b''):
+                result.update(chunk)
+        return result.digest()
+    return digest(first) == digest(second)
 
 
 def clean_video_stem(path):

@@ -39,6 +39,7 @@ GUI_INTERNAL_MODULES = (
     "timeline_widgets",
     "session_recovery",
     "detection_settings_dialog",
+    "postprocess_lab_ui",
     "detection_config",
     "raw_detection_cache",
     "annotation_import",

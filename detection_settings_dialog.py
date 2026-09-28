@@ -16,13 +16,22 @@ from PySide6.QtWidgets import (
 
 
 MODES = (("Raw only", "raw-only"), ("Raw + Postprocess", "raw-postprocess"), ("Replay", "replay"))
-PRESETS = (("Default", "Default"), ("Bee/Hornet Revised", "bee_hornet_revised"))
+PRESETS = (("Default", "Default"), ("Bee/Hornet Revised", "bee_hornet_revised"),
+           ("Precision first (experimental)", "precision_first"))
 MAIN_PARAMETERS = ("MAX_LOST_SECONDS", "RETRIEVAL_WINDOW_SECONDS", "DORMANT_STATIC_SECONDS",
                    "MAX_INTERP_SECONDS", "MAX_DROP_INTERP_SECONDS", "STATIC_RELINK_DIST_FACTOR",
                    "STATIC_MAX_DISPLACEMENT_FACTOR", "HORNET_IDENTITY_MEMORY_SECONDS",
-                   "HORNET_POSITION_HOLD_SECONDS")
+                   "HORNET_POSITION_HOLD_SECONDS", "ASSIGNMENT_AMBIGUITY_MARGIN", "ADJACENT_RESIDUAL_FACTOR")
 CACHE_FILTER = "Raw detection cache (*.sqlite *.sqlite3 *.db);;All files (*)"
 SETTING_TIPS = {
+    "ASSIGNMENT_AMBIGUITY_MARGIN": 'Precision mode: minimum normalized distance advantage over competing matches. Larger values reject more ambiguous identities.',
+    "ADJACENT_RESIDUAL_FACTOR": 'Precision mode: maximum prediction error in box-size units for short-gap association. Smaller values break more tracks.',
+    "gap_recovery": 'Recover identities across missing observations; local results are approximate until Full Verify.',
+    "position_hold": 'Emit held positions when observations are missing. Disable to show observed boxes only.',
+    "gap_interpolation": 'Fill gaps with estimated boxes; these are not raw observations.',
+    "preserve_observed_boxes": 'Preserve the geometry of observed boxes through postprocessing.',
+    "conservative_assignment": 'Prefer leaving an ambiguous observation unmatched over a risky identity assignment.',
+    "overlap_id_reuse": 'Permit overlap-based identity reuse. Disable to avoid ambiguous overlap assignments.',
     "species_rules": 'Enable class protections and vertical-wall assumptions. Disabling this alone does not create a validated generic preset.',
     "drop_relink": 'Use the existing downward-drop relink rules. Does not change ByteTrack or force gap interpolation.',
     "general_relink": 'Reconnect returning detections to stable IDs using the ordinary relink rules.',
@@ -129,6 +138,8 @@ class DetectionUIController(QObject):
         self.dialog = None
         self.detail = ""
         self.restore_config()
+        from postprocess_lab_ui import PostprocessLabController
+        self.lab = PostprocessLabController(self)
         # A cache is a video-scoped input, never an application preference.
         main.settings.remove("detection/raw_cache")
         main.settings.sync()
@@ -149,6 +160,8 @@ class DetectionUIController(QObject):
         self.main.settings.setValue("detection/preset", config["preset"])
         self.main.settings.setValue("detection/postprocess_config", json.dumps(config, ensure_ascii=False))
         self.main.settings.sync()
+        if hasattr(self, 'lab'):
+            self.lab.config_changed()
 
     def bind_settings(self):
         fields = {
@@ -201,6 +214,11 @@ class DetectionUIController(QObject):
             metadata = cache_metadata(path)
             video = Path(metadata["video_path"]).resolve()
             current = self.main.session.video_path
+            if current is not None and Path(current).resolve() != video:
+                from detection_artifacts import identical_video_content
+                if identical_video_content(current, video):
+                    video = Path(current).resolve()
+                    metadata = dict(metadata, video_path=str(video))
             data = getattr(self.main.session, "working_df", None)
             if (current is None or Path(current).resolve() != video) and (
                     self.main.session.dirty or (data is not None and not data.empty)):
@@ -209,6 +227,7 @@ class DetectionUIController(QObject):
             if self.main.session.video_path is None or Path(self.main.session.video_path).resolve() != video:
                 return False
             self.raw_cache, self.raw_video = Path(path).resolve(), video
+            self.lab.cache_changed()
             self.show_cache(metadata)
             return True
         except (OSError, ValueError, sqlite3.Error) as exc:
@@ -217,6 +236,7 @@ class DetectionUIController(QObject):
 
     def clear_cache(self):
         self.raw_cache = self.raw_video = None
+        self.lab.cache_changed()
         self.main._raw_preview_cache = None
         self.show_cache({})
 
@@ -373,6 +393,7 @@ class DetectionUIController(QObject):
             self.set_status("Stopping replay…")
 
     def close(self):
+        self.lab.close()
         if self.replay_process is not None:
             self.stop_replay()
             self.replay_process.kill()
@@ -483,6 +504,8 @@ class DetectionUIController(QObject):
             self.main.load_video(Path(self.result_video), refresh=False, auto_open_csv=False)
             if self.main.session.video_path is None or Path(self.main.session.video_path).resolve() != Path(self.result_video).resolve():
                 return
+        if hasattr(self, 'lab'):
+            self.lab.set_option('enabled', False)
         self.main.load_detection_result_csv(self.result_path)
         return self.main.session.csv_path is not None and Path(self.main.session.csv_path).resolve() == self.result_path.resolve()
 

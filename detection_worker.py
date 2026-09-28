@@ -190,8 +190,9 @@ def collect_provenance(model: Path | None) -> dict[str, Any]:
     def git(*arguments: str) -> str | None:
         try:
             result = subprocess.run(
-                ["git", "-C", str(PROJECT_DIR), *arguments],
+                ["git", "-c", f"safe.directory={PROJECT_DIR.as_posix()}", "-C", str(PROJECT_DIR), *arguments],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+                stdin=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             return result.stdout.strip() if result.returncode == 0 else None
@@ -213,7 +214,7 @@ def collect_provenance(model: Path | None) -> dict[str, Any]:
                 digest.update(chunk)
         model_info.update(sha256=digest.hexdigest(), size_bytes=model.stat().st_size)
     sources = {}
-    for name in ("detection_worker.py", "detection_engine.py", "raw_detection_cache.py", "detection_config.py"):
+    for name in ("detection_worker.py", "detection_engine.py", "raw_detection_cache.py", "detection_config.py", "postprocess_lab.py", "video_frame_reader.py"):
         source = PROJECT_DIR / name
         if source.is_file():
             sources[name] = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -506,6 +507,9 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
 
 
 def main() -> int:
+    if '--lab-serve' in sys.argv:
+        from postprocess_lab import serve
+        return serve()
     try:
         mp.freeze_support()
     except Exception:

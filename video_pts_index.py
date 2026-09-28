@@ -41,6 +41,7 @@ atexit.register(_stop_probes)
 
 def _run_probe(command, **kwargs):
     """Keep ownership of background subprocesses through application exit."""
+    kwargs.setdefault('stdin', subprocess.DEVNULL)
     timeout = kwargs.pop('timeout', None)
     kwargs.pop('check', None)
     with _probe_lock:

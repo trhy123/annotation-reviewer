@@ -5269,6 +5269,9 @@ class TrackingCanvasInteraction(QObject):
 
     def eventFilter(self, watched, event):
         kind = event.type()
+        lab = getattr(getattr(self.window, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return False  # Main canvas handles only read-only lab inspection.
         ctrl = getattr(self.window, 'tracking_controller', None)
         if ctrl is None:
             return False
@@ -7210,7 +7213,7 @@ class DetectionSettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         explanation = QLabel("These switches and parameters can be replayed from the raw cache.\n"
                              "Model, device, pipeline and inference batch settings require a new raw run.\n"
-                             "Preview current endpoint → wait for Done → Load result… to inspect boxes and tracks.")
+                             "Lab previews appear automatically as read-only boxes. Load result… imports a full result for review.")
         explanation.setWordWrap(True)
         layout.addWidget(explanation)
         self.raw_preview_check = QCheckBox("Show raw cache preview (read-only)")
@@ -7218,6 +7221,7 @@ class DetectionSettingsDialog(QDialog):
         self.raw_preview_check.setToolTip("Display upstream boxes without changing reviewed annotations. Uncheck to hide the raw overlay.")
         self.raw_preview_check.toggled.connect(self.toggle_raw_preview)
         layout.addWidget(self.raw_preview_check)
+        self.build_lab_controls(layout)
         row = QHBoxLayout()
         row.addWidget(QLabel("Preset"))
         self.preset_combo = _QtQComboBox()
@@ -7273,6 +7277,107 @@ class DetectionSettingsDialog(QDialog):
         self.preset_combo.currentIndexChanged.connect(self.reset_preset)
         protect_inputs(self)
         self.refresh_state()
+
+    def build_lab_controls(self, layout):
+        lab = self.controller.lab
+        if self.controller.raw_cache and not lab.metadata:
+            lab.cache_changed()
+        box = QGroupBox("Interactive postprocess lab")
+        grid = QGridLayout(box)
+        self.lab_enabled = QCheckBox("Enable lab (read-only)")
+        self.lab_enabled.setChecked(lab.enabled)
+        self.lab_enabled.setToolTip("Preview Raw/A/B without importing or changing reviewed annotations. Valid edits refresh after 500 ms.")
+        self.lab_enabled.toggled.connect(lambda value: lab.set_option('enabled', value))
+        grid.addWidget(self.lab_enabled, 0, 0, 1, 2)
+        self.lab_view = _QtQComboBox()
+        self.lab_view.addItems(['Raw', 'A', 'B'])
+        self.lab_view.setCurrentText(lab.view)
+        self.lab_view.setToolTip("Raw observations, pinned A, or latest B. Frame and zoom are preserved.")
+        self.lab_view.currentTextChanged.connect(lambda value: lab.set_option('view', value))
+        grid.addWidget(self.lab_view, 0, 2)
+        self.lab_loop = QCheckBox("Loop interval")
+        self.lab_loop.setChecked(lab.loop)
+        self.lab_loop.setToolTip("Use the existing player to loop the selected inclusive interval in either direction.")
+        self.lab_loop.toggled.connect(lambda value: lab.set_option('loop', value))
+        grid.addWidget(self.lab_loop, 0, 3)
+        self.lab_start, self.lab_end = QSpinBox(), QSpinBox()
+        for column, (title, spin) in enumerate((('Start', self.lab_start), ('End', self.lab_end))):
+            spin.setRange(1, max(1, lab.last))
+            spin.setToolTip(title + ' frame, inclusive; constrained to committed cache frames.')
+            grid.addWidget(QLabel(title), 1, column * 2)
+            grid.addWidget(spin, 1, column * 2 + 1)
+            spin.valueChanged.connect(self.lab_interval_changed)
+        buttons = (
+            ('Center 10 s', 'Center a ten-second interval on the current frame, clipped to the cache.', lab.center),
+            ('Manual Update', 'Compute an approximate local preview with the current valid settings.', lambda: self.run_lab('local')),
+            ('Full Verify', 'Compute the full committed cache scope; display exact final boxes automatically.', lambda: self.run_lab('full')),
+            ('Cancel', 'Cancel the current request; retain the previous layer marked stale.', lab.cancel),
+            ('Pin B to A', 'Keep the current result as comparison A for this video.', lab.pin),
+        )
+        for index, (title, tip, callback) in enumerate(buttons):
+            button = QPushButton(title)
+            button.setToolTip(tip)
+            button.clicked.connect(lambda _checked=False, action=callback: action())
+            grid.addWidget(button, 2 + index // 4, index % 4)
+        self.lab_history = _QtQComboBox()
+        self.lab_history.setToolTip("Recall one of the last five successful results together with its effective settings for this video.")
+        self.lab_history.activated.connect(self.recall_lab)
+        grid.addWidget(self.lab_history, 3, 1, 1, 3)
+        self.lab_status = QLabel()
+        self.lab_status.setWordWrap(True)
+        self.lab_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.lab_status.setToolTip("Local previews are approximate; Full Verify is exact within the committed cache scope. Errors keep the prior layer.")
+        grid.addWidget(self.lab_status, 4, 0, 1, 4)
+        layout.addWidget(box)
+        lab.changed.connect(self.refresh_lab)
+        self.refresh_lab()
+
+    def refresh_lab(self):
+        lab = self.controller.lab
+        self.lab_enabled.blockSignals(True)
+        self.lab_enabled.setChecked(lab.enabled)
+        self.lab_enabled.blockSignals(False)
+        for spin, value in ((self.lab_start, lab.start), (self.lab_end, lab.end)):
+            spin.blockSignals(True)
+            spin.setRange(1, max(1, lab.last))
+            spin.setValue(value)
+            spin.blockSignals(False)
+        self.lab_view.blockSignals(True)
+        self.lab_view.setCurrentText(lab.view)
+        self.lab_view.blockSignals(False)
+        self.lab_history.clear()
+        self.lab_history.addItem('Recall last five results…')
+        for result in lab.history:
+            self.lab_history.addItem(f"{result['mode']} {result['start']}–{result['end']} · {result.get('config_hash', '')[:8]}")
+        self.lab_status.setText(lab.status + (' [STALE]' if lab.stale else ''))
+        if hasattr(self, 'load_btn'):
+            self.load_btn.setEnabled(self.controller.result_path is not None)
+
+    def lab_interval_changed(self, *_):
+        lab = self.controller.lab
+        lab.start = self.lab_start.value()
+        lab.end = max(lab.start, self.lab_end.value())
+        lab.save_interval()
+        lab.config_changed()
+        self.refresh_lab()
+
+    def run_lab(self, mode):
+        try:
+            self.controller.set_config(self.effective_config())
+        except (ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Invalid detection settings", str(exc))
+            return
+        self.controller.lab.update(mode)
+
+    def recall_lab(self, index):
+        if index < 1:
+            return
+        self.controller.lab.recall(index - 1)
+        config = self.controller.effective_config()
+        self.preset_combo.blockSignals(True)
+        self.preset_combo.setCurrentIndex(self.preset_combo.findData(config['preset']))
+        self.preset_combo.blockSignals(False)
+        self.populate(config)
 
     def toggle_raw_preview(self, checked):
         main = self.controller.main
@@ -7336,7 +7441,7 @@ class DetectionSettingsDialog(QDialog):
         try:
             self.controller.set_config(self.effective_config())
         except (ValueError, TypeError, KeyError):
-            pass  # Incomplete edits never replace the last valid saved settings.
+            self.controller.lab.cancel()  # Incomplete edits do not launch the last valid configuration.
 
     def effective_config(self):
         from detection_config import load_config
@@ -7375,7 +7480,10 @@ class DetectionSettingsDialog(QDialog):
         except (ValueError, TypeError, KeyError) as exc:
             QMessageBox.warning(self, "Invalid detection settings", str(exc))
             return
-        self.controller.start_replay(preview=preview)
+        if self.controller.lab.enabled:
+            self.controller.lab.update('local' if preview else 'full')
+        else:
+            self.controller.start_replay(preview=preview)
         self.refresh_state()
 
     def save_as(self):
@@ -8493,6 +8601,9 @@ class MainWindow(QMainWindow):
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Capture one frame's immutable JIT Overlay input on the GUI thread."""
         frame_i = int(frame_id)
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return [], copy.deepcopy(lab.rows(frame_i))
         base_items: list[dict[str, Any]] = []
         dynamic_items: list[dict[str, Any]] = []
         if include_base:
@@ -8755,6 +8866,9 @@ class MainWindow(QMainWindow):
         image_size = (max(1, int(self.session.width or 1)), max(1, int(self.session.height or 1)))
         store = self.overlay_data_store
         auto_snapshot_ready = store.snapshot_revision() == revision
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            auto_snapshot_ready = False
         manual_snapshot_ready = store.manual_snapshot_revision() == revision
         selected_tracks = tuple(sorted(int(value) for value in self.selected_track_ids))
         selected_uids = tuple(
@@ -17115,6 +17229,9 @@ class MainWindow(QMainWindow):
         return False
 
     def handle_canvas_right_click(self, x: int, y: int, ctrl: bool, shift: bool) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return
         if self.scale_edit_active and self.scale_calibration_page_visible():
             if self.scale_segment_editor is not None:
                 self.close_scale_segment_editor()
@@ -20179,6 +20296,9 @@ class MainWindow(QMainWindow):
         self.detection_ui.set_status(f"Raw preview (read-only): {path}\nRaw IDs are not postprocessed stable IDs. Load a CSV to return to reviewed results.")
 
     def detection_preview_rows(self, frame: int) -> list[dict]:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return lab.rows(frame)
         preview = getattr(self, "_raw_preview_cache", None)
         if preview and self.session.video_path and Path(self.session.video_path).resolve() == preview[1]:
             from raw_detection_cache import preview_frame
@@ -27493,6 +27613,10 @@ class MainWindow(QMainWindow):
 
     def prepare_for_annotation_edit(self) -> bool:
         """Final rows are formal annotations and use the normal Edit pipeline."""
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            self.statusBar().showMessage('Lab preview is read-only. Disable lab or Load result to review.', 4000)
+            return False
         if not self.finish_tracking():
             return False
         if bool(getattr(self, "csv_save_snapshot_pending", False)):
@@ -29416,6 +29540,10 @@ class MainWindow(QMainWindow):
             auto_snapshot_ready = (
                 self.overlay_data_store.snapshot_revision() == revision
             )
+            lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+            lab_active = lab is not None and lab.active()
+            if lab_active:
+                auto_snapshot_ready = False
             manual_snapshot_ready = (
                 self.overlay_data_store.manual_snapshot_revision() == revision
             )
@@ -29500,6 +29628,8 @@ class MainWindow(QMainWindow):
                 # Originals are diagnostic context; merged results remain on top.
                 overlay_items = original_items + candidate_items + overlay_items
             temporary_items = list(self.detection_preview_rows(frame_id))
+            if lab_active:
+                overlay_items = []
             if not gl_path:
                 overlay_items.extend(temporary_items)
             trail_config = self.current_trail_render_config() if gl_path else None
@@ -34070,6 +34200,12 @@ class MainWindow(QMainWindow):
         return True
 
     def handle_canvas_click(self, x: int, y: int, ctrl: bool, shift: bool) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            row = lab.inspect(x, y)
+            if row is not None:
+                QMessageBox.information(self, "Lab box provenance (read-only)", json.dumps(row, ensure_ascii=False, indent=2))
+            return
         if self.picking_avoid_color:
             self.picking_avoid_color = False
             frame = self.read_video_frame(self.current_frame)
@@ -34744,6 +34880,10 @@ class MainWindow(QMainWindow):
             self._id_text_guard = False
 
     def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True, preview_override: str | None = None) -> bool:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            self.statusBar().showMessage('Lab preview is read-only. Disable lab or Load result to review.', 4000)
+            return False
         self.mark_command_scope(command)
         try:
             preview = preview_override if preview_override is not None else self.session.preview_command(command)
@@ -36918,6 +37058,9 @@ class MainWindow(QMainWindow):
         return True
 
     def handle_drawn_box(self, box: dict) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return
         context = self.pending_draw_context or "change"
         if context == "select_range":
             self.select_boxes_in_video_rect(box)
@@ -38044,9 +38187,13 @@ class MainWindow(QMainWindow):
                 edge_reached = (not reverse and target > self.session.max_frame) or (
                     reverse and target < 1
                 )
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab_loop = lab is not None and lab.active() and lab.loop
+        if lab_loop:
+            edge_reached = target < lab.start or target > lab.end or (reverse and self.current_frame <= lab.start) or (not reverse and self.current_frame >= lab.end)
         if edge_reached:
-            if self.loop_check.isChecked():
-                loop_frame = self.session.max_frame if reverse else 1
+            if lab_loop or self.loop_check.isChecked():
+                loop_frame = (lab.end if reverse else lab.start) if lab_loop else (self.session.max_frame if reverse else 1)
                 if self.cap is not None:
                     self.cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, int(loop_frame) - 1))
                 self.last_cap_frame = max(0, int(loop_frame) - 1)
@@ -38762,6 +38909,9 @@ class MainWindow(QMainWindow):
         return False
 
     def undo(self) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return
         if self.tracking_controller.undo_point():
             return
         if self.undo_continuous_step():
@@ -38782,6 +38932,9 @@ class MainWindow(QMainWindow):
             self.update_history_table()
 
     def redo(self) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return
         if self.tracking_controller.undo_point(redo=True):
             return
         if self.undo_continuous_step(redo=True):
@@ -39444,6 +39597,10 @@ class MainWindow(QMainWindow):
     def keyPressEvent(self, event) -> None:  # noqa: N802
         key = event.key()
         mods = event.modifiers()
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active() and key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+            return
         ctrl = self.tracking_controller
         if ctrl.curve_preview is not None and not isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox, QComboBox)):
             if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):

@@ -69,7 +69,8 @@ def preview_frame(path, frame):
                            "raw_track_id": track_id, "class": name, "confidence": confidence * 100,
                            "x": x, "y": y, "w": w, "h": h,
                            "x1": x - w / 2, "y1": y - h / 2, "x2": x + w / 2, "y2": y + h / 2,
-                           "detected": 1, "source": "raw", "_review_uid": f"raw:{frame}:{index}"})
+                           "detected": 1, "source": "raw", "raw_det_index": int(index),
+                           "_review_uid": f"raw:{frame}:{index}"})
         return result
     finally:
         connection.close()
