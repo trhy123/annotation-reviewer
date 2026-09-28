@@ -16,16 +16,24 @@ from PySide6.QtWidgets import (
 
 
 MODES = (("Raw only", "raw-only"), ("Raw + Postprocess", "raw-postprocess"), ("Replay", "replay"))
-PRESETS = (("Default", "Default"), ("Bee/Hornet Revised", "bee_hornet_revised"),
-           ("Precision first (experimental)", "precision_first"))
-MAIN_PARAMETERS = ("MAX_LOST_SECONDS", "RETRIEVAL_WINDOW_SECONDS", "DORMANT_STATIC_SECONDS",
+from detection_config import default_preset
+MAIN_PARAMETERS = ("MAIN_DET_CONF_THRESHOLD", "LOW_DET_CONF_THRESHOLD", "MAX_LOST_SECONDS", "RETRIEVAL_WINDOW_SECONDS", "DORMANT_STATIC_SECONDS",
                    "MAX_INTERP_SECONDS", "MAX_DROP_INTERP_SECONDS", "STATIC_RELINK_DIST_FACTOR",
                    "STATIC_MAX_DISPLACEMENT_FACTOR", "HORNET_IDENTITY_MEMORY_SECONDS",
                    "HORNET_POSITION_HOLD_SECONDS", "ASSIGNMENT_AMBIGUITY_MARGIN", "ADJACENT_RESIDUAL_FACTOR")
 CACHE_FILTER = "Raw detection cache (*.sqlite *.sqlite3 *.db);;All files (*)"
 SETTING_TIPS = {
-    "ASSIGNMENT_AMBIGUITY_MARGIN": 'Precision mode: minimum normalized distance advantage over competing matches. Larger values reject more ambiguous identities.',
-    "ADJACENT_RESIDUAL_FACTOR": 'Precision mode: maximum prediction error in box-size units for short-gap association. Smaller values break more tracks.',
+    "MAIN_DET_CONF_THRESHOLD": 'Replayable confidence threshold for main observations. Cannot restore detections discarded upstream.',
+    "LOW_DET_CONF_THRESHOLD": 'Replayable minimum confidence for low-confidence hints. Must not exceed the main threshold.',
+    "STABLE_MATCH_DIST_FACTOR": 'Maximum ordinary match distance in box-size units. Smaller values can reduce wrong matches but break tracks.',
+    "STABLE_MATCH_IOU_MIN": 'Minimum overlap for ordinary association. Interacts with distance gates; not YOLO NMS IoU.',
+    "MATCH_COST_GATE": 'Maximum ordinary assignment cost. Lower values reject more candidate matches.',
+    "clear_raw_aliases": 'Release outdated raw-to-stable mappings when a track changes raw ID. Does not tighten matching distances.',
+    "guard_missing_owners": 'Missing tracks cannot suppress new observations merely because their old positions overlap.',
+    "guard_raw_continuation": 'Check geometry and competing identities even when the upstream raw ID is unchanged.',
+    "guard_gap_assignment": 'Reject ambiguous recovery across missing frames, leaving ordinary adjacent-frame matching unchanged.',
+    "ASSIGNMENT_AMBIGUITY_MARGIN": 'Association guard: minimum normalized distance advantage over competing matches. Larger values reject more ambiguous identities.',
+    "ADJACENT_RESIDUAL_FACTOR": 'Association guard: maximum prediction error in box-size units for short-gap association. Smaller values break more tracks.',
     "gap_recovery": 'Recover identities across missing observations; local results are approximate until Full Verify.',
     "position_hold": 'Emit held positions when observations are missing. Disable to show observed boxes only.',
     "gap_interpolation": 'Fill gaps with estimated boxes; these are not raw observations.',
@@ -130,6 +138,7 @@ class DetectionUIController(QObject):
         self.main = main
         self.dialog_type = dialog_type
         self.config = None
+        self.draft_config = None
         self.raw_cache = None
         self.raw_video = None
         self.result_path = None
@@ -149,10 +158,10 @@ class DetectionUIController(QObject):
         try:
             saved = self.main.settings.value("detection/postprocess_config", "")
             values = json.loads(str(saved)) if saved else None
-            preset = values["preset"] if values else str(self.main.settings.value("detection/preset", "Default"))
+            preset = values["preset"] if values else str(self.main.settings.value("detection/preset", default_preset()))
             self.config = load_config(preset, overrides=values)
         except (ValueError, TypeError, KeyError):
-            self.config = load_config("Default")
+            self.config = load_config()
             self.set_config(self.config)
 
     def set_config(self, config):
@@ -160,7 +169,7 @@ class DetectionUIController(QObject):
         self.main.settings.setValue("detection/preset", config["preset"])
         self.main.settings.setValue("detection/postprocess_config", json.dumps(config, ensure_ascii=False))
         self.main.settings.sync()
-        if hasattr(self, 'lab'):
+        if hasattr(self, 'lab') and (self.lab.b is None or self.lab.b.result.get('config') != config):
             self.lab.config_changed()
 
     def bind_settings(self):
@@ -169,6 +178,8 @@ class DetectionUIController(QObject):
             "device": "detect_device_combo", "pipeline": "detect_pipeline_combo", "half": "detect_half_check",
             "show_frame": "detect_show_frame_check", "yolo_batch_size": "detect_batch_size_spin",
             "batch_wait_s": "detect_batch_wait_spin", "predict_workers": "detect_predict_workers_spin",
+            "yolo_conf": "detect_yolo_conf", "yolo_iou": "detect_yolo_iou",
+            "yolo_imgsz": "detect_yolo_imgsz", "yolo_max_det": "detect_yolo_max_det",
         }
         for key, name in fields.items():
             widget = getattr(self.main, name)
@@ -189,7 +200,7 @@ class DetectionUIController(QObject):
     def effective_config(self):
         from detection_config import load_config
 
-        return copy.deepcopy(self.config) if self.config is not None else load_config(preset="Default")
+        return copy.deepcopy(self.config) if self.config is not None else load_config()
 
     def open_settings(self):
         if self.dialog is not None and self.dialog.isVisible():
@@ -269,7 +280,7 @@ class DetectionUIController(QObject):
             run_dir = create_run_directory(output, video)
             config_path = run_dir / (run_dir.name + ".postprocess.json")
             config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
-            args = ["--mode", mode, "--run-name", run_dir.name, "--preset", config["preset"].replace("_", "-"), "--postprocess-config", str(config_path)]
+            args = ["--mode", mode, "--run-name", run_dir.name, "--preset", config["preset"], "--postprocess-config", str(config_path)]
             if mode == "replay":
                 args += ["--raw-cache", str(cache)]
                 if metadata.get("state") != "complete":
@@ -308,7 +319,7 @@ class DetectionUIController(QObject):
             proc = QProcess(self)
             proc.setProgram(program)
             args = [*prefix, "--mode", "replay", "--raw-cache", str(self.raw_cache), "--video", str(video),
-                    "--output-dir", str(run_dir), "--run-name", run_dir.name, "--preset", config["preset"].replace("_", "-"), "--postprocess-config", str(config_path),
+                    "--output-dir", str(run_dir), "--run-name", run_dir.name, "--preset", config["preset"], "--postprocess-config", str(config_path),
                     "--control-file", str(control)]
             incomplete = metadata.get("state") != "complete"
             if preview or incomplete:

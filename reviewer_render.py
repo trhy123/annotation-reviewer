@@ -3106,7 +3106,7 @@ def render_display_configured_frame(
             if math.isfinite(conf) and (safe_int(item.get("detected"), 0) or 0) == 1:
                 text_items.append((f"{conf:.2f}%", (left, max(12, top - 3)), 0.45, color, 1, 0.40))
         if show_ids:
-            text = display_track_id(item.get("track_id"))
+            text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
             text_items.append((text, (left, min(out.shape[0] - 5, bottom + int(18 * id_scale))), id_scale, id_color, max(1, id_weight), 0.70 if id_outline_width else 0.0))
     if defer_gpu_primitives:
         display_options["_deferred_render"] = True

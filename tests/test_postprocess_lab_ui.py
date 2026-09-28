@@ -163,6 +163,33 @@ class LabUITests(unittest.TestCase):
         self.assertFalse(self.lab.enabled)
         self.assertIs(self.main.tracking_controller.buffer, buffer)
 
+    def test_focus_uses_observation_anchor_and_clear_restores_rows(self):
+        self.lab.b = ResultReader(self.result)
+        self.lab.view = 'B'
+        self.lab.focus(self.lab.rows(10)[0])
+        self.assertEqual(self.lab.focus_anchor, (10, 2))
+        self.assertEqual(self.lab.focused_id(), 7)
+        other = dict(self.result, result_path=str(self.root / 'trial.sqlite'))
+        with sqlite3.connect(other['result_path']) as db:
+            db.executescript('CREATE TABLE preview_rows(frame,track_id,det_index,data); CREATE TABLE events(frame,track_id,det_index,data);')
+            db.execute('INSERT INTO preview_rows VALUES (10,42,2,?)', (json.dumps({'x':10,'y':20,'w':4,'h':6}),))
+            db.execute('INSERT INTO preview_rows VALUES (10,7,3,?)', (json.dumps({'x':50,'y':20,'w':4,'h':6}),))
+        db.close()
+        self.lab.trials = [other]
+        self.lab.select_view('T0')
+        self.assertEqual(self.lab.focused_id(), 42)
+        self.assertEqual([row['track_id'] for row in self.lab.rows(10)], [42])
+        self.lab.clear_focus()
+        self.assertEqual(len(self.lab.rows(10)), 2)
+
+    def test_recovery_and_estimated_markers(self):
+        with sqlite3.connect(self.result['result_path']) as db:
+            db.execute('INSERT INTO events VALUES (10,7,2,?)', (json.dumps({'gap_frames': 30}),))
+            db.execute('INSERT INTO preview_rows VALUES (10,9,-1,?)', (json.dumps({'detected': 0}),))
+        db.close()
+        rows = ResultReader(self.result).rows(10)
+        self.assertEqual([row['_lab_marker'] for row in rows], [' R', ' ~'])
+
     def test_edit_entrypoints_return_before_review_mutation(self):
         source = Path(__file__).resolve().parents[1] / 'visualize_annotation_reviewer.py'
         tree = ast.parse(source.read_text(encoding='utf-8-sig'))

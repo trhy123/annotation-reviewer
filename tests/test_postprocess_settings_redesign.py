@@ -1,0 +1,135 @@
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import test_detection_ui as ui
+import test_detection_lifecycle as lifecycle
+from detection_config import load_config
+from detection_engine import BeeBehaviorAnalyzer
+from PySide6.QtWidgets import QApplication, QLabel
+
+
+class SettingsRedesignTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.main = ui.DetectionHarness(Path(self.temp.name))
+        self.controller = self.main.detection_ui
+
+    def tearDown(self):
+        self.controller.close()
+        self.main.close()
+        self.main.deleteLater()
+        self.app.processEvents()
+        self.temp.cleanup()
+
+    def test_cross_discards_entire_draft_and_range(self):
+        settings = self.main.settings
+        before = {key: settings.value(key) for key in settings.allKeys()}
+        config = self.controller.effective_config()
+        dialog = ui.DetectionSettingsDialog(self.controller)
+        dialog.editors['modules', 'position_hold'][0].setChecked(not config['modules']['position_hold'])
+        dialog.before_spin.setValue(85)
+        dialog.loop_check.setChecked(True)
+        self.assertEqual(self.controller.effective_config(), config)
+        dialog.show()
+        dialog.close()  # QDialog close/X dispatches reject.
+        self.assertIsNone(self.controller.draft_config)
+        self.assertEqual(self.controller.effective_config(), config)
+        self.assertEqual(self.controller.lab.before_seconds, 30)
+        self.assertFalse(self.controller.lab.loop)
+        self.assertEqual({key: settings.value(key) for key in settings.allKeys()}, before)
+
+    def test_scheme_selection_does_not_edit_until_use(self):
+        dialog = ui.DetectionSettingsDialog(self.controller)
+        before = dialog.effective_config()
+        dialog.scheme_combo.setCurrentIndex(1)
+        dialog.compare_scheme()
+        self.assertEqual(dialog.effective_config(), before)
+        self.assertEqual(dialog.table.columnCount(), 3)
+        dialog.use_scheme()
+        self.assertEqual(dialog.effective_config(), dialog.scheme)
+        dialog.use_settings()
+        self.assertEqual(self.controller.effective_config(), dialog.scheme)
+
+    def test_two_tabs_and_yolo_persistence(self):
+        self.assertEqual([self.main.detect_tabs.tabText(i) for i in range(2)], ['Control', 'Inference'])
+        for key, value in [('conf', .23), ('iou', .67), ('imgsz', 960), ('max_det', 750)]:
+            getattr(self.main, 'detect_yolo_' + key).setValue(value)
+            self.assertEqual(float(self.main.settings.value('detection/yolo_' + key)), value)
+
+    def test_top_notice_is_one_line_and_cancel_clears_it(self):
+        self.main.loading_label = QLabel(self.main)
+        self.main.update_loading_label_geometry = Mock()
+        lab = self.controller.lab
+        lab.loading_notice('Updating preview… 50%')
+        self.assertNotIn('\n', self.main.loading_label.text())
+        self.assertFalse(self.main.loading_label.isHidden())
+        lab.cancel()
+        self.assertTrue(self.main.loading_label.isHidden())
+
+    def test_before_after_uses_fixed_anchor_and_clamps(self):
+        lab = self.controller.lab
+        lab.metadata, lab.last = {'fps': 25}, 4000
+        lab.anchor_frame = 2000
+        lab.before_seconds, lab.after_seconds = 10, 20
+        lab.update_interval()
+        self.assertEqual((lab.start, lab.end), (1750, 2500))
+        self.main.current_frame = 3900
+        lab.update_interval()
+        self.assertEqual((lab.start, lab.end), (1750, 2500))
+        lab.center()
+        self.assertEqual((lab.start, lab.end), (3650, 4000))
+
+    def test_keep_trials_does_not_apply_their_parameters(self):
+        lab = self.controller.lab
+        original = self.controller.effective_config()
+        for index in range(7):
+            lab.b = Mock(result={'request_id': index, 'config': copy.deepcopy(original)})
+            lab.keep_trial()
+        self.assertEqual([r['request_id'] for r in lab.trials], list(range(2, 7)))
+        lab.select_view('Off')
+        self.assertFalse(lab.enabled)
+        lab.select_view('B')
+        self.assertTrue(lab.enabled)
+        self.assertEqual(self.controller.effective_config(), original)
+
+
+class SplitGuardTests(unittest.TestCase):
+    def test_saved_legacy_snapshot_independent_of_current_default(self):
+        cfg = json.loads((Path(__file__).parent / 'fixtures/legacy_postprocess.json').read_text(encoding='utf-8'))
+        old = load_config(overrides=cfg)
+        self.assertTrue(old['modules']['drop_relink'])
+        self.assertFalse(old['modules']['preserve_observed_boxes'])
+        self.assertFalse(load_config()['modules']['species_rules'])
+        cfg['preset'] = 'removed_old_preset'
+        self.assertEqual(load_config(overrides=cfg)['parameters'], old['parameters'])
+
+    def test_guards_are_independent_from_strict_all_assignment(self):
+        cfg = load_config('revised')
+        self.assertFalse(cfg['modules']['conservative_assignment'])
+        a = BeeBehaviorAnalyzer('', {}, load_model=False, postprocess_config=cfg)
+        a._configure_temporal_windows(25)
+        frame = lifecycle.Capture(1).frame
+        sid = a._new_track(lifecycle.detection(), frame, 1)
+        a._update_track(sid, lifecycle.detection(raw=20), frame, 2)
+        self.assertNotIn(10, a.raw_to_stable)
+        a._update_track(sid, lifecycle.detection(x=205, raw=20, conf=.3), frame, 3)
+        self.assertEqual(list(a.track_memory[sid]['bbox']), [205, 120, 40, 40])
+
+    def test_generic_labels_preserve_model_classes(self):
+        a = BeeBehaviorAnalyzer('', {}, load_model=False, postprocess_config=load_config())
+        a.class_names = {'0': 'ant', '1': 'bird', '2': 'fish'}
+        self.assertEqual(a._class_label(2), 'fish')
+        self.assertEqual(a._class_label(17), '17')
+
+    def test_invalid_override_types_rejected(self):
+        for value in ([], {'modules': []}, {'parameters': None}):
+            with self.assertRaises(ValueError):
+                load_config(overrides=value)

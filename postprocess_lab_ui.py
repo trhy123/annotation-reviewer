@@ -48,6 +48,11 @@ class ResultReader:
                        _lab_det_index=det, _lab_preview=True,
                        _review_uid=f"lab:{self.result['request_id']}:{frame}:{track}:{det}")
             rows.append(row)
+        recoveries = {int(track) for track, data in self._query(
+            'SELECT track_id,data FROM events WHERE frame=?', (int(frame),))
+            if track is not None and json.loads(data).get('gap_frames', 0) > 0}
+        for row in rows:
+            row['_lab_marker'] = ' ~' if not row.get('detected', 1) else (' R' if row['track_id'] in recoveries else '')
         return rows
 
     def events(self, frame, track, det):
@@ -144,6 +149,11 @@ class PostprocessLabController(QObject):
         self.metadata = {}
         self.a = self.b = None
         self.history = []
+        self.trials = []
+        self.before_seconds = float(settings.value('detection/lab/before_seconds', 30))
+        self.after_seconds = float(settings.value('detection/lab/after_seconds', 30))
+        self.anchor_frame = int(self.main.current_frame)
+        self.focus_anchor = None
         self.request_id = 0
         self.active_id = None
         self.request_video = None
@@ -167,6 +177,8 @@ class PostprocessLabController(QObject):
         self.cancel()
         self.a = self.b = None
         self.history.clear()
+        self.trials.clear()
+        self.focus_anchor = None
         self.metadata = {}
         if self.detection.raw_cache:
             from detection_settings_dialog import cache_metadata
@@ -184,11 +196,54 @@ class PostprocessLabController(QObject):
         self.changed.emit()
 
     def center(self):
-        self.start, self.end = centered_interval(self.main.current_frame,
-            self.metadata.get('source_fps') or self.metadata.get('fps') or getattr(self.main.session, 'fps', 30) or 30, self.last)
+        self.anchor_frame = int(self.main.current_frame)
+        self.update_interval()
         self.save_interval()
         self.config_changed()
         self.changed.emit()
+
+    def update_interval(self):
+        fps = float(self.metadata.get('source_fps') or self.metadata.get('fps') or getattr(self.main.session, 'fps', 30) or 30)
+        self.start = max(1, min(self.last, self.anchor_frame - round(self.before_seconds * fps)))
+        self.end = max(self.start, min(self.last, self.anchor_frame + round(self.after_seconds * fps)))
+
+    def preview_config(self):
+        return copy.deepcopy(getattr(self.detection, 'draft_config', None) or self.detection.effective_config())
+
+    def keep_trial(self):
+        if self.b is None or self.stale or self.active_id is not None:
+            return
+        self.trials.append(copy.deepcopy(self.b.result))
+        self.trials = self.trials[-5:]
+        self.changed.emit()
+
+    def select_view(self, value):
+        self.view = value
+        if value == 'Off':
+            self.enabled = False
+            self.cancel()
+        else:
+            self.set_option('enabled', True, persist=False)
+        self.refresh()
+        self.changed.emit()
+
+    def selected_reader(self):
+        if self.view.startswith('T'):
+            index = int(self.view[1:])
+            return ResultReader(self.trials[index]) if index < len(self.trials) else None
+        return self.a if self.view == 'A' else self.b
+
+    def loading_notice(self, text=''):
+        if getattr(self.main, '_loading_depth', 0) or not hasattr(self.main, 'loading_label'):
+            return
+        label = self.main.loading_label
+        if text:
+            label.setText(text)
+            self.main.update_loading_label_geometry()
+            label.show()
+            label.raise_()
+        elif label.text().startswith('Updating preview'):
+            label.hide()
 
     def save_interval(self):
         settings = self.main.settings
@@ -196,7 +251,7 @@ class PostprocessLabController(QObject):
         settings.setValue('detection/lab/start', self.start)
         settings.setValue('detection/lab/end', self.end)
 
-    def set_option(self, name, value):
+    def set_option(self, name, value, persist=True):
         tracking = getattr(self.main, 'tracking_controller', None)
         if name == 'enabled' and value and (getattr(tracking, 'buffer', None) is not None
                                             or getattr(tracking, 'curve_preview', None) is not None):
@@ -204,7 +259,8 @@ class PostprocessLabController(QObject):
             self.changed.emit()
             return
         setattr(self, name, value)
-        self.main.settings.setValue('detection/lab/' + name, value)
+        if persist:
+            self.main.settings.setValue('detection/lab/' + name, value)
         if name == 'enabled' and not value:
             self.cancel()
         elif name == 'enabled' and value:
@@ -222,6 +278,7 @@ class PostprocessLabController(QObject):
 
     def cancel(self):
         self.debounce.stop()
+        self.loading_notice()
         if self.active_id is not None:
             self.client.send({'op': 'cancel', 'request_id': self.active_id})
             self.active_id = None
@@ -249,12 +306,14 @@ class PostprocessLabController(QObject):
             self.request_video = str(self.main.session.video_path)
             self.stale = True
             self.status = f'{"Full exact" if mode == "full" else "Local approximate"} running; previous layer is stale.'
+            self.loading_notice('Updating preview…')
             self.client.send(dict(op='run', request_id=self.active_id,
-                raw_cache=str(self.detection.raw_cache), config=self.detection.effective_config(),
+                raw_cache=str(self.detection.raw_cache), config=self.preview_config(),
                 start=1 if mode == 'full' else self.start, end=self.last if mode == 'full' else self.end,
                 mode=mode, output_root=str(output_root(value)), video=self.request_video))
         except (OSError, ValueError, sqlite3.Error) as exc:
             self.active_id = None
+            self.loading_notice()
             self.status = f'Error: {exc}; previous layer is stale.'
         self.changed.emit()
 
@@ -267,6 +326,8 @@ class PostprocessLabController(QObject):
             self.cancel()
             return
         event = payload.get('event')
+        if event in ('result', 'error', 'cancelled'):
+            self.loading_notice()
         if event == 'result':
             if not self.same_video(payload.get('video')):
                 self.status = 'Result belongs to another video; previous layer is stale.'
@@ -295,6 +356,9 @@ class PostprocessLabController(QObject):
             self.stale = True
             self.status = f"{payload.get('error', event)}; previous layer is stale."
         elif event == 'progress':
+            first = int(payload.get('compute_start', 1))
+            percent = max(0, min(100, 100*(int(payload.get('frame', 0))-first+1)//max(1, int(payload.get('total', 1))-first+1)))
+            self.loading_notice(f'Updating preview… {percent}%')
             self.status = f"Processing {payload.get('frame', '')}/{payload.get('total', '')}; previous layer is stale."
         self.changed.emit()
 
@@ -322,13 +386,69 @@ class PostprocessLabController(QObject):
         try:
             if self.view == 'Raw':
                 from raw_detection_cache import preview_frame
-                return preview_frame(self.detection.raw_cache, frame)
-            reader = self.a if self.view == 'A' else self.b
-            return reader.rows(frame) if reader and self.same_video(reader.result['video']) else []
+                rows = preview_frame(self.detection.raw_cache, frame)
+            else:
+                reader = self.selected_reader()
+                rows = reader.rows(frame) if reader and self.same_video(reader.result['video']) else []
+            if self.focus_anchor is not None:
+                track = self.focused_id()
+                rows = [row for row in rows if row['track_id'] == track]
+            return rows
         except (OSError, ValueError, sqlite3.Error) as exc:
             self.status = f'Cannot read preview: {exc}'
             self.changed.emit()
             return []
+
+    def focus(self, row):
+        det = row.get('raw_det_index', row.get('_lab_det_index', -1))
+        self.focus_anchor = (int(self.main.current_frame), int(det)) if det is not None and int(det) >= 0 else None
+        self.status = self.summary(row).replace('\n', ' · ')
+        self.refresh()
+        self.changed.emit()
+
+    def clear_focus(self):
+        self.focus_anchor = None
+        self.refresh()
+        self.changed.emit()
+
+    def focused_id(self):
+        if self.focus_anchor is None:
+            return None
+        frame, det = self.focus_anchor
+        reader = self.selected_reader()
+        if self.view == 'Raw':
+            from raw_detection_cache import preview_frame
+            rows = preview_frame(self.detection.raw_cache, frame)
+        else:
+            rows = reader.rows(frame) if reader else []
+        return next((row['track_id'] for row in rows if row.get('raw_det_index', row.get('_lab_det_index')) == det), None)
+
+    def jump_event(self, direction):
+        reader = self.selected_reader()
+        track = self.focused_id()
+        if reader is None or track is None or self.view == 'Raw':
+            self.status = 'Click an observed postprocessed box to focus a track first.'
+        else:
+            operator, order = ('>', 'ASC') if direction > 0 else ('<', 'DESC')
+            frames = reader._query(
+                f'SELECT frame FROM events WHERE track_id=? AND frame{operator}? ORDER BY frame {order} LIMIT 1',
+                (int(track), int(self.main.current_frame)))
+            if frames:
+                self.main.sync_video_to_frame(int(frames[0][0]))
+            else:
+                self.status = 'No more events for this track in this result.'
+        self.changed.emit()
+
+    @staticmethod
+    def summary(row):
+        lines = [f"ID {row.get('track_id', '?')} · Raw {row.get('raw_track_id', '?')}",
+                 'Observed' if row.get('detected', 1) else 'Estimated position (not an observation)',
+                 f"Source: {row.get('source', 'raw')} · detection {row.get('raw_det_index', row.get('_lab_det_index', '?'))}"]
+        if row.get('events_layer'):
+            lines.append('Candidate diagnostics: ' + row['events_layer'].replace('B', 'Current'))
+        for event in row.get('events', [])[:2]:
+            lines.append(str(event.get('rejection_reason') or event.get('route') or event.get('path') or event.get('reason') or event.get('kind', 'Event')))
+        return '\n'.join(lines)
 
     def inspect(self, x, y):
         for row in reversed(self.rows(self.main.current_frame)):
@@ -339,11 +459,16 @@ class PostprocessLabController(QObject):
                 bounds = [cx-w/2, cy-h/2, cx+w/2, cy+h/2]
             if bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]:
                 result = dict(row)
-                reader = self.a if self.view == 'A' else self.b
+                reader = self.selected_reader()
                 if reader and self.same_video(reader.result['video']):
                     try:
-                        result['events'] = reader.events(self.main.current_frame, row['track_id'],
-                            row.get('_lab_det_index', row.get('raw_det_index', -1)))
+                        det = row.get('_lab_det_index', row.get('raw_det_index', -1))
+                        if self.view == 'Raw':
+                            result['events'] = [json.loads(data) for (data,) in reader._query(
+                                'SELECT data FROM events WHERE frame=? AND det_index=?',
+                                (int(self.main.current_frame), int(det)))] if det is not None and int(det) >= 0 else []
+                        else:
+                            result['events'] = reader.events(self.main.current_frame, row['track_id'], det)
                         if self.view == 'Raw':
                             result['events_config_hash'] = reader.result.get('config_hash')
                             result['events_layer'] = 'B (stale)' if self.stale else 'B'

@@ -72,7 +72,7 @@ install_native_stderr_filter()
 
 import cv2
 from detection_settings_dialog import (DetectionUIController, install_batch_controls, add_batch_caches, prepare_batch,
-    PRESETS, MAIN_PARAMETERS, SETTING_TIPS, mode_combo, protect_inputs, configure_status_area)
+    MAIN_PARAMETERS, SETTING_TIPS, mode_combo, protect_inputs, configure_status_area)
 from PySide6.QtWidgets import QSpinBox, QDoubleSpinBox
 from PySide6.QtWidgets import QStackedWidget
 from video_frame_reader import OrdinalVideoCapture
@@ -3781,7 +3781,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     continue
                 if self.overlay_show_ids:
                     id_color = self.track_qcolor(item.get("track_id"))
-                    text = display_track_id(item.get("track_id"))
+                    text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
                     self.draw_outlined_text(
                         painter,
                         rect.bottomLeft().toPoint() + QPoint(0, 16),
@@ -3802,7 +3802,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     painter.drawRect(rect)
                 if self.overlay_show_ids:
                     id_color = self.track_qcolor(item.get("track_id"))
-                    text = display_track_id(item.get("track_id"))
+                    text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
                     self.draw_outlined_text(
                         painter,
                         rect.bottomLeft().toPoint() + QPoint(0, 16),
@@ -3853,7 +3853,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                         painter.drawText(rect.topLeft() + QPoint(0, -3), f"{conf:.2f}%")
                 if self.overlay_show_ids:
                     id_color = self.track_qcolor(item.get("track_id"))
-                    text = display_track_id(item.get("track_id"))
+                    text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
                     self.draw_outlined_text(
                         painter,
                         rect.bottomLeft().toPoint() + QPoint(0, 16),
@@ -3900,7 +3900,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     painter.drawText(rect.topLeft() + QPoint(0, -3), f"{conf:.2f}%")
             if self.overlay_show_ids:
                 id_color = self.track_qcolor(item.get("track_id"))
-                text = display_track_id(item.get("track_id"))
+                text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
                 self.draw_outlined_text(
                     painter,
                     rect.bottomLeft().toPoint() + QPoint(0, 16),
@@ -7205,320 +7205,345 @@ class BatchDetectionDialog(QDialog):
 
 
 class DetectionSettingsDialog(QDialog):
+    """Draft-only edits; the player previews drafts, never the reviewed store."""
     def __init__(self, controller):
         super().__init__(controller.main)
+        from detection_config import list_presets
         self.controller = controller
-        self.setWindowTitle("Replayable postprocess settings")
-        self.resize(570, 660)
+        self.lab = controller.lab
+        self._finished = False
+        self.opening = {name: copy.deepcopy(getattr(self.lab, name)) for name in
+            ('enabled', 'view', 'start', 'end', 'anchor_frame', 'before_seconds', 'after_seconds',
+             'stale', 'status', 'trials', 'history', 'focus_anchor', 'loop')}
+        self.opening_readers = (self.lab.a, self.lab.b)
+        self.opening_raw = getattr(controller.main, '_raw_preview_cache', None)
+        self.opening_view_setting = controller.main.settings.value('detection/lab/view', None)
+        self.opening_lab_settings = {key: controller.main.settings.value(key) for key in
+                                     controller.main.settings.allKeys() if key.startswith('detection/lab/')}
+        self.opening_result = (controller.result_path, controller.result_video)
+        controller.draft_config = controller.effective_config()
+        self.setWindowTitle("Postprocess settings")
+        self.resize(710, 650)
         layout = QVBoxLayout(self)
-        explanation = QLabel("These switches and parameters can be replayed from the raw cache.\n"
-                             "Model, device, pipeline and inference batch settings require a new raw run.\n"
-                             "Lab previews appear automatically as read-only boxes. Load result… imports a full result for review.")
-        explanation.setWordWrap(True)
-        layout.addWidget(explanation)
-        self.raw_preview_check = QCheckBox("Show raw cache preview (read-only)")
-        self.raw_preview_check.setChecked(bool(getattr(controller.main, "_raw_preview_cache", None)))
-        self.raw_preview_check.setToolTip("Display upstream boxes without changing reviewed annotations. Uncheck to hide the raw overlay.")
-        self.raw_preview_check.toggled.connect(self.toggle_raw_preview)
-        layout.addWidget(self.raw_preview_check)
-        self.build_lab_controls(layout)
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Preset"))
-        self.preset_combo = _QtQComboBox()
-        self.preset_combo.setToolTip('Select a postprocessing preset. Effective settings are saved in settings.ini and restored on restart.')
-        for label, value in PRESETS:
-            self.preset_combo.addItem(label, value)
-        row.addWidget(self.preset_combo, 1)
-        self.reset_btn = QPushButton("Reset")
-        self.reset_btn.setToolTip('Reset all modules and parameters to the selected preset and remember the settings.')
-        self.reset_btn.clicked.connect(self.reset_preset)
-        row.addWidget(self.reset_btn)
-        self.load_preset_btn = QPushButton("Load preset…")
-        self.load_preset_btn.setToolTip('Load saved postprocessing settings from JSON and remember them for subsequent runs.')
-        self.load_preset_btn.clicked.connect(self.load_preset)
-        row.addWidget(self.load_preset_btn)
-        layout.addLayout(row)
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        layout.addWidget(self.scroll, 1)
-        self.info = QLabel("Preview reprocesses frame 1 through the current frame, including video decoding. It is not an instant local preview. Results load only on request.")
+        info = QLabel("Edits preview automatically. Apply saves settings; Cancel / × discards edits.\n"
+                      "Local replay includes extra context; full replay is needed for final output.")
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        scope = QHBoxLayout()
+        self.before_spin, self.after_spin = QDoubleSpinBox(), QDoubleSpinBox()
+        for title, spin, value in (("Before (s)", self.before_spin, self.lab.before_seconds),
+                                   ("After (s)", self.after_spin, self.lab.after_seconds)):
+            spin.setRange(0, 3600)
+            spin.setDecimals(1)
+            spin.setValue(value)
+            spin.setToolTip("Visible seconds around the fixed anchor frame. Extra tracking context is computed automatically.")
+            scope.addWidget(QLabel(title))
+            scope.addWidget(spin)
+            spin.valueChanged.connect(self.interval_changed)
+        self.anchor_btn = QPushButton("Center here")
+        self.anchor_btn.setToolTip("Move the preview anchor to the current player frame.")
+        self.anchor_btn.clicked.connect(self.center_here)
+        scope.addWidget(self.anchor_btn)
+        self.loop_check = QCheckBox("Loop")
+        self.loop_check.setChecked(self.lab.loop)
+        self.loop_check.setToolTip("Loop the selected preview range in the existing player.")
+        self.loop_check.toggled.connect(lambda value: setattr(self.lab, 'loop', value))
+        layout.addLayout(scope)
+        view_row = QHBoxLayout()
+        self.view_combo = _QtQComboBox()
+        self.view_combo.setToolTip("Current draft, a kept trial, raw detections, or reviewed annotations (Off).")
+        self.view_combo.activated.connect(self.select_view)
+        view_row.addWidget(QLabel("View"))
+        view_row.addWidget(self.view_combo, 1)
+        self.keep_btn = QPushButton("Keep trial")
+        self.keep_btn.setToolTip("Keep the completed current result and its settings; up to five trials per video.")
+        self.keep_btn.clicked.connect(self.lab.keep_trial)
+        view_row.addWidget(self.keep_btn)
+        view_row.addWidget(self.loop_check)
+        self.update_btn = QPushButton("Update")
+        self.update_btn.setToolTip("Replay the current draft now. Does not run YOLO or load annotations.")
+        self.update_btn.clicked.connect(lambda: self.run_lab('local'))
+        view_row.addWidget(self.update_btn)
+        layout.addLayout(view_row)
+        schemes = QHBoxLayout()
+        self.scheme_combo = _QtQComboBox()
+        self.scheme_combo.setToolTip("Read-only comparison column. Choosing a scheme does not change the Current column.")
+        self.scheme_combo.activated.connect(self.compare_scheme)
+        schemes.addWidget(QLabel("Scheme"))
+        schemes.addWidget(self.scheme_combo, 1)
+        self.use_btn = QPushButton("Use scheme")
+        self.use_btn.setToolTip("Copy the scheme into the editable Current column; the kept trial is unchanged.")
+        self.use_btn.clicked.connect(self.use_scheme)
+        schemes.addWidget(self.use_btn)
+        layout.addLayout(schemes)
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["Parameter", "Current", "Scheme"])
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        layout.addWidget(self.table, 1)
+        self.info = QLabel()
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
         actions = QHBoxLayout()
-        self.preview_btn = QPushButton("Preview current endpoint")
-        self.preview_btn.setToolTip('Replay committed raw frames from frame 1 to the current frame without YOLO. Does not replace reviewed annotations.')
-        self.apply_btn = QPushButton("Apply Full")
-        self.apply_btn.setToolTip('Replay all committed cache frames into a new CSV. Interrupted caches contain only their committed prefix.')
-        self.save_btn = QPushButton("Save As…")
-        self.save_btn.setToolTip("Save the effective postprocess settings as JSON.")
-        self.load_btn = QPushButton("Load result…")
-        self.load_btn.setToolTip('Load results into the review session to select, edit and export them. Existing disk files remain unchanged.')
-        self.stop_btn = QPushButton("Stop replay")
-        self.stop_btn.setToolTip('Stop this replay without stopping a separate raw inference task.')
-        self.preview_btn.clicked.connect(lambda: self.run_replay(True))
-        self.apply_btn.clicked.connect(lambda: self.run_replay(False))
-        self.save_btn.clicked.connect(self.save_as)
-        self.load_btn.clicked.connect(controller.load_result)
-        self.stop_btn.clicked.connect(controller.stop_replay)
-        for button in (self.preview_btn, self.apply_btn, self.stop_btn):
+        for text, tip, callback in (
+            ("Full replay", "Run all committed frames with final cleanup and create a separate CSV.", lambda: self.run_lab('full')),
+            ("Stop", "Cancel pending computation; keep the previous picture.", self.lab.cancel),
+            ("Previous event", "Go to the previous event of the focused track.", lambda: self.lab.jump_event(-1)),
+            ("Next event", "Go to the next event of the focused track.", lambda: self.lab.jump_event(1)),
+            ("Clear focus", "Restore normal preview emphasis.", self.lab.clear_focus)):
+            button = QPushButton(text)
+            button.setToolTip(tip)
+            button.clicked.connect(lambda _checked=False, action=callback: action())
             actions.addWidget(button)
         layout.addLayout(actions)
         footer = QHBoxLayout()
-        footer.addWidget(self.save_btn)
+        self.load_btn = QPushButton("Load result")
+        self.load_btn.setToolTip("Apply settings, then explicitly import the full result into reviewed annotations.")
+        self.load_btn.clicked.connect(self.load_result)
         footer.addWidget(self.load_btn)
-        close = QPushButton("Use settings / Close")
-        close.setToolTip('Save valid settings and close. Active tasks keep the configuration with which they started.')
-        close.clicked.connect(self.use_settings)
-        footer.addWidget(close)
+        for text, callback in (("Open JSON", self.load_preset), ("Save JSON", self.save_as)):
+            button = QPushButton(text)
+            button.setToolTip('Read or export a complete parameter snapshot. Does not run code or overwrite annotations.')
+            button.clicked.connect(callback)
+            footer.addWidget(button)
+        footer.addStretch(1)
+        cancel = QPushButton("Cancel")
+        cancel.setToolTip("Discard draft settings and restore the previous display. Explicitly exported files are not deleted.")
+        cancel.clicked.connect(self.reject)
+        footer.addWidget(cancel)
+        apply = QPushButton("Apply / Close")
+        apply.setToolTip("Save Current settings for future runs, keep the preview and close.")
+        apply.clicked.connect(self.use_settings)
+        footer.addWidget(apply)
         layout.addLayout(footer)
-        config = controller.effective_config()
-        self.preset_combo.setCurrentIndex(max(0, self.preset_combo.findData(config["preset"].replace("-", "_"))))
-        self.populate(config)
-        self.preset_combo.currentIndexChanged.connect(self.reset_preset)
-        protect_inputs(self)
+        self.presets = list_presets()
+        self.scheme = copy.deepcopy(controller.draft_config)
+        self.populate(controller.draft_config)
+        self.lab.changed.connect(self.refresh_state)
+        self.rebuild_schemes()
         self.refresh_state()
-
-    def build_lab_controls(self, layout):
-        lab = self.controller.lab
-        if self.controller.raw_cache and not lab.metadata:
-            lab.cache_changed()
-        box = QGroupBox("Interactive postprocess lab")
-        grid = QGridLayout(box)
-        self.lab_enabled = QCheckBox("Enable lab (read-only)")
-        self.lab_enabled.setChecked(lab.enabled)
-        self.lab_enabled.setToolTip("Preview Raw/A/B without importing or changing reviewed annotations. Valid edits refresh after 500 ms.")
-        self.lab_enabled.toggled.connect(lambda value: lab.set_option('enabled', value))
-        grid.addWidget(self.lab_enabled, 0, 0, 1, 2)
-        self.lab_view = _QtQComboBox()
-        self.lab_view.addItems(['Raw', 'A', 'B'])
-        self.lab_view.setCurrentText(lab.view)
-        self.lab_view.setToolTip("Raw observations, pinned A, or latest B. Frame and zoom are preserved.")
-        self.lab_view.currentTextChanged.connect(lambda value: lab.set_option('view', value))
-        grid.addWidget(self.lab_view, 0, 2)
-        self.lab_loop = QCheckBox("Loop interval")
-        self.lab_loop.setChecked(lab.loop)
-        self.lab_loop.setToolTip("Use the existing player to loop the selected inclusive interval in either direction.")
-        self.lab_loop.toggled.connect(lambda value: lab.set_option('loop', value))
-        grid.addWidget(self.lab_loop, 0, 3)
-        self.lab_start, self.lab_end = QSpinBox(), QSpinBox()
-        for column, (title, spin) in enumerate((('Start', self.lab_start), ('End', self.lab_end))):
-            spin.setRange(1, max(1, lab.last))
-            spin.setToolTip(title + ' frame, inclusive; constrained to committed cache frames.')
-            grid.addWidget(QLabel(title), 1, column * 2)
-            grid.addWidget(spin, 1, column * 2 + 1)
-            spin.valueChanged.connect(self.lab_interval_changed)
-        buttons = (
-            ('Center 10 s', 'Center a ten-second interval on the current frame, clipped to the cache.', lab.center),
-            ('Manual Update', 'Compute an approximate local preview with the current valid settings.', lambda: self.run_lab('local')),
-            ('Full Verify', 'Compute the full committed cache scope; display exact final boxes automatically.', lambda: self.run_lab('full')),
-            ('Cancel', 'Cancel the current request; retain the previous layer marked stale.', lab.cancel),
-            ('Pin B to A', 'Keep the current result as comparison A for this video.', lab.pin),
-        )
-        for index, (title, tip, callback) in enumerate(buttons):
-            button = QPushButton(title)
-            button.setToolTip(tip)
-            button.clicked.connect(lambda _checked=False, action=callback: action())
-            grid.addWidget(button, 2 + index // 4, index % 4)
-        self.lab_history = _QtQComboBox()
-        self.lab_history.setToolTip("Recall one of the last five successful results together with its effective settings for this video.")
-        self.lab_history.activated.connect(self.recall_lab)
-        grid.addWidget(self.lab_history, 3, 1, 1, 3)
-        self.lab_status = QLabel()
-        self.lab_status.setWordWrap(True)
-        self.lab_status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.lab_status.setToolTip("Local previews are approximate; Full Verify is exact within the committed cache scope. Errors keep the prior layer.")
-        grid.addWidget(self.lab_status, 4, 0, 1, 4)
-        layout.addWidget(box)
-        lab.changed.connect(self.refresh_lab)
-        self.refresh_lab()
-
-    def refresh_lab(self):
-        lab = self.controller.lab
-        self.lab_enabled.blockSignals(True)
-        self.lab_enabled.setChecked(lab.enabled)
-        self.lab_enabled.blockSignals(False)
-        for spin, value in ((self.lab_start, lab.start), (self.lab_end, lab.end)):
-            spin.blockSignals(True)
-            spin.setRange(1, max(1, lab.last))
-            spin.setValue(value)
-            spin.blockSignals(False)
-        self.lab_view.blockSignals(True)
-        self.lab_view.setCurrentText(lab.view)
-        self.lab_view.blockSignals(False)
-        self.lab_history.clear()
-        self.lab_history.addItem('Recall last five results…')
-        for result in lab.history:
-            self.lab_history.addItem(f"{result['mode']} {result['start']}–{result['end']} · {result.get('config_hash', '')[:8]}")
-        self.lab_status.setText(lab.status + (' [STALE]' if lab.stale else ''))
-        if hasattr(self, 'load_btn'):
-            self.load_btn.setEnabled(self.controller.result_path is not None)
-
-    def lab_interval_changed(self, *_):
-        lab = self.controller.lab
-        lab.start = self.lab_start.value()
-        lab.end = max(lab.start, self.lab_end.value())
-        lab.save_interval()
-        lab.config_changed()
-        self.refresh_lab()
-
-    def run_lab(self, mode):
-        try:
-            self.controller.set_config(self.effective_config())
-        except (ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "Invalid detection settings", str(exc))
-            return
-        self.controller.lab.update(mode)
-
-    def recall_lab(self, index):
-        if index < 1:
-            return
-        self.controller.lab.recall(index - 1)
-        config = self.controller.effective_config()
-        self.preset_combo.blockSignals(True)
-        self.preset_combo.setCurrentIndex(self.preset_combo.findData(config['preset']))
-        self.preset_combo.blockSignals(False)
-        self.populate(config)
-
-    def toggle_raw_preview(self, checked):
-        main = self.controller.main
-        if checked and self.controller.raw_cache:
-            from detection_settings_dialog import cache_metadata
-            try:
-                main.preview_raw_cache(self.controller.raw_cache, cache_metadata(self.controller.raw_cache))
-            except (OSError, ValueError, sqlite3.Error) as exc:
-                QMessageBox.warning(self, "Raw preview unavailable", str(exc))
-        else:
-            main._raw_preview_cache = None
-            main.show_frame(main.current_frame, update_panels=True)
+        protect_inputs(self)
+        if controller.raw_cache:
+            if not self.lab.metadata:
+                self.lab.cache_changed()
+            self.center_here()
+            self.lab.set_option('enabled', True, persist=False)
+            self.lab.view = 'B'
+            controller.main._raw_preview_cache = None
+            self.lab.config_changed()
 
     def populate(self, config):
         self.base_config = copy.deepcopy(config)
         self.editors = {}
-        content = QWidget()
-        form = QFormLayout(content)
-
-        def add_fields(values, prefix):
+        self.table.setRowCount(0)
+        for group in ('modules', 'parameters'):
+            values = config[group]
+            if group == 'parameters':
+                keys = set(MAIN_PARAMETERS) | {
+                    'STABLE_MATCH_DIST_FACTOR', 'STABLE_MATCH_IOU_MIN', 'MATCH_COST_GATE',
+                    'ASSIGNMENT_AMBIGUITY_MARGIN', 'ADJACENT_RESIDUAL_FACTOR'}
+                values = {key: value for key, value in values.items() if key in keys}
             for key, value in values.items():
-                path = (*prefix, key)
-                if isinstance(value, dict):
-                    add_fields(value, path)
-                    continue
-                label = " / ".join(path[1:]).replace("_", " ")
+                row = self.table.rowCount()
+                self.table.insertRow(row)
+                label = QTableWidgetItem(key.replace('_', ' ').title())
+                label.setFlags(label.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                tip = SETTING_TIPS.get(key, "Replayable postprocess setting; does not change upstream detections.")
+                label.setToolTip(tip)
+                self.table.setItem(row, 0, label)
                 if isinstance(value, bool):
                     editor = QCheckBox()
                     editor.setChecked(value)
-                elif isinstance(value, int) and not key.endswith(("_SECONDS", "_FACTOR")):
-                    editor = QSpinBox()
-                    editor.setRange(-2147483647, 2147483647)
-                    editor.setValue(value)
+                    signal = editor.toggled
                 elif isinstance(value, (int, float)):
                     editor = QDoubleSpinBox()
-                    editor.setDecimals(6)
-                    editor.setRange(-1e12, 1e12)
+                    editor.setDecimals(0 if key.endswith(('_FRAMES', '_HITS', '_COUNT', '_BINS', '_SUPPORT')) else 4)
+                    editor.setRange(-1000000, 1000000)
                     editor.setValue(value)
+                    signal = editor.valueChanged
                 else:
-                    editor = QLineEdit(json.dumps(value, ensure_ascii=False))
-                    editor.setToolTip("JSON value")
-                editor.setObjectName(".".join(path))
-                editor.setToolTip(SETTING_TIPS.get(key, 'Replayable postprocessing parameter; does not change upstream YOLO output.'))
-                self.editors[path] = editor
-                form.addRow(label, editor)
-
-        for section in ("modules", "parameters"):
-            form.addRow(QLabel(section.title()))
-            values = config[section]
-            if section == "parameters":
-                values = {key: values[key] for key in MAIN_PARAMETERS if key in values}
-            add_fields(values, (section,))
-        self.scroll.setWidget(content)
-        protect_inputs(content)
-        for editor in self.editors.values():
-            signal = (editor.toggled if isinstance(editor, QCheckBox) else
-                      editor.valueChanged if isinstance(editor, (QSpinBox, QDoubleSpinBox)) else editor.editingFinished)
-            signal.connect(self.persist_edits)
-
-    def persist_edits(self, *_):
-        try:
-            self.controller.set_config(self.effective_config())
-        except (ValueError, TypeError, KeyError):
-            self.controller.lab.cancel()  # Incomplete edits do not launch the last valid configuration.
+                    editor = QLineEdit(json.dumps(value))
+                    signal = editor.editingFinished
+                editor.setToolTip(tip)
+                editor.setObjectName(group + '.' + key)
+                self.table.setCellWidget(row, 1, editor)
+                self.editors[(group, key)] = (editor, value, row)
+                signal.connect(self.persist_edits)
+        protect_inputs(self.table)
+        self.render_scheme()
 
     def effective_config(self):
         from detection_config import load_config
-
-        config = copy.deepcopy(self.base_config)
-        for path, editor in self.editors.items():
-            target = config
-            for key in path[:-1]:
-                target = target[key]
-            if isinstance(editor, QCheckBox):
+        result = copy.deepcopy(self.base_config)
+        for (group, key), (editor, original, _row) in self.editors.items():
+            if isinstance(original, bool):
                 value = editor.isChecked()
-            elif isinstance(editor, (QSpinBox, QDoubleSpinBox)):
+            elif isinstance(original, int):
+                value = int(editor.value()) if editor.decimals() == 0 else editor.value()
+            elif isinstance(original, float):
                 value = editor.value()
             else:
                 value = json.loads(editor.text())
-            target[path[-1]] = value
-        return load_config(preset=self.preset_combo.currentData(), overrides=config)
+            result[group][key] = value
+        return load_config(result['preset'], result)
 
-    def reset_preset(self, *_):
+    def persist_edits(self, *_):
+        try:
+            self.controller.draft_config = self.effective_config()
+            self.lab.view = 'B'
+            self.lab.config_changed()
+            self.render_scheme()
+        except (ValueError, TypeError, KeyError) as exc:
+            self.lab.cancel()
+            self.info.setText("Invalid draft: " + str(exc))
+
+    def render_scheme(self):
+        for (group, key), (_editor, _original, row) in self.editors.items():
+            value = self.scheme.get(group, {}).get(key)
+            text = ("On" if value else "Off") if isinstance(value, bool) else str(value)
+            item = QTableWidgetItem(text)
+            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            current = (self.controller.draft_config or self.base_config).get(group, {}).get(key)
+            if current != value:
+                item.setBackground(QColor(255, 239, 170))
+            self.table.setItem(row, 2, item)
+
+    def rebuild_schemes(self):
+        old = self.scheme_combo.currentData()
+        self.scheme_combo.blockSignals(True)
+        self.scheme_combo.clear()
+        for label, name, _path, _value in self.presets:
+            self.scheme_combo.addItem(label, name)
+        for index, _result in enumerate(self.lab.trials):
+            self.scheme_combo.addItem(f"Trial {index+1}", ('trial', index))
+        selected = self.scheme_combo.findData(old)
+        if selected < 0:
+            selected = self.scheme_combo.findData(self.base_config['preset'])
+        self.scheme_combo.setCurrentIndex(max(0, selected))
+        self.scheme_combo.blockSignals(False)
+        self.compare_scheme()
+
+    def compare_scheme(self, *_):
         from detection_config import load_config
+        value = self.scheme_combo.currentData()
+        if isinstance(value, (tuple, list)):
+            self.scheme = copy.deepcopy(self.lab.trials[int(value[1])]['config'])
+        elif value:
+            self.scheme = load_config(value)
+        self.render_scheme()
 
-        self.populate(load_config(preset=self.preset_combo.currentData()))
+    def use_scheme(self):
+        self.controller.draft_config = copy.deepcopy(self.scheme)
+        self.populate(self.scheme)
         self.persist_edits()
-
-    def use_settings(self):
-        try:
-            self.controller.set_config(self.effective_config())
-        except (ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "Invalid detection settings", str(exc))
-            return
-        self.accept()
-
-    def run_replay(self, preview):
-        try:
-            self.controller.set_config(self.effective_config())
-        except (ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "Invalid detection settings", str(exc))
-            return
-        if self.controller.lab.enabled:
-            self.controller.lab.update('local' if preview else 'full')
-        else:
-            self.controller.start_replay(preview=preview)
-        self.refresh_state()
 
     def save_as(self):
         try:
             config = self.effective_config()
-            path, _ = QFileDialog.getSaveFileName(self, "Save effective detection settings", "detection-config.json", "JSON (*.json)")
+            path, _ = QFileDialog.getSaveFileName(self, 'Save settings snapshot', '', 'JSON (*.json)')
             if path:
-                Path(path).write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "Save settings failed", str(exc))
+                Path(path).write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding='utf-8')
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Settings', str(exc))
 
     def load_preset(self):
         from detection_config import load_config
+        path, _ = QFileDialog.getOpenFileName(self, 'Open settings snapshot', '', 'JSON (*.json)')
+        if path:
+            try:
+                self.scheme = load_config(overrides=json.loads(Path(path).read_text(encoding='utf-8-sig')))
+                self.use_scheme()
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, 'Settings', str(exc))
 
-        path, _ = QFileDialog.getOpenFileName(self, "Load detection settings", "", "JSON (*.json)")
-        if not path:
-            return
+    def interval_changed(self, *_):
+        self.lab.before_seconds, self.lab.after_seconds = self.before_spin.value(), self.after_spin.value()
+        self.lab.update_interval()
+        self.lab.config_changed()
+
+    def center_here(self):
+        self.lab.anchor_frame = int(self.controller.main.current_frame)
+        self.interval_changed()
+
+    def select_view(self, index):
+        value = self.view_combo.itemData(index)
+        self.lab.select_view(value)
+        if value and value.startswith('T'):
+            self.scheme_combo.setCurrentIndex(self.scheme_combo.findData(('trial', int(value[1:]))))
+            self.compare_scheme()
+
+    def run_lab(self, mode):
         try:
-            values = json.loads(Path(path).read_text(encoding="utf-8"))
-            config = load_config(values["preset"], overrides=values)
-            self.preset_combo.setCurrentIndex(self.preset_combo.findData(config["preset"]))
-            self.populate(config)
-            self.persist_edits()
-        except (OSError, ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "Invalid detection settings", str(exc))
+            self.controller.draft_config = self.effective_config()
+        except (ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Invalid settings", str(exc))
+            return
+        self.lab.set_option('enabled', True, persist=False)
+        self.lab.view = 'B'
+        self.lab.update(mode)
 
     def refresh_state(self):
-        available = bool(self.controller.raw_cache)
-        running = self.controller.replay_process is not None
-        self.raw_preview_check.setEnabled(available)
-        self.preview_btn.setEnabled(available and not running)
-        self.apply_btn.setEnabled(available and not running)
-        self.stop_btn.setEnabled(running)
-        self.load_btn.setEnabled(self.controller.result_path is not None and not running)
-        self.info.setText(self.controller.detail or "Choose a raw cache to preview or apply postprocessing. Results load only on request.")
+        if self._finished:
+            return
+        self.view_combo.blockSignals(True)
+        self.view_combo.clear()
+        for label, value in [('Current', 'B'), *[(f'Trial {i+1}', f'T{i}') for i in range(len(self.lab.trials))],
+                             ('Raw', 'Raw'), ('Off', 'Off')]:
+            self.view_combo.addItem(label, value)
+        self.view_combo.setCurrentIndex(max(0, self.view_combo.findData(self.lab.view if self.lab.enabled else 'Off')))
+        self.view_combo.blockSignals(False)
+        if self.scheme_combo.count() != len(self.presets) + len(self.lab.trials):
+            self.rebuild_schemes()
+        self.keep_btn.setEnabled(self.lab.b is not None and not self.lab.stale and self.lab.active_id is None)
+        self.update_btn.setEnabled(bool(self.controller.raw_cache))
+        self.load_btn.setEnabled(self.controller.result_path is not None)
+        self.info.setText(f"Anchor {self.lab.anchor_frame} · Frames {self.lab.start}–{self.lab.end} · " + self.lab.status)
+
+    def use_settings(self):
+        try:
+            config = self.effective_config()
+        except (ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Invalid settings", str(exc))
+            return
+        self._finished = True
+        self.controller.draft_config = None
+        self.controller.set_config(config)
+        settings = self.controller.main.settings
+        for name in ('before_seconds', 'after_seconds', 'loop', 'enabled'):
+            settings.setValue('detection/lab/' + name, getattr(self.lab, name))
+        settings.setValue('detection/lab/view', self.lab.view if self.lab.view in ('Raw', 'B') else 'B')
+        self.lab.save_interval()
+        settings.sync()
+        self.accept()
+
+    def load_result(self):
+        self.use_settings()
+        if self._finished:
+            self.controller.load_result()
+
+    def reject(self):
+        if not self._finished:
+            self._finished = True
+            self.lab.cancel()
+            self.controller.draft_config = None
+            for name, value in self.opening.items():
+                setattr(self.lab, name, value)
+            self.lab.a, self.lab.b = self.opening_readers
+            self.controller.main._raw_preview_cache = self.opening_raw
+            settings = self.controller.main.settings
+            self.controller.result_path, self.controller.result_video = self.opening_result
+            settings.remove('detection/lab')
+            for key, value in self.opening_lab_settings.items():
+                settings.setValue(key, value)
+            if self.opening_view_setting is None:
+                settings.remove('detection/lab/view')
+            else:
+                settings.setValue('detection/lab/view', self.opening_view_setting)
+            settings.sync()
+            self.lab.refresh()
+        super().reject()
 
 
 
@@ -15428,7 +15453,16 @@ class MainWindow(QMainWindow):
 
     def _build_detection_panel(self) -> QWidget:
         panel = QWidget()
-        dl = QGridLayout(panel)
+        outer = QVBoxLayout(panel)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.detect_tabs = QTabWidget()
+        outer.addWidget(self.detect_tabs)
+        controls, inference = QWidget(), QWidget()
+        self.detect_tabs.addTab(controls, "Control")
+        self.detect_tabs.addTab(inference, "Inference")
+        dl = QGridLayout(controls)
+        il = QGridLayout(inference)
+        il.setContentsMargins(4, 1, 2, 0)
         dl.setContentsMargins(4, 1, 2, 0)
         dl.setHorizontalSpacing(5)
         dl.setVerticalSpacing(3)
@@ -15482,31 +15516,51 @@ class MainWindow(QMainWindow):
         self.detect_progress = QProgressBar()
         self.detect_progress.setRange(0, 100)
         self.detect_status_label = QLabel("No detection running")
-        dl.addWidget(QLabel("Model:"), 0, 0)
-        dl.addWidget(self.detect_model_edit, 0, 1, 1, 5)
-        dl.addWidget(self.detect_model_browse_btn, 0, 6)
+        il.addWidget(QLabel("Model:"), 0, 0)
+        il.addWidget(self.detect_model_edit, 0, 1, 1, 5)
+        il.addWidget(self.detect_model_browse_btn, 0, 6)
+        yolo_row = QGridLayout()
+        for column, (key, label, default, low, high, decimals, step) in enumerate([
+                ('conf', 'Confidence', .10, 0, 1, 3, .01),
+                ('iou', 'IoU', .45, 0, 1, 3, .01),
+                ('imgsz', 'Image size', 640, 32, 8192, 0, 32),
+                ('max_det', 'Max detections', 300, 1, 100000, 0, 1)]):
+            editor = QDoubleSpinBox() if decimals else QSpinBox()
+            editor.setRange(low, high)
+            editor.setSingleStep(step)
+            if decimals:
+                editor.setDecimals(decimals)
+            editor.setValue(float(self.settings.value('detection/yolo_' + key, default)) if decimals
+                            else int(self.settings.value('detection/yolo_' + key, default)))
+            editor.setToolTip('Upstream YOLO parameter. Requires new inference; does not change an existing raw cache.'
+                              + (' Use a multiple of 32.' if key == 'imgsz' else ''))
+            setattr(self, 'detect_yolo_' + key, editor)
+            yolo_row.addWidget(QLabel(label + ':'), column // 2, (column % 2) * 2)
+            yolo_row.addWidget(editor, column // 2, (column % 2) * 2 + 1)
+        il.addLayout(yolo_row, 1, 0, 1, 7)
         dl.addWidget(QLabel("CSV export:"), 1, 0)
         dl.addWidget(self.detect_output_edit, 1, 1, 1, 5)
         browse_out = QPushButton("...")
         browse_out.clicked.connect(self.choose_detection_output_dir)
         dl.addWidget(browse_out, 1, 6)
-        dl.addWidget(QLabel("Device:"), 2, 0)
-        dl.addWidget(self.detect_device_combo, 2, 1)
-        dl.addWidget(self.detect_half_check, 2, 2, alignment=Qt.AlignRight)
-        dl.addWidget(QLabel("Batch:"), 2, 3, alignment=Qt.AlignRight)
-        dl.addWidget(self.detect_batch_size_spin, 2, 4)
-        dl.addWidget(self.detect_show_frame_check, 2, 5, 1, 2, alignment=Qt.AlignCenter)
-        dl.addWidget(QLabel("Pipeline:"), 3, 0)
-        dl.addWidget(self.detect_pipeline_combo, 3, 1, 1, 2)
-        dl.addWidget(QLabel("Batch wait s:"), 3, 3, alignment=Qt.AlignRight)
-        dl.addWidget(self.detect_batch_wait_spin, 3, 4)
-        dl.addWidget(QLabel("Workers:"), 3, 5, alignment=Qt.AlignRight)
-        dl.addWidget(self.detect_predict_workers_spin, 3, 6)
+        il.addWidget(QLabel("Device:"), 2, 0)
+        il.addWidget(self.detect_device_combo, 2, 1)
+        il.addWidget(self.detect_half_check, 2, 2, alignment=Qt.AlignRight)
+        il.addWidget(QLabel("Batch:"), 2, 3, alignment=Qt.AlignRight)
+        il.addWidget(self.detect_batch_size_spin, 2, 4)
+        il.addWidget(self.detect_show_frame_check, 2, 5, 1, 2, alignment=Qt.AlignCenter)
+        il.addWidget(QLabel("Pipeline:"), 3, 0)
+        il.addWidget(self.detect_pipeline_combo, 3, 1, 1, 2)
+        il.addWidget(QLabel("Batch wait s:"), 3, 3, alignment=Qt.AlignRight)
+        il.addWidget(self.detect_batch_wait_spin, 3, 4)
+        il.addWidget(QLabel("Workers:"), 3, 5, alignment=Qt.AlignRight)
+        il.addWidget(self.detect_predict_workers_spin, 3, 6)
+        il.setRowStretch(4, 1)
         self.detection_ui = DetectionUIController(self, DetectionSettingsDialog)
         controller = self.detection_ui
         self.detect_mode_combo = mode_combo(self, str(self.settings.value("detection/mode", "raw-postprocess")))
         self.detect_settings_btn = QPushButton("Settings")
-        self.detect_settings_btn.setToolTip("Edit replayable postprocessing parameters. Preview replays frame 1 through the current frame; Apply Full processes the whole cache.")
+        self.detect_settings_btn.setToolTip("Postprocess settings: edit parameters for automatic local preview, keep trials, or run full exact replay.")
         self.detect_settings_btn.clicked.connect(controller.open_settings)
         controller.cache_btn = QPushButton("Choose raw")
         controller.cache_btn.setCheckable(True)
@@ -34204,7 +34258,9 @@ class MainWindow(QMainWindow):
         if lab is not None and lab.active():
             row = lab.inspect(x, y)
             if row is not None:
-                QMessageBox.information(self, "Lab box provenance (read-only)", json.dumps(row, ensure_ascii=False, indent=2))
+                from PySide6.QtGui import QCursor
+                lab.focus(row)
+                QToolTip.showText(QCursor.pos(), lab.summary(row), self.canvas)
             return
         if self.picking_avoid_color:
             self.picking_avoid_color = False
@@ -38535,6 +38591,10 @@ class MainWindow(QMainWindow):
             str(self.settings.value("detection/predict_workers", "1")),
             "--pipeline",
             str(self.settings.value("detection/pipeline", "track_batch")),
+            "--yolo-conf", str(self.detect_yolo_conf.value()),
+            "--yolo-iou", str(self.detect_yolo_iou.value()),
+            "--yolo-imgsz", str(self.detect_yolo_imgsz.value()),
+            "--yolo-max-det", str(self.detect_yolo_max_det.value()),
             "--decode-backend",
             str(self.settings.value("detection/decode_backend", "ffmpeg")),
             "--ffmpeg-path",

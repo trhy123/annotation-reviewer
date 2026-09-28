@@ -100,21 +100,24 @@ class DetectionUITests(unittest.TestCase):
     def test_compact_row_above_status_and_three_modes(self):
         combo = self.main.detect_mode_combo
         self.assertEqual([combo.itemData(i) for i in range(combo.count())], ["raw-only", "raw-postprocess", "replay"])
-        layout = self.main.panel.layout()
+        layout = self.main.detect_tabs.widget(0).layout()
         self.assertIs(layout.itemAtPosition(4, 1).widget(), combo)
-        self.assertIs(layout.itemAtPosition(4, 4).widget(), self.main.detect_batch_btn)
-        self.assertIs(layout.itemAtPosition(4, 5).widget(), self.ui.cache_btn)
-        self.assertIs(layout.itemAtPosition(5, 3).widget(), self.ui.load_btn)
+        self.assertIs(layout.itemAtPosition(4, 6).widget(), self.main.detect_batch_btn)
+        self.assertIs(layout.itemAtPosition(4, 4).widget(), self.ui.cache_btn)
+        self.assertIs(layout.itemAtPosition(5, 6).widget(), self.ui.load_btn)
         self.assertIs(layout.itemAtPosition(6, 0).widget(), self.main.detect_status_scroll)
         self.assertFalse(self.main.detect_status_label.wordWrap())
 
     def test_config_mode_and_fields_persist_without_starting_inference(self):
         dialog = DetectionSettingsDialog(self.ui)
-        dialog.preset_combo.setCurrentIndex(1)
-        dialog.editors[("parameters", "MAX_INTERP_SECONDS")].setValue(.4)
+        dialog.scheme_combo.setCurrentIndex(1)
+        dialog.compare_scheme()
+        dialog.use_scheme()
+        dialog.editors[("parameters", "MAX_INTERP_SECONDS")][0].setValue(.4)
         self.main.detect_mode_combo.setCurrentIndex(0)
         self.main.detect_batch_wait_spin.setValue(.7)
         self.main.detect_show_frame_check.setChecked(False)
+        dialog.use_settings()
         restored = DetectionHarness(self.directory)
         try:
             self.assertEqual(restored.detection_ui.effective_config()["preset"], "bee_hornet_revised")
@@ -129,8 +132,8 @@ class DetectionUITests(unittest.TestCase):
 
     def test_new_inputs_ignore_wheel_and_have_help(self):
         dialog = DetectionSettingsDialog(self.ui)
-        targets = [dialog.preset_combo, self.main.detect_mode_combo,
-                   dialog.editors[("parameters", "MAX_INTERP_SECONDS")]]
+        targets = [dialog.scheme_combo, self.main.detect_mode_combo,
+                   dialog.editors[("parameters", "MAX_INTERP_SECONDS")][0]]
         for widget in targets:
             getter = widget.currentIndex if hasattr(widget, "currentIndex") else widget.value
             before = getter()
@@ -140,7 +143,7 @@ class DetectionUITests(unittest.TestCase):
             self.app.sendEvent(widget, event)
             self.assertEqual(getter(), before)
             self.assertTrue(widget.toolTip())
-        for widget in dialog.editors.values():
+        for widget, _value, _row in dialog.editors.values():
             self.assertTrue(widget.toolTip())
         dialog.close()
 
@@ -192,10 +195,10 @@ class DetectionUITests(unittest.TestCase):
     def test_default_label_generic_english_tip_and_alias(self):
         from detection_config import load_config
         dialog = DetectionSettingsDialog(self.ui)
-        self.assertEqual(dialog.preset_combo.itemText(0), "Default")
-        self.assertNotIn("Revised", dialog.preset_combo.toolTip())
-        dialog.preset_combo.setCurrentIndex(1)
-        self.assertIn("Select a postprocessing preset", dialog.preset_combo.toolTip())
+        self.assertEqual(dialog.scheme_combo.itemText(0), "General")
+        self.assertNotIn("Revised", dialog.scheme_combo.toolTip())
+        dialog.scheme_combo.setCurrentIndex(1)
+        self.assertIn("does not change", dialog.scheme_combo.toolTip())
         self.assertEqual(load_config("Default")["preset"], "Default")
         with self.assertRaises(ValueError):
             load_config("legacy")
@@ -241,19 +244,22 @@ class DetectionUITests(unittest.TestCase):
     def test_presets_reset_and_only_main_fields_preserve_hidden_parameters(self):
         self.ui.config = load_config("bee_hornet_revised", {"parameters": {"SHORT_DUP_IOU": 0.67}})
         dialog = DetectionSettingsDialog(self.ui)
-        self.assertEqual(dialog.preset_combo.currentData(), "bee_hornet_revised")
+        self.assertEqual(dialog.scheme_combo.currentData(), "bee_hornet_revised")
         keys = {path[1] for path in dialog.editors if path[0] == "parameters"}
-        self.assertEqual(keys, set(MAIN_PARAMETERS))
-        self.assertEqual(len(dialog.editors), len(self.ui.config["modules"]) + len(MAIN_PARAMETERS))
-        dialog.editors[("parameters", "MAX_INTERP_SECONDS")].setValue(0.5)
-        dialog.editors[("modules", "roi_similarity")].setChecked(True)
+        self.assertTrue(set(MAIN_PARAMETERS) <= keys)
+        self.assertEqual(len(dialog.editors), len(self.ui.config["modules"]) + len(keys))
+        dialog.editors[("parameters", "MAX_INTERP_SECONDS")][0].setValue(0.5)
+        dialog.editors[("modules", "roi_similarity")][0].setChecked(True)
         config = dialog.effective_config()
         self.assertEqual(config["parameters"]["MAX_INTERP_SECONDS"], 0.5)
         self.assertEqual(config["parameters"]["SHORT_DUP_IOU"], 0.67)
         self.assertTrue(config["modules"]["roi_similarity"])
-        dialog.reset_preset()
+        dialog.compare_scheme()
+        dialog.use_scheme()
         self.assertEqual(dialog.effective_config(), load_config("bee_hornet_revised"))
-        dialog.preset_combo.setCurrentIndex(0)
+        dialog.scheme_combo.setCurrentIndex(0)
+        dialog.compare_scheme()
+        dialog.use_scheme()
         self.assertEqual(dialog.effective_config(), load_config("Default"))
         dialog.close()
 
@@ -282,7 +288,7 @@ class DetectionUITests(unittest.TestCase):
         self.assertEqual(args["--preview-end"], "5")
         self.assertEqual(args["--mode"], "replay")
         self.assertEqual(args["--raw-cache"], str(self.cache))
-        self.assertEqual(args["--preset"], "bee-hornet-revised")
+        self.assertEqual(args["--preset"], "bee_hornet_revised")
         self.assertEqual(json.loads(Path(args["--postprocess-config"]).read_text(encoding="utf-8")), self.ui.config)
         self.assertIs(self.main.detection_process, raw)
         self.assertEqual(self.main.detection_control_file, control)
@@ -493,11 +499,12 @@ class DetectionUITests(unittest.TestCase):
     def test_save_as_exports_effective_config(self):
         dialog = DetectionSettingsDialog(self.ui)
         output = self.directory / "custom.json"
-        dialog.editors[("modules", "roi_similarity")].setChecked(True)
+        dialog.editors[("modules", "roi_similarity")][0].setChecked(True)
         with patch("detection_settings_dialog.QFileDialog.getSaveFileName", return_value=(str(output), "")):
             dialog.save_as()
         self.assertTrue(json.loads(output.read_text(encoding="utf-8"))["modules"]["roi_similarity"])
-        dialog.reset_preset()
+        dialog.compare_scheme()
+        dialog.use_scheme()
         with patch("detection_settings_dialog.QFileDialog.getOpenFileName", return_value=(str(output), "")):
             dialog.load_preset()
         self.assertTrue(dialog.effective_config()["modules"]["roi_similarity"])

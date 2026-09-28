@@ -1,116 +1,147 @@
-# Interactive postprocessing lab (experimental)
+# Detection 与后处理试验使用说明
 
-The lab shows final postprocessed boxes on the existing video canvas. It never
-edits the open reviewed annotations. No YOLO inference runs in the lab.
+## 1. 启动与界面
 
-## Workflow
+关闭旧窗口，用项目原有启动脚本或项目 Python 环境运行 `visualize_annotation_reviewer.py`。本次修改针对源码版；没有重新制作安装包。检测状态中的 `source` 表示使用源码 worker，`compiled` 表示编译版。
 
-1. Open the video, then Detection → Choose raw. A relocated copy can be used
-   only after byte-content verification against the recorded source.
-2. Open Settings, enable **Lab (read-only)**. The initial window is ten seconds
-   around the current frame, clipped to committed cache frames.
-3. Choose a preset or edit the exposed parameters. Valid changes trigger a
-   fresh local replay after 500 ms. **Manual Update** performs the same request.
-   New edits cancel older requests. A stale result remains visible with a warning
-   until the newest request succeeds.
-4. Use **Raw / A / B** at the same player frame. B is the newest result; **Pin B
-   to A** fixes a comparison baseline. The last five successful results can be
-   recalled with their configurations during the current session. Zoom and pan
-   use the existing player. Click a box for source detection ordinal, matching
-   path and rejected candidates. Review operations are disabled in this layer.
-   Clicking a Raw box also shows B's rejection/suppression diagnostics, marked
-   with its config hash and stale state; missing output is not counted as a fix.
-5. **Full Verify** runs the entire committed cache and the normal final cleanup
-   path. It immediately displays the final preview and creates a separate CSV.
-6. **Load result** is optional for viewing; use it only to import the result into
-   the normal annotation editor. Save existing unsaved edits first. Disable Lab
-   to return to the currently loaded reviewed annotations without importing.
+Detection 分成两个子选项卡：
 
-All new widgets reject mouse-wheel value changes and have tooltips. Preferences
-are stored in settings.ini. The selected raw cache is video-scoped, not a global
-default. Enabling the lab does not silently change the saved preset.
+- **Control**：输出目录、模式、Settings、Batch、Choose raw、Start/Pause/Stop、Load 和进度。
+- **Inference**：模型、YOLO 参数、设备、half、批大小、管线、等待时间、Workers 和 Follow progress。
 
-## Local versus full scope
+新增输入框禁止滚轮改值，悬停可看英文说明。界面设置保存到项目沿用的 settings.ini。运行中的任务不热切换参数。
 
-Local replay starts at least 15 seconds before the selected window, enlarged
-for configured identity-memory duration, and ends two seconds after it. Only
-the selected window is shown. This is **approximate**: identities and final
-cleanup can differ from full-video processing. Each request resets all tracking
-state. Only raw input and image-derived features are reused.
+## 2. 先区分两类参数
 
-Full Verify is exact over the committed cache range. It does not infer missing
-upstream frames. The CSV and preview share final postpasses and canonical CSV
-rounding/order. Original floating-point detection geometry remains in the raw
-cache; diagnostic coordinate adjustments are recorded before CSV rounding.
+### Inference：改了必须重新推理
 
-## Precision first preset
+- **Confidence**：YOLO 上游置信度门槛。降低可保留更多候选，也可能增加误检及计算量。
+- **IoU**：YOLO 上游 NMS 阈值，不是后处理的匹配 IoU 阈值。
+- **Image size**：推理尺寸，使用 32 的倍数。
+- **Max detections**：每帧上游输出数量上限。密集画面需自行确认是否足够。
+- 模型、推理管线及设备等同属上游设置。
 
-This is an opt-in experiment, not an established accuracy improvement. It:
+已有 raw 缓存不会因为修改这些值而改变。回放恢复缓存记录的上游信息，不调用 YOLO。新参数会写入新 raw 的元数据。
 
-- preserves observed box coordinates instead of smoothing them or resizing
-  drop-relinked observations;
-- rejects ambiguous identity continuations, including raw-ID continuation;
-- disables gap recovery, missing-position hold, interpolation and overlap-ID
-  reuse by default;
-- retains normal adjacent-frame matching, class protections, confirmation and
-  duplicate/ghost postpasses.
+### Postprocess settings：可直接用 raw 试验
 
-The **gap_recovery** master switch controls all cross-missing-frame identity
-continuations. General relink alone is not the master switch. When the master is
-enabled, ordinary short-gap/raw-ID continuation still operates; drop, static,
-hornet and general/global recovery retain their own subordinate switches.
-Position hold and interpolation can be disabled independently from association.
+这些参数只影响自定义稳定 ID、恢复、位置生成及最终清理，不需要重新跑 YOLO。但被上游阈值/NMS 丢弃的检测无法从 raw 中找回来。
 
-Rejecting uncertain identity links increases fragmentation. Raw detector
-duplicate boxes are not proof of duplicate identity consumption. The diagnostic
-checks distinguish `(frame, det_index)` reuse from merely overlapping boxes.
+## 3. 三种运行模式
 
-## Performance and output
+| 模式 | 用途 | 输出 |
+| --- | --- | --- |
+| Raw only | 先完成昂贵的推理，以后再调后处理 | raw SQLite、元数据 |
+| Raw + Postprocess | 推理并同时生成初版后处理结果 | raw SQLite、正式 CSV、参数 sidecar |
+| Replay | 使用已有 raw 重新生成结果 | 新结果及 sidecar；原 raw 只读 |
 
-The persistent worker owns one raw input snapshot. It caches image-derived blur,
-phase-motion and lossless ROI pixels, with exact geometry/expansion keys and
-decoder/video/version identity. It never reuses prior tracking state. Full-frame
-decode caching is bounded to 512 MiB; feature SQLite is capped at 2 GiB and falls
-back to exact uncached computation if full. New previews never write per-frame
-temporary CSVs. The feature cache is rebuildable; original raw caches are not.
+单视频和 Batch 都支持三种模式。批量任务在各自实际启动时读取设置，已运行任务不会改参数。暂停/停止会提交已完成的缓存帧；未完成的尾部不是完整视频。
 
-Output directory: selecting `实验5/csv` as detection output makes the lab use
-the sibling `实验5/postprocess_lab`. Every run gets its own directory. It includes
-`preview.sqlite`, `result.json`, and for Full Verify a compatible CSV plus JSON
-sidecar with effective config and provenance. Existing reviewed files are never
-overwritten by replay. CLI and GUI use the same ReplayService and engine.
+Raw 是 YOLO/tracker 已输出的检测，保存在自定义后处理之前；不是网络未阈值化张量。旧 CSV 已筛掉一些检测且可能含插值行，不能充当完整 raw。旧 CSV 仍可按原方式审阅和保存。
 
-## Validation commands
+Follow progress 用于跟随识别帧。识别中的框是临时结果；最终 CSV 来自全片清理后的数据。速率 `0.45x` 表示每秒约处理 0.45 秒视频，暂停时间不计入活跃处理时长。
 
-Use the project's Python environment with OpenCV, PySide6 and existing inference
-dependencies. No model weights are loaded for these replay tests.
+正常检测完成时，空白审阅会话可以自动载入结果；已有标注仍需确认。Load 保留用于正式载入。不要把只读预览当成已经写入审阅数据。
 
-```powershell
-python -B -m unittest discover -s tests -p 'test_postprocess_lab*.py' -q
-python -B -m unittest discover -s tests -p 'test_detection*.py' -q
-python -B -m unittest discover -s tests -p 'test_raw_detection_cache.py' -q
-python -B postprocess_lab_audit.py --boutlist <boutlist.csv> --output <实验5/postprocess_lab>
-python -B postprocess_lab_validate.py --audit <audit.json> --output <postprocess_lab> --action eof
-python -B postprocess_lab_validate.py --audit <audit.json> --output <postprocess_lab/ablation> --action ablation --split tune
-python -B postprocess_lab_cli.py --audit <audit.json> --video-index 0 --start 1 --end 500 --compare --output <postprocess_lab>
-```
+## 4. 最短的参数试错流程
 
-The audit resolves original generated CSV+sidecar independently of later
-reviewed CSVs. Its anomaly flags are candidates for inspection, not truth labels.
-Do not run holdout tuning or claim an overall identity accuracy from these
-counts. The independent holdout is reserved until a configuration is frozen.
+1. 打开视频，在 Control 点击 **Choose raw**，选择同一视频的缓存。
+2. 把播放器停在想观察的时间，点击 **Settings**。
+3. 在 **Before (s)** / **After (s)** 输入当前锚点前后要看的秒数，默认各 30 秒。播放不会自动改变锚点；点击 **Center here** 才改为当前帧。
+4. 修改表格 **Current** 列。有效修改停止 500 毫秒后自动计算；也可点 **Update**。
+5. 播放器顶部一行 **Updating preview…** 表示正在更新。计算期间仍显示旧结果；新请求会取消旧请求，迟到结果不会覆盖最新请求。
+6. 完成后，原播放器直接显示新结果，不需要再点 Load。逐帧或循环查看，继续修改 Current。
+7. 满意时点击 **Apply / Close** 保存参数；需要正式结果时先做 **Full replay**。
 
-## Known validation limits
+这不是零耗时热切换：目标密集、区间较长或首次解码时仍可能等待。不要把仍在显示的旧结果误认为新参数无效。失败或停止时保留旧结果，并在窗口状态栏说明。
 
-Native OpenGL/MPV playback, interval looping, pan/zoom preservation and all
-manual-track UI interactions still require a real-window smoke test. Offscreen
-Qt tests alone do not establish these behaviors. The five-second P95 hot-preview
-target is not yet met on dense cases. Parameter/identity quality must be judged
-on actual representative trajectories, not smooth appearance or ID counts.
+## 5. 表格与暂存方案
 
-Measured dense-video hot P95 (five repeats): 7.74 s for the first ten seconds;
-14.46 s for a middle ten-second interval including 15-second preroll. Cold
-feature runs were 26.78 s and 65.72 s respectively, excluding Python import and
-using an existing timestamp index. Canonical prefix output matched pre-lab
-559dc2b exactly. Full 51-video candidate validation and held-out identity review
-remain pending; precision_first is experimental, not a recommended default.
+表格三列分别是：
+
+- **Parameter**：参数项目，悬停看作用。
+- **Current**：当前草稿，可编辑；自动预览使用这一列。
+- **Scheme**：只读参考值；与 Current 不同的值用浅黄色标出。
+
+Scheme 下拉框可以选择预设文件或暂存 Trial。**选择 Scheme 不修改 Current**；点击 **Use scheme** 才复制到 Current 并更新预览。完整配置中未在表格暴露的参数会保留，不会因编辑几个可见参数而丢失。
+
+**View** 控制播放器看什么：
+
+- **Current**：最近完成的当前试验结果；计算中可能是上一版。
+- **Trial 1…5**：点击 Keep trial 保存的结果和参数。切换 Trial 同时在 Scheme 列展示它的参数，但不覆盖 Current。
+- **Raw**：上游框和 raw ID，不是后处理稳定 ID。
+- **Off**：关闭试验图层，返回原审阅图层；不卸载 raw。
+
+**Keep trial** 只能暂存已经完成且未过期的 Current，最多五组；第六组挤出最旧一组。Trial 仅在当前视频会话中保留，不是长期工程存档。建议在换视频前用 **Save JSON** 导出想保留的参数。
+
+**Open JSON** 把完整参数快照复制到草稿；**Save JSON** 导出当前完整参数，不运行算法，也不载入/覆盖标注。保存文件是显式操作，之后点 Cancel 不会删除该文件。
+
+## 6. Apply 与右上角 ×
+
+- **Apply / Close**：提交 Current、前后秒数、循环等选项到 settings.ini，并保留预览。
+- **Cancel / × / Esc**：丢弃这一轮草稿及区间修改，取消未完成请求，恢复打开窗口前的设置和预览。
+- 已明确执行 Full replay/Save JSON 生成的独立文件不会被取消操作删除。
+- 只有正式 **Load result** 才将结果载入审阅数据；未保存标注的保护仍生效。
+
+设置窗口是非模态，可以开着它播放、定位视频。自动预览不修改已审阅 CSV。
+
+## 7. 单只观察、恢复标记和事件
+
+点击试验图层中的真实检测框：
+
+- 显示简短英文摘要，包括 stable ID、raw ID、观测/估计属性、检测序号及记录到的关联/拒绝原因。
+- 聚焦对应的上游观测 `(frame, det_index)`，只显示该观测在当前方案中所属轨迹；后端仍计算所有目标，不以单只输入改变竞争关系。
+- 换 Trial 时重新通过该观测寻找对应轨迹，不把不同方案里数值相同的 stable ID 当作同一只。
+- **Previous event / Next event** 跳到聚焦轨迹记录的前后关联事件；**Clear focus** 恢复显示全部框。
+
+若某方案压掉了锚点观测，可能没有可对应轨迹，此时可 Clear focus 后重新点框。估计框没有可靠原始观测锚点。
+
+标签 **R** 标记发生跨缺失帧恢复的那一帧；**~** 表示估计位置而非真实检测。R 只说明执行了恢复，不保证恢复正确。普通相邻帧关联无需每帧特别标记。Raw 图层仍显示 raw ID；点击时可附带 Current 对同一个原始检测的诊断，并明确标注 Candidate diagnostics 及 stale 状态，不把 raw ID 当成稳定 ID。
+
+局部画面没有框时，先确认当前帧处于窗口显示的 Frames 范围，再确认是否启用了聚焦，不要立即认定为漏检。
+
+## 8. “框不漂、又尽量不断”的相关开关
+
+框坐标变化和 ID 切换是两个不同问题。
+
+| 参数 | 作用与代价 |
+| --- | --- |
+| Preserve observed boxes | 真实观测框保持上游坐标，禁用会移动/缩放观测框的兼容调整；不能消除 YOLO 本身抖动 |
+| Gap recovery | 所有跨缺失帧身份恢复的总开关；关闭仍保留相邻帧关联，但更容易断轨 |
+| Position hold | 缺失时是否短暂输出占位框；与身份记忆分开 |
+| Gap interpolation | 恢复后是否回填估计框；与恢复身份分开 |
+| Clear raw aliases | 换 raw ID 后释放旧映射，避免残留归属参与后续竞争 |
+| Guard missing owners | 防止缺失目标仅靠旧框压掉新观测 |
+| Guard raw continuation | raw ID 没变也检查几何和身份竞争；更严格可能断轨 |
+| Guard gap assignment | 对缺失恢复做歧义检查，不额外收紧普通相邻帧匹配 |
+| Conservative assignment | 对所有关联使用严格检查，可能增加断轨；不是前四项保护的必要总开关 |
+| Overlap ID reuse | 允许仅基于重叠路径复用身份，有串 ID 风险 |
+
+General relink 只是一个恢复路径。关闭它后，raw ID 延续、短间隔匹配、drop、静止、遮挡、全局路径仍可能恢复身份。要禁止全部跨缺失恢复，用 Gap recovery。
+
+DORMANT_STATIC_SECONDS、HORNET_IDENTITY_MEMORY_SECONDS 控制记忆多久；MAX_LOST_SECONDS、HORNET_POSITION_HOLD_SECONDS 控制占位多久。插值上限另外由 MAX_INTERP_SECONDS、MAX_DROP_INTERP_SECONDS 及相关开关控制。
+
+建议先固定上游和其他参数，只比较 Preserve observed boxes，再分别观察恢复开关和歧义检查的影响。不要同时收紧所有阈值；错误续接减少时也要观察断轨和真实跌落恢复损失。保留原始坐标不等于已经解决身份交换。
+
+## 9. 两个预设与旧配置
+
+- **Default.json / General**：通用基础关联，关闭墙面物种规则和补位置类操作，不假设目标都属于蜜蜂/胡蜂；类别名称来自模型或 raw 元数据。
+- **bee_hornet_revised.json / Bee / Hornet wall**：保留墙面场景原有类别保护及恢复规则，保持观测坐标，释放旧归属并增加独立保护；保留短位置 hold，默认不做恢复后的回填插值。
+
+这些是可试验的起点，不是所有视频的最优参数保证。未新增第三个默认“精度优先”预设。
+
+程序从 presets 文件夹读取名称、显示名和默认标志。已保存的完整旧参数快照按其记录值恢复，不会因为同名预设文件更新而悄悄改算法。**要采用本次整理后的预设，选择 Scheme 中的文件预设，再点 Use scheme 和 Apply / Close。**
+
+setting.ini 保存的是参数和选择，不是 Python 算法。此版未开放加载任意 Python 预设代码。
+
+## 10. 局部试验、全片结果和文件安全
+
+局部试验会加入至少 15 秒前置上下文，身份记忆更长时相应增加；末尾增加 2 秒。仅显示所选区间。有限上下文不能保证 stable ID 编号和最终清理与全片一致。
+
+**Full replay** 从缓存起点计算到最后已提交帧并执行最终清理，自动显示结果，同时生成独立 CSV。缓存不完整时只处理已有范围，不补造缺失帧，也不自动重新跑 YOLO。
+
+选择 `实验5/csv` 为输出目录时，试验结果写入同级 `实验5/postprocess_lab`。每次独立运行保存 preview.sqlite、result.json；全片结果还有兼容 CSV 及配置/provenance sidecar。原视频、boutlist、原 raw、既有审阅 CSV 保持不变。
+
+常驻回放进程复用 raw 输入和与关联参数无关的图像特征。每次试验都重置身份状态；不会复用旧参数算出的轨迹。解码缓存有限容量，不能保证长窗口即时完成。
+
+最终审阅或导出前，请用 Full replay 并自行检查身份连续性。仅看框平滑、ID 总数减少，不能证明关联正确。
