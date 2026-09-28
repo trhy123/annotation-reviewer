@@ -789,6 +789,9 @@ class BeeBehaviorAnalyzer:
         return False
 
     def estimate_blur(self, frame):
+        cache = getattr(self, '_frame_features', None)
+        if cache is not None:
+            return cache.blur(self._processing_frame, frame)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
@@ -1263,6 +1266,9 @@ class BeeBehaviorAnalyzer:
             self.recent_bee_centers = self.recent_bee_centers[-keep:]
 
     def _estimate_camera_motion(self, frame):
+        cache = getattr(self, '_frame_features', None)
+        if cache is not None:
+            return cache.motion(self._processing_frame, frame)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         h, w = gray.shape[:2]
         max_dim = max(int(os.environ.get("DETECTION_MOTION_MAX_DIM", "480") or 480), 120)
@@ -2068,9 +2074,14 @@ class BeeBehaviorAnalyzer:
             if row.get("detected", 0) or row["track_id"] not in remove_ids
         ]
         for sid in remove_ids:
+            mem = self.track_memory[sid]
+            last = int(mem['last_frame'])
+            cleared_last, cleared_until = mem.get('_cleared_missing', (-1, -1))
+            start = max(last + 1, cleared_until + 1) if cleared_last == last else last + 1
             self._remove_track_interp_in_range(
-                all_data, frame_details, sid, self.track_memory[sid]["last_frame"] + 1, frame_id - 1
+                all_data, frame_details, sid, start, frame_id - 1
             )
+            mem['_cleared_missing'] = (last, frame_id - 1)
 
     def _clamp_drop_bbox(self, old_box, new_box):
         old_x, old_y, old_w, old_h = old_box
@@ -2397,10 +2408,11 @@ class BeeBehaviorAnalyzer:
                     d for d in frame_details[f]['data']
                     if not (d.get('track_id') == stable_id and d.get('detected') == 0)
                 ]
-        all_data[:] = [
-            d for d in all_data
-            if not (d.get('track_id') == stable_id and d.get('detected') == 0 and start_f <= int(d.get('frame', 0)) <= end_f)
-        ]
+        if all_data is not None:
+            all_data[:] = [
+                d for d in all_data
+                if not (d.get('track_id') == stable_id and d.get('detected') == 0 and start_f <= int(d.get('frame', 0)) <= end_f)
+            ]
 
     def _retrofit_interpolation_sequence(self, all_data, frame_details, video_name, scale, stable_id,
                                          cls_name, start_frame, start_box, end_frame, end_box, source):
@@ -2433,7 +2445,8 @@ class BeeBehaviorAnalyzer:
                 video_name, scale, f, stable_id, -1, 0, np.nan, w_interp * h_interp, cls_name,
                 source, interp_state, x_interp, y_interp, w_interp, h_interp
             )
-            all_data.append(interp_item)
+            if all_data is not None:
+                all_data.append(interp_item)
             if f in frame_details:
                 frame_details[f]['data'].append(interp_item)
                 frame_details[f]['motion_arrows'].append({
@@ -2522,6 +2535,8 @@ class BeeBehaviorAnalyzer:
                 continue
             details["data"] = [row for row in details.get("data", []) if _keep_row(row)]
 
+        if all_data is None:
+            return
         all_data[:] = [
             row for row in all_data
             if not (
@@ -2900,8 +2915,11 @@ class BeeBehaviorAnalyzer:
         replay_cache=None,
         raw_only=False,
         preview_end=0,
+        replay_source=None,
+        replay_start=1,
+        diagnostic_callback=None,
     ):
-        if self.model is None and replay_cache is None:
+        if self.model is None and replay_cache is None and replay_source is None:
             raise RuntimeError("Model not loaded; cannot run process_video.")
         self.reset_video_state()
         self.track_colors.clear()
@@ -2930,9 +2948,9 @@ class BeeBehaviorAnalyzer:
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         replay_reader = None
-        if replay_cache is not None:
+        if replay_cache is not None or replay_source is not None:
             try:
-                replay_reader = RawCacheReader(replay_cache)
+                replay_reader = replay_source if replay_source is not None else RawCacheReader(replay_cache)
                 recorded = replay_reader.metadata
                 for key, value in (("width", width), ("height", height), ("total_frames", total_frames)):
                     if key in recorded and int(recorded[key]) != value:
@@ -2975,9 +2993,14 @@ class BeeBehaviorAnalyzer:
         self.frame_width = int(width)
         self.frame_height = int(height)
         self._configure_temporal_windows(fps)
+        self._frame_features = getattr(replay_source, 'features', None)
+        self._diagnostic_callback = diagnostic_callback
         self.current_scale_px_per_cm = float(scale) if bool(has_scale) and float(scale) > 0 else 0.0
 
-        all_data = []
+        # frame_details owns the rows and is the source of final output. Keeping
+        # a second flat history made each missing-track cleanup scan the video.
+        # Helpers still accept a list for callers of their historical API.
+        all_data = None
         frame_details = {}
         frame_id = 0
         scale_text = f"{scale:.4f} px/cm" if has_scale else "no scale"
@@ -3551,6 +3574,14 @@ class BeeBehaviorAnalyzer:
                     reader.join(timeout=1.0)
 
             def replay_frames():
+                if replay_source is not None:
+                    for fid, image, payload in replay_source.frames_with_images(
+                            max(1, int(replay_start)), total_frames, should_stop_processing):
+                        raise_if_stopped()
+                        for field in ("xywh", "cls", "conf"):
+                            payload[field] = np.asarray(payload[field], dtype=np.float32)
+                        yield fid, image, _ResultProxy(payload)
+                    return
                 if decode_mode == "ffmpeg":
                     source_frames = ffmpeg_frame_iter()
                 else:
@@ -3581,6 +3612,7 @@ class BeeBehaviorAnalyzer:
             frame_stream = replay_frames() if replay_reader is not None else tracked_frame_batches()
             for frame_id, frame, yolo_result in frame_stream:
                 raise_if_stopped()
+                self._processing_frame = int(frame_id)
                 processed_frame_count += 1
                 profile_mark("frame_start", frame_id)
                 if raw_cache_writer is not None:
@@ -3960,7 +3992,6 @@ class BeeBehaviorAnalyzer:
                 }
                 for item in current_frame_data:
                     item.update(camera_motion_row)
-                all_data.extend(current_frame_data)
                 bee_count = sum(1 for item in current_frame_data if item['class'] == 'bee')
                 hornet_count = sum(1 for item in current_frame_data if item['class'] == 'hornet')
                 frame_details[frame_id] = {

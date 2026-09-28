@@ -17,7 +17,24 @@ SCHEMA_VERSION = 1
 
 def _connect_read(path):
     path = Path(path).resolve()
-    connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)
+    # Finished, checkpointed caches never acquire a writer again (creation is
+    # exclusive). Immutable reads avoid creating WAL/SHM files beside inputs on
+    # read-only drives. Never ignore an existing WAL or a live/paused writer.
+    connection = None
+    if not Path(str(path) + '-wal').exists():
+        probe = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=10)
+        try:
+            row = probe.execute("SELECT value FROM metadata WHERE key='state'").fetchone()
+            terminal = row and json.loads(row[0]) in ('complete', 'incomplete', 'interrupted', 'stopped')
+            if terminal and not Path(str(path) + '-wal').exists():
+                connection = probe
+        except sqlite3.DatabaseError:
+            pass
+        finally:
+            if connection is None:
+                probe.close()
+    if connection is None:
+        connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)
     if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
         connection.close()
         raise ValueError("Not a supported upstream raw detection cache (CSV cannot be replayed).")
