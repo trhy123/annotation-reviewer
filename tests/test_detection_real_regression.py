@@ -113,7 +113,7 @@ class RealDefaultRegressionTests(unittest.TestCase):
         cls.cache = cls.work / "normal.sqlite"
         cls.source_hashes = {str(p.relative_to(ROOT)): digest(p) for p in (
             ROOT / "detection_engine.py", ROOT / "detection_config.py",
-            ROOT / "raw_detection_cache.py", ROOT / "presets" / "Default.json")}
+            ROOT / "raw_detection_cache.py", ROOT / "postprocess_schema.json", ROOT / "tests/fixtures/legacy_postprocess.json")}
         historical_source = subprocess.check_output(
             ["git", "show", "50ebf75:detection_engine.py"], cwd=ROOT).decode("utf-8-sig")
         cls.baseline = types.ModuleType("Default_50ebf75")
@@ -145,7 +145,8 @@ class RealDefaultRegressionTests(unittest.TestCase):
             if writer is not None:
                 writer.release()
 
-        analyzer = engine.BeeBehaviorAnalyzer(str(cls.model_path), {}, load_model=True)
+        cls.legacy_config = json.loads((ROOT / 'tests/fixtures/legacy_postprocess.json').read_text(encoding='utf-8'))
+        analyzer = engine.BeeBehaviorAnalyzer(str(cls.model_path), {}, load_model=True, postprocess_config=cls.legacy_config)
         recorder = RecordingModel(analyzer.model, engine)
         analyzer.model = recorder
         cache_writer = RawCacheWriter(cls.cache)
@@ -190,7 +191,8 @@ class RealDefaultRegressionTests(unittest.TestCase):
 
     def known_run(self, module, count=None, **kwargs):
         count = self.count if count is None else count
-        analyzer = module.BeeBehaviorAnalyzer(str(self.model_path), {}, load_model=False)
+        options = {'postprocess_config': self.legacy_config} if module is self.engine else {}
+        analyzer = module.BeeBehaviorAnalyzer(str(self.model_path), {}, load_model=False, **options)
         model = KnownSequenceModel(module, self.payloads[:count], self.frame_hashes[:count])
         analyzer.model = model
         try:
@@ -201,7 +203,7 @@ class RealDefaultRegressionTests(unittest.TestCase):
             analyzer.close()
 
     def replay(self, cache, **kwargs):
-        analyzer = self.engine.BeeBehaviorAnalyzer(str(self.model_path), {}, load_model=False)
+        analyzer = self.engine.BeeBehaviorAnalyzer(str(self.model_path), {}, load_model=False, postprocess_config=self.legacy_config)
         try:
             # Fail if replay attempts to load a model; analyzer.model stays None.
             with patch.object(self.engine, "YOLO", side_effect=AssertionError("Replay loaded YOLO")):
@@ -256,7 +258,7 @@ class RealDefaultRegressionTests(unittest.TestCase):
         def worker(mode, cache=None):
             command = [sys.executable, str(ROOT / "detection_worker.py"), "--mode", mode,
                        "--video", str(self.clip), "--output-dir", str(self.work / "cli"),
-                       "--preset", "Default", "--device", "cuda:0", "--batch-wait", "0"]
+                       "--postprocess-config", str(ROOT / "tests/fixtures/legacy_postprocess.json"), "--device", "cuda:0", "--batch-wait", "0"]
             command += ["--raw-cache", str(cache)] if cache else ["--model", str(self.model_path)]
             result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=60)

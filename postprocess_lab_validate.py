@@ -4,6 +4,7 @@ All output is new; reviewed annotations and inference caches remain read-only.
 The comparison metrics are structural diagnostics, not identity accuracy.
 """
 import argparse
+import copy
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
@@ -49,13 +50,20 @@ def decode_eof(record):
 
 
 def mechanism_configs(baseline):
-    return {
-        'baseline': load_config(baseline['preset'], baseline),
-        'precision_no_recovery': load_config('precision_first'),
-        'precision_drop': load_config('precision_first', {'modules': {'gap_recovery': True, 'drop_relink': True}}),
-        'precision_static_occlusion': load_config('precision_first', {'modules': {
-            'gap_recovery': True, 'dormant_static_relink': True, 'hornet_occlusion': True}}),
-    }
+    original = load_config(overrides=baseline)
+    strict = copy.deepcopy(original)
+    strict['modules'].update(preserve_observed_boxes=True, conservative_assignment=True,
+        position_hold=False, gap_interpolation=False, overlap_id_reuse=False,
+        gap_recovery=False, general_relink=False, global_relink=False,
+        drop_relink=False, dormant_static_relink=False, hornet_occlusion=False)
+    configs = {'baseline': original, 'precision_no_recovery': strict}
+    for label, switches in (
+            ('precision_drop', dict(gap_recovery=True, drop_relink=True)),
+            ('precision_static_occlusion', dict(gap_recovery=True, dormant_static_relink=True, hornet_occlusion=True))):
+        config = copy.deepcopy(strict)
+        config['modules'].update(switches)
+        configs[label] = load_config(overrides=config)
+    return configs
 
 
 def diagnostics(result):

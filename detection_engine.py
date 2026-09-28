@@ -421,10 +421,18 @@ def bbox_distance(box1, box2):
     return float(np.hypot(box1[0] - box2[0], box1[1] - box2[1]))
 
 class BeeBehaviorAnalyzer:
+    def _class_label(self, cls):
+        if self.modules['species_rules']:
+            return 'bee' if int(cls) == self.bee_class_id else 'hornet'
+        names = getattr(self, 'class_names', {})
+        if isinstance(names, (list, tuple)):
+            return str(names[int(cls)]) if 0 <= int(cls) < len(names) else str(int(cls))
+        return str(names.get(int(cls), names.get(str(int(cls)), str(int(cls)))))
+
     def __init__(self, model_path, scale_dict, bee_class_id=0, hornet_class_id=1, load_model=True, postprocess_config=None):
         config = postprocess_config
-        self.postprocess_config = load_config('Default') if config is None else load_config(
-            config.get('preset', 'Default'), overrides=config
+        self.postprocess_config = load_config() if config is None else load_config(
+            config.get('preset'), overrides=config
         )
         self.parameters = self.postprocess_config['parameters']
         self.modules = self.postprocess_config['modules']
@@ -433,6 +441,7 @@ class BeeBehaviorAnalyzer:
         if load_model:
             print(f"Loading model from {model_path}...")
             self.model = YOLO(model_path)
+        self.class_names = getattr(self.model, 'names', {})
         self.scale_dict = scale_dict
         self.bee_class_id = bee_class_id
         self.hornet_class_id = hornet_class_id
@@ -654,7 +663,7 @@ class BeeBehaviorAnalyzer:
         dbox = det["box"]
         dcls = int(det.get("cls", -1))
         for sid, mem in self.track_memory.items():
-            if self.modules['conservative_assignment'] and sid not in active_stable_ids:
+            if (self.modules['conservative_assignment'] or self.modules['guard_missing_owners']) and sid not in active_stable_ids:
                 continue  # A rejected old identity must not erase a new observation.
             if not mem.get("confirmed", False):
                 continue
@@ -689,7 +698,7 @@ class BeeBehaviorAnalyzer:
         dcls = int(det.get("cls", -1))
         dconf = float(det.get("conf", 0.0))
         for sid, mem in self.track_memory.items():
-            if self.modules['conservative_assignment'] and sid not in active_stable_ids:
+            if (self.modules['conservative_assignment'] or self.modules['guard_missing_owners']) and sid not in active_stable_ids:
                 continue  # Missing hosts cannot erase observations of another class.
             if not mem.get("confirmed", False):
                 continue
@@ -870,7 +879,7 @@ class BeeBehaviorAnalyzer:
         main = []
         low = []
         main_thr = float(self.parameters["MAIN_DET_CONF_THRESHOLD"])
-        low_thr = float(YOLO_INPUT_CONF_THRESHOLD)
+        low_thr = float(self.parameters["LOW_DET_CONF_THRESHOLD"])
         for det in detections:
             c = float(det.get("conf", 0.0))
             if c >= main_thr:
@@ -1640,7 +1649,9 @@ class BeeBehaviorAnalyzer:
         gap = frame_id - int(mem['last_frame'])
         if gap > 1 and not self.modules['gap_recovery']:
             return reject('gap_recovery_disabled')
-        if not self.modules['conservative_assignment']:
+        risky = (gap > 1 and self.modules['guard_gap_assignment']) or (
+            self.raw_to_stable.get(det['raw_track_id']) == sid and self.modules['guard_raw_continuation'])
+        if not (self.modules['conservative_assignment'] or risky):
             return True
         cache = getattr(self, '_association_costs', {}) if getattr(self, '_association_cost_frame', None) == frame_id else {}
         def cost(memory, target):
@@ -2045,7 +2056,7 @@ class BeeBehaviorAnalyzer:
         mem["hits"] += 1
         mem["detected_count"] = int(mem.get("detected_count", 0)) + 1
         mem["raw_track_id"] = det["raw_track_id"]
-        if self.modules['conservative_assignment']:
+        if self.modules['conservative_assignment'] or self.modules['clear_raw_aliases']:
             for raw, owner in list(self.raw_to_stable.items()):
                 if owner == stable_id and raw != det['raw_track_id']:
                     del self.raw_to_stable[raw]
@@ -3018,6 +3029,10 @@ class BeeBehaviorAnalyzer:
         yolo_batch_wait_s=0.35,
         yolo_predict_workers=1,
         yolo_pipeline="track_batch",
+        yolo_conf=YOLO_INPUT_CONF_THRESHOLD,
+        yolo_iou=IOU_THRESHOLD,
+        yolo_imgsz=640,
+        yolo_max_det=300,
         decode_backend="opencv",
         ffmpeg_path="ffmpeg",
         ffprobe_path="ffprobe",
@@ -3036,6 +3051,10 @@ class BeeBehaviorAnalyzer:
     ):
         if self.model is None and replay_cache is None and replay_source is None:
             raise RuntimeError("Model not loaded; cannot run process_video.")
+        if not (0 <= float(yolo_conf) <= 1 and 0 <= float(yolo_iou) <= 1):
+            raise ValueError("YOLO confidence and IoU must be between 0 and 1.")
+        if int(yolo_imgsz) < 32 or int(yolo_imgsz) % 32 or int(yolo_max_det) < 1:
+            raise ValueError("YOLO image size must be a positive multiple of 32; max detections must be positive.")
         self.reset_video_state()
         self.track_colors.clear()
         try:
@@ -3063,10 +3082,12 @@ class BeeBehaviorAnalyzer:
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         replay_reader = None
+        self.class_names = getattr(self.model, 'names', {})
         if replay_cache is not None or replay_source is not None:
             try:
                 replay_reader = replay_source if replay_source is not None else RawCacheReader(replay_cache)
                 recorded = replay_reader.metadata
+                self.class_names = recorded.get('class_names', {})
                 for key, value in (("width", width), ("height", height), ("total_frames", total_frames)):
                     if key in recorded and int(recorded[key]) != value:
                         raise ValueError(f"Replay source video {key} differs from the cached source.")
@@ -3094,8 +3115,9 @@ class BeeBehaviorAnalyzer:
                 "width": width, "height": height, "total_frames": total_frames,
                 "scale": float(scale), "has_scale": bool(has_scale),
                 "bee_class_id": int(self.bee_class_id), "hornet_class_id": int(self.hornet_class_id),
-                "tracker": TRACKER_TYPE, "upstream_conf": YOLO_INPUT_CONF_THRESHOLD,
-                "upstream_iou": IOU_THRESHOLD, "pipeline": str(yolo_pipeline),
+                "tracker": TRACKER_TYPE, "upstream_conf": float(yolo_conf),
+                "upstream_iou": float(yolo_iou), "upstream_imgsz": int(yolo_imgsz),
+                "upstream_max_det": int(yolo_max_det), "pipeline": str(yolo_pipeline),
                 "device": str(device), "half": bool(half),
                 "batch_size": int(yolo_batch_size), "predict_workers": int(yolo_predict_workers),
                 "decode_backend": str(decode_backend), "ffmpeg_path": str(ffmpeg_path),
@@ -3189,8 +3211,10 @@ class BeeBehaviorAnalyzer:
             track_kwargs = {
                 "persist": True,
                 "tracker": TRACKER_TYPE,
-                "conf": YOLO_INPUT_CONF_THRESHOLD,
-                "iou": IOU_THRESHOLD,
+                "conf": float(yolo_conf),
+                "iou": float(yolo_iou),
+                "imgsz": int(yolo_imgsz),
+                "max_det": int(yolo_max_det),
                 "verbose": False,
             }
             if device is not None and str(device).strip():
@@ -3198,8 +3222,10 @@ class BeeBehaviorAnalyzer:
             if bool(half):
                 track_kwargs["half"] = True
             predict_kwargs = {
-                "conf": YOLO_INPUT_CONF_THRESHOLD,
-                "iou": IOU_THRESHOLD,
+                "conf": float(yolo_conf),
+                "iou": float(yolo_iou),
+                "imgsz": int(yolo_imgsz),
+                "max_det": int(yolo_max_det),
                 "verbose": False,
             }
             if device is not None and str(device).strip():
@@ -3793,7 +3819,7 @@ class BeeBehaviorAnalyzer:
                     start_frame = self.track_memory[stable_id]['last_frame']
                     start_box = np.array(self.track_memory[stable_id]['bbox'], dtype=float)
                     prev_cls = int(self.track_memory[stable_id].get("dominant_cls", self.track_memory[stable_id].get("cls", det["cls"])))
-                    cls_name = 'bee' if prev_cls == self.bee_class_id else 'hornet'
+                    cls_name = self._class_label(prev_cls)
                     self._retrofit_interpolation_sequence(
                         all_data, frame_details, video_name, scale, stable_id, cls_name,
                         start_frame, start_box, frame_id, det["box"], "interp"
@@ -3850,7 +3876,7 @@ class BeeBehaviorAnalyzer:
                         det['_association_route'] = relink_source
                         slip_info = self.slip_candidates.get(relink_id, None)
                         prev_cls = int(self.track_memory[relink_id].get("dominant_cls", self.track_memory[relink_id].get("cls", det["cls"])))
-                        cls_name = 'bee' if prev_cls == self.bee_class_id else 'hornet'
+                        cls_name = self._class_label(prev_cls)
                         start_frame = self.track_memory[relink_id]['last_frame']
                         start_box = np.array(self.track_memory[relink_id]['bbox'], dtype=float)
                         if slip_info is not None and relink_source == "drop_relink" and not self.modules['preserve_observed_boxes']:
@@ -3876,7 +3902,7 @@ class BeeBehaviorAnalyzer:
                     if overlap_reuse_id is not None and overlap_reuse_id in self.track_memory:
                         det['_association_route'] = 'overlap_reuse'
                         prev_cls = int(self.track_memory[overlap_reuse_id].get("dominant_cls", self.track_memory[overlap_reuse_id].get("cls", det["cls"])))
-                        cls_name = 'bee' if prev_cls == self.bee_class_id else 'hornet'
+                        cls_name = self._class_label(prev_cls)
                         start_frame = self.track_memory[overlap_reuse_id]['last_frame']
                         start_box = np.array(self.track_memory[overlap_reuse_id]['bbox'], dtype=float)
                         is_downward = float(det["box"][1]) >= float(start_box[1])
@@ -3898,7 +3924,7 @@ class BeeBehaviorAnalyzer:
                     suppress_duplicate = self._is_likely_duplicate_new_detection(det, active_stable_ids, frame_id)
                     suppress_cross_class = self._is_cross_class_conflict_new_detection(det, active_stable_ids, frame_id)
                     suppress_raw_owner = self.modules['duplicate_suppression'] and self._raw_id_claim_conflict(det, -1, frame_id)
-                    if self.modules['conservative_assignment']:
+                    if self.modules['conservative_assignment'] or self.modules['guard_missing_owners']:
                         owner = self.track_memory.get(self.raw_to_stable.get(det['raw_track_id']), {})
                         suppress_raw_owner = suppress_raw_owner and owner.get('last_frame') == frame_id
                     if suppress_duplicate or suppress_cross_class or suppress_raw_owner:
@@ -3920,7 +3946,7 @@ class BeeBehaviorAnalyzer:
                                 "w": int(round(float(det["box"][2]))),
                                 "h": int(round(float(det["box"][3]))),
                                 "confidence": float(det.get("conf", np.nan)) * 100.0,
-                                "class": "bee" if int(det.get("cls", -1)) == int(self.bee_class_id) else "hornet",
+                                "class": self._class_label(det.get("cls", -1)),
                             })
                         continue
 
@@ -3937,7 +3963,7 @@ class BeeBehaviorAnalyzer:
                     is_confirmed = bool(mem.get("confirmed", False))
                     x, y, w, h = mem['bbox']
                     cls_num = int(mem.get("dominant_cls", mem['cls']))
-                    cls_name = 'bee' if cls_num == self.bee_class_id else 'hornet'
+                    cls_name = self._class_label(cls_num)
                     if cls_name == 'bee' and is_confirmed:
                         self._mark_hornet_occlusion_contact(mem, frame_id, detections)
                     area = w * h
@@ -4000,7 +4026,7 @@ class BeeBehaviorAnalyzer:
 
                     frames_lost = frame_id - mem['last_frame']
                     x, y, w, h = mem['bbox']
-                    cls_name = 'bee' if int(mem.get("dominant_cls", mem['cls'])) == self.bee_class_id else 'hornet'
+                    cls_name = self._class_label(mem.get("dominant_cls", mem['cls']))
                     hornet_cover_hold = self._should_hold_bee_occlusion(mem, frame_id, detections)
                     if hornet_cover_hold:
                         self._mark_hornet_occlusion_contact(mem, frame_id, detections)

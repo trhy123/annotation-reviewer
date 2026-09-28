@@ -14,10 +14,21 @@
     "low_conf_hints": true,
     "global_relink": true,
     "post_ignore": false,
-    "ghost_rollback": true
+    "ghost_rollback": true,
+    "gap_recovery": true,
+    "position_hold": true,
+    "gap_interpolation": false,
+    "preserve_observed_boxes": true,
+    "conservative_assignment": false,
+    "overlap_id_reuse": false,
+    "clear_raw_aliases": true,
+    "guard_missing_owners": true,
+    "guard_raw_continuation": true,
+    "guard_gap_assignment": true
   },
   "parameters": {
     "MAIN_DET_CONF_THRESHOLD": 0.25,
+    "LOW_DET_CONF_THRESHOLD": 0.1,
     "CUSTOM_NMS_IOU": 0.6,
     "SIZE_RELAX_AREA_MULT": 2.5,
     "REID_ROI_EXPANSION": 20,
@@ -109,12 +120,17 @@
     "POST_SPLIT_MERGE_MAX_FILL_GAP_FRAMES": 6,
     "ENABLE_QUALITY_STATS": false,
     "DORMANT_STATIC_SECONDS": 12,
-    "HORNET_IDENTITY_MEMORY_SECONDS": 12.0,
+    "HORNET_IDENTITY_MEMORY_SECONDS": 12,
     "HORNET_POSITION_HOLD_SECONDS": 0.24,
     "STATIC_HISTORY_MIN_HITS": 3,
     "STATIC_MAX_DISPLACEMENT_FACTOR": 0.35,
     "STATIC_RELINK_DIST_FACTOR": 0.5,
     "STATIC_RELINK_SIZE_RATIO": 1.5,
     "MAX_INTERP_SECONDS": 0.24
-  }
+  },
+  "display_name": "Bee / Hornet wall",
+  "aliases": [
+    "revised",
+    "Bee/Hornet Revised"
+  ]
 }

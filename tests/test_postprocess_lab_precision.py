@@ -1,14 +1,23 @@
 import unittest
+import json
+from pathlib import Path
 import numpy as np
 import detection_engine as engine
 from detection_config import load_config
 from test_detection_lifecycle import detection, run_frames
 
 
+def precision_config(changes=None):
+    cfg = json.loads((Path(__file__).parent / 'fixtures/precision_first.json').read_text(encoding='utf-8'))
+    for group, values in (changes or {}).items():
+        cfg[group].update(values)
+    return load_config(overrides=cfg)
+
+
 class PrecisionTests(unittest.TestCase):
     def setUp(self):
         self.a = engine.BeeBehaviorAnalyzer('', {}, load_model=False,
-                                           postprocess_config=load_config('precision_first'))
+                                           postprocess_config=precision_config())
         self.a._configure_temporal_windows(25)
         self.frame = np.zeros((300, 600, 3), dtype=np.uint8)
 
@@ -75,14 +84,14 @@ class PrecisionTests(unittest.TestCase):
 
     def test_hold_and_interpolation_are_independent_from_matching(self):
         frames = [[detection()] for _ in range(4)] + [[], []] + [[detection(raw=20)] for _ in range(4)]
-        cfg = load_config('precision_first', {'modules': {'gap_recovery': True}})
+        cfg = precision_config({'modules': {'gap_recovery': True}})
         _, rows, _ = run_frames(frames, cfg)
         self.assertEqual(len({row['track_id'] for row in rows}), 1)
         self.assertTrue(all(row['detected'] == 1 for row in rows))
 
     def test_gap_off_breaks_without_deleting_returning_observations(self):
         frames = [[detection()] for _ in range(4)] + [[]] + [[detection()] for _ in range(4)]
-        _, rows, _ = run_frames(frames, load_config('precision_first'))
+        _, rows, _ = run_frames(frames, precision_config())
         self.assertEqual(len({row['track_id'] for row in rows}), 2)
         self.assertEqual({row['frame'] for row in rows}, {1,2,3,4,6,7,8,9})
 

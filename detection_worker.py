@@ -214,7 +214,7 @@ def collect_provenance(model: Path | None) -> dict[str, Any]:
                 digest.update(chunk)
         model_info.update(sha256=digest.hexdigest(), size_bytes=model.stat().st_size)
     sources = {}
-    for name in ("detection_worker.py", "detection_engine.py", "raw_detection_cache.py", "detection_config.py", "postprocess_lab.py", "video_frame_reader.py"):
+    for name in ("detection_worker.py", "detection_engine.py", "raw_detection_cache.py", "detection_config.py", "postprocess_schema.json", "postprocess_lab.py", "video_frame_reader.py"):
         source = PROJECT_DIR / name
         if source.is_file():
             sources[name] = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -241,16 +241,18 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     overrides = None
     if getattr(args, "postprocess_config", None):
         overrides = json.loads(Path(args.postprocess_config).read_text(encoding="utf-8-sig"))
-    effective_config = load_config(preset=getattr(args, "preset", "Default"), overrides=overrides)
+    effective_config = load_config(preset=getattr(args, "preset", None), overrides=overrides)
     settings_names = (
         "decode_backend", "ffmpeg_path", "ffprobe_path", "ffmpeg_hwaccel", "ffmpeg_video_codec",
         "ffmpeg_threads", "motion_max_dim", "reid", "scale", "pipeline", "yolo_batch_size",
         "batch_wait", "predict_workers",
     )
     settings = {name: getattr(args, name) for name in settings_names}
+    settings.update({key: getattr(args, key, value) for key, value in
+        (("yolo_conf", .10), ("yolo_iou", .45), ("yolo_imgsz", 640), ("yolo_max_det", 300))})
     if replay:
         recorded = source_metadata.get("worker_settings", {})
-        for name in settings_names:
+        for name in settings:
             if name in recorded:
                 settings[name] = recorded[name]
         # Engine metadata describes the settings actually used for decoding.
@@ -447,6 +449,8 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
             yolo_batch_wait_s=max(0.0, float(settings["batch_wait"])),
             yolo_predict_workers=max(1, int(settings["predict_workers"])),
             yolo_pipeline=str(settings["pipeline"]),
+            yolo_conf=float(settings["yolo_conf"]), yolo_iou=float(settings["yolo_iou"]),
+            yolo_imgsz=int(settings["yolo_imgsz"]), yolo_max_det=int(settings["yolo_max_det"]),
             decode_backend=str(settings["decode_backend"]),
             ffmpeg_path=str(settings["ffmpeg_path"]),
             ffprobe_path=str(settings["ffprobe_path"]),
@@ -523,7 +527,11 @@ def main() -> int:
     parser.add_argument("--mode", choices=["raw-only", "raw-postprocess", "replay"], default="raw-postprocess")
     parser.add_argument("--run-name", help="Use the enclosing run directory name for all output artifacts")
     parser.add_argument("--raw-cache", type=Path, help="Existing upstream cache to replay.")
-    parser.add_argument("--preset", default="Default", help="Default or bee-hornet-revised (or a saved config's preset name)")
+    parser.add_argument("--preset", help="Preset identifier from the presets directory.")
+    parser.add_argument("--yolo-conf", type=float, default=.10)
+    parser.add_argument("--yolo-iou", type=float, default=.45)
+    parser.add_argument("--yolo-imgsz", type=int, default=640)
+    parser.add_argument("--yolo-max-det", type=int, default=300)
     parser.add_argument("--postprocess-config", type=Path, help="JSON postprocessing overrides.")
     parser.add_argument("--preview-end", type=int, default=0, help="Last frame to process (0 means all).")
     parser.add_argument("--scale", type=float, default=None)

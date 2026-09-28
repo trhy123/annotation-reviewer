@@ -63,6 +63,8 @@ class Model:
 
 
 def run_frames(frames, config=None, cls=engine.BeeBehaviorAnalyzer, empty_rois=False):
+    if config is None and cls is engine.BeeBehaviorAnalyzer:
+        config = json.loads((Path(__file__).parent / 'fixtures/legacy_postprocess.json').read_text(encoding='utf-8'))
     kwargs = {} if config is None else {"postprocess_config": config}
     analyzer = cls("unused.pt", {}, load_model=False, **kwargs)
     analyzer.model = Model(frames)
@@ -97,7 +99,7 @@ class ConfigTests(unittest.TestCase):
         a.modules["drop_relink"] = False
         self.assertEqual(a.parameters["REID_HSV_BINS"], [4, 4])
         self.assertEqual(b.parameters["MAX_LOST_SECONDS"], 0.24)
-        self.assertTrue(b.modules["drop_relink"])
+        self.assertEqual(b.modules["drop_relink"], load_config()["modules"]["drop_relink"])
         self.assertEqual(load_config()["parameters"]["REID_HSV_BINS"], [8, 8])
 
     def test_invalid_overrides(self):
@@ -250,11 +252,12 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(self.a.dormant_tracks)
 
     def test_suppression_and_species_switches(self):
-        self.seed()
+        sid = self.seed()
+        self.a._update_track(sid, detection(), self.frame, 5)
         det = detection(raw=20)
-        self.assertTrue(self.a._is_likely_duplicate_new_detection(det, set(), 5))
+        self.assertTrue(self.a._is_likely_duplicate_new_detection(det, {sid}, 5))
         self.a.modules["duplicate_suppression"] = False
-        self.assertFalse(self.a._is_likely_duplicate_new_detection(det, set(), 5))
+        self.assertFalse(self.a._is_likely_duplicate_new_detection(det, {sid}, 5))
         boxes = np.array([det["box"], det["box"]])
         self.assertEqual(len(self.a.custom_nms(boxes, [10, 20], [0, 0], [.9, .8], .6)), 2)
         self.a.modules["species_rules"] = False
@@ -263,6 +266,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(self.a._should_hold_bee_occlusion({}, 5, []))
 
     def test_interpolation_cap_boundary_and_drop_cap(self):
+        self.a.modules["gap_interpolation"] = True
         for source, cap in (("interp", 6), ("drop_interp", 50)):
             for gap in (cap, cap + 1):
                 rows = []
@@ -322,7 +326,7 @@ class LifecycleTests(unittest.TestCase):
     def test_short_gap_and_drop_relink(self):
         for y in (120, 160):
             frames = [[detection()] for _ in range(4)] + [[], []] + [[detection(y=y, raw=20)] for _ in range(4)]
-            _, rows, _ = run_frames(frames, load_config("revised"), empty_rois=y != 120)
+            _, rows, _ = run_frames(frames, load_config("revised", {"modules": {"gap_interpolation": True}}), empty_rois=y != 120)
             self.assertEqual(len({r["track_id"] for r in rows if r["detected"]}), 1)
             self.assertEqual({r["frame"] for r in rows if not r["detected"]}, {5, 6})
             if y == 160:
@@ -366,7 +370,8 @@ class DefaultBaselineTests(unittest.TestCase):
 
     def test_Default_long_drop_interpolation_keeps_old_fallback(self):
         for cls in (self.old, engine.BeeBehaviorAnalyzer):
-            a = cls("", {}, load_model=False)
+            kwargs = {"postprocess_config": json.loads((Path(__file__).parent / 'fixtures/legacy_postprocess.json').read_text(encoding='utf-8'))} if cls is engine.BeeBehaviorAnalyzer else {}
+            a = cls("", {}, load_model=False, **kwargs)
             a._configure_temporal_windows(25)
             rows = []
             details = {f: {"data": [], "motion_arrows": []} for f in range(1, 61)}

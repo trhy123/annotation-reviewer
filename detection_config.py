@@ -5,40 +5,73 @@ import math
 from pathlib import Path
 
 
-def _preset_name(preset):
-    name = str(preset).strip().lower().replace('-', '_').replace('/', '_').replace(' ', '_')
-    if name == "revised":
-        name = "bee_hornet_revised"
-    if name == "default":
-        name = "Default"
-    return name
+# Keys present in the original schema distinguish complete snapshots from patches.
+_schema = json.loads((Path(__file__).parent / "postprocess_schema.json").read_text(encoding="utf-8"))
+LEGACY_KEYS = {
+    "modules": tuple(key for key in _schema["modules"] if key not in {
+        "gap_recovery", "position_hold", "gap_interpolation", "preserve_observed_boxes",
+        "conservative_assignment", "overlap_id_reuse", "clear_raw_aliases",
+        "guard_missing_owners", "guard_raw_continuation", "guard_gap_assignment"}),
+    "parameters": tuple(key for key in _schema["parameters"] if key not in {
+        "ASSIGNMENT_AMBIGUITY_MARGIN", "ADJACENT_RESIDUAL_FACTOR", "LOW_DET_CONF_THRESHOLD"}),
+}
 
 
-def load_config(preset="Default", overrides=None):
-    """Return a fresh JSON dict; overrides merge modules/parameters by key."""
-    name = _preset_name(preset)
-    if name not in ("Default", "bee_hornet_revised", "precision_first"):
+def _key(value):
+    return str(value).strip().casefold().replace('-', '_').replace('/', '_').replace(' ', '_')
+
+
+def list_presets():
+    result = []
+    for path in sorted((Path(__file__).parent / "presets").glob("*.json")):
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        result.append((value.get("display_name", path.stem), value.get("preset", path.stem), path, value))
+    return sorted(result, key=lambda entry: (not bool(entry[3].get('default')), entry[0].casefold()))
+
+
+def default_preset():
+    presets = list_presets()
+    selected = next((entry for entry in presets if entry[3].get("default")), None)
+    if selected is None:
+        selected = next(iter(presets), None)
+    if selected is None:
+        raise ValueError("No postprocessing presets found.")
+    return selected[1]
+
+
+def load_config(preset=None, overrides=None):
+    """Validate complete historical snapshots independently of installed presets."""
+    schema = json.loads((Path(__file__).parent / "postprocess_schema.json").read_text(encoding="utf-8"))
+    if overrides is not None and not isinstance(overrides, dict):
+        raise ValueError("Config overrides must be a dict")
+    for group in ("modules", "parameters"):
+        if overrides is not None and not isinstance(overrides.get(group, {}), dict):
+            raise ValueError(f"{group} must be a dict")
+    name = str(preset or (overrides or {}).get("preset") or default_preset())
+    match = next((entry for entry in list_presets()
+                  if _key(name) in {_key(entry[1]), _key(entry[0]), *map(_key, entry[3].get("aliases", []))}), None)
+    if match:
+        name = match[1]
+    complete = (isinstance(overrides, dict) and
+                all(set(schema[group]) - set(overrides.get(group, {})) <=
+                    (set(schema[group]) - set(LEGACY_KEYS[group])) for group in ("modules", "parameters")))
+    if match is None and not complete:
         raise ValueError(f"Unknown detection preset: {preset}")
-    with (Path(__file__).parent / "presets" / f"{name}.json").open(encoding="utf-8") as stream:
-        config = json.load(stream)
-    # Older sidecars remain valid; these defaults reproduce their old behavior.
-    for key, value in {
-        'gap_recovery': True, 'position_hold': True, 'gap_interpolation': True,
-        'preserve_observed_boxes': False, 'conservative_assignment': False,
-        'overlap_id_reuse': True,
-    }.items():
-        config['modules'].setdefault(key, value)
-    config['parameters'].setdefault('ASSIGNMENT_AMBIGUITY_MARGIN', 0.20)
-    config['parameters'].setdefault('ADJACENT_RESIDUAL_FACTOR', 1.0)
+    config = copy.deepcopy(schema)
+    config["preset"] = name
+    # A saved snapshot must not inherit new same-name preset behavior.
+    if not complete:
+        for group in ("modules", "parameters"):
+            config[group].update(match[3].get(group, {}))
     if overrides is not None:
         if not isinstance(overrides, dict):
             raise ValueError("Config overrides must be a dict")
-        unknown = set(overrides) - set(config)
+        unknown = set(overrides) - (set(config) | {'display_name', 'aliases', 'default'})
         if unknown:
             raise ValueError(f"Unknown config fields: {sorted(unknown)}")
         if overrides.get("version", 1) != 1:
             raise ValueError("Unsupported detection config version")
-        if "preset" in overrides and _preset_name(overrides['preset']) != name:
+        if "preset" in overrides and _key(overrides['preset']) != _key(name) and not (match and _key(overrides['preset']) in {_key(match[0]), *map(_key, match[3].get('aliases', []))}):
             raise ValueError("Override preset does not match selected preset")
         for group in ("modules", "parameters"):
             values = overrides.get(group, {})
@@ -63,6 +96,8 @@ def load_config(preset="Default", overrides=None):
                 if not valid:
                     raise ValueError(f"Invalid {group}.{key}: {value!r}")
                 config[group][key] = list(value) if isinstance(value, tuple) else copy.deepcopy(value)
+    if not 0 <= config['parameters']['LOW_DET_CONF_THRESHOLD'] <= config['parameters']['MAIN_DET_CONF_THRESHOLD'] <= 1:
+        raise ValueError("Detection confidence thresholds must satisfy 0 <= low <= main <= 1")
     if config["parameters"]["STATIC_HISTORY_MIN_HITS"] < 2:
         raise ValueError("STATIC_HISTORY_MIN_HITS must be at least 2")
     if config["parameters"]["STATIC_RELINK_SIZE_RATIO"] < 1:

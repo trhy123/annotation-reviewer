@@ -90,6 +90,20 @@ class CachePipelineTests(unittest.TestCase):
         self.assertEqual(details, {})
         self.assertEqual(read_metadata(self.cache)["frame_count"], 12)
 
+    def test_yolo_inputs_reach_model_and_cache(self):
+        captured = []
+        original = SequenceModel.track
+        def track(model, source, **kwargs):
+            captured.append(kwargs)
+            return original(model, source, **kwargs)
+        with patch.object(SequenceModel, 'track', track):
+            self.run_capture(yolo_conf=.23, yolo_iou=.67, yolo_imgsz=960, yolo_max_det=750)
+        self.assertTrue(captured)
+        for call in captured:
+            self.assertEqual([call[k] for k in ('conf', 'iou', 'imgsz', 'max_det')], [.23, .67, 960, 750])
+        metadata = read_metadata(self.cache)
+        self.assertEqual([metadata['upstream_' + k] for k in ('conf', 'iou', 'imgsz', 'max_det')], [.23, .67, 960, 750])
+
     def test_stop_flushes_processed_prefix_for_repeated_replay(self):
         def progress(frame, total, rows, camera):
             if frame == 5:
