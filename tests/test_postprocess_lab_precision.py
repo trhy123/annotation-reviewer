@@ -63,6 +63,16 @@ class PrecisionTests(unittest.TestCase):
         self.assertFalse(self.a._association_allowed(sid, detection(), 5))
         self.assertTrue(self.a._association_allowed(sid, reserved, 5))
 
+    def test_missing_other_class_cannot_suppress_new_observation(self):
+        sid = self.a._new_track(detection(cls=1), self.frame, 1)
+        for f in (2, 3, 4):
+            self.a._update_track(sid, detection(cls=1), self.frame, f)
+        bee = detection(raw=20, cls=0, conf=.4)
+        self.assertFalse(self.a._is_cross_class_conflict_new_detection(bee, set(), 6))
+        # An actually present competing host still receives class protection.
+        self.a._update_track(sid, detection(cls=1), self.frame, 6)
+        self.assertTrue(self.a._is_cross_class_conflict_new_detection(bee, {sid}, 6))
+
     def test_hold_and_interpolation_are_independent_from_matching(self):
         frames = [[detection()] for _ in range(4)] + [[], []] + [[detection(raw=20)] for _ in range(4)]
         cfg = load_config('precision_first', {'modules': {'gap_recovery': True}})

@@ -689,6 +689,8 @@ class BeeBehaviorAnalyzer:
         dcls = int(det.get("cls", -1))
         dconf = float(det.get("conf", 0.0))
         for sid, mem in self.track_memory.items():
+            if self.modules['conservative_assignment'] and sid not in active_stable_ids:
+                continue  # Missing hosts cannot erase observations of another class.
             if not mem.get("confirmed", False):
                 continue
             if sid not in active_stable_ids and (frame_id - int(mem.get("last_frame", frame_id))) > int(self.parameters["DUPLICATE_RECENT_FRAMES"]):
