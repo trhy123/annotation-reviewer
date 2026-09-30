@@ -15524,7 +15524,7 @@ class MainWindow(QMainWindow):
                 ('conf', 'Confidence', .10, 0, 1, 3, .01),
                 ('iou', 'IoU', .45, 0, 1, 3, .01),
                 ('imgsz', 'Image size', 640, 32, 8192, 0, 32),
-                ('max_det', 'Max detections', 300, 1, 100000, 0, 1)]):
+                ('max_det', 'Max detections', 1000, 1, 100000, 0, 1)]):
             editor = QDoubleSpinBox() if decimals else QSpinBox()
             editor.setRange(low, high)
             editor.setSingleStep(step)
@@ -15543,19 +15543,19 @@ class MainWindow(QMainWindow):
         browse_out = QPushButton("...")
         browse_out.clicked.connect(self.choose_detection_output_dir)
         dl.addWidget(browse_out, 1, 6)
-        il.addWidget(QLabel("Device:"), 2, 0)
-        il.addWidget(self.detect_device_combo, 2, 1)
-        il.addWidget(self.detect_half_check, 2, 2, alignment=Qt.AlignRight)
-        il.addWidget(QLabel("Batch:"), 2, 3, alignment=Qt.AlignRight)
-        il.addWidget(self.detect_batch_size_spin, 2, 4)
-        il.addWidget(self.detect_show_frame_check, 2, 5, 1, 2, alignment=Qt.AlignCenter)
-        il.addWidget(QLabel("Pipeline:"), 3, 0)
-        il.addWidget(self.detect_pipeline_combo, 3, 1, 1, 2)
-        il.addWidget(QLabel("Batch wait s:"), 3, 3, alignment=Qt.AlignRight)
-        il.addWidget(self.detect_batch_wait_spin, 3, 4)
-        il.addWidget(QLabel("Workers:"), 3, 5, alignment=Qt.AlignRight)
-        il.addWidget(self.detect_predict_workers_spin, 3, 6)
-        il.setRowStretch(4, 1)
+        dl.addWidget(QLabel("Device:"), 2, 0)
+        dl.addWidget(self.detect_device_combo, 2, 1)
+        dl.addWidget(self.detect_half_check, 2, 2, alignment=Qt.AlignRight)
+        dl.addWidget(QLabel("Batch:"), 2, 3, alignment=Qt.AlignRight)
+        dl.addWidget(self.detect_batch_size_spin, 2, 4)
+        dl.addWidget(self.detect_show_frame_check, 2, 5, 1, 2, alignment=Qt.AlignCenter)
+        dl.addWidget(QLabel("Pipeline:"), 3, 0)
+        dl.addWidget(self.detect_pipeline_combo, 3, 1, 1, 2)
+        dl.addWidget(QLabel("Batch wait s:"), 3, 3, alignment=Qt.AlignRight)
+        dl.addWidget(self.detect_batch_wait_spin, 3, 4)
+        dl.addWidget(QLabel("Workers:"), 3, 5, alignment=Qt.AlignRight)
+        dl.addWidget(self.detect_predict_workers_spin, 3, 6)
+        dl.setRowStretch(4, 1)
         self.detection_ui = DetectionUIController(self, DetectionSettingsDialog)
         controller = self.detection_ui
         self.detect_mode_combo = mode_combo(self, str(self.settings.value("detection/mode", "raw-postprocess")))
