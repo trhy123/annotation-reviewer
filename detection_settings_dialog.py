@@ -7,7 +7,7 @@ import sqlite3
 from detection_artifacts import create_run_directory
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QEvent, Qt
+from PySide6.QtCore import QObject, QProcess, QEvent, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QScrollArea,
@@ -146,6 +146,12 @@ class DetectionUIController(QObject):
         self.replay_process = None
         self.dialog = None
         self.detail = ""
+        self.model_info = {}
+        self.model_info_process = None
+        self.model_info_timer = QTimer(self)
+        self.model_info_timer.setSingleShot(True)
+        self.model_info_timer.setInterval(400)
+        self.model_info_timer.timeout.connect(self.read_model_info)
         self.restore_config()
         from postprocess_lab_ui import PostprocessLabController
         self.lab = PostprocessLabController(self)
@@ -172,6 +178,59 @@ class DetectionUIController(QObject):
         if hasattr(self, 'lab') and (self.lab.b is None or self.lab.b.result.get('config') != config):
             self.lab.config_changed()
 
+    def schedule_model_info(self, *_):
+        self.model_info = {}
+        self.main.detect_training_btn.setEnabled(False)
+        self.main.detect_model_info_label.setText("Model family: — · Training imgsz: —")
+        self.model_info_timer.start()
+        self.sync_nms_ui()
+
+    def sync_nms_ui(self, *_):
+        choice = self.main.detect_yolo_nms.currentData()
+        inactive = choice == 'false' or (choice == 'auto' and self.model_info.get('end2end', False))
+        self.main.detect_yolo_iou.setEnabled(not inactive)
+
+    def read_model_info(self):
+        if self.model_info_process is not None:
+            self.model_info_process.kill()
+        path = Path(self.main.detect_model_edit.text().strip())
+        if not path.is_file():
+            return
+        request_path = str(path)
+        self.main.detect_model_info_label.setText("Reading model metadata…")
+        process = QProcess(self)
+        self.model_info_process = process
+        def done(*_):
+            if process is not self.model_info_process:
+                process.deleteLater()
+                return
+            self.model_info_process = None
+            payload = {}
+            for line in bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace').splitlines():
+                try:
+                    item = json.loads(line)
+                    if item.get('event') == 'model_info':
+                        payload = item
+                except (ValueError, AttributeError):
+                    pass
+            if self.main.detect_model_edit.text().strip() == request_path:
+                self.model_info = payload
+                error = payload.get('error')
+                self.main.detect_model_info_label.setText(
+                    "Model info unavailable" if error or not payload else
+                    f"Model family: {payload.get('family', 'Unknown')} · Training imgsz: {payload.get('training_imgsz') or 'Unknown'}")
+                self.main.detect_model_info_label.setToolTip(str(error or "Read from the selected checkpoint, not the renamed file."))
+                self.main.detect_training_btn.setEnabled(bool(payload) and not error)
+                self.sync_nms_ui()
+            process.deleteLater()
+        process.finished.connect(done)
+        def failed(_):
+            if process is self.model_info_process and self.main.detect_model_edit.text().strip() == request_path:
+                self.main.detect_model_info_label.setText("Model info unavailable")
+        process.errorOccurred.connect(failed)
+        program, prefix = self.main.detection_worker_command()
+        process.start(program, [*prefix, '--model-info', '--model', request_path])
+
     def bind_settings(self):
         fields = {
             "mode": "detect_mode_combo", "model_path": "detect_model_edit", "output_dir": "detect_output_edit",
@@ -180,12 +239,14 @@ class DetectionUIController(QObject):
             "batch_wait_s": "detect_batch_wait_spin", "predict_workers": "detect_predict_workers_spin",
             "yolo_conf": "detect_yolo_conf", "yolo_iou": "detect_yolo_iou",
             "yolo_imgsz": "detect_yolo_imgsz", "yolo_max_det": "detect_yolo_max_det",
+            "yolo_nms": "detect_yolo_nms", "yolo_augment": "detect_yolo_augment",
+            "yolo_agnostic_nms": "detect_yolo_agnostic_nms",
         }
         for key, name in fields.items():
             widget = getattr(self.main, name)
             if isinstance(widget, QComboBox):
                 signal = widget.currentIndexChanged
-                getter = widget.currentData if key == "mode" else widget.currentText
+                getter = widget.currentData if key in ("mode", "yolo_nms") else widget.currentText
             elif isinstance(widget, QCheckBox):
                 signal, getter = widget.toggled, widget.isChecked
             elif hasattr(widget, "valueChanged"):
@@ -404,6 +465,10 @@ class DetectionUIController(QObject):
             self.set_status("Stopping replay…")
 
     def close(self):
+        self.model_info_timer.stop()
+        if self.model_info_process is not None:
+            self.model_info_process.kill()
+            self.model_info_process.waitForFinished(1000)
         self.lab.close()
         if self.replay_process is not None:
             self.stop_replay()

@@ -25,7 +25,7 @@ def list_presets():
     result = []
     for path in sorted((Path(__file__).parent / "presets").glob("*.json")):
         value = json.loads(path.read_text(encoding="utf-8-sig"))
-        result.append((value.get("display_name", path.stem), value.get("preset", path.stem), path, value))
+        result.append((value["preset"], value["preset"], path, value))
     return sorted(result, key=lambda entry: (not bool(entry[3].get('default')), entry[0].casefold()))
 
 

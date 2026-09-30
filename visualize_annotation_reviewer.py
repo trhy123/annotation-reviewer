@@ -112,6 +112,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QProgressBar,
+    QPlainTextEdit,
     QPushButton,
     QProgressDialog,
     QScrollArea,
@@ -7204,6 +7205,49 @@ class BatchDetectionDialog(QDialog):
         self.refresh_table()
 
 
+class CompactDoubleSpinBox(QDoubleSpinBox):
+    def textFromValue(self, value):
+        return f"{value:.{self.decimals()}f}".rstrip('0').rstrip('.') if self.decimals() else str(int(value))
+
+
+class InferenceSizeSpinBox(QSpinBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setRange(32, 8192)
+        self.setSingleStep(32)
+        self.setKeyboardTracking(False)
+        self.editingFinished.connect(self.snap)
+
+    def snap(self):
+        from detection.model_info import rounded_imgsz
+        self.setValue(rounded_imgsz(self.value()))
+
+
+class ModelTrainingInfoDialog(QDialog):
+    def __init__(self, info, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Model training information")
+        self.resize(700, 560)
+        layout = QVBoxLayout(self)
+        lines = [f"Model family: {info.get('family', 'Unknown')}",
+                 f"Training imgsz: {info.get('training_imgsz', 'Unknown')}"]
+        if info.get('saved_date'):
+            lines.append("Checkpoint saved: " + str(info['saved_date']))
+        if info.get('checkpoint_epoch') is not None:
+            lines.append(f"Checkpoint epoch (zero-based): {info['checkpoint_epoch']}")
+        if info.get('logged_epoch') is not None:
+            lines.append(f"Training log last epoch: {info['logged_epoch']}")
+        if info.get('training_time'):
+            lines.append("Recorded training time: " + info['training_time'])
+        lines.extend(["", "Training parameters (may include inactive/export defaults):", json.dumps(info.get('train_args', {}), indent=2, ensure_ascii=False, default=str)])
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setPlainText("\n".join(lines))
+        layout.addWidget(text)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        layout.addWidget(close)
+
 class DetectionSettingsDialog(QDialog):
     """Draft-only edits; the player previews drafts, never the reviewed store."""
     def __init__(self, controller):
@@ -7223,14 +7267,14 @@ class DetectionSettingsDialog(QDialog):
         self.opening_result = (controller.result_path, controller.result_video)
         controller.draft_config = controller.effective_config()
         self.setWindowTitle("Postprocess settings")
-        self.resize(710, 650)
+        self.resize(880, 650)
         layout = QVBoxLayout(self)
         info = QLabel("Edits preview automatically. Apply saves settings; Cancel / × discards edits.\n"
                       "Local replay includes extra context; full replay is needed for final output.")
         info.setWordWrap(True)
         layout.addWidget(info)
         scope = QHBoxLayout()
-        self.before_spin, self.after_spin = QDoubleSpinBox(), QDoubleSpinBox()
+        self.before_spin, self.after_spin = CompactDoubleSpinBox(), CompactDoubleSpinBox()
         for title, spin, value in (("Before (s)", self.before_spin, self.lab.before_seconds),
                                    ("After (s)", self.after_spin, self.lab.after_seconds)):
             spin.setRange(0, 3600)
@@ -7267,21 +7311,27 @@ class DetectionSettingsDialog(QDialog):
         layout.addLayout(view_row)
         schemes = QHBoxLayout()
         self.scheme_combo = _QtQComboBox()
-        self.scheme_combo.setToolTip("Read-only comparison column. Choosing a scheme does not change the Current column.")
+        self.scheme_combo.setToolTip("Choose a preset or kept trial for the editable Reference column. Selection does not change Current; reference edits never overwrite its source.")
         self.scheme_combo.activated.connect(self.compare_scheme)
-        schemes.addWidget(QLabel("Scheme"))
+        schemes.addWidget(QLabel("Preset / Trial"))
         schemes.addWidget(self.scheme_combo, 1)
-        self.use_btn = QPushButton("Use scheme")
+        self.use_btn = QPushButton("Use reference")
         self.use_btn.setToolTip("Copy the scheme into the editable Current column; the kept trial is unchanged.")
         self.use_btn.clicked.connect(self.use_scheme)
         schemes.addWidget(self.use_btn)
         layout.addLayout(schemes)
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Parameter", "Current", "Scheme"])
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Parameter", "Current", "Reference", "Showing"])
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeaderItem(2).setToolTip('Editable reference copy. Yellow means different from Current. Use reference to preview it as Current.')
+        self.table.horizontalHeaderItem(3).setToolTip('Read-only parameters of the displayed result. Red means different from Current, including stale results while updating.')
         layout.addWidget(self.table, 1)
         self.info = QLabel()
         self.info.setWordWrap(True)
@@ -7337,6 +7387,7 @@ class DetectionSettingsDialog(QDialog):
     def populate(self, config):
         self.base_config = copy.deepcopy(config)
         self.editors = {}
+        self.reference_editors = {}
         self.table.setRowCount(0)
         for group in ('modules', 'parameters'):
             values = config[group]
@@ -7358,7 +7409,7 @@ class DetectionSettingsDialog(QDialog):
                     editor.setChecked(value)
                     signal = editor.toggled
                 elif isinstance(value, (int, float)):
-                    editor = QDoubleSpinBox()
+                    editor = CompactDoubleSpinBox()
                     editor.setDecimals(0 if key.endswith(('_FRAMES', '_HITS', '_COUNT', '_BINS', '_SUPPORT')) else 4)
                     editor.setRange(-1000000, 1000000)
                     editor.setValue(value)
@@ -7371,6 +7422,17 @@ class DetectionSettingsDialog(QDialog):
                 self.table.setCellWidget(row, 1, editor)
                 self.editors[(group, key)] = (editor, value, row)
                 signal.connect(self.persist_edits)
+                if isinstance(value, bool):
+                    reference = QCheckBox()
+                    reference.toggled.connect(lambda checked, g=group, k=key: self.edit_reference(g, k, checked))
+                else:
+                    reference = CompactDoubleSpinBox()
+                    reference.setDecimals(editor.decimals())
+                    reference.setRange(editor.minimum(), editor.maximum())
+                    reference.valueChanged.connect(lambda number, g=group, k=key: self.edit_reference(g, k, number))
+                reference.setToolTip('Temporary reference value only. Use reference copies it into Current for preview; the source preset/trial is unchanged.')
+                self.table.setCellWidget(row, 2, reference)
+                self.reference_editors[(group, key)] = reference
         protect_inputs(self.table)
         self.render_scheme()
 
@@ -7397,18 +7459,31 @@ class DetectionSettingsDialog(QDialog):
             self.render_scheme()
         except (ValueError, TypeError, KeyError) as exc:
             self.lab.cancel()
+            self.render_scheme()
             self.info.setText("Invalid draft: " + str(exc))
 
     def render_scheme(self):
+        reader = self.lab.selected_reader() if self.lab.enabled and self.lab.view not in ('Raw', 'Off') else None
+        showing = reader.result.get('config', {}) if reader else {}
         for (group, key), (_editor, _original, row) in self.editors.items():
             value = self.scheme.get(group, {}).get(key)
-            text = ("On" if value else "Off") if isinstance(value, bool) else str(value)
+            current = _editor.isChecked() if isinstance(_original, bool) else _editor.value()
+            reference = self.reference_editors[(group, key)]
+            reference.blockSignals(True)
+            reference.setChecked(bool(value)) if isinstance(value, bool) else reference.setValue(float(value or 0))
+            reference.blockSignals(False)
+            reference.setStyleSheet('background-color: #ffefaa;' if current != value else '')
+            actual = showing.get(group, {}).get(key)
+            text = ('√' if actual else '') if isinstance(actual, bool) else (format(actual, '.15g') if isinstance(actual, (int, float)) else '—')
             item = QTableWidgetItem(text)
-            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-            current = (self.controller.draft_config or self.base_config).get(group, {}).get(key)
-            if current != value:
-                item.setBackground(QColor(255, 239, 170))
-            self.table.setItem(row, 2, item)
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            if actual is not None and current != actual:
+                item.setBackground(QColor(255, 215, 215))
+            self.table.setItem(row, 3, item)
+
+    def edit_reference(self, group, key, value):
+        self.scheme[group][key] = value
+        self.render_scheme()
 
     def rebuild_schemes(self):
         old = self.scheme_combo.currentData()
@@ -7435,6 +7510,12 @@ class DetectionSettingsDialog(QDialog):
         self.render_scheme()
 
     def use_scheme(self):
+        from detection_config import load_config
+        try:
+            self.scheme = load_config(overrides=self.scheme)
+        except ValueError as exc:
+            QMessageBox.warning(self, 'Invalid reference', str(exc))
+            return
         self.controller.draft_config = copy.deepcopy(self.scheme)
         self.populate(self.scheme)
         self.persist_edits()
@@ -7500,6 +7581,7 @@ class DetectionSettingsDialog(QDialog):
         self.update_btn.setEnabled(bool(self.controller.raw_cache))
         self.load_btn.setEnabled(self.controller.result_path is not None)
         self.info.setText(f"Anchor {self.lab.anchor_frame} · Frames {self.lab.start}–{self.lab.end} · " + self.lab.status)
+        self.render_scheme()
 
     def use_settings(self):
         try:
@@ -15517,27 +15599,61 @@ class MainWindow(QMainWindow):
         self.detect_progress.setRange(0, 100)
         self.detect_status_label = QLabel("No detection running")
         il.addWidget(QLabel("Model:"), 0, 0)
-        il.addWidget(self.detect_model_edit, 0, 1, 1, 5)
-        il.addWidget(self.detect_model_browse_btn, 0, 6)
-        yolo_row = QGridLayout()
-        for column, (key, label, default, low, high, decimals, step) in enumerate([
-                ('conf', 'Confidence', .10, 0, 1, 3, .01),
-                ('iou', 'IoU', .45, 0, 1, 3, .01),
-                ('imgsz', 'Image size', 640, 32, 8192, 0, 32),
-                ('max_det', 'Max detections', 1000, 1, 100000, 0, 1)]):
-            editor = QDoubleSpinBox() if decimals else QSpinBox()
-            editor.setRange(low, high)
-            editor.setSingleStep(step)
-            if decimals:
-                editor.setDecimals(decimals)
-            editor.setValue(float(self.settings.value('detection/yolo_' + key, default)) if decimals
-                            else int(self.settings.value('detection/yolo_' + key, default)))
-            editor.setToolTip('Upstream YOLO parameter. Requires new inference; does not change an existing raw cache.'
-                              + (' Use a multiple of 32.' if key == 'imgsz' else ''))
-            setattr(self, 'detect_yolo_' + key, editor)
-            yolo_row.addWidget(QLabel(label + ':'), column // 2, (column % 2) * 2)
-            yolo_row.addWidget(editor, column // 2, (column % 2) * 2 + 1)
-        il.addLayout(yolo_row, 1, 0, 1, 7)
+        il.addWidget(self.detect_model_edit, 0, 1, 1, 6)
+        il.addWidget(self.detect_model_browse_btn, 0, 7)
+        self.detect_model_info_label = QLabel("Model family: — · Training imgsz: —")
+        self.detect_model_info_label.setToolTip("Read from the selected trusted checkpoint; unknown fields are not guessed from its filename.")
+        self.detect_training_btn = QPushButton("Training info")
+        self.detect_training_btn.setEnabled(False)
+        il.addWidget(self.detect_model_info_label, 1, 0, 1, 6)
+        il.addWidget(self.detect_training_btn, 1, 6, 1, 2)
+        self.detect_yolo_conf = CompactDoubleSpinBox()
+        self.detect_yolo_conf.setRange(0, 1)
+        self.detect_yolo_conf.setDecimals(4)
+        self.detect_yolo_conf.setSingleStep(.01)
+        self.detect_yolo_conf.setValue(float(self.settings.value('detection/yolo_conf', .10)))
+        self.detect_yolo_conf.setToolTip("One upstream YOLO confidence floor. Lower values retain more candidates. Postprocess main/low thresholds are separate; this is not a supplementary-review threshold.")
+        self.detect_yolo_iou = CompactDoubleSpinBox()
+        self.detect_yolo_iou.setRange(0, 1)
+        self.detect_yolo_iou.setDecimals(4)
+        self.detect_yolo_iou.setSingleStep(.01)
+        self.detect_yolo_iou.setValue(float(self.settings.value('detection/yolo_iou', .45)))
+        self.detect_yolo_iou.setToolTip("IoU for ordinary bbox NMS. Inactive with native NMS-free inference; unrelated to postprocess association IoU.")
+        self.detect_yolo_imgsz = InferenceSizeSpinBox()
+        self.detect_yolo_imgsz.setValue(int(self.settings.value('detection/yolo_imgsz', 640)))
+        self.detect_yolo_imgsz.snap()
+        self.detect_yolo_imgsz.setToolTip("Inference size, rounded to the nearest multiple of 32 (ties round up). rect=True is fixed. A model with a larger stride may pad further.")
+        self.detect_yolo_max_det = QSpinBox()
+        self.detect_yolo_max_det.setRange(1, 100000)
+        self.detect_yolo_max_det.setValue(int(self.settings.value('detection/yolo_max_det', 1000)))
+        self.detect_yolo_max_det.setToolTip("Maximum upstream detections per frame; requires new inference.")
+        self.detect_yolo_nms = QComboBox()
+        self.detect_yolo_nms.addItem("Auto (None)", "auto")
+        self.detect_yolo_nms.addItem("True", "true")
+        self.detect_yolo_nms.addItem("False", "false")
+        self.detect_yolo_nms.setCurrentIndex(max(0, self.detect_yolo_nms.findData(str(self.settings.value('detection/yolo_nms', 'auto')))))
+        self.detect_yolo_nms.setToolTip("Auto preserves the model default. False requires a native NMS-free head; older Ultralytics versions use end2end internally. This is not export-time NMS.")
+        self.detect_yolo_augment = QCheckBox()
+        self.detect_yolo_augment.setChecked(str(self.settings.value('detection/yolo_augment', 'false')).lower() in ('true', '1'))
+        self.detect_yolo_augment.setToolTip("Test-time augmentation. Slower; support depends on the model/head. Requires new inference.")
+        self.detect_yolo_agnostic_nms = QCheckBox()
+        self.detect_yolo_agnostic_nms.setChecked(str(self.settings.value('detection/yolo_agnostic_nms', 'false')).lower() in ('true', '1'))
+        self.detect_yolo_agnostic_nms.setToolTip("Class-agnostic suppression with ordinary NMS. In supported end-to-end heads this instead controls class-agnostic output selection; it does not enable IoU NMS.")
+        il.addWidget(QLabel("Confidence:"), 2, 0)
+        il.addWidget(self.detect_yolo_conf, 2, 1)
+        il.addWidget(QLabel("IoU:"), 2, 2)
+        il.addWidget(self.detect_yolo_iou, 2, 3)
+        il.addWidget(QLabel("Image size:"), 2, 4)
+        il.addWidget(self.detect_yolo_imgsz, 2, 5)
+        il.addWidget(QLabel("Augment:"), 2, 6)
+        il.addWidget(self.detect_yolo_augment, 2, 7)
+        il.addWidget(QLabel("Max det:"), 3, 0)
+        il.addWidget(self.detect_yolo_max_det, 3, 1)
+        il.addWidget(QLabel("NMS:"), 3, 2)
+        il.addWidget(self.detect_yolo_nms, 3, 3)
+        il.addWidget(QLabel("Agnostic NMS:"), 3, 4)
+        il.addWidget(self.detect_yolo_agnostic_nms, 3, 5)
+        il.setRowStretch(4, 1)
         dl.addWidget(QLabel("CSV export:"), 1, 0)
         dl.addWidget(self.detect_output_edit, 1, 1, 1, 5)
         browse_out = QPushButton("...")
@@ -15581,7 +15697,12 @@ class MainWindow(QMainWindow):
         dl.addWidget(controller.load_btn, 5, 6)
         dl.addWidget(self.detect_status_label, 6, 0, 1, 7)
         configure_status_area(self, dl)
+        self.detect_training_btn.clicked.connect(lambda: ModelTrainingInfoDialog(controller.model_info, self).exec())
+        self.detect_model_edit.textChanged.connect(controller.schedule_model_info)
+        self.detect_yolo_nms.currentIndexChanged.connect(controller.sync_nms_ui)
         controller.bind_settings()
+        controller.schedule_model_info()
+        controller.sync_nms_ui()
         protect_inputs(panel)
         controller.show_cache({})
         self.detect_model_edit.setToolTip("Upstream model: changing this requires a new raw inference run.")
@@ -38595,6 +38716,9 @@ class MainWindow(QMainWindow):
             "--yolo-iou", str(self.detect_yolo_iou.value()),
             "--yolo-imgsz", str(self.detect_yolo_imgsz.value()),
             "--yolo-max-det", str(self.detect_yolo_max_det.value()),
+            "--yolo-nms", str(self.detect_yolo_nms.currentData()),
+            *(['--yolo-augment'] if self.detect_yolo_augment.isChecked() else []),
+            *(['--yolo-agnostic-nms'] if self.detect_yolo_agnostic_nms.isChecked() else []),
             "--decode-backend",
             str(self.settings.value("detection/decode_backend", "ffmpeg")),
             "--ffmpeg-path",

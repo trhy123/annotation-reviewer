@@ -52,7 +52,7 @@ class SettingsRedesignTests(unittest.TestCase):
         dialog.scheme_combo.setCurrentIndex(1)
         dialog.compare_scheme()
         self.assertEqual(dialog.effective_config(), before)
-        self.assertEqual(dialog.table.columnCount(), 3)
+        self.assertEqual(dialog.table.columnCount(), 4)
         dialog.use_scheme()
         self.assertEqual(dialog.effective_config(), dialog.scheme)
         dialog.use_settings()
@@ -63,6 +63,45 @@ class SettingsRedesignTests(unittest.TestCase):
         for key, value in [('conf', .23), ('iou', .67), ('imgsz', 960), ('max_det', 750)]:
             getattr(self.main, 'detect_yolo_' + key).setValue(value)
             self.assertEqual(float(self.main.settings.value('detection/yolo_' + key)), value)
+
+    def test_showing_and_reference_compare_to_current_independently(self):
+        dialog = ui.DetectionSettingsDialog(self.controller)
+        self.controller.lab.enabled = True
+        self.controller.lab.view = 'B'
+        showing = copy.deepcopy(dialog.effective_config())
+        showing['parameters']['MAX_INTERP_SECONDS'] = .7
+        self.controller.lab.b = Mock(result={'config': showing})
+        row = dialog.editors['parameters', 'MAX_INTERP_SECONDS'][2]
+        dialog.reference_editors['parameters', 'MAX_INTERP_SECONDS'].setValue(.8)
+        dialog.render_scheme()
+        self.assertEqual(dialog.table.item(row, 3).text(), '0.7')
+        self.assertEqual(dialog.table.item(row, 3).background().color().getRgb()[:3], (255, 215, 215))
+        self.assertIn('#ffefaa', dialog.reference_editors['parameters', 'MAX_INTERP_SECONDS'].styleSheet())
+        self.assertNotEqual(dialog.effective_config()['parameters']['MAX_INTERP_SECONDS'], .8)
+        dialog.editors['parameters', 'MAX_INTERP_SECONDS'][0].setValue(.7)
+        self.assertNotEqual(dialog.table.item(row, 3).background().color().getRgb()[:3], (255, 215, 215))
+        dialog.close()
+
+    def test_nms_auto_and_explicit_false_disable_iou_without_changing_value(self):
+        old = self.main.detect_yolo_iou.value()
+        self.controller.model_info = {'end2end': True}
+        self.controller.sync_nms_ui()
+        self.assertFalse(self.main.detect_yolo_iou.isEnabled())
+        self.main.detect_yolo_nms.setCurrentIndex(1)
+        self.assertTrue(self.main.detect_yolo_iou.isEnabled())
+        self.main.detect_yolo_nms.setCurrentIndex(2)
+        self.assertFalse(self.main.detect_yolo_iou.isEnabled())
+        self.assertEqual(self.main.detect_yolo_iou.value(), old)
+
+    def test_compact_numbers_and_size_rounding(self):
+        self.main.detect_yolo_conf.setValue(.25)
+        self.assertEqual(self.main.detect_yolo_conf.text(), '0.25')
+        self.main.detect_yolo_imgsz.setValue(1921)
+        self.main.detect_yolo_imgsz.snap()
+        self.assertEqual(self.main.detect_yolo_imgsz.value(), 1920)
+        dialog = ui.DetectionSettingsDialog(self.controller)
+        self.assertEqual(dialog.before_spin.text(), '30')
+        dialog.close()
 
     def test_top_notice_is_one_line_and_cancel_clears_it(self):
         self.main.loading_label = QLabel(self.main)

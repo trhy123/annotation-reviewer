@@ -199,7 +199,7 @@ class DetectionUITests(unittest.TestCase):
         self.assertNotIn("Revised", dialog.scheme_combo.toolTip())
         dialog.scheme_combo.setCurrentIndex(1)
         self.assertIn("does not change", dialog.scheme_combo.toolTip())
-        self.assertEqual(load_config("Default")["preset"], "Default")
+        self.assertEqual(load_config("Default")["preset"], "General")
         with self.assertRaises(ValueError):
             load_config("legacy")
         for widget in dialog.findChildren(QWidget):

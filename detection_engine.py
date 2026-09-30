@@ -3033,6 +3033,9 @@ class BeeBehaviorAnalyzer:
         yolo_iou=IOU_THRESHOLD,
         yolo_imgsz=640,
         yolo_max_det=300,
+        yolo_augment=False,
+        yolo_nms=None,
+        yolo_agnostic_nms=False,
         decode_backend="opencv",
         ffmpeg_path="ffmpeg",
         ffprobe_path="ffprobe",
@@ -3061,6 +3064,8 @@ class BeeBehaviorAnalyzer:
             self.model.predictor = None
         except Exception:
             pass
+        from detection.model_info import prediction_options
+        upstream_options = prediction_options(self.model, yolo_nms, yolo_augment, yolo_agnostic_nms) if replay_cache is None and replay_source is None else {}
         video_name = os.path.splitext(os.path.basename(video_path))[0]
         if scale_value is None:
             scale = self.scale_dict.get(video_name, 1.0)
@@ -3118,6 +3123,9 @@ class BeeBehaviorAnalyzer:
                 "tracker": TRACKER_TYPE, "upstream_conf": float(yolo_conf),
                 "upstream_iou": float(yolo_iou), "upstream_imgsz": int(yolo_imgsz),
                 "upstream_max_det": int(yolo_max_det), "pipeline": str(yolo_pipeline),
+                "upstream_augment": bool(yolo_augment), "upstream_nms": yolo_nms,
+                "upstream_agnostic_nms": bool(yolo_agnostic_nms), "upstream_rect": True,
+                "upstream_prediction_options": dict(upstream_options),
                 "device": str(device), "half": bool(half),
                 "batch_size": int(yolo_batch_size), "predict_workers": int(yolo_predict_workers),
                 "decode_backend": str(decode_backend), "ffmpeg_path": str(ffmpeg_path),
@@ -3215,6 +3223,7 @@ class BeeBehaviorAnalyzer:
                 "iou": float(yolo_iou),
                 "imgsz": int(yolo_imgsz),
                 "max_det": int(yolo_max_det),
+                **upstream_options,
                 "verbose": False,
             }
             if device is not None and str(device).strip():
@@ -3226,6 +3235,7 @@ class BeeBehaviorAnalyzer:
                 "iou": float(yolo_iou),
                 "imgsz": int(yolo_imgsz),
                 "max_det": int(yolo_max_det),
+                **upstream_options,
                 "verbose": False,
             }
             if device is not None and str(device).strip():

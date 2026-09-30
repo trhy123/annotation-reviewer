@@ -214,7 +214,7 @@ def collect_provenance(model: Path | None) -> dict[str, Any]:
                 digest.update(chunk)
         model_info.update(sha256=digest.hexdigest(), size_bytes=model.stat().st_size)
     sources = {}
-    for name in ("detection_worker.py", "detection_engine.py", "raw_detection_cache.py", "detection_config.py", "postprocess_schema.json", "postprocess_lab.py", "video_frame_reader.py"):
+    for name in ("detection_worker.py", "detection_engine.py", "raw_detection_cache.py", "detection_config.py", "postprocess_schema.json", "detection/model_info.py", "postprocess_lab.py", "video_frame_reader.py"):
         source = PROJECT_DIR / name
         if source.is_file():
             sources[name] = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -249,7 +249,8 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     )
     settings = {name: getattr(args, name) for name in settings_names}
     settings.update({key: getattr(args, key, value) for key, value in
-        (("yolo_conf", .10), ("yolo_iou", .45), ("yolo_imgsz", 640), ("yolo_max_det", 300))})
+        (("yolo_conf", .10), ("yolo_iou", .45), ("yolo_imgsz", 640), ("yolo_max_det", 300),
+         ("yolo_augment", False), ("yolo_nms", "auto"), ("yolo_agnostic_nms", False))})
     if replay:
         recorded = source_metadata.get("worker_settings", {})
         for name in settings:
@@ -451,6 +452,8 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
             yolo_pipeline=str(settings["pipeline"]),
             yolo_conf=float(settings["yolo_conf"]), yolo_iou=float(settings["yolo_iou"]),
             yolo_imgsz=int(settings["yolo_imgsz"]), yolo_max_det=int(settings["yolo_max_det"]),
+            yolo_augment=bool(settings["yolo_augment"]), yolo_agnostic_nms=bool(settings["yolo_agnostic_nms"]),
+            yolo_nms={"auto": None, "true": True, "false": False}[str(settings["yolo_nms"]).lower()],
             decode_backend=str(settings["decode_backend"]),
             ffmpeg_path=str(settings["ffmpeg_path"]),
             ffprobe_path=str(settings["ffprobe_path"]),
@@ -519,6 +522,10 @@ def main() -> int:
     except Exception:
         pass
     parser = argparse.ArgumentParser()
+    parser.add_argument("--model-info", action="store_true")
+    parser.add_argument("--yolo-augment", action="store_true")
+    parser.add_argument("--yolo-agnostic-nms", action="store_true")
+    parser.add_argument("--yolo-nms", choices=["auto", "true", "false"], default="auto")
     parser.add_argument("--probe-device", action="store_true", help="Report worker device availability as JSON and exit.")
     parser.add_argument("--roi-server", action="store_true", help="Keep one model loaded for Track ROI requests on stdin.")
     parser.add_argument("--video", type=Path)
@@ -559,6 +566,14 @@ def main() -> int:
     parser.add_argument("--emit-progress-rows", action="store_true")
     args = parser.parse_args()
 
+    if args.model_info:
+        try:
+            from detection.model_info import read_model_metadata
+            emit("model_info", **read_model_metadata(args.model))
+            return 0
+        except Exception as exc:
+            emit("model_info", error=str(exc))
+            return 2
     if args.probe_device:
         payload = device_probe_payload(args.device)
         emit("device_probe", **payload)

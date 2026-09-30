@@ -6,8 +6,8 @@
 
 Detection 分成两个子选项卡：
 
-- **Control**：输出目录、模式、Settings、Batch、Choose raw、Start/Pause/Stop、Load 和进度。
-- **Inference**：模型、YOLO 参数、设备、half、批大小、管线、等待时间、Workers 和 Follow progress。
+- **Control**：输出目录、模式、Settings、Batch、Choose raw、Start/Pause/Stop、Load、进度，以及设备、half、批大小、管线、等待时间、Workers 和 Follow progress。
+- **Inference**：只放模型信息和 YOLO 参数。Model 下方显示模型家族、训练尺寸及 Training info 按钮。读取在独立进程中完成，不进行推理。只加载可信的 .pt 文件；其他格式或不存在的元数据会显示不可用，不编造。
 
 新增输入框禁止滚轮改值，悬停可看英文说明。界面设置保存到项目沿用的 settings.ini。运行中的任务不热切换参数。
 
@@ -19,7 +19,13 @@ Detection 分成两个子选项卡：
 - **IoU**：YOLO 上游 NMS 阈值，不是后处理的匹配 IoU 阈值。
 - **Image size**：推理尺寸，使用 32 的倍数。
 - **Max detections**：每帧上游输出数量上限。密集画面需自行确认是否足够。
+- **Augment**：测试时增强，默认 False；支持情况依赖模型，可能更慢。
+- **NMS**：Auto (None) 保留模型默认；True 使用普通 NMS；False 使用原生无 NMS 检测头，需要模型支持。无 NMS 模式下 IoU 灰显。旧版 Ultralytics 内部通过 end2end 转换，不能把其仅供导出的 nms 参数当作推理开关。
+- **Agnostic NMS**：默认 False；普通 NMS 中表示跨类别抑制，支持的端到端检测头中对应跨类别输出选择。
+- **rect=True** 固定。Image size 在编辑完成时近似到最近的 32 倍数，中点向上；特殊模型若步长更大仍可能由后端进一步补齐。
 - 模型、推理管线及设备等同属上游设置。
+
+Training info 展示权重保存日期、有效的 checkpoint epoch、训练日志最后 epoch、可读取的累计耗时和训练参数。checkpoint epoch 可能被清理；训练日志可能比 best 权重训练得更晚，二者不会混称。耗时按日志的累计秒数字段计算，不能读取则不显示；不以训练 epoch 设定值虚构已完成训练时长。
 
 已有 raw 缓存不会因为修改这些值而改变。回放恢复缓存记录的上游信息，不调用 YOLO。新参数会写入新 raw 的元数据。
 
@@ -57,18 +63,21 @@ Follow progress 用于跟随识别帧。识别中的框是临时结果；最终 
 
 ## 5. 表格与暂存方案
 
-表格三列分别是：
+表格四列分别是：
 
 - **Parameter**：参数项目，悬停看作用。
 - **Current**：当前草稿，可编辑；自动预览使用这一列。
-- **Scheme**：只读参考值；与 Current 不同的值用浅黄色标出。
+- **Reference**：可编辑的参考副本；与 Current 不同的值用浅黄色标出，不改写其来源文件或 Trial。
+- **Showing**：画面正在使用的结果配置，只读；与 Current 不同的值标浅红。计算中保留旧画面时，此列仍显示旧结果参数。Raw / Off 没有后处理配置，显示破折号。
 
-Scheme 下拉框可以选择预设文件或暂存 Trial。**选择 Scheme 不修改 Current**；点击 **Use scheme** 才复制到 Current 并更新预览。完整配置中未在表格暴露的参数会保留，不会因编辑几个可见参数而丢失。
+布尔只读值使用 √ / 空白。数字去掉多余末尾零；表格不显示选中单元格的强调边。
+
+Preset / Trial 下拉框可选择预设文件或暂存 Trial，复制到 Reference。**选择来源、编辑 Reference 都不修改 Current**；点击 **Use reference** 才复制到 Current 并更新预览。选择另一个来源会重置 Reference 临时副本；想保留一组效果，先 Use reference 完成预览，再 Keep trial。完整配置中未在表格暴露的参数会保留，不会因编辑几个可见参数而丢失。
 
 **View** 控制播放器看什么：
 
 - **Current**：最近完成的当前试验结果；计算中可能是上一版。
-- **Trial 1…5**：点击 Keep trial 保存的结果和参数。切换 Trial 同时在 Scheme 列展示它的参数，但不覆盖 Current。
+- **Trial 1…5**：点击 Keep trial 保存的结果和参数。切换 Trial 同时在 Reference 列展示它的参数，但不覆盖 Current。
 - **Raw**：上游框和 raw ID，不是后处理稳定 ID。
 - **Off**：关闭试验图层，返回原审阅图层；不卸载 raw。
 
@@ -125,12 +134,12 @@ DORMANT_STATIC_SECONDS、HORNET_IDENTITY_MEMORY_SECONDS 控制记忆多久；MAX
 
 ## 9. 两个预设与旧配置
 
-- **Default.json / General**：通用基础关联，关闭墙面物种规则和补位置类操作，不假设目标都属于蜜蜂/胡蜂；类别名称来自模型或 raw 元数据。
+- **General.json / General**：通用基础关联，关闭墙面物种规则和补位置类操作，不假设目标都属于蜜蜂/胡蜂；类别名称来自模型或 raw 元数据。
 - **bee_hornet_revised.json / Bee / Hornet wall**：保留墙面场景原有类别保护及恢复规则，保持观测坐标，释放旧归属并增加独立保护；保留短位置 hold，默认不做恢复后的回填插值。
 
 这些是可试验的起点，不是所有视频的最优参数保证。未新增第三个默认“精度优先”预设。
 
-程序从 presets 文件夹读取名称、显示名和默认标志。已保存的完整旧参数快照按其记录值恢复，不会因为同名预设文件更新而悄悄改算法。**要采用本次整理后的预设，选择 Scheme 中的文件预设，再点 Use scheme 和 Apply / Close。**
+程序从 presets 文件夹读取 JSON 的 preset 字段作为名称，并读取默认标志；不在代码里规定场景名。旧 Default 标识由文件内兼容别名识别。已保存的完整旧参数快照按其记录值恢复，不会因为同名预设文件更新而悄悄改算法。**要采用本次整理后的预设，选择 Preset / Trial 中的文件预设，再点 Use reference 和 Apply / Close。**
 
 setting.ini 保存的是参数和选择，不是 Python 算法。此版未开放加载任意 Python 预设代码。
 
