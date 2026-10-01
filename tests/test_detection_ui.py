@@ -198,7 +198,9 @@ class DetectionUITests(unittest.TestCase):
         self.assertEqual(dialog.scheme_combo.itemText(0), "General")
         self.assertNotIn("Revised", dialog.scheme_combo.toolTip())
         dialog.scheme_combo.setCurrentIndex(1)
-        self.assertIn("does not change", dialog.scheme_combo.toolTip())
+        from PySide6.QtWidgets import QLabel
+        label = next(label for label in dialog.findChildren(QLabel) if label.text() == 'Preset / Trial')
+        self.assertIn("does not change", label.toolTip())
         self.assertEqual(load_config("Default")["preset"], "General")
         with self.assertRaises(ValueError):
             load_config("legacy")

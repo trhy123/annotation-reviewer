@@ -64,6 +64,42 @@ class SettingsRedesignTests(unittest.TestCase):
             getattr(self.main, 'detect_yolo_' + key).setValue(value)
             self.assertEqual(float(self.main.settings.value('detection/yolo_' + key)), value)
 
+    def test_dual_confidence_controls_apply_cancel_and_thresholds(self):
+        old = self.controller.effective_config()
+        dialog = ui.DetectionSettingsDialog(self.controller)
+        self.assertFalse(self.main.detect_main_conf.isEnabled())
+        dialog.editors['modules', 'dual_confidence'][0].setChecked(True)
+        self.assertTrue(self.main.detect_main_conf.isEnabled())
+        dialog.reject()
+        self.assertEqual(self.controller.effective_config(), old)
+        self.assertFalse(self.main.detect_main_conf.isEnabled())
+        dialog = ui.DetectionSettingsDialog(self.controller)
+        dialog.editors['modules', 'dual_confidence'][0].setChecked(True)
+        dialog.use_settings()
+        self.assertTrue(self.controller.effective_config()['modules']['dual_confidence'])
+        self.main.detect_yolo_conf.setValue(.18)
+        self.main.detect_main_conf.setValue(.4)
+        cfg = self.controller.effective_config()
+        self.assertEqual(cfg['parameters']['LOW_DET_CONF_THRESHOLD'], .18)
+        self.assertEqual(cfg['parameters']['MAIN_DET_CONF_THRESHOLD'], .4)
+        self.assertEqual(cfg['confidence_policy'], 'dual_stream_v1')
+
+    def test_hover_values_and_preset_explanations(self):
+        from detection.detection_settings_dialog import update_value_tip
+        dialog = ui.DetectionSettingsDialog(self.controller)
+        editor, _, row = dialog.editors['modules', 'dual_confidence']
+        self.assertIn('confirmed', dialog.table.item(row, 0).toolTip())
+        editor.setChecked(True)
+        update_value_tip(editor)
+        self.assertEqual(editor.toolTip(), 'True')
+        self.main.detect_yolo_conf.setValue(.12)
+        update_value_tip(self.main.detect_yolo_conf)
+        self.assertEqual(self.main.detect_yolo_conf.toolTip(), '0.12')
+        labels = self.main.panel.findChildren(QLabel)
+        self.assertTrue(any(label.text() == 'Conf floor:' and 'retain' in label.toolTip().lower() for label in labels))
+        self.assertTrue(any(label.text() == 'Preview range:' for label in dialog.findChildren(QLabel)))
+        dialog.reject()
+
     def test_reference_checkbox_highlight_is_on_container_only(self):
         dialog = ui.DetectionSettingsDialog(self.controller)
         key = ('modules', 'position_hold')

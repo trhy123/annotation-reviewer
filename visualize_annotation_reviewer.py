@@ -71,8 +71,8 @@ def install_native_stderr_filter() -> None:
 install_native_stderr_filter()
 
 import cv2
-from detection_settings_dialog import (DetectionUIController, install_batch_controls, add_batch_caches, prepare_batch,
-    MAIN_PARAMETERS, SETTING_TIPS, mode_combo, protect_inputs, configure_status_area)
+from detection.detection_settings_dialog import (DetectionUIController, install_batch_controls, add_batch_caches, prepare_batch,
+    MAIN_PARAMETERS, mode_combo, protect_inputs, configure_status_area, input_label)
 from PySide6.QtWidgets import QSpinBox, QDoubleSpinBox
 from PySide6.QtWidgets import QStackedWidget
 from video_frame_reader import OrdinalVideoCapture
@@ -7256,7 +7256,7 @@ class DetectionSettingsDialog(QDialog):
     """Draft-only edits; the player previews drafts, never the reviewed store."""
     def __init__(self, controller):
         super().__init__(controller.main)
-        from detection_config import list_presets
+        from detection.detection_config import list_presets
         self.controller = controller
         self.lab = controller.lab
         self._finished = False
@@ -7269,6 +7269,8 @@ class DetectionSettingsDialog(QDialog):
         self.opening_lab_settings = {key: controller.main.settings.value(key) for key in
                                      controller.main.settings.allKeys() if key.startswith('detection/lab/')}
         self.opening_result = (controller.result_path, controller.result_video)
+        self.opening_conf_floor = controller.main.settings.value('detection/yolo_conf', None)
+        self.opening_conf_value = controller.main.detect_yolo_conf.value()
         controller.draft_config = controller.effective_config()
         self.setWindowTitle("Postprocess settings")
         self.resize(880, 650)
@@ -7279,20 +7281,28 @@ class DetectionSettingsDialog(QDialog):
         layout.addWidget(info)
         scope = QHBoxLayout()
         self.before_spin, self.after_spin = CompactDoubleSpinBox(), CompactDoubleSpinBox()
-        for title, spin, value in (("Before (s)", self.before_spin, self.lab.before_seconds),
-                                   ("After (s)", self.after_spin, self.lab.after_seconds)):
-            spin.setRange(0, 3600)
-            spin.setDecimals(1)
-            spin.setValue(value)
-            spin.setToolTip("Visible seconds around the fixed anchor frame. Extra tracking context is computed automatically.")
-            scope.addWidget(QLabel(title))
-            scope.addWidget(spin)
-            spin.valueChanged.connect(self.interval_changed)
+        preview_label = QLabel('Preview range:')
+        preview_label.setToolTip('Visible interval around the fixed anchor. Extra tracking context is computed automatically; full replay is needed for final results.')
+        self.before_spin.setRange(0, 3600)
+        self.before_spin.setDecimals(1)
+        self.before_spin.setValue(self.lab.before_seconds)
+        self.before_spin.setToolTip('Visible seconds before the anchor frame.')
+        self.before_spin.valueChanged.connect(self.interval_changed)
+        self.after_spin.setRange(0, 3600)
+        self.after_spin.setDecimals(1)
+        self.after_spin.setValue(self.lab.after_seconds)
+        self.after_spin.setToolTip('Visible seconds after the anchor frame.')
+        self.after_spin.valueChanged.connect(self.interval_changed)
+        scope.addWidget(preview_label)
+        scope.addWidget(input_label('Before (s)', self.before_spin))
+        scope.addWidget(self.before_spin)
+        scope.addWidget(input_label('After (s)', self.after_spin))
+        scope.addWidget(self.after_spin)
         self.anchor_btn = QPushButton("Center here")
         self.anchor_btn.setToolTip("Move the preview anchor to the current player frame.")
         self.anchor_btn.clicked.connect(self.center_here)
         scope.addWidget(self.anchor_btn)
-        self.loop_check = QCheckBox("Loop")
+        self.loop_check = QCheckBox()
         self.loop_check.setChecked(self.lab.loop)
         self.loop_check.setToolTip("Loop the selected preview range in the existing player.")
         self.loop_check.toggled.connect(lambda value: setattr(self.lab, 'loop', value))
@@ -7301,12 +7311,13 @@ class DetectionSettingsDialog(QDialog):
         self.view_combo = _QtQComboBox()
         self.view_combo.setToolTip("Current draft, a kept trial, raw detections, or reviewed annotations (Off).")
         self.view_combo.activated.connect(self.select_view)
-        view_row.addWidget(QLabel("View"))
+        view_row.addWidget(input_label("View", self.view_combo))
         view_row.addWidget(self.view_combo, 1)
         self.keep_btn = QPushButton("Keep trial")
         self.keep_btn.setToolTip("Keep the completed current result and its settings; up to five trials per video.")
         self.keep_btn.clicked.connect(self.lab.keep_trial)
         view_row.addWidget(self.keep_btn)
+        view_row.addWidget(input_label('Loop', self.loop_check))
         view_row.addWidget(self.loop_check)
         self.update_btn = QPushButton("Update")
         self.update_btn.setToolTip("Replay the current draft now. Does not run YOLO or load annotations.")
@@ -7317,7 +7328,7 @@ class DetectionSettingsDialog(QDialog):
         self.scheme_combo = _QtQComboBox()
         self.scheme_combo.setToolTip("Choose a preset or kept trial for the editable Reference column. Selection does not change Current; reference edits never overwrite its source.")
         self.scheme_combo.activated.connect(self.compare_scheme)
-        schemes.addWidget(QLabel("Preset / Trial"))
+        schemes.addWidget(input_label("Preset / Trial", self.scheme_combo))
         schemes.addWidget(self.scheme_combo, 1)
         self.use_btn = QPushButton("Use reference")
         self.use_btn.setToolTip("Copy the scheme into the editable Current column; the kept trial is unchanged.")
@@ -7378,7 +7389,7 @@ class DetectionSettingsDialog(QDialog):
         self.lab.changed.connect(self.refresh_state)
         self.rebuild_schemes()
         self.refresh_state()
-        protect_inputs(self)
+        protect_inputs(self, value_tips=True)
         if controller.raw_cache:
             if not self.lab.metadata:
                 self.lab.cache_changed()
@@ -7389,6 +7400,7 @@ class DetectionSettingsDialog(QDialog):
             self.lab.config_changed()
 
     def populate(self, config):
+        from detection.detection_config import preset_tip
         self.base_config = copy.deepcopy(config)
         self.editors = {}
         self.reference_editors = {}
@@ -7405,7 +7417,7 @@ class DetectionSettingsDialog(QDialog):
                 self.table.insertRow(row)
                 label = QTableWidgetItem(key.replace('_', ' ').title())
                 label.setFlags(label.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                tip = SETTING_TIPS.get(key, "Replayable postprocess setting; does not change upstream detections.")
+                tip = preset_tip(config['preset'], key)
                 label.setToolTip(tip)
                 self.table.setItem(row, 0, label)
                 if isinstance(value, bool):
@@ -7445,12 +7457,13 @@ class DetectionSettingsDialog(QDialog):
                 else:
                     self.table.setCellWidget(row, 2, reference)
                 self.reference_editors[(group, key)] = reference
-        protect_inputs(self.table)
+        protect_inputs(self.table, value_tips=True)
         self.render_scheme()
 
     def effective_config(self):
-        from detection_config import load_config
+        from detection.detection_config import load_config
         result = copy.deepcopy(self.base_config)
+        result['confidence_policy'] = 'dual_stream_v1'
         for (group, key), (editor, original, _row) in self.editors.items():
             if isinstance(original, bool):
                 value = editor.isChecked()
@@ -7466,6 +7479,7 @@ class DetectionSettingsDialog(QDialog):
     def persist_edits(self, *_):
         try:
             self.controller.draft_config = self.effective_config()
+            self.controller.sync_confidence_controls(self.controller.draft_config)
             self.lab.view = 'B'
             self.lab.config_changed()
             self.render_scheme()
@@ -7494,6 +7508,7 @@ class DetectionSettingsDialog(QDialog):
             actual = showing.get(group, {}).get(key)
             text = ('√' if actual else '') if isinstance(actual, bool) else (format(actual, '.15g') if isinstance(actual, (int, float)) else '—')
             item = QTableWidgetItem(text)
+            item.setToolTip(text or '--')
             item.setFlags(Qt.ItemFlag.ItemIsEnabled)
             if actual is not None and current != actual:
                 item.setBackground(QColor(255, 215, 215))
@@ -7519,7 +7534,7 @@ class DetectionSettingsDialog(QDialog):
         self.compare_scheme()
 
     def compare_scheme(self, *_):
-        from detection_config import load_config
+        from detection.detection_config import load_config
         value = self.scheme_combo.currentData()
         if isinstance(value, (tuple, list)):
             self.scheme = copy.deepcopy(self.lab.trials[int(value[1])]['config'])
@@ -7528,7 +7543,7 @@ class DetectionSettingsDialog(QDialog):
         self.render_scheme()
 
     def use_scheme(self):
-        from detection_config import load_config
+        from detection.detection_config import load_config
         try:
             self.scheme = load_config(overrides=self.scheme)
         except ValueError as exc:
@@ -7548,7 +7563,7 @@ class DetectionSettingsDialog(QDialog):
             QMessageBox.warning(self, 'Settings', str(exc))
 
     def load_preset(self):
-        from detection_config import load_config
+        from detection.detection_config import load_config
         path, _ = QFileDialog.getOpenFileName(self, 'Open settings snapshot', '', 'JSON (*.json)')
         if path:
             try:
@@ -7599,6 +7614,7 @@ class DetectionSettingsDialog(QDialog):
         self.update_btn.setEnabled(bool(self.controller.raw_cache))
         self.load_btn.setEnabled(self.controller.result_path is not None)
         self.info.setText(f"Anchor {self.lab.anchor_frame} · Frames {self.lab.start}–{self.lab.end} · " + self.lab.status)
+        self.info.setToolTip(self.info.text())
         self.render_scheme()
 
     def use_settings(self):
@@ -7633,6 +7649,15 @@ class DetectionSettingsDialog(QDialog):
             self.lab.a, self.lab.b = self.opening_readers
             self.controller.main._raw_preview_cache = self.opening_raw
             settings = self.controller.main.settings
+            self.controller.sync_confidence_controls()
+            floor = self.controller.main.detect_yolo_conf
+            floor.blockSignals(True)
+            floor.setValue(self.opening_conf_value)
+            floor.blockSignals(False)
+            if self.opening_conf_floor is None:
+                settings.remove('detection/yolo_conf')
+            else:
+                settings.setValue('detection/yolo_conf', self.opening_conf_floor)
             self.controller.result_path, self.controller.result_video = self.opening_result
             settings.remove('detection/lab')
             for key, value in self.opening_lab_settings.items():
@@ -15630,7 +15655,12 @@ class MainWindow(QMainWindow):
         self.detect_yolo_conf.setDecimals(4)
         self.detect_yolo_conf.setSingleStep(.01)
         self.detect_yolo_conf.setValue(float(self.settings.value('detection/yolo_conf', .10)))
-        self.detect_yolo_conf.setToolTip("One upstream YOLO confidence floor. Lower values retain more candidates. Postprocess main/low thresholds are separate; this is not a supplementary-review threshold.")
+        self.detect_yolo_conf.setToolTip("Confidence floor: retain YOLO/tracker candidates at or above this value. With Dual confidence off this is the single threshold. Lowering it requires new inference if the cache discarded these candidates.")
+        self.detect_main_conf = CompactDoubleSpinBox()
+        self.detect_main_conf.setRange(0, 1)
+        self.detect_main_conf.setDecimals(4)
+        self.detect_main_conf.setSingleStep(.01)
+        self.detect_main_conf.setToolTip("Main confidence: normal association and new identities require this value. Lower-confidence retained observations can only support existing confirmed identities. Enable Dual confidence in Postprocess settings; this threshold is replayable.")
         self.detect_yolo_iou = CompactDoubleSpinBox()
         self.detect_yolo_iou.setRange(0, 1)
         self.detect_yolo_iou.setDecimals(4)
@@ -15651,25 +15681,29 @@ class MainWindow(QMainWindow):
         self.detect_yolo_nms.addItem("False", "false")
         self.detect_yolo_nms.setCurrentIndex(max(0, self.detect_yolo_nms.findData(str(self.settings.value('detection/yolo_nms', 'auto')))))
         self.detect_yolo_nms.setToolTip("Auto preserves the model default. False requires a native NMS-free head; older Ultralytics versions use end2end internally. This is not export-time NMS.")
-        self.detect_yolo_augment = QCheckBox("Augment")
+        self.detect_yolo_augment = QCheckBox()
         self.detect_yolo_augment.setChecked(str(self.settings.value('detection/yolo_augment', 'false')).lower() in ('true', '1'))
         self.detect_yolo_augment.setToolTip("Test-time augmentation. Slower; support depends on the model/head. Requires new inference.")
-        self.detect_yolo_agnostic_nms = QCheckBox("Agnostic NMS")
+        self.detect_yolo_agnostic_nms = QCheckBox()
         self.detect_yolo_agnostic_nms.setChecked(str(self.settings.value('detection/yolo_agnostic_nms', 'false')).lower() in ('true', '1'))
         self.detect_yolo_agnostic_nms.setToolTip("Class-agnostic suppression with ordinary NMS. In supported end-to-end heads this instead controls class-agnostic output selection; it does not enable IoU NMS.")
-        il.addWidget(QLabel("Image size:"), 2, 0)
+        il.addWidget(input_label("Image size:", self.detect_yolo_imgsz), 2, 0)
         il.addWidget(self.detect_yolo_imgsz, 2, 1)
-        il.addWidget(QLabel("Confidence:"), 2, 2, alignment=Qt.AlignRight)
-        il.addWidget(self.detect_yolo_conf, 2, 3, 1, 2)
-        il.addWidget(QLabel("IoU:"), 2, 5, alignment=Qt.AlignRight)
-        il.addWidget(self.detect_yolo_iou, 2, 6)
-        il.addWidget(QLabel("NMS:"), 3, 0)
-        il.addWidget(self.detect_yolo_nms, 3, 1)
-        il.addWidget(self.detect_yolo_agnostic_nms, 3, 2, 1, 3, alignment=Qt.AlignCenter)
-        il.addWidget(self.detect_yolo_augment, 3, 5, 1, 2, alignment=Qt.AlignCenter)
-        il.addWidget(QLabel("Max det:"), 4, 0)
-        il.addWidget(self.detect_yolo_max_det, 4, 1)
-        il.setRowStretch(4, 1)
+        il.addWidget(input_label("Conf floor:", self.detect_yolo_conf), 2, 2)
+        il.addWidget(self.detect_yolo_conf, 2, 3)
+        il.addWidget(input_label("Main conf:", self.detect_main_conf), 2, 4)
+        il.addWidget(self.detect_main_conf, 2, 5, 1, 2)
+        il.addWidget(input_label("IoU:", self.detect_yolo_iou), 3, 0)
+        il.addWidget(self.detect_yolo_iou, 3, 1)
+        il.addWidget(input_label("NMS:", self.detect_yolo_nms), 3, 2)
+        il.addWidget(self.detect_yolo_nms, 3, 3)
+        il.addWidget(input_label("Max det:", self.detect_yolo_max_det), 3, 4)
+        il.addWidget(self.detect_yolo_max_det, 3, 5, 1, 2)
+        il.addWidget(input_label("Augment:", self.detect_yolo_augment), 4, 0)
+        il.addWidget(self.detect_yolo_augment, 4, 1)
+        il.addWidget(input_label("Agnostic NMS:", self.detect_yolo_agnostic_nms), 4, 2)
+        il.addWidget(self.detect_yolo_agnostic_nms, 4, 3)
+        il.setRowStretch(5, 1)
         dl.addWidget(QLabel("CSV export:"), 1, 0)
         dl.addWidget(self.detect_output_edit, 1, 1, 1, 5)
         browse_out = QPushButton("...")
@@ -15717,6 +15751,9 @@ class MainWindow(QMainWindow):
         self.detect_model_edit.textChanged.connect(controller.schedule_model_info)
         self.detect_yolo_nms.currentIndexChanged.connect(controller.sync_nms_ui)
         controller.bind_settings()
+        controller.sync_confidence_controls()
+        self.detect_yolo_conf.valueChanged.connect(controller.confidence_controls_changed)
+        self.detect_main_conf.valueChanged.connect(controller.confidence_controls_changed)
         controller.schedule_model_info()
         controller.sync_nms_ui()
         protect_inputs(panel)
@@ -15788,7 +15825,7 @@ class MainWindow(QMainWindow):
         for url in event.mimeData().urls():
             path = Path(url.toLocalFile())
             if path.is_dir():
-                from detection_artifacts import final_result_csvs
+                from detection.detection_artifacts import final_result_csvs
                 candidates = final_result_csvs(path)
                 chosen = self.choose_matching_detection_csv(path, candidates)
                 if chosen:
@@ -20513,7 +20550,7 @@ class MainWindow(QMainWindow):
             return lab.rows(frame)
         preview = getattr(self, "_raw_preview_cache", None)
         if preview and self.session.video_path and Path(self.session.video_path).resolve() == preview[1]:
-            from raw_detection_cache import preview_frame
+            from detection.raw_detection_cache import preview_frame
             try:
                 return preview_frame(preview[0], frame)
             except (OSError, ValueError, sqlite3.Error) as exc:
@@ -27840,7 +27877,7 @@ class MainWindow(QMainWindow):
         return True
 
     def matching_detection_csvs_for_video(self, video_path: Path) -> list[Path]:
-        from detection_artifacts import matching_results
+        from detection.detection_artifacts import matching_results
         folder = Path(video_path).parent
         output = Path(self.detect_output_edit.text())
         return matching_results(video_path, [folder, folder / "csv", folder.parent / "csv", output])
