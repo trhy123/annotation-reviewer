@@ -1944,6 +1944,10 @@ class LibMpvOpenGLRenderer:
         self.check(self.lib.mpv_render_context_render(self.render_ctx, params), "mpv_render_context_render")
 
     def loadfile(self, path: Path) -> None:
+        # Transport-stream seeks can land after the requested keyframe. Decode
+        # from a little earlier; keep the requested presentation time unchanged.
+        self.set_double_property('hr-seek-demuxer-offset',
+                                 1.0 if Path(path).suffix.lower() in {'.mts', '.m2ts', '.ts'} else 0.0)
         self.command("loadfile", str(path), "replace")
         self.set_flag_property("pause", True)
 
@@ -7431,7 +7435,15 @@ class DetectionSettingsDialog(QDialog):
                     reference.setRange(editor.minimum(), editor.maximum())
                     reference.valueChanged.connect(lambda number, g=group, k=key: self.edit_reference(g, k, number))
                 reference.setToolTip('Temporary reference value only. Use reference copies it into Current for preview; the source preset/trial is unchanged.')
-                self.table.setCellWidget(row, 2, reference)
+                if isinstance(value, bool):
+                    background = QWidget()
+                    background.setObjectName('referenceBackground')
+                    layout = QHBoxLayout(background)
+                    layout.setContentsMargins(0, 0, 0, 0)
+                    layout.addWidget(reference)
+                    self.table.setCellWidget(row, 2, background)
+                else:
+                    self.table.setCellWidget(row, 2, reference)
                 self.reference_editors[(group, key)] = reference
         protect_inputs(self.table)
         self.render_scheme()
@@ -7472,7 +7484,13 @@ class DetectionSettingsDialog(QDialog):
             reference.blockSignals(True)
             reference.setChecked(bool(value)) if isinstance(value, bool) else reference.setValue(float(value or 0))
             reference.blockSignals(False)
-            reference.setStyleSheet('background-color: #ffefaa;' if current != value else '')
+            if isinstance(value, bool):
+                # Style only the cell container; leave native checkbox indicators intact.
+                self.table.cellWidget(row, 2).setStyleSheet(
+                    'QWidget#referenceBackground { background-color: #ffefaa; }'
+                    if current != value else '')
+            else:
+                reference.setStyleSheet('background-color: #ffefaa;' if current != value else '')
             actual = showing.get(group, {}).get(key)
             text = ('√' if actual else '') if isinstance(actual, bool) else (format(actual, '.15g') if isinstance(actual, (int, float)) else '—')
             item = QTableWidgetItem(text)
@@ -18923,7 +18941,23 @@ class MainWindow(QMainWindow):
         mpv_time = self.mpv_gl_renderer.get_double_property("time-pos")
         if not math.isfinite(mpv_time):
             return None
-        return self.video_pts_to_frame(mpv_time, nearest=nearest)
+        return self.mpv_gl_time_to_frame(mpv_time, nearest=nearest)
+
+    def mpv_gl_video_time_offset(self) -> float:
+        """mpv rebases to the container start, our index to the first picture."""
+        index = self.active_video_pts_index()
+        if self.mpv_gl_renderer is None or index is None or not index.raw_pts:
+            return 0.0
+        first = index.raw_pts[0]
+        start = self.mpv_gl_renderer.get_double_property('demuxer-start-time')
+        if first is None or not math.isfinite(first) or not math.isfinite(start):
+            return 0.0
+        return float(first) - start
+
+    def mpv_gl_time_to_frame(self, seconds: float, *, nearest: bool = False) -> int:
+        # Allow sub-microsecond subtraction noise at an exact frame boundary.
+        return self.video_pts_to_frame(
+            seconds - self.mpv_gl_video_time_offset() + 1e-7, nearest=nearest)
 
     def mpv_gl_staged_frame(self) -> int | None:
         """Return the frame identity captured with the staged FBO pixels."""
@@ -18932,7 +18966,7 @@ class MainWindow(QMainWindow):
             math.nan,
         )
         pts_frame = (
-            self.video_pts_to_frame(stage_time, nearest=True)
+            self.mpv_gl_time_to_frame(stage_time, nearest=True)
             if math.isfinite(stage_time)
             else None
         )
@@ -18945,6 +18979,10 @@ class MainWindow(QMainWindow):
             if estimated is not None and int(estimated) >= 0
             else None
         )
+        if abs(self.mpv_gl_video_time_offset()) > 1e-7:
+            # estimated-frame-number is time * FPS, not a decoded ordinal.
+            # It includes the same container lead-in and is not an independent ID.
+            estimated_frame = None
         if estimated_frame is not None and not (
             1 <= int(estimated_frame) <= int(self.session.max_frame)
         ):
@@ -20087,7 +20125,8 @@ class MainWindow(QMainWindow):
             fps = 25.0
         if self.mpv_gl_playback_enabled() and self.mpv_gl_renderer is not None:
             try:
-                self.mpv_gl_renderer.seek_pts(self.frame_to_video_seek_pts(int(frame)))
+                self.mpv_gl_renderer.seek_pts(
+                    self.frame_to_video_seek_pts(int(frame)) + self.mpv_gl_video_time_offset())
                 if delayed_retry:
                     self.queue_native_seek_retries(int(frame))
             except Exception as exc:
@@ -38342,7 +38381,7 @@ class MainWindow(QMainWindow):
             try:
                 mpv_time = self.mpv_gl_renderer.get_double_property("time-pos")
                 if math.isfinite(mpv_time):
-                    target = self.video_pts_to_frame(mpv_time, nearest=False)
+                    target = self.mpv_gl_time_to_frame(mpv_time, nearest=False)
             except Exception:
                 pass
         edge_reached = (not reverse and target > self.session.max_frame) or (reverse and target < 1)
