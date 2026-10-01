@@ -1,5 +1,10 @@
 {
   "preset": "bee_hornet_revised",
+  "display_name": "Bee / Hornet wall",
+  "aliases": [
+    "revised",
+    "Bee/Hornet Revised"
+  ],
   "version": 1,
   "modules": {
     "species_rules": true,
@@ -127,10 +132,5 @@
     "STATIC_RELINK_DIST_FACTOR": 0.5,
     "STATIC_RELINK_SIZE_RATIO": 1.5,
     "MAX_INTERP_SECONDS": 0.24
-  },
-  "display_name": "Bee / Hornet wall",
-  "aliases": [
-    "revised",
-    "Bee/Hornet Revised"
-  ]
+  }
 }
