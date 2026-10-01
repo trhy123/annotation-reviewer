@@ -1,6 +1,8 @@
 {
   "version": 1,
+  "confidence_policy": "legacy",
   "modules": {
+    "dual_confidence": false,
     "species_rules": true,
     "drop_relink": true,
     "general_relink": true,
@@ -28,6 +30,7 @@
   "parameters": {
     "MAIN_DET_CONF_THRESHOLD": 0.25,
     "LOW_DET_CONF_THRESHOLD": 0.1,
+    "LOW_CONF_MAX_SECONDS": 1.0,
     "CUSTOM_NMS_IOU": 0.6,
     "SIZE_RELAX_AREA_MULT": 2.5,
     "REID_ROI_EXPANSION": 20,

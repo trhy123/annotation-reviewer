@@ -126,7 +126,7 @@ class DetectionWorkerTests(unittest.TestCase):
         module.CSV_COLUMN_ORDER = COLUMNS
         module._save_sorted_csv = self.save_csv
         for patcher in (
-            patch.dict(sys.modules, {"detection_engine": module}),
+            patch.dict(sys.modules, {"detection_engine": module, "detection.detection_engine": module}),
             patch.dict(os.environ),
             patch.object(worker, "torch", None),
             patch.object(worker, "collect_provenance", return_value={"code": {"commit": "test-commit"},
@@ -475,7 +475,7 @@ class ProvenanceTests(unittest.TestCase):
             self.assertEqual(provenance["model"]["size_bytes"], 7)
             self.assertEqual(provenance["code"]["commit"], "verified-git-value")
             self.assertEqual(provenance["packages"]["ultralytics"], "1.2.3")
-            self.assertIn("detection_worker.py", provenance["code"]["source_sha256"])
+        self.assertIn("detection/detection_worker.py", provenance["code"]["source_sha256"])
 
 
 if __name__ == "__main__":

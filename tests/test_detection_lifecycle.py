@@ -161,6 +161,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertFalse(self.a.dormant_tracks)
 
     def test_dormant_rejects_wrong_class_size_position_and_weak_detection(self):
+        self.a.modules['dual_confidence'] = True
         sid = self.seed()
         self.retire(sid)
         wrong_size = detection()

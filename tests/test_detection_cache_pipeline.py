@@ -53,7 +53,9 @@ class CachePipelineTests(unittest.TestCase):
         self.cache = self.root / "raw.sqlite"
 
     def analyzer(self, sequence=True):
-        analyzer = engine.BeeBehaviorAnalyzer("", {}, load_model=False)
+        config = engine.load_config()
+        config['modules']['dual_confidence'] = getattr(self, 'dual_confidence', False)
+        analyzer = engine.BeeBehaviorAnalyzer("", {}, load_model=False, postprocess_config=config)
         if sequence:
             analyzer.model = SequenceModel(self.sequence)
         return analyzer
@@ -69,6 +71,7 @@ class CachePipelineTests(unittest.TestCase):
             writer.close()
 
     def test_Default_capture_and_replay_equal_and_cache_contains_filtered_rows(self):
+        self.dual_confidence = True
         rows, _, _ = self.run_capture()
         replay, _, _ = self.analyzer(False).process_video(str(self.video), replay_cache=self.cache, show_progress=False)
         pd.testing.assert_frame_equal(pd.DataFrame(rows), pd.DataFrame(replay), check_exact=True)
@@ -82,6 +85,16 @@ class CachePipelineTests(unittest.TestCase):
         finally:
             reader.close()
         self.assertFalse(any(row["raw_track_id"] == 99 for row in rows))
+
+    def test_low_confidence_chain_capture_equals_replay(self):
+        self.dual_confidence = True
+        self.sequence = [[([70,65,12,16], 10,0, .15 if 4 <= f < 8 else .9)] for f in range(12)]
+        rows, _, _ = self.run_capture()
+        replay, _, _ = self.analyzer(False).process_video(str(self.video), replay_cache=self.cache, show_progress=False)
+        pd.testing.assert_frame_equal(pd.DataFrame(rows), pd.DataFrame(replay), check_exact=True)
+        observed = [row for row in rows if row['detected'] == 1]
+        self.assertEqual(len(observed), 12)
+        self.assertEqual(len({row['track_id'] for row in observed}), 1)
 
     def test_raw_only_bypasses_custom_postprocessing(self):
         with patch.object(engine.BeeBehaviorAnalyzer, "custom_nms", side_effect=AssertionError("postprocess called")):
