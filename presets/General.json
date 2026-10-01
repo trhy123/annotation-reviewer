@@ -1,4 +1,9 @@
 {
+  "preset": "General",
+  "default": true,
+  "aliases": [
+    "Default"
+  ]
   "version": 1,
   "modules": {
     "species_rules": false,
@@ -129,9 +134,4 @@
     "ASSIGNMENT_AMBIGUITY_MARGIN": 0.2,
     "ADJACENT_RESIDUAL_FACTOR": 1
   },
-  "preset": "General",
-  "default": true,
-  "aliases": [
-    "Default"
-  ]
 }

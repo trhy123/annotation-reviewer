@@ -1,0 +1,67 @@
+Annotation Reviewer startup failed
+
+Traceback (most recent call last):
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\detection_settings_dialog.py", line 168, in restore_config
+    self.config = load_config(preset, overrides=values)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\detection_config.py", line 51, in load_config
+    match = next((entry for entry in list_presets()
+                                     ^^^^^^^^^^^^^^
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\detection_config.py", line 27, in list_presets
+    value = json.loads(path.read_text(encoding="utf-8-sig"))
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\env\python\Lib\json\__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\env\python\Lib\json\decoder.py", line 337, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\env\python\Lib\json\decoder.py", line 353, in raw_decode
+    obj, end = self.scan_once(s, idx)
+               ^^^^^^^^^^^^^^^^^^^^^^
+json.decoder.JSONDecodeError: Expecting ',' delimiter: line 7 column 3 (char 79)
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\visualize_annotation_reviewer.py", line 40034, in main
+    window = MainWindow()
+             ^^^^^^^^^^^^
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\visualize_annotation_reviewer.py", line 8047, in __init__
+    self._build_ui()
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\visualize_annotation_reviewer.py", line 9224, in _build_ui
+    right = self._build_right_panel()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\visualize_annotation_reviewer.py", line 9710, in _build_right_panel
+    lower_layout.addWidget(self._build_command_panel())
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\visualize_annotation_reviewer.py", line 13526, in _build_command_panel
+    tabs.addTab(self._build_detection_panel(), "Detection")
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\visualize_annotation_reviewer.py", line 15673, in _build_detection_panel
+    self.detection_ui = DetectionUIController(self, DetectionSettingsDialog)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\detection_settings_dialog.py", line 155, in __init__
+    self.restore_config()
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\detection_settings_dialog.py", line 170, in restore_config
+    self.config = load_config()
+                  ^^^^^^^^^^^^^
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\detection_config.py", line 50, in load_config
+    name = str(preset or (overrides or {}).get("preset") or default_preset())
+                                                            ^^^^^^^^^^^^^^^^
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\detection_config.py", line 33, in default_preset
+    presets = list_presets()
+              ^^^^^^^^^^^^^^
+  File "E:\实验课题-王天一\胡蜂的诱捕行为\胡蜂蜜蜂实时距离\模型与检测程序\annotation_reviewer_gui\annotation-reviewer-main\detection_config.py", line 27, in list_presets
+    value = json.loads(path.read_text(encoding="utf-8-sig"))
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\env\python\Lib\json\__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\env\python\Lib\json\decoder.py", line 337, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\env\python\Lib\json\decoder.py", line 353, in raw_decode
+    obj, end = self.scan_once(s, idx)
+               ^^^^^^^^^^^^^^^^^^^^^^
+json.decoder.JSONDecodeError: Expecting ',' delimiter: line 7 column 3 (char 79)
