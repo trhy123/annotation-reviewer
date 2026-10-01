@@ -64,6 +64,23 @@ class SettingsRedesignTests(unittest.TestCase):
             getattr(self.main, 'detect_yolo_' + key).setValue(value)
             self.assertEqual(float(self.main.settings.value('detection/yolo_' + key)), value)
 
+    def test_reference_checkbox_highlight_is_on_container_only(self):
+        dialog = ui.DetectionSettingsDialog(self.controller)
+        key = ('modules', 'position_hold')
+        editor, _, row = dialog.editors[key]
+        reference = dialog.reference_editors[key]
+        editor.setChecked(False)
+        reference.setChecked(True)
+        cell = dialog.table.cellWidget(row, 2)
+        self.assertIs(reference.parentWidget(), cell)
+        self.assertEqual(reference.styleSheet(), '')
+        self.assertTrue(reference.isChecked())
+        self.assertIn('QWidget#referenceBackground', cell.styleSheet())
+        self.assertIn('#ffefaa', cell.styleSheet())
+        editor.setChecked(True)
+        self.assertEqual(cell.styleSheet(), '')
+        dialog.close()
+
     def test_showing_and_reference_compare_to_current_independently(self):
         dialog = ui.DetectionSettingsDialog(self.controller)
         self.controller.lab.enabled = True

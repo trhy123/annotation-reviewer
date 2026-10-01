@@ -1,0 +1,51 @@
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+from video_pts_index import VideoPtsIndex
+from pathlib import Path
+from visualize_annotation_reviewer import MainWindow, LibMpvOpenGLRenderer
+
+
+class MpvTimeOriginTests(unittest.TestCase):
+    def test_transport_seek_preroll_resets_for_other_files(self):
+        renderer = Mock()
+        LibMpvOpenGLRenderer.loadfile(renderer, Path('sample.MTS'))
+        renderer.set_double_property.assert_called_with('hr-seek-demuxer-offset', 1.0)
+        LibMpvOpenGLRenderer.loadfile(renderer, Path('sample.mp4'))
+        renderer.set_double_property.assert_called_with('hr-seek-demuxer-offset', 0.0)
+
+    def make_player(self, first, start):
+        index = VideoPtsIndex('sample', tuple(i / 25 for i in range(100)), 25, True,
+                              tuple(first + i / 25 for i in range(100)))
+        player = SimpleNamespace(active_video_pts_index=lambda: index,
+                                 video_pts_to_frame=index.pts_to_frame,
+                                 mpv_gl_renderer=Mock(),
+                                 session=SimpleNamespace(max_frame=100))
+        player.mpv_gl_renderer.get_double_property.side_effect = lambda key: start if key == 'demuxer-start-time' else first - start
+        player.mpv_gl_video_time_offset = lambda: MainWindow.mpv_gl_video_time_offset(player)
+        player.mpv_gl_time_to_frame = lambda seconds, **kw: MainWindow.mpv_gl_time_to_frame(player, seconds, **kw)
+        return player
+
+    def test_real_mts_origins_do_not_advance_overlay(self):
+        for first in (2., 1.744):
+            player = self.make_player(first, 1.4)
+            self.assertEqual(MainWindow.mpv_gl_frame_from_time(player), 1)
+            for frame in (1, 2, 25, 80):
+                stamp = first - 1.4 + (frame - 1) / 25
+                self.assertEqual(player.mpv_gl_time_to_frame(stamp), frame)
+                self.assertEqual(player.mpv_gl_time_to_frame(stamp, nearest=True), frame)
+            player.canvas = SimpleNamespace(mpv_stage_time_pos=first - 1.4,
+                                            mpv_stage_estimated_frame=round((first - 1.4)*25))
+            self.assertEqual(MainWindow.mpv_gl_staged_frame(player), 1)
+
+    def test_zero_origin_unchanged_and_unavailable_origin_falls_back(self):
+        player = self.make_player(0., 0.)
+        self.assertEqual(player.mpv_gl_time_to_frame(.4), 11)
+        player.mpv_gl_renderer.get_double_property.side_effect = None
+        player.mpv_gl_renderer.get_double_property.return_value = float('nan')
+        self.assertEqual(player.mpv_gl_video_time_offset(), 0.)
+        player.active_video_pts_index = lambda: None
+        self.assertEqual(player.mpv_gl_video_time_offset(), 0.)
