@@ -18,13 +18,14 @@ from PySide6.QtCore import QProcess, QSettings, QTimer, QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
-from detection_config import load_config
-from visualize_annotation_reviewer import DetectionSettingsDialog
-from detection_settings_dialog import (
+from detection.detection_config import load_config
+from ui.detection_dialogs import DetectionSettingsDialog
+from ui.detection_controller import (
     MAIN_PARAMETERS, add_batch_caches, prepare_batch,
 )
-from raw_detection_cache import RawCacheWriter
-from visualize_annotation_reviewer import BatchDetectionDialog, MainWindow
+from detection.raw_detection_cache import RawCacheWriter
+from ui.detection_dialogs import BatchDetectionDialog
+from ui.window import MainWindow
 
 
 class DetectionHarness(QWidget):
@@ -193,13 +194,13 @@ class DetectionUITests(unittest.TestCase):
         self.main.load_detection_result_csv.assert_called_once_with(result)
 
     def test_default_label_generic_english_tip_and_alias(self):
-        from detection_config import load_config
+        from detection.detection_config import load_config
         dialog = DetectionSettingsDialog(self.ui)
         self.assertEqual(dialog.scheme_combo.itemText(0), "General")
         self.assertNotIn("Revised", dialog.scheme_combo.toolTip())
         dialog.scheme_combo.setCurrentIndex(1)
         from PySide6.QtWidgets import QLabel
-        label = next(label for label in dialog.findChildren(QLabel) if label.text() == 'Preset / Trial')
+        label = next(label for label in dialog.findChildren(QLabel) if label.text() == 'Preset / Trial:')
         self.assertIn("does not change", label.toolTip())
         self.assertEqual(load_config("Default")["preset"], "General")
         with self.assertRaises(ValueError):
@@ -267,7 +268,7 @@ class DetectionUITests(unittest.TestCase):
 
     def test_no_cache_replay_is_validated_without_device_probe(self):
         self.main.detect_mode_combo.setCurrentIndex(2)
-        with patch("detection_settings_dialog.QMessageBox.warning") as warning:
+        with patch("ui.detection_controller.QMessageBox.warning") as warning:
             self.main.start_single_detection()
         warning.assert_called_once()
         self.assertIn("raw cache", warning.call_args.args[2])
@@ -306,7 +307,7 @@ class DetectionUITests(unittest.TestCase):
     def test_preview_requires_matching_video_and_clamps_endpoint(self):
         self.ui.raw_cache = self.cache
         self.main.session.video_path = self.directory / "different.mp4"
-        with patch("detection_settings_dialog.QMessageBox.warning") as warning:
+        with patch("ui.detection_controller.QMessageBox.warning") as warning:
             self.assertIsNone(self.ui.start_replay(preview=True))
         warning.assert_called_once()
         self.main.session.video_path = self.video
@@ -355,14 +356,14 @@ class DetectionUITests(unittest.TestCase):
         self.main.handle_detection_event({"event": "done", "csv": str(csv), "rows": 1}, proc=proc)
         self.main.load_detection_result_csv.assert_not_called()
         self.main.session.dirty = True
-        with patch("detection_settings_dialog.QMessageBox.information"):
+        with patch("ui.detection_controller.QMessageBox.information"):
             self.ui.load_result()
         self.main.load_detection_result_csv.assert_not_called()
         self.main.session.dirty = False
-        with patch("detection_settings_dialog.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
+        with patch("ui.detection_controller.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
             self.ui.load_result()
         self.main.load_detection_result_csv.assert_not_called()
-        with patch("detection_settings_dialog.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+        with patch("ui.detection_controller.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
             self.ui.load_result()
         self.main.load_detection_result_csv.assert_called_once_with(csv)
 
@@ -391,12 +392,12 @@ class DetectionUITests(unittest.TestCase):
         batch = BatchDetectionDialog(self.main)
         batch.jobs = [{"video": str(self.video)}]
         batch.mode_combo.setCurrentIndex(2)
-        with patch("detection_settings_dialog.QMessageBox.warning"):
+        with patch("ui.detection_controller.QMessageBox.warning"):
             self.assertFalse(prepare_batch(batch))
         batch.jobs = []
         add_batch_caches(batch, [str(self.cache)])
         batch.mode_combo.setCurrentIndex(0)
-        with patch("detection_settings_dialog.QMessageBox.warning"):
+        with patch("ui.detection_controller.QMessageBox.warning"):
             self.assertFalse(prepare_batch(batch))
         batch.close()
 
@@ -424,7 +425,7 @@ class DetectionUITests(unittest.TestCase):
         self.assertIn("frame 1", self.ui.cache_btn.toolTip())
 
     def test_real_main_window_loads_Default_csv_and_explicit_replay_result(self):
-        import visualize_annotation_reviewer as reviewer
+        import ui.window as reviewer
 
         ini = self.directory / "real-window.ini"
         settings = QSettings(str(ini), QSettings.Format.IniFormat)
@@ -444,7 +445,7 @@ class DetectionUITests(unittest.TestCase):
                 window.load_csv(Default)
                 critical.assert_not_called()
                 self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7})
-                with patch.object(reviewer.QFileDialog, "getOpenFileName", return_value=("", "")) as chooser:
+                with patch.object(__import__("PySide6.QtWidgets", fromlist=["QFileDialog"]).QFileDialog, "getOpenFileName", return_value=("", "")) as chooser:
                     window.open_csv_dialog()
                     self.assertEqual(chooser.call_args.args[2], str(Default))
                     window.session.video_path = self.video
@@ -502,12 +503,12 @@ class DetectionUITests(unittest.TestCase):
         dialog = DetectionSettingsDialog(self.ui)
         output = self.directory / "custom.json"
         dialog.editors[("modules", "roi_similarity")][0].setChecked(True)
-        with patch("detection_settings_dialog.QFileDialog.getSaveFileName", return_value=(str(output), "")):
+        with patch("ui.detection_controller.QFileDialog.getSaveFileName", return_value=(str(output), "")):
             dialog.save_as()
         self.assertTrue(json.loads(output.read_text(encoding="utf-8"))["modules"]["roi_similarity"])
         dialog.compare_scheme()
         dialog.use_scheme()
-        with patch("detection_settings_dialog.QFileDialog.getOpenFileName", return_value=(str(output), "")):
+        with patch("ui.detection_controller.QFileDialog.getOpenFileName", return_value=(str(output), "")):
             dialog.load_preset()
         self.assertTrue(dialog.effective_config()["modules"]["roi_similarity"])
         dialog.close()
@@ -549,7 +550,7 @@ class DetectionUITests(unittest.TestCase):
         self.assertIn("compiled", self.ui.detail)
 
     def test_dialog_import_does_not_load_inference_libraries(self):
-        result = subprocess.run([sys.executable, "-c", "import sys; import detection_settings_dialog; "
+        result = subprocess.run([sys.executable, "-c", "import sys; import ui.detection_controller; "
                                  "assert 'ultralytics' not in sys.modules; assert 'torch' not in sys.modules"],
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)

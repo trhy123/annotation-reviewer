@@ -7,8 +7,8 @@ import unittest
 
 import pandas as pd
 
-from manual_binding_model import ManualBindingModel
-from session_recovery import RECOVERY_FORMAT, SessionRecoveryStore
+from matching.manual_binding_model import ManualBindingModel
+from core.session_recovery import RECOVERY_FORMAT, SessionRecoveryStore
 
 
 class SessionRecoveryStoreTests(unittest.TestCase):

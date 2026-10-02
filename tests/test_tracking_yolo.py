@@ -20,7 +20,7 @@ from tracking.yolo_roi import refine_roi, serve_roi
 from tracking.yolo_client import YoloROIClient
 from tracking.tracking_worker import TrackingWorker
 from tracking.tracking_models import TrackingBuffer
-from visualize_annotation_reviewer import MainWindow
+from ui.window import MainWindow
 
 
 def tensor(data):

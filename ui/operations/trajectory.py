@@ -1,0 +1,291 @@
+from __future__ import annotations
+from ui.help_text import help_message, set_help
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QFrame
+from PySide6.QtWidgets import QGridLayout
+from PySide6.QtWidgets import QHBoxLayout
+from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QScrollArea
+from PySide6.QtWidgets import QSizePolicy
+from PySide6.QtWidgets import QStackedWidget
+from PySide6.QtWidgets import QWidget
+from ui.widgets import OptionalFrameEdit, QComboBox, SimpleFloatEdit, SimpleIntEdit
+
+
+class OperationsTrajectoryMixin:
+    def _build_trajectory_panel(self):
+        panel = QWidget()
+        grid = QGridLayout(panel)
+        grid.setContentsMargins(3, 2, 3, 2)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(2)
+        panel.pick_trail = self.pick_trail_check
+        set_help(panel.pick_trail, help_message('operations.trajectory.pick_trail'))
+        panel.tool = QComboBox()
+        panel.tool.addItems(["Edit", "Draw", "Smooth", "Redistribute", "Transform"])
+        panel.curve_start, panel.curve_end = OptionalFrameEdit(), OptionalFrameEdit()
+        for edit in (panel.curve_start, panel.curve_end):
+            edit.setRange(1, 2147483647)
+            edit.setAutoMinimumWidth(False)
+            edit.setPreferredWidth(36)
+            edit.setMinimumWidth(0)
+        panel.curve_start.clear()
+        panel.curve_end.clear()
+        panel.edit_curve = QPushButton("Preview")
+        panel.pick_segment = QPushButton("Set")
+        panel.pick_segment.setCheckable(True)
+        panel.pick_segment.setChecked(True)
+        set_help(panel.pick_segment, help_message('operations.trajectory.pick_segment'))
+        panel.apply_curve, panel.discard_curve = QPushButton("Apply"), QPushButton("Discard")
+        panel.curve_mode = QComboBox()
+        panel.curve_mode.addItems(["Bezier", "Polyline"])
+        panel.anchors = QComboBox()
+        panel.anchors.setPlaceholderText("Anchor")
+        panel.add_anchor, panel.remove_anchor = QPushButton("Add"), QPushButton("Remove")
+        set_help(panel.add_anchor, help_message('operations.trajectory.add_anchor'))
+        panel.kind = QComboBox()
+        panel.kind.addItems(["Corner", "Smooth"])
+        panel.lock = QCheckBox("Lock")
+        panel.mapping = QComboBox()
+        panel.mapping.addItems(["Keep timing", "Project ordered"])
+        set_help(panel.mapping, help_message('operations.trajectory.mapping'))
+        panel.fill_gaps = QCheckBox("Fill gaps")
+        set_help(panel.fill_gaps, help_message('operations.trajectory.fill_gaps'))
+        panel.curve_from_current, panel.curve_to_current = QPushButton("A:"), QPushButton("B:")
+        for button in (panel.curve_from_current,panel.curve_to_current):
+            set_help(button, help_message('operations.trajectory.button'))
+        panel.options = QStackedWidget()
+        edit_options = QWidget()
+        eg = QGridLayout(edit_options)
+        for widget,col,span in ((panel.curve_mode,0,2),(panel.anchors,2,2),(panel.kind,4,2),(panel.lock,6,2)):
+            eg.addWidget(widget,0,col,1,span)
+        eg.addWidget(panel.mapping,1,0,1,2)
+        eg.addWidget(panel.fill_gaps,1,2,1,2)
+        eg.addWidget(panel.add_anchor,1,4,1,2)
+        eg.addWidget(panel.remove_anchor,1,6,1,2)
+        smooth_options=QWidget()
+        sg=QGridLayout(smooth_options)
+        panel.algorithm=QComboBox()
+        panel.algorithm.addItems(["Median","Savitzky-Golay","Smoothing spline","Simplify controls"])
+        panel.smooth_window, panel.smooth_order=SimpleIntEdit(),SimpleIntEdit()
+        panel.smooth_window.setRange(3,501); panel.smooth_window.setValue(7)
+        panel.smooth_order.setRange(1,5); panel.smooth_order.setValue(2)
+        for field in (panel.smooth_window,panel.smooth_order):
+            field.setPreferredWidth(36);field.setAutoMinimumWidth(False);field.setMinimumWidth(0)
+        panel.strength,panel.tolerance,panel.max_deviation=SimpleFloatEdit(),SimpleFloatEdit(),SimpleFloatEdit()
+        for field,value in ((panel.strength,1),(panel.tolerance,1),(panel.max_deviation,10)):
+            field.setRange(0,10000);field.setValue(value);field.setPreferredWidth(36);field.setAutoMinimumWidth(False)
+        panel.corners=QCheckBox("Keep corners");panel.corners.setChecked(True)
+        set_help(panel.corners, help_message('operations.trajectory.corners'))
+        set_help(panel.algorithm, help_message('operations.trajectory.algorithm'))
+        set_help(panel.strength, help_message('operations.trajectory.strength'))
+        set_help(panel.tolerance, help_message('operations.trajectory.tolerance'))
+        set_help(panel.max_deviation, help_message('operations.trajectory.max_deviation'))
+        panel.stabilized=QCheckBox("Stabilized")
+        set_help(panel.stabilized, help_message('operations.trajectory.stabilized'))
+        for widget,col,span in ((panel.algorithm,0,2),(QLabel("Window:"),2,1),(panel.smooth_window,3,1),(QLabel("Order:"),4,1),(panel.smooth_order,5,1),(panel.corners,6,2)):
+            sg.addWidget(widget,0,col,1,span)
+        for widget,col in ((QLabel("Strength:"),0),(panel.strength,1),(QLabel("Tolerance:"),2),(panel.tolerance,3),(QLabel("Max px:"),4),(panel.max_deviation,5)):
+            sg.addWidget(widget,1,col)
+        sg.addWidget(panel.stabilized,1,6,1,2)
+        transform_options=QWidget()
+        xg=QGridLayout(transform_options)
+        panel.translate_x,panel.translate_y,panel.center_x,panel.center_y,panel.transform_scale,panel.transform_rotation=[SimpleFloatEdit() for _ in range(6)]
+        for field in (panel.translate_x,panel.translate_y,panel.center_x,panel.center_y,panel.transform_rotation):
+            field.setRange(-1000000,1000000)
+        panel.transform_scale.setRange(.01,100000);panel.transform_scale.setValue(100)
+        for field in (panel.translate_x,panel.translate_y,panel.center_x,panel.center_y,panel.transform_scale,panel.transform_rotation):
+            field.setPreferredWidth(36);field.setAutoMinimumWidth(False);field.setMinimumWidth(0)
+        for label,field,col in (('X offset:',panel.translate_x,0),('Y offset:',panel.translate_y,2),('Scale %:',panel.transform_scale,4),('Rotate °:',panel.transform_rotation,6)):
+            xg.addWidget(QLabel(label),0,col,alignment=Qt.AlignRight);xg.addWidget(field,0,col+1)
+        for label,field,col in (('Center X:',panel.center_x,0),('Center Y:',panel.center_y,2)):
+            xg.addWidget(QLabel(label),1,col,alignment=Qt.AlignRight);xg.addWidget(field,1,col+1)
+        panel.pick_center=QPushButton('Pick center');panel.pick_center.setCheckable(True)
+        panel.reset_transform=QPushButton('Reset')
+        set_help(panel.pick_center, help_message('operations.trajectory.pick_center'))
+        xg.addWidget(panel.pick_center,1,4,1,2);xg.addWidget(panel.reset_transform,1,6,1,2)
+        draw_options = QWidget()
+        dg = QGridLayout(draw_options)
+        panel.draw_endpoints = QCheckBox('Keep endpoints');panel.draw_endpoints.setChecked(True)
+        panel.draw_tolerance = SimpleFloatEdit();panel.draw_tolerance.setRange(0,100);panel.draw_tolerance.setValue(1)
+        panel.draw_tolerance.setPreferredWidth(36);panel.draw_tolerance.setAutoMinimumWidth(False)
+        dg.addWidget(panel.draw_endpoints,0,0,1,2)
+        dg.addWidget(QLabel('Tolerance px:'),0,2,1,2,alignment=Qt.AlignRight);dg.addWidget(panel.draw_tolerance,0,4)
+        hint = QLabel('Preview, then drag on the video. Apply commits the stroke.')
+        hint.setMinimumWidth(0);hint.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        set_help(hint, help_message('operations.trajectory.hint'))
+        dg.addWidget(hint,1,0,1,7)
+        redistribute_options = QWidget()
+        rg = QGridLayout(redistribute_options)
+        panel.redistribute_preset = QComboBox()
+        panel.redistribute_preset.addItems(['Uniform speed','Constant acceleration','Ease in/out','Curvature-aware'])
+        panel.influence,panel.acceleration,panel.turns,panel.transition = [SimpleFloatEdit() for _ in range(4)]
+        for field,value in ((panel.influence,50),(panel.acceleration,0),(panel.turns,50),(panel.transition,50)):
+            field.setRange(-100 if field is panel.acceleration else 0,100);field.setValue(value)
+            field.setPreferredWidth(36);field.setAutoMinimumWidth(False);field.setMinimumWidth(0)
+        panel.endpoints = QComboBox();panel.endpoints.addItems(['Keep','Stop'])
+        panel.redistribute_parameter_label=QLabel('Acceleration %:')
+        panel.redistribute_parameter=QStackedWidget()
+        panel.redistribute_parameter.addWidget(panel.acceleration);panel.redistribute_parameter.addWidget(panel.turns)
+        panel.redistribute_transition_label=QLabel('Transition %:')
+        rg.addWidget(QLabel('Preset:'),0,0,alignment=Qt.AlignRight);rg.addWidget(panel.redistribute_preset,0,1,1,2)
+        rg.addWidget(QLabel('Influence %:'),0,3,1,1,alignment=Qt.AlignRight);rg.addWidget(panel.influence,0,4,1,3)
+        rg.addWidget(panel.redistribute_parameter_label,1,0,1,2,alignment=Qt.AlignRight);rg.addWidget(panel.redistribute_parameter,1,2)
+        rg.addWidget(panel.redistribute_transition_label,1,3,1,1,alignment=Qt.AlignRight);rg.addWidget(panel.transition,1,4)
+        rg.addWidget(QLabel('Ends:'),1,5,alignment=Qt.AlignRight);rg.addWidget(panel.endpoints,1,6)
+        set_help(panel.influence, help_message('operations.trajectory.influence'))
+        set_help(panel.acceleration, help_message('operations.trajectory.acceleration'))
+        set_help(panel.turns, help_message('operations.trajectory.turns'))
+        set_help(panel.transition, help_message('operations.trajectory.transition'))
+        set_help(panel.endpoints, help_message('operations.trajectory.endpoints'))
+        for group in (eg,dg,sg,rg,xg):
+            group.setContentsMargins(0,0,0,0);group.setSpacing(2)
+            group.setAlignment(Qt.AlignmentFlag.AlignTop)
+            for col in range(8): group.setColumnStretch(col,1)
+        panel.options.addWidget(edit_options);panel.options.addWidget(draw_options);panel.options.addWidget(smooth_options);panel.options.addWidget(redistribute_options);panel.options.addWidget(transform_options)
+        area=QScrollArea()
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setWidgetResizable(True)
+        area.setWidget(panel.options)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        area.setFixedHeight(max(panel.curve_start.sizeHint().height(),panel.redistribute_preset.sizeHint().height())*2+4)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(3)
+        for widget in (panel.pick_segment, panel.curve_from_current, panel.curve_start, panel.curve_to_current,
+                       panel.curve_end, panel.edit_curve, panel.tool, panel.apply_curve, panel.discard_curve):
+            compact = widget in (panel.pick_segment, panel.curve_from_current, panel.curve_to_current)
+            action = widget in (panel.edit_curve, panel.apply_curve, panel.discard_curve)
+            widget.setMinimumWidth(widget.sizeHint().width() if widget in (panel.edit_curve, panel.apply_curve, panel.discard_curve) else 0)
+            widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+            if compact:
+                widget.setMaximumWidth(widget.fontMetrics().horizontalAdvance(widget.text()) + 20)
+            if action:
+                width = widget.fontMetrics().horizontalAdvance(widget.text()) + 24
+                widget.setMinimumWidth(width)
+                widget.setMaximumWidth(width)
+            row.addWidget(widget, 0 if compact or action else (2 if widget is panel.tool else 1))
+        grid.addLayout(row, 0, 0, 1, 8)
+        grid.addWidget(area, 1, 0, 1, 8)
+        # Whole ID remains available without consuming a permanent control row.
+        panel.pick_segment.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        panel.pick_segment.customContextMenuRequested.connect(lambda _pos:self.trajectory_whole_id())
+        set_help(panel.pick_segment, panel.pick_segment.toolTip()+help_message('operations.trajectory.pick_segment_2'))
+        panel.tool.currentIndexChanged.connect(panel.options.setCurrentIndex)
+        for combo in panel.findChildren(QComboBox):
+            combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(2);combo.setMinimumWidth(0)
+        panel.tool.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+        panel.tool.setMinimumWidth(panel.tool.sizeHint().width())
+        for column in range(8): grid.setColumnStretch(column,1)
+        return panel
+
+    def start_trajectory_edit(self):
+        ctrl = self.tracking_controller
+        target=self.active_track_id
+        if ctrl.camera_anchor is None and ctrl.curve_preview is None and target is not None:
+            if ctrl.buffer is not None and ctrl.buffer.track_id!=int(target):
+                if not ctrl.finish():
+                    return
+                self.active_track_id=int(target)
+                self.selected_track_ids={int(target)}
+            if ctrl.buffer is None:
+                ctrl.panel.track_id.setText(str(int(target)))
+        self.sync_tracking_selection()
+        if self.active_track_id is not None and ctrl.buffer is None:
+            self._tracking_approved_id = (id(self.session), int(self._annotation_revision), int(self.active_track_id))
+        if self.trajectory_panel.tool.currentText() == "Smooth":
+            ctrl.smooth_curve()
+        elif self.trajectory_panel.tool.currentText() == "Redistribute":
+            ctrl.redistribute_curve()
+        elif self.trajectory_panel.tool.currentText() == "Transform":
+            ctrl.transform_curve()
+        elif ctrl.curve_preview is None:
+            ctrl.start_curve()
+        else:
+            ctrl.status("Drag the preview, then Apply or Discard.")
+
+    def trajectory_endpoint(self, field):
+        if not self.trajectory_panel.pick_segment.isChecked():
+            if field.text().strip():
+                self.seek_frame(field.value())
+        else:
+            self.all_frames_check.setChecked(False)
+            field.setValue(self.current_frame)
+
+    def trajectory_range(self):
+        panel = self.trajectory_panel
+        if self.all_frames_check.isChecked():
+            ctrl = self.tracking_controller
+            rows = ctrl.buffer.merged_rows() if ctrl.buffer is not None else {
+                int(row['frame']): row for row in self.session.track_rows(self.active_track_id).to_dict('records')}
+            return (min(rows), max(rows)) if rows else None
+        if not panel.curve_start.text().strip() or not panel.curve_end.text().strip():
+            return None
+        return tuple(sorted((panel.curve_start.value(), panel.curve_end.value())))
+
+    def trajectory_whole_id(self):
+        ctrl=self.tracking_controller
+        rows=ctrl.buffer.merged_rows() if ctrl.buffer is not None and ctrl.camera_anchor is None else {
+            int(r['frame']):r for r in self.session.track_rows(self.active_track_id).to_dict('records')} if self.active_track_id is not None else {}
+        if rows:
+            self.trajectory_panel.curve_start.setValue(min(rows))
+            self.trajectory_panel.curve_end.setValue(max(rows))
+
+    def trajectory_tool_changed(self, _index):
+        self._trajectory_smooth_timer.stop()
+        self.tracking_controller.curve_worker.cancel();self.tracking_controller.curve_busy=False
+        self.tracking_input.segment_start=None
+        self.tracking_input.draw_stroke=None
+        self.trajectory_panel.pick_center.setChecked(False)
+        self.trajectory_panel.center_ready=False
+        self.tracking_controller.transform_revision=None
+        self.schedule_trajectory_fit()
+        self.update_tracking_controls()
+
+    def schedule_trajectory_fit(self, _value=None):
+        if self.trajectory_panel.tool.currentText() in ('Smooth','Redistribute','Transform') and (self.tracking_controller.curve_preview is not None or
+                (self.command_mode_tabs.currentWidget() is self.edit_tab_widget and self.edit_tabs.currentWidget() is self.trajectory_panel and self.active_track_id is not None)):
+            self._trajectory_smooth_timer.start()
+
+    def redistribute_preset_changed(self, _value=None):
+        tp=self.trajectory_panel
+        preset=tp.redistribute_preset.currentText()
+        tp.redistribute_parameter.setCurrentIndex(1 if preset=='Curvature-aware' else 0)
+        tp.redistribute_parameter_label.setText('Turns %:' if preset=='Curvature-aware' else 'Acceleration %:')
+        for widget in (tp.redistribute_parameter,tp.redistribute_parameter_label):
+            widget.setEnabled(preset in ('Constant acceleration','Curvature-aware'))
+        for widget in (tp.transition,tp.redistribute_transition_label,tp.endpoints):
+            widget.setEnabled(preset in ('Ease in/out','Curvature-aware'))
+        self.schedule_trajectory_fit()
+
+    def preview_trajectory_parameters(self):
+        self.start_trajectory_edit()
+
+    def trajectory_scope_changed(self,_value=None):
+        ctrl=self.tracking_controller
+        if ctrl.curve_preview is not None and self.trajectory_panel.tool.currentText()!='Edit':
+            ctrl.curve_worker.cancel();ctrl.curve_preview=None;ctrl.curve_busy=False
+        self.update_tracking_timeline()
+        self.schedule_trajectory_fit()
+
+    def reset_trajectory_transform(self):
+        tp=self.trajectory_panel
+        for field,value in ((tp.translate_x,0),(tp.translate_y,0),(tp.transform_scale,100),(tp.transform_rotation,0)):
+            field.blockSignals(True);field.setValue(value);field.blockSignals(False)
+        self.schedule_trajectory_fit()
+
+    def trajectory_anchor_option(self, name, value):
+        ctrl=self.tracking_controller
+        preview=ctrl.curve_preview
+        if preview is None:
+            return
+        ctrl.curve_worker.cancel();ctrl.curve_busy=False
+        if name=='kind': preview.set_anchor_kind(value)
+        elif name=='locked': preview.set_locked(value)
+        else:
+            preview.begin_edit();preview.mapping=value;preview.end_edit()
+        self.update_tracking_controls()
+        self.canvas.update()

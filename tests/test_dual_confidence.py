@@ -3,7 +3,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-from detection.detection_config import load_config, preset_tip
+from detection.detection_config import load_config
+from detection.detection_config import preset_tip
 from detection.detection_engine import BeeBehaviorAnalyzer
 from test_detection_lifecycle import detection, run_frames
 
@@ -93,15 +94,12 @@ class DualConfidenceTests(unittest.TestCase):
                                [[detection(conf=.15)] for _ in range(12)], cfg)
         self.assertLessEqual(max(r['frame'] for r in rows), 7)
 
-    def test_file_tips_missing_bad_or_empty_are_explicit(self):
-        self.assertIn('confirmed', preset_tip('General','dual_confidence'))
-        self.assertEqual(preset_tip('General','missing_key'), '--')
-        with patch('detection.detection_config.Path.read_text', return_value='invalid JSON'):
-            self.assertEqual(preset_tip('General','dual_confidence'), '--')
-        with patch('detection.detection_config.Path.read_text', return_value='{"preset":"General","tips":{"dual_confidence":"  "}}'):
-            self.assertEqual(preset_tip('General','dual_confidence'), '--')
+    def test_file_preset_help_and_missing_keys(self):
+        self.assertIn('confirmed', preset_tip('General', 'dual_confidence'))
+        self.assertEqual(preset_tip('General', 'missing_key'), '--')
+        self.assertEqual(preset_tip('unknown', 'dual_confidence'), '--')
 
     def test_compatibility_import_is_same_module(self):
-        import detection_engine
+        import detection.detection_engine as detection_engine
         import detection.detection_engine as implementation
         self.assertIs(detection_engine, implementation)

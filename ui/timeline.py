@@ -1,0 +1,409 @@
+from __future__ import annotations
+from PySide6.QtCore import QEvent
+from PySide6.QtCore import QPointF
+from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtGui import QPainter
+from PySide6.QtGui import QPen
+from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QWidget
+from collections import OrderedDict
+from matching.manual_track_matching import manual_points_by_frame
+from pathlib import Path
+from core.reviewer_core import contiguous_ranges
+from core.reviewer_core import safe_int
+from media.video_timeline import UnresolvedPicture
+from media.video_timeline import capture_picture_refs
+from media.video_timeline import get_video_timeline
+from media.video_timeline import reconcile_session
+from media.video_timeline import reconcile_staged_steps
+from media.video_timeline import remap_camera_keyframes
+from media.video_timeline import remap_manual_bundle
+from media.video_timeline import resolve_picture_refs
+import copy
+import pandas as pd
+from media.mpv import PlaybackState
+
+
+class TrajectoryTimelineMarker(QWidget):
+    def __init__(self, slider):
+        super().__init__(slider)
+        self.frame = None
+        self.color = QColor()
+        self.bands=[]
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        slider.installEventFilter(self)
+        self.setGeometry(slider.rect())
+        self.show()
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Resize:
+            self.setGeometry(obj.rect())
+        return False
+
+    def paintEvent(self, event):
+        slider=self.parentWidget()
+        painter=QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        def x_at(frame):
+            return 10+(frame-slider.minimum())/max(1,slider.maximum()-slider.minimum())*max(1,slider.width()-20)
+        for ranges,color,offset in self.bands:
+            painter.setPen(QPen(QColor(*color),5))
+            for first,last in ranges:
+                x1,x2=x_at(first),x_at(last)
+                if x2-x1<2:x1-=1;x2+=1
+                painter.drawLine(QPointF(x1,slider.height()//2+offset),QPointF(x2,slider.height()//2+offset))
+        if self.frame is None:
+            return
+        x=x_at(self.frame)
+        painter.setPen(QPen(self.color,2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QPointF(x,slider.height()/2),5,5)
+        painter.drawLine(QPointF(x,slider.height()/2+6),QPointF(x,slider.height()-1))
+
+
+class TimelineMixin:
+    def reconcile_picture_timeline(self, book, index):
+        mapper = book.mapper(index)
+        frame = mapper(book.reference(self.current_frame))
+        controller = self.tracking_controller
+        buffer = controller.buffer.remapped(book, mapper) if controller.buffer is not None else None
+        curve = controller.curve_preview.remapped(mapper) if controller.curve_preview is not None else None
+        engine = copy.deepcopy(controller.engine)
+        if engine is not None:
+            engine.predictor.frame = mapper(book.reference(engine.predictor.frame))
+            for sample in engine.templates:
+                sample['frame'] = mapper(sample.pop('_picture_ref', book.reference(sample['frame'])))
+        cached = OrderedDict()
+        for old, image in self.frame_cache.items():
+            try:
+                cached[mapper(book.reference(old))] = image
+            except UnresolvedPicture:
+                pass  # An unused preview is not an annotation transaction.
+        # Check all staged commands before modifying committed History.
+        staged = []
+        for command in self._continuous_change_commands:
+            params = copy.deepcopy(command.params)
+            capture_picture_refs(params, book)
+            staged.append((command, resolve_picture_refs(params, mapper)))
+        manual_bundle = remap_manual_bundle(self.manual_bundle, mapper)
+        def remap_snapshot(snapshot):
+            result = dict(snapshot)
+            if snapshot.get('manual_bundle') is not None:
+                bundle = remap_manual_bundle(snapshot['manual_bundle'], mapper)
+                result['manual_bundle'] = bundle
+                if bundle is not snapshot['manual_bundle']:
+                    alignment = copy.copy(self.current_manual_alignment())
+                    alignment.frame_shift = int(snapshot.get('match_controls', {}).get('shift', alignment.frame_shift))
+                    result['manual_points_by_frame'] = manual_points_by_frame(bundle.tracks, alignment)
+                    result['_manual_rows_cache_key'] = None
+            refs = snapshot.get('camera_picture_refs', {})
+            if refs:
+                result['camera_motion_keyframes'] = remap_camera_keyframes(
+                    snapshot.get('camera_motion_keyframes', {}), snapshot.get('camera_timeline_base', {}), refs, mapper)
+                result['camera_motion_by_frame'] = {}
+                result['camera_picture_refs'] = {}
+                result['camera_timeline_base'] = {}
+            if '_picture_session_commands' in snapshot:
+                shadow = copy.copy(self.session)
+                shadow.base_df = snapshot.get('session_base_df', self.session.base_df)
+                shadow.commands = copy.deepcopy(snapshot['_picture_session_commands'])
+                shadow.redo_commands = copy.deepcopy(snapshot.get('session_redo_commands', []))
+                reconcile_session(shadow, book, index)
+                result['session_working_df'] = shadow.working_df
+                if 'session_commands' in snapshot:
+                    result['session_commands'] = shadow.commands
+                    result['session_redo_commands'] = shadow.redo_commands
+                result.pop('_picture_session_commands', None)
+            return result
+        history = {name: [remap_snapshot(item) for item in getattr(self, name)]
+                   for name in ('manual_undo_stack', 'manual_redo_stack', 'camera_undo_stack', 'camera_redo_stack')}
+        camera = remap_camera_keyframes(self.camera_motion_keyframes,
+            getattr(self, '_camera_timeline_base', {}), getattr(self, '_camera_picture_refs', {}), mapper)
+        camera_snapshot = remap_snapshot(controller.camera_snapshot) if controller.camera_anchor is not None else None
+        was_playing = self.playback_resume_intent()
+        pending_frame = self.exact_paused_pending_frame
+        target = mapper(book.reference(pending_frame)) if pending_frame is not None else frame
+        # Resolve/replay into a detached session before publishing any state.
+        prepared = copy.copy(self.session)
+        prepared.commands = copy.deepcopy(self.session.commands)
+        prepared.redo_commands = copy.deepcopy(self.session.redo_commands)
+        reconcile_session(prepared, book, index)
+        steps = reconcile_staged_steps(prepared, self._continuous_steps, book, mapper)
+        shadow = copy.copy(prepared)
+        shadow.working_df = prepared.working_df.copy()
+        shadow.rebuild_indexes()
+        redo = reconcile_staged_steps(shadow, list(reversed(self._continuous_redo_steps)), book, mapper)
+        continuous_frames = {mapper(book.reference(f)) for f in self._continuous_change_frames}
+        continuous_preview = {mapper(book.reference(f)): box
+            for f, box in self._continuous_draw_preview_by_frame.items()}
+        blocked = mapper(book.reference(controller.blocked_frame)) if controller.blocked_frame is not None else None
+        failure = copy.deepcopy(controller.failure)
+        if failure is not None and 'frame' in failure:
+            failure['frame'] = mapper(book.reference(failure['frame']))
+        curve_bounds = [mapper(book.reference(field.value())) if field.text().strip() else None
+            for field in (self.trajectory_panel.curve_start, self.trajectory_panel.curve_end)]
+        self.session.__dict__.update(prepared.__dict__)
+        self.manual_bundle = manual_bundle
+        if manual_bundle is not None:
+            self.manual_points_by_frame = manual_points_by_frame(manual_bundle.tracks, self.current_manual_alignment())
+            self._manual_rows_cache_key = None
+        self._continuous_steps = steps
+        self._continuous_change_commands = [c for step in steps for c in step['commands']]
+        self._continuous_redo_steps = list(reversed(redo))
+        self._continuous_change_frames = continuous_frames
+        self._continuous_draw_preview_by_frame = continuous_preview
+        for name, values in history.items():
+            setattr(self, name, values)
+        self.camera_motion_keyframes = camera
+        self._camera_picture_refs = {}
+        self._camera_timeline_base = copy.deepcopy(camera)
+        self._camera_timeline_last = copy.deepcopy(camera)
+        self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
+        if camera_snapshot is not None:
+            controller.camera_snapshot = camera_snapshot
+        controller.generation += 1
+        controller.worker.cancel_pending()
+        controller.refiner.cancel_pending()
+        controller.curve_worker.cancel()
+        controller.busy = controller.curve_busy = False
+        controller.pending_result = None
+        controller.buffer, controller.engine, controller.curve_preview = buffer, engine, curve
+        if buffer is not None and controller.camera_anchor is None:
+            buffer.original = {}
+            for row in self.session.track_rows(buffer.track_id).to_dict('records'):
+                buffer.original.setdefault(int(row['frame']), []).append(row)
+            from tracking.tracking_models import FrameIntervals
+            frames = (buffer.original.keys() | buffer.rows.keys()) - buffer.deleted
+            buffer.visible_intervals = FrameIntervals(frames)
+            buffer.first_frame = min(frames, default=None)
+            buffer.last_frame = max(frames, default=None)
+        controller.blocked_frame = blocked
+        controller.failure = failure
+        self.cancel_exact_paused_request(clear_visible=False)
+        self.exact_paused_decoder.reset()
+        self.stop_decode_worker()
+        book.activate()
+        self.video_pts_index = index
+        self.session.total_frames = index.frame_count
+        self.session.video_frame_count_verified = True
+        self.session.video_duration_seconds = index.frame_to_pts(index.frame_count) + (1. / max(self.session.fps, 1.))
+        self.frame_cache = cached
+        self.last_cap_frame = -1
+        self.current_frame = frame
+        for field, value in zip((self.trajectory_panel.curve_start, self.trajectory_panel.curve_end), curve_bounds):
+            field.blockSignals(True)
+            field.setValue(value) if value is not None else field.clear()
+            field.blockSignals(False)
+        self.after_model_changed("Frame index ready; preview edits reconciled.")
+        self.set_navigation_widgets_to_frame(frame)
+        self.set_playback_state(PlaybackState.PAUSED)
+        if target != frame:
+            self.request_exact_paused_frame(target, update_panels=True, step_seek=False,
+                source='index-ready', return_state=PlaybackState.PLAYING if was_playing else PlaybackState.PAUSED)
+        elif was_playing:
+            self.toggle_play()
+        if controller.running:
+            controller.timer.start()
+
+    def poll_video_pts_index(self) -> None:
+        future = self.video_pts_future
+        if future is None:
+            self.video_pts_poll_timer.stop()
+            return
+        if not future.done():
+            return
+        if int(self.video_pts_future_generation) != int(self.video_pts_generation):
+            self.video_pts_future = None
+            self.video_pts_poll_timer.stop()
+            return
+        # Publish between gestures/results, never halfway through a mouse drag.
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            return
+        controller = getattr(self, 'tracking_controller', None)
+        if controller is not None and (controller.busy or controller.curve_busy):
+            return
+        try:
+            index = future.result()
+            path = self.session.video_path
+            if path is None or Path(index.video_path).resolve() != Path(path).resolve():
+                self.video_pts_future = None
+                return
+            book = get_video_timeline(path)
+            updates = [(resolve_picture_refs(fields, book.mapper(index)), reason, notify, include)
+                for fields, reason, notify, include in getattr(self, '_pending_boutlist_updates', [])]
+            if book is not None and not book.active:
+                self.reconcile_picture_timeline(book, index)
+            else:
+                self.video_pts_index = index
+                self.session.total_frames = index.frame_count
+                self.session.video_frame_count_verified = True
+                self.session.video_duration_seconds = index.frame_to_pts(index.frame_count) + (1. / max(self.session.fps, 1.))
+                self.refresh_bounds()
+        except Exception as exc:
+            self.video_pts_poll_timer.setInterval(2000)
+            message = f"Frame mapping pending: {exc}. Edits are retained; final output is waiting."
+            if message != getattr(self, '_timeline_index_error', ''):
+                self._timeline_index_error = message
+                self.statusBar().showMessage(message, 10000)
+            return
+        self.video_pts_future = None
+        self.video_pts_poll_timer.stop()
+        if getattr(self, "_video_count_warning", ""):
+            self.statusBar().showMessage(self._video_count_warning, 12000)
+        self._pending_boutlist_updates = []
+        generation = self.video_pts_generation
+        for fields, reason, notify, include in updates:
+            QTimer.singleShot(0, lambda fields=fields, reason=reason, notify=notify, include=include, token=generation:
+                self.prompt_update_boutlist_fields(fields, reason=reason, notify_no_changes=notify, include_empty=include)
+                if token == self.video_pts_generation else None)
+        pending, self._pending_index_outputs = getattr(self, '_pending_index_outputs', []), []
+        generation = self.video_pts_generation
+        for action in pending:
+            QTimer.singleShot(0, lambda name=action, token=generation:
+                getattr(self, name)() if token == self.video_pts_generation else None)
+
+    def navigation_frame(self, frame):
+        target = max(1, min(int(frame), self.session.max_frame))
+        if target != int(frame):
+            self.statusBar().showMessage(f"Frame {frame} is outside the video; showing frame {target}. CSV rows are retained.", 8000)
+        return target
+
+    def refresh_bounds(self) -> None:
+        max_frame = max(1, int(self.session.max_frame))
+        self.slider.setRange(1, max_frame)
+        self.frame_spin.setRange(1, max_frame)
+        self.frame_count_label.setText(f"/ {max_frame}")
+        last = int(pd.to_numeric(self.session.working_df['frame'], errors='coerce').max()) if not self.session.working_df.empty else 0
+        mismatch = getattr(self.session, 'video_frame_count_verified', False) and last > max_frame
+        message = f"CSV contains frame {last}, but this video has {max_frame} decoded pictures. Navigation is limited to the video; CSV rows are retained." if mismatch else ''
+        self.frame_count_label.setToolTip(message)
+        if message and message != getattr(self, '_video_count_warning', ''):
+            self.statusBar().showMessage(message, 12000)
+        self._video_count_warning = message
+        self.update_slider_marks()
+
+    def current_selected_ranges(self) -> list[tuple[int, int]]:
+        frames: set[int] = set()
+        for tid in self.selected_track_ids:
+            frames.update(self.session.track_frames(tid))
+        manual_names = set(self.selected_manual_names())
+        if manual_names:
+            rows = self.manual_track_rows()
+            if not rows.empty and "manual_track_name" in rows.columns and "manual_frame_aligned" in rows.columns:
+                selected = rows[rows["manual_track_name"].astype(str).isin(manual_names)]
+                frames.update(pd.to_numeric(selected["manual_frame_aligned"], errors="coerce").dropna().astype(int).tolist())
+        return contiguous_ranges(frames)
+
+    def ranges_for_track_id(self, track_id: int | None) -> list[tuple[int, int]]:
+        if track_id is None:
+            return []
+        return contiguous_ranges(set(self.session.track_frames(int(track_id), kept_only=False)))
+
+    def overlap_ranges_for_ids(self, target_id: int | None, source_id: int | None) -> list[tuple[int, int]]:
+        if target_id is None or source_id is None:
+            return []
+        target_frames = set(self.session.track_frames(int(target_id), kept_only=False))
+        source_frames = set(self.session.track_frames(int(source_id), kept_only=False))
+        return contiguous_ranges(target_frames & source_frames)
+
+    def match_page_active(self) -> bool:
+        return bool(
+            hasattr(self, "command_mode_tabs")
+            and hasattr(self, "match_tab_widget")
+            and self.command_mode_tabs.currentWidget() is self.match_tab_widget
+        )
+
+    def match_selected_frame_sets(self) -> tuple[set[int], set[int]]:
+        auto_frames: set[int] = set()
+        for track_id in self.selected_track_ids:
+            auto_frames.update(int(frame) for frame in self.session.track_frames(int(track_id), kept_only=False))
+        manual_frames: set[int] = set()
+        names = set(self.selected_manual_names())
+        if names:
+            rows = self.manual_track_rows()
+            if not rows.empty:
+                selected = rows[rows["manual_track_name"].astype(str).isin(names)]
+                manual_frames.update(
+                    int(frame)
+                    for frame in pd.to_numeric(selected.get("manual_frame_aligned"), errors="coerce").dropna().round().astype(int).tolist()
+                )
+        return auto_frames, manual_frames
+
+    def match_comparison_slider_ranges(self) -> tuple[list[tuple[int, int]], list[tuple[int, int]], list[tuple[int, int]]]:
+        manual_names = self.selected_manual_names()
+        if not self.match_page_active() or len(manual_names) > 1:
+            return [], [], []
+        auto_frames, manual_frames = self.match_selected_frame_sets()
+        return (
+            contiguous_ranges(auto_frames),
+            contiguous_ranges(manual_frames),
+            contiguous_ranges(auto_frames & manual_frames),
+        )
+
+    def update_slider_marks(self) -> None:
+        if not hasattr(self, "slider"):
+            return
+        target_id = safe_int(self.merge_target_edit.text(), None) if hasattr(self, "merge_target_edit") else None
+        source_ids = (
+            sorted(self.parse_id_text(self.merge_source_edit.text()))
+            if hasattr(self, "merge_source_edit")
+            else []
+        )
+        show_id_tab_marks = self.id_edit_page_active()
+        source_frames: set[int] = set()
+        overlap_frames: set[int] = set()
+        if show_id_tab_marks:
+            target_frames = (
+                set(self.session.track_frames(int(target_id), kept_only=False))
+                if target_id is not None
+                else set()
+            )
+            for source_id in source_ids:
+                frames = set(self.session.track_frames(int(source_id), kept_only=False))
+                source_frames.update(frames)
+                overlap_frames.update(target_frames & frames)
+        show_camera_marks = hasattr(self, "camera_tab_widget") and hasattr(self, "command_mode_tabs") and self.command_mode_tabs.currentWidget() is self.camera_tab_widget
+        match_auto_ranges, match_manual_ranges, match_overlap_ranges = self.match_comparison_slider_ranges()
+        event_ranges = (
+            [
+                (int(event["start"]), int(event["end"]), str(event["type"]))
+                for event in self.normalized_info_events()
+            ]
+            if self.info_events_page_active()
+            else []
+        )
+        self.slider.set_marks(
+            id_ranges=self.current_selected_ranges(),
+            analysis_start=self.session.working_analysis_start_frame,
+            analysis_end=self.session.effective_analysis_end(),
+            capture_frame=self.session.working_capture_frame,
+            target_ranges=self.ranges_for_track_id(target_id) if show_id_tab_marks else [],
+            source_ranges=contiguous_ranges(source_frames) if show_id_tab_marks else [],
+            overlap_ranges=contiguous_ranges(overlap_frames) if show_id_tab_marks else [],
+            camera_keyframes=sorted(self.camera_motion_keyframes) if show_camera_marks else [],
+            binding_ranges=self.binding_slider_ranges(),
+            review_ranges=self.binding_review_slider_ranges(),
+            match_auto_ranges=match_auto_ranges,
+            match_manual_ranges=match_manual_ranges,
+            match_overlap_ranges=match_overlap_ranges,
+            event_ranges=event_ranges,
+        )
+        self.update_tracking_timeline()
+
+    def update_camera_keyframe_marks(self) -> None:
+        """Update only Camera key marks without rebuilding Binding ranges."""
+        if not hasattr(self, "slider"):
+            return
+        show_camera_marks = bool(
+            hasattr(self, "camera_tab_widget")
+            and hasattr(self, "command_mode_tabs")
+            and self.command_mode_tabs.currentWidget() is self.camera_tab_widget
+        )
+        self.slider.camera_keyframes = (
+            sorted(int(frame) for frame in self.camera_motion_keyframes)
+            if show_camera_marks
+            else []
+        )
+        self.slider.update()

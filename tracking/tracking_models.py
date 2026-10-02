@@ -5,7 +5,7 @@ from collections import deque
 
 import pandas as pd
 
-from reviewer_core import EditCommand, contiguous_ranges
+from core.reviewer_core import EditCommand, contiguous_ranges
 
 
 class FrameIntervals:
@@ -99,7 +99,7 @@ class TrackingBuffer:
             if key in row:
                 row[key] = float("nan")
         row.update(position_source=source, **scores)
-        from video_timeline import get_video_timeline, capture_picture_refs
+        from media.video_timeline import get_video_timeline, capture_picture_refs
         book = get_video_timeline(self.video_path)
         if book is not None and not book.active:
             row.pop('_picture_refs', None)
@@ -126,7 +126,7 @@ class TrackingBuffer:
 
     def record(self, frame, before):
         step = dict(frame=frame, before=before, after=self.snapshot(frame))
-        from video_timeline import get_video_timeline, capture_picture_refs
+        from media.video_timeline import get_video_timeline, capture_picture_refs
         capture_picture_refs(step, get_video_timeline(self.video_path))
         self.undo_steps.append(step)
         self.redo_steps.clear()
@@ -226,7 +226,7 @@ class TrackingBuffer:
     def remapped(self, timeline, mapper):
         """Prepare a remapped copy without discarding local point Undo/Redo."""
         import copy
-        from video_timeline import capture_picture_refs, resolve_picture_refs
+        from media.video_timeline import capture_picture_refs, resolve_picture_refs
         result = copy.deepcopy(self)
         rows = {}
         for row in sorted(result.rows.values(), key=lambda r: r.get('_picture_serial', 0)):

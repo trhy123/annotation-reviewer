@@ -6,8 +6,9 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import numpy as np
 import pandas as pd
 from PySide6.QtWidgets import QApplication
-from reviewer_core import V5AnnotationSession
-from visualize_annotation_reviewer import MainWindow, PlaybackState
+from core.reviewer_core import V5AnnotationSession
+from ui.window import MainWindow
+from media.mpv import PlaybackState
 from tracking.tracking_models import TrackingBuffer
 
 class VideoMetadataTests(unittest.TestCase):
@@ -77,7 +78,7 @@ class TrajectoryControlsTests(unittest.TestCase):
         self.assertNotIn(1,w.trail_ids_for_mode('before'))
     def test_failed_picture_navigation_retries_a_nearby_actual_frame(self):
         from unittest.mock import Mock
-        from video_frame_reader import OrdinalVideoCapture
+        from media.video_frame_reader import OrdinalVideoCapture
         w=self.w;w.session.video_frame_count_verified=True
         w.exact_paused_generation=7;w.exact_paused_pending_frame=10
         w.exact_paused_return_state=PlaybackState.PAUSED

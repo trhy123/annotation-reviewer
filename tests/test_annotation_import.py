@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pandas as pd
 
-from annotation_import import csv_append_command, tag_loaded_sources, source_entries
-from reviewer_core import V5AnnotationSession as AnnotationSession, EditCommand
-from raw_detection_cache import RawCacheWriter, preview_frame
+from core.annotation_import import csv_append_command, tag_loaded_sources, source_entries
+from core.reviewer_core import V5AnnotationSession as AnnotationSession, EditCommand
+from detection.raw_detection_cache import RawCacheWriter, preview_frame
 
 
 class ImportTests(unittest.TestCase):

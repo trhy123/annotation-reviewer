@@ -12,8 +12,8 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-import detection_engine as engine
-from detection_config import load_config
+import detection.detection_engine as engine
+from detection.detection_config import load_config
 
 
 def detection(x=200, y=120, cls=0, raw=10, conf=0.9):

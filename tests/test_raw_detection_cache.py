@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 
-from raw_detection_cache import RawCacheReader, RawCacheWriter, read_metadata
+from detection.raw_detection_cache import RawCacheReader, RawCacheWriter, read_metadata
 
 
 def payload(ids=None):
@@ -58,7 +58,7 @@ class RawCacheTests(unittest.TestCase):
     def test_hard_crash_preserves_only_whole_committed_batch(self):
         script = "\n".join([
             "import os, sys",
-            "from raw_detection_cache import RawCacheWriter",
+            "from detection.raw_detection_cache import RawCacheWriter",
             "w=RawCacheWriter(sys.argv[1], commit_frames=2)",
             "p={'xywh':[[1,2,3,4]],'cls':[0],'conf':[.9],'id':[4]}",
             "w.add_frame(1,p)", "w.add_frame(2,p)", "w.add_frame(3,p)",

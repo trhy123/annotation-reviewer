@@ -1,0 +1,2266 @@
+from __future__ import annotations
+from ui.help_text import help_message, set_help
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtGui import QIntValidator
+from PySide6.QtWidgets import QButtonGroup
+from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QColorDialog
+from PySide6.QtWidgets import QGridLayout
+from PySide6.QtWidgets import QGroupBox
+from PySide6.QtWidgets import QHBoxLayout
+from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QScrollArea
+from PySide6.QtWidgets import QSizePolicy
+from PySide6.QtWidgets import QVBoxLayout
+from PySide6.QtWidgets import QWidget
+from app.settings import load_overlay_worker_settings
+from app.settings import save_overlay_worker_settings
+from app.settings import settings_path_text
+from core.reviewer_core import contiguous_ranges
+from core.reviewer_core import display_track_id
+from core.reviewer_core import ranges_to_text
+from core.reviewer_core import safe_float
+from core.reviewer_core import safe_int
+from rendering.reviewer_render import set_gpu_layer_tensor_cache_limit
+from rendering.reviewer_render import set_trail_alpha_bucket_step
+from rendering.reviewer_render import track_color
+from core.session_recovery import DEFAULT_LAYER_CACHE_DIR
+from core.session_recovery import DEFAULT_RECOVERY_DIR
+from typing import Any
+from typing import Iterable
+import math
+import numpy as np
+import os
+import pandas as pd
+import re
+import sys
+import time
+from app.config import DEFAULT_BOUTLIST_CONFIG, DEFAULT_BOUTLIST_PATH, MANUAL_ID_RESERVED_COLORS, collapse_portable_path, config_path_value, resolve_config_path
+from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit, configure_decoder_combo
+
+
+class DataDisplayMixin:
+    def _build_display_settings_tab(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        tab = QWidget()
+        outer = QVBoxLayout(tab)
+        outer.setContentsMargins(6, 6, 6, 6)
+        outer.setSpacing(6)
+
+        def spin(value: int, lo: int, hi: int, width: int = 74) -> SimpleIntEdit:
+            widget = SimpleIntEdit()
+            widget.setRange(lo, hi)
+            widget.setValue(value)
+            widget.valueChanged.connect(self.refresh_display)
+            return widget
+
+        def dspin(value: float, lo: float, hi: float, width: int = 74, step: float = 0.5, decimals: int = 1) -> SimpleFloatEdit:
+            widget = SimpleFloatEdit()
+            widget.setRange(lo, hi)
+            widget.setDecimals(decimals)
+            widget.setSingleStep(step)
+            widget.setValue(value)
+            widget.setBaseMinimumWidth(max(42, int(width) // 2))
+            widget.valueChanged.connect(self.refresh_display)
+            return widget
+
+        box_group = QGroupBox("Box")
+        box = QGridLayout(box_group)
+        box.setContentsMargins(6, 5, 6, 5)
+        box.setHorizontalSpacing(5)
+        box.setVerticalSpacing(4)
+        self.ids_check = QCheckBox("IDs")
+        self.ids_check.setChecked(True)
+        self.ids_while_playing_check = QCheckBox("IDs while playing")
+        self.ids_while_playing_check.setChecked(True)
+        self.confidence_check = QCheckBox("Confidence")
+        self.confidence_while_playing_check = QCheckBox("Conf while playing")
+        for widget in [self.ids_check, self.ids_while_playing_check, self.confidence_check, self.confidence_while_playing_check]:
+            widget.stateChanged.connect(self.refresh_display)
+        box.addWidget(self.ids_check, 0, 0)
+        box.addWidget(self.confidence_check, 0, 1)
+        box.addWidget(self.ids_while_playing_check, 0, 2)
+        box.addWidget(self.confidence_while_playing_check, 0, 3)
+
+        self.box_thickness_spin = dspin(1.0, 0.0, 10.0)
+        self.box_shape_check = QCheckBox("Box")
+        self.point_shape_check = QCheckBox("Point")
+        self.box_shape_check.setChecked(True)
+        self.box_shape_check.stateChanged.connect(lambda _state: self.marker_mode_changed("box"))
+        self.point_shape_check.stateChanged.connect(lambda _state: self.marker_mode_changed("point"))
+        box.addWidget(QLabel("Box line:"), 1, 0)
+        box.addWidget(self.box_thickness_spin, 1, 1)
+        box.addWidget(self.box_shape_check, 1, 2)
+        box.addWidget(self.point_shape_check, 1, 3)
+
+        self.point_size_spin = dspin(6.0, 0.5, 80.0)
+        self.point_fill_check = QCheckBox("Fill points")
+        self.point_fill_check.setChecked(True)
+        self.point_fill_check.stateChanged.connect(self.refresh_display)
+        self.point_fill_use_id_check = QCheckBox("Fill ID colors")
+        self.point_fill_use_id_check.setChecked(True)
+        self.point_fill_use_id_check.stateChanged.connect(self.refresh_display)
+        self.point_fill_color = QColor(255, 255, 0)
+        self.point_fill_color_btn = QPushButton("Fill unique color")
+        self.point_fill_color_btn.clicked.connect(lambda: self.pick_plain_color("point_fill"))
+        self.update_color_button(self.point_fill_color_btn, self.point_fill_color)
+        self.point_fill_alpha_spin = spin(150, 0, 255)
+        box.addWidget(QLabel("Point size:"), 2, 0)
+        box.addWidget(self.point_size_spin, 2, 1)
+        box.addWidget(self.point_fill_check, 2, 2)
+        box.addWidget(self.point_fill_use_id_check, 2, 3)
+        box.addWidget(QLabel("alpha:"), 3, 0)
+        box.addWidget(self.point_fill_alpha_spin, 3, 1)
+        box.addWidget(self.point_fill_color_btn, 3, 2, 1, 2)
+
+        self.id_font_size_spin = dspin(10.0, 1.0, 48.0)
+        self.id_font_weight_spin = spin(500, 100, 999, 70)
+        self.id_outline_width_spin = dspin(0.5, 0.0, 8.0)
+        self.id_outline_color = QColor(0, 0, 0)
+        self.id_outline_color_btn = QPushButton("Outline color")
+        self.id_outline_color_btn.clicked.connect(lambda: self.pick_plain_color("id_outline"))
+        self.update_color_button(self.id_outline_color_btn, self.id_outline_color)
+        box.addWidget(QLabel("ID size:"), 4, 0)
+        box.addWidget(self.id_font_size_spin, 4, 1)
+        box.addWidget(QLabel("weight:"), 4, 2, alignment=Qt.AlignRight)
+        box.addWidget(self.id_font_weight_spin, 4, 3)
+        box.addWidget(QLabel("outline:"), 5, 0)
+        box.addWidget(self.id_outline_width_spin, 5, 1)
+        box.addWidget(self.id_outline_color_btn, 5, 2, 1, 2)
+
+        self.change_id_color_btn = QPushButton("ID color")
+        self.change_id_color_btn.clicked.connect(self.change_selected_id_color)
+        self.assign_colors_btn = QPushButton("Assign ID colors")
+        self.assign_colors_btn.clicked.connect(self.assign_id_colors)
+        self.avoid_colors_check = QCheckBox("Avoid colors below")
+        self.avoid_colors_edit = QLineEdit()
+        self.avoid_colors_edit.setPlaceholderText("#ffffff; 255,255,255")
+        self.pick_avoid_color_btn = QPushButton("Pick from video")
+        self.pick_avoid_color_btn.clicked.connect(self.start_pick_avoid_color)
+        box.addWidget(self.change_id_color_btn, 6, 0, 1, 2)
+        box.addWidget(self.assign_colors_btn, 6, 2, 1, 1)
+        box.addWidget(self.avoid_colors_check, 6, 3, 1, 1)
+        box.addWidget(self.avoid_colors_edit, 7, 0, 1, 3)
+        box.addWidget(self.pick_avoid_color_btn, 7, 3, 1, 1)
+        outer.addWidget(box_group)
+
+        axis_group = QGroupBox("Axis")
+        axis = QGridLayout(axis_group)
+        axis.setContentsMargins(6, 5, 6, 5)
+        axis.setHorizontalSpacing(5)
+        axis.setVerticalSpacing(4)
+        self.axis_check = QCheckBox("Axis")
+        self.axis_check.stateChanged.connect(self.refresh_display)
+        self.axis_origin_edit = QLineEdit()
+        self.axis_origin_edit.setReadOnly(True)
+        self.set_axis_origin_btn = QPushButton("Set")
+        self.set_axis_origin_btn.clicked.connect(self.start_set_axis_origin)
+        axis.addWidget(self.axis_check, 0, 0)
+        axis.addWidget(QLabel("Origin:"), 1, 0)
+        axis.addWidget(self.axis_origin_edit, 1, 1, 1, 4)
+        axis.addWidget(self.set_axis_origin_btn, 1, 5)
+        self.axis_width_spin = dspin(3.0, 0.0, 12.0)
+        self.axis_color = QColor(255, 255, 255)
+        self.axis_color_btn = QPushButton("Axis color")
+        self.axis_color_btn.clicked.connect(lambda: self.pick_plain_color("axis"))
+        self.update_color_button(self.axis_color_btn, self.axis_color)
+        self.axis_outline_width_spin = dspin(1.0, 0.0, 8.0)
+        self.axis_alpha_spin = spin(180, 0, 255)
+        self.axis_tick_len_spin = dspin(8.0, 0.0, 40.0)
+        self.axis_tick_min_spacing_spin = dspin(55.0, 1.0, 300.0)
+        self.axis_label_font_spin = dspin(10.0, 1.0, 32.0)
+        self.axis_label_color = QColor(255, 255, 255)
+        self.axis_label_color_btn = QPushButton("Tick text color")
+        self.axis_label_color_btn.clicked.connect(lambda: self.pick_plain_color("axis_label"))
+        self.update_color_button(self.axis_label_color_btn, self.axis_label_color)
+        self.axis_label_outline_spin = dspin(0.5, 0.0, 8.0)
+        axis.addWidget(self.axis_color_btn, 0, 1, 1, 2)
+        axis.addWidget(self.axis_label_color_btn, 0, 3, 1, 3)
+        axis.addWidget(QLabel("Width:"), 2, 0, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_width_spin, 2, 1)
+        axis.addWidget(QLabel("Alpha:"), 2, 2, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_alpha_spin, 2, 3)
+        axis.addWidget(QLabel("Axis outline:"), 2, 4, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_outline_width_spin, 2, 5)
+        axis.addWidget(QLabel("Tick gap:"), 3, 0, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_tick_min_spacing_spin, 3, 1)
+        axis.addWidget(QLabel("Tick len:"), 3, 2, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_tick_len_spin, 3, 3)
+        axis.addWidget(QLabel("Text size:"), 4, 0, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_label_font_spin, 4, 1)
+        axis.addWidget(QLabel("Text outline:"), 4, 2, alignment=Qt.AlignRight)
+        axis.addWidget(self.axis_label_outline_spin, 4, 3)
+        outer.addWidget(axis_group)
+
+        metric_grid_group = QGroupBox("Metric grid")
+        mg = QGridLayout(metric_grid_group)
+        mg.setContentsMargins(6, 5, 6, 5)
+        mg.setHorizontalSpacing(5)
+        mg.setVerticalSpacing(4)
+        self.metric_grid_check = QCheckBox("Grid")
+        self.metric_grid_check.stateChanged.connect(self.refresh_display)
+        self.metric_grid_color = QColor(255, 255, 255)
+        self.metric_grid_color_btn = QPushButton("Grid color")
+        self.metric_grid_color_btn.clicked.connect(lambda: self.pick_plain_color("metric_grid"))
+        self.update_color_button(self.metric_grid_color_btn, self.metric_grid_color)
+        self.metric_grid_width_spin = dspin(1.0, 0.1, 12.0)
+        self.metric_grid_alpha_spin = spin(120, 0, 255)
+        self.metric_grid_style_combo = QComboBox()
+        self.metric_grid_style_combo.addItems(["solid", "dash", "dot", "dash-dot"])
+        self.metric_grid_style_combo.currentIndexChanged.connect(self.refresh_display)
+        self.metric_grid_size_spin = dspin(5.0, 0.001, 1000000.0)
+        self.metric_grid_outline_spin = dspin(0.0, 0.0, 8.0)
+        for widget in (self.metric_grid_width_spin, self.metric_grid_alpha_spin, self.metric_grid_size_spin, self.metric_grid_outline_spin):
+            widget.valueChanged.connect(self.refresh_display)
+        mg.addWidget(self.metric_grid_check, 0, 0)
+        mg.addWidget(self.metric_grid_color_btn, 0, 1)
+        mg.addWidget(QLabel("Width:"), 0, 2, alignment=Qt.AlignRight)
+        mg.addWidget(self.metric_grid_width_spin, 0, 3)
+        mg.addWidget(QLabel("Alpha:"), 0, 4, alignment=Qt.AlignRight)
+        mg.addWidget(self.metric_grid_alpha_spin, 0, 5)
+        mg.addWidget(QLabel("Size (cm):"), 1, 0, alignment=Qt.AlignRight)
+        mg.addWidget(self.metric_grid_size_spin, 1, 1)
+        mg.addWidget(QLabel("Style:"), 1, 2, alignment=Qt.AlignRight)
+        mg.addWidget(self.metric_grid_style_combo, 1, 3)
+        mg.addWidget(QLabel("Outline:"), 1, 4, alignment=Qt.AlignRight)
+        mg.addWidget(self.metric_grid_outline_spin, 1, 5)
+        outer.addWidget(metric_grid_group)
+
+        self.before_start_color = QColor(255, 255, 0)
+        self.before_end_color = QColor(140, 70, 0)
+        self.after_start_color = QColor(0, 255, 0)
+        self.after_end_color = QColor(0, 255, 255)
+        self.persistent_before_trail_ids: set[int] = set()
+        self.persistent_after_trail_ids: set[int] = set()
+        self.persistent_before_trail_manual_names: set[str] = set()
+        self.persistent_after_trail_manual_names: set[str] = set()
+        self.pick_trail_check = QCheckBox("Pick trail")
+        self.pick_trail_check.setChecked(str(self.settings.value('display/pick_trail', '1')).lower() not in ('0', 'false'))
+        set_help(self.pick_trail_check, help_message('data.display.pick_trail_check'))
+        self.pick_trail_check.toggled.connect(lambda value: self.settings.setValue('display/pick_trail', int(value)))
+        outer.addWidget(self._build_trail_group("before"))
+        outer.addWidget(self._build_trail_group("after"))
+        self.trajectory_pick_group = QGroupBox("Trajectory picking")
+        picking = QHBoxLayout(self.trajectory_pick_group)
+        picking.setContentsMargins(6, 5, 6, 5)
+        picking.setSpacing(5)
+        self.pick_progress_check = QCheckBox("Pick progress bar")
+        self.pick_progress_check.setChecked(str(self.settings.value('display/pick_progress', '0')).lower() in ('1', 'true'))
+        set_help(self.pick_progress_check, help_message('data.display.pick_progress_check'))
+        self.pick_before_edit, self.pick_after_edit = SimpleIntEdit(), SimpleIntEdit()
+        for field, side in ((self.pick_before_edit, 'before'), (self.pick_after_edit, 'after')):
+            field.setRange(0, 2147483647)
+            field.setValue(int(self.settings.value('display/pick_'+side+'_frames', 500)))
+            field.setAutoMinimumWidth(False)
+            field.setPreferredWidth(50)
+            set_help(field, help_message('data.display.field') + side + help_message('data.display.field_2'))
+            field.valueChanged.connect(lambda value, side=side: self.settings.setValue('display/pick_'+side+'_frames', value))
+        self.pick_all_check = QCheckBox("All")
+        self.pick_all_check.setChecked(str(self.settings.value('display/pick_all', '0')).lower() in ('1', 'true'))
+        for widget in (self.pick_trail_check, self.pick_progress_check, QLabel("Before:"), self.pick_before_edit, QLabel("After:"), self.pick_after_edit, self.pick_all_check):
+            picking.addWidget(widget)
+        picking.addStretch(1)
+        outer.addWidget(self.trajectory_pick_group)
+        self.pick_progress_check.toggled.connect(lambda value: self.settings.setValue('display/pick_progress', int(value)))
+        self.pick_all_check.toggled.connect(lambda value: self.settings.setValue('display/pick_all', int(value)))
+        for field in (self.pick_before_edit, self.pick_after_edit):
+            self.pick_all_check.toggled.connect(lambda value, field=field: field.setEnabled(not value))
+            field.setEnabled(not self.pick_all_check.isChecked())
+        decoder_group = QGroupBox("Decoder")
+        decoder = QGridLayout(decoder_group)
+        decoder.setContentsMargins(6, 5, 6, 5)
+        decoder.setHorizontalSpacing(5)
+        decoder.setVerticalSpacing(4)
+        self.decoder_backend_combo = QComboBox()
+        self.decoder_backend_combo.addItems(["opencv", "ffmpeg"])
+        backend = str(self.settings.value("decoder/backend", "opencv"))
+        if backend in {"opencv", "ffmpeg"}:
+            self.decoder_backend_combo.setCurrentText(backend)
+        self.decoder_hwaccel_combo = QComboBox()
+        hwaccel_items = ["none", "auto"]
+        if sys.platform == "win32":
+            hwaccel_items += ["cuda", "d3d11va", "dxva2", "qsv"]
+        elif sys.platform == "darwin":
+            hwaccel_items += ["videotoolbox"]
+        else:
+            hwaccel_items += ["cuda", "vaapi", "qsv"]
+        self.decoder_hwaccel_combo.addItems(hwaccel_items)
+        hwaccel = str(self.settings.value("decoder/hwaccel", "none"))
+        if hwaccel in hwaccel_items:
+            self.decoder_hwaccel_combo.setCurrentText(hwaccel)
+        self.decoder_codec_combo = QComboBox()
+        self.decoder_codec_combo.addItems(["auto", "cuda_auto", "h264_cuvid", "hevc_cuvid", "av1_cuvid", "vp9_cuvid", "qsv_auto", "h264_qsv", "hevc_qsv", "mpeg2_qsv", "vp9_qsv"])
+        codec = str(self.settings.value("decoder/video_codec", "auto"))
+        if self.decoder_codec_combo.findText(codec) >= 0:
+            self.decoder_codec_combo.setCurrentText(codec)
+        self.decoder_threads_spin = SimpleIntEdit()
+        self.decoder_threads_spin.setRange(0, 128)
+        self.decoder_threads_spin.setValue(max(0, safe_int(self.settings.value("decoder/threads", str(max(1, min(16, os.cpu_count() or 4)))), 8) or 0))
+        self.decoder_ffmpeg_edit = QLineEdit(str(self.settings.value("decoder/ffmpeg_path", "ffmpeg")))
+        self.decoder_ffmpeg_browse_btn = QPushButton("Browse")
+        self.decoder_ffmpeg_browse_btn.clicked.connect(self.choose_ffmpeg_path)
+        self.decoder_ffprobe_edit = QLineEdit(str(self.settings.value("decoder/ffprobe_path", "ffprobe.exe" if os.name == "nt" else "ffprobe")))
+        self.decoder_ffprobe_browse_btn = QPushButton("Browse")
+        self.decoder_ffprobe_browse_btn.clicked.connect(self.choose_ffprobe_path)
+        self.decoder_seek_combo = QComboBox()
+        self.decoder_seek_combo.addItems(["fast", "accurate"])
+        seek_mode = str(self.settings.value("decoder/ffmpeg_seek", "fast"))
+        if seek_mode in {"fast", "accurate"}:
+            self.decoder_seek_combo.setCurrentText(seek_mode)
+        self.render_mode_combo = QComboBox()
+        render_modes = ["cpu_frames", "mpv_gl"]
+        self.render_mode_combo.addItems(render_modes)
+        render_mode = str(self.settings.value("playback/render_mode", "cpu_frames"))
+        if render_mode in render_modes:
+            self.render_mode_combo.setCurrentText(render_mode)
+        else:
+            self.render_mode_combo.setCurrentText("cpu_frames")
+        for combo in [
+            self.decoder_backend_combo,
+            self.decoder_hwaccel_combo,
+            self.decoder_codec_combo,
+            self.decoder_seek_combo,
+            self.render_mode_combo,
+        ]:
+            configure_decoder_combo(combo)
+        self.render_mode_combo.currentTextChanged.connect(lambda _text: self.apply_render_mode(restart=True))
+        self.render_mode_combo.currentTextChanged.connect(lambda _text: self.sync_display_control_states())
+        self.decoder_backend_combo.currentTextChanged.connect(lambda _text: self.sync_display_control_states())
+        self.mpv_path_edit = QLineEdit(str(self.settings.value("playback/mpv_path", "mpv")))
+        self.mpv_path_browse_btn = QPushButton("Browse")
+        self.mpv_path_browse_btn.clicked.connect(self.choose_mpv_path)
+        self.libmpv_path_edit = QLineEdit(str(self.settings.value("playback/libmpv_path", "")))
+        self.libmpv_path_browse_btn = QPushButton("Browse")
+        self.libmpv_path_browse_btn.clicked.connect(self.choose_libmpv_path)
+        decoder.addWidget(QLabel("Render:"), 0, 0)
+        decoder.addWidget(self.render_mode_combo, 0, 1)
+        decoder.addWidget(QLabel("Backend:"), 0, 2)
+        decoder.addWidget(self.decoder_backend_combo, 0, 3)
+        decoder.addWidget(QLabel("HW accel:"), 1, 0)
+        decoder.addWidget(self.decoder_hwaccel_combo, 1, 1)
+        decoder.addWidget(QLabel("Codec:"), 1, 2)
+        decoder.addWidget(self.decoder_codec_combo, 1, 3)
+        decoder.addWidget(QLabel("Threads:"),2, 0)
+        decoder.addWidget(self.decoder_threads_spin, 2, 1)
+        decoder.addWidget(QLabel("Seek:"), 2, 2)
+        decoder.addWidget(self.decoder_seek_combo, 2, 3)
+        decoder.addWidget(QLabel("FFmpeg:"), 3, 0)
+        decoder.addWidget(self.decoder_ffmpeg_edit, 3, 1, 1, 3)
+        decoder.addWidget(self.decoder_ffmpeg_browse_btn, 3, 4)
+        decoder.addWidget(QLabel("FFprobe:"), 4, 0)
+        decoder.addWidget(self.decoder_ffprobe_edit, 4, 1, 1, 3)
+        decoder.addWidget(self.decoder_ffprobe_browse_btn, 4, 4)
+        decoder.addWidget(QLabel("libmpv library:"), 5, 0)
+        decoder.addWidget(self.libmpv_path_edit, 5, 1, 1, 3)
+        decoder.addWidget(self.libmpv_path_browse_btn, 5, 4)
+        decoder.addWidget(QLabel("mpv executable:"), 6, 0)
+        decoder.addWidget(self.mpv_path_edit, 6, 1, 1, 3)
+        decoder.addWidget(self.mpv_path_browse_btn, 6, 4)
+        outer.addWidget(decoder_group)
+
+        canvas_group = QGroupBox("Camera canvas")
+        canvas_layout = QGridLayout(canvas_group)
+        canvas_layout.setContentsMargins(6, 5, 6, 5)
+        canvas_layout.setHorizontalSpacing(5)
+        canvas_layout.setVerticalSpacing(4)
+        self.camera_canvas_expand_check = QCheckBox("Expanded motion canvas")
+        set_help(self.camera_canvas_expand_check, help_message('data.display.camera_canvas_expand_check'))
+        self.camera_canvas_expand_check.stateChanged.connect(self.camera_canvas_expand_changed)
+        canvas_layout.addWidget(self.camera_canvas_expand_check, 0, 0, 1, 2)
+        canvas_layout.addWidget(QLabel("Uses Camera keyframes/motion; Warp mode same as overlay."), 1, 0, 1, 4)
+        outer.addWidget(canvas_group)
+
+        overlay_group = QGroupBox("Overlay renderer")
+        overlay = QGridLayout(overlay_group)
+        overlay.setContentsMargins(6, 5, 6, 5)
+        overlay.setHorizontalSpacing(6)
+        overlay.setVerticalSpacing(4)
+        self.overlay_preview_backend_combo = QComboBox()
+        self.overlay_preview_backend_combo.addItems(["Auto", "OpenGL", "Qt raster"])
+        preview_backend = str(
+            self.settings.value("display/overlay_preview_backend", "OpenGL")
+        ).strip()
+        if preview_backend.lower() not in {
+            "auto",
+            "opengl",
+            "cpu",
+            "qt/cpu",
+            "qt raster",
+        }:
+            preview_backend = "Auto"
+        self.overlay_preview_backend_combo.setCurrentText(
+            {
+                "auto": "Auto",
+                "opengl": "OpenGL",
+                "cpu": "Qt raster",
+                "qt/cpu": "Qt raster",
+                "qt raster": "Qt raster",
+            }[preview_backend.lower()]
+        )
+        set_help(self.overlay_preview_backend_combo, help_message('data.display.overlay_preview_backend_combo'))
+        self.overlay_preview_backend_combo.currentTextChanged.connect(
+            self.overlay_preview_backend_changed
+        )
+        self.overlay_export_backend_combo = QComboBox()
+        self.overlay_export_backend_combo.addItems(["Auto", "OpenGL", "CPU"])
+        export_backend = str(
+            self.settings.value("display/overlay_export_backend", "Auto")
+        ).strip()
+        if export_backend.lower() not in {"auto", "opengl", "cpu"}:
+            export_backend = "Auto"
+        self.overlay_export_backend_combo.setCurrentText(
+            {
+                "auto": "Auto",
+                "opengl": "OpenGL",
+                "cpu": "CPU",
+            }[export_backend.lower()]
+        )
+        self.overlay_export_backend_combo.currentTextChanged.connect(
+            lambda _value: self.sync_display_control_states()
+        )
+        self.overlay_packet_workers_spin = SimpleIntEdit()
+        self.overlay_packet_workers_spin.setRange(0, max(1, os.cpu_count() or 1))
+        self.overlay_packet_workers_spin.setValue(
+            max(
+                0,
+                safe_int(
+                    self.settings.value("display/overlay_packet_workers", "0"),
+                    0,
+                )
+                or 0,
+            )
+        )
+        self.overlay_packet_workers_spin.setPreferredWidth(38)
+        set_help(self.overlay_packet_workers_spin, help_message('data.display.overlay_packet_workers_spin'))
+        self.overlay_packet_prefetch_frames_spin = SimpleIntEdit()
+        self.overlay_packet_prefetch_frames_spin.setRange(0, 512)
+        self.overlay_packet_prefetch_frames_spin.setValue(
+            max(
+                0,
+                min(
+                    512,
+                    safe_int(
+                        self.settings.value(
+                            "display/overlay_packet_prefetch_frames",
+                            "12",
+                        ),
+                        12,
+                    )
+                    or 0,
+                ),
+            )
+        )
+        self.overlay_packet_prefetch_frames_spin.setPreferredWidth(42)
+        set_help(self.overlay_packet_prefetch_frames_spin, help_message('data.display.overlay_packet_prefetch_frames_spin'))
+        self.overlay_packet_cache_mib_spin = SimpleIntEdit()
+        self.overlay_packet_cache_mib_spin.setRange(0, 8192)
+        self.overlay_packet_cache_mib_spin.setValue(
+            max(
+                0,
+                min(
+                    8192,
+                    safe_int(
+                        self.settings.value("display/overlay_packet_cache_mib", "256"),
+                        256,
+                    )
+                    or 0,
+                ),
+            )
+        )
+        self.overlay_packet_cache_mib_spin.setPreferredWidth(52)
+        set_help(self.overlay_packet_cache_mib_spin, help_message('data.display.overlay_packet_cache_mib_spin'))
+        self.overlay_gpu_geometry_check = QCheckBox("Geometry")
+        self.overlay_gpu_geometry_check.setChecked(
+            self.setting_bool("display/overlay_gpu_geometry", True)
+        )
+        self.overlay_gpu_geometry_check.toggled.connect(lambda _checked: self.refresh_display())
+        self.overlay_gpu_text_check = QCheckBox("Text sprites")
+        self.overlay_gpu_text_check.setChecked(
+            self.setting_bool("display/overlay_gpu_text", True)
+        )
+        self.overlay_gpu_text_check.toggled.connect(lambda _checked: self.refresh_display())
+        self.overlay_gpu_trail_check = QCheckBox("Trail")
+        self.overlay_gpu_trail_check.setChecked(
+            self.setting_bool("display/overlay_gpu_trail", True)
+        )
+        self.overlay_gpu_trail_check.toggled.connect(lambda _checked: self.refresh_display())
+        # The retained OpenGL renderer is the accelerated preview path. The old
+        # PyTorch/OpenCV-CUDA raster compositor is intentionally removed from the
+        # distributable GUI so torch remains isolated in DetectionWorker.
+        self.overlay_render_mode_combo = QComboBox()
+        self.overlay_render_mode_combo.addItems(["CPU"])
+        self.overlay_render_mode_combo.setCurrentText("CPU")
+        set_help(self.overlay_render_mode_combo, help_message('data.display.overlay_render_mode_combo'))
+        self.overlay_render_mode_combo.setVisible(False)
+        self.gpu_overlay_check = QCheckBox("GPU overlay")
+        self.gpu_overlay_check.setChecked(False)
+        self.gpu_overlay_check.setEnabled(False)
+        self.gpu_overlay_check.setVisible(False)
+        self.gpu_tf32_check = QCheckBox("TF32")
+        self.gpu_tf32_check.setChecked(str(self.settings.value("display/gpu_allow_tf32", "1")).strip().lower() not in {"0", "false", "no", "off"})
+        set_help(self.gpu_tf32_check, help_message('data.display.gpu_tf32_check'))
+        self.gpu_tf32_check.toggled.connect(lambda _checked: self.apply_gpu_runtime_settings())
+        self.gpu_tf32_check.setVisible(False)
+        self.gpu_trail_raster_check = QCheckBox("Trails")
+        self.gpu_trail_raster_check.setChecked(False)
+        set_help(self.gpu_trail_raster_check, help_message('data.display.gpu_trail_raster_check'))
+        self.gpu_trail_raster_check.toggled.connect(lambda _checked: self.invalidate_trail_preview_cache())
+        self.gpu_trail_raster_check.setVisible(False)
+        self.gpu_geometry_check = QCheckBox("Boxes/points")
+        self.gpu_geometry_check.setChecked(False)
+        set_help(self.gpu_geometry_check, help_message('data.display.gpu_geometry_check'))
+        self.gpu_geometry_check.toggled.connect(lambda _checked: self.refresh_display())
+        self.gpu_geometry_check.setVisible(False)
+        self.gpu_canvas_warp_check = QCheckBox("Expanded canvas")
+        self.gpu_canvas_warp_check.setChecked(False)
+        set_help(self.gpu_canvas_warp_check, help_message('data.display.gpu_canvas_warp_check'))
+        self.gpu_canvas_warp_check.toggled.connect(lambda _checked: self.refresh_display())
+        self.gpu_canvas_warp_check.setVisible(False)
+        self.gpu_overlay_controls = [
+            self.gpu_trail_raster_check,
+            self.gpu_geometry_check,
+            self.gpu_canvas_warp_check,
+        ]
+        self.trail_alpha_bucket_spin = SimpleIntEdit()
+        self.trail_alpha_bucket_spin.setRange(1, 64)
+        self.trail_alpha_bucket_spin.setValue(max(1, min(64, safe_int(self.settings.value("display/trail_alpha_bucket_step", "16"), 16) or 16)))
+        self.trail_alpha_bucket_spin.setPreferredWidth(34)
+        set_help(self.trail_alpha_bucket_spin, help_message('data.display.trail_alpha_bucket_spin'))
+        self.trail_alpha_bucket_spin.valueChanged.connect(lambda _value: self.apply_trail_alpha_bucket_setting())
+        self.trail_color_bucket_spin = SimpleIntEdit()
+        self.trail_color_bucket_spin.setRange(1, 64)
+        self.trail_color_bucket_spin.setValue(max(1, min(64, safe_int(self.settings.value("display/trail_color_bucket_step", "16"), 16) or 16)))
+        self.trail_color_bucket_spin.setPreferredWidth(34)
+        set_help(self.trail_color_bucket_spin, help_message('data.display.trail_color_bucket_spin'))
+        self.trail_color_bucket_spin.valueChanged.connect(lambda _value: self.apply_trail_color_bucket_setting())
+        self.gpu_layer_cache_limit_spin = SimpleIntEdit()
+        self.gpu_layer_cache_limit_spin.setRange(0, 512)
+        self.gpu_layer_cache_limit_spin.setValue(max(0, min(512, safe_int(self.settings.value("display/gpu_layer_cache_limit", "32"), 32) or 0)))
+        self.gpu_layer_cache_limit_spin.setPreferredWidth(42)
+        set_help(self.gpu_layer_cache_limit_spin, help_message('data.display.gpu_layer_cache_limit_spin'))
+        self.gpu_layer_cache_limit_spin.valueChanged.connect(lambda _value: self.apply_gpu_layer_cache_limit_setting())
+        self.overlay_preview_workers_spin = SimpleIntEdit()
+        self.overlay_preview_workers_spin.setRange(1, max(1, os.cpu_count() or 1))
+        overlay_workers = load_overlay_worker_settings(self.settings)
+        self.overlay_preview_workers_spin.setValue(overlay_workers.preview_workers)
+        self.overlay_preview_workers_spin.setPreferredWidth(34)
+        set_help(self.overlay_preview_workers_spin, help_message('data.display.overlay_preview_workers_spin'))
+        self.overlay_export_workers_spin = SimpleIntEdit()
+        self.overlay_export_workers_spin.setRange(1, max(1, os.cpu_count() or 1))
+        self.overlay_export_workers_spin.setValue(overlay_workers.export_workers)
+        self.overlay_export_workers_spin.setPreferredWidth(34)
+        set_help(self.overlay_export_workers_spin, help_message('data.display.overlay_export_workers_spin'))
+        self.overlay_preview_batch_spin = SimpleIntEdit()
+        self.overlay_preview_batch_spin.setRange(1, 128)
+        self.overlay_preview_batch_spin.setValue(max(1, min(128, safe_int(self.settings.value("display/overlay_preview_batch", "1"), 1) or 1)))
+        self.overlay_preview_batch_spin.setPreferredWidth(38)
+        set_help(self.overlay_preview_batch_spin, help_message('data.display.overlay_preview_batch_spin'))
+        self.overlay_export_batch_spin = SimpleIntEdit()
+        self.overlay_export_batch_spin.setRange(1, 256)
+        self.overlay_export_batch_spin.setValue(max(1, min(256, safe_int(self.settings.value("display/overlay_export_batch", "24"), 24) or 24)))
+        self.overlay_export_batch_spin.setPreferredWidth(42)
+        set_help(self.overlay_export_batch_spin, help_message('data.display.overlay_export_batch_spin'))
+        self.overlay_export_decode_queue_spin = SimpleIntEdit()
+        self.overlay_export_decode_queue_spin.setRange(1, 8)
+        self.overlay_export_decode_queue_spin.setValue(max(1, min(8, safe_int(self.settings.value("display/overlay_export_decode_queue", "2"), 2) or 2)))
+        self.overlay_export_decode_queue_spin.setPreferredWidth(34)
+        set_help(self.overlay_export_decode_queue_spin, help_message('data.display.overlay_export_decode_queue_spin'))
+        self.overlay_prefetch_frames_spin = SimpleIntEdit()
+        self.overlay_prefetch_frames_spin.setRange(0, 512)
+        self.overlay_prefetch_frames_spin.setValue(max(0, min(512, safe_int(self.settings.value("display/overlay_prefetch_frames", "0"), 0) or 0)))
+        self.overlay_prefetch_frames_spin.setPreferredWidth(42)
+        set_help(self.overlay_prefetch_frames_spin, help_message('data.display.overlay_prefetch_frames_spin'))
+        self.overlay_cache_layers_check = QCheckBox("Cache trail layers")
+        self.overlay_cache_layers_check.setChecked(str(self.settings.value("display/overlay_cache_layers", "1")).strip().lower() not in {"0", "false", "no", "off"})
+        set_help(self.overlay_cache_layers_check, help_message('data.display.overlay_cache_layers_check'))
+        self.overlay_cache_layers_check.toggled.connect(lambda _checked: self.invalidate_trail_preview_cache())
+        overlay.addWidget(QLabel("Preview backend:"), 0, 0)
+        overlay.addWidget(self.overlay_preview_backend_combo, 0, 1)
+        overlay.addWidget(QLabel("Packet workers:"), 0, 2)
+        overlay.addWidget(self.overlay_packet_workers_spin, 0, 3)
+        overlay.addWidget(QLabel("OpenGL layers:"), 1, 0)
+        overlay.addWidget(self.overlay_gpu_geometry_check, 1, 1)
+        overlay.addWidget(self.overlay_gpu_text_check, 1, 2)
+        overlay.addWidget(self.overlay_gpu_trail_check, 1, 3)
+        overlay.addWidget(QLabel("Packet prefetch:"), 2, 0)
+        overlay.addWidget(self.overlay_packet_prefetch_frames_spin, 2, 1)
+        overlay.addWidget(QLabel("Packet cache MiB:"), 2, 2)
+        overlay.addWidget(self.overlay_packet_cache_mib_spin, 2, 3)
+        overlay.addWidget(QLabel("Export backend:"), 3, 0)
+        overlay.addWidget(self.overlay_export_backend_combo, 3, 1)
+        overlay.addWidget(QLabel("Export workers:"), 3, 2)
+        overlay.addWidget(self.overlay_export_workers_spin, 3, 3)
+        overlay.addWidget(QLabel("Export batch:"), 4, 0)
+        overlay.addWidget(self.overlay_export_batch_spin, 4, 1)
+        overlay.addWidget(QLabel("Export queue:"), 4, 2)
+        overlay.addWidget(self.overlay_export_decode_queue_spin, 4, 3)
+        self.overlay_legacy_acceleration_label = QLabel("Qt raster backend:")
+        self.overlay_legacy_acceleration_label.setVisible(False)
+        overlay.addWidget(self.overlay_legacy_acceleration_label, 5, 0)
+        overlay.addWidget(self.overlay_render_mode_combo, 5, 1)
+        overlay.addWidget(self.gpu_tf32_check, 5, 2)
+        self.overlay_cuda_usage_label = QLabel("Use CUDA for:")
+        self.overlay_cuda_usage_label.setVisible(False)
+        overlay.addWidget(self.overlay_cuda_usage_label, 6, 0)
+        overlay.addWidget(self.gpu_canvas_warp_check, 6, 1)
+        overlay.addWidget(self.gpu_geometry_check, 6, 2)
+        overlay.addWidget(self.gpu_trail_raster_check, 6, 3)
+        self.overlay_preview_workers_label = QLabel("Preview workers:")
+        overlay.addWidget(self.overlay_preview_workers_label, 7, 0)
+        overlay.addWidget(self.overlay_preview_workers_spin, 7, 1)
+        self.overlay_preview_batch_label = QLabel("Preview batch:")
+        overlay.addWidget(self.overlay_preview_batch_label, 7, 2)
+        overlay.addWidget(self.overlay_preview_batch_spin, 7, 3)
+        self.overlay_trail_prefetch_label = QLabel("Trail prefetch:")
+        overlay.addWidget(self.overlay_trail_prefetch_label, 8, 0)
+        overlay.addWidget(self.overlay_prefetch_frames_spin, 8, 1)
+        #self.overlay_cache_layers_label = QLabel("Cache trail layers:")
+        #overlay.addWidget(self.overlay_cache_layers_label, 9, 0)
+        overlay.addWidget(self.overlay_cache_layers_check, 8, 2, 1, 2)
+        self.trail_shader_check = QCheckBox('Gradient shader')
+        self.trail_shader_check.setChecked(str(self.settings.value('display/trail_shader','1')).lower() not in ('0','false','no'))
+        set_help(self.trail_shader_check, help_message('data.display.trail_shader_check'))
+        self.trail_shader_status = QLabel('Shader: ready')
+        self.trail_shader_status.setMinimumWidth(0)
+        self.trail_shader_status.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        overlay.addWidget(self.trail_shader_status,9,0,1,2)
+        overlay.addWidget(self.trail_shader_check,9,2,1,2)
+        self.trail_shader_check.toggled.connect(self.trail_shader_changed)
+        self.overlay_preview_backend_combo.currentTextChanged.connect(self.trail_shader_changed)
+        self.before_style_edit.currentTextChanged.connect(self.trail_shader_changed)
+        self.after_style_edit.currentTextChanged.connect(self.trail_shader_changed)
+        self.trail_before_check.toggled.connect(self.trail_shader_changed)
+        self.trail_after_check.toggled.connect(self.trail_shader_changed)
+
+        self.overlay_gpu_layer_cache_limit_label = QLabel("GPU layer cache limit:")
+        self.overlay_gpu_layer_cache_limit_label.setVisible(False)
+        self.gpu_layer_cache_limit_spin.setVisible(False)
+        overlay.addWidget(self.overlay_gpu_layer_cache_limit_label, 9, 2)
+        overlay.addWidget(self.gpu_layer_cache_limit_spin, 9, 3)
+        self.overlay_trail_alpha_bucket_label = QLabel("Trail alpha bucket:")
+        overlay.addWidget(self.overlay_trail_alpha_bucket_label, 10, 0)
+        overlay.addWidget(self.trail_alpha_bucket_spin, 10, 1)
+        self.overlay_trail_color_bucket_label = QLabel("Trail color bucket:")
+        overlay.addWidget(self.overlay_trail_color_bucket_label, 10, 2)
+        overlay.addWidget(self.trail_color_bucket_spin, 10, 3)
+        outer.addWidget(overlay_group)
+        self.apply_trail_alpha_bucket_setting(refresh=False)
+        self.apply_trail_color_bucket_setting(refresh=False)
+        self.apply_gpu_layer_cache_limit_setting(refresh=False)
+
+        playback_group = QGroupBox("Playback")
+        playback_layout = QHBoxLayout(playback_group)
+        playback_layout.setContentsMargins(6, 5, 6, 5)
+        playback_layout.setSpacing(12)
+        self.playback_policy_group = QButtonGroup(self)
+        self.playback_policy_group.setExclusive(True)
+        self.playback_no_drop_check = QCheckBox("No frame drop")
+        self.playback_correct_speed_check = QCheckBox("Correct speed")
+        self.playback_policy_group.addButton(self.playback_no_drop_check)
+        self.playback_policy_group.addButton(self.playback_correct_speed_check)
+        playback_policy = str(
+            self.settings.value("playback/frame_policy", "speed")
+        ).strip().lower()
+        self.playback_no_drop_check.setChecked(
+            playback_policy in {"complete", "no_drop", "no-frame-drop"}
+        )
+        self.playback_correct_speed_check.setChecked(
+            not self.playback_no_drop_check.isChecked()
+        )
+        set_help(self.playback_no_drop_check, help_message('data.display.playback_no_drop_check'))
+        set_help(self.playback_correct_speed_check, help_message('data.display.playback_correct_speed_check'))
+        self.playback_no_drop_check.toggled.connect(
+            lambda checked: self.playback_frame_policy_changed("complete", checked)
+        )
+        self.playback_correct_speed_check.toggled.connect(
+            lambda checked: self.playback_frame_policy_changed("speed", checked)
+        )
+        playback_layout.addWidget(self.playback_no_drop_check)
+        playback_layout.addWidget(self.playback_correct_speed_check)
+        playback_layout.addStretch(1)
+        outer.addWidget(playback_group)
+        outer.addWidget(self._build_boutlist_fields_group())
+
+        others_group = QGroupBox("Others")
+        others = QGridLayout(others_group)
+        others.setContentsMargins(6, 5, 6, 5)
+        self.ui_window_width_spin = SimpleIntEdit()
+        self.ui_window_height_spin = SimpleIntEdit()
+        self.ui_right_width_spin = SimpleIntEdit()
+        self.ui_info_height_spin = SimpleIntEdit()
+        for widget, value in [
+            (self.ui_window_width_spin, self.width()),
+            (self.ui_window_height_spin, self.height()),
+            (self.ui_right_width_spin, safe_int(self.settings.value("ui/right_panel_width", "550"), 550) or 550),
+            (self.ui_info_height_spin, safe_int(self.settings.value("ui/info_panel_height", "240"), 240) or 240),
+        ]:
+            widget.setRange(80, 10000)
+            widget.setValue(max(80, int(value)))
+            default_width = max(24, int(widget.sizeHint().width() * 0.25))
+            widget.setPreferredWidth(default_width)
+            widget.setAutoMinimumWidth(False)
+        self.default_boutlist_edit = QLineEdit(str(resolve_config_path(self.settings.value("paths/default_boutlist", DEFAULT_BOUTLIST_CONFIG), DEFAULT_BOUTLIST_PATH)))
+        self.auto_open_video_check = QCheckBox("Auto open corresponding CSV")
+        self.auto_open_video_check.setChecked(str(self.settings.value("paths/auto_open_video", "1")).lower() not in {"0", "false", "no"})
+        self.selection_arrow_check = QCheckBox("Point to Selection")
+        self.selection_arrow_check.setChecked(str(self.settings.value("display/selection_arrow", "1")).lower() not in {"0", "false", "no"})
+        self.selection_arrow_check.toggled.connect(self.selection_arrow_options_changed)
+        self.selection_arrow_always_check = QCheckBox("Keep arrow visible")
+        self.selection_arrow_always_check.setChecked(str(self.settings.value("display/selection_arrow_always", "0")).lower() not in {"0", "false", "no"})
+        self.selection_arrow_always_check.toggled.connect(self.selection_arrow_options_changed)
+        self.recovery_enabled_check = QCheckBox("Recovery")
+        self.recovery_enabled_check.setChecked(self._recovery_enabled)
+        self.recovery_enabled_check.toggled.connect(self.recovery_settings_changed)
+        self.recovery_dir_edit = QLineEdit(
+            str(self.settings.value("paths/recovery_dir", collapse_portable_path(DEFAULT_RECOVERY_DIR)))
+        )
+        self.recovery_dir_edit.editingFinished.connect(self.recovery_settings_changed)
+        self.recovery_dir_browse_btn = QPushButton("Browse")
+        self.recovery_dir_browse_btn.clicked.connect(lambda: self.choose_runtime_directory("recovery"))
+        self.recovery_snapshot_btn = QPushButton("Snapshot")
+        set_help(self.recovery_snapshot_btn, help_message('data.display.recovery_snapshot_btn'))
+        self.recovery_snapshot_btn.clicked.connect(lambda: self.schedule_recovery_snapshot("manual"))
+        self.recovery_save_as_btn = QPushButton("Save as...")
+        set_help(self.recovery_save_as_btn, help_message('data.display.recovery_save_as_btn'))
+        self.recovery_save_as_btn.clicked.connect(self.save_recovery_snapshot_as)
+        self.recovery_open_btn = QPushButton("Open...")
+        set_help(self.recovery_open_btn, help_message('data.display.recovery_open_btn'))
+        self.recovery_open_btn.clicked.connect(self.open_recovery_snapshot)
+        self.idle_layer_cache_check = QCheckBox("Idle layer cache")
+        self.idle_layer_cache_check.setChecked(str(self.settings.value("display/idle_layer_cache", "1")).strip().lower() not in {"0", "false", "no", "off"})
+        self.idle_layer_cache_check.toggled.connect(self.idle_layer_cache_settings_changed)
+        self.overlay_cache_dir_edit = QLineEdit(
+            str(self.settings.value("paths/overlay_cache_dir", collapse_portable_path(DEFAULT_LAYER_CACHE_DIR)))
+        )
+        self.overlay_cache_dir_edit.editingFinished.connect(self.idle_layer_cache_settings_changed)
+        self.overlay_cache_dir_browse_btn = QPushButton("Browse")
+        self.overlay_cache_dir_browse_btn.clicked.connect(lambda: self.choose_runtime_directory("overlay_cache"))
+        self.idle_layer_cache_frames_spin = SimpleIntEdit()
+        self.idle_layer_cache_frames_spin.setRange(0, 64)
+        self.idle_layer_cache_frames_spin.setValue(max(0, safe_int(self.settings.value("display/idle_layer_cache_frames", "4"), 4) or 0))
+        self.idle_layer_cache_frames_spin.valueChanged.connect(self.idle_layer_cache_settings_changed)
+        self.idle_layer_cache_mb_spin = SimpleIntEdit()
+        self.idle_layer_cache_mb_spin.setRange(32, 16384)
+        self.idle_layer_cache_mb_spin.setValue(max(32, safe_int(self.settings.value("display/idle_layer_cache_mb", "512"), 512) or 32))
+        self.idle_layer_cache_mb_spin.valueChanged.connect(self.idle_layer_cache_settings_changed)
+        self.clear_layer_cache_btn = QPushButton("Clear cache")
+        self.clear_layer_cache_btn.clicked.connect(self.clear_idle_layer_cache)
+
+        self.default_boutlist_browse_btn = QPushButton("Browse")
+        self.default_boutlist_browse_btn.clicked.connect(self.choose_default_boutlist)
+        self.sync_ui_geometry_btn = QPushButton("Sync")
+        self.sync_ui_geometry_btn.clicked.connect(self.sync_ui_geometry_controls)
+        self.save_display_settings_btn = QPushButton("Save settings")
+        self.save_display_settings_btn.clicked.connect(self.save_display_settings)
+        for widget in [self.ui_window_width_spin, self.ui_window_height_spin, self.ui_right_width_spin, self.ui_info_height_spin]:
+            widget.valueChanged.connect(self.apply_ui_geometry_from_controls)
+        others.addWidget(QLabel("UI size:"), 0, 0)
+        others.addWidget(QLabel("Right panel W:"), 0, 1, alignment=Qt.AlignRight)
+        others.addWidget(self.ui_right_width_spin, 0, 2)
+        others.addWidget(QLabel("Info panel H:"), 0, 3, alignment=Qt.AlignRight)
+        others.addWidget(self.ui_info_height_spin, 0, 4)
+        others.addWidget(QLabel("Window W/H:"), 1, 1, alignment=Qt.AlignRight)
+        others.addWidget(self.ui_window_width_spin, 1, 2)
+        others.addWidget(self.ui_window_height_spin, 1, 3)
+        others.addWidget(self.sync_ui_geometry_btn, 1, 4)
+        others.addWidget(QLabel("Accessibility:"), 2, 0)
+        others.addWidget(self.selection_arrow_check, 2, 1, 1, 2)
+        others.addWidget(self.selection_arrow_always_check, 2, 3, 1, 2)
+        others.addWidget(self.idle_layer_cache_check, 3, 0)
+        others.addWidget(self.overlay_cache_dir_edit, 3, 1, 1, 3)
+        others.addWidget(self.overlay_cache_dir_browse_btn, 3, 4)
+        others.addWidget(QLabel("Idle frames:"), 4, 0)
+        others.addWidget(self.idle_layer_cache_frames_spin, 4, 1)
+        others.addWidget(QLabel("Cache MB:"), 4, 2, alignment=Qt.AlignRight)
+        others.addWidget(self.idle_layer_cache_mb_spin, 4, 3)
+        others.addWidget(self.clear_layer_cache_btn, 4, 4)
+        others.addWidget(self.recovery_enabled_check, 5, 0)
+        others.addWidget(self.recovery_dir_edit, 5, 1, 1, 2)
+        others.addWidget(self.recovery_dir_browse_btn, 5, 3)
+        others.addWidget(self.recovery_snapshot_btn, 5, 4)
+        others.addWidget(QLabel("Manual snapshot:"), 6, 1, 1, 2, alignment=Qt.AlignRight)
+        others.addWidget(self.recovery_save_as_btn, 6, 3)
+        others.addWidget(self.recovery_open_btn, 6, 4)
+        others.addWidget(QLabel("Boutlist:"), 7, 0)
+        others.addWidget(self.default_boutlist_edit, 7, 1, 1, 3)
+        others.addWidget(self.default_boutlist_browse_btn, 7, 4)
+        others.addWidget(self.auto_open_video_check, 8, 1, 1, 3)
+        others.addWidget(self.save_display_settings_btn, 8, 4)
+        outer.addWidget(others_group)
+
+        self.load_display_settings_from_ini()
+        outer.addStretch(1)
+        scroll.setWidget(tab)
+        return scroll
+
+    def _build_trail_group(self, which: str) -> QGroupBox:
+        title = "Trail before" if which == "before" else "Trail after"
+        group = QGroupBox(title)
+        layout = QGridLayout(group)
+        layout.setContentsMargins(6, 5, 6, 5)
+        layout.setHorizontalSpacing(5)
+        layout.setVerticalSpacing(4)
+
+        enable = QCheckBox("Enable")
+        style = QComboBox()
+        style.addItems(["solid", "dot", "dash", "dashdot", "wave"])
+        style.setCurrentText("solid" if which == "before" else "dot")
+        style.setFixedWidth(76)
+        apply_all = QCheckBox("Unique color")
+        start_color_btn = QPushButton("near color")
+        end_color_btn = QPushButton("far color")
+        start_alpha = SimpleIntEdit()
+        end_alpha = SimpleIntEdit()
+        start_width = SimpleFloatEdit()
+        end_width = SimpleFloatEdit()
+        frames_spin = SimpleIntEdit()
+        frames_all = QCheckBox("all")
+        simple_check = QCheckBox("simple")
+        far_hsv_s = QLineEdit("0")
+        far_hsv_v = QLineEdit("0")
+        for edit in [start_alpha, end_alpha, start_width, end_width, frames_spin]:
+            edit.setMaximumWidth(54)
+            edit.textEdited.connect(self.refresh_display)
+        for edit in [far_hsv_s, far_hsv_v]:
+            edit.setValidator(QIntValidator(-255, 255, edit))
+            edit.setMaximumWidth(54)
+            edit.textEdited.connect(self.refresh_display)
+        for widget, value, lo, hi in [
+            (start_alpha, 200, 1, 255),
+            (end_alpha, 100, 1, 255),
+            (frames_spin, 500, 1, 100000),
+        ]:
+            widget.setRange(lo, hi)
+            widget.setValue(value)
+            widget.valueChanged.connect(self.refresh_display)
+        for widget, value in [(start_width, 10.0), (end_width, 2.0)]:
+            widget.setRange(0.0, 16.0)
+            widget.setDecimals(1)
+            widget.setSingleStep(0.5)
+            widget.setValue(value)
+            widget.setBaseMinimumWidth(42)
+            widget.valueChanged.connect(self.refresh_display)
+        ids_edit = QLineEdit()
+        ids_edit.setPlaceholderText("IDs, e.g. 12, 107, 200-203")
+        all_btn = QCheckBox("All IDs")
+        pin_btn = QPushButton("Pin selected")
+        clear_btn = QPushButton("Clear selected")
+
+        enable.stateChanged.connect(self.refresh_display)
+        apply_all.stateChanged.connect(lambda _state, mode=which: self.sync_trail_control_states(mode))
+        apply_all.stateChanged.connect(self.refresh_display)
+        frames_all.stateChanged.connect(lambda _state, mode=which: self.trail_frames_all_changed(mode))
+        simple_check.stateChanged.connect(lambda _state, mode=which: self.trail_simple_changed(mode))
+        style.currentTextChanged.connect(self.refresh_display)
+        ids_edit.textEdited.connect(lambda _text, mode=which: self.persistent_trails_text_changed(mode))
+        ids_edit.editingFinished.connect(lambda mode=which: self.normalize_persistent_trail_text(mode))
+        start_color_btn.clicked.connect(lambda _checked=False, mode=which, end=False: self.pick_trail_color(mode, end=end))
+        end_color_btn.clicked.connect(lambda _checked=False, mode=which, end=True: self.pick_trail_color(mode, end=end))
+        all_btn.stateChanged.connect(lambda _state, mode=which: self.trail_all_ids_changed(mode))
+        pin_btn.clicked.connect(lambda _checked=False, mode=which: self.pin_selected_trails(mode))
+        clear_btn.clicked.connect(lambda _checked=False, mode=which: self.clear_persistent_trails(mode))
+
+        if which == "before":
+            self.trail_before_check = enable
+            self.before_style_edit = style
+            self.before_apply_color_all_check = apply_all
+            self.before_start_color_btn = start_color_btn
+            self.before_end_color_btn = end_color_btn
+            self.before_start_alpha_spin = start_alpha
+            self.before_end_alpha_spin = end_alpha
+            self.before_start_width_spin = start_width
+            self.before_end_width_spin = end_width
+            self.before_trail_frames_spin = frames_spin
+            self.before_trail_frames_all_check = frames_all
+            self.before_trail_simple_check = simple_check
+            self.before_far_hsv_s_edit = far_hsv_s
+            self.before_far_hsv_v_edit = far_hsv_v
+            self.before_persistent_trail_edit = ids_edit
+            self.before_all_trail_btn = all_btn
+            self.before_pin_trail_btn = pin_btn
+            self.before_clear_trail_btn = clear_btn
+        else:
+            self.trail_after_check = enable
+            self.after_style_edit = style
+            self.after_apply_color_all_check = apply_all
+            self.after_start_color_btn = start_color_btn
+            self.after_end_color_btn = end_color_btn
+            self.after_start_alpha_spin = start_alpha
+            self.after_end_alpha_spin = end_alpha
+            self.after_start_width_spin = start_width
+            self.after_end_width_spin = end_width
+            self.after_trail_frames_spin = frames_spin
+            self.after_trail_frames_all_check = frames_all
+            self.after_trail_simple_check = simple_check
+            self.after_far_hsv_s_edit = far_hsv_s
+            self.after_far_hsv_v_edit = far_hsv_v
+            self.after_persistent_trail_edit = ids_edit
+            self.after_all_trail_btn = all_btn
+            self.after_pin_trail_btn = pin_btn
+            self.after_clear_trail_btn = clear_btn
+
+        self.update_color_button(start_color_btn, self.before_start_color if which == "before" else self.after_start_color)
+        self.update_color_button(end_color_btn, self.before_end_color if which == "before" else self.after_end_color)
+
+        layout.addWidget(enable, 0, 0)
+        layout.addWidget(QLabel("Style:"), 0, 1, alignment=Qt.AlignRight)
+        layout.addWidget(style, 0, 2)
+        layout.addWidget(apply_all, 0, 3, 1, 2, alignment=Qt.AlignRight)
+        layout.addWidget(simple_check, 1, 0)
+        layout.addWidget(QLabel("Frames:"), 1, 1, alignment=Qt.AlignRight)
+        layout.addWidget(frames_spin, 1, 2)
+        layout.addWidget(frames_all, 1, 3, 1, 2, alignment=Qt.AlignCenter)
+        layout.addWidget(start_color_btn, 2, 0)
+        layout.addWidget(QLabel("alpha:"), 2, 1, alignment=Qt.AlignRight)
+        layout.addWidget(start_alpha, 2, 2)
+        layout.addWidget(QLabel("width:"), 2, 3, alignment=Qt.AlignRight)
+        layout.addWidget(start_width, 2, 4)
+        layout.addWidget(end_color_btn, 3, 0)
+        layout.addWidget(QLabel("alpha:"), 3, 1, alignment=Qt.AlignRight)
+        layout.addWidget(end_alpha, 3, 2)
+        layout.addWidget(QLabel("width:"), 3, 3, alignment=Qt.AlignRight)
+        layout.addWidget(end_width, 3, 4)
+        layout.addWidget(QLabel("far HSV:"), 4, 0)
+        layout.addWidget(QLabel("Saturation:"), 4, 1, alignment=Qt.AlignRight)
+        layout.addWidget(far_hsv_s, 4, 2)
+        layout.addWidget(QLabel("Value:"), 4, 3, alignment=Qt.AlignRight)
+        layout.addWidget(far_hsv_v, 4, 4)
+        layout.addWidget(QLabel("Always trail IDs:"), 5, 0)
+        layout.addWidget(ids_edit, 5, 1, 1, 4)
+        layout.addWidget(all_btn, 6, 0)
+        layout.addWidget(pin_btn, 6, 1, 1, 2)
+        layout.addWidget(clear_btn, 6, 3, 1, 2)
+        return group
+
+    def setting_bool(self, key: str, default: bool = False) -> bool:
+        return str(self.settings.value(key, "1" if default else "0")).lower() not in {"0", "false", "no", ""}
+
+    def setting_color(self, key: str, default: QColor) -> QColor:
+        raw = str(self.settings.value(key, self.color_setting(default)) or "").strip()
+        if raw.startswith("#"):
+            color = QColor(raw)
+            return color if color.isValid() else QColor(default)
+        parts = [part.strip() for part in raw.replace(";", ",").split(",") if part.strip()]
+        if len(parts) >= 3:
+            try:
+                return QColor(max(0, min(255, int(float(parts[0])))), max(0, min(255, int(float(parts[1])))), max(0, min(255, int(float(parts[2])))))
+            except Exception:
+                pass
+        return QColor(default)
+
+    def color_setting(self, color: QColor) -> str:
+        return f"{int(color.red())},{int(color.green())},{int(color.blue())}"
+
+    def gpu_overlay_available(self, *, force: bool = False) -> tuple[bool, str]:
+        result = (False, "Legacy GUI CUDA raster compositor is not included; use retained OpenGL or Qt/CPU.")
+        self._gpu_overlay_available_cache = result
+        return result
+
+    def cuda_warp_available(self) -> tuple[bool, str]:
+        return self.gpu_overlay_available()
+
+    def overlay_render_mode_changed(self, text: str) -> None:
+        mode = str(text).strip().lower()
+        use_gpu = mode in {"gpu", "cuda", "auto"}
+        self.gpu_overlay_check.blockSignals(True)
+        self.gpu_overlay_check.setChecked(use_gpu)
+        self.gpu_overlay_check.blockSignals(False)
+        if hasattr(self, "gpu_trail_raster_check"):
+            self.gpu_trail_raster_check.setEnabled(use_gpu)
+        if hasattr(self, "gpu_geometry_check"):
+            self.gpu_geometry_check.setEnabled(use_gpu)
+        if hasattr(self, "gpu_canvas_warp_check"):
+            self.gpu_canvas_warp_check.setEnabled(use_gpu)
+        if hasattr(self, "gpu_tf32_check"):
+            self.gpu_tf32_check.setEnabled(use_gpu)
+        for name in ["overlay_preview_batch_spin", "overlay_export_batch_spin", "overlay_export_decode_queue_spin", "overlay_prefetch_frames_spin", "trail_color_bucket_spin"]:
+            if hasattr(self, name):
+                getattr(self, name).setEnabled(use_gpu)
+        self.apply_gpu_runtime_settings()
+        self._preview_trail_layer_cache_key = None
+        self._preview_trail_layer_cache = []
+        self.gpu_overlay_changed(1 if use_gpu else 0)
+        self.sync_display_control_states()
+
+    def apply_gpu_runtime_settings(self) -> None:
+        allow_tf32 = bool(getattr(self, "gpu_tf32_check", None) is not None and self.gpu_tf32_check.isChecked())
+        os.environ["ANNOTATION_REVIEWER_ALLOW_TF32"] = "1" if allow_tf32 else "0"
+        signature = (bool(allow_tf32),)
+        if getattr(self, "_cuda_runtime_signature", None) != signature:
+            self._cuda_runtime_signature = signature
+            self._gpu_overlay_available_cache = None
+
+    def apply_trail_alpha_bucket_setting(self, *, refresh: bool = True) -> None:
+        step = max(1, min(64, int(self.trail_alpha_bucket_spin.value()) if hasattr(self, "trail_alpha_bucket_spin") else 16))
+        set_trail_alpha_bucket_step(step)
+        os.environ["ANNOTATION_REVIEWER_TRAIL_ALPHA_BUCKET_STEP"] = str(step)
+        self._preview_trail_layer_cache_key = None
+        self._preview_trail_layer_cache = []
+        if refresh and not getattr(self, "_loading_display_settings", False):
+            self.refresh_display()
+
+    def apply_trail_color_bucket_setting(self, *, refresh: bool = True) -> None:
+        step = max(1, min(64, int(self.trail_color_bucket_spin.value()) if hasattr(self, "trail_color_bucket_spin") else 16))
+        os.environ["ANNOTATION_REVIEWER_TRAIL_COLOR_BUCKET_STEP"] = str(step)
+        self._preview_trail_layer_cache_key = None
+        self._preview_trail_layer_cache = []
+        if refresh and not getattr(self, "_loading_display_settings", False):
+            self.refresh_display()
+
+    def apply_gpu_layer_cache_limit_setting(self, *, refresh: bool = True) -> None:
+        limit = max(0, min(512, int(self.gpu_layer_cache_limit_spin.value()) if hasattr(self, "gpu_layer_cache_limit_spin") else 32))
+        set_gpu_layer_tensor_cache_limit(limit)
+        os.environ["ANNOTATION_REVIEWER_GPU_LAYER_CACHE_LIMIT"] = str(limit)
+        self._preview_trail_layer_cache_key = None
+        self._preview_trail_layer_cache = []
+        if refresh and not getattr(self, "_loading_display_settings", False):
+            self.refresh_display()
+
+    def set_overlay_render_mode_cpu(self) -> None:
+        if hasattr(self, "overlay_render_mode_combo"):
+            self.overlay_render_mode_combo.blockSignals(True)
+            self.overlay_render_mode_combo.setCurrentText("CPU")
+            self.overlay_render_mode_combo.blockSignals(False)
+        if hasattr(self, "gpu_overlay_check"):
+            self.gpu_overlay_check.blockSignals(True)
+            self.gpu_overlay_check.setChecked(False)
+            self.gpu_overlay_check.blockSignals(False)
+        if hasattr(self, "gpu_trail_raster_check"):
+            self.gpu_trail_raster_check.setEnabled(False)
+        if hasattr(self, "gpu_geometry_check"):
+            self.gpu_geometry_check.setEnabled(False)
+        if hasattr(self, "gpu_canvas_warp_check"):
+            self.gpu_canvas_warp_check.setEnabled(False)
+        if hasattr(self, "gpu_tf32_check"):
+            self.gpu_tf32_check.setEnabled(False)
+        self._preview_trail_layer_cache_key = None
+        self._preview_trail_layer_cache = []
+        self._gpu_overlay_available_cache = None
+
+    def gpu_overlay_changed(self, state: int) -> None:
+        enabled = bool(state)
+        if not enabled:
+            self.refresh_display()
+            return
+        self._gpu_preview_error_reported = False
+        self.begin_loading("Checking GPU overlay...")
+        try:
+            ok, reason = self.gpu_overlay_available(force=True)
+        finally:
+            self.end_loading()
+        if ok:
+            self.statusBar().showMessage(f"GPU overlay enabled: {reason}", 5000)
+            self.refresh_display()
+            return
+        answer = QMessageBox.question(
+            self,
+            "CUDA overlay unavailable",
+            f"{reason}\n\nFall back to CPU overlay and disable GPU overlay?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        self.set_overlay_render_mode_cpu()
+        if answer == QMessageBox.StandardButton.Yes:
+            self.statusBar().showMessage("GPU overlay disabled; CPU overlay will be used.", 5000)
+        else:
+            QMessageBox.information(self, "GPU overlay disabled", "GPU overlay remains disabled because the requested GPU path is unavailable.")
+        self.refresh_display()
+
+    def gpu_overlay_enabled_strict(self, *, prompt: bool = True) -> bool:
+        if not hasattr(self, "gpu_overlay_check") or not self.gpu_overlay_check.isChecked():
+            return False
+        ok, reason = self.gpu_overlay_available()
+        if ok:
+            return True
+        if prompt:
+            answer = QMessageBox.question(
+                self,
+                "CUDA overlay unavailable",
+                f"{reason}\n\nUse CPU overlay for this operation?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer == QMessageBox.StandardButton.Yes:
+                self.set_overlay_render_mode_cpu()
+                return False
+        raise RuntimeError(f"GPU overlay is enabled but unavailable: {reason}")
+
+    def preview_gpu_overlay_enabled(self) -> bool:
+        # Retained OpenGL preview never depends on the legacy CUDA raster
+        # compositor. A packet miss or background snapshot build must not
+        # launch the PyTorch CUDA probe while playback is running.
+        if self.opengl_overlay_requested():
+            return False
+        if not hasattr(self, "gpu_overlay_check") or not self.gpu_overlay_check.isChecked():
+            return False
+        ok, reason = self.gpu_overlay_available()
+        if ok:
+            return True
+        if not getattr(self, "_gpu_preview_error_reported", False):
+            self._gpu_preview_error_reported = True
+            answer = QMessageBox.question(
+                self,
+                "CUDA overlay unavailable",
+                f"{reason}\n\nFall back to CPU overlay for preview?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                raise RuntimeError(f"GPU overlay is enabled but unavailable: {reason}")
+            self.statusBar().showMessage(f"GPU overlay disabled for preview: {reason}", 8000)
+            self.set_overlay_render_mode_cpu()
+        return False
+
+    def invalidate_trail_preview_cache(self) -> None:
+        if hasattr(self, "cancel_vector_trail_prefetch"):
+            self.cancel_vector_trail_prefetch()
+        if hasattr(self, "cancel_idle_layer_cache"):
+            self.cancel_idle_layer_cache(clear_memory=True)
+        self._preview_trail_layer_cache_key = None
+        self._preview_trail_layer_cache = []
+        if not getattr(self, "_loading_display_settings", False):
+            self.refresh_display()
+
+    def set_widget_value_quietly(self, widget: QWidget, value: Any) -> None:
+        widget.blockSignals(True)
+        try:
+            if isinstance(widget, QCheckBox):
+                widget.setChecked(bool(value))
+            elif isinstance(widget, QComboBox):
+                text = str(value)
+                if widget.findText(text) >= 0:
+                    widget.setCurrentText(text)
+            elif isinstance(widget, SimpleIntEdit):
+                widget.setValue(int(value))
+            elif isinstance(widget, SimpleFloatEdit):
+                widget.setValue(float(value))
+            elif isinstance(widget, QLineEdit):
+                widget.setText(str(value))
+        finally:
+            widget.blockSignals(False)
+
+    def display_control_text(self, widget: QWidget) -> str:
+        if isinstance(widget, QComboBox):
+            return widget.currentText()
+        if isinstance(widget, QLineEdit):
+            return widget.text()
+        return ""
+
+    def load_display_settings_from_ini(self) -> None:
+        self._loading_display_settings = True
+        s = self.settings
+        try:
+            bool_items = [
+                (self.ids_check, "display/show_ids", True),
+                (self.ids_while_playing_check, "display/ids_while_playing", True),
+                (self.confidence_check, "display/show_confidence", False),
+                (self.confidence_while_playing_check, "display/confidence_while_playing", False),
+                (self.box_shape_check, "display/marker_box", True),
+                (self.point_shape_check, "display/marker_point", False),
+                (self.point_fill_check, "display/point_fill", True),
+                (self.point_fill_use_id_check, "display/point_id_fill", True),
+                (self.avoid_colors_check, "display/avoid_colors_enabled", False),
+                (self.axis_check, "display/axis_enabled", False),
+                (self.metric_grid_check, "display/metric_grid_enabled", False),
+                (self.trail_before_check, "display/trail_before_enabled", False),
+                (self.before_apply_color_all_check, "display/trail_before_apply_colors_to_all", False),
+                (self.before_trail_frames_all_check, "display/trail_before_all_frames", False),
+                (self.before_trail_simple_check, "display/trail_before_simple", False),
+                (self.before_all_trail_btn, "display/trail_before_all_ids", False),
+                (self.trail_after_check, "display/trail_after_enabled", False),
+                (self.after_apply_color_all_check, "display/trail_after_apply_colors_to_all", False),
+                (self.after_trail_frames_all_check, "display/trail_after_all_frames", False),
+                (self.after_trail_simple_check, "display/trail_after_simple", False),
+                (self.after_all_trail_btn, "display/trail_after_all_ids", False),
+                (self.camera_canvas_expand_check, "display/camera_expanded_canvas", False),
+                (self.auto_open_video_check, "paths/auto_open_video", True),
+                (self.selection_arrow_check, "display/selection_arrow", True),
+                (self.selection_arrow_always_check, "display/selection_arrow_always", False),
+                (self.gpu_overlay_check, "display/gpu_overlay", False),
+                (self.gpu_tf32_check, "display/gpu_allow_tf32", True),
+                (self.gpu_trail_raster_check, "display/gpu_trail_raster", True),
+                (self.gpu_geometry_check, "display/gpu_geometry_primitives", False),
+                (self.gpu_canvas_warp_check, "display/gpu_canvas_warp", False),
+                (self.overlay_cache_layers_check, "display/overlay_cache_layers", True),
+                (self.idle_layer_cache_check, "display/idle_layer_cache", True),
+                (self.overlay_gpu_text_check, "display/overlay_gpu_text", True),
+                (self.overlay_gpu_geometry_check, "display/overlay_gpu_geometry", True),
+                (self.overlay_gpu_trail_check, "display/overlay_gpu_trail", True),
+                (self.trail_shader_check, "display/trail_shader", True),
+                (self.recovery_enabled_check, "recovery/enabled", True),
+            ]
+            for widget, key, default in bool_items:
+                self.set_widget_value_quietly(widget, self.setting_bool(key, default))
+
+            playback_policy = str(s.value("playback/frame_policy", "speed")).strip().lower()
+            no_drop = playback_policy in {"complete", "no_drop", "no-frame-drop"}
+            self.set_widget_value_quietly(self.playback_no_drop_check, no_drop)
+            self.set_widget_value_quietly(self.playback_correct_speed_check, not no_drop)
+
+            numeric_items = [
+                (self.box_thickness_spin, "display/box_line", 1.0),
+                (self.point_size_spin, "display/point_size", 6.0),
+                (self.point_fill_alpha_spin, "display/point_fill_alpha", 150),
+                (self.id_font_size_spin, "display/id_font_size", 10.0),
+                (self.id_font_weight_spin, "display/id_font_weight", 500),
+                (self.id_outline_width_spin, "display/id_outline_width", 0.5),
+                (self.axis_width_spin, "display/axis_width", 3.0),
+                (self.axis_alpha_spin, "display/axis_alpha", 180),
+                (self.axis_outline_width_spin, "display/axis_outline_width", 1.0),
+                (self.axis_tick_len_spin, "display/axis_tick_len", 8.0),
+                (self.axis_tick_min_spacing_spin, "display/axis_tick_min_spacing", 55.0),
+                (self.axis_label_font_spin, "display/axis_label_font_size", 10.0),
+                (self.axis_label_outline_spin, "display/axis_label_outline_width", 0.5),
+                (self.metric_grid_width_spin, "display/metric_grid_width", 1.0),
+                (self.metric_grid_alpha_spin, "display/metric_grid_alpha", 120),
+                (self.metric_grid_size_spin, "display/metric_grid_size_cm", 5.0),
+                (self.metric_grid_outline_spin, "display/metric_grid_outline_width", 0.0),
+                (self.before_trail_frames_spin, "display/trail_before_frames", 500),
+                (self.before_start_alpha_spin, "display/trail_before_start_alpha", 200),
+                (self.before_end_alpha_spin, "display/trail_before_end_alpha", 100),
+                (self.before_start_width_spin, "display/trail_before_start_width", 10.0),
+                (self.before_end_width_spin, "display/trail_before_end_width", 2.0),
+                (self.after_trail_frames_spin, "display/trail_after_frames", 500),
+                (self.after_start_alpha_spin, "display/trail_after_start_alpha", 200),
+                (self.after_end_alpha_spin, "display/trail_after_end_alpha", 100),
+                (self.after_start_width_spin, "display/trail_after_start_width", 10.0),
+                (self.after_end_width_spin, "display/trail_after_end_width", 2.0),
+                (self.idle_layer_cache_frames_spin, "display/idle_layer_cache_frames", 4),
+                (self.idle_layer_cache_mb_spin, "display/idle_layer_cache_mb", 512),
+                (self.decoder_threads_spin, "decoder/threads", max(1, min(16, os.cpu_count() or 4))),
+                (self.ui_window_width_spin, "ui/window_width", self.width()),
+                (self.ui_window_height_spin, "ui/window_height", self.height()),
+                (self.ui_right_width_spin, "ui/right_panel_width", 550),
+                (self.ui_info_height_spin, "ui/info_panel_height", 240),
+                (self.trail_alpha_bucket_spin, "display/trail_alpha_bucket_step", 16),
+                (self.trail_color_bucket_spin, "display/trail_color_bucket_step", 16),
+                (self.gpu_layer_cache_limit_spin, "display/gpu_layer_cache_limit", 32),
+                (self.overlay_preview_workers_spin, "display/overlay_preview_workers", 1),
+                (self.overlay_export_workers_spin, "display/overlay_export_workers", 1),
+                (self.overlay_preview_batch_spin, "display/overlay_preview_batch", 1),
+                (self.overlay_export_batch_spin, "display/overlay_export_batch", 24),
+                (self.overlay_export_decode_queue_spin, "display/overlay_export_decode_queue", 2),
+                (self.overlay_prefetch_frames_spin, "display/overlay_prefetch_frames", 0),
+                (self.overlay_packet_workers_spin, "display/overlay_packet_workers", 0),
+                (self.overlay_packet_prefetch_frames_spin, "display/overlay_packet_prefetch_frames", 12),
+                (self.overlay_packet_cache_mib_spin, "display/overlay_packet_cache_mib", 256),
+            ]
+            for widget, key, default in numeric_items:
+                self.set_widget_value_quietly(widget, safe_float(s.value(key, str(default)), float(default)))
+            worker_settings = load_overlay_worker_settings(s)
+            self.set_widget_value_quietly(self.overlay_preview_workers_spin, worker_settings.preview_workers)
+            self.set_widget_value_quietly(self.overlay_export_workers_spin, worker_settings.export_workers)
+
+            text_items = [
+                (self.avoid_colors_edit, "display/avoid_colors", ""),
+                (self.before_style_edit, "display/trail_before_style", "solid"),
+                (self.before_persistent_trail_edit, "display/trail_before_persistent_ids", ""),
+                (self.before_far_hsv_s_edit, "display/trail_before_far_hsv_s", "0"),
+                (self.before_far_hsv_v_edit, "display/trail_before_far_hsv_v", "0"),
+                (self.after_style_edit, "display/trail_after_style", "dot"),
+                (self.after_persistent_trail_edit, "display/trail_after_persistent_ids", ""),
+                (self.after_far_hsv_s_edit, "display/trail_after_far_hsv_s", "0"),
+                (self.after_far_hsv_v_edit, "display/trail_after_far_hsv_v", "0"),
+                (self.decoder_ffmpeg_edit, "decoder/ffmpeg_path", "ffmpeg.exe" if os.name == "nt" else "ffmpeg"),
+                (self.decoder_ffprobe_edit, "decoder/ffprobe_path", "ffprobe.exe" if os.name == "nt" else "ffprobe"),
+                (self.mpv_path_edit, "playback/mpv_path", "mpv"),
+                (self.libmpv_path_edit, "playback/libmpv_path", ""),
+                (self.default_boutlist_edit, "paths/default_boutlist", DEFAULT_BOUTLIST_CONFIG),
+                (self.recovery_dir_edit, "paths/recovery_dir", collapse_portable_path(DEFAULT_RECOVERY_DIR)),
+                (self.overlay_cache_dir_edit, "paths/overlay_cache_dir", collapse_portable_path(DEFAULT_LAYER_CACHE_DIR)),
+            ]
+            for widget, key, default in text_items:
+                value = s.value(key, default)
+                if key in {"paths/default_boutlist"}:
+                    value = str(resolve_config_path(value, DEFAULT_BOUTLIST_PATH))
+                self.set_widget_value_quietly(widget, value)
+
+            combo_items = [
+                (self.decoder_backend_combo, "decoder/backend", "opencv"),
+                (self.decoder_hwaccel_combo, "decoder/hwaccel", "none"),
+                (self.decoder_codec_combo, "decoder/video_codec", "auto"),
+                (self.decoder_seek_combo, "decoder/ffmpeg_seek", "fast"),
+                (self.render_mode_combo, "playback/render_mode", "cpu_frames"),
+                (self.overlay_render_mode_combo, "display/overlay_render_mode", "cpu"),
+                (self.overlay_preview_backend_combo, "display/overlay_preview_backend", "OpenGL"),
+                (self.overlay_export_backend_combo, "display/overlay_export_backend", "Auto"),
+                (self.metric_grid_style_combo, "display/metric_grid_style", "solid"),
+            ]
+            for widget, key, default in combo_items:
+                value = s.value(key, default)
+                if key == "display/overlay_render_mode":
+                    raw = str(value or default).strip().lower()
+                    if raw == "gpu":
+                        raw = "cuda"
+                    value = {"cuda": "CUDA", "auto": "Auto"}.get(raw, "CPU")
+                elif key == "display/overlay_preview_backend":
+                    raw = str(value or default).strip().lower()
+                    value = {
+                        "auto": "Auto",
+                        "opengl": "OpenGL",
+                        "gl": "OpenGL",
+                        "cpu": "Qt raster",
+                        "qt/cpu": "Qt raster",
+                        "qt raster": "Qt raster",
+                    }.get(raw, "Auto")
+                self.set_widget_value_quietly(widget, value)
+            self.gpu_overlay_check.blockSignals(True)
+            self.gpu_overlay_check.setChecked(self.overlay_render_mode_combo.currentText().strip().lower() in {"gpu", "cuda", "auto"})
+            self.gpu_overlay_check.blockSignals(False)
+            for widget in [
+                self.gpu_tf32_check,
+                self.gpu_trail_raster_check,
+                self.gpu_geometry_check,
+                self.gpu_canvas_warp_check,
+                self.overlay_preview_batch_spin,
+                self.overlay_export_batch_spin,
+                self.overlay_export_decode_queue_spin,
+                self.overlay_prefetch_frames_spin,
+            ]:
+                widget.setEnabled(self.gpu_overlay_check.isChecked())
+            self.apply_gpu_runtime_settings()
+
+            self.point_fill_color = self.setting_color("display/point_fill_color", QColor(255, 255, 0))
+            self.id_outline_color = self.setting_color("display/id_outline_color", QColor(0, 0, 0))
+            self.axis_color = self.setting_color("display/axis_color", QColor(255, 255, 255))
+            self.axis_label_color = self.setting_color("display/axis_label_color", QColor(255, 255, 255))
+            self.metric_grid_color = self.setting_color("display/metric_grid_color", QColor(255, 255, 255))
+            self.before_start_color = self.setting_color("display/trail_before_start_color", QColor(255, 255, 0))
+            self.before_end_color = self.setting_color("display/trail_before_end_color", QColor(140, 70, 0))
+            self.after_start_color = self.setting_color("display/trail_after_start_color", QColor(0, 255, 0))
+            self.after_end_color = self.setting_color("display/trail_after_end_color", QColor(0, 255, 255))
+            for button, color in [
+                (self.point_fill_color_btn, self.point_fill_color),
+                (self.id_outline_color_btn, self.id_outline_color),
+                (self.axis_color_btn, self.axis_color),
+                (self.axis_label_color_btn, self.axis_label_color),
+                (self.metric_grid_color_btn, self.metric_grid_color),
+                (self.before_start_color_btn, self.before_start_color),
+                (self.before_end_color_btn, self.before_end_color),
+                (self.after_start_color_btn, self.after_start_color),
+                (self.after_end_color_btn, self.after_end_color),
+            ]:
+                self.update_color_button(button, color)
+
+            self.trail_frames_all_changed("before")
+            self.trail_frames_all_changed("after")
+            self.trail_simple_changed("before")
+            self.trail_simple_changed("after")
+            self.trail_all_ids_changed("before")
+            self.trail_all_ids_changed("after")
+            self.normalize_persistent_trail_text(None)
+            self.apply_trail_alpha_bucket_setting(refresh=False)
+            self.apply_gpu_layer_cache_limit_setting(refresh=False)
+            self.configure_runtime_caches()
+            self.reconfigure_overlay_packet_runtime()
+        finally:
+            self._loading_display_settings = False
+        self.sync_display_control_states()
+
+    def save_display_settings(self) -> None:
+        if not self.apply_boutlist_fields():
+            return
+        s = self.settings
+        values = {
+            "display/show_ids": int(self.ids_check.isChecked()),
+            "display/ids_while_playing": int(self.ids_while_playing_check.isChecked()),
+            "display/show_confidence": int(self.confidence_check.isChecked()),
+            "display/confidence_while_playing": int(self.confidence_while_playing_check.isChecked()),
+            "display/box_line": f"{float(self.box_thickness_spin.value()):.3f}",
+            "display/marker_box": int(self.box_shape_check.isChecked()),
+            "display/marker_point": int(self.point_shape_check.isChecked()),
+            "display/point_size": f"{float(self.point_size_spin.value()):.3f}",
+            "display/point_fill": int(self.point_fill_check.isChecked()),
+            "display/point_id_fill": int(self.point_fill_use_id_check.isChecked()),
+            "display/point_fill_color": self.color_setting(self.point_fill_color),
+            "display/point_fill_alpha": int(self.point_fill_alpha_spin.value()),
+            "display/id_font_size": f"{float(self.id_font_size_spin.value()):.3f}",
+            "display/id_font_weight": int(self.id_font_weight_spin.value()),
+            "display/id_outline_width": f"{float(self.id_outline_width_spin.value()):.3f}",
+            "display/id_outline_color": self.color_setting(self.id_outline_color),
+            "display/avoid_colors_enabled": int(self.avoid_colors_check.isChecked()),
+            "display/avoid_colors": self.avoid_colors_edit.text(),
+            "display/axis_enabled": int(self.axis_check.isChecked()),
+            "display/axis_width": f"{float(self.axis_width_spin.value()):.3f}",
+            "display/axis_color": self.color_setting(self.axis_color),
+            "display/axis_alpha": int(self.axis_alpha_spin.value()),
+            "display/axis_outline_width": f"{float(self.axis_outline_width_spin.value()):.3f}",
+            "display/axis_tick_len": f"{float(self.axis_tick_len_spin.value()):.3f}",
+            "display/axis_tick_min_spacing": f"{float(self.axis_tick_min_spacing_spin.value()):.3f}",
+            "display/axis_label_font_size": f"{float(self.axis_label_font_spin.value()):.3f}",
+            "display/axis_label_color": self.color_setting(self.axis_label_color),
+            "display/axis_label_outline_width": f"{float(self.axis_label_outline_spin.value()):.3f}",
+            "display/metric_grid_enabled": int(self.metric_grid_check.isChecked()),
+            "display/metric_grid_color": self.color_setting(self.metric_grid_color),
+            "display/metric_grid_width": f"{float(self.metric_grid_width_spin.value()):.3f}",
+            "display/metric_grid_alpha": int(self.metric_grid_alpha_spin.value()),
+            "display/metric_grid_style": self.metric_grid_style_combo.currentText().strip().lower(),
+            "display/metric_grid_size_cm": f"{float(self.metric_grid_size_spin.value()):.6f}",
+            "display/metric_grid_outline_width": f"{float(self.metric_grid_outline_spin.value()):.3f}",
+            "display/trail_before_enabled": int(self.trail_before_check.isChecked()),
+            "display/trail_before_style": self.display_control_text(self.before_style_edit),
+            "display/trail_before_apply_colors_to_all": int(self.before_apply_color_all_check.isChecked()),
+            "display/trail_before_frames": int(self.before_trail_frames_spin.value()),
+            "display/trail_before_all_frames": int(self.before_trail_frames_all_check.isChecked()),
+            "display/trail_before_simple": int(self.before_trail_simple_check.isChecked()),
+            "display/trail_before_all_ids": int(self.before_all_trail_btn.isChecked()),
+            "display/trail_before_start_color": self.color_setting(self.before_start_color),
+            "display/trail_before_end_color": self.color_setting(self.before_end_color),
+            "display/trail_before_start_alpha": int(self.before_start_alpha_spin.value()),
+            "display/trail_before_end_alpha": int(self.before_end_alpha_spin.value()),
+            "display/trail_before_start_width": f"{float(self.before_start_width_spin.value()):.3f}",
+            "display/trail_before_end_width": f"{float(self.before_end_width_spin.value()):.3f}",
+            "display/trail_before_far_hsv_s": self.before_far_hsv_s_edit.text().strip() or "0",
+            "display/trail_before_far_hsv_v": self.before_far_hsv_v_edit.text().strip() or "0",
+            "display/trail_before_persistent_ids": "",
+            "display/trail_after_enabled": int(self.trail_after_check.isChecked()),
+            "display/trail_after_style": self.display_control_text(self.after_style_edit),
+            "display/trail_after_apply_colors_to_all": int(self.after_apply_color_all_check.isChecked()),
+            "display/trail_after_frames": int(self.after_trail_frames_spin.value()),
+            "display/trail_after_all_frames": int(self.after_trail_frames_all_check.isChecked()),
+            "display/trail_after_simple": int(self.after_trail_simple_check.isChecked()),
+            "display/trail_after_all_ids": int(self.after_all_trail_btn.isChecked()),
+            "display/trail_after_start_color": self.color_setting(self.after_start_color),
+            "display/trail_after_end_color": self.color_setting(self.after_end_color),
+            "display/trail_after_start_alpha": int(self.after_start_alpha_spin.value()),
+            "display/trail_after_end_alpha": int(self.after_end_alpha_spin.value()),
+            "display/trail_after_start_width": f"{float(self.after_start_width_spin.value()):.3f}",
+            "display/trail_after_end_width": f"{float(self.after_end_width_spin.value()):.3f}",
+            "display/trail_after_far_hsv_s": self.after_far_hsv_s_edit.text().strip() or "0",
+            "display/trail_after_far_hsv_v": self.after_far_hsv_v_edit.text().strip() or "0",
+            "display/trail_after_persistent_ids": "",
+            "display/camera_expanded_canvas": int(self.camera_canvas_expand_check.isChecked()),
+            "camera/enabled": int(self.camera_motion_enable_check.isChecked()),
+            "camera/show_anchor": int(self.camera_motion_marker_check.isChecked()),
+            "camera/show_hud": int(self.camera_motion_hud_check.isChecked()),
+            "camera/anchor_count": int(self.camera_anchor_count),
+            "camera/threshold_px": int(self.camera_motion_threshold_spin.value()),
+            "camera/hud_scale": f"{float(self.camera_motion_hud_scale_spin.value()):.3f}",
+            "decoder/backend": self.decoder_backend_combo.currentText(),
+            "decoder/hwaccel": self.decoder_hwaccel_combo.currentText(),
+            "decoder/video_codec": self.decoder_codec_combo.currentText(),
+            "decoder/threads": int(self.decoder_threads_spin.value()),
+            "decoder/ffmpeg_path": config_path_value(
+                self.decoder_ffmpeg_edit.text().strip() or ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+            ),
+            "decoder/ffprobe_path": config_path_value(
+                self.decoder_ffprobe_edit.text().strip() or ("ffprobe.exe" if os.name == "nt" else "ffprobe")
+            ),
+            "decoder/ffmpeg_seek": self.decoder_seek_combo.currentText(),
+            "playback/render_mode": self.render_mode_combo.currentText(),
+            "playback/frame_policy": self.playback_frame_policy(),
+            "playback/realtime_catchup": int(not self.playback_preserves_every_frame()),
+            "playback/loop": int(self.loop_check.isChecked()),
+            "playback/reverse": int(self.reverse_play_check.isChecked()),
+            "playback/default_speed": self.speed_combo.currentText().strip() or "1",
+            "playback/mpv_path": self.mpv_path_edit.text().strip() or "mpv",
+            "playback/libmpv_path": config_path_value(self.libmpv_path_edit.text().strip()),
+            "paths/default_boutlist": config_path_value(self.default_boutlist_edit.text()),
+            "paths/auto_open_video": int(self.auto_open_video_check.isChecked()),
+            "display/selection_arrow": int(self.selection_arrow_check.isChecked()),
+            "display/selection_arrow_always": int(self.selection_arrow_always_check.isChecked()),
+            "display/overlay_render_mode": (
+                "auto"
+                if self.overlay_render_mode_combo.currentText().strip().lower() == "auto"
+                else ("cuda" if self.overlay_render_mode_combo.currentText().strip().lower() in {"gpu", "cuda"} else "cpu")
+            ),
+            "display/gpu_overlay": int(self.gpu_overlay_check.isChecked()),
+            "display/gpu_allow_tf32": int(self.gpu_tf32_check.isChecked()),
+            "display/gpu_trail_raster": int(self.gpu_trail_raster_check.isChecked()),
+            "display/gpu_geometry_primitives": int(self.gpu_geometry_check.isChecked()),
+            "display/gpu_canvas_warp": int(self.gpu_canvas_warp_check.isChecked()),
+            "display/trail_alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()),
+            "display/trail_color_bucket_step": int(self.trail_color_bucket_spin.value()),
+            "display/gpu_layer_cache_limit": int(self.gpu_layer_cache_limit_spin.value()),
+            "display/overlay_preview_batch": int(self.overlay_preview_batch_spin.value()),
+            "display/overlay_export_batch": int(self.overlay_export_batch_spin.value()),
+            "display/overlay_export_decode_queue": int(self.overlay_export_decode_queue_spin.value()),
+            "display/overlay_prefetch_frames": int(self.overlay_prefetch_frames_spin.value()),
+            "display/overlay_preview_backend": self.preview_overlay_backend(),
+            "display/overlay_export_backend": self.overlay_export_backend_combo.currentText(),
+            "display/overlay_packet_workers": int(self.overlay_packet_workers_spin.value()),
+            "display/overlay_packet_prefetch_frames": int(self.overlay_packet_prefetch_frames_spin.value()),
+            "display/overlay_packet_cache_mib": int(self.overlay_packet_cache_mib_spin.value()),
+            "display/overlay_gpu_text": int(self.overlay_gpu_text_check.isChecked()),
+            "display/overlay_gpu_geometry": int(self.overlay_gpu_geometry_check.isChecked()),
+            "display/overlay_gpu_trail": int(self.overlay_gpu_trail_check.isChecked()),
+            "display/trail_shader": int(self.trail_shader_check.isChecked()),
+            "display/overlay_cache_layers": int(self.overlay_cache_layers_check.isChecked()),
+            "display/idle_layer_cache": int(self.idle_layer_cache_check.isChecked()),
+            "display/idle_layer_cache_frames": int(self.idle_layer_cache_frames_spin.value()),
+            "display/idle_layer_cache_mb": int(self.idle_layer_cache_mb_spin.value()),
+            "paths/recovery_dir": collapse_portable_path(
+                self.recovery_dir_edit.text().strip() or DEFAULT_RECOVERY_DIR
+            ),
+            "paths/overlay_cache_dir": collapse_portable_path(
+                self.overlay_cache_dir_edit.text().strip() or DEFAULT_LAYER_CACHE_DIR
+            ),
+            "recovery/enabled": int(self.recovery_enabled_check.isChecked()),
+            "ui/window_width": int(self.ui_window_width_spin.value()),
+            "ui/window_height": int(self.ui_window_height_spin.value()),
+            "ui/right_panel_width": int(self.ui_right_width_spin.value()),
+            "ui/info_panel_height": int(self.ui_info_height_spin.value()),
+        }
+        for key, value in values.items():
+            s.setValue(key, value)
+        # Anchor focus is transient UI state. Older settings may still contain
+        # this key, so remove it when settings are explicitly saved.
+        s.remove("camera/active_anchor")
+        self.save_registered_table_column_widths()
+        workers = save_overlay_worker_settings(
+            s,
+            self.overlay_preview_workers_spin.value(),
+            self.overlay_export_workers_spin.value(),
+        )
+        self.set_widget_value_quietly(self.overlay_preview_workers_spin, workers.preview_workers)
+        self.set_widget_value_quietly(self.overlay_export_workers_spin, workers.export_workers)
+        s.sync()
+        self.configure_runtime_caches()
+        self.reconfigure_overlay_packet_runtime()
+        self.apply_ui_geometry_from_controls()
+        self.statusBar().showMessage(
+            f"Display settings saved to {settings_path_text(s)} "
+            f"(preview workers={workers.preview_workers}, export workers={workers.export_workers})",
+            5000,
+        )
+
+    def apply_ui_geometry_from_controls(self, *_args) -> None:
+        if getattr(self, "_ui_geometry_guard", False):
+            return
+        if not all(hasattr(self, name) for name in ["ui_window_width_spin", "ui_window_height_spin", "ui_right_width_spin", "ui_info_height_spin"]):
+            return
+        self._ui_geometry_guard = True
+        try:
+            self.resize(int(self.ui_window_width_spin.value()), int(self.ui_window_height_spin.value()))
+            if hasattr(self, "main_splitter"):
+                right_w = int(self.ui_right_width_spin.value())
+                self.main_splitter.setSizes([max(200, self.width() - right_w), max(80, right_w)])
+            if hasattr(self, "right_vertical_splitter"):
+                info_h = int(self.ui_info_height_spin.value())
+                self.right_vertical_splitter.setSizes([max(60, info_h), max(200, self.height() - info_h - 120)])
+        finally:
+            self._ui_geometry_guard = False
+
+    def sync_ui_geometry_controls(self) -> None:
+        if not all(hasattr(self, name) for name in ["ui_window_width_spin", "ui_window_height_spin", "ui_right_width_spin", "ui_info_height_spin"]):
+            return
+        self._ui_geometry_guard = True
+        try:
+            self.ui_window_width_spin.setValue(max(80, int(self.width())))
+            self.ui_window_height_spin.setValue(max(80, int(self.height())))
+            if hasattr(self, "main_splitter"):
+                sizes = self.main_splitter.sizes()
+                if len(sizes) >= 2:
+                    self.ui_right_width_spin.setValue(max(80, int(sizes[1])))
+            if hasattr(self, "right_vertical_splitter"):
+                sizes = self.right_vertical_splitter.sizes()
+                if sizes:
+                    self.ui_info_height_spin.setValue(max(80, int(sizes[0])))
+        finally:
+            self._ui_geometry_guard = False
+        self.statusBar().showMessage("Window geometry synced into Display controls.", 3000)
+
+    def trail_frames_all_changed(self, mode: str) -> None:
+        if mode == "before":
+            checked = self.before_trail_frames_all_check.isChecked()
+            simple = self.before_trail_simple_check.isChecked() if hasattr(self, "before_trail_simple_check") else False
+            self.before_trail_frames_spin.setEnabled(self.trail_before_check.isChecked() and not checked and not simple)
+        else:
+            checked = self.after_trail_frames_all_check.isChecked()
+            simple = self.after_trail_simple_check.isChecked() if hasattr(self, "after_trail_simple_check") else False
+            self.after_trail_frames_spin.setEnabled(self.trail_after_check.isChecked() and not checked and not simple)
+        self.refresh_display()
+
+    def trail_simple_changed(self, mode: str) -> None:
+        self.sync_trail_control_states(mode)
+        self.refresh_display()
+
+    def set_controls_enabled(self, widgets: Iterable[QWidget], enabled: bool) -> None:
+        for widget in widgets:
+            try:
+                widget.setEnabled(bool(enabled))
+            except Exception:
+                pass
+
+    def sync_trail_control_states(self, mode: str) -> None:
+        if mode == "before":
+            enabled = self.trail_before_check.isChecked()
+            simple = self.before_trail_simple_check.isChecked()
+            widgets = [
+                self.before_style_edit,
+                self.before_apply_color_all_check,
+                self.before_start_color_btn,
+                self.before_start_alpha_spin,
+                self.before_start_width_spin,
+                self.before_trail_simple_check,
+                self.before_trail_frames_all_check,
+                self.before_persistent_trail_edit,
+                self.before_all_trail_btn,
+                self.before_pin_trail_btn,
+                self.before_clear_trail_btn,
+            ]
+            frames_all = self.before_trail_frames_all_check.isChecked()
+        else:
+            enabled = self.trail_after_check.isChecked()
+            simple = self.after_trail_simple_check.isChecked()
+            widgets = [
+                self.after_style_edit,
+                self.after_apply_color_all_check,
+                self.after_start_color_btn,
+                self.after_start_alpha_spin,
+                self.after_start_width_spin,
+                self.after_trail_simple_check,
+                self.after_trail_frames_all_check,
+                self.after_persistent_trail_edit,
+                self.after_all_trail_btn,
+                self.after_pin_trail_btn,
+                self.after_clear_trail_btn,
+            ]
+            frames_all = self.after_trail_frames_all_check.isChecked()
+        self.set_controls_enabled(widgets, enabled)
+        if mode == "before":
+            simple = self.before_trail_simple_check.isChecked()
+            frames_all = self.before_trail_frames_all_check.isChecked()
+            self.before_trail_frames_spin.setEnabled(enabled and not frames_all and not simple)
+            self.before_trail_frames_all_check.setEnabled(enabled and not simple)
+            self.set_controls_enabled(
+                [self.before_end_color_btn, self.before_end_alpha_spin, self.before_end_width_spin],
+                enabled and not simple,
+            )
+            self.set_controls_enabled(
+                [self.before_far_hsv_s_edit, self.before_far_hsv_v_edit],
+                enabled and not simple and not self.before_apply_color_all_check.isChecked(),
+            )
+        else:
+            simple = self.after_trail_simple_check.isChecked()
+            frames_all = self.after_trail_frames_all_check.isChecked()
+            self.after_trail_frames_spin.setEnabled(enabled and not frames_all and not simple)
+            self.after_trail_frames_all_check.setEnabled(enabled and not simple)
+            self.set_controls_enabled(
+                [self.after_end_color_btn, self.after_end_alpha_spin, self.after_end_width_spin],
+                enabled and not simple,
+            )
+            self.set_controls_enabled(
+                [self.after_far_hsv_s_edit, self.after_far_hsv_v_edit],
+                enabled and not simple and not self.after_apply_color_all_check.isChecked(),
+            )
+
+    def sync_display_control_states(self) -> None:
+        if not hasattr(self, "ids_check"):
+            return
+        preview_legacy = self.preview_overlay_backend() == "cpu"
+        export_backend = (
+            self.overlay_export_backend_combo.currentText().strip().lower()
+            if hasattr(self, "overlay_export_backend_combo")
+            else "auto"
+        )
+        legacy_export = export_backend in {"cuda", "cpu"}
+        legacy_controls_enabled = preview_legacy or legacy_export
+        overlay_gpu_enabled = bool(
+            legacy_controls_enabled
+            and hasattr(self, "gpu_overlay_check")
+            and self.gpu_overlay_check.isChecked()
+        )
+        if hasattr(self, "overlay_legacy_acceleration_label"):
+            self.overlay_legacy_acceleration_label.setEnabled(legacy_controls_enabled)
+        if hasattr(self, "overlay_render_mode_combo"):
+            self.overlay_render_mode_combo.setEnabled(legacy_controls_enabled)
+        if hasattr(self, "gpu_tf32_check"):
+            self.gpu_tf32_check.setEnabled(overlay_gpu_enabled)
+        if hasattr(self, "gpu_trail_raster_check"):
+            self.gpu_trail_raster_check.setEnabled(overlay_gpu_enabled)
+        if hasattr(self, "gpu_geometry_check"):
+            self.gpu_geometry_check.setEnabled(overlay_gpu_enabled)
+        if hasattr(self, "gpu_canvas_warp_check"):
+            self.gpu_canvas_warp_check.setEnabled(overlay_gpu_enabled)
+        if hasattr(self, "gpu_layer_cache_limit_spin"):
+            self.gpu_layer_cache_limit_spin.setEnabled(overlay_gpu_enabled)
+        for name in (
+            "overlay_preview_workers_spin",
+            "overlay_preview_batch_spin",
+            "overlay_cache_layers_check",
+        ):
+            if hasattr(self, name):
+                getattr(self, name).setEnabled(legacy_controls_enabled)
+        trail_controls_enabled = bool(
+            (hasattr(self, "overlay_gpu_trail_check") and self.overlay_gpu_trail_check.isChecked())
+            or legacy_controls_enabled
+        )
+        for name in ("overlay_prefetch_frames_spin", "trail_alpha_bucket_spin", "trail_color_bucket_spin"):
+            if hasattr(self, name):
+                getattr(self, name).setEnabled(trail_controls_enabled)
+        label_states = {
+            "overlay_cuda_usage_label": overlay_gpu_enabled,
+            "overlay_preview_workers_label": legacy_controls_enabled,
+            "overlay_preview_batch_label": legacy_controls_enabled,
+            "overlay_trail_prefetch_label": trail_controls_enabled,
+            "overlay_cache_layers_label": legacy_controls_enabled,
+            "overlay_gpu_layer_cache_limit_label": overlay_gpu_enabled,
+            "overlay_trail_alpha_bucket_label": trail_controls_enabled,
+            "overlay_trail_color_bucket_label": trail_controls_enabled,
+        }
+        for name, enabled in label_states.items():
+            if hasattr(self, name):
+                getattr(self, name).setEnabled(bool(enabled))
+        ids_enabled = self.ids_check.isChecked()
+        self.set_controls_enabled(
+            [
+                self.ids_while_playing_check,
+                self.id_font_size_spin,
+                self.id_font_weight_spin,
+                self.id_outline_width_spin,
+                self.id_outline_color_btn,
+            ],
+            ids_enabled,
+        )
+        self.confidence_while_playing_check.setEnabled(self.confidence_check.isChecked())
+        self.box_thickness_spin.setEnabled(self.box_shape_check.isChecked() or self.point_shape_check.isChecked())
+
+        point_enabled = self.point_shape_check.isChecked()
+        fill_enabled = point_enabled and self.point_fill_check.isChecked()
+        id_fill_enabled = fill_enabled and self.point_fill_use_id_check.isChecked()
+        self.point_size_spin.setEnabled(point_enabled)
+        self.point_fill_check.setEnabled(point_enabled)
+        self.point_fill_use_id_check.setEnabled(fill_enabled)
+        self.point_fill_alpha_spin.setEnabled(fill_enabled)
+        self.point_fill_color_btn.setEnabled(fill_enabled and not id_fill_enabled)
+
+        axis_enabled = self.axis_check.isChecked()
+        self.set_controls_enabled(
+            [
+                self.axis_origin_edit,
+                self.set_axis_origin_btn,
+                self.axis_width_spin,
+                self.axis_color_btn,
+                self.axis_outline_width_spin,
+                self.axis_alpha_spin,
+                self.axis_tick_len_spin,
+                self.axis_tick_min_spacing_spin,
+                self.axis_label_font_spin,
+                self.axis_label_color_btn,
+                self.axis_label_outline_spin,
+            ],
+            axis_enabled,
+        )
+        grid_enabled = bool(hasattr(self, "metric_grid_check") and self.metric_grid_check.isChecked())
+        if hasattr(self, "metric_grid_color_btn"):
+            self.set_controls_enabled(
+                [
+                    self.metric_grid_color_btn,
+                    self.metric_grid_width_spin,
+                    self.metric_grid_alpha_spin,
+                    self.metric_grid_style_combo,
+                    self.metric_grid_size_spin,
+                    self.metric_grid_outline_spin,
+                ],
+                grid_enabled,
+            )
+        self.sync_trail_control_states("before")
+        self.sync_trail_control_states("after")
+        if hasattr(self, "selection_arrow_always_check"):
+            self.selection_arrow_always_check.setEnabled(self.selection_arrow_check.isChecked())
+            if not self.selection_arrow_check.isChecked() and self.selection_arrow_always_check.isChecked():
+                self.selection_arrow_always_check.blockSignals(True)
+                self.selection_arrow_always_check.setChecked(False)
+                self.selection_arrow_always_check.blockSignals(False)
+
+        expanded_canvas = bool(hasattr(self, "camera_canvas_expand_check") and self.camera_canvas_expand_check.isChecked())
+        if hasattr(self, "render_mode_combo"):
+            self.render_mode_combo.setEnabled(not expanded_canvas)
+        render_mode = self.render_mode_combo.currentText().strip().lower() if hasattr(self, "render_mode_combo") else "cpu_frames"
+        cpu_frames = render_mode == "cpu_frames"
+        mpv_native = render_mode == "mpv_native"
+        mpv_gl = render_mode == "mpv_gl"
+        backend = self.decoder_backend_combo.currentText().strip().lower() if hasattr(self, "decoder_backend_combo") else "opencv"
+        ffmpeg_backend = cpu_frames and backend == "ffmpeg"
+        self.decoder_backend_combo.setEnabled(cpu_frames)
+        self.decoder_hwaccel_combo.setEnabled(ffmpeg_backend)
+        self.decoder_codec_combo.setEnabled(ffmpeg_backend)
+        self.decoder_threads_spin.setEnabled(ffmpeg_backend)
+        self.decoder_seek_combo.setEnabled(ffmpeg_backend)
+        self.decoder_ffmpeg_edit.setEnabled(ffmpeg_backend)
+        self.decoder_ffmpeg_browse_btn.setEnabled(ffmpeg_backend)
+        self.mpv_path_edit.setEnabled(mpv_native)
+        self.mpv_path_browse_btn.setEnabled(mpv_native)
+        self.libmpv_path_edit.setEnabled(mpv_gl)
+        self.libmpv_path_browse_btn.setEnabled(mpv_gl)
+        self.sync_reverse_playback_state()
+
+    def selection_arrow_options_changed(self, *_args) -> None:
+        self.sync_display_control_states()
+        if not self.selection_arrow_check.isChecked():
+            self.clear_selection_indicator()
+            return
+        self.request_selection_indicator(self.current_frame)
+        self.refresh_display()
+
+    def camera_canvas_expand_changed(self, *_args) -> None:
+        self._camera_canvas_cache = None
+        if not hasattr(self, "canvas"):
+            return
+        expanded = bool(
+            hasattr(self, "camera_canvas_expand_check")
+            and self.camera_canvas_expand_check.isChecked()
+        )
+        current_mode = (
+            self.render_mode_combo.currentText().strip().lower()
+            if hasattr(self, "render_mode_combo")
+            else "cpu_frames"
+        )
+        loading = bool(getattr(self, "_loading_display_settings", False))
+        if expanded:
+            if current_mode != "cpu_frames" and not loading:
+                answer = QMessageBox.question(
+                    self,
+                    "Expanded canvas requires cpu_frames",
+                    "Expanded motion canvas cannot share mpv's native video surface.\n\n"
+                    "Switch the renderer to cpu_frames and use the OpenGL PBO/warp path?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    self.camera_canvas_expand_check.blockSignals(True)
+                    self.camera_canvas_expand_check.setChecked(False)
+                    self.camera_canvas_expand_check.blockSignals(False)
+                    self.sync_display_control_states()
+                    return
+            self.stop_mpv_gl_player()
+            self.stop_native_player()
+            if hasattr(self, "render_mode_combo"):
+                self.render_mode_combo.blockSignals(True)
+                self.render_mode_combo.setCurrentText("cpu_frames")
+                self.render_mode_combo.blockSignals(False)
+            self.canvas.set_native_video_mode(False)
+            self.show_canvas_surface()
+        else:
+            switch_to_mpv = False
+            if current_mode == "cpu_frames" and not loading and self.session.video_path is not None:
+                answer = QMessageBox.question(
+                    self,
+                    "Keep cpu_frames renderer?",
+                    "Expanded motion canvas is disabled.\n\n"
+                    "Keep using the cpu_frames renderer?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                switch_to_mpv = answer == QMessageBox.StandardButton.No
+            if switch_to_mpv and hasattr(self, "render_mode_combo"):
+                self.render_mode_combo.blockSignals(True)
+                self.render_mode_combo.setCurrentText("mpv_gl")
+                self.render_mode_combo.blockSignals(False)
+                self.apply_render_mode(restart=True)
+            elif loading:
+                self.apply_render_mode(restart=True)
+        self.sync_display_control_states()
+        self.refresh_display()
+
+    def refresh_display(self, *_args) -> None:
+        if getattr(self, "_loading_display_settings", False):
+            return
+        self.sync_display_control_states()
+        if hasattr(self, "canvas"):
+            self.show_frame(self.current_frame, update_panels=False)
+
+    def marker_mode_changed(self, mode: str) -> None:
+        if mode == "box" and self.box_shape_check.isChecked() and self.point_shape_check.isChecked():
+            self.point_shape_check.blockSignals(True)
+            self.point_shape_check.setChecked(False)
+            self.point_shape_check.blockSignals(False)
+        elif mode == "point" and self.point_shape_check.isChecked() and self.box_shape_check.isChecked():
+            self.box_shape_check.blockSignals(True)
+            self.box_shape_check.setChecked(False)
+            self.box_shape_check.blockSignals(False)
+        self.refresh_display()
+
+    def update_color_button(self, button: QPushButton, color: QColor) -> None:
+        button.setStyleSheet(f"background-color: rgb({color.red()}, {color.green()}, {color.blue()});")
+
+    def pick_plain_color(self, which: str) -> None:
+        current = {
+            "id_outline": self.id_outline_color,
+            "axis": self.axis_color,
+            "axis_label": self.axis_label_color,
+            "metric_grid": self.metric_grid_color,
+            "point_fill": self.point_fill_color,
+        }.get(which, QColor(255, 255, 255))
+        color = QColorDialog.getColor(current, self, f"Pick {which} color")
+        if not color.isValid():
+            return
+        if which == "id_outline":
+            self.id_outline_color = QColor(color)
+            self.update_color_button(self.id_outline_color_btn, self.id_outline_color)
+        elif which == "axis":
+            self.axis_color = QColor(color)
+            self.update_color_button(self.axis_color_btn, self.axis_color)
+        elif which == "axis_label":
+            self.axis_label_color = QColor(color)
+            self.update_color_button(self.axis_label_color_btn, self.axis_label_color)
+        elif which == "metric_grid":
+            self.metric_grid_color = QColor(color)
+            self.update_color_button(self.metric_grid_color_btn, self.metric_grid_color)
+        elif which == "point_fill":
+            self.point_fill_color = QColor(color)
+            self.point_fill_use_id_check.setChecked(False)
+            self.update_color_button(self.point_fill_color_btn, self.point_fill_color)
+        self.refresh_display()
+
+    def pick_trail_color(self, which: str, *, end: bool = False) -> None:
+        attr = f"{which}_{'end' if end else 'start'}_color"
+        btn = getattr(self, f"{which}_{'end' if end else 'start'}_color_btn")
+        current = getattr(self, attr)
+        color = QColorDialog.getColor(current, self, f"Pick {which} {'end' if end else 'start'} trail color")
+        if not color.isValid():
+            return
+        setattr(self, attr, QColor(color))
+        self.update_color_button(btn, QColor(color))
+        self.refresh_display()
+
+    def parse_id_text(self, text: str) -> set[int]:
+        ids: set[int] = set()
+        for raw in str(text or "").replace(";", ",").split(","):
+            part = raw.strip()
+            if not part:
+                continue
+            if "-" in part:
+                left, right = part.split("-", 1)
+                start = safe_int(left, None)
+                end = safe_int(right, None)
+                if start is None or end is None:
+                    continue
+                if start > end:
+                    start, end = end, start
+                ids.update(range(int(start), int(end) + 1))
+            else:
+                value = safe_int(part, None)
+                if value is not None:
+                    ids.add(int(value))
+        return ids
+
+    def trail_mode_widgets(self, which: str) -> tuple[QCheckBox, QLineEdit]:
+        if which == "before":
+            return self.before_all_trail_btn, self.before_persistent_trail_edit
+        return self.after_all_trail_btn, self.after_persistent_trail_edit
+
+    def trail_all_ids_changed(self, which: str | None = None) -> None:
+        modes = [which] if which in {"before", "after"} else ["before", "after"]
+        for mode in modes:
+            all_check, edit = self.trail_mode_widgets(mode)
+            checked = all_check.isChecked()
+            edit.setEnabled(not checked)
+            edit.setPlaceholderText("All IDs" if checked else "IDs, e.g. 12, 107, 200-203")
+            if checked:
+                edit.blockSignals(True)
+                edit.clear()
+                edit.blockSignals(False)
+        self.persistent_trails_text_changed(which)
+        self.sync_display_control_states()
+
+    def persistent_trails_text_changed(self, which: str | None = None) -> None:
+        if which in {None, "before"} and hasattr(self, "before_persistent_trail_edit"):
+            if getattr(self, "before_all_trail_btn", None) is not None and self.before_all_trail_btn.isChecked():
+                self.persistent_before_trail_ids = self.all_track_ids()
+                self.persistent_before_trail_manual_names = self.manual_track_name_set()
+            else:
+                text = self.before_persistent_trail_edit.text()
+                self.persistent_before_trail_ids = self.parse_id_text(text) & self.all_track_ids()
+                self.persistent_before_trail_manual_names = self.parse_manual_id_text(text)
+        if which in {None, "after"} and hasattr(self, "after_persistent_trail_edit"):
+            if getattr(self, "after_all_trail_btn", None) is not None and self.after_all_trail_btn.isChecked():
+                self.persistent_after_trail_ids = self.all_track_ids()
+                self.persistent_after_trail_manual_names = self.manual_track_name_set()
+            else:
+                text = self.after_persistent_trail_edit.text()
+                self.persistent_after_trail_ids = self.parse_id_text(text) & self.all_track_ids()
+                self.persistent_after_trail_manual_names = self.parse_manual_id_text(text)
+        self.persistent_trail_ids = set(getattr(self, "persistent_before_trail_ids", set())) | set(getattr(self, "persistent_after_trail_ids", set()))
+        self.refresh_display()
+
+    def format_id_set(self, ids: set[int]) -> str:
+        return ranges_to_text(contiguous_ranges(int(tid) for tid in ids))
+
+    def format_trail_targets(self, ids: set[int], manual_names: set[str]) -> str:
+        chunks: list[str] = []
+        if ids:
+            chunks.append(self.format_id_set(set(int(tid) for tid in ids)))
+        chunks.extend(sorted(str(name) for name in manual_names if str(name).strip()))
+        return ", ".join(chunks)
+
+    def normalize_persistent_trail_text(self, which: str | None = None) -> None:
+        self.persistent_trails_text_changed(which)
+        if which in {None, "before"} and hasattr(self, "before_persistent_trail_edit"):
+            self.before_persistent_trail_edit.blockSignals(True)
+            self.before_persistent_trail_edit.setText("" if self.before_all_trail_btn.isChecked() else self.format_trail_targets(self.persistent_before_trail_ids, self.persistent_before_trail_manual_names))
+            self.before_persistent_trail_edit.blockSignals(False)
+        if which in {None, "after"} and hasattr(self, "after_persistent_trail_edit"):
+            self.after_persistent_trail_edit.blockSignals(True)
+            self.after_persistent_trail_edit.setText("" if self.after_all_trail_btn.isChecked() else self.format_trail_targets(self.persistent_after_trail_ids, self.persistent_after_trail_manual_names))
+            self.after_persistent_trail_edit.blockSignals(False)
+
+    def pin_selected_trails(self, which: str | None = None) -> None:
+        if not (self.trail_before_check.isChecked() or self.trail_after_check.isChecked()):
+            QMessageBox.information(self, "Trail is off", "Enable Trail before or Trail after first.")
+            return
+        selected_manual_names = set(self.selected_manual_names())
+        if not self.selected_track_ids and not selected_manual_names:
+            QMessageBox.information(self, "No selected ID", "Select one or more boxes first.")
+            return
+        target_ids = {int(tid) for tid in self.selected_track_ids}
+        modes = [which] if which in {"before", "after"} else []
+        if not modes:
+            if self.trail_before_check.isChecked():
+                modes.append("before")
+            if self.trail_after_check.isChecked():
+                modes.append("after")
+        for mode in modes:
+            if mode == "before":
+                if self.before_all_trail_btn.isChecked():
+                    self.before_all_trail_btn.blockSignals(True)
+                    self.before_all_trail_btn.setChecked(False)
+                    self.before_all_trail_btn.blockSignals(False)
+                    self.before_persistent_trail_edit.setEnabled(True)
+                self.persistent_before_trail_ids.update(target_ids)
+                self.persistent_before_trail_manual_names.update(selected_manual_names)
+                self.before_persistent_trail_edit.blockSignals(True)
+                self.before_persistent_trail_edit.setText(self.format_trail_targets(self.persistent_before_trail_ids, self.persistent_before_trail_manual_names))
+                self.before_persistent_trail_edit.blockSignals(False)
+            elif mode == "after":
+                if self.after_all_trail_btn.isChecked():
+                    self.after_all_trail_btn.blockSignals(True)
+                    self.after_all_trail_btn.setChecked(False)
+                    self.after_all_trail_btn.blockSignals(False)
+                    self.after_persistent_trail_edit.setEnabled(True)
+                self.persistent_after_trail_ids.update(target_ids)
+                self.persistent_after_trail_manual_names.update(selected_manual_names)
+                self.after_persistent_trail_edit.blockSignals(True)
+                self.after_persistent_trail_edit.setText(self.format_trail_targets(self.persistent_after_trail_ids, self.persistent_after_trail_manual_names))
+                self.after_persistent_trail_edit.blockSignals(False)
+        self.persistent_trail_ids = set(self.persistent_before_trail_ids) | set(self.persistent_after_trail_ids)
+        self.refresh_display()
+
+    def pin_all_trails(self, which: str | None = None) -> None:
+        target_ids = self.all_track_ids()
+        target_manual_names = self.manual_track_name_set()
+        if not target_ids and not target_manual_names:
+            return
+        modes = [which] if which in {"before", "after"} else ["before", "after"]
+        for mode in modes:
+            if mode == "before":
+                self.before_all_trail_btn.setChecked(True)
+            elif mode == "after":
+                self.after_all_trail_btn.setChecked(True)
+        self.persistent_trails_text_changed(which)
+
+    def clear_persistent_trails(self, which: str | None = None) -> None:
+        if which in {None, "before"} and hasattr(self, "before_persistent_trail_edit"):
+            if self.before_all_trail_btn.isChecked():
+                self.before_all_trail_btn.blockSignals(True)
+                self.before_all_trail_btn.setChecked(False)
+                self.before_all_trail_btn.blockSignals(False)
+                self.before_persistent_trail_edit.setEnabled(True)
+            self.persistent_before_trail_ids.clear()
+            self.persistent_before_trail_manual_names.clear()
+            self.before_persistent_trail_edit.clear()
+        if which in {None, "after"} and hasattr(self, "after_persistent_trail_edit"):
+            if self.after_all_trail_btn.isChecked():
+                self.after_all_trail_btn.blockSignals(True)
+                self.after_all_trail_btn.setChecked(False)
+                self.after_all_trail_btn.blockSignals(False)
+                self.after_persistent_trail_edit.setEnabled(True)
+            self.persistent_after_trail_ids.clear()
+            self.persistent_after_trail_manual_names.clear()
+            self.after_persistent_trail_edit.clear()
+        self.persistent_trail_ids = set(getattr(self, "persistent_before_trail_ids", set())) | set(getattr(self, "persistent_after_trail_ids", set()))
+        self.refresh_display()
+
+    def all_track_ids(self) -> set[int]:
+        if self.session.working_df.empty or "track_id" not in self.session.working_df.columns:
+            return set()
+        ids = pd.to_numeric(self.session.working_df["track_id"], errors="coerce").dropna().astype(int)
+        return set(int(tid) for tid in ids.tolist())
+
+    def target_color_ids(self) -> set[int]:
+        if self.selected_track_ids or self.selected_manual_names():
+            return set(int(tid) for tid in self.selected_track_ids)
+        return self.all_track_ids()
+
+    def target_color_manual_names(self) -> set[str]:
+        selected = {str(name).strip() for name in self.selected_manual_names() if str(name).strip()}
+        if selected or self.selected_track_ids:
+            return selected
+        return self.manual_track_name_set()
+
+    def parse_color_text(self, text: str) -> list[tuple[int, int, int]]:
+        colors: list[tuple[int, int, int]] = []
+        for part in re.split(r"[;\n]+", str(text or "")):
+            item = part.strip()
+            if not item:
+                continue
+            hex_match = re.fullmatch(r"#?([0-9a-fA-F]{6})", item)
+            if hex_match:
+                raw = hex_match.group(1)
+                colors.append((int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)))
+                continue
+            nums = [safe_int(v.strip(), None) for v in item.split(",")]
+            if len(nums) >= 3 and all(v is not None for v in nums[:3]):
+                colors.append(tuple(max(0, min(255, int(v))) for v in nums[:3]))
+        return colors
+
+    def rgb_distance(self, a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
+        return math.sqrt(sum((int(a[i]) - int(b[i])) ** 2 for i in range(3)))
+
+    def generated_id_color(self, tid: int, avoid: list[tuple[int, int, int]]) -> tuple[int, int, int]:
+        rng = np.random.default_rng(int(tid) * 7919 + int(time.time()) % 9973)
+        best = (255, 255, 0)
+        best_score = -1.0
+        for _ in range(160):
+            color = tuple(int(v) for v in rng.integers(35, 236, size=3))
+            score = min((self.rgb_distance(color, avoid_color) for avoid_color in avoid), default=255.0)
+            if score > best_score:
+                best = color
+                best_score = score
+            if score >= 120:
+                break
+        return best
+
+    def generated_manual_id_color(self, name: str, avoid: list[tuple[int, int, int]]) -> tuple[int, int, int]:
+        seed = sum((idx + 1) * ord(ch) for idx, ch in enumerate(str(name))) or 1
+        reserved = list(avoid) + list(MANUAL_ID_RESERVED_COLORS)
+        reserved_state_colors = list(MANUAL_ID_RESERVED_COLORS)
+        rng = np.random.default_rng(800000 + int(seed % 900000))
+        best = (80, 160, 255)
+        best_score = -1.0
+        for _ in range(512):
+            color = tuple(int(v) for v in rng.integers(35, 236, size=3))
+            # Keep manual identities visually separate from confirmed merged
+            # bee/hornet boxes even when many manual IDs already occupy the
+            # remaining palette. This is a hard state-color exclusion, not
+            # merely one term in the best-candidate score.
+            if min(self.rgb_distance(color, state_color) for state_color in reserved_state_colors) < 90.0:
+                continue
+            score = min((self.rgb_distance(color, avoid_color) for avoid_color in reserved), default=255.0)
+            if score > best_score:
+                best = color
+                best_score = score
+            if score >= 115:
+                break
+        return best
+
+    def assign_id_colors(self) -> None:
+        ids = self.target_color_ids()
+        manual_names = self.target_color_manual_names()
+        if not ids and not manual_names:
+            return
+        avoid = self.parse_color_text(self.avoid_colors_edit.text()) if self.avoid_colors_check.isChecked() else []
+        for tid in ids:
+            self.id_color_overrides[int(tid)] = self.generated_id_color(int(tid), avoid)
+        manual_avoid = list(avoid)
+        manual_avoid.extend(tuple(color) for color in self.manual_id_color_overrides.values())
+        for name in sorted(manual_names):
+            color = self.generated_manual_id_color(str(name), manual_avoid)
+            self.manual_id_color_overrides[str(name)] = color
+            manual_avoid.append(color)
+        self.last_id_color_button_color = None
+        self.update_id_color_button()
+        self.refresh_display()
+
+    def change_selected_id_color(self) -> None:
+        ids = self.target_color_ids()
+        manual_names = self.target_color_manual_names()
+        if not ids and not manual_names:
+            return
+        if ids:
+            first = next(iter(sorted(ids)))
+            current_tuple = self.id_color_overrides.get(first)
+            if current_tuple is None:
+                bgr = track_color(first)
+                current_tuple = (int(bgr[2]), int(bgr[1]), int(bgr[0]))
+        else:
+            first_name = next(iter(sorted(manual_names)))
+            current_tuple = self.manual_name_rgb(first_name)
+        current = QColor(*current_tuple)
+        color = QColorDialog.getColor(current, self, "Choose ID color")
+        if not color.isValid():
+            return
+        rgb = self.color_tuple(color)
+        for tid in ids:
+            self.id_color_overrides[int(tid)] = rgb
+        for name in manual_names:
+            self.manual_id_color_overrides[str(name)] = rgb
+        self.last_id_color_button_color = QColor(color)
+        self.update_id_color_button()
+        self.refresh_display()
+
+    def update_id_color_button(self) -> None:
+        if not hasattr(self, "change_id_color_btn"):
+            return
+        ids = set(int(tid) for tid in self.selected_track_ids)
+        manual_names = {str(name).strip() for name in self.selected_manual_names() if str(name).strip()}
+        if ids or manual_names:
+            rgbs: list[tuple[int, int, int]] = []
+            for tid in sorted(ids):
+                rgb = self.id_color_overrides.get(tid)
+                if rgb is None:
+                    bgr = track_color(tid)
+                    rgb = (int(bgr[2]), int(bgr[1]), int(bgr[0]))
+                rgbs.append(rgb)
+            for name in sorted(manual_names):
+                rgbs.append(self.manual_name_rgb(name))
+            first_rgb = rgbs[0]
+            uniform = all(rgb == first_rgb for rgb in rgbs)
+            total = len(ids) + len(manual_names)
+            if total == 1 and ids:
+                label = f"ID {display_track_id(next(iter(sorted(ids))))} color"
+            elif total == 1:
+                label = f"ID {next(iter(sorted(manual_names)))} color"
+            else:
+                label = f"{total} ID colors"
+            self.change_id_color_btn.setText(label)
+            if uniform:
+                self.update_color_button(self.change_id_color_btn, QColor(*first_rgb))
+            else:
+                self.change_id_color_btn.setStyleSheet("")
+        elif self.last_id_color_button_color is not None:
+            self.change_id_color_btn.setText("ID color")
+            self.update_color_button(self.change_id_color_btn, self.last_id_color_button_color)
+        else:
+            self.change_id_color_btn.setText("ID color")
+            self.change_id_color_btn.setStyleSheet("")
+
+    def start_pick_avoid_color(self) -> None:
+        self.picking_avoid_color = True
+        self.statusBar().showMessage("Click a video pixel to append an avoided RGB color.")
+
+    def append_avoid_color(self, rgb: tuple[int, int, int]) -> None:
+        text = self.avoid_colors_edit.text().strip()
+        addition = f"{int(rgb[0])},{int(rgb[1])},{int(rgb[2])}"
+        self.avoid_colors_edit.setText((text + "; " + addition) if text else addition)
+        self.avoid_colors_check.setChecked(True)
+
+    def update_axis_origin_from_hive(self) -> None:
+        hx = safe_float(self.session.working_hive_x_px, math.nan)
+        hy = safe_float(self.session.working_hive_y_px, math.nan)
+        if math.isfinite(hx) and math.isfinite(hy) and self.axis_origin_x_px is None and self.axis_origin_y_px is None:
+            self.axis_origin_x_px = float(hx)
+            self.axis_origin_y_px = float(hy)
+        self.update_axis_origin_label()
+
+    def update_axis_origin_label(self) -> None:
+        if not hasattr(self, "axis_origin_edit"):
+            return
+        if self.axis_origin_x_px is None or self.axis_origin_y_px is None:
+            self.axis_origin_edit.setText("not set")
+            return
+        hx = safe_float(self.session.working_hive_x_px, math.nan)
+        hy = safe_float(self.session.working_hive_y_px, math.nan)
+        is_hive = math.isfinite(hx) and math.isfinite(hy) and abs(float(hx) - self.axis_origin_x_px) < 0.5 and abs(float(hy) - self.axis_origin_y_px) < 0.5
+        suffix = " (hive)" if is_hive else ""
+        self.axis_origin_edit.setText(f"x={self.axis_origin_x_px:.1f}, y={self.axis_origin_y_px:.1f}{suffix}")
+
+    def start_set_axis_origin(self) -> None:
+        self.setting_axis_origin = True
+        self.canvas.allow_outside_click = True
+        self.statusBar().showMessage("Click the axis origin in or outside the video image.")

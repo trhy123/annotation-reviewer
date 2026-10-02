@@ -15,6 +15,10 @@ import sys
 import time
 import uuid
 from pathlib import Path
+
+# Direct package-script and frozen entry; dependencies live at the application root.
+if not __package__ and not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from typing import Any
 
 import numpy as np
@@ -214,7 +218,7 @@ def collect_provenance(model: Path | None) -> dict[str, Any]:
                 digest.update(chunk)
         model_info.update(sha256=digest.hexdigest(), size_bytes=model.stat().st_size)
     sources = {}
-    for name in ("detection/detection_worker.py", "detection/detection_engine.py", "detection/raw_detection_cache.py", "detection/detection_config.py", "postprocess_schema.json", "detection/model_info.py", "detection/postprocess_lab.py", "video_frame_reader.py"):
+    for name in ("detection/detection_worker.py", "detection/detection_engine.py", "detection/raw_detection_cache.py", "detection/detection_config.py", "postprocess_schema.json", "detection/model_info.py", "detection/postprocess_lab.py", "media/video_frame_reader.py"):
         source = PROJECT_DIR / name
         if source.is_file():
             sources[name] = hashlib.sha256(source.read_bytes()).hexdigest()

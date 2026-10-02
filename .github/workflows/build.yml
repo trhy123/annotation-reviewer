@@ -70,6 +70,7 @@ permissions:
   actions: read
 
 env:
+  AR_RELEASE_TAG: ${{ inputs.prerelease_tag || format('build-{0}', github.run_number) }}
   AR_MEDIA_RUNTIME_TAG: ${{ inputs.media_runtime_tag }}
   GITHUB_TOKEN: ${{ github.token }}
   PIP_DEFAULT_TIMEOUT: '120'
@@ -94,8 +95,8 @@ jobs:
       - name: Compress Windows CUDA suite with 7-Zip
         shell: pwsh
         run: |
-          $suite = "release/AnnotationReviewer-windows-amd64-cuda"
-          $archive = "release/AnnotationReviewer-windows-amd64-cuda.7z"
+          $suite = "release/AnnotationReviewer-windows-amd64-cuda-$env:AR_RELEASE_TAG"
+          $archive = "release/AnnotationReviewer-windows-amd64-cuda-$env:AR_RELEASE_TAG.7z"
 
           if (-not (Test-Path -LiteralPath $suite -PathType Container)) {
             throw "Suite directory is missing: $suite"
@@ -129,8 +130,8 @@ jobs:
       - name: Upload Windows CUDA 7z
         uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-windows-amd64-cuda.7z
-          path: release/AnnotationReviewer-windows-amd64-cuda.7z
+          name: AnnotationReviewer-windows-amd64-cuda-${{ env.AR_RELEASE_TAG }}.7z
+          path: release/AnnotationReviewer-windows-amd64-cuda-${{ env.AR_RELEASE_TAG }}.7z
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -151,8 +152,8 @@ jobs:
       - name: Upload Windows CPU ZIP
         uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-windows-amd64-cpu.zip
-          path: release/AnnotationReviewer-windows-amd64-cpu.zip
+          name: AnnotationReviewer-windows-amd64-cpu-${{ env.AR_RELEASE_TAG }}.zip
+          path: release/AnnotationReviewer-windows-amd64-cpu-${{ env.AR_RELEASE_TAG }}.zip
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -174,8 +175,8 @@ jobs:
       - name: Upload macOS arm64 ZIP
         uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-macos-arm64-native.zip
-          path: release/AnnotationReviewer-macos-arm64-native.zip
+          name: AnnotationReviewer-macos-arm64-native-${{ env.AR_RELEASE_TAG }}.zip
+          path: release/AnnotationReviewer-macos-arm64-native-${{ env.AR_RELEASE_TAG }}.zip
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -200,8 +201,8 @@ jobs:
       - name: Upload macOS Intel ZIP
         uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-macos-amd64-native.zip
-          path: release/AnnotationReviewer-macos-amd64-native.zip
+          name: AnnotationReviewer-macos-amd64-native-${{ env.AR_RELEASE_TAG }}.zip
+          path: release/AnnotationReviewer-macos-amd64-native-${{ env.AR_RELEASE_TAG }}.zip
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -242,8 +243,8 @@ jobs:
       - name: Upload Linux ZIP
         uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-linux-amd64-cpu.zip
-          path: release/AnnotationReviewer-linux-amd64-cpu.zip
+          name: AnnotationReviewer-linux-amd64-cpu-${{ env.AR_RELEASE_TAG }}.zip
+          path: release/AnnotationReviewer-linux-amd64-cpu-${{ env.AR_RELEASE_TAG }}.zip
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -333,7 +334,7 @@ jobs:
           BUILD_REPO_TOKEN: ${{ github.token }}
           SOURCE_RELEASE_TOKEN: ${{ secrets.SOURCE_RELEASE_TOKEN }}
           INPUT_RELEASE_REPOSITORY: ${{ inputs.release_repository }}
-          INPUT_TAG: ${{ inputs.prerelease_tag }}
+          INPUT_TAG: ${{ env.AR_RELEASE_TAG }}
           INPUT_TITLE: ${{ inputs.prerelease_title }}
           PUBLISH_MODE: ${{ inputs.publish_mode }}
         run: |

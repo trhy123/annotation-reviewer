@@ -7,8 +7,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QTableWidget
 
-from manual_binding_model import BindingAuditIssue
-from visualize_annotation_reviewer import MainWindow
+from matching.manual_binding_model import BindingAuditIssue
+from ui.window import MainWindow
 
 
 class FinalizeAuditUiTests(unittest.TestCase):

@@ -1,0 +1,145 @@
+from __future__ import annotations
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QFrame
+from PySide6.QtWidgets import QHBoxLayout
+from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QMenu
+from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QSizePolicy
+from PySide6.QtWidgets import QToolButton
+from PySide6.QtWidgets import QVBoxLayout
+from PySide6.QtWidgets import QWidget
+from ui.timeline_widgets import SeekSlider
+from ui.widgets import QComboBox, SimpleIntEdit
+
+
+class TransportMixin:
+    def _build_controls(self) -> QWidget:
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(8, 2, 8, 0)
+        layout.setSpacing(1)
+        self.slider = SeekSlider()
+        self.slider.setRange(1, 1)
+        self.slider.setMinimumHeight(50)
+        self.slider.setMaximumHeight(54)
+        self.slider.seekStarted.connect(self.begin_timeline_seek)
+        self.slider.seekRequested.connect(self.queue_seek_frame)
+        self.slider.seekCommitted.connect(self.commit_timeline_seek)
+        self.slider.frameHovered.connect(self.tracking_input.progress_hover)
+        self.slider.hoverLeft.connect(self.tracking_input.progress_leave)
+        layout.addWidget(self.slider)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+
+        self.frame_spin = SimpleIntEdit()
+        self.frame_spin.setRange(1, 1)
+        self.frame_spin.setBaseMinimumWidth(42)
+        self.frame_spin.setMaximumWidth(82)
+        self.frame_spin.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.frame_spin.editingFinished.connect(lambda: self.seek_frame(self.frame_spin.value()))
+        self.frame_count_label = QLabel("/ 1")
+        self.frame_count_label.setFixedWidth(42)
+        self.frame_goto_btn = QPushButton("Goto")
+        self.frame_goto_btn.setFixedWidth(45)
+        self.frame_goto_btn.clicked.connect(lambda: self.seek_frame(self.frame_spin.value()))
+        self.mouse_label = QLabel("x_px: -, y_px: -")
+        self.mouse_label.setFixedWidth(135)
+        self.mouse_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.close_bout_btn = QPushButton("Close")
+        self.close_bout_btn.clicked.connect(self.close_current_bout)
+        row.addWidget(QLabel("Frame:"))
+        row.addWidget(self.frame_spin)
+        row.addWidget(self.frame_count_label)
+        row.addWidget(self.frame_goto_btn)
+        row.addStretch(1)
+
+        transport = QHBoxLayout()
+        transport.setContentsMargins(0, 0, 0, 0)
+        transport.setSpacing(6)
+        self.first_btn = QPushButton("|◀")
+        self.prev_btn = QPushButton("<")
+        self.play_btn = QPushButton("▷")
+        self.next_btn = QPushButton(">")
+        self.last_btn = QPushButton("▶|")
+        self.first_btn.clicked.connect(lambda: self.jump_edge(first=True))
+        self.last_btn.clicked.connect(lambda: self.jump_edge(first=False))
+        self.prev_btn.clicked.connect(lambda: self.step_frame(-1))
+        self.play_btn.clicked.connect(self.toggle_play)
+        self.next_btn.clicked.connect(lambda: self.step_frame(1))
+        self.play_btn.setFixedSize(50, 30)
+        self.play_btn.setStyleSheet("border-radius: 25px; font-size: 24px; font-weight: 900; padding-bottom: 2px;")
+        for btn in [self.first_btn, self.prev_btn, self.next_btn, self.last_btn]:
+            btn.setFixedWidth(30)
+        for btn in [self.first_btn, self.prev_btn, self.play_btn, self.next_btn, self.last_btn]:
+            transport.addWidget(btn)
+        row.addLayout(transport)
+        row.addStretch(1)
+
+        right_row = row
+        self.loop_check = QCheckBox("Loop")
+        self.loop_check.setChecked(str(self.settings.value("playback/loop", "1")).lower() not in {"0", "false", "no"})
+        right_row.addWidget(self.loop_check)
+        self.reverse_play_check = QCheckBox("Reverse")
+        self.reverse_play_check.setChecked(str(self.settings.value("playback/reverse", "0")).lower() in {"1", "true", "yes"})
+        self.reverse_play_check.stateChanged.connect(self.reverse_playback_changed)
+        right_row.addWidget(self.reverse_play_check)
+        self.speed_combo = QComboBox()
+        self.speed_combo.setEditable(True)
+        self.speed_combo.setFixedWidth(70)
+        self.speed_combo.addItems(["0.1", "0.25", "0.5", "0.75", "1", "2", "3", "4"])
+        self.speed_combo.setCurrentText(str(self.settings.value("playback/default_speed", "1")))
+        self.speed_combo.currentTextChanged.connect(self.playback_speed_changed)
+        right_row.addWidget(QLabel("Speed:"))
+        right_row.addWidget(self.speed_combo)
+
+        self.zoom_out_btn = QPushButton("-")
+        self.zoom_in_btn = QPushButton("+")
+        self.zoom_reset_btn = QPushButton("R")
+        self.zoom_out_btn.clicked.connect(lambda: self.canvas.zoom_at(1 / 1.2))
+        self.zoom_in_btn.clicked.connect(lambda: self.canvas.zoom_at(1.2))
+        self.zoom_reset_btn.clicked.connect(self.canvas.reset_view)
+        for btn in [self.zoom_out_btn, self.zoom_in_btn, self.zoom_reset_btn]:
+            btn.setFixedWidth(24)
+        right_row.addWidget(QLabel("Zoom:"))
+        right_row.addWidget(self.zoom_out_btn)
+        right_row.addWidget(self.zoom_in_btn)
+        right_row.addWidget(self.zoom_reset_btn)
+        right_row.addStretch(1)
+
+        self.open_files_btn = QToolButton()
+        self.open_files_btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.open_files_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.open_boutlist_action = QAction("Open Boutlist", self.open_files_btn)
+        self.open_video_action = QAction("Open Video", self.open_files_btn)
+        self.open_csv_action = QAction("Open CSV", self.open_files_btn)
+        self.open_trk_action = QAction("Open Trk", self.open_files_btn)
+        self.open_boutlist_action.triggered.connect(self.open_boutlist_dialog)
+        self.open_video_action.triggered.connect(self.open_video_dialog)
+        self.open_csv_action.triggered.connect(self.open_csv_dialog)
+        self.open_trk_action.triggered.connect(self.open_trk_dialog)
+        open_menu = QMenu(self.open_files_btn)
+        open_menu.addAction(self.open_video_action)
+        open_menu.addAction(self.open_csv_action)
+        open_menu.addAction(self.open_trk_action)
+        self.open_files_btn.setMenu(open_menu)
+        self.open_files_btn.setDefaultAction(self.open_boutlist_action)
+        self.save_btn = QPushButton("Save as")
+        self.save_btn.clicked.connect(self.save_edited_csv)
+        self.open_files_btn.setFixedHeight(self.save_btn.sizeHint().height())
+        for btn in [self.open_files_btn, self.close_bout_btn, self.save_btn]:
+            right_row.addWidget(btn)
+        layout.addLayout(row)
+        panel.setMaximumHeight(80)
+        self.sync_reverse_playback_state()
+        return panel
+
+    def separator(self) -> QFrame:
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setFrameShadow(QFrame.Shadow.Sunken)
+        return line

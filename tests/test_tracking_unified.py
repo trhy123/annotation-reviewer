@@ -15,8 +15,8 @@ from PySide6.QtGui import QImage, QPainter, QKeyEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 from PySide6.QtTest import QTest, QSignalSpy
 
-from visualize_annotation_reviewer import CsvSaveWorker
-from overlay_data_store import OverlayDataStore, OverlayStyle
+from workers.csv_save import CsvSaveWorker
+from rendering.overlay_data_store import OverlayDataStore, OverlayStyle
 from tracking.local_refine import bounded_assist_box
 from tracking.tracking_models import TrackingBuffer
 from tracking.tracking_matcher import Match
@@ -165,12 +165,12 @@ class UnifiedGuiTests(unittest.TestCase):
         self.ctrl.last_display_time=10.
         self.ctrl.rate_points.append((10.,1))
         with patch.object(self.window,'playback_interval_sec',return_value=.04),patch.object(self.window,'playback_speed',return_value=1.),patch.object(self.ctrl,'display'),patch.object(self.ctrl.worker,'submit'):
-            with patch('tracking.tracking_controller.time.perf_counter',return_value=10.01):
+            with patch('ui.tracking_controller.time.perf_counter',return_value=10.01):
                 self.ctrl.accept(self.result())
-            with patch('tracking.tracking_controller.time.perf_counter',return_value=10.041):
+            with patch('ui.tracking_controller.time.perf_counter',return_value=10.041):
                 self.ctrl.tick()
             self.assertIn('(limit 1x)',self.panel.rate_label.text())
-            with patch('tracking.tracking_controller.time.perf_counter',return_value=10.12):
+            with patch('ui.tracking_controller.time.perf_counter',return_value=10.12):
                 self.ctrl.accept(self.result(frame=3))
             self.assertNotIn('(',self.panel.rate_label.text())
 

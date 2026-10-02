@@ -12,9 +12,9 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-import detection_worker as worker
-from detection_config import load_config
-from raw_detection_cache import RawCacheReader, RawCacheWriter, read_metadata
+import detection.detection_worker as worker
+from detection.detection_config import load_config
+from detection.raw_detection_cache import RawCacheReader, RawCacheWriter, read_metadata
 
 
 COLUMNS = ["frame", "track_id", "class", "detected", "is_first_frame", "is_last_frame"]
@@ -121,12 +121,12 @@ class DetectionWorkerTests(unittest.TestCase):
                 writer.writerows(rows)
 
         self.save_csv = Mock(side_effect=save_csv)
-        module = types.ModuleType("detection_engine")
+        module = types.ModuleType("detection.detection_engine")
         module.BeeBehaviorAnalyzer = FakeAnalyzer
         module.CSV_COLUMN_ORDER = COLUMNS
         module._save_sorted_csv = self.save_csv
         for patcher in (
-            patch.dict(sys.modules, {"detection_engine": module, "detection.detection_engine": module}),
+            patch.dict(sys.modules, {"detection.detection_engine": module, "detection.detection_engine": module}),
             patch.dict(os.environ),
             patch.object(worker, "torch", None),
             patch.object(worker, "collect_provenance", return_value={"code": {"commit": "test-commit"},
@@ -396,7 +396,7 @@ class DetectionWorkerTests(unittest.TestCase):
         writer.add_frame(2, EMPTY)
         writer.finish()
         writer.close()
-        argv = ["detection_worker", "--mode", "replay", "--raw-cache", str(cache),
+        argv = ["detection.detection_worker", "--mode", "replay", "--raw-cache", str(cache),
                 "--video", str(self.video), "--output-dir", str(self.args.output_dir),
                 "--model", str(self.root / "missing.pt"), "--device", "cuda:999"]
         with patch.object(sys, "argv", argv), \
@@ -410,14 +410,14 @@ class DetectionWorkerTests(unittest.TestCase):
     def test_cli_accepts_both_revised_preset_spellings(self):
         for preset in ("bee_hornet_revised", "bee-hornet-revised"):
             with self.subTest(preset=preset):
-                argv = ["detection_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
+                argv = ["detection.detection_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
                         "--model", str(self.model), "--device", "cpu", "--preset", preset]
                 with patch.object(sys, "argv", argv):
                     self.assertEqual(worker.main(), 0)
                 self.assertEqual(self.constructor_kwargs["postprocess_config"], load_config("bee_hornet_revised"))
 
     def test_cli_rejects_unknown_preset_through_real_config_loader(self):
-        argv = ["detection_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
+        argv = ["detection.detection_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
                 "--model", str(self.model), "--device", "cpu", "--preset", "not-a-preset"]
         with patch.object(sys, "argv", argv):
             self.assertEqual(worker.main(), 1)
@@ -435,7 +435,7 @@ class DetectionWorkerTests(unittest.TestCase):
         overrides = {"modules": {next(iter(load_config()["modules"])): False}}
         override_path = self.root / "overrides.json"
         override_path.write_text(json.dumps(overrides), encoding="utf-8-sig")
-        argv = ["detection_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
+        argv = ["detection.detection_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
                 "--model", str(self.model), "--device", "cpu", "--postprocess-config", str(override_path)]
         with patch.object(sys, "argv", argv):
             self.assertEqual(worker.main(), 0)
@@ -445,7 +445,7 @@ class DetectionWorkerTests(unittest.TestCase):
 
     def test_cli_reports_failure_with_complete_raw_and_failed_sidecar(self):
         self.failure = "postprocess"
-        argv = ["detection_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
+        argv = ["detection.detection_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
                 "--model", str(self.model), "--device", "cpu"]
         with patch.object(sys, "argv", argv):
             self.assertEqual(worker.main(), 1)

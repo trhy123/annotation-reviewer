@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import video_pts_index
-from video_pts_index import VideoPtsIndex
+import media.video_pts_index as video_pts_index
+from media.video_pts_index import VideoPtsIndex
 
 
 class VideoPtsIndexTests(unittest.TestCase):

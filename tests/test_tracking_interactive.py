@@ -18,7 +18,7 @@ from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
-from visualize_annotation_reviewer import MainWindow
+from ui.window import MainWindow
 from tracking.tracking_models import TrackingBuffer, TrackingSettings
 from tracking.tracking_engine import TrackingEngine
 from tracking.tracking_matcher import Match, correlation
@@ -245,7 +245,7 @@ class TrackingInteractiveTests(unittest.TestCase):
         self.ctrl.running = self.ctrl.busy = True
         self.ctrl.last_display_time = 10.
         result = self.result()
-        with patch('tracking.tracking_controller.time.perf_counter', return_value=10.01), patch.object(self.ctrl, 'match_interval', return_value=.04):
+        with patch('ui.tracking_controller.time.perf_counter', return_value=10.01), patch.object(self.ctrl, 'match_interval', return_value=.04):
             self.ctrl.accept(result)
         self.assertIs(self.ctrl.pending_result, result)
         self.assertNotIn(2, self.ctrl.buffer.rows)
@@ -259,7 +259,7 @@ class TrackingInteractiveTests(unittest.TestCase):
         self.ctrl.last_display_time = 10.
         self.ctrl.rate_points.append((10., 1))
         self.ctrl.pending_result = self.result()
-        with patch('tracking.tracking_controller.time.perf_counter', return_value=10.08), patch.object(self.ctrl, 'match_interval', return_value=.08), patch.object(self.ctrl, 'display'), patch.object(self.ctrl.worker, 'submit'):
+        with patch('ui.tracking_controller.time.perf_counter', return_value=10.08), patch.object(self.ctrl, 'match_interval', return_value=.08), patch.object(self.ctrl, 'display'), patch.object(self.ctrl.worker, 'submit'):
             self.ctrl.tick()
         self.assertIn(2, self.ctrl.buffer.rows)
         self.assertTrue(self.panel.rate_label.text().startswith('0.50x'))

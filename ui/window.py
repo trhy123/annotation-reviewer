@@ -1,0 +1,927 @@
+from __future__ import annotations
+from app.constants import application_title
+from PySide6.QtCore import QEvent
+from PySide6.QtCore import QObject
+from PySide6.QtCore import QPoint
+from PySide6.QtCore import QProcess
+from PySide6.QtCore import QSettings
+from PySide6.QtCore import QThread
+from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt
+from PySide6.QtCore import Signal
+from PySide6.QtGui import QAction
+from PySide6.QtGui import QColor
+from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import QAbstractScrollArea
+from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QHBoxLayout
+from PySide6.QtWidgets import QHeaderView
+from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QMainWindow
+from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QProgressBar
+from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QSizePolicy
+from PySide6.QtWidgets import QSplitter
+from PySide6.QtWidgets import QStackedLayout
+from PySide6.QtWidgets import QTabWidget
+from PySide6.QtWidgets import QTableWidget
+from PySide6.QtWidgets import QTextEdit
+from PySide6.QtWidgets import QVBoxLayout
+from PySide6.QtWidgets import QWidget
+from collections import OrderedDict
+from collections import deque
+from concurrent.futures import Future
+from concurrent.futures import ThreadPoolExecutor
+from ui.export_window import ExportProgressWindow
+from matching.manual_binding_model import ManualBindingModel
+from matching.manual_track_matching import ManualTrackBundle
+from rendering.overlay_data_store import OverlayDataStore
+from rendering.overlay_scheduler import OverlayScheduler
+from pathlib import Path
+from core.reviewer_core import EditCommand
+from core.reviewer_core import V5AnnotationSession
+from core.reviewer_core import safe_int
+from core.session_recovery import DEFAULT_LAYER_CACHE_DIR
+from core.session_recovery import DEFAULT_RECOVERY_DIR
+from core.session_recovery import LayerDiskCache
+from core.session_recovery import SessionRecoveryStore
+from core.session_recovery import runtime_path
+from rendering.trail_overlay_store import TrailOverlayStore
+from typing import Any
+from media.video_pts_index import VideoPtsIndex
+import cv2
+import numpy as np
+import pandas as pd
+import queue
+import subprocess
+import threading
+import weakref
+from app.config import DEFAULT_DETECTION_OUTPUT_CONFIG, DETECTION_RESULTS_DIR, SETTINGS_INI_PATH, collapse_portable_path, ensure_settings_ini, resolve_config_path
+from media.mpv import LibMpvOpenGLRenderer, PlaybackState
+from ui.data.binding import DataBindingMixin
+from ui.data.current_frame import DataCurrent_FrameMixin
+from ui.data.display import DataDisplayMixin
+from ui.data.history import DataHistoryMixin
+from ui.data.ids import DataIdsMixin
+from ui.data.manual import DataManualMixin
+from ui.data.selected_id import DataSelected_IdMixin
+from ui.detection_dialogs import BatchDetectionDialog
+from ui.edit_commands import Edit_CommandsMixin
+from ui.frame_presenter import Frame_PresenterMixin
+from ui.info import InfoMixin
+from ui.input import InputMixin
+from ui.operations.binding import OperationsBindingMixin
+from ui.operations.binding_actions import OperationsBinding_ActionsMixin
+from ui.operations.camera import OperationsCameraMixin
+from ui.operations.detection import OperationsDetectionMixin
+from ui.operations.edit import OperationsEditMixin
+from ui.operations.file import OperationsFileMixin
+from ui.operations.interpolate import OperationsInterpolateMixin
+from ui.operations.manual_edit import OperationsManual_EditMixin
+from ui.operations.match import OperationsMatchMixin
+from ui.operations.metadata import OperationsMetadataMixin
+from ui.operations.profiler import OperationsProfilerMixin
+from ui.operations.scale import OperationsScaleMixin
+from ui.operations.tracking import OperationsTrackingMixin
+from ui.operations.trajectory import OperationsTrajectoryMixin
+from ui.overlay import OverlayMixin
+from ui.playback import PlaybackMixin
+from ui.playback_seek import Playback_SeekMixin
+from ui.recovery import RecoveryMixin
+from ui.selection import SelectionMixin
+from ui.tables import TablesMixin, configure_table_headers
+from ui.timeline import TimelineMixin
+from ui.tracking_interaction import TrackingCanvasInteraction
+from ui.trails import TrailsMixin
+from ui.transport import TransportMixin
+from ui.video_canvas import ZoomVideoCanvas
+from ui.widgets import ContentSizedTabs, QLineEdit
+from ui.worker_relays import CsvSaveGuiRelay, VideoExportGuiRelay
+from workers.csv_save import CsvSaveWorker
+from workers.decoding import ExactPausedFrameDecoder
+from workers.playback_decode import Playback_DecodeMixin
+from workers.video_export import VideoExportWorker
+
+
+from ui.video_area import VideoAreaMixin
+
+
+from ui.data.boutlist_fields import BoutlistFieldsMixin
+
+
+class MainWindow(
+    BoutlistFieldsMixin,
+    VideoAreaMixin,
+    DataBindingMixin,
+    DataCurrent_FrameMixin,
+    DataDisplayMixin,
+    DataHistoryMixin,
+    DataIdsMixin,
+    DataManualMixin,
+    DataSelected_IdMixin,
+    Edit_CommandsMixin,
+    Frame_PresenterMixin,
+    InfoMixin,
+    InputMixin,
+    OperationsBindingMixin,
+    OperationsBinding_ActionsMixin,
+    OperationsCameraMixin,
+    OperationsDetectionMixin,
+    OperationsEditMixin,
+    OperationsFileMixin,
+    OperationsInterpolateMixin,
+    OperationsManual_EditMixin,
+    OperationsMatchMixin,
+    OperationsMetadataMixin,
+    OperationsProfilerMixin,
+    OperationsScaleMixin,
+    OperationsTrackingMixin,
+    OperationsTrajectoryMixin,
+    OverlayMixin,
+    PlaybackMixin,
+    Playback_SeekMixin,
+    RecoveryMixin,
+    SelectionMixin,
+    TablesMixin,
+    TimelineMixin,
+    TrailsMixin,
+    TransportMixin,
+    Playback_DecodeMixin,
+    QMainWindow
+):
+    overlaySnapshotLayerReady = Signal(str, object, int, float)
+
+    overlaySnapshotLayerFailed = Signal(str, int, str)
+
+    exactPausedFrameReady = Signal(int, int, object, str)
+
+    def __init__(self):
+        super().__init__()
+        self.setAcceptDrops(True)
+        self.session = V5AnnotationSession()
+        self.cap: cv2.VideoCapture | None = None
+        self.mpv_process: subprocess.Popen | None = None
+        self.mpv_gl_renderer: LibMpvOpenGLRenderer | None = None
+        self.mpv_pipe_path = ""
+        self.mpv_available = False
+        self.mpv_error_reported = False
+        self.native_video_zoom_value = 0.0
+        self.native_video_pan_x = 0.0
+        self.native_video_pan_y = 0.0
+        self._native_middle_drag = False
+        self._native_last_mouse = QPoint()
+        self.current_frame = 1
+        self.last_cap_frame = 0
+        self.frame_cache: OrderedDict[int, np.ndarray] = OrderedDict()
+        self.frame_cache_limit = 8
+        self.pending_bout_metadata: dict[str, Any] | None = None
+        self.selected_boutlist_path: Path | None = None
+        self.selected_boutlist_row_index: int | None = None
+        self.selected_boutlist_row_snapshot: dict[str, str] | None = None
+        ensure_settings_ini()
+        self.settings = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+        # Migrate runtime-directory settings back to their portable textual form.
+        # Older builds could persist the fully expanded TEMP/project path, which
+        # made settings.ini machine-specific and replaced existing relative paths.
+        for key, default_path in (
+            ("paths/recovery_dir", DEFAULT_RECOVERY_DIR),
+            ("paths/overlay_cache_dir", DEFAULT_LAYER_CACHE_DIR),
+        ):
+            stored_text = str(self.settings.value(key, collapse_portable_path(default_path)) or "").strip()
+            portable_text = collapse_portable_path(runtime_path(stored_text, default_path))
+            if portable_text and portable_text != stored_text:
+                self.settings.setValue(key, portable_text)
+        self.settings.sync()
+        self._recovery_restoring = False
+        self._recovery_snapshot_pending = False
+        self._recovery_generation = 0
+        self._recovery_scheduled_generation = 0
+        self._recovery_last_reason = ""
+        self._recovery_enabled = str(self.settings.value("recovery/enabled", "1")).strip().lower() not in {"0", "false", "no", "off"}
+        recovery_dir = runtime_path(
+            self.settings.value("paths/recovery_dir", collapse_portable_path(DEFAULT_RECOVERY_DIR)),
+            DEFAULT_RECOVERY_DIR,
+        )
+        self.recovery_store = SessionRecoveryStore(recovery_dir)
+        self._recovery_unclean_session = self.recovery_store.begin_session() if self._recovery_enabled else False
+        cache_dir = runtime_path(
+            self.settings.value("paths/overlay_cache_dir", collapse_portable_path(DEFAULT_LAYER_CACHE_DIR)),
+            DEFAULT_LAYER_CACHE_DIR,
+        )
+        self.idle_layer_cache = LayerDiskCache(
+            cache_dir,
+            max_entries=max(0, safe_int(self.settings.value("display/idle_layer_cache_frames", "4"), 4) or 0),
+            max_mb=max(0, safe_int(self.settings.value("display/idle_layer_cache_mb", "512"), 512) or 0),
+        )
+        self._idle_layer_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reviewer-idle-raster")
+        self._idle_layer_future: Future[tuple[tuple[Any, ...], list[tuple[np.ndarray, np.ndarray, float]]] | None] | None = None
+        self._idle_layer_queue: deque[int] = deque()
+        self._idle_layer_generation = 0
+        packet_cache_mib = max(
+            0,
+            safe_int(self.settings.value("display/overlay_packet_cache_mib", "256"), 256) or 256,
+        )
+        packet_workers = max(
+            0,
+            safe_int(self.settings.value("display/overlay_packet_workers", "0"), 0) or 0,
+        )
+        self.overlay_data_store = OverlayDataStore(packet_cache_bytes=packet_cache_mib * 1024 * 1024)
+        self.trail_overlay_store = TrailOverlayStore(
+            cache_bytes=max(32, packet_cache_mib) * 1024 * 1024
+        )
+        self.overlay_scheduler = OverlayScheduler(packet_workers, self)
+        self.overlay_snapshot_executor = ThreadPoolExecutor(
+            max_workers=3,
+            thread_name_prefix="overlay-index",
+        )
+        self.overlay_snapshot_future: Future[Any] | None = None
+        self.manual_overlay_snapshot_future: Future[Any] | None = None
+        self.trail_overlay_snapshot_future: Future[Any] | None = None
+        self.overlay_snapshot_generation = 0
+        self.overlay_snapshot_target_revision = -1
+        self.overlay_snapshot_build_revision = -1
+        self.manual_overlay_snapshot_build_revision = -1
+        self.trail_overlay_snapshot_build_revision = -1
+        self.overlay_packet_generation = 0
+        self.overlay_packet_requested_frame = 0
+        self.overlay_packet_context_signature: tuple[Any, ...] | None = None
+        self.overlay_packet_last_frame: int | None = None
+        self._profiler_last_jit_packet_signature: tuple[Any, ...] | None = None
+        self.overlay_gl_error_dialog_active = False
+        self.overlay_gl_disabled_for_session = False
+        self.video_gl_error_dialog_active = False
+        self.overlaySnapshotLayerReady.connect(self.accept_overlay_snapshot_layer)
+        self.overlaySnapshotLayerFailed.connect(self.handle_overlay_snapshot_layer_failure)
+        self.overlay_scheduler.packetReady.connect(self.accept_overlay_packet)
+        self.overlay_scheduler.packetFailed.connect(self.handle_overlay_packet_failure)
+        self.overlay_scheduler.metricsReady.connect(self.handle_overlay_scheduler_metrics)
+        self.setWindowTitle(application_title())
+        self.resize(
+            max(900, safe_int(self.settings.value("ui/window_width", "1660"), 1660) or 1660),
+            max(600, safe_int(self.settings.value("ui/window_height", "980"), 980) or 980),
+        )
+        self.manual_track_path: Path | None = None
+        self.manual_metadata: dict[str, Any] = {}
+        self.manual_bundle: ManualTrackBundle | None = None
+        self.manual_points_by_frame: dict[int, list[dict[str, Any]]] = {}
+        self.manual_match_df = pd.DataFrame()
+        self.manual_summary_df = pd.DataFrame()
+        self.manual_binding_model = ManualBindingModel()
+        self._binding_final_uid_hashes_cache_revision = -1
+        self._binding_final_uid_hashes_by_frame: dict[int, frozenset[int]] = {}
+        self.manual_match_preview_uids: set[str] = set()
+        self._manual_match_name_by_uid_cache: dict[str, str] = {}
+        self._manual_match_preview_uids_by_frame: dict[int, tuple[str, ...]] = {}
+        self._manual_match_preview_revision = 0
+        self.manual_match_overrides: dict[tuple[str, int], dict[str, Any]] = {}
+        self.active_manual_track_name: str | None = None
+        self.active_manual_frame: int | None = None
+        self.selected_manual_keys: set[tuple[str, int | None, int | None]] = set()
+        self.selected_manual_whole_track_names: set[str] = set()
+        self.selection_indicator_prefer_manual = False
+        self.manual_undo_stack: list[dict[str, Any]] = []
+        self.manual_redo_stack: list[dict[str, Any]] = []
+        self.manual_history_entries: list[dict[str, Any]] = []
+        self.prior_history_entries: list[dict[str, Any]] = []
+        self._history_sequence = 0
+        self._history_table_dirty = True
+        self._match_linked_auto_ids: set[int] = set()
+        self._match_linked_manual_names: set[str] = set()
+        self.manual_match_enabled = False
+        self.manual_match_preview_active = False
+        self._annotation_revision = 0
+        self._manual_match_source_revision = -1
+        self._match_selection_sync_guard = False
+        self._match_binding_pair_locked = False
+        self._binding_table_selection_active = False
+        self._binding_navigation_refresh_frame: int | None = None
+        self._binding_navigation_snapshot: dict[str, Any] | None = None
+        self._binding_context_generation = 0
+        self._binding_refresh_generation = 0
+        self._updating_match_position_controls = False
+        self._selected_binding_segment_keys: set[Any] = set()
+        self._binding_selection_change_scheduled = False
+        self._binding_segments_cache: dict[
+            tuple[frozenset[str] | None, int, int, int, int, int],
+            list[dict[str, Any]],
+        ] = {}
+        # Exact Binding-table field source.  It remains authoritative until an
+        # explicit edit/selection through another entry point releases it.
+        self._match_binding_field_context: dict[str, Any] | None = None
+        self._binding_table_action_requests: list[dict[str, Any]] = []
+        self._binding_table_action_source_active = False
+        self._continuous_change_track_id = None
+        self._continuous_change_commands: list[EditCommand] = []
+        self._continuous_steps = []
+        self._continuous_redo_steps = []
+        self._continuous_change_manual_snapshot_saved = False
+        self._continuous_change_manual_changed = False
+        self._continuous_change_manual_names: set[str] = set()
+        self._continuous_change_frames: set[int] = set()
+        self._continuous_change_messages: list[str] = []
+        self._continuous_draw_preview_by_frame: dict[int, dict[str, float]] = {}
+        self._pending_draw_frame: int | None = None
+        self.consumed_source_preview_rows_by_frame: dict[int, list[dict[str, Any]]] = {}
+        self.manual_candidate_preview_rows_by_frame: dict[
+            int,
+            list[dict[str, Any]],
+        ] = {}
+        self.manual_worker_thread: QThread | None = None
+        self.manual_worker: QObject | None = None
+        self.manual_local_match_thread: QThread | None = None
+        self.manual_local_match_worker: QObject | None = None
+        self._manual_local_match_generation = 0
+        self._manual_local_match_start_revisions: tuple[int, int, int] | None = None
+        self._manual_local_match_pending_frames: set[int] = set()
+        self._manual_local_match_pending_names: set[str] = set()
+        self._manual_local_match_source_revision = -1
+        self._manual_local_match_loading = False
+        self._manual_prepare_context: tuple[Path, dict[str, Any], bool, bool] | None = None
+        self._manual_match_context: dict[str, Any] | None = None
+        self._manual_bundle_metadata_key: tuple[Any, ...] | None = None
+        self.camera_motion_keyframes: dict[
+            int, list[tuple[int, int] | None]
+        ] = {}
+        self.camera_motion_by_frame: dict[int, dict[str, Any]] = {}
+        self._camera_anchor_samples_cache: list[
+            tuple[tuple[int, ...], tuple[tuple[int, int], ...]]
+        ] = []
+        self._camera_interpolator_signature: tuple[Any, ...] | None = None
+        self._camera_hud_segments: list[tuple[int, int, dict[str, Any]]] = []
+        self._camera_anchor_drag_state: dict[str, Any] | None = None
+        self._camera_anchor_preview_pending = False
+        self.camera_undo_stack: list[dict[str, Any]] = []
+        self.camera_redo_stack: list[dict[str, Any]] = []
+        self.setting_camera_motion_anchor = False
+        self.camera_anchor_count = 1
+        self.active_camera_anchor_index = 0
+        self.selected_camera_anchor_index: int | None = None
+        self._manual_rows_cache_key: tuple[Any, ...] | None = None
+        self._manual_rows_cache = pd.DataFrame()
+        self.temporary_detection_rows_by_frame: dict[int, list[dict[str, Any]]] = {}
+        self.detection_process: QProcess | None = None
+        self.detection_control_file: Path | None = None
+        self.latest_detection_partial_csv: Path | None = None
+        self.last_export_path: Path | None = None
+        self.export_thread: QThread | None = None
+        self.export_worker: VideoExportWorker | None = None
+        self.export_gui_relay: VideoExportGuiRelay | None = None
+        self.export_progress_dialog: ExportProgressWindow | None = None
+        self.csv_save_thread: QThread | None = None
+        self.csv_save_worker: CsvSaveWorker | None = None
+        self.csv_save_gui_relay: CsvSaveGuiRelay | None = None
+        self.csv_save_revision = -1
+        self.csv_save_snapshot_pending = False
+        self._undo_focus_snapshots: dict[QWidget, tuple[str, str, dict[str, Any]]] = {}
+        self.detection_output_dir = resolve_config_path(self.settings.value("detection/output_dir", DEFAULT_DETECTION_OUTPUT_CONFIG), DETECTION_RESULTS_DIR)
+        self.batch_dialog: BatchDetectionDialog | None = None
+        self.track_table_dirty = True
+        self.selected_track_ids: set[int] = set()
+        self.selected_uids: set[str] = set()
+        self.selection_indicator_target: tuple[float, float] | None = None
+        self.selection_indicator_started_at = 0.0
+        self._selection_indicator_generation = 0
+        self._selection_indicator_frame: int | None = None
+        self._table_added_selection: dict[int, dict[str, Any]] = {}
+        self.active_track_id: int | None = None
+        self.active_uid: str | None = None
+        self.hive_selected = False
+        self.frame_sort_section: int | None = None
+        self.frame_sort_order = Qt.SortOrder.AscendingOrder
+        self.track_sort_section: int | None = None
+        self.track_sort_order = Qt.SortOrder.AscendingOrder
+        self._table_updating = False
+        self._ui_geometry_guard = False
+        self.swap_a: dict[str, Any] | None = None
+        self.swap_b: dict[str, Any] | None = None
+        self.operation_label = QLabel("No edits")
+        self.processing_label = QLabel("Processing...")
+        self.processing_bar = QProgressBar()
+        self.processing_bar.setRange(0, 0)
+        self.processing_bar.setFixedWidth(120)
+        self.processing_label.hide()
+        self.processing_bar.hide()
+        self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.timeout.connect(self.advance_playback)
+        self.mpv_gl_correct_speed_warmup_timer = QTimer(self)
+        self.mpv_gl_correct_speed_warmup_timer.setSingleShot(True)
+        self.mpv_gl_correct_speed_warmup_timer.timeout.connect(
+            self.finish_mpv_gl_correct_speed_warmup
+        )
+        self.mpv_gl_correct_speed_warmup_frame: int | None = None
+        self.mpv_gl_correct_speed_warmup_deadline = 0.0
+        self.mpv_gl_correct_speed_snapshot_deadline = 0.0
+        self.mpv_gl_correct_speed_packet_wait_s = 0.75
+        self.mpv_gl_correct_speed_warmup_primed = False
+        self.mpv_gl_correct_speed_warmup_draw_serial = 0
+        self.mpv_gl_correct_speed_warmup_generation = 0
+        self.mpv_gl_correct_speed_warmup_required_frames: set[int] = set()
+        self.mpv_gl_correct_speed_session_primed = False
+        self.mpv_gl_correct_speed_prime_key: tuple[Any, ...] | None = None
+        self.mpv_gl_correct_speed_health_check_at = 0.0
+        self.mpv_gl_resources_primed = False
+        self.camera_anchor_preview_timer = QTimer(self)
+        self.camera_anchor_preview_timer.setSingleShot(True)
+        self.camera_anchor_preview_timer.timeout.connect(
+            self.refresh_camera_anchor_drag_preview
+        )
+        self.playback_state = PlaybackState.PAUSED
+        self.play_start_time = 0.0
+        self.play_start_frame = 1
+        self.play_last_target = 1
+        self.play_next_due_time = 0.0
+        self.decode_queue_limit = max(12, safe_int(self.settings.value("playback/decode_queue_frames", "180"), 180) or 180)
+        self.decode_buffer_limit = max(self.decode_queue_limit, safe_int(self.settings.value("playback/decode_buffer_frames", "240"), 240) or 240)
+        self.decode_queue: queue.Queue[tuple[int, np.ndarray]] = queue.Queue(maxsize=self.decode_queue_limit)
+        self.decode_stop = threading.Event()
+        self.decode_thread: threading.Thread | None = None
+        self.decode_start_frame = 1
+        self.decode_last_frame = 0
+        self.decode_error_message = ""
+        self.decode_error_reported = False
+        self.decoded_frame_buffer: OrderedDict[int, np.ndarray] = OrderedDict()
+        self.pending_seek_frame: int | None = None
+        self.timeline_seek_resume_intent: bool | None = None
+        self.seek_preview_timer = QTimer(self)
+        self.seek_preview_timer.setSingleShot(True)
+        self.seek_preview_timer.timeout.connect(self.apply_pending_seek_frame)
+        self.mpv_gl_pending_frame: int | None = None
+        self.mpv_gl_pending_update_panels = True
+        self.mpv_gl_seek_origin_frame: int | None = None
+        self.mpv_gl_queued_frame: int | None = None
+        self.mpv_gl_queued_update_panels = True
+        self.mpv_gl_step_timer = QTimer(self)
+        self.mpv_gl_step_timer.setSingleShot(True)
+        self.mpv_gl_step_timer.timeout.connect(self.flush_mpv_gl_step)
+        self.mpv_gl_seek_generation = 0
+        self.mpv_gl_seek_deadline = 0.0
+        self.mpv_gl_seek_retries = 0
+        self.mpv_gl_seek_frame_corrections = 0
+        self.mpv_gl_seek_last_correction_at = 0.0
+        self.mpv_gl_pending_is_step = False
+        self.mpv_gl_pending_relative_step = False
+        self.mpv_gl_pending_commit_scheduled = False
+        self.mpv_gl_pending_started_at = 0.0
+        self.mpv_gl_pending_ready_serial = 0
+        self.mpv_gl_pending_render_seen = False
+        self.mpv_gl_pending_stage_requested = False
+        self.mpv_gl_pending_stage_serial = 0
+        self.mpv_gl_pending_stage_token = 0
+        self.mpv_gl_pending_final_state: PlaybackState | None = None
+        self.mpv_gl_pending_return_state = PlaybackState.PAUSED
+        self.mpv_gl_committed_frame = 1
+        self.exact_paused_generation = 0
+        self.exact_paused_pending_frame: int | None = None
+        self.exact_paused_update_panels = True
+        self.exact_paused_return_state = PlaybackState.PAUSED
+        self.exact_paused_fallback_generation: int | None = None
+        self.exact_paused_decoder = ExactPausedFrameDecoder(
+            lambda generation, frame_id, frame, error: self.exactPausedFrameReady.emit(
+                int(generation), int(frame_id), frame, str(error)
+            )
+        )
+        self.exactPausedFrameReady.connect(self.handle_exact_paused_frame_ready)
+        self.mpv_gl_present_generation = 0
+        self.mpv_gl_live_stage_token = 0
+        self.mpv_gl_live_stage_frame: int | None = None
+        self.mpv_gl_resume_after_seek = False
+        self.mpv_gl_last_live_sync_at = 0.0
+        self.mpv_gl_last_calibration_at = 0.0
+        self.mpv_gl_sync_mismatch_frame: int | None = None
+        self.mpv_gl_sync_mismatch_count = 0
+        self.mpv_gl_seek_poll_timer = QTimer(self)
+        self.mpv_gl_seek_poll_timer.setInterval(20)
+        self.mpv_gl_seek_poll_timer.timeout.connect(self.poll_mpv_gl_seek_completion)
+        self.video_pts_index: VideoPtsIndex | None = None
+        self.video_pts_generation = 0
+        self.video_pts_future_generation = 0
+        self.video_pts_future: Future[VideoPtsIndex] | None = None
+        self.video_pts_build_started_at = 0.0
+        self.video_pts_poll_timer = QTimer(self)
+        self.video_pts_poll_timer.setInterval(80)
+        self.video_pts_poll_timer.timeout.connect(self.poll_video_pts_index)
+        self.setting_hive = False
+        self.setting_identity_point = None
+        self.setting_axis_origin = False
+        self.picking_avoid_color = False
+        self.axis_origin_x_px: float | None = None
+        self.axis_origin_y_px: float | None = None
+        self.anchor_a: dict[str, Any] | None = None
+        self.anchor_b: dict[str, Any] | None = None
+        self.pending_draw_box: dict[str, float] | None = None
+        self.pending_draw_context: str | None = None
+        self.id_pick_mode = False
+        self.id_pick_first: dict[str, Any] | None = None
+        self._id_text_guard = False
+        self._id_input_user_owned = False
+        self._id_input_user_auto_ids: set[int] = set()
+        self._id_input_user_manual_names: set[str] = set()
+        self.persistent_trail_ids: set[int] = set()
+        self.trail_start_color = QColor(255, 255, 0)
+        self.trail_end_color = QColor(140, 70, 0)
+        self._vector_trail_points_cache_key: tuple[Any, ...] | None = None
+        self._vector_trail_points_cache: dict[str, Any] = {}
+        self._vector_trails_frame_cache_key: tuple[Any, ...] | None = None
+        self._vector_trails_frame_cache: list[dict[str, Any]] = []
+        self._vector_trails_lru_cache: OrderedDict[tuple[Any, ...], list[dict[str, Any]]] = OrderedDict()
+        self._vector_trail_prefetch_generation = 0
+        self._vector_trail_prefetch_queue: deque[int] = deque()
+        self._preview_trail_layer_cache_key: tuple[Any, ...] | None = None
+        self._preview_trail_layer_cache: list[tuple[np.ndarray, np.ndarray, float]] = []
+        self._gpu_preview_error_reported = False
+        self.id_color_overrides: dict[int, tuple[int, int, int]] = {}
+        self.manual_id_color_overrides: dict[str, tuple[int, int, int]] = {}
+        self.last_id_color_button_color: QColor | None = None
+        self.history_expanded_rows: set[int] = set()
+        self.canvas_is_native_overlay = False
+        self._range_guard = False
+        self._loading_depth = 0
+        self._registered_table_widgets: dict[str, weakref.ReferenceType[QTableWidget]] = {}
+        self._pending_table_widths: dict[str, list[int]] = {}
+        # Scale-edit state belongs to MainWindow (not ZoomVideoCanvas).  Keeping
+        # it initialized before _build_ui() is essential because the Points/
+        # Scale widgets call update_point_buttons() while the UI is being built.
+        self.scale_edit_active = False
+        self.scale_edit_baseline: Any = None
+        self.scale_pending_bars: list[dict[str, Any]] = []
+        self.scale_pending_constraints: list[dict[str, Any]] = []
+        self.scale_pending_space = "source"
+        self.scale_selected_point: tuple[int, int] | None = None
+        self.scale_selected_lines: list[int] = []
+        self.scale_text_user_dirty = False
+        self.scale_segment_editor: QWidget | None = None
+        self.scale_segment_length_edit: QLineEdit | None = None
+        self.scale_segment_editor_target: tuple[int, int] | None = None
+        self.scale_angle_editor: QWidget | None = None
+        self.scale_angle_edit: QLineEdit | None = None
+        self.scale_angle_editor_pair: tuple[int, int] | None = None
+        self.scale_angle_branch = 0
+        self.scale_angle_display_overlays: list[dict[str, Any]] = []
+        self._scale_pending_cache_key: str | None = None
+        self._scale_pending_cache_value: Any = None
+        self._metric_grid_cache: OrderedDict[tuple[Any, ...], list[list[list[float]]]] = OrderedDict()
+        self._scale_drag_active = False
+        self._closing = False
+        self._build_ui()
+        self._scale_drag_preview_timer = QTimer(self)
+        self._scale_drag_preview_timer.setSingleShot(True)
+        self._scale_drag_preview_timer.setInterval(40)
+        self._scale_drag_preview_timer.timeout.connect(self.refresh_scale_drag_preview)
+        self._scale_drag_finalize_timer = QTimer(self)
+        self._scale_drag_finalize_timer.setSingleShot(True)
+        self._scale_drag_finalize_timer.setInterval(160)
+        self._scale_drag_finalize_timer.timeout.connect(self.refresh_scale_drag_full)
+        self.initialize_table_features()
+        self._build_actions()
+        self.install_button_focus_fix()
+        self.trail_prefetch_timer = QTimer(self)
+        self.trail_prefetch_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.trail_prefetch_timer.setInterval(0)
+        self.trail_prefetch_timer.timeout.connect(self.process_vector_trail_prefetch)
+        self.idle_layer_timer = QTimer(self)
+        self.idle_layer_timer.setInterval(120)
+        self.idle_layer_timer.timeout.connect(self.process_idle_layer_cache)
+        self.recovery_timer = QTimer(self)
+        self.recovery_timer.setInterval(150_000)
+        self.recovery_timer.timeout.connect(lambda: self.flush_recovery_snapshot("periodic"))
+        self.recovery_debounce_timer = QTimer(self)
+        self.recovery_debounce_timer.setSingleShot(True)
+        # Recovery payload assembly still has to take a consistent in-memory
+        # snapshot before the incremental writer can run in its worker.  Do
+        # that only after a real idle period instead of interrupting active
+        # Binding/Edit work five seconds after every operation.
+        self.recovery_debounce_timer.setInterval(30_000)
+        self.recovery_debounce_timer.timeout.connect(lambda: self.flush_recovery_snapshot("debounced"))
+        if self._recovery_enabled:
+            self.recovery_timer.start()
+            QTimer.singleShot(350, self.offer_crash_recovery)
+        self.trail_shader_changed()
+        from ui.help_text import install_window_help
+        install_window_help(self)
+
+    def _build_ui(self) -> None:
+        self._build_video_area()
+
+        right = self._build_right_panel()
+        right.setMinimumWidth(80)
+        right.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.addWidget(self.video_container)
+        splitter.addWidget(right)
+        self.main_splitter = splitter
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 0)
+        splitter.setCollapsible(1, False)
+        splitter.setHandleWidth(2)
+        right_width = max(80, safe_int(self.settings.value("ui/right_panel_width", "550"), 550) or 550)
+        splitter.setSizes([max(600, self.width() - right_width), right_width])
+
+        central = QWidget()
+        layout = QVBoxLayout(central)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(splitter, 1)
+        layout.addWidget(self._build_controls())
+        self.setCentralWidget(central)
+        self.loading_label = QLabel("Loading...", self)
+        self.loading_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.loading_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.loading_label.setStyleSheet("background: rgba(0, 0, 0, 210); color: white; font-size: 24px; font-weight: 700; padding: 8px 24px; border-radius: 4px;")
+        self.loading_label.hide()
+        self.update_loading_label_geometry()
+        self.statusBar().showMessage("Ready")
+        self.statusBar().setContentsMargins(8, 0, 8, 0)
+        self.statusBar().addPermanentWidget(self.processing_label)
+        self.statusBar().addPermanentWidget(self.processing_bar)
+        self.statusBar().addPermanentWidget(self.mouse_label)
+
+    def update_loading_label_geometry(self) -> None:
+        if not hasattr(self, "loading_label"):
+            return
+        metrics = self.loading_label.fontMetrics()
+        width = max(320, metrics.horizontalAdvance(self.loading_label.text()) + 72)
+        height = max(48, metrics.height() + 22)
+        self.loading_label.setGeometry(max(8, (self.width() - width) // 2), 8, width, height)
+        if self.loading_label.isVisible():
+            self.loading_label.raise_()
+
+    def begin_loading(self, text: str = "Loading...") -> None:
+        self._loading_depth += 1
+        if hasattr(self, "loading_label"):
+            self.loading_label.setText(text)
+            self.update_loading_label_geometry()
+            self.loading_label.show()
+            self.loading_label.raise_()
+            QApplication.processEvents()
+
+    def end_loading(self) -> None:
+        self._loading_depth = max(0, int(self._loading_depth) - 1)
+        if self._loading_depth == 0 and hasattr(self, "loading_label"):
+            self.loading_label.hide()
+            QApplication.processEvents()
+
+    def moveEvent(self, event) -> None:  # noqa: N802
+        super().moveEvent(event)
+        self.sync_native_overlay_geometry()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.sync_native_overlay_geometry()
+        self.update_loading_label_geometry()
+
+    def changeEvent(self, event) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange and not self.isMinimized():
+            # Windows can restore a maximized QMainWindow before the splitter and
+            # QOpenGLWidget have consumed their final geometry. Re-activating the
+            # layout removes stale black margins without rebuilding frame data.
+            QTimer.singleShot(0, self.refresh_layout_after_restore)
+            QTimer.singleShot(60, self.refresh_layout_after_restore)
+
+    def refresh_layout_after_restore(self) -> None:
+        central = self.centralWidget()
+        if central is not None:
+            layout = central.layout()
+            if layout is not None:
+                layout.invalidate()
+                layout.activate()
+            central.updateGeometry()
+            central.update()
+        if hasattr(self, "main_splitter"):
+            self.main_splitter.updateGeometry()
+            self.main_splitter.update()
+        if hasattr(self, "canvas"):
+            self.canvas.updateGeometry()
+            self.canvas.update()
+        self.sync_native_overlay_geometry()
+        self.update_loading_label_geometry()
+
+    def _build_right_panel(self) -> QWidget:
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(1, 0, 3, 0)
+        layout.setSpacing(0)
+
+        info_split = self._build_information_area()
+        self.right_vertical_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.right_vertical_splitter.addWidget(info_split)
+
+        self.tabs = QTabWidget()
+        self._build_current_frame_tab()
+        self._build_selected_id_tab()
+        self._build_ids_tab()
+        self.manual_table_widget = self._build_manual_traj_tab()
+        self.tabs.addTab(self.current_frame_splitter, "Current frame")
+        self.tabs.addTab(self.ids_table_widget, "IDs")
+        self.tabs.addTab(self.track_table_widget, "Selected ID")
+        self.tabs.addTab(self.manual_table_widget, "Manual traj")
+        self.tabs.addTab(self._build_display_settings_tab(), "Display")
+        self.tabs.addTab(self._build_history_tab(), "History")
+        self.tabs.currentChanged.connect(self.tab_changed)
+        lower_panel = QWidget()
+        lower_layout = QVBoxLayout(lower_panel)
+        lower_layout.setContentsMargins(0, 0, 0, 0)
+        lower_layout.addWidget(self.tabs, 2)
+        lower_layout.addWidget(self._build_command_panel())
+        self.right_vertical_splitter.addWidget(lower_panel)
+        info_height = max(80, safe_int(self.settings.value("ui/info_panel_height", "240"), 240) or 240)
+        self.right_vertical_splitter.setSizes([info_height, max(300, self.height() - info_height - 120)])
+        layout.addWidget(self.right_vertical_splitter, 1)
+        return panel
+
+    def _build_command_panel(self) -> QWidget:
+        tabs = ContentSizedTabs()
+        tabs.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.command_mode_tabs = tabs
+        tabs.currentChanged.connect(self.command_mode_changed)
+        self.edit_tab_widget = self._build_edit_panel()
+        tabs.addTab(self.edit_tab_widget, "Edit")
+        from ui.tracking_controller import TrackingController
+        self.tracking_controller = TrackingController(self, self._build_tracking_panel())
+        self.tracking_input = TrackingCanvasInteraction(self)
+        self.connect_tracking_controls()
+        tabs.addTab(self.tracking_controller.panel, "Tracking")
+        tabs.optional_page = self.tracking_controller.panel
+        tabs.addTab(self._build_detection_panel(), "Detection")
+        self.match_tab_widget = self._build_match_panel()
+        tabs.addTab(self.match_tab_widget, "Match")
+        self.camera_tab_widget = self._build_camera_motion_panel()
+        tabs.addTab(self.camera_tab_widget, "Camera")
+        for control in [
+            self.camera_motion_enable_check,
+            self.camera_motion_marker_check,
+            self.camera_motion_hud_check,
+        ]:
+            control.toggled.connect(lambda _checked=False: self.update_file_panel())
+        tabs.addTab(self._build_file_panel(), "File")
+        tabs.addTab(self._build_profiler_panel(), "Profiler")
+        tabs.setMaximumHeight(safe_int(self.settings.value("ui/command_panel_max_height", "300"), 300) or 300)
+        return tabs
+
+    def _build_actions(self) -> None:
+        for text, shortcut, callback in [
+            ("Open", "Ctrl+O", self.open_csv_dialog),
+            ("Save", "Ctrl+S", self.save_edited_csv),
+            ("Undo", "Ctrl+Z", self.undo),
+            ("Redo", "Ctrl+Y", self.redo),
+        ]:
+            action = QAction(text, self)
+            action.setShortcut(QKeySequence(shortcut))
+            action.triggered.connect(callback)
+            self.addAction(action)
+
+    def install_button_focus_fix(self) -> None:
+        for button in self.findChildren(QPushButton):
+            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.clicked.connect(lambda _checked=False: QTimer.singleShot(0, self.canvas.setFocus))
+        for table in self.findChildren(QTableWidget):
+            configure_table_headers(table)
+        self.canvas.setFocus()
+
+    def tab_changed(self, *_args) -> None:
+        if (
+            hasattr(self, "current_frame_splitter")
+            and self.tabs.currentWidget() is self.current_frame_splitter
+        ):
+            self.update_frame_table()
+        if hasattr(self, "ids_table_widget") and self.tabs.currentWidget() is self.ids_table_widget:
+            self.update_ids_table()
+        if self.tabs.currentWidget() is self.track_table_widget and self.track_table_dirty:
+            self.update_track_table()
+        if hasattr(self, "manual_table_widget") and self.tabs.currentWidget() is self.manual_table_widget:
+            # A tab switch changes only the current-frame projection and focus.
+            # Match/Edit/Bind commits rebuild the expensive per-track summary.
+            self.update_manual_frame_table()
+            self.update_manual_binding_table()
+        if hasattr(self, "history_table") and self.tabs.currentWidget() is self.history_table.parentWidget():
+            self.update_history_table()
+        self.update_point_buttons()
+        if self.info_events_page_active():
+            self.update_info_events_table()
+
+    def edit_page_changed(self, _index: int) -> None:
+        self.update_slider_marks()
+        self.update_point_buttons()
+        self.refresh_scale_bar_overlay()
+        if self.info_events_page_active():
+            self.update_info_events_table()
+            self.update_info_event_focus(center=True, force_center=True)
+
+    def command_mode_changed(self, _index: int) -> None:
+        if hasattr(self, "tracking_controller"):
+            if self.command_mode_tabs.currentWidget() is self.tracking_controller.panel:
+                self.tracking_controller.refresh_choices()
+            elif self.command_mode_tabs.currentWidget() is self.edit_tab_widget or (
+                self.tracking_controller.camera_anchor is not None and self.command_mode_tabs.currentWidget() is self.camera_tab_widget):
+                self.tracking_controller.pause()
+            elif not self.tracking_controller.finish():
+                self.command_mode_tabs.setCurrentWidget(self.tracking_controller.panel)
+                return
+        self._match_binding_pair_locked = False
+        if self.match_page_active():
+            self._match_linked_auto_ids.clear()
+            self._match_linked_manual_names.clear()
+            self.set_selection_id_edit_text()
+            self.update_manual_binding_table()
+        if self.camera_page_active():
+            self.sync_camera_motion_table_current_key(center=True)
+        self.update_slider_marks()
+        self.update_point_buttons()
+        self.refresh_scale_bar_overlay()
+        if self.info_events_page_active():
+            self.update_info_events_table()
+            self.update_info_event_focus(center=True, force_center=True)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if not self.finish_tracking():
+            event.ignore()
+            return
+        batch = getattr(self, "batch_dialog", None)
+        if batch is not None and batch.active_processes:
+            QMessageBox.information(self, "Batch still running", "Stop or finish active batch tasks before exiting. Closing the batch window only hides it; tasks continue.")
+            event.ignore()
+            return
+        if self.csv_save_thread is not None and self.csv_save_thread.isRunning():
+            QMessageBox.information(
+                self,
+                "Save running",
+                "Wait for the annotation CSV save to finish before closing.",
+            )
+            event.ignore()
+            return
+        if self.session.dirty:
+            answer = QMessageBox.question(
+                self,
+                "Unsaved edits",
+                "There are unsaved annotation edits. Save before exiting?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer == QMessageBox.StandardButton.Cancel:
+                event.ignore()
+                return
+            if answer == QMessageBox.StandardButton.Yes:
+                self.save_edited_csv()
+                if self.session.dirty:
+                    event.ignore()
+                    return
+        if self.export_worker is not None and self.export_thread is not None and self.export_thread.isRunning():
+            try:
+                self.export_worker.cancel()
+            except Exception:
+                pass
+        if self.detection_control_file is not None:
+            try:
+                self.detection_control_file.write_text("stop", encoding="utf-8")
+            except Exception:
+                pass
+        if self.detection_process is not None and self.detection_process.state() != QProcess.ProcessState.NotRunning:
+            try:
+                self.detection_process.kill()
+            except Exception:
+                pass
+        self._closing = True
+        self.detection_ui.close()
+        self._trajectory_smooth_timer.stop()
+        QApplication.instance().removeEventFilter(self.tracking_input)
+        self._tracking_overlay_refresh.stop()
+        self.overlay_snapshot_generation += 1
+        self.stop_decode_worker()
+        self.stop_mpv_gl_player()
+        self.stop_native_player()
+        if hasattr(self, "exact_paused_decoder"):
+            if hasattr(self, "tracking_controller"):
+                self.tracking_controller.shutdown()
+            self.exact_paused_decoder.close()
+        if self.cap is not None:
+            self.cap.release()
+            self.cap = None
+        if hasattr(self, "recovery_timer"):
+            self.recovery_timer.stop()
+        if hasattr(self, "idle_layer_timer"):
+            self.idle_layer_timer.stop()
+        if hasattr(self, "_idle_layer_executor"):
+            self._idle_layer_executor.shutdown(wait=False, cancel_futures=False)
+        if hasattr(self, 'overlay_scheduler'):
+            self.overlay_scheduler.close(wait=False)
+        if hasattr(self, "overlay_snapshot_executor"):
+            self.overlay_snapshot_executor.shutdown(wait=False, cancel_futures=True)
+        if hasattr(self, "video_pts_poll_timer"):
+            self.video_pts_poll_timer.stop()
+        if hasattr(self, "canvas") and hasattr(self.canvas, 'gl_overlay_renderer'):
+            try:
+                self.canvas.makeCurrent()
+                self.canvas.gl_overlay_renderer.destroy()
+                self.canvas.gl_tracking_renderer.destroy()
+                self.canvas.gl_static_overlay_renderer.destroy()
+                self.canvas.gl_video_renderer.release()
+                self.canvas.doneCurrent()
+            except Exception:
+                pass
+        if hasattr(self, "idle_layer_cache"):
+            self.idle_layer_cache.shutdown()
+        if hasattr(self, "recovery_store"):
+            self.recovery_store.complete_clean_shutdown()
+        event.accept()

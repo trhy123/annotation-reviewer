@@ -17,10 +17,10 @@ import cv2
 import numpy as np
 import pandas as pd
 
-import detection_engine as engine
-from detection_config import load_config
-from postprocess_lab import FeatureCache, ReplayInputs, ReplayService, file_hash
-from raw_detection_cache import RawCacheWriter, read_metadata
+import detection.detection_engine as engine
+from detection.detection_config import load_config
+from detection.postprocess_lab import FeatureCache, ReplayInputs, ReplayService, file_hash
+from detection.raw_detection_cache import RawCacheWriter, read_metadata
 import test_detection_cache_pipeline as fixtures
 
 
@@ -135,7 +135,7 @@ class LabServiceTests(unittest.TestCase):
             inputs.dispose()
 
     def test_daemon_reports_progress_and_only_latest_result(self):
-        worker = Path(__file__).resolve().parents[1] / 'detection_worker.py'
+        worker = Path(__file__).resolve().parents[1] / 'detection' / 'detection_worker.py'
         process = subprocess.Popen([sys.executable, '-B', str(worker), '--lab-serve'],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding='utf-8')

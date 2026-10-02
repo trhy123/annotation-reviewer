@@ -24,7 +24,7 @@ import pandas as pd
 
 from detection.detection_config import load_config
 from detection.raw_detection_cache import RawCacheReader, read_metadata
-from video_frame_reader import OrdinalVideoCapture
+from media.video_frame_reader import OrdinalVideoCapture
 
 
 def clean(value):
@@ -58,7 +58,7 @@ def file_hash(path):
 
 
 def media_executable(recorded, name):
-    from video_frame_reader import _media_executable
+    from media.video_frame_reader import _media_executable
     requested = Path(recorded) if recorded else None
     if requested and requested.is_file():
         return str(requested.resolve())
@@ -391,7 +391,7 @@ class ReplayService:
 def serve():
     """One compute owner; stdin reader can cancel a running request immediately."""
     # Finish native-library initialization before accepting protocol requests.
-    import detection_engine  # noqa: F401
+    import detection.detection_engine as detection_engine  # noqa: F401
     for stream in (sys.stdin, sys.stdout):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8')

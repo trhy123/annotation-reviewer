@@ -1,0 +1,2307 @@
+from __future__ import annotations
+from ui.help_text import help_message, set_help
+from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction
+from PySide6.QtGui import QColor
+from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import QAbstractItemView
+from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QGridLayout
+from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QProgressDialog
+from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QSizePolicy
+from PySide6.QtWidgets import QTableWidget
+from PySide6.QtWidgets import QTableWidgetItem
+from PySide6.QtWidgets import QWidget
+from bisect import bisect_right
+from core.reviewer_core import contiguous_ranges
+from core.reviewer_core import ranges_to_text
+from core.reviewer_core import safe_float
+from core.reviewer_core import safe_int
+from typing import Any
+from media.video_frame_reader import OrdinalVideoCapture
+from media.video_timeline import get_video_timeline
+import copy
+import cv2
+import json
+import math
+import numpy as np
+import pandas as pd
+import re
+from ui.tables import apply_table_item_alignment, configure_table_headers
+from ui.widgets import QComboBox, SimpleFloatEdit, SimpleIntEdit
+
+
+class OperationsCameraMixin:
+    def _build_camera_motion_panel(self) -> QWidget:
+        panel = QWidget()
+        layout = QGridLayout(panel)
+        layout.setContentsMargins(4, 1, 2, 0)
+        layout.setHorizontalSpacing(4)
+        layout.setVerticalSpacing(2)
+
+        self.camera_motion_enable_check = QCheckBox("Enable")
+        self.camera_motion_hud_check = QCheckBox("HUD")
+        self.camera_motion_marker_check = QCheckBox("Anchor")
+        self.camera_motion_hud_check.setChecked(True)
+        self.camera_motion_marker_check.setChecked(True)
+        self.camera_anchor_count_combo = QComboBox()
+        self.camera_anchor_count_combo.addItems(["1", "2", "3", "4", "5", "6", "7", "8"])
+        self.camera_anchor_count_combo.setCurrentText("1")
+        self.camera_active_anchor_combo = QComboBox()
+        self.camera_active_anchor_combo.addItem("")
+        self.camera_active_anchor_combo.addItem("1")
+        self.camera_anchor_lock_check = QCheckBox("Lock")
+        self.camera_motion_threshold_spin = SimpleIntEdit()
+        self.camera_motion_threshold_spin.setRange(0, 100000)
+        self.camera_motion_threshold_spin.setValue(1)
+        self.camera_motion_hud_scale_spin = SimpleFloatEdit()
+        self.camera_motion_hud_scale_spin.setRange(0.001, 1000)
+        self.camera_motion_hud_scale_spin.setDecimals(3)
+        self.camera_motion_hud_scale_spin.setValue(1.0)
+        self.camera_motion_add_frame_btn = QPushButton("Add")
+        self.camera_motion_clear_frame_btn = QPushButton("Delete")
+        self.camera_motion_clear_all_btn = QPushButton("Clear")
+        self.camera_motion_auto_btn = QPushButton("Estimate")
+        self.camera_motion_status_label = QLabel("No camera motion keyframes")
+        self.camera_motion_status_label.setWordWrap(False)
+        self.camera_motion_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+
+        self.load_camera_settings_from_ini()
+
+        self.camera_motion_add_frame_btn.clicked.connect(self.add_camera_motion_keyframe)
+        self.camera_motion_clear_frame_btn.clicked.connect(self.delete_camera_table_selection)
+        self.camera_motion_clear_all_btn.clicked.connect(self.clear_camera_motion_all)
+        self.camera_motion_auto_btn.clicked.connect(self.auto_prefill_camera_motion_from_video)
+        self.camera_anchor_count_combo.currentTextChanged.connect(self.set_camera_anchor_count_from_ui)
+        self.camera_active_anchor_combo.currentTextChanged.connect(self.set_active_camera_anchor_from_ui)
+        self.camera_anchor_lock_check.stateChanged.connect(self.camera_anchor_lock_changed)
+        self.camera_motion_enable_check.stateChanged.connect(self.camera_motion_enable_changed)
+        self.camera_motion_hud_check.stateChanged.connect(lambda _state: self.camera_settings_changed(recompute=False))
+        self.camera_motion_marker_check.stateChanged.connect(lambda _state: self.camera_settings_changed(recompute=False))
+        self.camera_motion_threshold_spin.valueChanged.connect(lambda _value: self.camera_settings_changed(recompute=True))
+        self.camera_motion_hud_scale_spin.valueChanged.connect(lambda _value: self.camera_settings_changed(recompute=False))
+
+        layout.addWidget(self.camera_motion_enable_check, 0, 0)
+        layout.addWidget(self.camera_motion_marker_check, 0, 1)
+        layout.addWidget(self.camera_motion_hud_check, 0, 2)
+        layout.addWidget(QLabel("HUD scale:"), 0, 3, alignment=Qt.AlignRight)
+        layout.addWidget(self.camera_motion_hud_scale_spin, 0, 4)
+        layout.addWidget(QLabel("Threshold:"), 0, 5, alignment=Qt.AlignRight)
+        layout.addWidget(self.camera_motion_threshold_spin, 0, 6)
+
+        layout.addWidget(QLabel("Set anchor:"), 1, 0, alignment=Qt.AlignRight)
+        layout.addWidget(self.camera_active_anchor_combo, 1, 1)
+        layout.addWidget(self.camera_anchor_lock_check, 1, 2)
+        layout.addWidget(self.camera_motion_add_frame_btn, 1, 3)
+        layout.addWidget(self.camera_motion_clear_frame_btn, 1, 4)
+        layout.addWidget(self.camera_motion_clear_all_btn, 1, 5)
+        layout.addWidget(self.camera_motion_auto_btn, 1, 6)
+
+        layout.addWidget(QLabel("Number of anchors:"), 2, 0, 1, 2, alignment=Qt.AlignCenter)
+        layout.addWidget(self.camera_anchor_count_combo, 2, 2)
+        self.camera_track_anchor_btn = QPushButton("Track")
+        set_help(self.camera_track_anchor_btn, help_message('operations.camera.camera_track_anchor_btn'))
+        self.camera_track_anchor_btn.clicked.connect(self.start_camera_anchor_tracking)
+        layout.addWidget(self.camera_track_anchor_btn, 2, 3, 1, 1)
+        self.camera_motion_model_label = QLabel("Translation")
+        self.camera_motion_model_label.setMinimumWidth(0)
+        self.camera_motion_model_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        layout.addWidget(self.camera_motion_model_label, 2, 4, 1, 3)
+
+        self.camera_motion_table = QTableWidget(0, 0)
+        configure_table_headers(self.camera_motion_table, enable_sort=False)
+        self.camera_motion_table.horizontalHeader().setSortIndicatorShown(False)
+        self.camera_motion_table.setMaximumHeight(118)
+        self.camera_motion_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectItems)
+        self.camera_motion_table.cellClicked.connect(self.camera_motion_table_clicked)
+        self.camera_motion_table.itemChanged.connect(self.camera_motion_table_item_changed)
+        self.camera_motion_table.horizontalHeader().sectionClicked.connect(self.camera_motion_table_header_clicked)
+        self.camera_clear_selected_deltas_action = QAction(self.camera_motion_table)
+        self.camera_clear_selected_deltas_action.setShortcut(QKeySequence("Delete"))
+        self.camera_clear_selected_deltas_action.setShortcutContext(
+            Qt.ShortcutContext.WidgetWithChildrenShortcut
+        )
+        self.camera_clear_selected_deltas_action.triggered.connect(
+            self.delete_camera_table_selection
+        )
+        self.camera_motion_table.addAction(self.camera_clear_selected_deltas_action)
+        layout.addWidget(self.camera_motion_table, 3, 0, 1, 7)
+        layout.addWidget(self.camera_motion_status_label, 4, 0, 1, 7)
+        layout.setColumnStretch(6, 1)
+        for widget in [
+            self.camera_motion_hud_check,
+            self.camera_motion_marker_check,
+            self.camera_anchor_count_combo,
+            self.camera_active_anchor_combo,
+            self.camera_anchor_lock_check,
+            self.camera_motion_threshold_spin,
+            self.camera_motion_hud_scale_spin,
+        ]:
+            self.register_focus_undo_widget(widget, "camera")
+        self.sync_camera_motion_controls()
+        self.update_camera_motion_table()
+        return panel
+
+    def load_camera_settings_from_ini(self) -> None:
+        if not hasattr(self, "camera_motion_enable_check"):
+            return
+        self._loading_camera_settings = True
+        try:
+            self.set_widget_value_quietly(self.camera_motion_enable_check, self.setting_bool("camera/enabled", False))
+            self.set_widget_value_quietly(self.camera_motion_marker_check, self.setting_bool("camera/show_anchor", True))
+            self.set_widget_value_quietly(self.camera_motion_hud_check, self.setting_bool("camera/show_hud", True))
+            count = max(1, min(8, safe_int(self.settings.value("camera/anchor_count", "1"), 1) or 1))
+            if self.camera_anchor_count_combo.findText(str(count)) < 0:
+                self.camera_anchor_count_combo.addItem(str(count))
+            self.set_widget_value_quietly(self.camera_anchor_count_combo, str(count))
+            self.camera_anchor_count = int(count)
+            self.active_camera_anchor_index = 0
+            self.selected_camera_anchor_index = None
+            self.set_widget_value_quietly(self.camera_active_anchor_combo, "")
+            self.set_widget_value_quietly(self.camera_motion_threshold_spin, max(0, safe_int(self.settings.value("camera/threshold_px", "1"), 1) or 0))
+            self.set_widget_value_quietly(self.camera_motion_hud_scale_spin, max(0.001, safe_float(self.settings.value("camera/hud_scale", "1.0"), 1.0)))
+        finally:
+            self._loading_camera_settings = False
+        self._camera_enable_committed_state = bool(
+            self.camera_motion_enable_check.isChecked()
+        )
+
+    def camera_settings_changed(self, *, recompute: bool = False) -> None:
+        if getattr(self, "_loading_camera_settings", False):
+            return
+        self.sync_camera_motion_controls()
+        if recompute:
+            self.recompute_camera_motion_from_keyframes(refresh=True)
+        else:
+            self.refresh_display()
+
+    def camera_motion_enable_changed(self, _state: int) -> None:
+        if getattr(self, "_loading_camera_settings", False):
+            return
+        enabled = bool(self.camera_motion_enable_check.isChecked())
+        previous = bool(
+            getattr(self, "_camera_enable_committed_state", not enabled)
+        )
+        if enabled != previous and self.session.working_df is not None and not self.session.working_df.empty:
+            snapshot = self.camera_state_snapshot(include_session_df=False)
+            snapshot.setdefault("camera_controls", {})["enabled"] = previous
+            self.camera_undo_stack.append(snapshot)
+            self.camera_redo_stack.clear()
+            self.add_history_event(
+                "camera_control",
+                f"Camera motion enabled: {int(previous)} -> {int(enabled)}",
+                kind="camera",
+            )
+            self.mark_camera_motion_modified(
+                "Camera compensation enabled state changed"
+            )
+        self._camera_enable_committed_state = enabled
+        self.camera_settings_changed(recompute=False)
+
+    def apply_loaded_camera_enable_state(
+        self,
+        enabled: bool,
+        *,
+        record_change: bool,
+        reason: str,
+        previous_enabled: bool | None = None,
+    ) -> None:
+        """Apply bout-owned Camera enable state without leaking prior-bout settings."""
+        target = bool(enabled)
+        current = bool(self.camera_motion_enable_check.isChecked())
+        previous = current if previous_enabled is None else bool(previous_enabled)
+        if target == current and not record_change:
+            self._camera_enable_committed_state = target
+            self.sync_camera_motion_controls()
+            return
+        if record_change and self.session.working_df is not None and not self.session.working_df.empty:
+            snapshot = self.camera_state_snapshot(include_session_df=False)
+            snapshot.setdefault("camera_controls", {})["enabled"] = previous
+            self.camera_undo_stack.append(snapshot)
+            self.camera_redo_stack.clear()
+        self.set_widget_value_quietly(self.camera_motion_enable_check, target)
+        self._camera_enable_committed_state = target
+        self.sync_camera_motion_controls()
+        self.refresh_display()
+        if record_change and self.session.working_df is not None and not self.session.working_df.empty:
+            self.add_history_event(
+                "camera_control",
+                f"Camera motion enabled: {int(previous)} -> {int(target)} ({reason})",
+                kind="camera",
+            )
+            self.mark_camera_motion_modified(reason)
+
+    def mark_camera_motion_modified(self, reason: str = "Camera anchors changed") -> None:
+        """Mark camera data dirty without rewriting the full annotation table."""
+        book = get_video_timeline(self.session.video_path)
+        if book is not None and not book.active and hasattr(self, '_camera_timeline_last'):
+            for frame, points in self.camera_motion_keyframes.items():
+                if points != self._camera_timeline_last.get(frame):
+                    self._camera_picture_refs[frame] = book.reference(frame)
+            self._camera_timeline_last = copy.deepcopy(self.camera_motion_keyframes)
+        if self.session.working_df is None or self.session.working_df.empty:
+            return
+        self.session.dirty = True
+        self.update_window_title()
+        self.statusBar().showMessage(f"{reason}. Save the CSV to persist it.", 4000)
+        QTimer.singleShot(400, lambda: self.schedule_recovery_snapshot("camera-changed"))
+
+    def camera_anchor_colors(self) -> list[tuple[int, int, int]]:
+        return [
+            (0, 255, 255),
+            (255, 220, 0),
+            (255, 80, 220),
+            (80, 180, 255),
+            (140, 255, 80),
+            (255, 140, 60),
+            (180, 140, 255),
+            (255, 255, 255),
+        ]
+
+    def camera_motion_threshold(self) -> int:
+        if hasattr(self, "camera_motion_threshold_spin"):
+            return max(0, int(self.camera_motion_threshold_spin.value()))
+        return 1
+
+    def camera_motion_hud_scale(self) -> float:
+        if hasattr(self, "camera_motion_hud_scale_spin"):
+            value = safe_float(self.camera_motion_hud_scale_spin.value(), 1.0)
+            return float(value if math.isfinite(value) and value > 0 else 1.0)
+        return 1.0
+
+    def camera_motion_model_name(self) -> str:
+        count = int(self.camera_anchor_count)
+        if count <= 1:
+            return "translation"
+        if count == 2:
+            return "similarity"
+        if count == 3:
+            return "affine"
+        return "perspective"
+
+    def set_camera_anchor_count_from_ui(self, text: str) -> None:
+        count = max(1, safe_int(text, 1) or 1)
+        self.camera_anchor_count = count
+        self.active_camera_anchor_index = min(max(0, int(self.active_camera_anchor_index)), count - 1)
+        if self.selected_camera_anchor_index is not None and int(self.selected_camera_anchor_index) >= count:
+            self.selected_camera_anchor_index = None
+        for frame in list(self.camera_motion_keyframes):
+            self.camera_motion_keyframes[int(frame)] = self.camera_point_slots(
+                self.camera_motion_keyframes[int(frame)]
+            )
+        self.sync_camera_motion_controls()
+        self.recompute_camera_motion_from_keyframes(refresh=True)
+        if self.camera_motion_keyframes:
+            self.mark_camera_motion_modified("Camera anchor count changed")
+
+    def set_active_camera_anchor_from_ui(self, text: str) -> None:
+        value = str(text or "").strip()
+        if not value:
+            self.clear_camera_anchor_selection(refresh=True)
+            return
+        if hasattr(self, "camera_anchor_lock_check") and self.camera_anchor_lock_check.isChecked():
+            self.camera_anchor_lock_check.blockSignals(True)
+            self.camera_anchor_lock_check.setChecked(False)
+            self.camera_anchor_lock_check.blockSignals(False)
+            if hasattr(self, "canvas"):
+                self.canvas.set_camera_anchor_lock(False)
+        idx = max(0, min(int(self.camera_anchor_count) - 1, (safe_int(value, 1) or 1) - 1))
+        self.select_camera_anchor(idx, refresh=True)
+
+    def camera_anchor_lock_changed(self, state: int) -> None:
+        locked = bool(state)
+        if locked:
+            self.clear_camera_anchor_selection(refresh=False)
+        if hasattr(self, "canvas"):
+            self.canvas.set_camera_anchor_lock(locked)
+        if hasattr(self, "camera_active_anchor_combo"):
+            self.camera_active_anchor_combo.blockSignals(True)
+            if locked:
+                self.camera_active_anchor_combo.setCurrentText("")
+            self.camera_active_anchor_combo.blockSignals(False)
+        self.refresh_display()
+
+    def sync_camera_motion_controls(self) -> None:
+        if not hasattr(self, "camera_motion_enable_check"):
+            return
+        enabled = bool(self.camera_motion_enable_check.isChecked())
+        for widget in [
+            self.camera_motion_clear_frame_btn,
+            self.camera_motion_auto_btn,
+            self.camera_motion_threshold_spin,
+            self.camera_motion_hud_scale_spin,
+            self.camera_anchor_count_combo,
+            self.camera_active_anchor_combo,
+            self.camera_motion_add_frame_btn,
+            self.camera_anchor_lock_check,
+        ]:
+            widget.setEnabled(enabled)
+        self.camera_motion_clear_all_btn.setEnabled(
+            bool(self.camera_motion_keyframes or self.camera_motion_by_frame)
+        )
+        if not enabled:
+            self.clear_camera_anchor_selection(refresh=False)
+        locked = enabled and hasattr(self, "camera_anchor_lock_check") and self.camera_anchor_lock_check.isChecked()
+        self.camera_active_anchor_combo.blockSignals(True)
+        self.camera_active_anchor_combo.clear()
+        self.camera_active_anchor_combo.addItem("")
+        for idx in range(max(1, int(self.camera_anchor_count))):
+            self.camera_active_anchor_combo.addItem(str(idx + 1))
+        if locked:
+            self.camera_active_anchor_combo.setCurrentText("")
+        elif self.selected_camera_anchor_index is None:
+            self.camera_active_anchor_combo.setCurrentText("")
+        else:
+            self.camera_active_anchor_combo.setCurrentText(str(min(int(self.selected_camera_anchor_index), int(self.camera_anchor_count) - 1) + 1))
+        self.camera_active_anchor_combo.blockSignals(False)
+        if hasattr(self, "canvas"):
+            self.canvas.set_camera_anchor_lock(bool(locked))
+            self.canvas.set_selected_camera_anchor(None if locked else (self.selected_camera_anchor_index if enabled else None))
+        if hasattr(self, "camera_motion_model_label"):
+            labels = {
+                "translation": "translation",
+                "similarity": "similarity (translate + rotate + scale)",
+                "affine": "affine (translate + rotate + scale + shear)",
+                "perspective": "perspective homography",
+            }
+            label = labels.get(self.camera_motion_model_name(), self.camera_motion_model_name())
+            self.camera_motion_model_label.setText(self.camera_motion_model_name().capitalize())
+            self.camera_motion_model_label.setToolTip(label)
+        self.camera_active_anchor_combo.setEnabled(enabled)
+        if hasattr(self, "camera_motion_table"):
+            self.camera_motion_table.setEnabled(True)
+
+    def default_camera_anchor_points(self) -> list[tuple[int, int]]:
+        width = max(1, int(safe_float(getattr(self.session, "width", 0), 0) or 1))
+        height = max(1, int(safe_float(getattr(self.session, "height", 0), 0) or 1))
+        templates = {
+            1: [(0.50, 0.50)],
+            2: [(0.33, 0.50), (0.67, 0.50)],
+            3: [(0.50, 0.28), (0.30, 0.72), (0.70, 0.72)],
+            4: [(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)],
+            5: [(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75), (0.50, 0.50)],
+            6: [(0.20, 0.25), (0.50, 0.20), (0.80, 0.25), (0.20, 0.75), (0.50, 0.80), (0.80, 0.75)],
+            7: [(0.20, 0.20), (0.50, 0.18), (0.80, 0.20), (0.82, 0.50), (0.80, 0.80), (0.20, 0.80), (0.18, 0.50)],
+            8: [(0.20, 0.20), (0.50, 0.18), (0.80, 0.20), (0.82, 0.50), (0.80, 0.80), (0.50, 0.82), (0.20, 0.80), (0.18, 0.50)],
+        }
+        fractions = templates.get(int(self.camera_anchor_count), templates[1])
+        points = [(int(round(width * x)), int(round(height * y))) for x, y in fractions]
+        while len(points) < int(self.camera_anchor_count):
+            points.append(points[-1] if points else (width // 2, height // 2))
+        return points[: int(self.camera_anchor_count)]
+
+    def camera_point_slots(self, points: Any) -> list[tuple[int, int] | None]:
+        """Preserve anchor-number slots, including explicitly cleared anchors."""
+        out: list[tuple[int, int] | None] = []
+        if isinstance(points, dict):
+            iterable = [points]
+        elif isinstance(points, tuple) and len(points) == 2 and math.isfinite(safe_float(points[0], math.nan)) and math.isfinite(safe_float(points[1], math.nan)):
+            iterable = [points]
+        else:
+            iterable = list(points or [])
+        for item in iterable[: int(self.camera_anchor_count)]:
+            if item is None:
+                out.append(None)
+                continue
+            if isinstance(item, dict):
+                x = safe_float(item.get("x"), math.nan)
+                y = safe_float(item.get("y"), math.nan)
+            else:
+                try:
+                    x, y = item
+                except Exception:
+                    x, y = math.nan, math.nan
+            if math.isfinite(x) and math.isfinite(y):
+                out.append((int(round(float(x))), int(round(float(y)))))
+            else:
+                out.append(None)
+        return out
+
+    def normalise_camera_points(self, points: Any) -> list[tuple[int, int]]:
+        """Return explicitly supplied anchors in stable anchor-number order."""
+        return [point for point in self.camera_point_slots(points) if point is not None]
+
+    def camera_interpolator_signature(self) -> tuple[Any, ...]:
+        return (
+            int(self.camera_anchor_count),
+            int(self.camera_motion_threshold()),
+            tuple(
+                (
+                    int(frame),
+                    tuple(
+                        None
+                        if point is None
+                        else (int(point[0]), int(point[1]))
+                        for point in self.camera_point_slots(points)
+                    ),
+                )
+                for frame, points in sorted(self.camera_motion_keyframes.items())
+            ),
+        )
+
+    def invalidate_camera_motion_interpolator(
+        self,
+        *,
+        invalidate_canvas: bool = True,
+    ) -> None:
+        self._camera_interpolator_signature = None
+        self._camera_anchor_samples_cache = []
+        self._camera_hud_segments = []
+        if self.camera_motion_keyframes:
+            # Keyframes are authoritative. This dictionary is only a lazy
+            # per-frame result cache while keyframes exist.
+            self.camera_motion_by_frame = {}
+        if invalidate_canvas:
+            self._camera_canvas_cache = None
+
+    def compile_camera_motion_interpolator(self) -> None:
+        signature = self.camera_interpolator_signature()
+        if self._camera_interpolator_signature == signature:
+            return
+        samples_by_anchor: list[
+            tuple[tuple[int, ...], tuple[tuple[int, int], ...]]
+        ] = []
+        key_frames = sorted(int(frame) for frame in self.camera_motion_keyframes)
+        for anchor_idx in range(int(self.camera_anchor_count)):
+            samples: list[tuple[int, tuple[int, int]]] = []
+            for key_frame in key_frames:
+                slots = self.camera_point_slots(
+                    self.camera_motion_keyframes.get(int(key_frame))
+                )
+                if anchor_idx < len(slots) and slots[anchor_idx] is not None:
+                    samples.append((int(key_frame), slots[anchor_idx]))
+            samples_by_anchor.append(
+                (
+                    tuple(frame for frame, _point in samples),
+                    tuple(point for _frame, point in samples),
+                )
+            )
+        self._camera_anchor_samples_cache = samples_by_anchor
+        self._camera_hud_segments = self.build_camera_hud_segments(key_frames)
+        self._camera_interpolator_signature = signature
+
+    def build_camera_hud_segments(
+        self, key_frames: list[int]
+    ) -> list[tuple[int, int, dict[str, Any]]]:
+        """Compile compact movement segments without expanding every frame."""
+        if len(key_frames) < 2:
+            return []
+        threshold = float(self.camera_motion_threshold())
+        intervals: list[dict[str, Any]] = []
+        for left, right in zip(key_frames[:-1], key_frames[1:]):
+            left_points = self._interpolated_camera_anchors_from_cache(left)
+            right_points = self._interpolated_camera_anchors_from_cache(right)
+            count = min(len(left_points), len(right_points))
+            if count <= 0:
+                continue
+            left_array = np.asarray(left_points[:count], dtype=np.float64)
+            right_array = np.asarray(right_points[:count], dtype=np.float64)
+            delta = np.mean(right_array - left_array, axis=0)
+            intervals.append(
+                {
+                    "start": int(left),
+                    "end": int(right),
+                    "delta": np.asarray(delta, dtype=np.float64),
+                }
+            )
+
+        segments: list[tuple[int, int, dict[str, Any]]] = []
+
+        def flush(pending: list[dict[str, Any]]) -> None:
+            if not pending:
+                return
+            total_delta = np.sum([item["delta"] for item in pending], axis=0)
+            movement = float(np.linalg.norm(total_delta))
+            active = bool(movement >= threshold and movement > 0.0)
+            segments.append(
+                (
+                    max(1, int(pending[0]["start"]) + 1),
+                    int(pending[-1]["end"]),
+                    {
+                        "active": active,
+                        "dx": int(round(float(total_delta[0]))) if active else 0,
+                        "dy": int(round(float(total_delta[1]))) if active else 0,
+                        "source": "keyframe_event_segment",
+                        "segment_start": int(pending[0]["start"]),
+                        "segment_end": int(pending[-1]["end"]),
+                        "segment_movement_px": movement,
+                    },
+                )
+            )
+
+        pending: list[dict[str, Any]] = []
+        pending_delta = np.array([0.0, 0.0], dtype=np.float64)
+        for interval in intervals:
+            delta = np.asarray(interval["delta"], dtype=np.float64)
+            if pending and np.linalg.norm(delta) > 0 and np.linalg.norm(pending_delta) > 0:
+                direction_cos = float(
+                    np.dot(delta, pending_delta)
+                    / (np.linalg.norm(delta) * np.linalg.norm(pending_delta))
+                )
+                if direction_cos < 0.25:
+                    flush(pending)
+                    pending = []
+                    pending_delta = np.array([0.0, 0.0], dtype=np.float64)
+            pending.append(interval)
+            pending_delta = pending_delta + delta
+            if np.linalg.norm(pending_delta) >= threshold:
+                flush(pending)
+                pending = []
+                pending_delta = np.array([0.0, 0.0], dtype=np.float64)
+        flush(pending)
+        return segments
+
+    def camera_hud_for_frame(self, frame_id: int) -> dict[str, Any]:
+        self.compile_camera_motion_interpolator()
+        frame_i = int(frame_id)
+        for start, end, payload in self._camera_hud_segments:
+            if start <= frame_i <= end:
+                return dict(payload)
+            if start > frame_i:
+                break
+        return {"active": False, "dx": 0, "dy": 0}
+
+    def _interpolated_camera_anchor_slots_from_cache(
+        self, frame_id: int
+    ) -> list[tuple[int, int] | None]:
+        frame_i = int(frame_id)
+        slots: list[tuple[int, int] | None] = []
+        for frames, points in self._camera_anchor_samples_cache:
+            if not frames:
+                slots.append(None)
+                continue
+            pos = bisect_right(frames, frame_i)
+            if pos <= 0:
+                slots.append(points[0])
+                continue
+            if pos >= len(frames):
+                slots.append(points[-1])
+                continue
+            left_frame, right_frame = frames[pos - 1], frames[pos]
+            left_point, right_point = points[pos - 1], points[pos]
+            span = max(1, int(right_frame - left_frame))
+            t = float(frame_i - left_frame) / float(span)
+            slots.append(
+                (
+                    int(round(left_point[0] + (right_point[0] - left_point[0]) * t)),
+                    int(round(left_point[1] + (right_point[1] - left_point[1]) * t)),
+                )
+            )
+        return slots
+
+    def _interpolated_camera_anchors_from_cache(
+        self, frame_id: int
+    ) -> list[tuple[int, int]]:
+        return [
+            point
+            for point in self._interpolated_camera_anchor_slots_from_cache(frame_id)
+            if point is not None
+        ]
+
+    def interpolated_camera_anchor_slots(
+        self, frame_id: int
+    ) -> list[tuple[int, int] | None] | None:
+        if not self.camera_motion_keyframes:
+            return None
+        self.compile_camera_motion_interpolator()
+        return self._interpolated_camera_anchor_slots_from_cache(int(frame_id))
+
+    def camera_reference_points(self) -> list[tuple[int, int]] | None:
+        if not self.camera_motion_keyframes:
+            return None
+        first_frame = min(int(k) for k in self.camera_motion_keyframes)
+        points = self.interpolated_camera_anchors(first_frame)
+        return points or None
+
+    def interpolated_camera_anchors(self, frame_id: int) -> list[tuple[int, int]] | None:
+        slots = self.interpolated_camera_anchor_slots(int(frame_id))
+        if slots is None:
+            return None
+        points = [point for point in slots if point is not None]
+        return points or None
+
+    def parse_camera_pair(self, text: Any) -> tuple[int, int] | None:
+        parts = [p for p in re.split(r"[,，\\s]+", str(text or "").strip()) if p]
+        if len(parts) < 2:
+            return None
+        x = safe_float(parts[0], math.nan)
+        y = safe_float(parts[1], math.nan)
+        if not math.isfinite(x) or not math.isfinite(y):
+            return None
+        return int(round(float(x))), int(round(float(y)))
+
+    def camera_motion_for_points(
+        self,
+        current_points: list[tuple[int, int]],
+        reference_points: list[tuple[int, int]],
+        activity_points: list[tuple[int, int]] | None = None,
+    ) -> dict[str, Any]:
+        if not current_points or not reference_points:
+            return {"active": False, "dx": 0, "dy": 0, "model": "none", "homography": np.eye(3, dtype=float).tolist()}
+        count = min(len(current_points), len(reference_points))
+        cur = np.array(current_points[:count], dtype=np.float64)
+        ref = np.array(reference_points[:count], dtype=np.float64)
+        absolute_deltas = cur - ref
+        threshold = float(self.camera_motion_threshold())
+        activity_base = ref
+        if activity_points:
+            activity_count = min(count, len(activity_points))
+            if activity_count > 0:
+                activity_base = np.array(activity_points[:activity_count], dtype=np.float64)
+                cur_for_activity = cur[:activity_count]
+            else:
+                cur_for_activity = cur
+        else:
+            cur_for_activity = cur
+        movement_deltas = cur_for_activity - activity_base
+        movement = float(np.max(np.linalg.norm(movement_deltas, axis=1))) if len(movement_deltas) else 0.0
+        absolute_movement = float(np.max(np.linalg.norm(absolute_deltas, axis=1))) if len(absolute_deltas) else 0.0
+        active = bool(movement > 0.0 and movement >= threshold)
+        centroid_delta = np.mean(movement_deltas, axis=0) if len(movement_deltas) else np.array([0.0, 0.0])
+        dx = int(round(float(centroid_delta[0]))) if active else 0
+        dy = int(round(float(centroid_delta[1]))) if active else 0
+        matrix = np.eye(3, dtype=float)
+        model = self.camera_motion_model_name()
+        inliers = int(count)
+        if absolute_movement > 0.0:
+            if count == 1:
+                abs_centroid_delta = np.mean(absolute_deltas, axis=0) if len(absolute_deltas) else np.array([0.0, 0.0])
+                matrix = np.array([[1.0, 0.0, float(abs_centroid_delta[0])], [0.0, 1.0, float(abs_centroid_delta[1])], [0.0, 0.0, 1.0]], dtype=float)
+                model = "translation"
+            elif count == 2:
+                ref_vec = ref[1] - ref[0]
+                cur_vec = cur[1] - cur[0]
+                ref_len = float(np.linalg.norm(ref_vec))
+                cur_len = float(np.linalg.norm(cur_vec))
+                if ref_len > 1.0e-6 and cur_len > 1.0e-6:
+                    scale = cur_len / ref_len
+                    ref_angle = math.atan2(float(ref_vec[1]), float(ref_vec[0]))
+                    cur_angle = math.atan2(float(cur_vec[1]), float(cur_vec[0]))
+                    theta = cur_angle - ref_angle
+                    cos_t = math.cos(theta)
+                    sin_t = math.sin(theta)
+                    a = scale * cos_t
+                    b = scale * sin_t
+                    ref_center = np.mean(ref, axis=0)
+                    cur_center = np.mean(cur, axis=0)
+                    tx = float(cur_center[0] - (a * ref_center[0] - b * ref_center[1]))
+                    ty = float(cur_center[1] - (b * ref_center[0] + a * ref_center[1]))
+                    matrix = np.array([[a, -b, tx], [b, a, ty], [0.0, 0.0, 1.0]], dtype=float)
+                    model = "similarity"
+                else:
+                    matrix = np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)], [0.0, 0.0, 1.0]], dtype=float)
+                    model = "translation"
+            elif count == 3:
+                affine = cv2.getAffineTransform(ref[:3].astype(np.float32), cur[:3].astype(np.float32))
+                if affine is not None and np.isfinite(affine).all():
+                    matrix = np.vstack([affine.astype(float), [0.0, 0.0, 1.0]])
+                    model = "affine"
+                else:
+                    matrix = np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)], [0.0, 0.0, 1.0]], dtype=float)
+                    model = "translation"
+            else:
+                method = cv2.RANSAC if count > 4 else 0
+                found, mask = cv2.findHomography(ref, cur, method, max(1.0, threshold))
+                if found is not None and np.isfinite(found).all() and abs(float(found[2, 2])) > 1.0e-9:
+                    matrix = found / float(found[2, 2])
+                    model = "perspective"
+                    if mask is not None:
+                        inliers = int(np.asarray(mask).astype(bool).sum())
+                else:
+                    affine, mask = cv2.estimateAffine2D(ref, cur, method=cv2.RANSAC, ransacReprojThreshold=max(1.0, threshold))
+                    if affine is not None and np.isfinite(affine).all():
+                        matrix = np.vstack([affine.astype(float), [0.0, 0.0, 1.0]])
+                        model = "affine"
+                        if mask is not None:
+                            inliers = int(np.asarray(mask).astype(bool).sum())
+                    else:
+                        matrix = np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)], [0.0, 0.0, 1.0]], dtype=float)
+                        model = "translation"
+        else:
+            model = "none"
+        return {
+            "active": active,
+            "dx": dx,
+            "dy": dy,
+            "source": "keyframe",
+            "model": model,
+            "anchor_count": int(count),
+            "inlier_count": int(inliers),
+            "homography": matrix.tolist(),
+        }
+
+    def camera_segment_hud_vectors(self, max_frame: int) -> dict[int, dict[str, Any]]:
+        if not self.camera_motion_keyframes:
+            return {}
+        keys = sorted(int(k) for k in self.camera_motion_keyframes)
+        if len(keys) < 2:
+            return {}
+        threshold = float(self.camera_motion_threshold())
+        hud: dict[int, dict[str, Any]] = {}
+        intervals: list[dict[str, Any]] = []
+        for left, right in zip(keys[:-1], keys[1:]):
+            left_points = self.interpolated_camera_anchors(left) or []
+            right_points = self.interpolated_camera_anchors(right) or []
+            count = min(len(left_points), len(right_points))
+            if count <= 0:
+                continue
+            left_array = np.array(left_points[:count], dtype=np.float64)
+            right_array = np.array(right_points[:count], dtype=np.float64)
+            deltas = right_array - left_array
+            movement = float(np.max(np.linalg.norm(deltas, axis=1))) if len(deltas) else 0.0
+            centroid_delta = np.mean(deltas, axis=0) if len(deltas) else np.array([0.0, 0.0])
+            intervals.append(
+                {
+                    "start": int(left),
+                    "end": int(right),
+                    "delta": np.array([float(centroid_delta[0]), float(centroid_delta[1])], dtype=np.float64),
+                    "movement": float(movement),
+                }
+            )
+
+        def flush_segment(pending: list[dict[str, Any]]) -> None:
+            if not pending:
+                return
+            total_delta = np.sum([item["delta"] for item in pending], axis=0)
+            movement = float(np.linalg.norm(total_delta))
+            active = bool(movement >= threshold and movement > 0.0)
+            dx = int(round(float(total_delta[0]))) if active else 0
+            dy = int(round(float(total_delta[1]))) if active else 0
+            segment = {
+                "active": active,
+                "dx": dx,
+                "dy": dy,
+                "source": "keyframe_event_segment",
+                "segment_start": int(pending[0]["start"]),
+                "segment_end": int(pending[-1]["end"]),
+                "segment_movement_px": movement,
+            }
+            for frame in range(max(1, int(segment["segment_start"]) + 1), min(int(max_frame), int(segment["segment_end"])) + 1):
+                hud[int(frame)] = dict(segment)
+
+        pending: list[dict[str, Any]] = []
+        pending_delta = np.array([0.0, 0.0], dtype=np.float64)
+        for interval in intervals:
+            delta = np.array(interval["delta"], dtype=np.float64)
+            if pending and np.linalg.norm(delta) > 0 and np.linalg.norm(pending_delta) > 0:
+                direction_cos = float(np.dot(delta, pending_delta) / (np.linalg.norm(delta) * np.linalg.norm(pending_delta)))
+                if direction_cos < 0.25:
+                    flush_segment(pending)
+                    pending = []
+                    pending_delta = np.array([0.0, 0.0], dtype=np.float64)
+            pending.append(interval)
+            pending_delta = pending_delta + delta
+            if np.linalg.norm(pending_delta) >= threshold:
+                flush_segment(pending)
+                pending = []
+                pending_delta = np.array([0.0, 0.0], dtype=np.float64)
+        flush_segment(pending)
+        return hud
+
+    def load_camera_motion_from_working_df(
+        self,
+        boutlist_camera_motion: Any = None,
+    ) -> None:
+        self.camera_motion_by_frame = {}
+        self.camera_motion_keyframes = {}
+        df = self.session.working_df
+        required = {"frame", "camera_motion_dx", "camera_motion_dy"}
+        if df is None or df.empty:
+            if hasattr(self, "camera_motion_status_label"):
+                self.camera_motion_status_label.setText("No camera motion keyframes")
+                self.update_camera_motion_table()
+            return
+        has_motion_columns = required.issubset(set(df.columns))
+        frame_col = (
+            pd.to_numeric(df["frame"], errors="coerce")
+            if "frame" in df.columns
+            else pd.Series(np.nan, index=df.index, dtype=float)
+        )
+        h_cols = [f"camera_motion_h{r}{c}" for r in range(3) for c in range(3)]
+        has_h = set(h_cols).issubset(set(df.columns))
+        keyframe_col = "camera_motion_keyframe"
+        anchor_cols = []
+        for idx in range(8):
+            anchor_cols.extend([f"camera_anchor{idx + 1}_x", f"camera_anchor{idx + 1}_y"])
+        compact_keyframes_col = "camera_anchor_keyframes"
+        stored_enabled: bool | None = None
+        stored_anchor_count: int | None = None
+        if compact_keyframes_col in df.columns:
+            for raw_value in df[compact_keyframes_col].dropna().tolist():
+                text = str(raw_value).strip()
+                if not text:
+                    continue
+                try:
+                    payload = json.loads(text)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                if "keyframes" in payload:
+                    if "enabled" in payload:
+                        stored_enabled = bool(payload.get("enabled"))
+                    parsed_count = safe_int(payload.get("anchor_count"), None)
+                    if parsed_count is not None:
+                        stored_anchor_count = max(1, min(8, int(parsed_count)))
+                    keyframe_payload = payload.get("keyframes", {})
+                else:
+                    # Legacy compact format was the frame mapping itself.
+                    keyframe_payload = payload
+                if not isinstance(keyframe_payload, dict):
+                    continue
+                for raw_frame, raw_points in keyframe_payload.items():
+                    frame_id = safe_int(raw_frame, None)
+                    if frame_id is None or not isinstance(raw_points, list):
+                        continue
+                    points: list[tuple[int, int] | None] = []
+                    for raw_point in raw_points[:8]:
+                        if raw_point is None:
+                            points.append(None)
+                            continue
+                        if not isinstance(raw_point, (list, tuple)) or len(raw_point) < 2:
+                            points.append(None)
+                            continue
+                        x = safe_float(raw_point[0], math.nan)
+                        y = safe_float(raw_point[1], math.nan)
+                        if math.isfinite(x) and math.isfinite(y):
+                            points.append((int(round(x)), int(round(y))))
+                        else:
+                            points.append(None)
+                    self.camera_motion_keyframes[int(frame_id)] = points
+                break
+        # Compact keyframes are the authoritative representation. Per-frame
+        # columns are only loaded for legacy CSVs that have no keyframes.
+        motion_source = (
+            df.assign(_frame_num=frame_col).dropna(subset=["_frame_num"])
+            if has_motion_columns and not self.camera_motion_keyframes
+            else df.iloc[0:0].assign(_frame_num=pd.Series(dtype=float))
+        )
+        for frame, block in motion_source.groupby("_frame_num", dropna=False):
+            row = block.iloc[0]
+            fid = int(round(float(frame)))
+            dx = int(round(safe_float(row.get("camera_motion_dx"), 0.0)))
+            dy = int(round(safe_float(row.get("camera_motion_dy"), 0.0)))
+            motion = {
+                "active": False,
+                "dx": dx,
+                "dy": dy,
+                "source": "csv",
+                "model": str(row.get("camera_motion_model", "translation") or "translation"),
+            }
+            if has_h:
+                values = [safe_float(row.get(col), math.nan) for col in h_cols]
+                if all(math.isfinite(v) for v in values):
+                    motion["homography"] = np.array(values, dtype=float).reshape(3, 3).tolist()
+            else:
+                # Minimal CSVs persist absolute translation directly. Keep it
+                # usable for expanded-canvas placement without treating the
+                # accumulated offset as an active HUD movement segment.
+                motion["homography"] = [
+                    [1.0, 0.0, float(dx)],
+                    [0.0, 1.0, float(dy)],
+                    [0.0, 0.0, 1.0],
+                ]
+            self.camera_motion_by_frame[fid] = motion
+            if keyframe_col in block.columns and any(bool(safe_int(v, 0) or 0) for v in block[keyframe_col].tolist()):
+                krow = block.loc[pd.to_numeric(block[keyframe_col], errors="coerce").fillna(0).astype(float) > 0].iloc[0]
+                points = []
+                for idx in range(8):
+                    x = safe_float(krow.get(f"camera_anchor{idx + 1}_x"), math.nan)
+                    y = safe_float(krow.get(f"camera_anchor{idx + 1}_y"), math.nan)
+                    if math.isfinite(x) and math.isfinite(y):
+                        points.append((int(round(float(x))), int(round(float(y)))))
+                if points:
+                    self.camera_motion_keyframes[fid] = points
+        if self.camera_motion_keyframes:
+            max_count = max((len(points) for points in self.camera_motion_keyframes.values()), default=0)
+            desired_count = max(int(max_count), int(stored_anchor_count or 0))
+            if desired_count > 0:
+                self.camera_anchor_count = max(1, min(8, desired_count))
+            if hasattr(self, "camera_anchor_count_combo"):
+                self.camera_anchor_count_combo.blockSignals(True)
+                if str(self.camera_anchor_count) not in [self.camera_anchor_count_combo.itemText(i) for i in range(self.camera_anchor_count_combo.count())]:
+                    self.camera_anchor_count_combo.addItem(str(self.camera_anchor_count))
+                self.camera_anchor_count_combo.setCurrentText(str(self.camera_anchor_count))
+                self.camera_anchor_count_combo.blockSignals(False)
+            for frame in list(self.camera_motion_keyframes):
+                self.camera_motion_keyframes[frame] = self.camera_point_slots(
+                    self.camera_motion_keyframes[frame]
+                )
+            self.recompute_camera_motion_from_keyframes(refresh=False)
+        def optional_bool(value: Any) -> bool | None:
+            if value is None or str(value).strip().lower() in {"", "nan", "none"}:
+                return None
+            if isinstance(value, str):
+                return value.strip().lower() in {"1", "true", "yes", "on", "enabled"}
+            return bool(safe_int(value, 0) or 0)
+
+        has_anchor_info = bool(self.camera_motion_keyframes)
+        boutlist_enabled = optional_bool(boutlist_camera_motion)
+        selected_enabled: bool
+        record_enable_change = False
+        previous_enable_state: bool | None = None
+        reason = "Camera state loaded"
+        if not has_anchor_info:
+            selected_enabled = False
+            # A bout without anchors must never inherit an enabled checkbox
+            # from settings or the previously opened bout. If either the live
+            # UI or a persisted source still says enabled, disabling it is a
+            # real bout-owned edit and must remain undoable/saveable.
+            previous_enable_state = any(
+                value is True
+                for value in (
+                    bool(self.camera_motion_enable_check.isChecked()),
+                    stored_enabled,
+                    boutlist_enabled,
+                )
+            )
+            record_enable_change = bool(previous_enable_state)
+            reason = "No Camera anchors are stored for this bout; Camera motion disabled"
+        elif stored_enabled is not None and boutlist_enabled is not None and stored_enabled != boutlist_enabled:
+            answer = QMessageBox.question(
+                self,
+                "Camera motion state conflict",
+                "Camera motion enable states differ.\n\n"
+                f"CSV: {'enabled' if stored_enabled else 'disabled'}\n"
+                f"Boutlist: {'enabled' if boutlist_enabled else 'disabled'}\n\n"
+                "Enable Camera motion?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes if stored_enabled else QMessageBox.StandardButton.No,
+            )
+            selected_enabled = answer == QMessageBox.StandardButton.Yes
+            record_enable_change = selected_enabled != stored_enabled
+            previous_enable_state = stored_enabled
+            reason = "Camera enable conflict resolved"
+        elif stored_enabled is not None:
+            selected_enabled = bool(stored_enabled)
+        elif boutlist_enabled is not None:
+            selected_enabled = bool(boutlist_enabled)
+            record_enable_change = True
+            previous_enable_state = bool(self.camera_motion_enable_check.isChecked())
+            reason = "Camera enable state imported from boutlist"
+        else:
+            selected_enabled = bool(self.camera_motion_enable_check.isChecked())
+        self.apply_loaded_camera_enable_state(
+            selected_enabled,
+            record_change=record_enable_change,
+            reason=reason,
+            previous_enabled=previous_enable_state,
+        )
+        if hasattr(self, "camera_motion_status_label"):
+            self.camera_motion_status_label.setText(f"Loaded camera motion columns for {len(self.camera_motion_by_frame)} frame(s).")
+        self.update_camera_motion_table()
+
+    def select_camera_anchor(self, index: int, *, refresh: bool = True) -> None:
+        if hasattr(self, "camera_motion_enable_check") and not self.camera_motion_enable_check.isChecked():
+            return
+        if hasattr(self, "camera_anchor_lock_check") and self.camera_anchor_lock_check.isChecked():
+            self.camera_anchor_lock_check.blockSignals(True)
+            self.camera_anchor_lock_check.setChecked(False)
+            self.camera_anchor_lock_check.blockSignals(False)
+            if hasattr(self, "canvas"):
+                self.canvas.set_camera_anchor_lock(False)
+        idx = max(0, min(int(index), int(self.camera_anchor_count) - 1))
+        self.selected_camera_anchor_index = idx
+        self.active_camera_anchor_index = idx
+        self.setting_camera_motion_anchor = False
+        self.canvas.allow_outside_click = False
+        self.canvas.set_selected_camera_anchor(idx)
+        if hasattr(self, "camera_active_anchor_combo"):
+            self.camera_active_anchor_combo.blockSignals(True)
+            self.camera_active_anchor_combo.setCurrentText(str(idx + 1))
+            self.camera_active_anchor_combo.blockSignals(False)
+        if refresh:
+            self.refresh_display()
+        self.statusBar().showMessage(f"Camera anchor {idx + 1} selected. Drag it, click the image, or use arrow keys to move it.")
+
+    def clear_camera_anchor_selection(self, *, refresh: bool = True) -> None:
+        self.selected_camera_anchor_index = None
+        self.setting_camera_motion_anchor = False
+        if hasattr(self, "canvas"):
+            self.canvas.allow_outside_click = False
+            self.canvas.set_selected_camera_anchor(None)
+        if hasattr(self, "camera_active_anchor_combo"):
+            self.camera_active_anchor_combo.blockSignals(True)
+            self.camera_active_anchor_combo.setCurrentText("")
+            self.camera_active_anchor_combo.blockSignals(False)
+        if refresh:
+            self.refresh_display()
+
+    def toggle_camera_motion_anchor_mode(self, checked: bool | None = None) -> None:
+        checked = bool(checked)
+        if checked:
+            self.select_camera_anchor(self.active_camera_anchor_index, refresh=True)
+        else:
+            self.clear_camera_anchor_selection(refresh=True)
+
+    def set_camera_motion_anchor_at(self, x: float, y: float) -> None:
+        ctrl = self.tracking_controller
+        if ctrl.camera_anchor is not None:
+            ctrl.quick_correct(x, y)
+            return
+        if hasattr(self, "camera_motion_enable_check") and not self.camera_motion_enable_check.isChecked():
+            return
+        frame = int(self.current_frame)
+        if frame in self.camera_motion_keyframes:
+            points = self.camera_point_slots(self.camera_motion_keyframes.get(frame))
+        else:
+            points = self.interpolated_camera_anchor_slots(frame) or []
+        idx_source = self.selected_camera_anchor_index if self.selected_camera_anchor_index is not None else self.active_camera_anchor_index
+        idx = max(0, min(int(idx_source), int(self.camera_anchor_count) - 1))
+        while len(points) <= idx:
+            points.append(None)
+        self.active_camera_anchor_index = idx
+        old_point = points[idx] if idx < len(points) else None
+        new_point = (int(round(float(x))), int(round(float(y))))
+        if old_point == new_point and frame in self.camera_motion_keyframes:
+            return
+        self.push_camera_undo()
+        points[idx] = new_point
+        self.camera_motion_keyframes[frame] = points
+        self.add_history_event("camera_anchor", f"Set Anchor {idx + 1} at ({new_point[0]}, {new_point[1]})", ids=f"Anchor {idx + 1}", frames=str(frame), kind="camera")
+        self.recompute_camera_motion_from_keyframes(refresh=True)
+        self.mark_camera_motion_modified("Camera anchor changed")
+        self.statusBar().showMessage(f"Camera anchor {idx + 1} set at frame {frame}: x={points[idx][0]}, y={points[idx][1]}.")
+
+    def begin_camera_motion_anchor_drag(self, index: int) -> None:
+        ctrl = self.tracking_controller
+        if ctrl.camera_anchor is not None:
+            ctrl.pause()
+            self._camera_track_drag = None
+            return
+        frame = int(self.current_frame)
+        idx = max(0, min(int(index), int(self.camera_anchor_count) - 1))
+        points = (
+            self.camera_point_slots(self.camera_motion_keyframes.get(frame))
+            if frame in self.camera_motion_keyframes
+            else (self.interpolated_camera_anchor_slots(frame) or [])
+        )
+        while len(points) <= idx:
+            points.append(None)
+        self._camera_anchor_drag_state = {
+            "frame": frame,
+            "index": idx,
+            "old_point": points[idx],
+            "changed": False,
+            "undo_pushed": False,
+        }
+
+    def refresh_camera_anchor_drag_preview(self) -> None:
+        self._camera_anchor_preview_pending = False
+        if self._camera_anchor_drag_state is None:
+            return
+        # Only the current-frame Camera transform/marker is rebuilt. The
+        # complete table, timeline and expanded-canvas bounds wait for commit.
+        self.show_frame(int(self.current_frame), update_panels=False)
+
+    def finish_camera_motion_anchor_drag(
+        self, index: int, x: float, y: float
+    ) -> None:
+        ctrl = self.tracking_controller
+        if ctrl.camera_anchor is not None:
+            point = getattr(self, '_camera_track_drag', None)
+            if point is not None and int(index) == ctrl.camera_anchor:
+                ctrl.quick_correct(*point)
+            self._camera_track_drag = None
+            return
+        del x, y
+        state = self._camera_anchor_drag_state
+        self._camera_anchor_drag_state = None
+        if self.camera_anchor_preview_timer.isActive():
+            self.camera_anchor_preview_timer.stop()
+        if not state or not bool(state.get("changed")):
+            return
+        frame = int(state["frame"])
+        idx = int(state["index"])
+        if idx != int(index):
+            return
+        slots = self.camera_point_slots(self.camera_motion_keyframes.get(frame))
+        point = slots[idx] if idx < len(slots) else None
+        if point is None:
+            return
+        self.recompute_camera_motion_from_keyframes(
+            refresh=True,
+            table_frames={frame},
+        )
+        self.add_history_event(
+            "camera_anchor",
+            f"Move Anchor {idx + 1} to ({point[0]}, {point[1]})",
+            ids=f"Anchor {idx + 1}",
+            frames=str(frame),
+            kind="camera",
+        )
+        self.mark_camera_motion_modified("Camera anchor changed")
+        self.statusBar().showMessage(
+            f"Camera anchor {idx + 1} moved at frame {frame}: x={point[0]}, y={point[1]}."
+        )
+
+    def add_camera_motion_keyframe(self) -> None:
+        if hasattr(self, "camera_motion_enable_check") and not self.camera_motion_enable_check.isChecked():
+            return
+        frame = int(self.current_frame)
+        if frame in self.camera_motion_keyframes:
+            self.statusBar().showMessage(
+                f"Frame {frame} is already a camera keyframe.", 4000
+            )
+            return
+        self.push_camera_undo()
+        previous_frames = [int(k) for k in self.camera_motion_keyframes if int(k) < frame]
+        if previous_frames:
+            source_frame = max(previous_frames)
+            points = self.camera_point_slots(self.camera_motion_keyframes[source_frame])
+        elif self.camera_motion_keyframes:
+            source_frame = min(int(k) for k in self.camera_motion_keyframes)
+            points = self.camera_point_slots(self.camera_motion_keyframes[source_frame])
+        else:
+            source_frame = None
+            points = []
+        self.camera_motion_keyframes[frame] = list(points)
+        source_label = str(source_frame) if source_frame is not None else "empty"
+        self.add_history_event(
+            "camera_keyframe",
+            f"Add camera keyframe from {source_label}",
+            ids=", ".join(
+                f"Anchor {i + 1}" for i, point in enumerate(points)
+                if point is not None
+            ),
+            frames=str(frame),
+            kind="camera",
+        )
+        self.recompute_camera_motion_from_keyframes(refresh=True)
+        self.mark_camera_motion_modified("Camera keyframe added")
+        if source_frame is None:
+            self.statusBar().showMessage(
+                f"Added an empty camera keyframe at frame {frame}. Select Anchor 1 and click its position."
+            )
+        else:
+            self.statusBar().showMessage(f"Added camera keyframe at frame {frame} copied from frame {source_frame}.")
+
+    def move_camera_motion_anchor(self, index: int, x: float, y: float) -> None:
+        ctrl = self.tracking_controller
+        if ctrl.camera_anchor is not None:
+            if int(index) != ctrl.camera_anchor:
+                return
+            self._camera_track_drag = (x, y)
+            points = self.camera_point_slots(self.camera_motion_keyframes.get(self.current_frame))
+            while len(points) <= index: points.append(None)
+            points[index] = (int(round(x)), int(round(y)))
+            self.camera_motion_keyframes[self.current_frame] = points
+            self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
+            self.camera_anchor_preview_timer.start(16)
+            return
+        if self.selected_camera_anchor_index is None or int(index) != int(self.selected_camera_anchor_index):
+            return
+        state = self._camera_anchor_drag_state
+        if state is None:
+            self.begin_camera_motion_anchor_drag(int(index))
+            state = self._camera_anchor_drag_state
+        if state is None:
+            return
+        frame = int(state["frame"])
+        idx = max(0, min(int(index), int(self.camera_anchor_count) - 1))
+        points = (
+            self.camera_point_slots(self.camera_motion_keyframes.get(frame))
+            if frame in self.camera_motion_keyframes
+            else (self.interpolated_camera_anchor_slots(frame) or [])
+        )
+        while len(points) <= idx:
+            points.append(None)
+        new_point = (int(round(float(x))), int(round(float(y))))
+        if points[idx] == new_point:
+            return
+        if not bool(state.get("undo_pushed")):
+            self.push_camera_undo()
+            state["undo_pushed"] = True
+        points[idx] = new_point
+        self.camera_motion_keyframes[frame] = points
+        state["changed"] = True
+        self.active_camera_anchor_index = idx
+        self.invalidate_camera_motion_interpolator(invalidate_canvas=False)
+        if not self._camera_anchor_preview_pending:
+            self._camera_anchor_preview_pending = True
+            self.camera_anchor_preview_timer.start(16)
+
+    def clear_selected_camera_deltas(self) -> bool:
+        """Reset selected derived deltas to zero as one camera edit."""
+        if not hasattr(self, "camera_motion_table"):
+            return False
+        selected: set[tuple[int, int]] = set()
+        for item in self.camera_motion_table.selectedItems():
+            data = item.data(Qt.ItemDataRole.UserRole)
+            if not isinstance(data, dict) or str(data.get("kind") or "") != "delta":
+                continue
+            frame = safe_int(data.get("frame"), None)
+            anchor = safe_int(data.get("anchor"), None)
+            if frame is not None and anchor is not None:
+                selected.add((int(frame), int(anchor)))
+        if not selected:
+            return False
+        frames = sorted(int(frame) for frame in self.camera_motion_keyframes)
+        changes: list[tuple[int, int]] = []
+        new_keyframes = copy.deepcopy(self.camera_motion_keyframes)
+        for frame, anchor in sorted(selected):
+            try:
+                frame_pos = frames.index(int(frame))
+            except ValueError:
+                continue
+            if frame_pos <= 0:
+                continue
+            current = self.camera_point_slots(new_keyframes.get(int(frame)))
+            previous = self.camera_point_slots(
+                new_keyframes.get(int(frames[frame_pos - 1]))
+            )
+            if anchor >= len(current) or anchor >= len(previous):
+                continue
+            if current[anchor] is None or previous[anchor] is None:
+                continue
+            if current[anchor] == previous[anchor]:
+                continue
+            current[anchor] = previous[anchor]
+            new_keyframes[int(frame)] = current
+            changes.append((int(frame), int(anchor)))
+        if not changes:
+            self.statusBar().showMessage("Selected camera deltas are already zero or unavailable.")
+            return True
+        self.push_camera_undo()
+        self.camera_motion_keyframes = new_keyframes
+        changed_frames = sorted({frame for frame, _anchor in changes})
+        changed_anchors = sorted({anchor for _frame, anchor in changes})
+        self.add_history_event(
+            "camera_delta",
+            f"Clear {len(changes)} selected camera delta(s)",
+            ids=", ".join(f"Anchor {anchor + 1}" for anchor in changed_anchors),
+            frames=ranges_to_text(contiguous_ranges(changed_frames)),
+            kind="camera",
+        )
+        self.recompute_camera_motion_from_keyframes(refresh=True)
+        self.mark_camera_motion_modified("Camera deltas cleared")
+        self.statusBar().showMessage(f"Cleared {len(changes)} selected camera delta(s).")
+        return True
+
+    def delete_camera_table_selection(self) -> bool:
+        """Apply Camera Delete semantics to the current table selection."""
+        if not hasattr(self, "camera_motion_table"):
+            return False
+        table = self.camera_motion_table
+        selected_items = list(table.selectedItems())
+        full_columns: set[int] = set()
+        for selected_range in table.selectedRanges():
+            if (
+                selected_range.topRow() == 0
+                and selected_range.bottomRow() == max(0, table.rowCount() - 1)
+            ):
+                full_columns.update(
+                    range(selected_range.leftColumn(), selected_range.rightColumn() + 1)
+                )
+        key_frames: set[int] = set()
+        for item in selected_items:
+            data = item.data(Qt.ItemDataRole.UserRole)
+            if not isinstance(data, dict):
+                continue
+            if item.column() in full_columns or str(data.get("kind") or "") == "frame":
+                frame = safe_int(data.get("frame"), None)
+                if frame is not None:
+                    key_frames.add(int(frame))
+        if key_frames:
+            existing = sorted(
+                frame for frame in key_frames if frame in self.camera_motion_keyframes
+            )
+            if not existing:
+                return False
+            self.push_camera_undo()
+            for frame in existing:
+                self.camera_motion_keyframes.pop(int(frame), None)
+            self.add_history_event(
+                "camera_keyframe",
+                f"Delete {len(existing)} camera keyframe(s)",
+                frames=ranges_to_text(contiguous_ranges(existing)),
+                kind="camera",
+            )
+            self.recompute_camera_motion_from_keyframes(refresh=True)
+            self.mark_camera_motion_modified("Camera keyframe deleted")
+            self.statusBar().showMessage(
+                f"Deleted {len(existing)} camera keyframe(s)."
+            )
+            return True
+
+        selected_kinds = {
+            str(data.get("kind") or "")
+            for item in selected_items
+            if isinstance((data := item.data(Qt.ItemDataRole.UserRole)), dict)
+        }
+        if selected_kinds and selected_kinds <= {"delta"}:
+            return self.clear_selected_camera_deltas()
+
+        anchors: set[tuple[int, int]] = set()
+        for item in selected_items:
+            data = item.data(Qt.ItemDataRole.UserRole)
+            if not isinstance(data, dict) or str(data.get("kind") or "") != "anchor":
+                continue
+            frame = safe_int(data.get("frame"), None)
+            anchor = safe_int(data.get("anchor"), None)
+            if frame is not None and anchor is not None:
+                anchors.add((int(frame), int(anchor)))
+        if anchors:
+            new_keyframes = copy.deepcopy(self.camera_motion_keyframes)
+            cleared: list[tuple[int, int]] = []
+            deleted_frames: set[int] = set()
+            for frame, anchor in sorted(anchors):
+                if frame not in new_keyframes:
+                    continue
+                slots = self.camera_point_slots(new_keyframes.get(frame))
+                if anchor >= len(slots) or slots[anchor] is None:
+                    continue
+                slots[anchor] = None
+                if any(point is not None for point in slots):
+                    new_keyframes[frame] = slots
+                else:
+                    new_keyframes.pop(frame, None)
+                    deleted_frames.add(frame)
+                cleared.append((frame, anchor))
+            if not cleared:
+                self.statusBar().showMessage("Selected camera anchors are already empty.")
+                return True
+            self.push_camera_undo()
+            self.camera_motion_keyframes = new_keyframes
+            self.add_history_event(
+                "camera_anchor",
+                f"Clear {len(cleared)} camera anchor value(s)",
+                ids=", ".join(
+                    f"Anchor {anchor + 1}"
+                    for anchor in sorted({anchor for _frame, anchor in cleared})
+                ),
+                frames=ranges_to_text(
+                    contiguous_ranges(sorted({frame for frame, _anchor in cleared}))
+                ),
+                kind="camera",
+            )
+            self.recompute_camera_motion_from_keyframes(refresh=True)
+            self.mark_camera_motion_modified("Camera anchor cleared")
+            suffix = (
+                f"; deleted {len(deleted_frames)} now-empty keyframe(s)"
+                if deleted_frames
+                else ""
+            )
+            self.statusBar().showMessage(
+                f"Cleared {len(cleared)} camera anchor value(s){suffix}."
+            )
+            return True
+
+        frame = int(self.current_frame)
+        if frame in self.camera_motion_keyframes:
+            self.clear_camera_motion_current_frame()
+            return True
+        return False
+
+    def clear_camera_motion_current_frame(self) -> None:
+        if hasattr(self, "camera_motion_enable_check") and not self.camera_motion_enable_check.isChecked():
+            return
+        frame = int(self.current_frame)
+        if frame in self.camera_motion_keyframes:
+            self.push_camera_undo()
+            del self.camera_motion_keyframes[frame]
+            self.add_history_event("camera_keyframe", "Delete camera keyframe", frames=str(frame), kind="camera")
+            self.recompute_camera_motion_from_keyframes(refresh=True)
+            self.mark_camera_motion_modified("Camera keyframe deleted")
+            self.statusBar().showMessage(f"Cleared camera-motion keyframe at frame {frame}.")
+
+    def clear_camera_motion_all(self) -> None:
+        if self.camera_motion_keyframes or self.camera_motion_by_frame:
+            self.push_camera_undo()
+            old_frames = sorted(int(value) for value in self.camera_motion_keyframes)
+            self.add_history_event("camera_clear", "Clear all camera keyframes", ids=", ".join(f"Anchor {i + 1}" for i in range(int(self.camera_anchor_count))), frames=ranges_to_text(contiguous_ranges(old_frames)), kind="camera")
+        self.camera_motion_keyframes = {}
+        self.camera_motion_by_frame = {}
+        self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
+        self.remove_camera_motion_columns_from_session()
+        self.mark_camera_motion_modified("Camera motion cleared")
+        self.sync_camera_motion_controls()
+        self.update_camera_motion_table()
+        self.update_slider_marks()
+        self.refresh_display()
+        self.statusBar().showMessage("Cleared camera-motion keyframes and preview vectors.")
+
+    def recompute_camera_motion_from_keyframes(
+        self,
+        *,
+        refresh: bool = False,
+        table_frames: set[int] | None = None,
+    ) -> None:
+        self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
+        if not self.camera_motion_keyframes:
+            self.update_camera_motion_table()
+            self.update_camera_keyframe_marks()
+            if refresh:
+                self.refresh_display()
+            return
+        reference = self.camera_reference_points()
+        if reference is None:
+            self.camera_motion_by_frame = {}
+            self.update_camera_motion_table()
+            self.update_camera_keyframe_marks()
+            if refresh:
+                self.refresh_display()
+            return
+        self.compile_camera_motion_interpolator()
+        # Prime only the visible frame. Other frames are evaluated lazily.
+        self.camera_motion_for_frame(int(self.current_frame))
+        if table_frames:
+            self.update_camera_motion_table_columns(table_frames)
+        else:
+            self.update_camera_motion_table()
+        self.update_camera_keyframe_marks()
+        if refresh:
+            self.refresh_display()
+
+    def camera_motion_for_frame(self, frame_id: int) -> dict[str, Any]:
+        frame_id = int(frame_id)
+        motion = dict(self.camera_motion_by_frame.get(frame_id, {}))
+        if not motion and self.camera_motion_keyframes:
+            points = self.interpolated_camera_anchors(frame_id)
+            reference = self.camera_reference_points()
+            if points is not None and reference is not None:
+                motion = self.camera_motion_for_points(points, reference, points)
+                motion.update(self.camera_hud_for_frame(int(frame_id)))
+                self.camera_motion_by_frame[int(frame_id)] = dict(motion)
+        if not motion:
+            return {"active": False, "dx": 0, "dy": 0, "scale": self.camera_motion_hud_scale()}
+        dx = safe_float(motion.get("dx"), 0.0)
+        dy = safe_float(motion.get("dy"), 0.0)
+        if not math.isfinite(dx):
+            dx = 0.0
+        if not math.isfinite(dy):
+            dy = 0.0
+        is_active = bool(motion.get("active", False)) and math.hypot(dx, dy) >= float(self.camera_motion_threshold())
+        motion["active"] = is_active
+        motion["dx"] = int(round(dx)) if is_active else 0
+        motion["dy"] = int(round(dy)) if is_active else 0
+        motion["scale"] = self.camera_motion_hud_scale()
+        keyframes = sorted(int(frame) for frame in self.camera_motion_keyframes)
+        if keyframes:
+            position = bisect_right(keyframes, frame_id)
+            if frame_id < keyframes[0]:
+                motion["keyframe_label"] = "Before Key 1"
+            elif frame_id > keyframes[-1]:
+                motion["keyframe_label"] = f"After Key {len(keyframes)}"
+            elif frame_id in keyframes:
+                motion["keyframe_label"] = f"Key {keyframes.index(frame_id) + 1}"
+            else:
+                motion["keyframe_label"] = f"Key {position} - {position + 1}"
+        return motion
+
+    def camera_expanded_canvas_enabled(self) -> bool:
+        return bool(
+            hasattr(self, "camera_canvas_expand_check")
+            and self.camera_canvas_expand_check.isChecked()
+            and hasattr(self, "camera_motion_enable_check")
+            and self.camera_motion_enable_check.isChecked()
+            and (self.camera_motion_keyframes or self.camera_motion_by_frame)
+        )
+
+    def camera_motion_matrix_for_frame(self, frame_id: int) -> np.ndarray:
+        motion = self.camera_motion_for_frame(int(frame_id))
+        raw_h = motion.get("homography")
+        if raw_h is not None:
+            try:
+                matrix = np.asarray(raw_h, dtype=float).reshape(3, 3)
+                if np.isfinite(matrix).all() and abs(float(matrix[2, 2])) > 1.0e-9:
+                    return matrix / float(matrix[2, 2])
+            except Exception:
+                pass
+        if not bool(motion.get("active", False)):
+            return np.eye(3, dtype=float)
+        dx = safe_float(motion.get("dx"), 0.0)
+        dy = safe_float(motion.get("dy"), 0.0)
+        return np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)], [0.0, 0.0, 1.0]], dtype=float)
+
+    def camera_canvas_signature(self) -> tuple[Any, ...]:
+        keyframes = tuple(
+            (
+                int(frame),
+                tuple(
+                    None if point is None else (int(point[0]), int(point[1]))
+                    for point in self.camera_point_slots(points)
+                ),
+            )
+            for frame, points in sorted(self.camera_motion_keyframes.items())
+        )
+        motion_preview_values = []
+        motion_source = {} if self.camera_motion_keyframes else self.camera_motion_by_frame
+        for frame, data in sorted(motion_source.items())[:20]:
+            dx = safe_float(data.get("dx"), 0.0)
+            dy = safe_float(data.get("dy"), 0.0)
+            if not math.isfinite(dx):
+                dx = 0.0
+            if not math.isfinite(dy):
+                dy = 0.0
+            motion_preview_values.append((int(frame), int(round(dx)), int(round(dy)), int(bool(data.get("active", False)))))
+        motion_preview = tuple(motion_preview_values)
+        return (
+            int(self.session.max_frame or 0),
+            int(self.session.width or 0),
+            int(self.session.height or 0),
+            int(self.camera_motion_threshold()),
+            keyframes,
+            len(motion_source),
+            motion_preview,
+        )
+
+    def camera_canvas_geometry(self) -> dict[str, Any] | None:
+        if not self.camera_expanded_canvas_enabled():
+            return None
+        width = max(1, int(self.session.width or 1))
+        height = max(1, int(self.session.height or 1))
+        max_frame = max(1, int(self.session.max_frame or 1))
+        signature = self.camera_canvas_signature()
+        cached = getattr(self, "_camera_canvas_cache", None)
+        if cached and cached.get("signature") == signature:
+            return cached
+        corners = np.array([[0.0, 0.0, 1.0], [width, 0.0, 1.0], [width, height, 1.0], [0.0, height, 1.0]], dtype=float).T
+        inv_by_frame: dict[int, np.ndarray] = {}
+        min_x = 0.0
+        min_y = 0.0
+        max_x = float(width)
+        max_y = float(height)
+        for frame in range(1, max_frame + 1):
+            matrix = self.camera_motion_matrix_for_frame(frame)
+            try:
+                inv = np.linalg.inv(matrix)
+            except Exception:
+                inv = np.eye(3, dtype=float)
+            warped = inv @ corners
+            denom = warped[2, :]
+            valid = np.abs(denom) > 1.0e-9
+            if valid.any():
+                xs = warped[0, valid] / denom[valid]
+                ys = warped[1, valid] / denom[valid]
+                min_x = min(min_x, float(np.min(xs)))
+                min_y = min(min_y, float(np.min(ys)))
+                max_x = max(max_x, float(np.max(xs)))
+                max_y = max(max_y, float(np.max(ys)))
+            inv_by_frame[frame] = inv
+        pad = 4
+        min_x = math.floor(min_x) - pad
+        min_y = math.floor(min_y) - pad
+        max_x = math.ceil(max_x) + pad
+        max_y = math.ceil(max_y) + pad
+        canvas_w = max(width, int(max_x - min_x))
+        canvas_h = max(height, int(max_y - min_y))
+        offset = np.array([[1.0, 0.0, -float(min_x)], [0.0, 1.0, -float(min_y)], [0.0, 0.0, 1.0]], dtype=float)
+        matrices = {frame: offset @ inv for frame, inv in inv_by_frame.items()}
+        result = {
+            "signature": signature,
+            "width": int(canvas_w),
+            "height": int(canvas_h),
+            "offset": (float(-min_x), float(-min_y)),
+            "matrices": matrices,
+        }
+        self._camera_canvas_cache = result
+        return result
+
+    def camera_canvas_transform_point(self, matrix: np.ndarray, x: Any, y: Any) -> tuple[float, float] | None:
+        xf = safe_float(x, math.nan)
+        yf = safe_float(y, math.nan)
+        if not math.isfinite(xf) or not math.isfinite(yf):
+            return None
+        vec = matrix @ np.array([xf, yf, 1.0], dtype=float)
+        if abs(float(vec[2])) <= 1.0e-9:
+            return None
+        return float(vec[0] / vec[2]), float(vec[1] / vec[2])
+
+    def camera_canvas_transform_box(self, item: dict[str, Any], matrix: np.ndarray) -> dict[str, Any]:
+        out = dict(item)
+        x = safe_float(out.get("x"), math.nan)
+        y = safe_float(out.get("y"), math.nan)
+        w = safe_float(out.get("w"), math.nan)
+        h = safe_float(out.get("h"), math.nan)
+        if math.isfinite(x) and math.isfinite(y) and math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0:
+            points = [
+                self.camera_canvas_transform_point(matrix, x - w / 2.0, y - h / 2.0),
+                self.camera_canvas_transform_point(matrix, x + w / 2.0, y - h / 2.0),
+                self.camera_canvas_transform_point(matrix, x + w / 2.0, y + h / 2.0),
+                self.camera_canvas_transform_point(matrix, x - w / 2.0, y + h / 2.0),
+            ]
+            valid = [p for p in points if p is not None]
+            if valid:
+                xs = [p[0] for p in valid]
+                ys = [p[1] for p in valid]
+                out["x"] = (min(xs) + max(xs)) / 2.0
+                out["y"] = (min(ys) + max(ys)) / 2.0
+                out["w"] = max(xs) - min(xs)
+                out["h"] = max(ys) - min(ys)
+                return out
+        point = self.camera_canvas_transform_point(matrix, x, y)
+        if point is not None:
+            out["x"], out["y"] = point
+        return out
+
+    def camera_hive_uses_canvas_coordinates(self) -> bool:
+        return bool(
+            hasattr(self, "camera_motion_enable_check")
+            and self.camera_motion_enable_check.isChecked()
+            and self.camera_expanded_canvas_enabled()
+            and (self.camera_motion_keyframes or self.camera_motion_by_frame)
+        )
+
+    def camera_canvas_matrix_for_frame(self, frame_id: int | None = None) -> np.ndarray | None:
+        info = self.camera_canvas_geometry()
+        if info is None:
+            return None
+        frame = int(frame_id if frame_id is not None else self.current_frame)
+        return np.asarray(info["matrices"].get(int(frame), np.eye(3, dtype=float)), dtype=float)
+
+    def source_point_to_camera_canvas(self, x: float, y: float, frame_id: int | None = None) -> tuple[float, float] | None:
+        matrix = self.camera_canvas_matrix_for_frame(frame_id)
+        if matrix is None:
+            return None
+        return self.camera_canvas_transform_point(matrix, float(x), float(y))
+
+    def camera_canvas_point_to_source(self, x: float, y: float, frame_id: int | None = None) -> tuple[float, float] | None:
+        matrix = self.camera_canvas_matrix_for_frame(frame_id)
+        if matrix is None:
+            return None
+        try:
+            inverse = np.linalg.inv(matrix)
+        except Exception:
+            return None
+        return self.camera_canvas_transform_point(inverse, float(x), float(y))
+
+    def transform_overlay_to_camera_canvas(
+        self,
+        frame: np.ndarray | None,
+        frame_id: int,
+        overlay_items: list[dict[str, Any]],
+        trails: list[dict[str, Any]],
+        manual_points: list[dict[str, Any]],
+        camera_marker: Any,
+        *,
+        warp_frame: bool = True,
+    ) -> tuple[np.ndarray | None, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], Any, dict[str, Any], tuple[float, float] | None, tuple[float, float] | None, np.ndarray | None]:
+        info = self.camera_canvas_geometry()
+        if info is None:
+            return frame, overlay_items, trails, manual_points, camera_marker, self.session.video_info(), self.canvas.hive_point, self.canvas.axis_origin_point, None
+        matrix = np.asarray(info["matrices"].get(int(frame_id), np.eye(3, dtype=float)), dtype=float)
+        canvas_size = (int(info["width"]), int(info["height"]))
+        out_frame = frame
+        if frame is not None and warp_frame:
+            out_frame = self.warp_camera_canvas_frame(frame, matrix, canvas_size)
+        mapped_items = [self.camera_canvas_transform_box(item, matrix) for item in overlay_items]
+        mapped_trails: list[dict[str, Any]] = []
+        for trail in trails:
+            mapped = dict(trail)
+            mapped_points = []
+            for x, y in trail.get("points", []):
+                point = self.camera_canvas_transform_point(matrix, x, y)
+                if point is not None:
+                    mapped_points.append(point)
+            mapped["points"] = mapped_points
+            mapped_trails.append(mapped)
+        mapped_manual: list[dict[str, Any]] = []
+        for point_row in manual_points:
+            mapped = dict(point_row)
+            point = self.camera_canvas_transform_point(matrix, mapped.get("x"), mapped.get("y"))
+            if point is not None:
+                mapped["x"], mapped["y"] = point
+            mapped_manual.append(mapped)
+        def map_marker(marker: Any) -> Any:
+            if isinstance(marker, list):
+                return [map_marker(item) for item in marker]
+            if not isinstance(marker, dict):
+                return marker
+            mapped = dict(marker)
+            point = self.camera_canvas_transform_point(matrix, mapped.get("x"), mapped.get("y"))
+            if point is not None:
+                mapped["x"], mapped["y"] = point
+            return mapped
+        mapped_marker = map_marker(camera_marker)
+        video_info = self.session.video_info()
+        video_info["width"] = int(info["width"])
+        video_info["height"] = int(info["height"])
+        hive_point = None
+        if self.canvas.hive_point is not None:
+            if self.camera_hive_uses_canvas_coordinates():
+                hive_point = self.canvas.hive_point
+            else:
+                hive_point = self.camera_canvas_transform_point(matrix, self.canvas.hive_point[0], self.canvas.hive_point[1])
+        axis_point = None
+        if self.canvas.axis_origin_point is not None:
+            if self.camera_hive_uses_canvas_coordinates():
+                axis_point = self.canvas.axis_origin_point
+            else:
+                axis_point = self.camera_canvas_transform_point(matrix, self.canvas.axis_origin_point[0], self.canvas.axis_origin_point[1])
+        video_info["source_width"] = int(self.session.width or 1)
+        video_info["source_height"] = int(self.session.height or 1)
+        return out_frame, mapped_items, mapped_trails, mapped_manual, mapped_marker, video_info, hive_point, axis_point, matrix
+
+    def camera_marker_for_frame(self, frame_id: int) -> list[dict[str, Any]]:
+        if int(frame_id) in self.camera_motion_keyframes:
+            slots = self.camera_point_slots(
+                self.camera_motion_keyframes[int(frame_id)]
+            )
+        else:
+            slots = self.interpolated_camera_anchor_slots(int(frame_id)) or []
+        if not any(point is not None for point in slots):
+            return []
+        colors = self.camera_anchor_colors()
+        markers = []
+        for idx, point in enumerate(slots):
+            if point is None:
+                continue
+            x, y = point
+            markers.append({
+                "x": int(x),
+                "y": int(y),
+                "index": idx,
+                "label": f"Cam anchor {idx + 1}" if int(self.camera_anchor_count) > 1 else "Cam anchor",
+                "color": colors[idx % len(colors)],
+            })
+        return markers
+
+    def update_camera_motion_table(self) -> None:
+        if not hasattr(self, "camera_motion_table"):
+            return
+        self._updating_camera_motion_table = True
+        try:
+            frames = sorted(int(k) for k in self.camera_motion_keyframes)
+            row_labels = ["frame"]
+            for idx in range(int(self.camera_anchor_count)):
+                row_labels.extend([f"anchor {idx + 1}", f"delta {idx + 1}"])
+            self.camera_motion_table.clear()
+            self.camera_motion_table.setRowCount(len(row_labels))
+            self.camera_motion_table.setColumnCount(len(frames))
+            self.camera_motion_table.setVerticalHeaderLabels(row_labels)
+            self.camera_motion_table.setHorizontalHeaderLabels([f"Key {idx + 1}" for idx, _frame in enumerate(frames)])
+            for col_idx, frame in enumerate(frames):
+                points = self.camera_point_slots(self.camera_motion_keyframes[frame])
+                previous_points = (
+                    self.camera_point_slots(self.camera_motion_keyframes[frames[col_idx - 1]])
+                    if col_idx > 0
+                    else []
+                )
+                item = QTableWidgetItem(str(int(frame)))
+                item.setData(Qt.ItemDataRole.UserRole, {"frame": int(frame), "kind": "frame", "anchor": None})
+                apply_table_item_alignment(item, "frame")
+                self.camera_motion_table.setItem(0, col_idx, item)
+                for anchor_idx in range(int(self.camera_anchor_count)):
+                    row_anchor = 1 + anchor_idx * 2
+                    row_delta = row_anchor + 1
+                    has_point = anchor_idx < len(points) and points[anchor_idx] is not None
+                    if has_point:
+                        x, y = points[anchor_idx]
+                        anchor_text = f"{int(x)}, {int(y)}"
+                    else:
+                        anchor_text = ""
+                    anchor_item = QTableWidgetItem(anchor_text)
+                    anchor_item.setData(Qt.ItemDataRole.UserRole, {"frame": int(frame), "kind": "anchor", "anchor": int(anchor_idx)})
+                    apply_table_item_alignment(anchor_item, f"anchor {anchor_idx + 1}")
+                    anchor_item.setBackground(QColor(232, 232, 232))
+                    self.camera_motion_table.setItem(row_anchor, col_idx, anchor_item)
+                    if (
+                        has_point
+                        and previous_points
+                        and anchor_idx < len(previous_points)
+                        and previous_points[anchor_idx] is not None
+                    ):
+                        dx = int(x - previous_points[anchor_idx][0])
+                        dy = int(y - previous_points[anchor_idx][1])
+                        delta_text = f"{dx}, {dy}"
+                    elif has_point and col_idx == 0:
+                        delta_text = "0, 0"
+                    else:
+                        delta_text = ""
+                    delta_item = QTableWidgetItem(delta_text)
+                    delta_item.setData(Qt.ItemDataRole.UserRole, {"frame": int(frame), "kind": "delta", "anchor": int(anchor_idx)})
+                    apply_table_item_alignment(delta_item, f"delta {anchor_idx + 1}")
+                    self.camera_motion_table.setItem(row_delta, col_idx, delta_item)
+            self.camera_motion_table.resizeColumnsToContents()
+            restore_callback = getattr(self.camera_motion_table, "_review_restore_widths_callback", None)
+            if callable(restore_callback):
+                QTimer.singleShot(0, restore_callback)
+        finally:
+            self._updating_camera_motion_table = False
+        self.sync_camera_motion_table_current_key(center=self.camera_page_active())
+        if hasattr(self, "camera_motion_status_label"):
+            if frames:
+                model_labels = {
+                    "translation": "translation",
+                    "similarity": "similarity",
+                    "affine": "affine",
+                    "perspective": "perspective homography",
+                }
+                model = model_labels.get(self.camera_motion_model_name(), self.camera_motion_model_name())
+                self.camera_motion_status_label.setText(f"{len(frames)} keyframe(s), {int(self.camera_anchor_count)} anchor(s); {model} vectors are interpolated from frame {frames[0]}.")
+            elif self.camera_motion_by_frame:
+                self.camera_motion_status_label.setText(f"{len(self.camera_motion_by_frame)} frame motion vector(s) loaded/estimated; no anchor keyframes.")
+            else:
+                self.camera_motion_status_label.setText("No camera motion keyframes")
+
+    def update_camera_motion_table_columns(self, changed_frames: set[int]) -> None:
+        """Refresh only changed Key Frame columns and their dependent deltas."""
+        if not hasattr(self, "camera_motion_table"):
+            return
+        table = self.camera_motion_table
+        frames = sorted(int(frame) for frame in self.camera_motion_keyframes)
+        expected_rows = 1 + int(self.camera_anchor_count) * 2
+        if table.columnCount() != len(frames) or table.rowCount() != expected_rows:
+            self.update_camera_motion_table()
+            return
+        table_frames = [
+            safe_int(table.item(0, col).text(), None)
+            if table.item(0, col) is not None
+            else None
+            for col in range(table.columnCount())
+        ]
+        if table_frames != frames:
+            self.update_camera_motion_table()
+            return
+        columns: set[int] = set()
+        for frame in changed_frames:
+            if int(frame) not in frames:
+                self.update_camera_motion_table()
+                return
+            col = frames.index(int(frame))
+            columns.add(col)
+            if col + 1 < len(frames):
+                columns.add(col + 1)
+        self._updating_camera_motion_table = True
+        signals_were_blocked = table.blockSignals(True)
+        try:
+            for col in sorted(columns):
+                frame = int(frames[col])
+                points = self.camera_point_slots(self.camera_motion_keyframes[frame])
+                previous_points = (
+                    self.camera_point_slots(self.camera_motion_keyframes[frames[col - 1]])
+                    if col > 0
+                    else []
+                )
+                for anchor_idx in range(int(self.camera_anchor_count)):
+                    row_anchor = 1 + anchor_idx * 2
+                    row_delta = row_anchor + 1
+                    has_point = (
+                        anchor_idx < len(points) and points[anchor_idx] is not None
+                    )
+                    anchor_item = table.item(row_anchor, col)
+                    if anchor_item is None:
+                        anchor_item = QTableWidgetItem()
+                        table.setItem(row_anchor, col, anchor_item)
+                    if has_point:
+                        x, y = points[anchor_idx]
+                        anchor_item.setText(f"{int(x)}, {int(y)}")
+                    else:
+                        anchor_item.setText("")
+                    anchor_item.setData(
+                        Qt.ItemDataRole.UserRole,
+                        {"frame": frame, "kind": "anchor", "anchor": anchor_idx},
+                    )
+                    anchor_item.setBackground(QColor(232, 232, 232))
+                    delta_item = table.item(row_delta, col)
+                    if delta_item is None:
+                        delta_item = QTableWidgetItem()
+                        table.setItem(row_delta, col, delta_item)
+                    if (
+                        has_point
+                        and previous_points
+                        and anchor_idx < len(previous_points)
+                        and previous_points[anchor_idx] is not None
+                    ):
+                        dx = int(x - previous_points[anchor_idx][0])
+                        dy = int(y - previous_points[anchor_idx][1])
+                        delta_item.setText(f"{dx}, {dy}")
+                    elif has_point and col == 0:
+                        delta_item.setText("0, 0")
+                    else:
+                        delta_item.setText("")
+                    delta_item.setData(
+                        Qt.ItemDataRole.UserRole,
+                        {"frame": frame, "kind": "delta", "anchor": anchor_idx},
+                    )
+        finally:
+            table.blockSignals(signals_were_blocked)
+            self._updating_camera_motion_table = False
+        self.sync_camera_motion_table_current_key(center=False)
+
+    def camera_motion_table_clicked(self, row: int, col: int) -> None:
+        item = self.camera_motion_table.item(row, col) if hasattr(self, "camera_motion_table") else None
+        data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        if isinstance(data, dict):
+            focus_item = self.camera_motion_table.item(0, int(col)) or item
+            if focus_item is not None:
+                self.camera_motion_table.scrollToItem(
+                    focus_item,
+                    QAbstractItemView.ScrollHint.PositionAtCenter,
+                )
+            frame = safe_int(data.get("frame"), None)
+            if frame is not None:
+                self.sync_video_to_frame(int(frame), update_panels=True)
+
+    def camera_page_active(self) -> bool:
+        return bool(
+            hasattr(self, "command_mode_tabs")
+            and hasattr(self, "camera_tab_widget")
+            and self.command_mode_tabs.currentWidget() is self.camera_tab_widget
+        )
+
+    def sync_camera_motion_table_current_key(self, *, center: bool = False) -> None:
+        if not hasattr(self, "camera_motion_table"):
+            return
+        table = self.camera_motion_table
+        frames = sorted(int(k) for k in self.camera_motion_keyframes)
+        current_col = frames.index(int(self.current_frame)) if int(self.current_frame) in frames else -1
+        signals_were_blocked = table.blockSignals(True)
+        try:
+            for col in range(table.columnCount()):
+                bold = col == current_col
+                for row in range(table.rowCount()):
+                    item = table.item(row, col)
+                    if item is None:
+                        continue
+                    font = item.font()
+                    if font.bold() != bold:
+                        font.setBold(bold)
+                        item.setFont(font)
+        finally:
+            table.blockSignals(signals_were_blocked)
+        if center and current_col >= 0:
+            item = table.item(0, current_col)
+            if item is not None:
+                table.scrollToItem(
+                    item,
+                    QAbstractItemView.ScrollHint.PositionAtCenter,
+                )
+
+    def camera_motion_table_header_clicked(self, col: int) -> None:
+        frames = sorted(int(k) for k in self.camera_motion_keyframes)
+        if 0 <= int(col) < len(frames):
+            self.camera_motion_table.selectColumn(int(col))
+            item = self.camera_motion_table.item(0, int(col))
+            if item is not None:
+                self.camera_motion_table.scrollToItem(
+                    item,
+                    QAbstractItemView.ScrollHint.PositionAtCenter,
+                )
+            self.sync_video_to_frame(int(frames[int(col)]), update_panels=True)
+
+    def camera_motion_table_item_changed(self, item: QTableWidgetItem) -> None:
+        if getattr(self, "_updating_camera_motion_table", False):
+            return
+        data = item.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(data, dict):
+            return
+        old_frame = safe_int(data.get("frame"), None)
+        if old_frame is None or old_frame not in self.camera_motion_keyframes:
+            self.update_camera_motion_table()
+            return
+        self.push_camera_undo()
+        kind = str(data.get("kind") or "")
+        anchor_idx = safe_int(data.get("anchor"), 0) or 0
+        self.add_history_event("camera_table", f"Edit camera table {kind}", ids=(f"Anchor {anchor_idx + 1}" if kind != "frame" else ""), frames=str(old_frame), kind="camera")
+        points = self.camera_point_slots(self.camera_motion_keyframes.get(old_frame))
+        if kind == "frame":
+            new_frame = safe_int(item.text(), None)
+            if new_frame is None or new_frame < 1:
+                self.update_camera_motion_table()
+                return
+            if new_frame != old_frame:
+                self.camera_motion_keyframes.pop(old_frame, None)
+                self.camera_motion_keyframes[int(new_frame)] = points
+        elif kind in {"anchor", "delta"}:
+            pair = self.parse_camera_pair(item.text())
+            if pair is None:
+                self.update_camera_motion_table()
+                return
+            if kind == "delta":
+                frames = sorted(int(k) for k in self.camera_motion_keyframes)
+                try:
+                    frame_pos = frames.index(int(old_frame))
+                except ValueError:
+                    frame_pos = -1
+                if frame_pos > 0:
+                    base_points = self.camera_point_slots(self.camera_motion_keyframes.get(frames[frame_pos - 1]))
+                else:
+                    base_points = points
+                if (
+                    not base_points
+                    or anchor_idx >= len(base_points)
+                    or base_points[anchor_idx] is None
+                ):
+                    self.update_camera_motion_table()
+                    return
+                pair = (int(base_points[anchor_idx][0] + pair[0]), int(base_points[anchor_idx][1] + pair[1]))
+            while len(points) <= anchor_idx:
+                points.append(None)
+            if kind == "anchor" or points[anchor_idx] is not None:
+                points[anchor_idx] = (int(pair[0]), int(pair[1]))
+                self.camera_motion_keyframes[old_frame] = points
+            else:
+                self.update_camera_motion_table()
+                return
+        self.recompute_camera_motion_from_keyframes(refresh=True)
+        self.mark_camera_motion_modified("Camera table changed")
+
+    def auto_prefill_camera_motion_from_video(self) -> None:
+        if hasattr(self, "camera_motion_enable_check") and not self.camera_motion_enable_check.isChecked():
+            QMessageBox.information(self, "Camera disabled", "Enable camera compensation before estimating motion.")
+            return
+        if self.session.video_path is None:
+            QMessageBox.information(self, "No video", "Open a video before estimating camera motion.")
+            return
+        cap = OrdinalVideoCapture(str(self.session.video_path))
+        if not cap.isOpened():
+            QMessageBox.warning(self, "Video open failed", f"Could not open:\n{self.session.video_path}")
+            return
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or self.session.max_frame or 1)
+        progress = QProgressDialog("Estimating translational camera motion...", "Cancel", 0, max(1, total), self)
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(200)
+        threshold = max(1, self.camera_motion_threshold())
+        self.begin_loading("Estimating camera motion...")
+        prev_gray = None
+        cumulative_dx = 0.0
+        cumulative_dy = 0.0
+        last_key_dx = 0.0
+        last_key_dy = 0.0
+        base_points: list[tuple[int, int]] | None = None
+        keyframes: dict[int, list[tuple[int, int]]] = {}
+        try:
+            frame_id = 0
+            while True:
+                ok, frame = cap.read()
+                if not ok:
+                    break
+                frame_id += 1
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                h, w = gray.shape[:2]
+                if base_points is None:
+                    base_points = self.default_camera_anchor_points()
+                    keyframes[1] = list(base_points)
+                target_w = 480
+                if w > target_w:
+                    target_h = max(1, int(round(h * target_w / w)))
+                    small = cv2.resize(gray, (target_w, target_h), interpolation=cv2.INTER_AREA)
+                    scale_x = w / float(target_w)
+                    scale_y = h / float(target_h)
+                else:
+                    small = gray
+                    scale_x = scale_y = 1.0
+                blur = cv2.GaussianBlur(small, (0, 0), 1.2)
+                if prev_gray is not None:
+                    shift_xy, _response = cv2.phaseCorrelate(np.float32(prev_gray), np.float32(blur))
+                    cumulative_dx += float(shift_xy[0] * scale_x)
+                    cumulative_dy += float(shift_xy[1] * scale_y)
+                    if math.hypot(cumulative_dx - last_key_dx, cumulative_dy - last_key_dy) >= threshold:
+                        shifted = [(int(round(x + cumulative_dx)), int(round(y + cumulative_dy))) for x, y in (base_points or self.default_camera_anchor_points())]
+                        keyframes[frame_id] = self.normalise_camera_points(shifted)
+                        last_key_dx = cumulative_dx
+                        last_key_dy = cumulative_dy
+                prev_gray = blur
+                if frame_id % 10 == 0:
+                    progress.setValue(min(frame_id, total))
+                    QApplication.processEvents()
+                    if progress.wasCanceled():
+                        break
+            if frame_id > 1 and base_points is not None and (frame_id not in keyframes) and math.hypot(cumulative_dx, cumulative_dy) >= threshold:
+                shifted = [(int(round(x + cumulative_dx)), int(round(y + cumulative_dy))) for x, y in base_points]
+                keyframes[frame_id] = self.normalise_camera_points(shifted)
+            progress.setValue(total)
+            if keyframes:
+                self.push_camera_undo()
+                self.add_history_event("camera_estimate", f"Estimate {len(keyframes)} camera keyframes", ids=", ".join(f"Anchor {i + 1}" for i in range(int(self.camera_anchor_count))), frames=ranges_to_text(contiguous_ranges(sorted(int(value) for value in keyframes))), kind="camera")
+            self.camera_motion_keyframes = keyframes
+            self.recompute_camera_motion_from_keyframes(refresh=True)
+            self.mark_camera_motion_modified("Estimated camera keyframes")
+            self.statusBar().showMessage(f"Estimated {len(keyframes)} camera keyframe(s). Save the CSV to persist them.")
+        finally:
+            cap.release()
+            self.end_loading()
+
+    @staticmethod
+    def camera_csv_column_names(df: pd.DataFrame) -> list[str]:
+        return [
+            str(col)
+            for col in df.columns
+            if str(col).startswith("camera_motion_") or str(col).startswith("camera_anchor")
+        ]
+
+    def remove_camera_motion_columns_from_session(self) -> None:
+        for name in ("working_df", "base_df"):
+            frame_df = getattr(self.session, name, None)
+            if frame_df is None:
+                continue
+            columns = self.camera_csv_column_names(frame_df)
+            if columns:
+                setattr(self.session, name, frame_df.drop(columns=columns))
+        self.session.original_columns = [
+            col
+            for col in self.session.original_columns
+            if not str(col).startswith("camera_motion_") and not str(col).startswith("camera_anchor")
+        ]
+
+    def camera_save_payload(self) -> dict[str, Any]:
+        """Capture compact Camera state; the save worker expands frame motion."""
+        camera_enabled = bool(
+            hasattr(self, "camera_motion_enable_check")
+            and self.camera_motion_enable_check.isChecked()
+        )
+        if self.camera_motion_keyframes:
+            self.compile_camera_motion_interpolator()
+        compact_keyframes: dict[str, list[list[int] | None]] = {}
+        for frame, points in sorted(self.camera_motion_keyframes.items()):
+            slots = self.camera_point_slots(points)[:8]
+            while slots and slots[-1] is None:
+                slots.pop()
+            compact_keyframes[str(int(frame))] = [
+                None
+                if point is None
+                else [int(round(point[0])), int(round(point[1]))]
+                for point in slots
+            ]
+        compact_payload = {
+            "enabled": camera_enabled,
+            "anchor_count": int(self.camera_anchor_count),
+            "keyframes": compact_keyframes,
+        }
+        keyframes_text = json.dumps(
+            compact_payload,
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
+        return {
+            # This flag controls whether per-frame dx/dy columns are emitted.
+            "enabled": bool(self.camera_motion_keyframes),
+            "camera_enabled": camera_enabled,
+            "motion_by_frame": {},
+            "anchor_count": int(self.camera_anchor_count),
+            "keyframes": {
+                int(frame): [
+                    None
+                    if point is None
+                    else (int(round(point[0])), int(round(point[1])))
+                    for point in self.camera_point_slots(points)[:8]
+                ]
+                for frame, points in self.camera_motion_keyframes.items()
+            },
+            "keyframes_text": keyframes_text,
+        }
+
+    def sync_camera_motion_columns_for_save(self) -> None:
+        if self.camera_motion_keyframes:
+            self.recompute_camera_motion_from_keyframes(refresh=False)
+        if self.camera_motion_keyframes:
+            self._apply_camera_motion_columns_to_csv_impl(refresh=False)
+        else:
+            self.remove_camera_motion_columns_from_session()
+            payload = self.camera_save_payload()
+            if self.session.working_df is not None and not self.session.working_df.empty:
+                self.session.working_df["camera_anchor_keyframes"] = ""
+                self.session.working_df.at[
+                    self.session.working_df.index[0], "camera_anchor_keyframes"
+                ] = str(payload.get("keyframes_text", ""))
+                if "camera_anchor_keyframes" not in self.session.original_columns:
+                    self.session.original_columns.append("camera_anchor_keyframes")
+
+    def _apply_camera_motion_columns_to_csv_impl(self, *, refresh: bool = True) -> None:
+
+        reference_points = self.camera_reference_points()
+        compact_keyframes = {}
+        for frame, points in sorted(self.camera_motion_keyframes.items()):
+            slots = self.camera_point_slots(points)[:8]
+            while slots and slots[-1] is None:
+                slots.pop()
+            compact_keyframes[str(int(frame))] = [
+                None
+                if point is None
+                else [int(round(point[0])), int(round(point[1]))]
+                for point in slots
+            ]
+        compact_payload = {
+            "enabled": bool(
+                hasattr(self, "camera_motion_enable_check")
+                and self.camera_motion_enable_check.isChecked()
+            ),
+            "anchor_count": int(self.camera_anchor_count),
+            "keyframes": compact_keyframes,
+        }
+        compact_keyframes_text = json.dumps(compact_payload, ensure_ascii=True, separators=(",", ":"))
+
+        def frame_motion(frame_value: Any) -> dict[str, Any]:
+            frame = safe_int(frame_value, None)
+            if frame is None:
+                return {"active": False, "dx": 0, "dy": 0, "model": "none", "homography": np.eye(3, dtype=float).tolist()}
+            motion = dict(self.camera_motion_by_frame.get(int(frame), {}))
+            if not motion:
+                motion = self.camera_motion_for_frame(int(frame))
+            dx = int(round(safe_float(motion.get("dx"), 0.0)))
+            dy = int(round(safe_float(motion.get("dy"), 0.0)))
+            if frame is not None and reference_points is not None and self.camera_motion_keyframes:
+                current_points = self.interpolated_camera_anchors(int(frame))
+                if current_points:
+                    count = min(len(current_points), len(reference_points))
+                    if count > 0:
+                        current = np.asarray(current_points[:count], dtype=np.float64)
+                        reference = np.asarray(reference_points[:count], dtype=np.float64)
+                        absolute_delta = np.mean(current - reference, axis=0)
+                        dx = int(round(float(absolute_delta[0])))
+                        dy = int(round(float(absolute_delta[1])))
+            matrix = np.array(motion.get("homography", np.eye(3, dtype=float)), dtype=float)
+            if matrix.shape != (3, 3) or not np.isfinite(matrix).all():
+                matrix = np.eye(3, dtype=float)
+            return {
+                "dx": dx,
+                "dy": dy,
+                "model": str(motion.get("model", "translation") or "translation"),
+                "homography": matrix.tolist(),
+            }
+
+        def apply_to(df: pd.DataFrame) -> pd.DataFrame:
+            out = df.copy()
+            stale_columns = self.camera_csv_column_names(out)
+            if stale_columns:
+                out = out.drop(columns=stale_columns)
+            frames = pd.to_numeric(out.get("frame"), errors="coerce").round().astype("Int64")
+            unique_frames = sorted(
+                {int(value) for value in frames.dropna().astype(int).tolist()}
+            )
+            motion_by_frame = {
+                frame: frame_motion(frame)
+                for frame in unique_frames
+            }
+            out["camera_motion_dx"] = frames.map(
+                lambda value: int(motion_by_frame.get(int(value), {}).get("dx", 0))
+                if pd.notna(value)
+                else 0
+            ).astype(int)
+            out["camera_motion_dy"] = frames.map(
+                lambda value: int(motion_by_frame.get(int(value), {}).get("dy", 0))
+                if pd.notna(value)
+                else 0
+            ).astype(int)
+            if compact_keyframes:
+                out["camera_anchor_keyframes"] = ""
+                if len(out.index) > 0:
+                    out.at[out.index[0], "camera_anchor_keyframes"] = compact_keyframes_text
+            return out
+
+        self.session.working_df = apply_to(self.session.working_df)
+        # base_df is the immutable edit baseline and is not exported. Updating
+        # it here doubled save preparation time and made later replay semantics
+        # depend on whether the user had saved once.
+        self.session.original_columns = [
+            col for col in self.session.original_columns
+            if not str(col).startswith("camera_motion_") and not str(col).startswith("camera_anchor")
+        ]
+        saved_columns = ["camera_motion_dx", "camera_motion_dy"]
+        if compact_keyframes:
+            saved_columns.append("camera_anchor_keyframes")
+        for col in saved_columns:
+            if col not in self.session.original_columns:
+                self.session.original_columns.append(col)
+        self.session.dirty = True
+        self.update_window_title()
+        if refresh:
+            self.refresh_display()
+            self.statusBar().showMessage("Camera-motion columns written to the working CSV table.")

@@ -327,7 +327,7 @@ class CurvePreview:
     def remapped(self, mapper):
         """Retain editable handles and the lightweight gesture journal."""
         import copy
-        from video_timeline import resolve_picture_refs, UnresolvedPicture
+        from media.video_timeline import resolve_picture_refs, UnresolvedPicture
         result = copy.deepcopy(self)
         rows = {f: resolve_picture_refs(r, mapper) for f, r in result.rows.items()}
         labels = {f: int(r['frame']) for f, r in rows.items()}

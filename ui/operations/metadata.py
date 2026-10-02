@@ -1,0 +1,1062 @@
+from __future__ import annotations
+from ui.help_text import help_message, set_help, VERIFICATION_HELP
+from PySide6.QtCore import QItemSelectionModel
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QDialogButtonBox
+from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QTableWidgetItem
+from PySide6.QtWidgets import QVBoxLayout
+from matching.manual_track_matching import ManualAlignment
+from pathlib import Path
+from core.reviewer_core import EditCommand
+from core.reviewer_core import bout_id_matches_filename
+from core.reviewer_core import bout_identifier
+from core.reviewer_core import display_track_id
+from core.reviewer_core import infer_bout_id_from_csv
+from core.reviewer_core import safe_float
+from core.reviewer_core import safe_int
+from core.scale_calibration import calibration_display_text
+from core.scale_calibration import calibration_mean_scale
+from core.scale_calibration import calibration_to_json_value
+from core.scale_calibration import calibration_type
+from core.scale_calibration import compact_json as compact_scale_json
+from core.scale_calibration import normalize_calibration
+from typing import Any
+from typing import Iterable
+import json
+import math
+import pandas as pd
+from app.config import boutlist_field_text, boutlist_text_value
+from app.constants import INFO_EVENTS_COLUMN, INFO_EVENT_COLORS, INFO_EVENT_TYPES, OBSOLETE_REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_KEYS, SCALE_CALIBRATION_COLUMN
+
+
+class OperationsMetadataMixin:
+    def sync_points_to_boutlist(self) -> None:
+        path = self.configured_boutlist_path()
+        if path is None:
+            QMessageBox.information(self, "Boutlist unavailable", "Set an existing default boutlist in Display > Others first.")
+            return
+        if self.scale_edit_active:
+            QMessageBox.information(self, "Scale edit pending", "Apply or cancel the current Scale calibration changes before syncing to the boutlist.")
+            return
+        fields = self.current_point_boutlist_fields()
+        self.prompt_update_boutlist_fields(
+            fields,
+            reason="Sync Points and verification information from the Points panel.",
+            notify_no_changes=True,
+            include_empty=True,
+        )
+
+    def sync_points_from_boutlist(self) -> None:
+        path = getattr(self, "selected_boutlist_path", None) or self.configured_boutlist_path()
+        if path is None:
+            QMessageBox.information(self, "Boutlist unavailable", "Set an existing default boutlist in Display > Others first.")
+            return
+        try:
+            table = self.read_mapped_boutlist(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Boutlist read failed", str(exc))
+            return
+        row_idx = self.locate_or_choose_current_boutlist_row(table)
+        if row_idx is None:
+            QMessageBox.information(self, "Bout not found", "The current video/CSV could not be located in the configured boutlist.")
+            return
+
+        row = table.loc[row_idx]
+
+        def int_field(name: str) -> int | None:
+            return safe_int(row.get(name), None)
+
+        def float_field(name: str) -> float | None:
+            value = safe_float(row.get(name), math.nan)
+            return float(value) if math.isfinite(value) else None
+
+        def bool_field(name: str) -> bool:
+            value = row.get(name)
+            if isinstance(value, str):
+                return value.strip().lower() in {"1", "true", "yes", "on"}
+            return bool(safe_int(value, 0) or 0)
+
+        def scale_calibration_field() -> Any:
+            text = str(row.get(SCALE_CALIBRATION_COLUMN, "") or "").strip()
+            if text and text.lower() not in {"nan", "none", "null"}:
+                try:
+                    return json.loads(text)
+                except Exception:
+                    numeric = safe_float(text, math.nan)
+                    if math.isfinite(numeric) and numeric > 0:
+                        return float(numeric)
+            return float_field("scale_px_per_cm")
+
+        incoming = {
+            "analysis_start_frame": int_field("analysis_start_frame"),
+            "analysis_end_frame": int_field("analysis_end_frame"),
+            "capture_frame": int_field("capture_frame"),
+            "nest_x_px": int_field("nest_x_px"),
+            "nest_y_px": int_field("nest_y_px"),
+            "scale_px_per_cm": float_field("scale_px_per_cm"),
+            "scale_calibration": scale_calibration_field(),
+            "victim_id_at_capture": int_field("victim_id_at_capture"),
+            "captor_id_at_capture": int_field("captor_id_at_capture"),
+            "left_censored": bool_field("left_censored"),
+            "verified_capture_pair": bool_field("verified_capture_pair"),
+            "verified_exposed_bees": bool_field("verified_exposed_bees"),
+            "verified_other_hornets": bool_field("verified_other_hornets"),
+            "review_notes": (
+                None
+                if str(row.get("review_notes", "")).strip().lower() in {"", "nan", "none"}
+                else str(row.get("review_notes", "")).strip()
+            ),
+            "camera_motion": int(bool_field("camera_motion")),
+        }
+        current = self.current_point_boutlist_fields()
+        lines = [
+            f"{key}: {boutlist_text_value(current.get(key)) or '-'} -> {boutlist_text_value(value) or '-'}"
+            for key, value in incoming.items()
+            if boutlist_text_value(current.get(key)) != boutlist_text_value(value)
+        ]
+        if not lines:
+            self.statusBar().showMessage("Points information already matches the boutlist.", 4000)
+            return
+        answer = QMessageBox.question(
+            self,
+            "Update from boutlist?",
+            "Overwrite the current Points values with these boutlist values?\n\n" + "\n".join(lines),
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if not self.prepare_for_annotation_edit():
+            return
+
+        try:
+            self.begin_processing()
+            self.session.add_command(
+                EditCommand(
+                    "set_window",
+                    {
+                        "start_frame": incoming["analysis_start_frame"],
+                        "end_frame": incoming["analysis_end_frame"],
+                    },
+                    note="Sync Points from boutlist",
+                )
+            )
+            self.session.add_command(EditCommand("set_capture", {"capture_frame": incoming["capture_frame"]}, note="Sync Points from boutlist"))
+            self.session.add_command(
+                EditCommand(
+                    "set_hive",
+                    {"x": incoming["nest_x_px"], "y": incoming["nest_y_px"]},
+                    note="Sync Points from boutlist",
+                )
+            )
+            incoming_calibration = normalize_calibration(
+                incoming.get("scale_calibration"),
+                incoming.get("scale_px_per_cm"),
+            )
+            incoming_scale = calibration_mean_scale(incoming_calibration, incoming.get("scale_px_per_cm"))
+            if math.isfinite(incoming_scale) and incoming_scale > 0:
+                self.session.add_command(
+                    EditCommand(
+                        "set_scale_calibration",
+                        {
+                            "scale_calibration": calibration_to_json_value(incoming_calibration, incoming_scale),
+                            "scale_px_per_cm": float(incoming_scale),
+                            "scale_type": calibration_type(incoming_calibration),
+                            "display": calibration_display_text(incoming_calibration),
+                        },
+                        note="Sync Points from boutlist",
+                    )
+                )
+            info_values = {
+                key: incoming.get(key)
+                for key in (
+                    "victim_id_at_capture", "captor_id_at_capture",
+                    "left_censored", "verified_capture_pair",
+                    "verified_exposed_bees", "verified_other_hornets",
+                    "review_notes",
+                )
+            }
+            self.session.add_command(
+                EditCommand(
+                    "set_info_points",
+                    {"values": info_values},
+                    note="Sync Points from boutlist",
+                )
+            )
+            self.apply_loaded_camera_enable_state(
+                bool(incoming["camera_motion"]),
+                record_change=True,
+                reason="Camera compensation enabled state synced from boutlist",
+            )
+            self.manual_metadata["capture_frame"] = incoming["capture_frame"]
+            self.after_model_changed("Synced Points information from boutlist")
+            self.update_point_buttons()
+        except Exception as exc:
+            QMessageBox.critical(self, "Boutlist sync failed", str(exc))
+        finally:
+            self.end_processing()
+
+    def boutlist_fields_for_command(self, command: EditCommand) -> dict[str, Any]:
+        if command.op == "set_window":
+            return {
+                "analysis_start_frame": command.params.get("start_frame"),
+                "analysis_end_frame": command.params.get("end_frame"),
+            }
+        if command.op == "set_capture":
+            return {"capture_frame": command.params.get("capture_frame")}
+        if command.op == "set_hive":
+            return {
+                "nest_x_px": command.params.get("x"),
+                "nest_y_px": command.params.get("y"),
+            }
+        if command.op == "set_scale":
+            return {"scale_px_per_cm": command.params.get("scale_px_per_cm")}
+        if command.op == "set_scale_calibration":
+            return {
+                "scale_px_per_cm": command.params.get("scale_px_per_cm"),
+            }
+        if command.op == "set_info_points":
+            return dict(command.params.get("values", {}) or {})
+        return {}
+
+    def prompt_update_boutlist_for_manual_metadata(self) -> None:
+        if not hasattr(self, "match_capture_spin"):
+            return
+        self.prompt_update_boutlist_fields(
+            self.current_manual_boutlist_fields(),
+            reason="Manual-track timing/alignment parameters changed.",
+        )
+
+    def current_manual_boutlist_fields(self) -> dict[str, Any]:
+        if not hasattr(self, "match_capture_spin"):
+            return {}
+        return {
+            "capture_frame": int(self.match_capture_spin.value()),
+            "trk_capture_frame": int(self.match_trk_capture_spin.value()),
+            "trk_align_first_frame": int(self.match_trk_first_spin.value()),
+            "trk_align_last_frame": int(self.match_trk_last_spin.value()),
+            "trk_reverse": int(self.match_trk_reverse_check.isChecked()),
+            "trk_fps": float(self.match_trk_fps_spin.value()),
+            "frame_offset": int(self.match_shift_spin.value()),
+            "x_offset": int(self.match_dx_spin.value()),
+            "y_offset": int(self.match_dy_spin.value()),
+        }
+
+    def sync_manual_metadata_to_boutlist(self) -> None:
+        if self.manual_bundle is None and self.manual_track_path is None:
+            QMessageBox.information(self, "No manual track", "Load a manual track file first.")
+            return
+        self.manual_metadata = self.manual_metadata_from_controls({**dict(self.session.metadata), **dict(self.manual_metadata)})
+        self.prompt_update_boutlist_fields(
+            self.current_manual_boutlist_fields(),
+            reason="Manual-track timing/alignment parameters changed.",
+            notify_no_changes=True,
+        )
+
+    def sync_manual_metadata_from_boutlist(self) -> None:
+        path = getattr(self, "selected_boutlist_path", None) or self.configured_boutlist_path()
+        if path is None:
+            QMessageBox.information(
+                self,
+                "Boutlist unavailable",
+                "Set an existing default boutlist in Display > Others first.",
+            )
+            return
+        try:
+            table = self.read_mapped_boutlist(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Boutlist read failed", str(exc))
+            return
+        row_idx = self.locate_or_choose_current_boutlist_row(table)
+        if row_idx is None:
+            QMessageBox.information(
+                self,
+                "Bout not found",
+                "The current video/CSV could not be located in the configured boutlist.",
+            )
+            return
+        row = table.loc[row_idx]
+        incoming = {
+            "capture_frame": safe_int(row.get("capture_frame"), 0) or 0,
+            "trk_capture_frame": safe_int(row.get("trk_capture_frame"), 0) or 0,
+            "trk_align_first_frame": safe_int(row.get("trk_align_first_frame"), 0) or 0,
+            "trk_align_last_frame": safe_int(row.get("trk_align_last_frame"), 0) or 0,
+            "trk_reverse": int(self.metadata_bool(row.get("trk_reverse", 0))),
+            "trk_fps": safe_float(row.get("trk_fps"), 0.0),
+            "frame_offset": safe_int(row.get("frame_offset"), 0) or 0,
+            "x_offset": safe_int(row.get("x_offset"), 0) or 0,
+            "y_offset": safe_int(row.get("y_offset"), 0) or 0,
+        }
+        if not math.isfinite(float(incoming["trk_fps"])):
+            incoming["trk_fps"] = 0.0
+        current = self.current_manual_boutlist_fields()
+        lines = [
+            f"{key}: {boutlist_text_value(current.get(key)) or '-'} -> "
+            f"{boutlist_text_value(value) or '-'}"
+            for key, value in incoming.items()
+            if boutlist_text_value(current.get(key))
+            != boutlist_text_value(value)
+        ]
+        if not lines:
+            self.statusBar().showMessage(
+                "Manual-track alignment already matches the boutlist.",
+                4000,
+            )
+            return
+        answer = QMessageBox.question(
+            self,
+            "Update from boutlist?",
+            "Overwrite the current Alignment values with these boutlist "
+            "values?\n\n" + "\n".join(lines),
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self.set_manual_metadata_controls(incoming)
+        self.set_manual_alignment_controls(
+            ManualAlignment(
+                frame_shift=int(incoming["frame_offset"]),
+                dx_px=float(incoming["x_offset"]),
+                dy_px=float(incoming["y_offset"]),
+            )
+        )
+        self.manual_metadata = self.manual_metadata_from_controls(
+            {
+                **dict(self.session.metadata),
+                **dict(self.manual_metadata),
+                **incoming,
+            }
+        )
+        if self.manual_bundle is not None:
+            self.preview_manual_alignment_from_controls()
+        else:
+            self.statusBar().showMessage(
+                "Loaded manual-track Alignment values from boutlist.",
+                5000,
+            )
+
+    def normalized_csv_keys(self, path: Path, df: pd.DataFrame | None = None) -> set[str]:
+        stem = path.stem
+        keys = {path.name.lower(), stem.lower()}
+        for suffix in ["_detections_manual_merged", "_manual_merged", "_detections"]:
+            if stem.lower().endswith(suffix):
+                keys.add(stem[: -len(suffix)].lower())
+        keys.add(infer_bout_id_from_csv(path, df).lower())
+        keys.add(stem.split("__", 1)[0].lower())
+        if df is not None and "bout_id" in df.columns:
+            vals = df["bout_id"].dropna().astype(str).str.strip()
+            keys.update(v.lower() for v in vals.tolist() if v)
+        return keys
+
+    def find_bout_metadata_for_csv(self, csv_path: Path, boutlist_path: Path) -> dict[str, Any]:
+        table = self.read_mapped_boutlist(boutlist_path)
+        if table.empty:
+            return {}
+        df = self.session.base_df if not self.session.base_df.empty else None
+        keys = self.normalized_csv_keys(csv_path, df)
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for _, row in table.iterrows():
+            score = 0
+            det = str(row.get("detection_file", "")).strip()
+            bout_id = bout_identifier(row)
+            if det:
+                det_path = Path(det)
+                det_keys = self.normalized_csv_keys(det_path)
+                if csv_path.name.lower() in det_keys or det_path.name.lower() == csv_path.name.lower():
+                    score = max(score, 100)
+                if keys & det_keys:
+                    score = max(score, 80)
+                if csv_path.stem.lower().startswith(det_path.stem.lower()) or det_path.stem.lower().startswith(csv_path.stem.lower()):
+                    score = max(score, 60)
+            if bout_id and (bout_id.lower() in keys or bout_id_matches_filename(bout_id, infer_bout_id_from_csv(csv_path, df))):
+                score = max(score, 90)
+            if score:
+                metadata = {str(k): v for k, v in row.to_dict().items()}
+                metadata["bout_id"] = bout_id
+                scored.append((score, metadata))
+        if not scored:
+            return {}
+        highest = max(score for score, _ in scored)
+        matches = [metadata for score, metadata in scored if score == highest]
+        return matches[0] if len(matches) == 1 else {}
+
+    def infer_unique_metadata_from_loaded_csv(self) -> dict[str, Any]:
+        df = self.session.working_df
+        if df is None or df.empty:
+            return {}
+        compact: dict[str, Any] = {}
+        if REVIEWER_METADATA_COLUMN in df.columns:
+            for raw_value in df[REVIEWER_METADATA_COLUMN].dropna().tolist():
+                text = str(raw_value).strip()
+                if not text:
+                    continue
+                try:
+                    payload = json.loads(text)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                for key in REVIEWER_METADATA_KEYS:
+                    value = payload.get(key)
+                    if value is None or str(value).strip() == "":
+                        continue
+                    if key in {
+                        "analysis_start_frame", "analysis_end_frame", "capture_frame",
+                        "hive_x_px", "hive_y_px",
+                        "victim_id_at_capture", "captor_id_at_capture",
+                    }:
+                        parsed = safe_int(value, None)
+                    elif key in {
+                        "left_censored", "verified_capture_pair",
+                        "verified_exposed_bees", "verified_other_hornets",
+                    }:
+                        parsed = (
+                            str(value).strip().lower() in {"1", "true", "yes", "on"}
+                            if isinstance(value, str)
+                            else bool(value)
+                        )
+                    elif key == "review_notes":
+                        parsed = str(value)
+                    else:
+                        number = safe_float(value, math.nan)
+                        parsed = float(number) if math.isfinite(number) else None
+                    if parsed is not None:
+                        compact[key] = parsed
+                if "hive_x_px" in compact:
+                    compact["nest_x_px"] = compact.pop("hive_x_px")
+                if "hive_y_px" in compact:
+                    compact["nest_y_px"] = compact.pop("hive_y_px")
+                break
+        if INFO_EVENTS_COLUMN in df.columns:
+            for raw_value in df[INFO_EVENTS_COLUMN].dropna().tolist():
+                text = str(raw_value).strip()
+                if not text:
+                    continue
+                try:
+                    events = json.loads(text)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                if isinstance(events, list):
+                    compact["info_events"] = events
+                    break
+        if SCALE_CALIBRATION_COLUMN in df.columns:
+            for raw_value in df[SCALE_CALIBRATION_COLUMN].dropna().tolist():
+                text = str(raw_value).strip()
+                if not text:
+                    continue
+                try:
+                    compact["scale_calibration"] = json.loads(text)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    numeric = safe_float(text, math.nan)
+                    if math.isfinite(numeric) and numeric > 0:
+                        compact["scale_calibration"] = float(numeric)
+                if "scale_calibration" in compact:
+                    break
+        if compact:
+            return compact
+        candidates = {
+            "analysis_start_frame": ["analysis_start_frame", "start_frame"],
+            "analysis_end_frame": ["analysis_end_frame", "end_frame"],
+            "capture_frame": ["capture_frame"],
+            "nest_x_px": ["nest_x_px", "hive_x_px", "hive_x"],
+            "nest_y_px": ["nest_y_px", "hive_y_px", "hive_y"],
+            "scale_px_per_cm": ["scale_px_per_cm"],
+        }
+        out: dict[str, Any] = {}
+        for key, columns in candidates.items():
+            for col in columns:
+                if col not in df.columns:
+                    continue
+                values = df[col].dropna()
+                values = values[values.astype(str).str.strip().ne("")]
+                if values.empty:
+                    continue
+                numeric = pd.to_numeric(values, errors="coerce").dropna()
+                if numeric.empty:
+                    continue
+                unique = sorted({float(v) for v in numeric.tolist() if math.isfinite(float(v))})
+                if len(unique) == 1:
+                    value = unique[0]
+                    out[key] = int(round(value)) if math.isclose(value, round(value), abs_tol=1e-9) else float(value)
+                    break
+        return out
+
+    @staticmethod
+    def essential_metadata_from_mapping(metadata: dict[str, Any] | None) -> dict[str, Any]:
+        source = dict(metadata or {})
+        return {
+            key: value
+            for key, value in {
+                "analysis_start_frame": source.get("analysis_start_frame"),
+                "analysis_end_frame": source.get("analysis_end_frame"),
+                "capture_frame": source.get("capture_frame"),
+                "nest_x_px": source.get("nest_x_px", source.get("hive_x_px")),
+                "nest_y_px": source.get("nest_y_px", source.get("hive_y_px")),
+                "scale_px_per_cm": source.get("scale_px_per_cm"),
+                "scale_calibration": source.get("scale_calibration"),
+                "victim_id_at_capture": source.get("victim_id_at_capture"),
+                "captor_id_at_capture": source.get("captor_id_at_capture"),
+                "left_censored": source.get("left_censored"),
+                "verified_capture_pair": source.get("verified_capture_pair"),
+                "verified_exposed_bees": source.get("verified_exposed_bees"),
+                "verified_other_hornets": source.get("verified_other_hornets"),
+                "review_notes": source.get("review_notes"),
+            }.items()
+            if value is not None and str(value).strip() != ""
+        }
+
+    def compact_session_metadata(self) -> dict[str, Any]:
+        values: dict[str, Any] = {
+            "analysis_start_frame": self.session.working_analysis_start_frame,
+            "analysis_end_frame": self.session.working_analysis_end_frame,
+            "capture_frame": self.session.working_capture_frame,
+            "hive_x_px": self.session.working_hive_x_px,
+            "hive_y_px": self.session.working_hive_y_px,
+            "scale_px_per_cm": self.session.scale_px_per_cm,
+        }
+        values.update(dict(getattr(self.session, "working_info_points", {}) or {}))
+        payload: dict[str, Any] = {}
+        for key, value in values.items():
+            if value is None:
+                continue
+            if key in {
+                "analysis_start_frame", "analysis_end_frame", "capture_frame",
+                "hive_x_px", "hive_y_px",
+                "victim_id_at_capture", "captor_id_at_capture",
+            }:
+                parsed = safe_int(value, None)
+            elif key in {
+                "left_censored", "verified_capture_pair",
+                "verified_exposed_bees", "verified_other_hornets",
+            }:
+                parsed = bool(value)
+            elif key == "review_notes":
+                parsed = str(value).strip() or None
+            else:
+                number = safe_float(value, math.nan)
+                parsed = float(number) if math.isfinite(number) else None
+            if parsed is not None:
+                payload[key] = parsed
+        return payload
+
+    def compact_scale_calibration(self) -> Any:
+        """Return the authoritative compact Scale payload; scalar legacy scale remains in info_points."""
+        return calibration_to_json_value(
+            getattr(self.session, 'scale_calibration', None),
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+
+    def compact_session_events(self) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        for event in list(getattr(self.session, "working_info_events", []) or []):
+            if not isinstance(event, dict):
+                continue
+            event_type = str(event.get("type", "")).strip()
+            start = safe_int(event.get("start"), None)
+            end = safe_int(event.get("end"), None)
+            if not event_type or start is None or end is None:
+                continue
+            if start > end:
+                start, end = end, start
+            events.append({"type": event_type, "start": int(start), "end": int(end)})
+        events.sort(
+            key=lambda event: (
+                int(event["start"]),
+                int(event["end"]),
+                str(event["type"]).casefold(),
+            )
+        )
+        return events
+
+    def active_info_event_labels(self, frame_id: int) -> list[str]:
+        """Return stable, de-duplicated event labels active on one frame."""
+        labels: list[str] = []
+        seen: set[str] = set()
+        frame_i = int(frame_id)
+        for event in self.compact_session_events():
+            if int(event["start"]) <= frame_i <= int(event["end"]):
+                label = str(event["type"]).strip().replace("_", " ")
+                if label and label not in seen:
+                    seen.add(label)
+                    labels.append(label)
+        return labels
+
+    def refresh_active_info_event_hud(self) -> None:
+        if not hasattr(self, "canvas"):
+            return
+        self.canvas.overlay_video_info["active_events"] = self.active_info_event_labels(
+            int(self.current_frame)
+        )
+        self.canvas.update()
+
+    def sync_compact_session_metadata_for_save(self) -> None:
+        if self.session.working_df is None or self.session.working_df.empty:
+            return
+        payload_text = json.dumps(
+            self.compact_session_metadata(),
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
+        out = self.session.working_df
+        if OBSOLETE_REVIEWER_METADATA_COLUMN in out.columns:
+            out = out.drop(columns=[OBSOLETE_REVIEWER_METADATA_COLUMN])
+            self.session.working_df = out
+        if REVIEWER_METADATA_COLUMN not in out.columns:
+            out[REVIEWER_METADATA_COLUMN] = pd.Series("", index=out.index, dtype=object)
+        else:
+            out[REVIEWER_METADATA_COLUMN] = out[REVIEWER_METADATA_COLUMN].astype(object)
+            out.loc[:, REVIEWER_METADATA_COLUMN] = ""
+        out.at[out.index[0], REVIEWER_METADATA_COLUMN] = payload_text
+        events_text = json.dumps(
+            self.compact_session_events(),
+            ensure_ascii=True,
+            separators=(",", ":"),
+        )
+        if INFO_EVENTS_COLUMN not in out.columns:
+            out[INFO_EVENTS_COLUMN] = pd.Series("", index=out.index, dtype=object)
+        else:
+            out[INFO_EVENTS_COLUMN] = out[INFO_EVENTS_COLUMN].astype(object)
+            out.loc[:, INFO_EVENTS_COLUMN] = ""
+        out.at[out.index[0], INFO_EVENTS_COLUMN] = events_text
+        scale_payload = self.compact_scale_calibration()
+        scale_text = compact_scale_json(scale_payload) if scale_payload is not None else ""
+        if SCALE_CALIBRATION_COLUMN not in out.columns:
+            out[SCALE_CALIBRATION_COLUMN] = pd.Series("", index=out.index, dtype=object)
+        else:
+            out[SCALE_CALIBRATION_COLUMN] = out[SCALE_CALIBRATION_COLUMN].astype(object)
+            out.loc[:, SCALE_CALIBRATION_COLUMN] = ""
+        if scale_text:
+            out.at[out.index[0], SCALE_CALIBRATION_COLUMN] = scale_text
+        self.session.original_columns = [
+            col for col in self.session.original_columns
+            if str(col) not in {
+                REVIEWER_METADATA_COLUMN,
+                INFO_EVENTS_COLUMN,
+                SCALE_CALIBRATION_COLUMN,
+                OBSOLETE_REVIEWER_METADATA_COLUMN,
+            }
+        ]
+        self.session.original_columns.append(REVIEWER_METADATA_COLUMN)
+        self.session.original_columns.append(INFO_EVENTS_COLUMN)
+        self.session.original_columns.append(SCALE_CALIBRATION_COLUMN)
+
+    def resolve_metadata_conflicts(self, csv_meta: dict[str, Any], override: dict[str, Any] | None) -> dict[str, Any]:
+        resolved = dict(csv_meta)
+        if not override:
+            return resolved
+        override_clean = {str(k): v for k, v in override.items() if v is not None}
+        conflicts = []
+        for key, value in override_clean.items():
+            if key not in csv_meta:
+                continue
+            a = boutlist_field_text(key, csv_meta.get(key))
+            b = boutlist_field_text(key, value)
+            if a and b and a != b:
+                conflicts.append((key, a, b))
+        if conflicts:
+            lines = "\n".join(f"{key}: CSV={csv_value}, boutlist={bout_value}" for key, csv_value, bout_value in conflicts)
+            answer = QMessageBox.question(
+                self,
+                "Metadata conflict",
+                f"CSV metadata and boutlist metadata differ.\n\n{lines}\n\nUse boutlist values? Choose No to keep CSV values.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer == QMessageBox.StandardButton.No:
+                for key, _csv_value, _bout_value in conflicts:
+                    override_clean.pop(key, None)
+        resolved.update(override_clean)
+        return resolved
+
+    def update_point_buttons(self) -> None:
+        if not hasattr(self, "set_point_check"):
+            return
+        if not self.goto_point_check.isChecked() and not self.set_point_check.isChecked():
+            self.goto_point_check.setChecked(True)
+        if hasattr(self, "point_scale_edit"):
+            self.point_scale_edit.setReadOnly(not self.scale_edit_active)
+            if not self.scale_edit_active and not self.point_scale_edit.hasFocus():
+                self.set_scale_field_text(self.current_committed_scale_calibration())
+        if hasattr(self, "apply_point_scale_btn"):
+            self.apply_point_scale_btn.blockSignals(True)
+            self.apply_point_scale_btn.setChecked(bool(self.scale_edit_active))
+            self.apply_point_scale_btn.setText("Apply" if self.scale_edit_active else "Changes")
+            self.apply_point_scale_btn.blockSignals(False)
+        if hasattr(self, "add_scale_bar_btn"):
+            self.add_scale_bar_btn.setEnabled(bool(self.scale_edit_active))
+
+        def frame_text(value: Any) -> str:
+            frame = safe_int(value, None)
+            return str(frame) if frame is not None and frame > 0 else "-"
+
+        def hive_text() -> str:
+            hx = safe_float(self.session.working_hive_x_px, math.nan)
+            hy = safe_float(self.session.working_hive_y_px, math.nan)
+            if not (math.isfinite(hx) and math.isfinite(hy)):
+                return "-, -"
+            if (
+                self.camera_hive_uses_canvas_coordinates()
+                and hasattr(self, "points_tab_widget")
+                and self.edit_tabs.currentWidget() is self.points_tab_widget
+            ):
+                source_point = self.camera_canvas_point_to_source(float(hx), float(hy), int(self.current_frame))
+                if source_point is not None:
+                    return f"{int(round(source_point[0]))}, {int(round(source_point[1]))}"
+            return f"{int(round(hx))}, {int(round(hy))}"
+
+        self.set_start_btn.setText(f"Start【: {frame_text(self.session.working_analysis_start_frame)}")
+        self.set_end_btn.setText(f"End 】: {frame_text(self.session.effective_analysis_end())}")
+        self.capture_btn.setText(f"Capture ↑: {frame_text(self.session.working_capture_frame)}")
+        points = dict(getattr(self.session, "working_info_points", {}) or {})
+        self.captor_point_btn.setText(
+            f"Captor: {display_track_id(points.get('captor_id_at_capture')) if safe_int(points.get('captor_id_at_capture'), None) is not None else '-'}"
+        )
+        self.victim_point_btn.setText(
+            f"Victim: {display_track_id(points.get('victim_id_at_capture')) if safe_int(points.get('victim_id_at_capture'), None) is not None else '-'}"
+        )
+        if hasattr(self, "review_notes_edit") and not self.review_notes_edit.hasFocus():
+            self.review_notes_edit.setText(str(points.get("review_notes", "") or ""))
+        self.maybe_capture_identity_point()
+        self.hive_btn.setText(f"Hive▲: {hive_text()}")
+
+    def commit_info_points(self, values: dict[str, Any], *, note: str) -> bool:
+        current = dict(getattr(self.session, "working_info_points", {}) or {})
+        changed = {
+            str(key): value
+            for key, value in dict(values).items()
+            if current.get(str(key)) != value
+        }
+        if not changed or not self.prepare_for_annotation_edit():
+            return False
+        command = EditCommand("set_info_points", {"values": changed}, note=note)
+        self.session.add_command(command)
+        self.after_model_changed(note, command=command)
+        return True
+
+    def commit_review_notes(self) -> None:
+        if hasattr(self, "review_notes_edit"):
+            self.commit_info_points(
+                {"review_notes": self.review_notes_edit.text().strip() or None},
+                note="Update review notes",
+            )
+
+    def handle_identity_point(self, key: str) -> None:
+        button = self.captor_point_btn if key == "captor_id_at_capture" else self.victim_point_btn
+        other = self.victim_point_btn if button is self.captor_point_btn else self.captor_point_btn
+        if self.set_point_check.isChecked():
+            if not button.isChecked():
+                if getattr(self, "setting_identity_point", None) == key:
+                    self.setting_identity_point = None
+                return
+            other.blockSignals(True)
+            other.setChecked(False)
+            other.blockSignals(False)
+            self.setting_identity_point = key
+            if not self.maybe_capture_identity_point():
+                self.statusBar().showMessage("Select one automatic ID to set this identity point.", 5000)
+            return
+        button.blockSignals(True)
+        button.setChecked(False)
+        button.blockSignals(False)
+        track_id = safe_int(getattr(self.session, "working_info_points", {}).get(key), None)
+        if track_id is None:
+            QMessageBox.information(self, "Point not set", f"{key} is not set.")
+            return
+        self.id_edit.setText(display_track_id(track_id))
+        self.jump_select_id()
+
+    def maybe_capture_identity_point(self) -> bool:
+        key = getattr(self, "setting_identity_point", None)
+        if key not in {"captor_id_at_capture", "victim_id_at_capture"}:
+            return False
+        selected = set(int(value) for value in self.selected_track_ids)
+        if len(selected) != 1:
+            return False
+        track_id = next(iter(selected))
+        self.setting_identity_point = None
+        for button in (self.captor_point_btn, self.victim_point_btn):
+            button.blockSignals(True)
+            button.setChecked(False)
+            button.blockSignals(False)
+        self.commit_info_points({key: track_id}, note=f"Set {key} to {display_track_id(track_id)}")
+        return True
+
+    def normalized_info_events(self) -> list[dict[str, Any]]:
+        return self.compact_session_events()
+
+    def commit_info_events(self, events: list[dict[str, Any]], *, note: str) -> bool:
+        normalized: list[dict[str, Any]] = []
+        for event in events:
+            event_type = str(event.get("type", "")).strip()
+            start = safe_int(event.get("start"), None)
+            end = safe_int(event.get("end"), None)
+            if not event_type or start is None or end is None:
+                continue
+            start = max(1, min(int(start), int(self.session.max_frame)))
+            end = max(1, min(int(end), int(self.session.max_frame)))
+            if start > end:
+                start, end = end, start
+            normalized.append({"type": event_type, "start": start, "end": end})
+        normalized.sort(
+            key=lambda event: (
+                int(event["start"]),
+                int(event["end"]),
+                str(event["type"]).casefold(),
+            )
+        )
+        if normalized == self.normalized_info_events() or not self.prepare_for_annotation_edit():
+            return False
+        command = EditCommand("set_info_events", {"events": normalized}, note=note)
+        self.session.add_command(command)
+        self.after_lightweight_metadata_changed(note, command)
+        return True
+
+    def selected_info_event_columns(self) -> list[int]:
+        if not hasattr(self, "info_events_table"):
+            return []
+        return sorted({index.column() for index in self.info_events_table.selectedIndexes()})
+
+    def select_info_event_columns(self, columns: Iterable[int]) -> None:
+        if not hasattr(self, "info_events_table"):
+            return
+        table = self.info_events_table
+        wanted = sorted({int(column) for column in columns})
+        table.clearSelection()
+        current_item: QTableWidgetItem | None = None
+        for column in wanted:
+            if not (0 <= column < table.columnCount()):
+                continue
+            for row in range(table.rowCount()):
+                item = table.item(row, column)
+                if item is not None:
+                    item.setSelected(True)
+                    if current_item is None:
+                        current_item = item
+        if current_item is not None:
+            table.setCurrentItem(current_item, QItemSelectionModel.SelectionFlag.NoUpdate)
+
+    def update_info_events_table(self, *, preserve_columns: Iterable[int] | None = None) -> None:
+        if not hasattr(self, "info_events_table"):
+            return
+        if preserve_columns is None:
+            preserve_columns = self.selected_info_event_columns()
+        events = self.normalized_info_events()
+        table = self.info_events_table
+        table.blockSignals(True)
+        table.clearContents()
+        table.setColumnCount(len(events))
+        table.setHorizontalHeaderLabels([str(index + 1) for index in range(len(events))])
+        for column, event in enumerate(events):
+            event_type = str(event["type"])
+            type_item = QTableWidgetItem(event_type)
+            type_item.setData(
+                Qt.ItemDataRole.ForegroundRole,
+                QColor(*INFO_EVENT_COLORS[event_type]),
+            )
+            table.setItem(0, column, type_item)
+            frame_text = str(event["start"]) if event["start"] == event["end"] else f"{event['start']}-{event['end']}"
+            table.setItem(1, column, QTableWidgetItem(frame_text))
+            table.setColumnWidth(column, max(90, table.columnWidth(column)))
+        table.blockSignals(False)
+        self.select_info_event_columns(preserve_columns)
+        self._info_event_center_key = None
+        self.update_info_event_focus(center=False)
+
+    def update_info_event_focus(self, *, center: bool = True, force_center: bool = False) -> None:
+        if not hasattr(self, "info_events_table"):
+            return
+        table = self.info_events_table
+        events = self.normalized_info_events()
+        active_columns = tuple(
+            column
+            for column, event in enumerate(events)
+            if int(event["start"]) <= int(self.current_frame) <= int(event["end"])
+        )
+        if active_columns != self._info_event_bold_columns:
+            active_set = set(active_columns)
+            for column in range(table.columnCount()):
+                active = column in active_set
+                for row in range(table.rowCount()):
+                    item = table.item(row, column)
+                    if item is not None:
+                        font = item.font()
+                        font.setBold(active)
+                        item.setFont(font)
+            self._info_event_bold_columns = active_columns
+        if not center or not events:
+            return
+        focus_columns = list(active_columns)
+        if focus_columns:
+            focus_key: tuple[Any, ...] = ("active", *focus_columns)
+        else:
+            previous_column = next(
+                (
+                    column
+                    for column in range(len(events) - 1, -1, -1)
+                    if int(events[column]["end"]) < int(self.current_frame)
+                ),
+                None,
+            )
+            following_column = next(
+                (
+                    column
+                    for column, event in enumerate(events)
+                    if int(event["start"]) > int(self.current_frame)
+                ),
+                None,
+            )
+            focus_columns = [
+                column
+                for column in (previous_column, following_column)
+                if column is not None
+            ]
+            focus_key = (
+                "between",
+                -1 if previous_column is None else int(previous_column),
+                -1 if following_column is None else int(following_column),
+            )
+        if not focus_columns or (not force_center and focus_key == self._info_event_center_key):
+            return
+        header = table.horizontalHeader()
+        left = min(header.sectionPosition(column) for column in focus_columns)
+        right = max(
+            header.sectionPosition(column) + header.sectionSize(column)
+            for column in focus_columns
+        )
+        scroll = table.horizontalScrollBar()
+        target = int(round((float(left) + float(right)) / 2.0 - table.viewport().width() / 2.0))
+        scroll.setValue(max(scroll.minimum(), min(scroll.maximum(), target)))
+        self._info_event_center_key = focus_key
+
+    def info_event_cell_clicked(self, _row: int, column: int) -> None:
+        events = self.normalized_info_events()
+        if not (0 <= int(column) < len(events)):
+            return
+        event = events[int(column)]
+        target = max(int(event["start"]), min(int(self.current_frame), int(event["end"])))
+        self.sync_video_to_frame(target, update_panels=True)
+        combo_index = self.info_event_type_combo.findData(event["type"])
+        if combo_index >= 0:
+            self.info_event_type_combo.blockSignals(True)
+            self.info_event_type_combo.setCurrentIndex(combo_index)
+            self.info_event_type_combo.blockSignals(False)
+
+    def info_event_cell_double_clicked(self, row: int, column: int) -> None:
+        item = self.info_events_table.item(row, column)
+        if item is not None:
+            self.info_events_table.editItem(item)
+
+    def info_event_item_changed(self, item: QTableWidgetItem) -> None:
+        column = int(item.column())
+        events = self.normalized_info_events()
+        if not (0 <= column < len(events)):
+            return
+        if item.row() == 0:
+            event_type = item.text().strip().lower().replace(" ", "_")
+            if event_type not in INFO_EVENT_TYPES:
+                self.update_info_events_table(preserve_columns=[column])
+                return
+            events[column]["type"] = event_type
+        else:
+            try:
+                ranges = self.session.make_ranges(
+                    item.text(),
+                    current_frame=self.current_frame,
+                    default_all=False,
+                )
+            except Exception:
+                ranges = []
+            if len(ranges) != 1:
+                self.update_info_events_table(preserve_columns=[column])
+                return
+            events[column]["start"], events[column]["end"] = ranges[0]
+        self.commit_info_events(events, note="Edit information event")
+
+    def info_event_type_changed(self, _index: int) -> None:
+        columns = self.selected_info_event_columns()
+        if not columns:
+            return
+        events = self.normalized_info_events()
+        event_type = str(self.info_event_type_combo.currentData() or "")
+        for column in columns:
+            if 0 <= column < len(events):
+                events[column]["type"] = event_type
+        self.commit_info_events(events, note="Change information event type")
+
+    def set_selected_info_event_boundary(self, which: str) -> None:
+        columns = self.selected_info_event_columns()
+        events = self.normalized_info_events()
+        selected_keys: list[tuple[str, int, int]] = []
+        if not columns:
+            event_type = str(self.info_event_type_combo.currentData() or INFO_EVENT_TYPES[0])
+            event = {"type": event_type, "start": int(self.current_frame), "end": int(self.current_frame)}
+            events.append(event)
+            selected_keys.append((event_type, int(self.current_frame), int(self.current_frame)))
+        else:
+            for column in columns:
+                if 0 <= column < len(events):
+                    events[column][which] = int(self.current_frame)
+                    start = min(int(events[column]["start"]), int(events[column]["end"]))
+                    end = max(int(events[column]["start"]), int(events[column]["end"]))
+                    selected_keys.append((str(events[column]["type"]), start, end))
+        if not self.commit_info_events(events, note=f"Set information event {which}"):
+            return
+        if which == "end":
+            self.info_events_table.clearSelection()
+            return
+        normalized = self.normalized_info_events()
+        remaining = list(selected_keys)
+        selected_columns: list[int] = []
+        for column, event in enumerate(normalized):
+            key = (str(event["type"]), int(event["start"]), int(event["end"]))
+            if key in remaining:
+                selected_columns.append(column)
+                remaining.remove(key)
+        self.select_info_event_columns(selected_columns)
+        self.update_info_event_focus(center=True, force_center=True)
+
+    def delete_selected_info_events(self) -> None:
+        columns = set(self.selected_info_event_columns())
+        if columns:
+            events = [event for index, event in enumerate(self.normalized_info_events()) if index not in columns]
+            self.commit_info_events(events, note="Delete information event")
+
+    def show_review_verification_dialog(self) -> bool:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Verify review status")
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel("Check whether the following items have been verified:"))
+        specs = [
+            ("left_censored", "Onset started before available analysis footage"),
+            ("verified_capture_pair", "Victim and Captor entire process"),
+            ("verified_exposed_bees", "Lowlying and outlying bees"),
+            ("verified_other_hornets", "All hornets and conspecific interference"),
+        ]
+        current = dict(getattr(self.session, "working_info_points", {}) or {})
+        checks: dict[str, QCheckBox] = {}
+        for key, text in specs:
+            check = QCheckBox(text)
+            set_help(check, VERIFICATION_HELP[key])
+            check.setChecked(bool(current.get(key, False)))
+            checks[key] = check
+            layout.addWidget(check)
+        target_only = QCheckBox("Export only the target segment (Start–End, inclusive)")
+        target_only.setObjectName("csv_export_target_only")
+        target_only.setChecked(str(self.settings.value("save_csv/target_only", "false")).lower() in {"true", "1"})
+        set_help(target_only, help_message('operations.metadata.target_only'))
+        layout.addWidget(target_only)
+        buttons = QDialogButtonBox()
+        buttons.addButton("Confirm", QDialogButtonBox.ButtonRole.AcceptRole).clicked.connect(dialog.accept)
+        buttons.addButton("Back", QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        self.settings.setValue("save_csv/target_only", target_only.isChecked())
+        self.settings.sync()
+        self.commit_info_points(
+            {key: check.isChecked() for key, check in checks.items()},
+            note="Verify review status",
+        )
+        return True

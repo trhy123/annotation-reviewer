@@ -9,7 +9,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from test_detection_ui import DetectionHarness
-from visualize_annotation_reviewer import BatchDetectionDialog, table_row_for_source_index
+from ui.detection_dialogs import BatchDetectionDialog
+from ui.tables import table_row_for_source_index
 
 
 class BatchQueueTests(unittest.TestCase):

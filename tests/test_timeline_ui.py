@@ -9,9 +9,10 @@ from unittest.mock import patch
 import numpy as np
 from PySide6.QtWidgets import QApplication
 
-from visualize_annotation_reviewer import MainWindow, PlaybackState
-from video_pts_index import VideoPtsIndex
-from video_timeline import begin_video_timeline
+from ui.window import MainWindow
+from media.mpv import PlaybackState
+from media.video_pts_index import VideoPtsIndex
+from media.video_timeline import begin_video_timeline
 from tracking.tracking_models import TrackingBuffer
 
 
@@ -61,7 +62,7 @@ class TimelineGuiTests(unittest.TestCase):
         self.assertEqual(w.tracking_controller.buffer.rows[41]['x'], 10)
 
     def test_unresolved_staged_state_does_not_partially_publish_history(self):
-        from video_timeline import UnresolvedPicture
+        from media.video_timeline import UnresolvedPicture
         w = self.window
         b = TrackingBuffer(w.session, 1, 'bee', 'Manual')
         b.put(60, dict(x=10,y=10,w=5,h=5), 'manual_point')

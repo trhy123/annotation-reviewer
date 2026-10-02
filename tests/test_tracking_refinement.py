@@ -13,7 +13,8 @@ from PySide6.QtWidgets import QApplication
 from tracking.tracking_models import TrackingBuffer
 from tracking.tracking_matcher import Match
 from tracking.trajectory_edit import transform_positions
-from visualize_annotation_reviewer import MainWindow,TemplatePreview
+from ui.window import MainWindow
+from ui.tracking_widgets import TemplatePreview
 import test_tracking_interactive as fixtures
 from test_tracking_pose import scene,pattern
 

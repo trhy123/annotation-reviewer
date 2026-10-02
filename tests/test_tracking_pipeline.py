@@ -7,8 +7,8 @@ import pandas as pd
 
 from tracking.tracking_models import TrackingBuffer, FrameIntervals
 from tracking.trajectory_edit import redistribute_positions, redraw_positions, CurvePreview
-from trail_shader import PendingTrailGeometry
-from trail_overlay_store import TrailOverlayStore, TrailModeSpec, TrailRenderConfig, TrailEntityStyle
+from rendering.trail_shader import PendingTrailGeometry
+from rendering.trail_overlay_store import TrailOverlayStore, TrailModeSpec, TrailRenderConfig, TrailEntityStyle
 
 
 class PipelineGeometryTests(unittest.TestCase):
@@ -17,7 +17,7 @@ class PipelineGeometryTests(unittest.TestCase):
 
     def test_incremental_intervals_match_reference_after_random_edits(self):
         rng=np.random.default_rng(8); intervals=FrameIntervals(); frames=set()
-        from reviewer_core import contiguous_ranges
+        from core.reviewer_core import contiguous_ranges
         for _ in range(1000):
             frame=int(rng.integers(1,300)); present=bool(rng.integers(0,2))
             frames.add(frame) if present else frames.discard(frame)

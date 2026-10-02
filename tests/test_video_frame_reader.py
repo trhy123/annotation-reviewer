@@ -10,8 +10,8 @@ from concurrent.futures import Future
 
 import cv2
 import numpy as np
-from video_frame_reader import OrdinalVideoCapture
-from video_pts_index import VideoPtsIndex,load_or_build_video_pts_index,_hidden_subprocess_kwargs
+from media.video_frame_reader import OrdinalVideoCapture
+from media.video_pts_index import VideoPtsIndex,load_or_build_video_pts_index,_hidden_subprocess_kwargs
 
 
 class OrdinalDecoderTests(unittest.TestCase):
@@ -60,7 +60,7 @@ class OrdinalDecoderTests(unittest.TestCase):
 
     def test_ambiguous_pts_falls_back_to_counting_without_cv_random_seek(self):
         index=VideoPtsIndex(str(self.path),self.index.pts,25,True,(None,)*60,())
-        with patch('video_frame_reader.load_or_build_video_pts_index',return_value=index):
+        with patch('media.video_frame_reader.load_or_build_video_pts_index',return_value=index):
             reader=OrdinalVideoCapture(self.path)
             try:
                 for frame in (45,3,46):
@@ -74,7 +74,7 @@ class OrdinalDecoderTests(unittest.TestCase):
             path=Path(folder)/'unknown.mp4';path.write_bytes(b'not decoded')
             output=json.dumps({'frames':[{'key_frame':1,'best_effort_timestamp_time':'10'}, {},
                                          {'best_effort_timestamp_time':'10.8'}]})
-            with patch('video_pts_index._run_probe',return_value=SimpleNamespace(returncode=0,stdout=output,stderr='')):
+            with patch('media.video_pts_index._run_probe',return_value=SimpleNamespace(returncode=0,stdout=output,stderr='')):
                 index=load_or_build_video_pts_index(path,ffprobe_path='ffprobe',nominal_fps=25,expected_frames=500)
             self.assertEqual(index.frame_count,3)
             self.assertEqual(index.raw_pts,(10.,None,10.8))
@@ -82,7 +82,7 @@ class OrdinalDecoderTests(unittest.TestCase):
 
     def test_preview_seek_and_step_do_not_wait_for_a_cold_index(self):
         future = Future()
-        with patch('video_frame_reader.request_video_pts_index', return_value=future):
+        with patch('media.video_frame_reader.request_video_pts_index', return_value=future):
             reader = OrdinalVideoCapture(self.path, preview=True)
         try:
             with patch.object(reader, '_index', side_effect=AssertionError('Preview waited for full indexing')):

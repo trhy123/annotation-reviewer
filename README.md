@@ -29,14 +29,15 @@ AnnotationReviewer-<platform>/
 │  ├─ recovery/
 │  └─ overlay_layers/
 ├─ settings.ini
+├─ presets_detection/         # GUI 与 DetectionWorker 共用的检测预设
 ├─ models/
 ├─ detection_results/
 └─ BUILD_INFO.json
 ```
 
-GUI 不包含 PyTorch、Ultralytics、SciPy 或 scikit-image；这些依赖只存在于 `DetectionWorker`。因此检测进程的启动、退出或显存错误不会直接破坏 GUI 进程。
+GUI 不包含 PyTorch、Ultralytics 或 scikit-image；模型推理由 `DetectionWorker` 承载。GUI 使用 SciPy 支持轨迹插值、平滑等功能。因此检测进程的启动、退出或显存错误不会直接破坏 GUI 进程。
 
-架构及后端边界见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
+架构及后端边界见 [`ARCHITECTURE.md`](ARCHITECTURE.md)。
 
 ## 视频与标注后端
 
@@ -165,6 +166,12 @@ build-output/    # 可删除的 PyInstaller 中间文件
 release/         # 最终目录和压缩包
 ```
 
+## 发布版本与文件名
+
+Actions 的 `Optional release tag; blank uses build-<run number>` 同时决定 Release tag、发布目录和下载文件的版本后缀。例如输入 `0.55`，Windows CPU 版生成 `AnnotationReviewer-windows-amd64-cpu-0.55/` 和同名 `.zip`；CUDA 版使用同样后缀的 `.7z`。留空时使用 `build-<run number>`。Actions artifact 名称同样包含该后缀。
+
+本地构建可传入 `python packaging/build_release.py --release-tag 0.55 --archive`，或设置 `AR_RELEASE_TAG` 环境变量。未设置版本的本地构建保留无版本后缀。版本只使用字母、数字、点、下划线、加号或连字符，以便跨平台作为文件名，不能以点结尾。
+
 ## 平台兼容性
 
 - Windows：64 位 Windows 10 1809 或更新版本、Windows 11
@@ -172,3 +179,7 @@ release/         # 最终目录和压缩包
 - Linux：x86-64，建议 Ubuntu 22.04 或具有相近/更新 glibc 的发行版
 
 不维护 Windows 7、Windows 8.1、32 位版本或单独的 macOS 12 兼容构建。
+
+## 使用说明
+
+参见 [操作手册](docs/00_操作手册.md)，各功能说明独立成文件。

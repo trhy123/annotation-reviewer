@@ -4363,7 +4363,7 @@ class BeeBehaviorAnalyzer:
         }
 
 def _export_annotated_video(frame_details, video_info, output_dir, job_tag="", output_stub=None, show_progress=True):
-    from reviewer_render import export_annotated_video
+    from rendering.reviewer_render import export_annotated_video
 
     video_path = video_info.get("video_path")
     if not video_path:

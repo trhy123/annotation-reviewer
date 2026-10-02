@@ -90,8 +90,8 @@ class RealDefaultRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import cv2
-        import detection_engine as engine
-        from raw_detection_cache import RawCacheWriter
+        import detection.detection_engine as engine
+        from detection.raw_detection_cache import RawCacheWriter
         import torch
         import ultralytics
 
@@ -112,8 +112,8 @@ class RealDefaultRegressionTests(unittest.TestCase):
         cls.clip = cls.work / "sample.mp4"
         cls.cache = cls.work / "normal.sqlite"
         cls.source_hashes = {str(p.relative_to(ROOT)): digest(p) for p in (
-            ROOT / "detection_engine.py", ROOT / "detection_config.py",
-            ROOT / "raw_detection_cache.py", ROOT / "postprocess_schema.json", ROOT / "tests/fixtures/legacy_postprocess.json")}
+            ROOT / "detection_engine.py", ROOT / "detection.detection_config.py",
+            ROOT / "detection/raw_detection_cache.py", ROOT / "postprocess_schema.json", ROOT / "tests/fixtures/legacy_postprocess.json")}
         historical_source = subprocess.check_output(
             ["git", "show", "50ebf75:detection_engine.py"], cwd=ROOT).decode("utf-8-sig")
         cls.baseline = types.ModuleType("Default_50ebf75")
@@ -227,7 +227,7 @@ class RealDefaultRegressionTests(unittest.TestCase):
         self.assert_output_equal(baseline, self.normal, "baseline_vs_normal_real_yolo")
 
     def test_normal_raw_cache_replay_exactly_matches_normal_Default(self):
-        from raw_detection_cache import RawCacheReader
+        from detection.raw_detection_cache import RawCacheReader
         reader = RawCacheReader(self.cache)
         try:
             entries = list(reader.frames())
@@ -239,7 +239,7 @@ class RealDefaultRegressionTests(unittest.TestCase):
         self.assert_output_equal(self.normal, self.replay(self.cache), "normal_vs_cache_replay")
 
     def test_raw_only_known_sequence_cache_replays_to_normal_Default(self):
-        from raw_detection_cache import RawCacheWriter
+        from detection.raw_detection_cache import RawCacheWriter
         cache = self.work / "raw-only.sqlite"
         writer = RawCacheWriter(cache)
         try:
@@ -253,10 +253,10 @@ class RealDefaultRegressionTests(unittest.TestCase):
 
     def test_worker_cli_three_modes_and_final_csv_replay(self):
         import pandas as pd
-        from raw_detection_cache import read_metadata
+        from detection.raw_detection_cache import read_metadata
 
         def worker(mode, cache=None):
-            command = [sys.executable, str(ROOT / "detection_worker.py"), "--mode", mode,
+            command = [sys.executable, str(ROOT / "detection" / "detection_worker.py"), "--mode", mode,
                        "--video", str(self.clip), "--output-dir", str(self.work / "cli"),
                        "--postprocess-config", str(ROOT / "tests/fixtures/legacy_postprocess.json"), "--device", "cuda:0", "--batch-wait", "0"]
             command += ["--raw-cache", str(cache)] if cache else ["--model", str(self.model_path)]

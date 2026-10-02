@@ -7,7 +7,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
-from reviewer_core import V5AnnotationSession, EditCommand
+from core.reviewer_core import V5AnnotationSession, EditCommand
 from tracking.tracking_models import TrackingBuffer, TrackingSettings, centered_box
 from tracking.tracking_engine import TrackingEngine
 from tracking.tracking_matcher import match_template

@@ -1,0 +1,119 @@
+"""Frame-independent trail geometry shared by preview, tracking and export."""
+from dataclasses import dataclass
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class TrailShaderBatch:
+    key: tuple
+    vertices: np.ndarray  # x1,y1,x2,y2,frame1,frame2
+    spec: object
+    color: object
+    first_frame: int
+    last_frame: int
+    mode: str = 'before'
+
+    def visible(self, frame):
+        if not len(self.vertices):
+            return False
+        if self.spec.simple:
+            return True
+        first,last=float(self.vertices[0,4]),float(self.vertices[-1,5])
+        limit=self.spec.frame_limit
+        if self.mode=='before':
+            return first <= frame and (limit is None or last >= frame-max(1,limit))
+        return last >= frame and (limit is None or first <= frame+max(1,limit))
+
+    def uniforms(self, frame):
+        from rendering.trail_overlay_store import _style_code
+        spec = self.spec
+        style = int(_style_code(spec.line_style))
+        if self.mode == 'after' and style == 0:
+            style = 2
+        return dict(u_near=(*self.color.near_rgb, spec.near_alpha),
+            u_far=(*self.color.far_rgb, spec.far_alpha),
+            u_time=(frame, self.first_frame, self.last_frame, spec.frame_limit or -1),
+            u_trail=(spec.near_width, spec.far_width, style, float(spec.simple)),
+            u_after=float(self.mode == 'after'))
+
+    def cpu_instances(self, frame):
+        """Exact fallback for a shader compilation/availability failure."""
+        data = self.vertices
+        spec = self.spec
+        if not len(data):
+            return np.empty((0, 11), np.float32)
+        if self.mode == 'before':
+            age = frame-np.maximum(data[:, 4], data[:, 5])
+            denominator = max(1, frame-self.first_frame)
+        else:
+            age = np.minimum(data[:, 4], data[:, 5])-frame
+            denominator = max(1, self.last_frame-frame)
+        mask = np.ones(len(data), bool) if spec.simple else (age >= 0)
+        if not spec.simple and spec.frame_limit:
+            mask &= age <= spec.frame_limit
+        ratio = np.zeros(len(data)) if spec.simple else np.clip(age/denominator, 0, 1)
+        width = spec.near_width+(spec.far_width-spec.near_width)*ratio
+        mask &= width > 0
+        values = self.uniforms(frame)
+        near, far = np.array(values['u_near']), np.array(values['u_far'])
+        result = np.zeros((np.count_nonzero(mask), 11), np.float32)
+        result[:, :4] = data[mask, :4]
+        result[:, 4:8] = np.clip(np.rint(near+(far-near)*ratio[mask, None]), 0, 255)/255
+        result[:, 8] = width[mask]
+        result[:, 9] = values['u_trail'][2]
+        return result
+
+
+class PendingTrailGeometry:
+    """Only rebuild 256-frame blocks touched by a point or its spline neighbors."""
+    def __init__(self):
+        self.token = None
+        self.version = -1
+        self.points = {}
+        self.blocks = {}
+        self.serial = 0
+
+    def batches(self, buffer, spec, color):
+        from tracking.trajectory_edit import smooth_segments
+        fresh = self.token != buffer.token or self.version > buffer.version
+        changes = getattr(buffer, 'changes', ())
+        if not fresh and buffer.version != self.version and (not changes or changes[0][0] > self.version+1):
+            fresh = True
+        if fresh:
+            self.token = buffer.token
+            self.points = {f:(float(r['x']),float(r['y'])) for f,r in buffer.merged_rows().items()}
+            self.blocks.clear()
+            dirty = {f//256 for f in self.points}
+        else:
+            changed = [f for version,f in changes if version > self.version]
+            dirty = {neighbor//256 for f in changed for neighbor in range(max(1,f-2), f+3)}
+            for f in changed:
+                row = buffer.rows.get(f) or (buffer.original[f][0] if f in buffer.original else None)
+                if row is None or f in buffer.deleted:
+                    self.points.pop(f, None)
+                else:
+                    self.points[f] = (float(row['x']), float(row['y']))
+        if getattr(self, 'simple', None) != spec.simple:
+            dirty.update(f//256 for f in self.points)
+        self.simple = spec.simple
+        for block in dirty:
+            a,b = block*256,(block+1)*256
+            points = np.array([(f,*self.points[f]) for f in range(max(1,a-1),b+3) if f in self.points],float).reshape(-1,3)
+            if spec.simple:
+                segments = np.column_stack((points[:-1],points[1:]))
+                segments = segments[np.diff(points[:,0]) == 1]
+            else:
+                segments = smooth_segments(points)
+            segments = segments[(segments[:,0] >= a)&(segments[:,0] < b)]
+            if len(segments):
+                self.serial += 1
+                vertices = np.ascontiguousarray(segments[:,[1,2,4,5,0,3]],np.float32)
+                self.blocks[block] = ((self.token,block,self.serial),vertices)
+            else:
+                self.blocks.pop(block,None)
+        self.version = buffer.version
+        ranges = buffer.visible_intervals.ranges
+        first,last = (ranges[0][0],ranges[-1][1]) if ranges else (0,0)
+        return tuple(TrailShaderBatch(key,vertices,spec,color,first,last)
+            for _block,(key,vertices) in sorted(self.blocks.items()))

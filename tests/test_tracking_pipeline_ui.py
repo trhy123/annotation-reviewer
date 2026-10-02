@@ -8,7 +8,7 @@ import numpy as np
 from PySide6.QtCore import QEvent,Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
-from video_frame_reader import OrdinalVideoCapture
+from media.video_frame_reader import OrdinalVideoCapture
 import test_tracking_interactive as fixtures
 
 
@@ -159,7 +159,7 @@ class PipelineUiTests(unittest.TestCase):
         self.window.cap=Mock(spec=OrdinalVideoCapture)
         self.window.cap.read.return_value=(False,None)
         timers=[]
-        with patch('visualize_annotation_reviewer.QTimer.singleShot',side_effect=lambda ms,callback:timers.append(callback)),patch.object(self.window.exact_paused_decoder,'request'),patch.object(self.window,'native_seek_frame'),patch.object(self.window,'begin_mpv_gl_seek') as fallback:
+        with patch('PySide6.QtCore.QTimer.singleShot',side_effect=lambda ms,callback:timers.append(callback)),patch.object(self.window.exact_paused_decoder,'request'),patch.object(self.window,'native_seek_frame'),patch.object(self.window,'begin_mpv_gl_seek') as fallback:
             self.window.request_exact_paused_frame(20,update_panels=True,step_seek=False,source='test')
             timers[-1]()
         fallback.assert_not_called()

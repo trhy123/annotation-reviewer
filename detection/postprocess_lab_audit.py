@@ -215,6 +215,6 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True)
     args = parser.parse_args()
     destination = Path(args.output)
-    if destination.name.lower() != 'postprocess_lab' and 'postprocess_lab' not in [p.name.lower() for p in destination.parents]:
+    if destination.name.lower() != 'detection.postprocess_lab' and 'detection.postprocess_lab' not in [p.name.lower() for p in destination.parents]:
         parser.error('Output must be in the independent postprocess_lab directory.')
     audit(args.boutlist, destination / time.strftime('audit-%Y%m%d-%H%M%S'))

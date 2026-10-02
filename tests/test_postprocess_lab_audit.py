@@ -1,6 +1,6 @@
 import unittest
 
-from postprocess_lab_audit import choose_clips
+from detection.postprocess_lab_audit import choose_clips
 
 
 class ClipSelectionTests(unittest.TestCase):

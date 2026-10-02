@@ -16,7 +16,7 @@ from tracking.trajectory_edit import CurvePreview, smooth_positions, ordered_pro
 from tracking.camera_tracking import CameraAnchorBuffer
 import test_tracking_interactive as fixtures
 from test_tracking_pose import pattern, scene
-from visualize_annotation_reviewer import MainWindow
+from ui.window import MainWindow
 
 
 def rows(count=15):
@@ -444,7 +444,7 @@ class CameraVideoTests(unittest.TestCase):
         self.assertTrue(condition(),'camera tracking timed out')
 
     def test_reverse_camera_tracking_expanded_canvas_csv_roundtrip(self):
-        from visualize_annotation_reviewer import CsvSaveWorker
+        from workers.csv_save import CsvSaveWorker
         with tempfile.TemporaryDirectory() as folder:
             video=Path(folder)/'camera.avi'
             writer=cv2.VideoWriter(str(video),cv2.VideoWriter_fourcc(*'MJPG'),25,(180,140))

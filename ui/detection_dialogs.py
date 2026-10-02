@@ -1,0 +1,1079 @@
+from __future__ import annotations
+from ui.help_text import help_message, set_help
+from PySide6.QtCore import QItemSelectionModel
+from PySide6.QtCore import QProcess
+from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction
+from PySide6.QtGui import QColor
+from PySide6.QtGui import QKeySequence
+from PySide6.QtWidgets import QAbstractItemView
+from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QDoubleSpinBox
+from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QHBoxLayout
+from PySide6.QtWidgets import QHeaderView
+from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QPlainTextEdit
+from PySide6.QtWidgets import QProgressBar
+from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QSpinBox
+from PySide6.QtWidgets import QTableWidget
+from PySide6.QtWidgets import QTableWidgetItem
+from PySide6.QtWidgets import QVBoxLayout
+from PySide6.QtWidgets import QWidget
+from ui.detection_controller import MAIN_PARAMETERS
+from ui.detection_controller import add_batch_caches
+from ui.detection_controller import input_label
+from ui.detection_controller import install_batch_controls
+from ui.detection_controller import prepare_batch
+from ui.detection_controller import protect_inputs
+from pathlib import Path
+from core.reviewer_core import VIDEO_EXTENSIONS
+from core.reviewer_core import safe_int
+from typing import Any
+from media.video_frame_reader import OrdinalVideoCapture
+import copy
+import cv2
+import json
+import os
+import subprocess
+import time
+from app.config import DEFAULT_DETECTION_OUTPUT_CONFIG, DETECTION_RESULTS_DIR, SCRIPT_DIR, config_path_value, resolve_config_path, video_file_filter
+from media.decoding import hidden_subprocess_kwargs
+from ui.tables import ClipNoEllipsisDelegate, DropVideoTableWidget, TABLE_SOURCE_ROW_ROLE, apply_table_item_alignment, configure_table_headers, schedule_configured_table_sort, table_row_for_source_index
+from ui.widgets import QLineEdit, SimpleIntEdit, _QtQComboBox
+
+
+class BatchDetectionDialog(QDialog):
+    def __init__(self, parent: "MainWindow"):
+        super().__init__(parent)
+        self.main = parent
+        self.setWindowTitle("Batch detection")
+        self.resize(1180, 700)
+        self.process: QProcess | None = None
+        self.active_processes: dict[QProcess, int] = {}
+        self.current_index = -1
+        self.next_index = 0
+        self.queue_order: list[int] = []
+        self._dispatching = False
+        self.paths: list[str] = []
+        self.jobs: list[dict[str, Any]] = []
+        self.completed_indices: set[int] = set()
+        self.stop_requested = False
+        self.started_at = 0.0
+        self.summary_timer = QTimer(self)
+        self.summary_timer.setInterval(1000)
+        self.summary_timer.timeout.connect(self.update_batch_summary)
+        layout = QVBoxLayout(self)
+        self.table = DropVideoTableWidget()
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels(["Progress", "Frames", "Video", "Output", "Order"])
+        configure_table_headers(self.table)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.filesDropped.connect(self.add_video_paths)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        self.table.horizontalHeader().setStretchLastSection(False)
+        self.table.setColumnWidth(0, 75)
+        self.table.setColumnWidth(1, 75)
+        self.table.setColumnWidth(2, 750)
+        self.table.setColumnWidth(3, 750)
+        self.table.setColumnWidth(4, 55)
+        self.table.horizontalHeader().moveSection(4, 0)
+        self.table.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
+        self.table.setTextElideMode(Qt.TextElideMode.ElideNone)
+        self.table.setWordWrap(False)
+        self.table.setItemDelegate(ClipNoEllipsisDelegate(self.table))
+        self.table.verticalHeader().setDefaultSectionSize(26)
+        self.main.register_table_widget(self.table, "batch_detection")
+        self.table.horizontalHeader().moveSection(self.table.horizontalHeader().visualIndex(4), 0)
+        copy_action = QAction("Copy", self)
+        copy_action.setShortcut(QKeySequence("Ctrl+C"))
+        copy_action.triggered.connect(self.copy_selected_cells)
+        self.table.addAction(copy_action)
+        layout.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        self.add_btn = QPushButton("Add videos")
+        self.clear_btn = QPushButton("Remove")
+        self.out_dir_edit = QLineEdit(str(resolve_config_path(self.main.settings.value("detection/output_dir", DEFAULT_DETECTION_OUTPUT_CONFIG), DETECTION_RESULTS_DIR)))
+        self.browse_btn = QPushButton("Choose")
+        self.start_btn = QPushButton("Start processing")
+        self.delay_btn = QPushButton("Delay")
+        self.pause_btn = QPushButton("Pause")
+        self.stop_btn = QPushButton("Stop")
+        self.parallel_spin = SimpleIntEdit()
+        self.parallel_spin.setRange(1, 64)
+        self.parallel_spin.setFixedWidth(42)
+        self.parallel_spin.setValue(max(1, safe_int(self.main.settings.value("detection/parallel_jobs", "2"), 2) or 2))
+        self.auto_parallel_check = QCheckBox("Auto")
+        self.auto_parallel_check.setChecked(str(self.main.settings.value("detection/auto_parallel_jobs", "0")).lower() not in {"0", "false", "no"})
+        self.same_folder_check = QCheckBox("Output beside video")
+        self.same_folder_check.setChecked(str(self.main.settings.value("detection/output_same_video_folder", "0")).lower() not in {"0", "false", "no"})
+        self.stop_btn.setEnabled(False)
+        self.add_btn.clicked.connect(self.add_videos)
+        self.clear_btn.clicked.connect(self.clear_jobs)
+        self.browse_btn.clicked.connect(self.choose_output_dir)
+        self.start_btn.clicked.connect(self.start_batch)
+        self.stop_btn.clicked.connect(self.stop_current)
+        self.pause_btn.clicked.connect(self.pause_current)
+        self.delay_btn.clicked.connect(self.delay_selected)
+        self.table.itemSelectionChanged.connect(self.update_queue_controls)
+        remove_action = QAction("Remove selected tasks", self.table)
+        remove_action.setShortcut(QKeySequence("Delete"))
+        remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        remove_action.triggered.connect(self.clear_jobs)
+        self.table.addAction(remove_action)
+        set_help(self.clear_btn, help_message('detection_dialogs.clear_btn'))
+        set_help(self.delay_btn, help_message('detection_dialogs.delay_btn'))
+        set_help(self.start_btn, help_message('detection_dialogs.start_btn'))
+        set_help(self.pause_btn, help_message('detection_dialogs.pause_btn'))
+        set_help(self.stop_btn, help_message('detection_dialogs.stop_btn'))
+        self.same_folder_check.toggled.connect(self.sync_output_controls)
+        self.parallel_spin.valueChanged.connect(lambda v: self.main.settings.setValue("detection/parallel_jobs", int(v)))
+        self.auto_parallel_check.toggled.connect(self.handle_auto_parallel_changed)
+        self.same_folder_check.toggled.connect(lambda checked: self.main.settings.setValue("detection/output_same_video_folder", int(checked)))
+        row.addWidget(self.add_btn)
+        row.addWidget(self.clear_btn)
+        row.addWidget(QLabel("CSV folder"))
+        row.addWidget(self.out_dir_edit, 1)
+        row.addWidget(self.browse_btn)
+        row.addWidget(self.same_folder_check)
+        row.addWidget(QLabel("Jobs"))
+        row.addWidget(self.parallel_spin)
+        row.addWidget(self.auto_parallel_check)
+        row.addWidget(self.delay_btn)
+        row.addWidget(self.start_btn)
+        row.addWidget(self.pause_btn)
+        row.addWidget(self.stop_btn)
+        layout.addLayout(row)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 100)
+        layout.addWidget(self.progress)
+        self.sync_output_controls()
+        self.handle_auto_parallel_changed(self.auto_parallel_check.isChecked())
+        self.refresh_table()
+        install_batch_controls(self)
+        from ui.help_text import install_dialog_help
+        install_dialog_help(self)
+
+    def add_videos(self) -> None:
+        if self.mode_combo.currentData() == "replay":
+            add_batch_caches(self)
+            return
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add videos", self.main.remembered_dir("paths/last_video_dir", SCRIPT_DIR), video_file_filter())
+        self.add_video_paths(paths)
+
+    def add_video_paths(self, paths: list[str]) -> None:
+        if self.mode_combo.currentData() == "replay":
+            add_batch_caches(self, paths)
+            return
+        existing = {str(Path(job.get("video", "")).resolve()).lower() for job in self.jobs if job.get("video") and not job.get("removed")}
+        for path in paths:
+            if Path(path).suffix.lower() in VIDEO_EXTENSIONS:
+                key = str(Path(path).resolve()).lower()
+                if key in existing:
+                    continue
+                existing.add(key)
+                self.main.remember_dir("paths/last_video_dir", path)
+                self.jobs.append({
+                    "video": str(path),
+                    "status": "pending",
+                    "frame": 0,
+                    "total": self.probe_total_frames(path),
+                    "output": "",
+                    "done": False,
+                })
+        self.refresh_table()
+
+    def copy_selected_cells(self) -> None:
+        ranges = self.table.selectedRanges()
+        if not ranges:
+            return
+        lines = []
+        for selection in ranges:
+            for row in range(selection.topRow(), selection.bottomRow() + 1):
+                values = []
+                for col in range(selection.leftColumn(), selection.rightColumn() + 1):
+                    item = self.table.item(row, col)
+                    values.append(item.text() if item is not None else "")
+                lines.append("\t".join(values))
+        QApplication.clipboard().setText("\n".join(lines))
+
+    def probe_total_frames(self, path: str | Path) -> int:
+        try:
+            cap = OrdinalVideoCapture(str(path))
+            if cap.isOpened():
+                total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+                cap.release()
+                return max(0, total)
+            cap.release()
+        except Exception:
+            pass
+        return 0
+
+    def selected_job_indices(self):
+        return sorted({int(self.table.item(index.row(), 0).data(TABLE_SOURCE_ROW_ROLE))
+                       for index in self.table.selectionModel().selectedRows()
+                       if self.table.item(index.row(), 0) is not None})
+
+    def sync_queue(self):
+        active = set(self.active_processes.values())
+        queued = {i for i, job in enumerate(self.jobs) if not job.get("removed")
+                  and i not in active and job.get("status", "pending") in {"pending", "paused"}}
+        self.queue_order = [i for i in self.queue_order if i in queued]
+        self.queue_order.extend(i for i in sorted(queued) if i not in self.queue_order)
+        self.paths = [str(job.get("video", "")) for job in self.jobs]
+
+    def order_text(self, index):
+        if index in self.active_processes.values():
+            return "0"
+        return str(self.queue_order.index(index) + 1) if index in self.queue_order else ""
+
+    def update_queue_controls(self):
+        selected = self.selected_job_indices()
+        targets = selected or [i for i, j in enumerate(self.jobs) if not j.get("removed")]
+        self.clear_btn.setEnabled(bool(selected))
+        self.delay_btn.setEnabled(bool(selected))
+        self.start_btn.setEnabled(any(self.jobs[i].get("status") not in {"running", "starting", "pausing", "stopping", "removing"} for i in targets))
+        actionable = any(self.jobs[i].get("status", "pending") in {"pending", "paused", "pausing", "starting", "running"} for i in targets)
+        self.stop_btn.setEnabled(actionable)
+        self.pause_btn.setEnabled(actionable)
+
+    def send_control(self, proc, command):
+        control = proc.property("control_file")
+        if not control:
+            return False
+        try:
+            Path(str(control)).write_text(command, encoding="utf-8")
+            index = self.active_processes.get(proc)
+            if index is not None:
+                self.jobs[index]["control_requested"] = command
+            return True
+        except OSError as exc:
+            QMessageBox.warning(self, "Task control failed", str(exc))
+            return False
+
+    def request_stop(self, proc, index, *, remove=False):
+        if not self.send_control(proc, "stop"):
+            return
+        remove = remove or self.jobs[index].get("remove_requested", False)
+        self.jobs[index]["remove_requested"] = remove
+        self.jobs[index]["status"] = "removing" if remove else "stopping"
+        # Capture these exact processes; later launches must never be killed by an old timer.
+        def force(kill=False):
+            if proc in self.active_processes and proc.state() != QProcess.ProcessState.NotRunning:
+                proc.kill() if kill else proc.terminate()
+        QTimer.singleShot(10000, force)
+        QTimer.singleShot(30000, lambda: force(True))
+
+    def clear_jobs(self) -> None:
+        selected = self.selected_job_indices()
+        for index in selected:
+            proc = next((p for p, i in self.active_processes.items() if i == index), None)
+            if proc is not None:
+                self.request_stop(proc, index, remove=True)
+            else:
+                self.jobs[index]["removed"] = True
+        self.refresh_table()
+
+    def delay_selected(self):
+        self.sync_queue()
+        selected = set(self.selected_job_indices())
+        tail = [i for i in self.queue_order if i in selected]
+        self.queue_order = [i for i in self.queue_order if i not in selected] + tail
+        self.refresh_table()
+
+    def pause_current(self):
+        selected = self.selected_job_indices()
+        targets = set(selected or [i for i, j in enumerate(self.jobs) if not j.get("removed")])
+        if not selected:
+            self.stop_requested = True
+        for proc, index in list(self.active_processes.items()):
+            if index in targets and self.jobs[index].get("status") not in {"stopping", "removing", "done"}:
+                if self.send_control(proc, "pause"):
+                    self.jobs[index]["status"] = "pausing"
+        for index in targets - set(self.active_processes.values()):
+            if self.jobs[index].get("status", "pending") == "pending":
+                self.jobs[index]["status"] = "paused"
+        self.refresh_table()
+
+    def sync_output_controls(self) -> None:
+        same_folder = self.same_folder_check.isChecked()
+        self.out_dir_edit.setEnabled(not same_folder)
+        self.browse_btn.setEnabled(not same_folder)
+
+    def handle_auto_parallel_changed(self, checked: bool) -> None:
+        self.main.settings.setValue("detection/auto_parallel_jobs", int(checked))
+        self.parallel_spin.setEnabled(not checked)
+
+    def choose_output_dir(self) -> None:
+        path = QFileDialog.getExistingDirectory(self, "Choose detection CSV output folder", self.out_dir_edit.text())
+        if path:
+            self.out_dir_edit.setText(path)
+            self.main.settings.setValue("detection/output_dir", config_path_value(path))
+            self.main.settings.sync()
+
+    def refresh_table(self) -> None:
+        selected = set(self.selected_job_indices())
+        self.sync_queue()
+        self.table.blockSignals(True)
+        self.table.setRowCount(0)
+        visible = [(i, j) for i, j in enumerate(self.jobs) if not j.get("removed")]
+        self.table.setRowCount(len(visible))
+        for row, (index, job) in enumerate(visible):
+            values = [self.job_progress_text(job), self.job_frames_text(job), str(job.get("video", "")), str(job.get("output", "")), self.order_text(index)]
+            for column, value in enumerate(values):
+                item = QTableWidgetItem(value)
+                item.setToolTip(value)
+                item.setData(TABLE_SOURCE_ROW_ROLE, index)
+                self.table.setItem(row, column, item)
+            if index in selected:
+                self.table.selectionModel().select(self.table.model().index(row, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+        self.table.blockSignals(False)
+        schedule_configured_table_sort(self.table)
+        self.update_queue_controls()
+
+    def update_job_row(self, idx: int) -> None:
+        if idx < 0 or idx >= len(self.jobs):
+            return
+        visual_row = table_row_for_source_index(self.table, idx)
+        if visual_row is None:
+            self.refresh_table()
+            visual_row = table_row_for_source_index(self.table, idx)
+        if visual_row is None:
+            return
+        job = self.jobs[idx]
+        values = [
+            self.job_progress_text(job),
+            self.job_frames_text(job),
+            str(job.get("video", "")),
+            str(job.get("output", "")),
+            self.order_text(idx),
+        ]
+        for col, value in enumerate(values):
+            item = self.table.item(visual_row, col)
+            if item is None:
+                item = QTableWidgetItem()
+                self.table.setItem(visual_row, col, item)
+            item.setText(value)
+            item.setToolTip(value)
+            item.setData(TABLE_SOURCE_ROW_ROLE, int(idx))
+            apply_table_item_alignment(item, self.table.horizontalHeaderItem(col).text() if self.table.horizontalHeaderItem(col) else "")
+        schedule_configured_table_sort(self.table)
+
+    def job_progress_text(self, job: dict[str, Any]) -> str:
+        status = str(job.get("status", "pending"))
+        if status == "pending":
+            return "pending"
+        if status == "done":
+            return "done 100%"
+        if status == "stopped":
+            return "stopped"
+        if status == "error":
+            return "error"
+        frame = safe_int(job.get("frame"), 0) or 0
+        total = safe_int(job.get("total"), 0) or 0
+        if total > 0:
+            percent = f"{int(max(0, min(100, frame * 100 / total)))}%"
+            return percent if status == "running" else f"{status} {percent}"
+        return status
+
+    def job_frames_text(self, job: dict[str, Any]) -> str:
+        frame = safe_int(job.get("frame"), 0) or 0
+        total = safe_int(job.get("total"), 0) or 0
+        return (f"{frame}/{total}" if total > 0 else str(frame)) + (" (cached prefix)" if job.get("cached_prefix") else "")
+
+    def start_batch(self) -> None:
+        selected = self.selected_job_indices()
+        targets = selected or [i for i, j in enumerate(self.jobs) if not j.get("removed") and j.get("status") != "done"]
+        if not targets and not selected:
+            targets = [i for i, j in enumerate(self.jobs) if not j.get("removed")]
+        if not targets:
+            return
+        launches = [i for i in targets if i not in self.active_processes.values()]
+        if not prepare_batch(self, launches):
+            return
+        for proc, index in list(self.active_processes.items()):
+            if index in targets and self.jobs[index].get("status") in {"paused", "pausing"}:
+                if self.send_control(proc, "run"):
+                    self.jobs[index]["status"] = "running"
+        for index in launches:
+            job = self.jobs[index]
+            if job.get("status") != "pending":
+                job.update(status="pending", frame=0, done=False, remove_requested=False)
+            self.completed_indices.discard(index)
+        self.sync_queue()
+        if selected:
+            front = [i for i in self.queue_order if i in targets]
+            self.queue_order = front + [i for i in self.queue_order if i not in front]
+        self.stop_requested = False
+        if not self.started_at:
+            self.started_at = time.perf_counter()
+        self.summary_timer.start()
+        self.refresh_table()
+        self.start_more()
+
+    def max_parallel_jobs(self) -> int:
+        configured = max(1, int(self.parallel_spin.value()))
+        if not self.auto_parallel_check.isChecked():
+            return max(1, min(configured, len(self.paths) if self.paths else 1))
+        gpu_free_mb = self.query_nvidia_free_memory_mb()
+        ram_free_mb = self.query_ram_available_mb()
+        if gpu_free_mb is not None and gpu_free_mb < 1800:
+            return max(0, min(len(self.active_processes), configured))
+        if ram_free_mb is not None and ram_free_mb < 8192:
+            return max(0, min(len(self.active_processes), configured))
+        if gpu_free_mb is not None:
+            by_gpu = max(1, min(configured, int(gpu_free_mb // 1800)))
+            return max(1, min(by_gpu, len(self.paths) if self.paths else 1))
+        return max(1, min(configured, len(self.paths) if self.paths else 1))
+
+    def query_nvidia_free_memory_mb(self) -> int | None:
+        try:
+            result = subprocess.run(
+                ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                timeout=1.0,
+                **hidden_subprocess_kwargs(),
+            )
+            values = [safe_int(line.strip(), None) for line in (result.stdout or "").splitlines()]
+            values = [int(v) for v in values if v is not None]
+            return max(values) if values else None
+        except Exception:
+            return None
+
+    def query_ram_available_mb(self) -> int | None:
+        try:
+            import psutil
+
+            return int(psutil.virtual_memory().available // (1024 * 1024))
+        except Exception:
+            pass
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                class MEMORYSTATUSEX(ctypes.Structure):
+                    _fields_ = [
+                        ("dwLength", ctypes.c_ulong),
+                        ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong),
+                        ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong),
+                        ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong),
+                        ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                    ]
+
+                stat = MEMORYSTATUSEX()
+                stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                    return int(stat.ullAvailPhys // (1024 * 1024))
+            except Exception:
+                pass
+        return None
+
+    def output_dir_for_job(self, video_path: str) -> Path:
+        if self.same_folder_check.isChecked():
+            return Path(video_path).parent
+        return Path(self.out_dir_edit.text())
+
+    def start_more(self) -> None:
+        if self.stop_requested or self._dispatching:
+            return
+        self._dispatching = True
+        try:
+            self.sync_queue()
+            while len(self.active_processes) < self.max_parallel_jobs():
+                index = next((i for i in self.queue_order if self.jobs[i].get("status", "pending") == "pending"), None)
+                if index is None:
+                    break
+                self.queue_order.remove(index)
+                self.current_index = index
+                job = self.jobs[index]
+                if not prepare_batch(self, [index]):
+                    job["status"] = "error"
+                    continue
+                job["status"] = "starting"
+                proc = self.main.start_detection_process(Path(job["video"]), self.output_dir_for_job(job["video"]), batch_dialog=self)
+                if proc is not None:
+                    proc.setProperty("batch_index", index)
+                    self.active_processes[proc] = index
+                else:
+                    job.update(status="error", output="Detection was not started.")
+            self.refresh_table()
+        finally:
+            self._dispatching = False
+        self.update_batch_summary()
+
+    def handle_worker_event(self, payload: dict[str, Any], proc: QProcess | None = None) -> None:
+        idx = self.active_processes.get(proc, safe_int(proc.property("batch_index"), -1) if proc is not None else -1)
+        if idx is None or idx < 0 or idx >= len(self.jobs):
+            video_text = str(payload.get("video") or "")
+            for candidate_idx, job in enumerate(self.jobs):
+                if video_text and str(job.get("video", "")) == video_text:
+                    idx = candidate_idx
+                    break
+        if idx is None or idx < 0 or idx >= len(self.jobs):
+            return
+        job = self.jobs[idx]
+        event = str(payload.get("event", ""))
+        if payload.get("raw_cache"):
+            job["raw_cache"] = str(payload["raw_cache"])
+            job["output"] = str(payload["raw_cache"])
+        if proc is not None and proc.property("worker_backend"):
+            job["backend"] = proc.property("worker_backend")
+        if event == "progress":
+            frame = safe_int(payload.get("frame"), 0) or 0
+            total = safe_int(payload.get("total"), 1) or 1
+            if job.get("status") not in {"pausing", "paused", "stopping", "removing"}:
+                job["status"] = "running"
+            job["frame"] = frame
+            job["total"] = max(total, safe_int(job.get("total"), 0) or 0)
+            self.update_job_row(idx)
+        elif event == "paused":
+            if job.get("status") not in {"stopping", "removing"} and job.get("control_requested") != "run":
+                job["status"] = "paused"
+            self.update_job_row(idx)
+        elif event == "done":
+            job["status"] = "done"
+            job["frame"] = safe_int(job.get("total"), safe_int(job.get("frame"), 0) or 0) or 0
+            job["output"] = str(payload.get("csv") or payload.get("raw_cache") or "")
+            self.update_job_row(idx)
+        elif event == "partial":
+            csv_text = str(payload.get("csv", "")).strip()
+            if csv_text:
+                job["output"] = csv_text
+            frame = safe_int(payload.get("frame"), None)
+            if frame is not None:
+                job["frame"] = int(frame)
+            self.update_job_row(idx)
+        elif event in {"error", "stopped"}:
+            job["status"] = "error" if event == "error" else "stopped"
+            job["output"] = str(payload.get("error", job.get("output", "")))
+            self.update_job_row(idx)
+        self.update_batch_summary()
+
+    def update_batch_summary(self) -> None:
+        visible = [job for job in self.jobs if not job.get("removed")]
+        total = sum(max(0, int(job.get("total", 0))) for job in visible)
+        processed = sum(max(0, min(int(job.get("frame", 0)), int(job.get("total", 0)))) for job in visible)
+        percent = int(processed * 100 / max(1, total))
+        self.progress.setValue(percent)
+        elapsed = time.perf_counter() - self.started_at if self.started_at else 0
+        done = sum(job.get("status") == "done" for job in visible)
+        backend = "/".join(sorted({job["backend"] for job in visible if job.get("backend")}))
+        self.setWindowTitle(f"Batch detection ({backend or 'ready'}) - {done}/{len(visible)} items - {percent}% - {elapsed/60:.1f} min - {len(self.active_processes)} active")
+        self.sync_queue()
+        self.update_queue_controls()
+        pending = any(self.jobs[i].get("status", "pending") == "pending" for i in self.queue_order)
+        if self.started_at and not self.stop_requested and pending and len(self.active_processes) < self.max_parallel_jobs():
+            QTimer.singleShot(0, self.start_more)
+        if not self.active_processes and not pending:
+            self.summary_timer.stop()
+
+    def process_finished(self, proc: QProcess, worker_done: bool) -> None:
+        index = self.active_processes.pop(proc, None)
+        if index is None:
+            return
+        job = self.jobs[index]
+        if job.get("remove_requested"):
+            job["removed"] = True
+        elif worker_done or job.get("status") == "done":
+            job["status"] = "done"
+        elif job.get("status") != "error":
+            job["status"] = "stopped"
+        self.completed_indices.add(index)
+        self.refresh_table()
+        self.start_more()
+        self.update_batch_summary()
+
+    def stop_current(self) -> None:
+        selected = self.selected_job_indices()
+        targets = set(selected or [i for i, j in enumerate(self.jobs) if not j.get("removed")])
+        if not selected:
+            self.stop_requested = True
+        for proc, index in list(self.active_processes.items()):
+            if index in targets:
+                self.request_stop(proc, index)
+        for index in targets - set(self.active_processes.values()):
+            if self.jobs[index].get("status", "pending") in {"pending", "paused"}:
+                self.jobs[index]["status"] = "stopped"
+        self.refresh_table()
+
+
+class CompactDoubleSpinBox(QDoubleSpinBox):
+    def textFromValue(self, value):
+        return f"{value:.{self.decimals()}f}".rstrip('0').rstrip('.') if self.decimals() else str(int(value))
+
+
+class InferenceSizeSpinBox(QSpinBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setRange(32, 8192)
+        self.setSingleStep(32)
+        self.setKeyboardTracking(False)
+        self.editingFinished.connect(self.snap)
+
+    def snap(self):
+        from detection.model_info import rounded_imgsz
+        self.setValue(rounded_imgsz(self.value()))
+
+
+class ModelTrainingInfoDialog(QDialog):
+    def __init__(self, info, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Model training information")
+        self.resize(700, 560)
+        layout = QVBoxLayout(self)
+        lines = [f"Model family: {info.get('family', 'Unknown')}",
+                 f"Training imgsz: {info.get('training_imgsz', 'Unknown')}"]
+        if info.get('saved_date'):
+            lines.append("Checkpoint saved: " + str(info['saved_date']))
+        if info.get('checkpoint_epoch') is not None:
+            lines.append(f"Checkpoint epoch (zero-based): {info['checkpoint_epoch']}")
+        if info.get('logged_epoch') is not None:
+            lines.append(f"Training log last epoch: {info['logged_epoch']}")
+        if info.get('training_time'):
+            lines.append("Recorded training time: " + info['training_time'])
+        lines.extend(["", "Training parameters (may include inactive/export defaults):", json.dumps(info.get('train_args', {}), indent=2, ensure_ascii=False, default=str)])
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setPlainText("\n".join(lines))
+        layout.addWidget(text)
+        close = QPushButton("Close")
+        close.clicked.connect(self.accept)
+        layout.addWidget(close)
+
+
+class DetectionSettingsDialog(QDialog):
+    """Draft-only edits; the player previews drafts, never the reviewed store."""
+    def __init__(self, controller):
+        super().__init__(controller.main)
+        from detection.detection_config import list_presets
+        self.controller = controller
+        self.lab = controller.lab
+        self._finished = False
+        self.opening = {name: copy.deepcopy(getattr(self.lab, name)) for name in
+            ('enabled', 'view', 'start', 'end', 'anchor_frame', 'before_seconds', 'after_seconds',
+             'stale', 'status', 'trials', 'history', 'focus_anchor', 'loop')}
+        self.opening_readers = (self.lab.a, self.lab.b)
+        self.opening_raw = getattr(controller.main, '_raw_preview_cache', None)
+        self.opening_view_setting = controller.main.settings.value('detection/lab/view', None)
+        self.opening_lab_settings = {key: controller.main.settings.value(key) for key in
+                                     controller.main.settings.allKeys() if key.startswith('detection/lab/')}
+        self.opening_result = (controller.result_path, controller.result_video)
+        self.opening_conf_floor = controller.main.settings.value('detection/yolo_conf', None)
+        self.opening_conf_value = controller.main.detect_yolo_conf.value()
+        controller.draft_config = controller.effective_config()
+        self.setWindowTitle("Postprocess settings")
+        self.resize(880, 650)
+        layout = QVBoxLayout(self)
+        info = QLabel("Edits preview automatically. Apply saves settings; Cancel / × discards edits.\n"
+                      "Local replay includes extra context; full replay is needed for final output.")
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        scope = QHBoxLayout()
+        self.before_spin, self.after_spin = CompactDoubleSpinBox(), CompactDoubleSpinBox()
+        preview_label = QLabel('Preview range:')
+        set_help(preview_label, help_message('detection_dialogs.preview_label'))
+        self.before_spin.setRange(0, 3600)
+        self.before_spin.setDecimals(1)
+        self.before_spin.setValue(self.lab.before_seconds)
+        set_help(self.before_spin, help_message('detection_dialogs.before_spin'))
+        self.before_spin.valueChanged.connect(self.interval_changed)
+        self.after_spin.setRange(0, 3600)
+        self.after_spin.setDecimals(1)
+        self.after_spin.setValue(self.lab.after_seconds)
+        set_help(self.after_spin, help_message('detection_dialogs.after_spin'))
+        self.after_spin.valueChanged.connect(self.interval_changed)
+        scope.addWidget(preview_label)
+        self.anchor_btn = QPushButton("Center here")
+        set_help(self.anchor_btn, help_message('detection_dialogs.anchor_btn'))
+        self.anchor_btn.clicked.connect(self.center_here)
+        scope.addWidget(self.anchor_btn)
+        scope.addWidget(input_label('Before (s):', self.before_spin), alignment=Qt.AlignRight)
+        scope.addWidget(self.before_spin)
+        scope.addWidget(input_label('After (s):', self.after_spin), alignment=Qt.AlignRight)
+        scope.addWidget(self.after_spin)
+        self.loop_check = QCheckBox()
+        self.loop_check.setChecked(self.lab.loop)
+        set_help(self.loop_check, help_message('detection_dialogs.loop_check'))
+        self.loop_check.toggled.connect(lambda value: setattr(self.lab, 'loop', value))
+        layout.addLayout(scope)
+        view_row = QHBoxLayout()
+        self.view_combo = _QtQComboBox()
+        set_help(self.view_combo, help_message('detection_dialogs.view_combo'))
+        self.view_combo.activated.connect(self.select_view)
+        view_row.addWidget(input_label("View:", self.view_combo))
+        view_row.addWidget(self.view_combo, 1)
+        self.keep_btn = QPushButton("Keep trial")
+        set_help(self.keep_btn, help_message('detection_dialogs.keep_btn'))
+        self.keep_btn.clicked.connect(self.lab.keep_trial)
+        view_row.addWidget(self.keep_btn)
+        view_row.addWidget(input_label('Loop:', self.loop_check))
+        view_row.addWidget(self.loop_check)
+        self.update_btn = QPushButton("Update")
+        set_help(self.update_btn, help_message('detection_dialogs.update_btn'))
+        self.update_btn.clicked.connect(lambda: self.run_lab('local'))
+        view_row.addWidget(self.update_btn)
+        layout.addLayout(view_row)
+        schemes = QHBoxLayout()
+        self.scheme_combo = _QtQComboBox()
+        set_help(self.scheme_combo, help_message('detection_dialogs.scheme_combo'))
+        self.scheme_combo.activated.connect(self.compare_scheme)
+        schemes.addWidget(input_label("Preset / Trial:", self.scheme_combo))
+        schemes.addWidget(self.scheme_combo, 1)
+        self.use_btn = QPushButton("Use reference")
+        set_help(self.use_btn, help_message('detection_dialogs.use_btn'))
+        self.use_btn.clicked.connect(self.use_scheme)
+        schemes.addWidget(self.use_btn)
+        layout.addLayout(schemes)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Parameter", "Current", "Reference", "Showing"])
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        set_help(self.table.horizontalHeaderItem(2), help_message('detection_dialogs.table_horizontalHeaderItem_2'))
+        set_help(self.table.horizontalHeaderItem(3), help_message('detection_dialogs.table_horizontalHeaderItem_3'))
+        layout.addWidget(self.table, 1)
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        layout.addWidget(self.info)
+        actions = QHBoxLayout()
+        for text, tip, callback in (
+            ("Full replay", help_message('detection_dialogs.action'), lambda: self.run_lab('full')),
+            ("Stop", help_message('detection_dialogs.action_2'), self.lab.cancel),
+            ("Previous event", help_message('detection_dialogs.action_3'), lambda: self.lab.jump_event(-1)),
+            ("Next event", help_message('detection_dialogs.action_4'), lambda: self.lab.jump_event(1)),
+            ("Clear focus", help_message('detection_dialogs.action_5'), self.lab.clear_focus)):
+            button = QPushButton(text)
+            set_help(button, tip)
+            button.clicked.connect(lambda _checked=False, action=callback: action())
+            actions.addWidget(button)
+        layout.addLayout(actions)
+        footer = QHBoxLayout()
+        self.load_btn = QPushButton("Load result")
+        set_help(self.load_btn, help_message('detection_dialogs.load_btn'))
+        self.load_btn.clicked.connect(self.load_result)
+        footer.addWidget(self.load_btn)
+        for text, callback in (("Open JSON", self.load_preset), ("Save JSON", self.save_as)):
+            button = QPushButton(text)
+            set_help(button, help_message('detection_dialogs.button'))
+            button.clicked.connect(callback)
+            footer.addWidget(button)
+        footer.addStretch(1)
+        cancel = QPushButton("Cancel")
+        set_help(cancel, help_message('detection_dialogs.cancel'))
+        cancel.clicked.connect(self.reject)
+        footer.addWidget(cancel)
+        apply = QPushButton("Apply / Close")
+        set_help(apply, help_message('detection_dialogs.apply'))
+        apply.clicked.connect(self.use_settings)
+        footer.addWidget(apply)
+        layout.addLayout(footer)
+        self.presets = list_presets()
+        self.scheme = copy.deepcopy(controller.draft_config)
+        self.populate(controller.draft_config)
+        self.lab.changed.connect(self.refresh_state)
+        self.rebuild_schemes()
+        self.refresh_state()
+        from ui.help_text import bind_label_help
+        bind_label_help(self)
+        protect_inputs(self, value_tips=True)
+        if controller.raw_cache:
+            if not self.lab.metadata:
+                self.lab.cache_changed()
+            self.center_here()
+            self.lab.set_option('enabled', True, persist=False)
+            self.lab.view = 'B'
+            controller.main._raw_preview_cache = None
+            self.lab.config_changed()
+
+    def populate(self, config):
+        from detection.detection_config import preset_tip
+        self.base_config = copy.deepcopy(config)
+        self.editors = {}
+        self.reference_editors = {}
+        self.table.setRowCount(0)
+        for group in ('modules', 'parameters'):
+            values = config[group]
+            if group == 'parameters':
+                keys = set(MAIN_PARAMETERS) | {
+                    'STABLE_MATCH_DIST_FACTOR', 'STABLE_MATCH_IOU_MIN', 'MATCH_COST_GATE',
+                    'ASSIGNMENT_AMBIGUITY_MARGIN', 'ADJACENT_RESIDUAL_FACTOR'}
+                values = {key: value for key, value in values.items() if key in keys}
+            for key, value in values.items():
+                row = self.table.rowCount()
+                self.table.insertRow(row)
+                label = QTableWidgetItem(key.replace('_', ' ').title())
+                label.setFlags(label.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                tip = preset_tip(config['preset'], key)
+                set_help(label, tip)
+                self.table.setItem(row, 0, label)
+                if isinstance(value, bool):
+                    editor = QCheckBox()
+                    editor.setChecked(value)
+                    signal = editor.toggled
+                elif isinstance(value, (int, float)):
+                    editor = CompactDoubleSpinBox()
+                    editor.setDecimals(0 if key.endswith(('_FRAMES', '_HITS', '_COUNT', '_BINS', '_SUPPORT')) else 4)
+                    editor.setRange(-1000000, 1000000)
+                    editor.setValue(value)
+                    signal = editor.valueChanged
+                else:
+                    editor = QLineEdit(json.dumps(value))
+                    signal = editor.editingFinished
+                set_help(editor, tip)
+                editor.setObjectName(group + '.' + key)
+                self.table.setCellWidget(row, 1, editor)
+                self.editors[(group, key)] = (editor, value, row)
+                signal.connect(self.persist_edits)
+                if isinstance(value, bool):
+                    reference = QCheckBox()
+                    reference.toggled.connect(lambda checked, g=group, k=key: self.edit_reference(g, k, checked))
+                else:
+                    reference = CompactDoubleSpinBox()
+                    reference.setDecimals(editor.decimals())
+                    reference.setRange(editor.minimum(), editor.maximum())
+                    reference.valueChanged.connect(lambda number, g=group, k=key: self.edit_reference(g, k, number))
+                set_help(reference, help_message('detection_dialogs.reference'))
+                if isinstance(value, bool):
+                    background = QWidget()
+                    background.setObjectName('referenceBackground')
+                    layout = QHBoxLayout(background)
+                    layout.setContentsMargins(0, 0, 0, 0)
+                    layout.addWidget(reference)
+                    self.table.setCellWidget(row, 2, background)
+                else:
+                    self.table.setCellWidget(row, 2, reference)
+                self.reference_editors[(group, key)] = reference
+        protect_inputs(self.table, value_tips=True)
+        self.render_scheme()
+
+    def effective_config(self):
+        from detection.detection_config import load_config
+        result = copy.deepcopy(self.base_config)
+        result['confidence_policy'] = 'dual_stream_v1'
+        for (group, key), (editor, original, _row) in self.editors.items():
+            if isinstance(original, bool):
+                value = editor.isChecked()
+            elif isinstance(original, int):
+                value = int(editor.value()) if editor.decimals() == 0 else editor.value()
+            elif isinstance(original, float):
+                value = editor.value()
+            else:
+                value = json.loads(editor.text())
+            result[group][key] = value
+        return load_config(result['preset'], result)
+
+    def persist_edits(self, *_):
+        try:
+            self.controller.draft_config = self.effective_config()
+            self.controller.sync_confidence_controls(self.controller.draft_config)
+            self.lab.view = 'B'
+            self.lab.config_changed()
+            self.render_scheme()
+        except (ValueError, TypeError, KeyError) as exc:
+            self.lab.cancel()
+            self.render_scheme()
+            self.info.setText("Invalid draft: " + str(exc))
+
+    def render_scheme(self):
+        reader = self.lab.selected_reader() if self.lab.enabled and self.lab.view not in ('Raw', 'Off') else None
+        showing = reader.result.get('config', {}) if reader else {}
+        for (group, key), (_editor, _original, row) in self.editors.items():
+            value = self.scheme.get(group, {}).get(key)
+            current = _editor.isChecked() if isinstance(_original, bool) else _editor.value()
+            reference = self.reference_editors[(group, key)]
+            reference.blockSignals(True)
+            reference.setChecked(bool(value)) if isinstance(value, bool) else reference.setValue(float(value or 0))
+            reference.blockSignals(False)
+            if isinstance(value, bool):
+                # Style only the cell container; leave native checkbox indicators intact.
+                self.table.cellWidget(row, 2).setStyleSheet(
+                    'QWidget#referenceBackground { background-color: #ffefaa; }'
+                    if current != value else '')
+            else:
+                reference.setStyleSheet('background-color: #ffefaa;' if current != value else '')
+            actual = showing.get(group, {}).get(key)
+            text = ('√' if actual else '') if isinstance(actual, bool) else (format(actual, '.15g') if isinstance(actual, (int, float)) else '—')
+            item = QTableWidgetItem(text)
+            item.setToolTip(text or '--')
+            item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            if actual is not None and current != actual:
+                item.setBackground(QColor(255, 215, 215))
+            self.table.setItem(row, 3, item)
+
+    def edit_reference(self, group, key, value):
+        self.scheme[group][key] = value
+        self.render_scheme()
+
+    def rebuild_schemes(self):
+        old = self.scheme_combo.currentData()
+        self.scheme_combo.blockSignals(True)
+        self.scheme_combo.clear()
+        for label, name, _path, _value in self.presets:
+            self.scheme_combo.addItem(label, name)
+        for index, _result in enumerate(self.lab.trials):
+            self.scheme_combo.addItem(f"Trial {index+1}", ('trial', index))
+        selected = self.scheme_combo.findData(old)
+        if selected < 0:
+            selected = self.scheme_combo.findData(self.base_config['preset'])
+        self.scheme_combo.setCurrentIndex(max(0, selected))
+        self.scheme_combo.blockSignals(False)
+        self.compare_scheme()
+
+    def compare_scheme(self, *_):
+        from detection.detection_config import load_config
+        value = self.scheme_combo.currentData()
+        if isinstance(value, (tuple, list)):
+            self.scheme = copy.deepcopy(self.lab.trials[int(value[1])]['config'])
+        elif value:
+            self.scheme = load_config(value)
+        self.render_scheme()
+
+    def use_scheme(self):
+        from detection.detection_config import load_config
+        try:
+            self.scheme = load_config(overrides=self.scheme)
+        except ValueError as exc:
+            QMessageBox.warning(self, 'Invalid reference', str(exc))
+            return
+        self.controller.draft_config = copy.deepcopy(self.scheme)
+        self.populate(self.scheme)
+        self.persist_edits()
+
+    def save_as(self):
+        try:
+            config = self.effective_config()
+            path, _ = QFileDialog.getSaveFileName(self, 'Save settings snapshot', '', 'JSON (*.json)')
+            if path:
+                Path(path).write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding='utf-8')
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Settings', str(exc))
+
+    def load_preset(self):
+        from detection.detection_config import load_config
+        path, _ = QFileDialog.getOpenFileName(self, 'Open settings snapshot', '', 'JSON (*.json)')
+        if path:
+            try:
+                self.scheme = load_config(overrides=json.loads(Path(path).read_text(encoding='utf-8-sig')))
+                self.use_scheme()
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, 'Settings', str(exc))
+
+    def interval_changed(self, *_):
+        self.lab.before_seconds, self.lab.after_seconds = self.before_spin.value(), self.after_spin.value()
+        self.lab.update_interval()
+        self.lab.config_changed()
+
+    def center_here(self):
+        self.lab.anchor_frame = int(self.controller.main.current_frame)
+        self.interval_changed()
+
+    def select_view(self, index):
+        value = self.view_combo.itemData(index)
+        self.lab.select_view(value)
+        if value and value.startswith('T'):
+            self.scheme_combo.setCurrentIndex(self.scheme_combo.findData(('trial', int(value[1:]))))
+            self.compare_scheme()
+
+    def run_lab(self, mode):
+        try:
+            self.controller.draft_config = self.effective_config()
+        except (ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Invalid settings", str(exc))
+            return
+        self.lab.set_option('enabled', True, persist=False)
+        self.lab.view = 'B'
+        self.lab.update(mode)
+
+    def refresh_state(self):
+        if self._finished:
+            return
+        self.view_combo.blockSignals(True)
+        self.view_combo.clear()
+        for label, value in [('Current', 'B'), *[(f'Trial {i+1}', f'T{i}') for i in range(len(self.lab.trials))],
+                             ('Raw', 'Raw'), ('Off', 'Off')]:
+            self.view_combo.addItem(label, value)
+        self.view_combo.setCurrentIndex(max(0, self.view_combo.findData(self.lab.view if self.lab.enabled else 'Off')))
+        self.view_combo.blockSignals(False)
+        if self.scheme_combo.count() != len(self.presets) + len(self.lab.trials):
+            self.rebuild_schemes()
+        self.keep_btn.setEnabled(self.lab.b is not None and not self.lab.stale and self.lab.active_id is None)
+        self.update_btn.setEnabled(bool(self.controller.raw_cache))
+        self.load_btn.setEnabled(self.controller.result_path is not None)
+        self.info.setText(f"Anchor {self.lab.anchor_frame} · Frames {self.lab.start}–{self.lab.end} · " + self.lab.status)
+        self.info.setToolTip(self.info.text())
+        self.render_scheme()
+
+    def use_settings(self):
+        try:
+            config = self.effective_config()
+        except (ValueError, TypeError, KeyError) as exc:
+            QMessageBox.warning(self, "Invalid settings", str(exc))
+            return
+        self._finished = True
+        self.controller.draft_config = None
+        self.controller.set_config(config)
+        settings = self.controller.main.settings
+        for name in ('before_seconds', 'after_seconds', 'loop', 'enabled'):
+            settings.setValue('detection/lab/' + name, getattr(self.lab, name))
+        settings.setValue('detection/lab/view', self.lab.view if self.lab.view in ('Raw', 'B') else 'B')
+        self.lab.save_interval()
+        settings.sync()
+        self.accept()
+
+    def load_result(self):
+        self.use_settings()
+        if self._finished:
+            self.controller.load_result()
+
+    def reject(self):
+        if not self._finished:
+            self._finished = True
+            self.lab.cancel()
+            self.controller.draft_config = None
+            for name, value in self.opening.items():
+                setattr(self.lab, name, value)
+            self.lab.a, self.lab.b = self.opening_readers
+            self.controller.main._raw_preview_cache = self.opening_raw
+            settings = self.controller.main.settings
+            self.controller.sync_confidence_controls()
+            floor = self.controller.main.detect_yolo_conf
+            floor.blockSignals(True)
+            floor.setValue(self.opening_conf_value)
+            floor.blockSignals(False)
+            if self.opening_conf_floor is None:
+                settings.remove('detection/yolo_conf')
+            else:
+                settings.setValue('detection/yolo_conf', self.opening_conf_floor)
+            self.controller.result_path, self.controller.result_video = self.opening_result
+            settings.remove('detection/lab')
+            for key, value in self.opening_lab_settings.items():
+                settings.setValue(key, value)
+            if self.opening_view_setting is None:
+                settings.remove('detection/lab/view')
+            else:
+                settings.setValue('detection/lab/view', self.opening_view_setting)
+            settings.sync()
+            self.lab.refresh()
+        super().reject()

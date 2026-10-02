@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtCore import QObject, QSettings, Qt
 from PySide6.QtWidgets import QApplication, QWidget
-from postprocess_lab_ui import PostprocessLabController, ResultReader, centered_interval, output_root
+from ui.postprocess_lab import PostprocessLabController, ResultReader, centered_interval, output_root
 
 
 class LabUITests(unittest.TestCase):
@@ -56,7 +56,7 @@ class LabUITests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_output_sibling_and_existing_lab(self):
-        expected = self.root / 'postprocess_lab'
+        expected = self.root / 'detection.postprocess_lab'
         for value in (self.root, self.root / 'csv', self.root / 'csv' / 'out.csv', expected):
             self.assertEqual(output_root(value), expected)
 
@@ -70,14 +70,14 @@ class LabUITests(unittest.TestCase):
         settings.setValue('detection/lab/interval_cache', str(self.detection.raw_cache))
         settings.setValue('detection/lab/start', 301)
         settings.setValue('detection/lab/end', 550)
-        with patch('detection_settings_dialog.cache_metadata',
+        with patch('ui.detection_controller.cache_metadata',
                    return_value={'last_frame': 1000, 'fps': 25}):
             self.lab.cache_changed()
         self.assertEqual((self.lab.start, self.lab.end), (301, 550))
         self.assertEqual(int(settings.value('detection/lab/start')), 301)
         self.assertTrue(self.lab.debounce.isActive())
         self.detection.raw_cache = self.root / 'other.sqlite'
-        with patch('detection_settings_dialog.cache_metadata',
+        with patch('ui.detection_controller.cache_metadata',
                    return_value={'last_frame': 1000, 'fps': 25}):
             self.lab.cache_changed()
         self.assertEqual((self.lab.start, self.lab.end), (1, 250))
@@ -137,11 +137,11 @@ class LabUITests(unittest.TestCase):
         self.lab.client.send.assert_not_called()
         self.lab.start, self.lab.end = 7, 12
         metadata = {'last_frame': 20, 'video_path': str(self.video)}
-        with patch('detection_settings_dialog.cache_metadata', return_value=metadata):
+        with patch('ui.detection_controller.cache_metadata', return_value=metadata):
             self.lab.update('full')
         request = self.lab.client.send.call_args.args[0]
         self.assertEqual((request['start'], request['end'], request['mode']), (1, 20, 'full'))
-        self.assertEqual(Path(request['output_root']), self.root / 'postprocess_lab')
+        self.assertEqual(Path(request['output_root']), self.root / 'detection.postprocess_lab')
         self.assertFalse(self.lab.debounce.isActive())
 
     def test_raw_box_exposes_candidate_rejections_without_import(self):
@@ -149,7 +149,7 @@ class LabUITests(unittest.TestCase):
         self.lab.view = 'Raw'
         self.lab.stale = True
         raw = dict(x=10, y=20, w=4, h=6, track_id=99, raw_det_index=2)
-        with patch('raw_detection_cache.preview_frame', return_value=[raw]):
+        with patch('detection.raw_detection_cache.preview_frame', return_value=[raw]):
             inspected = self.lab.inspect(10, 20)
         self.assertEqual(inspected['events'], [{'kind': 'matched'}])
         self.assertEqual(inspected['events_layer'], 'B (stale)')
@@ -191,14 +191,15 @@ class LabUITests(unittest.TestCase):
         self.assertEqual([row['_lab_marker'] for row in rows], [' R', ' ~'])
 
     def test_edit_entrypoints_return_before_review_mutation(self):
-        source = Path(__file__).resolve().parents[1] / 'visualize_annotation_reviewer.py'
-        tree = ast.parse(source.read_text(encoding='utf-8-sig'))
-        main_class = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'MainWindow')
+        source = Path(__file__).resolve().parents[1] / 'ui'
+        methods = [node for path in source.rglob('*.py')
+                   for node in ast.walk(ast.parse(path.read_text(encoding='utf-8-sig')))
+                   if isinstance(node, ast.FunctionDef)]
         names = {'prepare_for_annotation_edit': (), 'confirm_and_apply': (None,),
                  'handle_canvas_right_click': (1, 1, False, False), 'handle_drawn_box': ({},),
                  'undo': (), 'redo': ()}
         fake = SimpleNamespace(detection_ui=SimpleNamespace(lab=self.lab), statusBar=lambda: Mock())
-        for method in main_class.body:
+        for method in methods:
             if isinstance(method, ast.FunctionDef) and method.name in names:
                 method.returns = None
                 for arg in method.args.args + method.args.kwonlyargs:

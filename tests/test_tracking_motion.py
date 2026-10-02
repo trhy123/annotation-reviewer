@@ -16,7 +16,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
 import test_tracking_interactive as fixtures
 from test_tracking_pose import pattern, scene
-from visualize_annotation_reviewer import MainWindow
+from ui.window import MainWindow
 
 
 class TrackingMotionTests(unittest.TestCase):
@@ -202,15 +202,15 @@ class TrackingMotionTests(unittest.TestCase):
         self.ctrl.last_display_time = 10.
         self.ctrl.rate_points.append((10., 8))
         result = self.result(7)
-        with patch("tracking.tracking_controller.time.perf_counter", return_value=10.01), patch.object(self.window, "playback_interval_sec", return_value=.08):
+        with patch("ui.tracking_controller.time.perf_counter", return_value=10.01), patch.object(self.ctrl, "match_interval", return_value=.08):
             self.ctrl.accept(result)
         self.assertIs(self.ctrl.pending_result, result)
-        with patch("tracking.tracking_controller.time.perf_counter", return_value=10.08), patch.object(self.window, "playback_interval_sec", return_value=.08), patch.object(self.ctrl, "display"), patch.object(self.ctrl, "tick"):
+        with patch("ui.tracking_controller.time.perf_counter", return_value=10.08), patch.object(self.ctrl, "match_interval", return_value=.08), patch.object(self.ctrl, "display"), patch.object(self.ctrl, "tick"):
             result, self.ctrl.pending_result = self.ctrl.pending_result, None
             self.ctrl.accept(result, paced=True)
         self.assertTrue(self.panel.rate_label.text().startswith("0.50x (limit "))
         result = self.result(6)
-        with patch("tracking.tracking_controller.time.perf_counter", return_value=10.3), patch.object(self.window, "playback_interval_sec", return_value=.08), patch.object(self.ctrl, "display"), patch.object(self.ctrl, "tick"):
+        with patch("ui.tracking_controller.time.perf_counter", return_value=10.3), patch.object(self.ctrl, "match_interval", return_value=.08), patch.object(self.ctrl, "display"), patch.object(self.ctrl, "tick"):
             self.ctrl.accept(result)
         self.assertNotIn("limit", self.panel.rate_label.text())
         self.assertFalse(self.panel.rate_label.text().startswith("-"))
@@ -234,7 +234,7 @@ class ReverseVideoTests(unittest.TestCase):
             time.sleep(.005)
         self.assertTrue(condition(), "Reverse tracking timed out")
 
-    @patch("visualize_annotation_reviewer.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes)
+    @patch("PySide6.QtWidgets.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes)
     def test_reverse_video_expanded_canvas_commit_and_undo(self, _dialog):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "moving.avi"

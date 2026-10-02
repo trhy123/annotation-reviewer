@@ -1,0 +1,1919 @@
+from __future__ import annotations
+from ui.help_text import help_message, set_help
+from app.constants import application_title
+from PySide6.QtCore import QThread
+from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QGridLayout
+from PySide6.QtWidgets import QInputDialog
+from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QSizePolicy
+from PySide6.QtWidgets import QStackedWidget
+from PySide6.QtWidgets import QWidget
+from app.settings import save_overlay_worker_settings
+from ui.export_window import ExportProgressWindow
+from ui.export_window import format_elapsed
+from matching.manual_track_matching import infer_manual_track_metadata
+from pathlib import Path
+from core.reviewer_core import V5AnnotationSession
+from core.reviewer_core import VIDEO_EXTENSIONS
+from core.reviewer_core import bout_identifier
+from core.reviewer_core import safe_float
+from core.reviewer_core import safe_int
+from core.scale_calibration import calibration_mean_scale
+from core.scale_calibration import calibration_to_json_value
+from core.scale_calibration import compact_json as compact_scale_json
+from typing import Any
+from typing import Callable
+from media.video_timeline import capture_picture_refs
+from media.video_timeline import get_video_timeline
+import copy
+import cv2
+import json
+import math
+import numpy as np
+import os
+import pandas as pd
+import re
+import sqlite3
+import sys
+import time
+from app.config import DEFAULT_BOUTLIST_PATH, DETECTION_RESULTS_DIR, MANUAL_TRACK_EXTENSIONS, SCRIPT_DIR, boutlist_display_value, boutlist_path_value, canonical_boutlist_value, config_path_value, resolve_config_path, update_boutlist_cells_preserve_text, video_file_filter
+from media.decoding import open_video_capture, probe_ffmpeg_encoders, resolve_ffmpeg_executable
+from media.mpv import PlaybackState
+from ui.file_dialogs import BoutSelectDialog, ExportSettingsDialog, ManualTrackMetadataDialog
+from ui.widgets import QComboBox, QLineEdit
+from ui.worker_relays import CsvSaveGuiRelay, VideoExportGuiRelay
+from workers.csv_save import CsvSaveWorker
+from workers.video_export import VideoExportWorker
+
+
+class OperationsFileMixin:
+    def _build_file_panel(self) -> QWidget:
+        panel = QWidget()
+        layout = QGridLayout(panel)
+        layout.setContentsMargins(4, 3, 4, 3)
+        layout.setHorizontalSpacing(5)
+        layout.setVerticalSpacing(4)
+
+        def add_file_row(row: int, label: str, callback, close_callback=None) -> tuple[QLineEdit, QLabel]:
+            edit = QLineEdit()
+            edit.setReadOnly(True)
+            edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            info = QLabel("")
+            info.setStyleSheet("color: #555;")
+            info.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            info.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn = QPushButton("Select")
+            btn.clicked.connect(callback)
+            layout.addWidget(QLabel(label), row, 0)
+            if label == "Detection:":
+                self.file_csv_combo = QComboBox()
+                self.file_csv_combo.setMinimumWidth(0)
+                self.file_csv_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                self.file_csv_stack = QStackedWidget()
+                self.file_csv_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                self.file_csv_stack.addWidget(edit)
+                self.file_csv_stack.addWidget(self.file_csv_combo)
+                layout.addWidget(self.file_csv_stack, row, 1)
+            else:
+                layout.addWidget(edit, row, 1)
+            layout.addWidget(btn, row, 2)
+            if close_callback is not None:
+                close_btn = QPushButton("Close")
+                close_btn.clicked.connect(close_callback)
+                layout.addWidget(close_btn, row, 3)
+            layout.addWidget(info, row + 1, 1, 1, 3)
+            return edit, info
+
+        self.file_video_edit, self.file_video_info_label = add_file_row(0, "Video:", self.open_video_dialog, self.close_current_video)
+        self.file_csv_edit, self.file_csv_info_label = add_file_row(2, "Detection:", self.select_csv_source, self.close_selected_csv_source)
+        self.file_manual_edit, self.file_manual_info_label = add_file_row(4, "Manual:", self.open_trk_dialog, self.close_current_manual_track)
+        self.file_demo_edit = QLineEdit()
+        self.file_demo_edit.setReadOnly(True)
+        self.file_demo_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.export_btn = QPushButton("Export")
+        self.export_btn.clicked.connect(self.export_video)
+        self.export_settings_btn = QPushButton("Settings")
+        self.export_settings_btn.clicked.connect(self.open_export_settings_dialog)
+        self.file_demo_info_label = QLabel("")
+        self.file_demo_info_label.setStyleSheet("color: #555;")
+        self.file_demo_info_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.file_demo_info_label.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        layout.addWidget(QLabel("Demonstrate:"), 6, 0)
+        layout.addWidget(self.file_demo_edit, 6, 1)
+        layout.addWidget(self.export_btn, 6, 2)
+        layout.addWidget(self.export_settings_btn, 6, 3)
+        layout.addWidget(self.file_demo_info_label, 7, 1, 1, 3)
+        layout.setColumnStretch(1, 1)
+        for control_name in [
+            "ids_check",
+            "confidence_check",
+            "box_shape_check",
+            "point_shape_check",
+            "axis_check",
+            "trail_before_check",
+            "before_trail_simple_check",
+            "trail_after_check",
+            "after_trail_simple_check",
+            "camera_motion_enable_check",
+            "camera_motion_marker_check",
+            "camera_motion_hud_check",
+            "camera_canvas_expand_check",
+        ]:
+            control = getattr(self, control_name, None)
+            if isinstance(control, QCheckBox):
+                control.toggled.connect(lambda _checked=False: self.update_file_panel())
+        self.update_file_panel()
+        return panel
+
+    def format_duration_hms(self, seconds: float) -> str:
+        if not math.isfinite(float(seconds)) or seconds < 0:
+            return "00:00:00.000"
+        total_ms = int(round(float(seconds) * 1000.0))
+        ms = total_ms % 1000
+        total_s = total_ms // 1000
+        s = total_s % 60
+        total_min = total_s // 60
+        m = total_min % 60
+        h = total_min // 60
+        return f"Duration: {h:02d}:{m:02d}:{s:02d}.{ms:03d}"
+
+    def file_video_info_text(self) -> str:
+        if self.session.video_path is None:
+            return ""
+        frames = int(self.session.total_frames or self.session.max_frame or 0)
+        fps = safe_float(self.session.fps, math.nan)
+        duration = float(frames) / fps if math.isfinite(fps) and fps > 0 else math.nan
+        width = max(0, int(self.session.width or 0))
+        height = max(0, int(self.session.height or 0))
+        resolution = f",  {width}*{height}" if width > 0 and height > 0 else ""
+        return (
+            f" {frames} frames,  {self.format_duration_hms(duration)},  FPS: {fps:.3f}{resolution}"
+            if math.isfinite(fps)
+            else f"  {frames} frames{resolution}"
+        )
+
+    def file_csv_info_text(self) -> str:
+        df = self.session.working_df
+        if df.empty:
+            return ""
+        frames = int(pd.to_numeric(df.get("frame"), errors="coerce").dropna().nunique())
+        rows = int(len(df))
+        track_ids = pd.to_numeric(df.get("track_id"), errors="coerce")
+        id_count = int(track_ids.dropna().nunique())
+        class_series = df.get("class", pd.Series("", index=df.index)).astype(str).str.lower()
+        bee_ids = int(track_ids[class_series.eq("bee")].dropna().nunique())
+        hornet_ids = int(track_ids[class_series.eq("hornet")].dropna().nunique())
+        return f" {frames} frames,  {rows} rows,  {id_count} IDs  (bee {bee_ids}, hornet {hornet_ids})"
+
+    def file_manual_info_text(self) -> str:
+        rows = self.manual_track_rows()
+        if rows.empty:
+            return ""
+        frames = int(pd.to_numeric(rows.get("manual_frame_aligned"), errors="coerce").dropna().nunique())
+        points = int(len(rows))
+        names = rows.get("manual_track_name", pd.Series(dtype=str)).astype(str)
+        tracks = int(names.replace("", np.nan).dropna().nunique())
+        grouped = rows.groupby(names, dropna=False)
+        bee_tracks = 0
+        hornet_tracks = 0
+        for _name, group in grouped:
+            cls_values = {str(v).strip().lower() for v in group.get("class", pd.Series(dtype=str)).dropna().tolist()}
+            if "bee" in cls_values:
+                bee_tracks += 1
+            if "hornet" in cls_values:
+                hornet_tracks += 1
+        fps = safe_float(self.manual_metadata.get("trk_fps", self.manual_metadata.get("fps", math.nan)), math.nan)
+        fps_text = f"FPS: {fps:.3f}" if math.isfinite(fps) and fps > 0 else ""
+        return f" {frames} frames,  {points} points,  {tracks} tracks  (bee {bee_tracks}, hornet {hornet_tracks}),  {fps_text}"
+
+    def file_export_info_text(self) -> str:
+        encoder = str(self.settings.value("export/encoder", "libx264") or "libx264").strip()
+        preset = str(self.settings.value("export/preset", "medium") or "medium").strip()
+        quality = str(self.settings.value("export/quality", "18") or "18").strip()
+        overlays: list[str] = []
+
+        def checked(name: str) -> bool:
+            widget = getattr(self, name, None)
+            return bool(isinstance(widget, QCheckBox) and widget.isChecked())
+
+        if checked("trail_before_check"):
+            overlays.append("Trail Before (simple)" if checked("before_trail_simple_check") else "Trail Before")
+        if checked("trail_after_check"):
+            overlays.append("Trail After (simple)" if checked("after_trail_simple_check") else "Trail After")
+        if checked("axis_check"):
+            overlays.append("Axis")
+        if checked("box_shape_check"):
+            overlays.append("Box")
+        if checked("point_shape_check"):
+            overlays.append("Point")
+        if checked("ids_check"):
+            overlays.append("IDs")
+        if checked("confidence_check"):
+            overlays.append("Confidence")
+        camera_enabled = checked("camera_motion_enable_check")
+        if camera_enabled and checked("camera_motion_marker_check"):
+            overlays.append("Anchor")
+        if camera_enabled and checked("camera_motion_hud_check"):
+            overlays.append("Anchor HUD")
+        if checked("camera_canvas_expand_check"):
+            overlays.append("Expanded motion canvas")
+        overlay_text = ", ".join(overlays) if overlays else "none"
+        return f" OVERLAY: {overlay_text};  EXPORT: {encoder} ({preset}), CRF={quality}"
+
+    def update_file_panel(self) -> None:
+        if not hasattr(self, "file_video_edit"):
+            return
+        video_text = str(self.session.video_path) if self.session.video_path is not None else ""
+        csv_text = str(self.session.csv_path) if self.session.csv_path is not None else ""
+        if self.session.dirty:
+            csv_text = f"{csv_text} (To be saved)" if csv_text else "To be saved"
+        manual_text = str(self.manual_track_path) if self.manual_track_path is not None else ""
+        demo_text = str(getattr(self, "last_export_path", "") or "")
+        if self.session.working_df.empty:
+            demo_text = ""
+        elif not demo_text:
+            demo_text = "To be saved"
+        self.file_video_edit.setText(video_text)
+        self.file_csv_edit.setText(csv_text)
+        from core.annotation_import import source_entries
+        sources = source_entries(self.session.working_df)
+        cache = getattr(getattr(self, "detection_ui", None), "raw_cache", None)
+        if cache is not None:
+            sources.append((str(cache), None))
+        selected = self.file_csv_combo.currentData()
+        self.file_csv_combo.blockSignals(True)
+        self.file_csv_combo.clear()
+        for source, count in sources:
+            label = f"{source} (Raw cache, read-only)" if count is None else f"{source or 'Unsaved annotations'} ({count} rows)"
+            self.file_csv_combo.addItem(label, source)
+        self.file_csv_combo.setCurrentIndex(max(0, self.file_csv_combo.findData(selected)))
+        self.file_csv_combo.blockSignals(False)
+        self.file_csv_stack.setCurrentIndex(1 if len(sources) > 1 else 0)
+        if len(sources) == 1:
+            self.file_csv_edit.setText((sources[0][0] or "Unsaved annotations") + (" (Raw cache, read-only)" if sources[0][1] is None else " (Modified session)" if self.session.dirty else ""))
+        set_help(self.file_csv_combo, help_message('operations.file.file_csv_combo'))
+        self.file_manual_edit.setText(manual_text)
+        self.file_demo_edit.setText(demo_text)
+        self.file_video_info_label.setText(self.file_video_info_text())
+        self.file_csv_info_label.setText(self.file_csv_info_text())
+        self.file_manual_info_label.setText(self.file_manual_info_text())
+        self.file_demo_info_label.setText(self.file_export_info_text())
+
+    def remembered_dir(self, key: str, fallback: Path) -> str:
+        path = resolve_config_path(self.settings.value(key, config_path_value(fallback)), fallback)
+        return str(path if path.exists() else fallback)
+
+    def remember_dir(self, key: str, path: str | Path) -> None:
+        try:
+            folder = Path(path)
+            if folder.is_file() or folder.suffix:
+                folder = folder.parent
+            if folder:
+                self.settings.setValue(key, config_path_value(folder))
+                self.settings.sync()
+        except Exception:
+            pass
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        for url in event.mimeData().urls():
+            path = Path(url.toLocalFile())
+            if path.is_dir():
+                from detection.detection_artifacts import final_result_csvs
+                candidates = final_result_csvs(path)
+                chosen = self.choose_matching_detection_csv(path, candidates)
+                if chosen:
+                    self.import_csv_dialog(chosen)
+                elif not candidates:
+                    QMessageBox.information(self, "No final CSV", "This folder has no completed annotation CSV. Use Choose raw to preview a raw-only cache.")
+            elif path.suffix.lower() in {".csv", ".sqlite", ".sqlite3", ".db"}:
+                self.import_csv_dialog(path)
+            elif path.suffix.lower() in VIDEO_EXTENSIONS:
+                if self.confirm_save_if_dirty("opening another video"):
+                    self.load_video(path, replace_bout=True)
+            elif path.suffix.lower() in MANUAL_TRACK_EXTENSIONS:
+                self.open_manual_track_with_metadata_dialog(path)
+        event.acceptProposedAction()
+
+    def open_video_dialog(self) -> None:
+        current = self.session.video_path
+        start = str(current) if current and Path(current).is_file() else self.remembered_dir("paths/last_video_dir", SCRIPT_DIR)
+        path, _ = QFileDialog.getOpenFileName(self, "Open source video", start, video_file_filter())
+        if path:
+            self.remember_dir("paths/last_video_dir", path)
+            if self.confirm_save_if_dirty("opening another video"):
+                self.load_video(Path(path), replace_bout=True)
+
+    def open_csv_dialog(self) -> None:
+        current = self.session.csv_path
+        start = str(current) if current and Path(current).is_file() else self.remembered_dir("paths/last_csv_dir", DETECTION_RESULTS_DIR)
+        path, _ = QFileDialog.getOpenFileName(self, "Open detection file", start, "Detection files (*.csv *.sqlite *.sqlite3 *.db);;All files (*.*)")
+        if path:
+            self.remember_dir("paths/last_csv_dir", path)
+            self.import_csv_dialog(Path(path))
+
+    def select_csv_source(self) -> None:
+        source = self.file_csv_combo.currentData()
+        if source and self.detection_ui.raw_cache is not None and Path(source) == self.detection_ui.raw_cache:
+            self.detection_ui.choose_cache()
+            return
+        if source is None or source == "":
+            self.open_csv_dialog()
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Select detection file", str(source), "Detection files (*.csv *.sqlite *.sqlite3 *.db);;All files (*.*)")
+        if not path or not self.finish_tracking():
+            return
+        if Path(path).suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
+            self.detection_ui.mount_cache(path)
+            return
+        if QMessageBox.question(self, "Replace source", f"Replace only this source's annotations?\n{source}\n\nOther sources and unsaved new tracks remain. This can be undone.",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        from core.annotation_import import source_mask, csv_append_command
+        try:
+            mask = source_mask(self.session.working_df, source)
+            command, _ = csv_append_command(Path(path), self.session.working_df.loc[~mask])
+            command.params["remove_uids"] = self.session.working_df.loc[mask, "_review_uid"].astype(str).tolist()
+            command.note = f"Replace source: {Path(source).name} with {Path(path).name}"
+            self.confirm_and_apply(command, confirm=False, preview_override=command.note)
+            self.update_file_panel()
+        except Exception as exc:
+            QMessageBox.warning(self, "Source replacement failed", str(exc))
+
+    def close_selected_csv_source(self) -> None:
+        source = self.file_csv_combo.currentData()
+        if source and self.detection_ui.raw_cache is not None and Path(source) == self.detection_ui.raw_cache:
+            self.detection_ui.clear_cache()
+            self.show_frame(self.current_frame)
+            return
+        if source is None:
+            self.close_current_annotation()
+            return
+        if not self.finish_tracking():
+            return
+        if QMessageBox.question(self, "Close source", f"Remove this source's rows, including edits, from the current review?\n{source or 'Unsaved annotations'}\n\nOther sources remain. Undo restores the rows. No disk file is deleted.",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return
+        from core.annotation_import import remove_source_command
+        command = remove_source_command(self.session.working_df, source)
+        self.confirm_and_apply(command, confirm=False, preview_override=command.note)
+        self.update_file_panel()
+
+    def import_csv_dialog(self, path: Path) -> None:
+        if path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
+            self.detection_ui.mount_cache(path)
+            return
+        if not self.finish_tracking():
+            return
+        if self.session.working_df.empty and not self.session.dirty:
+            self.load_csv(path)
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle("Import annotation CSV")
+        box.setText(f"Import {path.name} into this review?")
+        box.setInformativeText("Append keeps current annotations and assigns new IDs to conflicts. "
+                               "Sources must use the same video, frame numbering and pixel coordinates. "
+                               "The import can be undone; Save As exports the combined annotations.")
+        append = box.addButton("Append", QMessageBox.ButtonRole.AcceptRole)
+        replace = box.addButton("Replace", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        if box.clickedButton() is replace:
+            if self.confirm_save_if_dirty("replacing annotations"):
+                self.load_csv(path)
+        elif box.clickedButton() is append:
+            from core.annotation_import import csv_append_command
+            try:
+                command, remap = csv_append_command(path, self.session.working_df)
+                if self.confirm_and_apply(command, confirm=False, preview_override=f"Append {path.name}"):
+                    self.update_file_panel()
+                    count = sum(old != new for old, new in remap.items())
+                    self.statusBar().showMessage(f"Appended {path.name}; {count} conflicting IDs reassigned. Save As to export combined results.")
+            except Exception as exc:
+                QMessageBox.warning(self, "CSV import failed", str(exc))
+
+    def open_trk_dialog(self) -> None:
+        start_dir = resolve_config_path(self.settings.value("paths/last_trk_dir", "detection_results"), DETECTION_RESULTS_DIR)
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open manual track file",
+            str(self.manual_track_path if self.manual_track_path and Path(self.manual_track_path).is_file()
+                else start_dir if start_dir.exists() else SCRIPT_DIR),
+            "Manual track files (*.trk *.csv *.txt *.tsv);;All files (*.*)",
+        )
+        if path:
+            self.remember_dir("paths/last_trk_dir", path)
+            self.open_manual_track_with_metadata_dialog(Path(path))
+
+    def find_bout_metadata_for_manual_path(self, manual_path: Path) -> dict[str, Any]:
+        configured = resolve_config_path(
+            self.default_boutlist_edit.text().strip() if hasattr(self, "default_boutlist_edit") else "",
+            DEFAULT_BOUTLIST_PATH,
+        )
+        candidates = [configured, DEFAULT_BOUTLIST_PATH]
+        seen: set[Path] = set()
+        for boutlist_path in candidates:
+            try:
+                boutlist_path = Path(boutlist_path).resolve()
+            except Exception:
+                boutlist_path = Path(boutlist_path)
+            if boutlist_path in seen or not boutlist_path.exists():
+                continue
+            seen.add(boutlist_path)
+            table = self.read_mapped_boutlist(boutlist_path)
+            if table.empty:
+                continue
+            manual_abs = Path(os.path.expandvars(str(manual_path))).expanduser()
+            try:
+                manual_abs = manual_abs.resolve()
+            except Exception:
+                pass
+            manual_name = manual_abs.name.lower()
+            manual_stem = manual_abs.stem.lower()
+            best: tuple[int, dict[str, Any]] | None = None
+            for _, row in table.iterrows():
+                score = 0
+                for column in ["manual_track_file", "trk_file"]:
+                    raw_text = str(row.get(column, "")).strip()
+                    if not raw_text:
+                        continue
+                    raw_path = Path(os.path.expandvars(raw_text)).expanduser()
+                    path_candidates = [raw_path]
+                    if not raw_path.is_absolute():
+                        path_candidates.extend([boutlist_path.parent / raw_path, SCRIPT_DIR / raw_path, SCRIPT_DIR / raw_path.name])
+                    for candidate in path_candidates:
+                        try:
+                            resolved = candidate.resolve()
+                        except Exception:
+                            resolved = candidate
+                        if str(resolved).lower() == str(manual_abs).lower():
+                            score = max(score, 120 if column == "manual_track_file" else 110)
+                        if candidate.name.lower() == manual_name:
+                            score = max(score, 90 if column == "manual_track_file" else 80)
+                        if candidate.stem.lower() == manual_stem:
+                            score = max(score, 70)
+                if score and (best is None or score > best[0]):
+                    best = (score, {str(k): v for k, v in row.to_dict().items()})
+            if best is not None:
+                return best[1]
+        return {}
+
+    def manual_track_defaults_for_path(self, path: Path) -> dict[str, Any]:
+        defaults = dict(self.session.metadata)
+        bout_meta = self.find_bout_metadata_for_manual_path(Path(path))
+        has_bout_meta = bool(bout_meta)
+        if bout_meta:
+            defaults.update(bout_meta)
+        defaults.setdefault("fps", self.session.fps)
+        defaults.setdefault("scale_px_per_cm", self.session.scale_px_per_cm)
+        if safe_int(self.session.width, None):
+            defaults.setdefault("target_width", int(self.session.width))
+            defaults.setdefault("resolution_width", int(self.session.width))
+            defaults.setdefault("video_width", int(self.session.width))
+        if safe_int(self.session.height, None):
+            defaults.setdefault("target_height", int(self.session.height))
+            defaults.setdefault("resolution_height", int(self.session.height))
+            defaults.setdefault("video_height", int(self.session.height))
+        try:
+            infer_defaults = dict(defaults)
+            if not has_bout_meta:
+                for stale_key in ["trk_reverse", "trk_capture_frame"]:
+                    infer_defaults.pop(stale_key, None)
+            inferred = infer_manual_track_metadata(Path(path), infer_defaults)
+            for key, value in inferred.items():
+                existing = defaults.get(key, "")
+                if (not has_bout_meta and key in {"trk_reverse", "trk_capture_frame", "trk_align_first_frame", "trk_align_last_frame", "trk_fps"}) or existing is None or str(existing).strip() == "":
+                    defaults[key] = value
+        except Exception as exc:
+            QMessageBox.warning(self, "Manual track metadata", f"Could not infer metadata from this track file before opening:\n{exc}\n\nYou can still enter timing values manually.")
+        capture = safe_int(self.session.working_capture_frame, None)
+        if capture is not None and capture > 0:
+            defaults["capture_frame"] = int(capture)
+        return defaults
+
+    def open_manual_track_with_metadata_dialog(self, path: Path) -> None:
+        defaults = self.manual_track_defaults_for_path(Path(path))
+        dialog = ManualTrackMetadataDialog(defaults, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        meta = dict(defaults)
+        meta.update(dialog.metadata())
+        self.load_manual_track(Path(path), metadata_override=meta)
+
+    def open_boutlist_dialog(self) -> None:
+        force_choose = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
+        configured = resolve_config_path(self.default_boutlist_edit.text().strip() if hasattr(self, "default_boutlist_edit") else "", DEFAULT_BOUTLIST_PATH)
+        if configured.exists() and not force_choose:
+            path = str(configured)
+        else:
+            path, _ = QFileDialog.getOpenFileName(self, "Open boutlist CSV", self.remembered_dir("paths/last_boutlist_dir", SCRIPT_DIR), "CSV files (*.csv);;All files (*.*)")
+            if not path:
+                return
+            if hasattr(self, "default_boutlist_edit"):
+                self.default_boutlist_edit.setText(path)
+        self.remember_dir("paths/last_boutlist_dir", path)
+        try:
+            table = self.read_mapped_boutlist(Path(path))
+            if table.empty:
+                QMessageBox.warning(self, "Empty boutlist", "No rows found.")
+                return
+            dialog = BoutSelectDialog(table, self)
+            if dialog.exec() != QDialog.DialogCode.Accepted or dialog.selected_index is None:
+                return
+            if not self.confirm_save_if_dirty("opening another bout"):
+                return
+            row = table.iloc[dialog.selected_index]
+            self.reset_loaded_bout_state(refresh_ui=False)
+            self.session.boutlist_path = Path(path)
+            self.pending_bout_metadata = row.to_dict()
+            self.pending_bout_metadata["bout_id"] = bout_identifier(row)
+            self.selected_boutlist_path = Path(path).resolve()
+            self.selected_boutlist_row_index = int(dialog.selected_index)
+            self.selected_boutlist_row_snapshot = row.to_dict()
+            video = self.resolve_video_from_boutlist(str(row.get("origin_video_file", "")).strip(), Path(path))
+            csv_name = str(row.get("detection_file", "")).strip()
+            csv_path = self.resolve_csv_from_boutlist(csv_name, Path(path))
+            if video and video.exists():
+                self.load_video(video, auto_open_csv=False)
+            if csv_name and csv_path and csv_path.exists():
+                if csv_path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
+                    self.detection_ui.mount_cache(csv_path)
+                else:
+                    self.load_csv(csv_path, metadata_override=self.pending_bout_metadata, preserve_manual=False)
+                trk_path = self.resolve_trk_from_boutlist(str(row.get("manual_track_file", "")).strip(), Path(path))
+                if trk_path and trk_path.exists():
+                    self.load_manual_track(trk_path, metadata_override=row.to_dict(), quiet=True)
+            elif csv_name:
+                QMessageBox.warning(self, "CSV not found", f"Could not find detection CSV: {csv_name}")
+        except Exception as exc:
+            QMessageBox.critical(self, "Boutlist failed", str(exc))
+
+    def update_window_title(self) -> None:
+        label = ""
+        meta = self.session.metadata
+        bout_id = bout_identifier(meta)
+        if bout_id and bout_id.lower() != "nan":
+            label = f"Current Bout: {bout_id}"
+        elif self.session.video_path:
+            label = self.session.video_path.stem
+        elif self.session.csv_path:
+            label = self.session.csv_path.stem
+        suffix = f" - {label}" if label else ""
+        dirty = " *" if self.session.dirty else ""
+        self.setWindowTitle(f"{application_title()}{suffix}{dirty}")
+        self.update_file_panel()
+
+    def resolve_video_from_boutlist(self, video_name: str, boutlist_path: Path) -> Path | None:
+        if not video_name:
+            return None
+        raw = Path(os.path.expandvars(video_name)).expanduser()
+        candidates = [raw]
+        if not raw.is_absolute():
+            candidates.extend([boutlist_path.parent / raw, SCRIPT_DIR / raw, SCRIPT_DIR / raw.name])
+        for candidate in candidates:
+            if candidate.exists():
+                return candidate
+        return None
+
+    def resolve_csv_from_boutlist(self, csv_name: str, boutlist_path: Path | None = None) -> Path | None:
+        if not csv_name:
+            return None
+        raw = Path(os.path.expandvars(csv_name)).expanduser()
+        candidates = [raw]
+        if not raw.is_absolute():
+            if boutlist_path is not None:
+                candidates.append(boutlist_path.parent / raw)
+            candidates.extend([SCRIPT_DIR / raw, SCRIPT_DIR / "detection_results" / raw])
+        stem = raw.stem
+        merged = SCRIPT_DIR / f"{stem}_manual_merged.csv"
+        if raw.suffix.lower() == ".csv" and merged.exists():
+            return merged
+        for candidate in candidates:
+            if candidate.exists():
+                return candidate
+        return None
+
+    def resolve_trk_from_boutlist(self, trk_name: str, boutlist_path: Path | None = None) -> Path | None:
+        if not trk_name:
+            return None
+        raw = Path(os.path.expandvars(trk_name)).expanduser()
+        candidates = [raw]
+        if not raw.is_absolute():
+            if boutlist_path is not None:
+                candidates.append(boutlist_path.parent / raw)
+            candidates.extend([SCRIPT_DIR / raw, SCRIPT_DIR / "detection_results" / raw, SCRIPT_DIR / raw.name])
+        for candidate in candidates:
+            if candidate.exists():
+                return candidate
+        return None
+
+    def choose_default_boutlist(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Choose default boutlist CSV", self.default_boutlist_edit.text(), "CSV files (*.csv);;All files (*.*)")
+        if path:
+            self.default_boutlist_edit.setText(path)
+
+    def configured_boutlist_path(self) -> Path | None:
+        text = self.default_boutlist_edit.text().strip() if hasattr(self, "default_boutlist_edit") else ""
+        path = resolve_config_path(text, DEFAULT_BOUTLIST_PATH)
+        if path.exists():
+            return path
+        session_path = Path(getattr(self.session, "boutlist_path", "") or "")
+        return session_path if session_path.exists() else None
+
+    def locate_current_boutlist_row(self, table: pd.DataFrame) -> int | None:
+        self._ambiguous_boutlist_rows = []
+        if table.empty:
+            return None
+        selected_path = getattr(self, "selected_boutlist_path", None)
+        selected_index = getattr(self, "selected_boutlist_row_index", None)
+        if selected_path is not None and selected_index is not None:
+            source_path = table.attrs.get("source_path")
+            if source_path is None or Path(source_path).resolve() != selected_path:
+                return None
+            if selected_index not in table.index:
+                return None
+            snapshot = getattr(self, "selected_boutlist_row_snapshot", None)
+            if snapshot is None or any(str(table.at[selected_index, key]) != str(value)
+                                       for key, value in snapshot.items() if key in table.columns):
+                return None
+            return selected_index
+        meta = dict(self.session.metadata)
+        if self.pending_bout_metadata:
+            meta.update(self.pending_bout_metadata)
+        if self.session.csv_path is not None and "detection_file" in table.columns:
+            csv_name = self.session.csv_path.name.lower()
+            csv_stem = self.session.csv_path.stem.lower()
+            det = table["detection_file"].astype(str).str.strip()
+            mask = det.apply(lambda value: Path(value).name.lower() == csv_name or Path(value).stem.lower() == csv_stem)
+            if mask.sum() == 1:
+                return int(table.index[mask][0])
+            if mask.sum() > 1:
+                self._ambiguous_boutlist_rows = [int(index) for index in table.index[mask]]
+                return None
+        bout_id = bout_identifier(meta)
+        if bout_id:
+            mask = table.apply(lambda row: bout_identifier(row) == bout_id, axis=1)
+            if mask.sum() == 1:
+                return int(table.index[mask][0])
+            if mask.sum() > 1:
+                self._ambiguous_boutlist_rows = [int(index) for index in table.index[mask]]
+                return None
+        if self.session.video_path is not None and "origin_video_file" in table.columns:
+            video_name = self.session.video_path.name.lower()
+            video_stem = self.session.video_path.stem.lower()
+            origin = table["origin_video_file"].astype(str).str.strip()
+            mask = origin.apply(lambda value: Path(value).name.lower() == video_name or Path(value).stem.lower() == video_stem)
+            if mask.sum() == 1:
+                return int(table.index[mask][0])
+            if mask.sum() > 1:
+                self._ambiguous_boutlist_rows = [int(index) for index in table.index[mask]]
+        return None
+
+    def locate_or_choose_current_boutlist_row(self, table: pd.DataFrame) -> int | None:
+        row_idx = self.locate_current_boutlist_row(table)
+        if row_idx is not None or getattr(self, "selected_boutlist_row_index", None) is not None:
+            return row_idx
+        candidates = getattr(self, "_ambiguous_boutlist_rows", [])
+        if not candidates:
+            return None
+        labels = [
+            f"Row {index + 1} (CSV line {index + 2}) | "
+            + " | ".join(f"{key}: {table.at[index, key]}" for key in
+                       ("trial_id", "bout_id", "phase", "detection_file", "origin_video_file")
+                       if key in table.columns and str(table.at[index, key]).strip())
+            for index in candidates
+        ]
+        choice, accepted = QInputDialog.getItem(
+            self, "Choose boutlist row", "Multiple boutlist rows match. Select the row to update:",
+            labels, 0, False,
+        )
+        if not accepted:
+            return None
+        index = candidates[labels.index(choice)]
+        source_path = table.attrs.get("source_path")
+        if source_path:
+            self.selected_boutlist_path = Path(source_path).resolve()
+            self.selected_boutlist_row_index = index
+            self.selected_boutlist_row_snapshot = table.loc[index].to_dict()
+        return index
+
+    def prompt_update_boutlist_fields(
+        self,
+        fields: dict[str, Any],
+        *,
+        reason: str,
+        notify_no_changes: bool = False,
+        include_empty: bool = False,
+    ) -> None:
+        fields = {key: value for key, value in fields.items() if key != "scale_calibration" and self._boutlist_field_mapping.get(key, key)}
+        book = get_video_timeline(self.session.video_path)
+        if book is not None and not book.active:
+            pending = copy.deepcopy(fields)
+            capture_picture_refs(pending, book)
+            self._pending_boutlist_updates = getattr(self, '_pending_boutlist_updates', []) + [
+                (pending, reason, notify_no_changes, include_empty)]
+            self.statusBar().showMessage("Boutlist update queued until frame mapping is verified.", 6000)
+            return
+        path = getattr(self, "selected_boutlist_path", None) or self.configured_boutlist_path()
+        if path is None or not fields:
+            return
+        try:
+            table = self.read_mapped_boutlist(path)
+        except Exception:
+            return
+        row_idx = self.locate_or_choose_current_boutlist_row(table)
+        if row_idx is None:
+            if getattr(self, "selected_boutlist_row_index", None) is not None:
+                QMessageBox.warning(self, "Boutlist row changed",
+                                    "The selected boutlist row has changed. Reopen the boutlist before updating it.")
+            return
+        updates: dict[str, Any] = {}
+        for key, value in fields.items():
+            if value is None and not include_empty:
+                continue
+            if key not in table.columns:
+                table[key] = ""
+            old_value = canonical_boutlist_value(key, table.at[row_idx, key], path)
+            new_value: Any = "" if value is None else boutlist_path_value(key, value, path)
+            new_canonical = canonical_boutlist_value(key, new_value, path)
+            if old_value != new_canonical:
+                updates[key] = new_value
+        if not updates:
+            message = "No boutlist fields changed."
+            self.statusBar().showMessage(message, 4000)
+            if notify_no_changes:
+                QMessageBox.information(self, "No changes", message)
+            return
+        lines = "\n".join(
+            f"{self._boutlist_field_mapping.get(key, key)} ({key}): {boutlist_display_value(key, table.at[row_idx, key])} -> "
+            f"{boutlist_display_value(key, value)}"
+            for key, value in updates.items()
+        )
+        answer = QMessageBox.question(
+            self,
+            "Update boutlist?",
+            f"{reason}\n\nUpdate these boutlist fields?\n{lines}",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            update_boutlist_cells_preserve_text(path, int(row_idx), updates, field_mapping=self._boutlist_field_mapping)
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                "Boutlist update failed",
+                f"The annotation file was not affected, but the boutlist could not be updated:\n{exc}",
+            )
+            return
+        if getattr(self, "selected_boutlist_row_index", None) == row_idx:
+            self.selected_boutlist_row_snapshot = self.read_mapped_boutlist(path).iloc[row_idx].to_dict()
+        for key, value in updates.items():
+            # The file was already updated through text-preserving csv I/O.
+            # Do not assign back into this short-lived pandas table: pandas
+            # may have inferred either a strict string or numeric dtype, and
+            # the scalar from the UI can legitimately have the other type.
+            self.session.metadata[key] = value
+            if self.pending_bout_metadata is not None:
+                self.pending_bout_metadata[key] = value
+        self.statusBar().showMessage(f"Updated boutlist: {path.name}")
+
+    def current_point_boutlist_fields(self) -> dict[str, Any]:
+        scale = calibration_mean_scale(
+            getattr(self.session, 'scale_calibration', None),
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+        fields = {
+            "analysis_start_frame": self.session.working_analysis_start_frame,
+            "analysis_end_frame": self.session.working_analysis_end_frame,
+            "capture_frame": self.session.working_capture_frame,
+            "nest_x_px": safe_int(self.session.working_hive_x_px, None),
+            "nest_y_px": safe_int(self.session.working_hive_y_px, None),
+            "scale_px_per_cm": round(float(scale), 6) if math.isfinite(scale) and scale > 0 else None,
+            "victim_id_at_capture": None,
+            "captor_id_at_capture": None,
+            "left_censored": False,
+            "verified_capture_pair": False,
+            "verified_exposed_bees": False,
+            "verified_other_hornets": False,
+            "review_notes": None,
+            "camera_motion": int(
+                bool(
+                    hasattr(self, "camera_motion_enable_check")
+                    and self.camera_motion_enable_check.isChecked()
+                )
+            ),
+        }
+        fields.update(dict(getattr(self.session, "working_info_points", {}) or {}))
+        return fields
+
+    def choose_ffmpeg_path(self) -> None:
+        current = self.decoder_ffmpeg_edit.text().strip() if hasattr(self, "decoder_ffmpeg_edit") else "ffmpeg"
+        file_filter = "Executable (*.exe);;All files (*.*)" if os.name == "nt" else "All files (*)"
+        path, _ = QFileDialog.getOpenFileName(self, "Choose ffmpeg executable", current, file_filter)
+        if path:
+            self.decoder_ffmpeg_edit.setText(path)
+
+    def choose_ffprobe_path(self) -> None:
+        current = self.decoder_ffprobe_edit.text().strip() if hasattr(self, "decoder_ffprobe_edit") else ("ffprobe.exe" if os.name == "nt" else "ffprobe")
+        file_filter = "Executable (*.exe);;All files (*.*)" if os.name == "nt" else "All files (*)"
+        path, _ = QFileDialog.getOpenFileName(self, "Choose ffprobe executable", current, file_filter)
+        if path:
+            self.decoder_ffprobe_edit.setText(path)
+
+    def choose_mpv_path(self) -> None:
+        current = self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else "mpv"
+        file_filter = "Executable (*.exe);;All files (*.*)" if os.name == "nt" else "All files (*)"
+        path, _ = QFileDialog.getOpenFileName(self, "Choose mpv executable", current, file_filter)
+        if path:
+            self.mpv_path_edit.setText(path)
+
+    def choose_libmpv_path(self) -> None:
+        current = self.libmpv_path_edit.text().strip() if hasattr(self, "libmpv_path_edit") else ""
+        start = current or self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else ""
+        if sys.platform == "win32":
+            title, file_filter = "Choose libmpv DLL", "libmpv DLL (*.dll);;All files (*.*)"
+        elif sys.platform == "darwin":
+            title, file_filter = "Choose libmpv dynamic library", "libmpv (*.dylib);;All files (*)"
+        else:
+            title, file_filter = "Choose libmpv shared library", "libmpv (*.so *.so.*);;All files (*)"
+        path, _ = QFileDialog.getOpenFileName(self, title, start, file_filter)
+        if path:
+            self.libmpv_path_edit.setText(path)
+
+    def preview_raw_cache(self, path: Path, metadata: dict) -> None:
+        video = Path(metadata["video_path"])
+        if self.session.video_path is None or Path(self.session.video_path).resolve() != video.resolve():
+            if not self.session.working_df.empty or self.session.dirty:
+                QMessageBox.information(self, "Raw preview video", "Open the cache's video before previewing it. Current annotations have been kept.")
+                return
+            self.load_video(video, refresh=False, auto_open_csv=False)
+        if self.session.video_path is None or Path(self.session.video_path).resolve() != video.resolve():
+            return
+        self._raw_preview_cache = (Path(path), video.resolve())
+        self.temporary_detection_rows_by_frame.clear()
+        target = max(1, min(int(self.current_frame), int(metadata["last_frame"])))
+        self.sync_video_to_frame(target, update_panels=True)
+        self.detection_ui.set_status(f"Raw preview (read-only): {path}\nRaw IDs are not postprocessed stable IDs. Load a CSV to return to reviewed results.")
+
+    def detection_preview_rows(self, frame: int) -> list[dict]:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return lab.rows(frame)
+        preview = getattr(self, "_raw_preview_cache", None)
+        if preview and self.session.video_path and Path(self.session.video_path).resolve() == preview[1]:
+            from detection.raw_detection_cache import preview_frame
+            try:
+                return preview_frame(preview[0], frame)
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                self._raw_preview_cache = None
+                self.detection_ui.set_status(f"Raw preview unavailable: {exc}")
+                return []
+        return self.temporary_detection_rows_by_frame.get(frame, [])
+
+    def load_csv(self, path: Path, metadata_override: dict[str, Any] | None = None, *, preserve_manual: bool = True) -> None:
+        if not self.finish_tracking():
+            return
+        self.begin_loading("Loading CSV...")
+        try:
+            self.clear_cross_file_undo_history()
+            self.session.boutlist_field_mapping = self._boutlist_field_mapping
+            self.session.load_csv(path)
+            self.clear_file_visual_state()
+            from core.annotation_import import tag_loaded_sources
+            tag_loaded_sources(self.session, path)
+            self._raw_preview_cache = None
+            self.load_prior_history_from_log(path)
+            self._persisted_manual_ignored_frames = (
+                self.read_persisted_manual_ignored_frames()
+            )
+            self._persisted_manual_only_frames = (
+                self.read_persisted_manual_only_frames()
+            )
+            self.last_export_path = None
+            csv_meta = self.infer_unique_metadata_from_loaded_csv()
+            bout_meta = self.essential_metadata_from_mapping(
+                metadata_override if metadata_override is not None else self.session.metadata
+            )
+            resolved_meta = self.resolve_metadata_conflicts(csv_meta, bout_meta)
+            if resolved_meta:
+                self.session.metadata.update(resolved_meta)
+                self.session._load_metadata_values()
+                self.session.rebuild()
+            if preserve_manual and self.manual_track_path is not None:
+                self.manual_binding_model.ignored_frames = {
+                    name: set(frames)
+                    for name, frames in self._persisted_manual_ignored_frames.items()
+                }
+                self.manual_binding_model.manual_only_frames = {
+                    name: set(frames)
+                    for name, frames in self._persisted_manual_only_frames.items()
+                }
+                self.manual_binding_model.reconcile_working_state(
+                    self.session.working_df
+                )
+                self.manual_metadata = {**dict(self.session.metadata), **dict(self.manual_metadata)}
+                self._manual_rows_cache_key = None
+                self._manual_rows_cache = pd.DataFrame()
+                self.update_manual_match_summary()
+                self.update_manual_tables()
+            else:
+                self.clear_manual_track_state()
+                self.manual_metadata = dict(self.session.metadata)
+            self.load_camera_motion_from_working_df(
+                boutlist_camera_motion=(metadata_override or {}).get("camera_motion")
+                if metadata_override is not None
+                else None
+            )
+            self.set_manual_metadata_controls(self.manual_metadata)
+            self.update_history_table()
+            self.clear_selection()
+            self.persistent_trails_text_changed(None)
+            video_path = self.session.resolve_video_path_from_metadata()
+            auto_video = not hasattr(self, "auto_open_video_check") or self.auto_open_video_check.isChecked()
+            if auto_video and video_path and (self.session.video_path is None or Path(video_path) != Path(self.session.video_path)):
+                self.load_video(video_path, refresh=False, auto_open_csv=False)
+            self.refresh_bounds()
+            self.schedule_overlay_snapshot_rebuild("CSV loaded")
+            self.show_frame(max(1, min(self.current_frame, self.session.max_frame)), update_panels=True)
+            self.update_point_buttons()
+            self.update_info_events_table()
+            self.update_window_title()
+            self.statusBar().showMessage(f"Loaded CSV: {path.name} | {self.metadata_summary()}")
+            QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("csv-loaded"))
+        except Exception as exc:
+            QMessageBox.critical(self, "CSV load failed", str(exc))
+        finally:
+            self.update_file_panel()
+            self.end_loading()
+
+    def load_detection_result_csv(self, path: Path) -> None:
+        if not path.exists():
+            QMessageBox.warning(self, "Detection CSV missing", f"Detection reported a CSV that does not exist:\n{path}")
+            return
+        current_video = self.session.video_path
+        self.load_csv(path)
+        if current_video is not None and self.session.video_path is None:
+            self.load_video(current_video, refresh=False)
+        self.temporary_detection_rows_by_frame.clear()
+        target = max(1, min(int(self.current_frame), int(self.session.max_frame)))
+        if self.session.frame_rows(target, drawable_only=False).empty and not self.session.working_df.empty:
+            target = int(self.session.min_frame)
+        self.show_frame(target, update_panels=True)
+        self.update_frame_table()
+        self.update_track_table()
+        self.update_slider_marks()
+        self.statusBar().showMessage(f"Loaded detection CSV: {path.name}")
+
+    def clear_manual_track_state(self) -> None:
+        self.manual_track_path = None
+        self.manual_bundle = None
+        self._manual_bundle_metadata_key = None
+        self.manual_points_by_frame = {}
+        self.manual_match_df = pd.DataFrame()
+        self.manual_summary_df = pd.DataFrame()
+        self.manual_binding_model.clear()
+        self.clear_manual_match_preview_index()
+        self.manual_match_overrides = {}
+        self.manual_match_enabled = False
+        self.manual_match_preview_active = False
+        self._manual_match_source_revision = -1
+        if hasattr(self, "manual_show_matches_check"):
+            self.manual_show_matches_check.setChecked(True)
+        self.match_confirm_btn.setChecked(False)
+        self.active_manual_track_name = None
+        self.active_manual_frame = None
+        self.selected_manual_keys = set()
+        self.selected_manual_whole_track_names = set()
+        self._manual_rows_cache_key = None
+        self._manual_rows_cache = pd.DataFrame()
+        if hasattr(self, "match_summary_label"):
+            self.match_summary_label.setText("No manual track loaded")
+            self.match_confirm_btn.setEnabled(False)
+            self.match_run_btn.setEnabled(False)
+        if hasattr(self, "manual_summary_table"):
+            self.update_manual_tables()
+        self.update_match_binding_action_state()
+        self.update_file_panel()
+
+    def prepare_for_annotation_edit(self) -> bool:
+        """Final rows are formal annotations and use the normal Edit pipeline."""
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            self.statusBar().showMessage('Lab preview is read-only. Disable lab or Load result to review.', 4000)
+            return False
+        if not self.finish_tracking():
+            return False
+        if bool(getattr(self, "csv_save_snapshot_pending", False)):
+            self.statusBar().showMessage(
+                "Capturing the save snapshot; retry the edit in a moment.",
+                3000,
+            )
+            return False
+        return True
+
+    def matching_detection_csvs_for_video(self, video_path: Path) -> list[Path]:
+        from detection.detection_artifacts import matching_results
+        folder = Path(video_path).parent
+        output = Path(self.detect_output_edit.text())
+        return matching_results(video_path, [folder, folder / "csv", folder.parent / "csv", output])
+
+    def choose_matching_detection_csv(self, video_path: Path, candidates: list[Path]) -> Path | None:
+        if not candidates:
+            return None
+        if len(candidates) == 1:
+            return candidates[0]
+        items = [str(path) for path in candidates]
+        choice, ok = QInputDialog.getItem(self, "Choose annotation CSV", f"Multiple detection CSVs match:\n{video_path.name}", items, 0, False)
+        return Path(choice) if ok and choice else None
+
+    def clear_file_visual_state(self):
+        self.axis_origin_x_px = self.axis_origin_y_px = None
+        self.setting_axis_origin = False
+        self.anchor_a = self.anchor_b = None
+        self._continuous_change_track_id = None
+        self._continuous_change_commands.clear()
+        self._continuous_steps.clear()
+        self._continuous_redo_steps.clear()
+        self._continuous_draw_preview_by_frame.clear()
+        self._continuous_change_frames.clear()
+        self._continuous_change_manual_changed = False
+        self._continuous_change_manual_snapshot_saved = False
+        self._continuous_change_manual_names.clear()
+        self._continuous_change_messages.clear()
+        self.canvas.axis_origin_point = self.canvas.hive_point = None
+        self.canvas.invalidate_gl_static_overlay()
+        self.update_axis_origin_label()
+        self.tracking_input.set_hover(None)
+        self.tracking_input.pick_key = None
+        for field in (self.trajectory_panel.curve_start, self.trajectory_panel.curve_end):
+            field.blockSignals(True)
+            field.clear()
+            field.blockSignals(False)
+
+    def reset_loaded_bout_state(self, *, refresh_ui: bool = True) -> None:
+        """Clear every Bout-owned state without changing application settings."""
+        if not self.finish_tracking():
+            return
+        self.detection_ui.clear_cache()
+        self.stop_decode_worker()
+        self.stop_mpv_gl_player()
+        self.stop_native_player()
+        self.stop_detection_process()
+        if self.cap is not None:
+            self.cap.release()
+        self.cap = None
+
+        # Make results from an in-flight manual/overlay task stale before
+        # clearing data.  The worker may finish, but its old result cannot be
+        # committed to the next Bout.
+        self._annotation_revision += 1
+        self._manual_local_match_generation += 1
+        self._manual_local_match_pending_frames.clear()
+        self._manual_local_match_pending_names.clear()
+        self._manual_prepare_context = None
+        self._manual_match_context = None
+        self.overlay_snapshot_generation += 1
+        self.overlay_snapshot_target_revision = -1
+        self.overlay_snapshot_build_revision = -1
+        self.manual_overlay_snapshot_build_revision = -1
+        self.trail_overlay_snapshot_build_revision = -1
+        self.overlay_packet_generation = self.overlay_scheduler.next_generation(discard_pending=True)
+        self.overlay_scheduler.clear_prefetch()
+        self.overlay_data_store.clear()
+        self.trail_overlay_store.clear()
+        self.cancel_idle_layer_cache(clear_memory=True)
+
+        self.clear_file_visual_state()
+        self.session = V5AnnotationSession()
+        self.pending_bout_metadata = None
+        self.selected_boutlist_path = None
+        self.selected_boutlist_row_index = None
+        self.selected_boutlist_row_snapshot = None
+        self.current_frame = 1
+        self.last_cap_frame = 0
+        self.last_export_path = None
+        self.frame_cache.clear()
+        self.clear_decode_queue()
+        self.temporary_detection_rows_by_frame.clear()
+        self.latest_detection_partial_csv = None
+
+        self.clear_manual_track_state()
+        self.manual_metadata = {}
+        self.clear_cross_file_undo_history()
+        self.camera_motion_keyframes = {}
+        self.camera_motion_by_frame = {}
+        self.camera_anchor_count = 1
+        self.active_camera_anchor_index = 0
+        self.selected_camera_anchor_index = None
+        self.id_color_overrides.clear()
+        self.manual_id_color_overrides.clear()
+        self.persistent_trail_ids.clear()
+        self.persistent_before_trail_ids.clear()
+        self.persistent_after_trail_ids.clear()
+        self.persistent_before_trail_manual_names.clear()
+        self.persistent_after_trail_manual_names.clear()
+
+        self.release_binding_table_field_source()
+        self._match_linked_auto_ids.clear()
+        self._match_linked_manual_names.clear()
+        self._selected_binding_segment_keys.clear()
+        self.selected_track_ids.clear()
+        self.selected_uids.clear()
+        self.selected_manual_keys.clear()
+        self.selected_manual_whole_track_names.clear()
+        self.active_track_id = None
+        self.active_uid = None
+        self.active_manual_track_name = None
+        self.active_manual_frame = None
+        self.selection_indicator_prefer_manual = False
+        self.clear_selection_indicator()
+        self.cancel_pending_modes()
+
+        for name in (
+            "id_edit",
+            "range_edit",
+            "merge_source_edit",
+            "match_bind_ids_edit",
+            "match_bind_range_edit",
+            "before_persistent_trail_edit",
+            "after_persistent_trail_edit",
+        ):
+            widget = getattr(self, name, None)
+            if widget is None:
+                continue
+            widget.blockSignals(True)
+            widget.clear()
+            widget.blockSignals(False)
+
+        self.canvas.clear_gl_overlay()
+        self.canvas.set_image(QImage())
+        self.canvas.set_video_dimensions(1, 1)
+        self.refresh_bounds()
+        self.update_point_buttons()
+        self.update_manual_match_summary()
+        self.update_manual_tables()
+        self.update_camera_motion_table()
+        self.update_history_table()
+        self.update_slider_marks()
+        self.slider.update()
+        if refresh_ui:
+            self.update_frame_table()
+            self.update_track_table()
+            self.update_file_panel()
+            self.update_window_title()
+
+    def load_video(
+        self,
+        path: Path,
+        *,
+        refresh: bool = True,
+        auto_open_csv: bool = True,
+        replace_bout: bool = False,
+    ) -> None:
+        if not self.finish_tracking():
+            return
+        if replace_bout:
+            self.reset_loaded_bout_state(refresh_ui=False)
+        self.cancel_exact_paused_request(clear_visible=True)
+        self.set_playback_state(PlaybackState.LOADING)
+        self.begin_loading("Loading video...")
+        try:
+            self.stop_decode_worker()
+            self.stop_mpv_gl_player()
+            self.stop_native_player()
+            if self.cap is not None:
+                self.cap.release()
+            self.cap = open_video_capture(path)
+            if not self.cap.isOpened():
+                QMessageBox.critical(self, "Video load failed", f"Could not open: {path}")
+                self.cap = None
+                return
+            fps = float(self.cap.get(cv2.CAP_PROP_FPS) or 25.0)
+            total = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1)
+            width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+            height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+            if self.session.video_path is None or Path(self.session.video_path).resolve() != Path(path).resolve():
+                self.clear_file_visual_state()
+            self.session.set_video_info(path, fps=fps, total_frames=total, width=width, height=height)
+            if self.detection_ui.raw_cache is not None and self.detection_ui.raw_video != Path(path).resolve():
+                self.detection_ui.clear_cache()
+            self.start_video_pts_index_build(Path(path))
+            self.last_export_path = None
+            self.frame_cache.clear()
+            self.clear_decode_queue()
+            self.last_cap_frame = 0
+            self.refresh_bounds()
+            self.canvas.set_video_dimensions(width, height)
+            self.apply_render_mode(restart=True)
+            if refresh:
+                self.show_frame(1, update_panels=True)
+            if auto_open_csv and hasattr(self, "auto_open_video_check") and self.auto_open_video_check.isChecked():
+                csv_path = self.choose_matching_detection_csv(path, self.matching_detection_csvs_for_video(path))
+                if csv_path is not None and csv_path.exists():
+                    current_csv = self.session.csv_path
+                    if current_csv is None or Path(current_csv) != Path(csv_path):
+                        self.load_csv(csv_path)
+            self.update_window_title()
+            self.statusBar().showMessage(f"Loaded video: {path.name}")
+            QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("video-loaded"))
+        finally:
+            if self.playback_state == PlaybackState.LOADING:
+                self.set_playback_state(PlaybackState.PAUSED)
+            self.update_file_panel()
+            self.end_loading()
+
+    def confirm_save_if_dirty(self, action_text: str) -> bool:
+        if not self.finish_tracking():
+            return False
+        if self.session.dirty:
+            answer = QMessageBox.question(
+                self,
+                "Unsaved changes",
+                f"Save edited CSV before {action_text}?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
+            )
+            if answer == QMessageBox.StandardButton.Cancel:
+                return False
+            if answer == QMessageBox.StandardButton.Yes:
+                self.save_edited_csv()
+                if self.session.dirty:
+                    return False
+        return True
+
+    def close_current_annotation(self) -> None:
+        if not self.confirm_save_if_dirty("closing the annotation"):
+            return
+        video_path = self.session.video_path
+        fps = self.session.fps
+        total_frames = self.session.total_frames
+        width = self.session.width
+        height = self.session.height
+        boutlist_path = self.session.boutlist_path
+        video_metadata = dict(self.session.metadata)
+        session_metadata_fields = {
+            "base_scale_px_per_cm": self.session.base_scale_px_per_cm,
+            "scale_px_per_cm": self.session.scale_px_per_cm,
+            "analysis_start_frame": self.session.analysis_start_frame,
+            "analysis_end_frame": self.session.analysis_end_frame,
+            "capture_frame": self.session.capture_frame,
+            "hive_x_px": self.session.hive_x_px,
+            "hive_y_px": self.session.hive_y_px,
+            "working_analysis_start_frame": self.session.working_analysis_start_frame,
+            "working_analysis_end_frame": self.session.working_analysis_end_frame,
+            "working_capture_frame": self.session.working_capture_frame,
+            "working_hive_x_px": self.session.working_hive_x_px,
+            "working_hive_y_px": self.session.working_hive_y_px,
+        }
+        self.stop_detection_process()
+        self._annotation_revision += 1
+        self._manual_local_match_generation += 1
+        self._manual_local_match_pending_frames.clear()
+        self._manual_local_match_pending_names.clear()
+        self.overlay_snapshot_generation += 1
+        self.overlay_packet_generation = self.overlay_scheduler.next_generation(
+            discard_pending=True
+        )
+        self.overlay_scheduler.clear_prefetch()
+        self.overlay_data_store.clear()
+        self.trail_overlay_store.clear()
+        self.canvas.clear_gl_overlay()
+        self.session = V5AnnotationSession()
+        self.session.boutlist_path = Path(boutlist_path)
+        if video_path is not None:
+            self.session.set_video_info(video_path, fps=fps, total_frames=total_frames, width=width, height=height)
+        self.session.metadata.update(video_metadata)
+        for field_name, value in session_metadata_fields.items():
+            setattr(self.session, field_name, value)
+        self.manual_binding_model.clear()
+        self.manual_match_df = pd.DataFrame()
+        self.manual_match_overrides = {}
+        self.manual_match_enabled = False
+        self.manual_match_preview_active = False
+        self.clear_manual_match_preview_index()
+        self.temporary_detection_rows_by_frame.clear()
+        self.clear_selection()
+        self.update_manual_match_summary()
+        self.update_manual_tables()
+        self.last_export_path = None
+        self.refresh_bounds()
+        self.schedule_overlay_snapshot_rebuild(
+            "annotation closed",
+            force=True,
+        )
+        self.show_frame(max(1, min(int(self.current_frame), int(self.session.max_frame))), update_panels=True)
+        self.update_window_title()
+        self.update_file_panel()
+        self.statusBar().showMessage("Closed annotation; video remains open")
+
+    def close_current_video(self) -> None:
+        self.cancel_exact_paused_request(clear_visible=True)
+        self.video_pts_generation += 1
+        self.video_pts_index = None
+        self.stop_decode_worker()
+        self.stop_mpv_gl_player()
+        self.stop_native_player()
+        if self.cap is not None:
+            self.cap.release()
+        self.cap = None
+        self.session.video_path = None
+        self.detection_ui.clear_cache()
+        self.session.metadata.pop("video_path", None)
+        self.session.metadata.pop("origin_video_file", None)
+        self.session.total_frames = max(1, safe_int(pd.to_numeric(self.session.working_df.get("frame", pd.Series(dtype=float)), errors="coerce").max(), 1) or 1)
+        self.session.width = 0
+        self.session.height = 0
+        self.current_frame = max(1, min(int(self.current_frame), int(self.session.max_frame)))
+        self.last_cap_frame = 0
+        self.last_export_path = None
+        self.frame_cache.clear()
+        self.clear_decode_queue()
+        self.canvas.set_image(QImage())
+        self.canvas.set_video_dimensions(1, 1)
+        self.refresh_bounds()
+        self.show_frame(self.current_frame, update_panels=True)
+        self.update_window_title()
+        self.update_file_panel()
+        self.statusBar().showMessage("Closed video; annotation remains open")
+
+    def close_current_manual_track(self) -> None:
+        self._manual_local_match_generation += 1
+        self._manual_local_match_pending_frames.clear()
+        self._manual_local_match_pending_names.clear()
+        self.overlay_snapshot_generation += 1
+        self.overlay_packet_generation = self.overlay_scheduler.next_generation(
+            discard_pending=True
+        )
+        self.overlay_scheduler.clear_prefetch()
+        self.clear_manual_track_state()
+        self.clear_selection()
+        self.invalidate_manual_overlay_caches(refresh=False)
+        self.canvas.clear_gl_overlay()
+        self.schedule_overlay_snapshot_rebuild(
+            "manual track closed",
+            force=True,
+        )
+        self.refresh_display()
+        self.update_file_panel()
+        self.statusBar().showMessage("Closed manual track")
+
+    def close_current_bout(self) -> None:
+        if not self.confirm_save_if_dirty("closing this bout"):
+            return
+        self.reset_loaded_bout_state(refresh_ui=True)
+        self.statusBar().showMessage("Closed current bout")
+
+    def rebuild_frame_details(self) -> None:
+        # draws annotation overlays directly from indexed session rows.
+        # This no-op keeps inherited edit paths compatible without rebuilding
+        # a full per-frame detail cache after every small edit.
+        return None
+
+    def rebuild_track_points_cache(self) -> None:
+        # computes selected-ID trails on demand from indexed track rows,
+        # avoiding a global all-track trajectory cache.
+        return None
+
+    def clean_detection_save_stem(self) -> str:
+        if self.session.video_path is not None:
+            stem = self.session.video_path.stem
+            stem = re.sub(r"_gui(?:_\d{8}_\d{6})?", "", stem, flags=re.IGNORECASE)
+            stem = re.sub(r"_detections?(_.*)?$", "", stem, flags=re.IGNORECASE)
+            return stem or "annotations"
+        if self.session.csv_path is not None:
+            stem = self.session.csv_path.stem
+            stem = re.sub(r"_gui(?:_\d{8}_\d{6})?", "", stem, flags=re.IGNORECASE)
+            stem = re.sub(r"_detections?(_.*)?$", "", stem, flags=re.IGNORECASE)
+            stem = re.sub(r"_(edited|manual_merged)(_\d{8}_\d{6})?$", "", stem, flags=re.IGNORECASE)
+            return stem or "annotations"
+        return "annotations"
+
+    def current_detection_timestamp(self) -> str | None:
+        for path in [self.session.csv_path, Path(str(getattr(self, "last_export_path", "") or ""))]:
+            if not path:
+                continue
+            match = re.search(r"_detections?_(\d{8}_\d{6})", Path(path).stem, flags=re.IGNORECASE)
+            if match:
+                return match.group(1)
+        return None
+
+    def open_export_settings_dialog(self) -> None:
+        dialog = ExportSettingsDialog(
+            self.settings,
+            self,
+            min_frame=1,
+            max_frame=max(1, int(self.session.max_frame)),
+            analysis_start=self.session.working_analysis_start_frame,
+            analysis_end=self.session.effective_analysis_end(),
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        values = dialog.values()
+        for key, value in values.items():
+            self.settings.setValue(f"export/{key}", value)
+        export_workers = int(values.get("render_workers", self.overlay_export_workers_spin.value()))
+        save_overlay_worker_settings(self.settings, self.overlay_preview_workers_spin.value(), export_workers)
+        if hasattr(self, "overlay_export_workers_spin"):
+            self.set_widget_value_quietly(self.overlay_export_workers_spin, export_workers)
+        self.settings.sync()
+        self.update_file_panel()
+        self.statusBar().showMessage("Export settings saved.", 4000)
+
+    def save_edited_csv(self) -> None:
+        if self.defer_until_picture_index("save_edited_csv"):
+            return
+        if not self.finish_tracking():
+            return
+        if self.session.working_df.empty:
+            controller = self.detection_ui
+            if controller.result_path is not None and controller.result_video and self.session.video_path is not None and Path(controller.result_video).resolve() == Path(self.session.video_path).resolve():
+                if not controller.load_result():
+                    return
+            elif self.detection_process is not None:
+                QMessageBox.information(self, "Detection preview", "Detection is still running. Pause or stop to load its partial result, or wait for the final result before saving annotations.")
+                return
+        if self.session.working_df.empty:
+            QMessageBox.warning(self, "Nothing to save", "Open or create annotations first.")
+            return
+        if self.csv_save_thread is not None and self.csv_save_thread.isRunning():
+            QMessageBox.information(self, "Save running", "The annotation CSV is already being saved.")
+            return
+        if not self.show_review_verification_dialog():
+            self.statusBar().showMessage("Save canceled: review verification was not confirmed.", 5000)
+            QMessageBox.information(
+                self,
+                "Save canceled",
+                "The review verification was not confirmed. No file was saved.",
+            )
+            return
+        target_only = str(self.settings.value("save_csv/target_only", "false")).lower() in {"true", "1"}
+        frame_range = (int(self.session.working_analysis_start_frame or 1),
+                       int(self.session.effective_analysis_end() or self.session.max_frame)) if target_only else None
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        stem = self.clean_detection_save_stem()
+        default_dir = (
+            self.session.video_path.parent
+            if self.session.video_path is not None
+            else (self.session.csv_path.parent if self.session.csv_path is not None else resolve_config_path(self.settings.value("paths/last_save_dir", "."), SCRIPT_DIR))
+        )
+        default_path = default_dir / f"{stem}_detections_{stamp}.csv"
+        out_path, _ = QFileDialog.getSaveFileName(self, "Save annotation CSV", str(default_path), "CSV files (*.csv);;All files (*.*)")
+        if not out_path:
+            return
+        self.remember_dir("paths/last_save_dir", out_path)
+        # A recovery snapshot serializes the same large dataframe.  Do not let
+        # its debounce timeout compete with the explicit CSV save.
+        if hasattr(self, "recovery_debounce_timer"):
+            self.recovery_debounce_timer.stop()
+        self.begin_loading("Preparing annotation save...")
+        QApplication.processEvents()
+        try:
+            self.sync_persisted_manual_binding_state()
+            compact_metadata_text = json.dumps(
+                self.compact_session_metadata(),
+                ensure_ascii=True,
+                separators=(",", ":"),
+            )
+            info_events_text = json.dumps(
+                self.compact_session_events(),
+                ensure_ascii=True,
+                separators=(",", ":"),
+            )
+            scale_payload = self.compact_scale_calibration()
+            scale_calibration_text = compact_scale_json(scale_payload) if scale_payload is not None else ""
+            camera_payload = self.camera_save_payload()
+            # Freeze scalar/list state here.  The large dataframe is copied as
+            # the worker's first operation so Save As does not block Qt.
+            session_snapshot = copy.copy(self.session)
+            session_snapshot.working_df = self.session.working_df
+            # Saving only needs the frozen working table and output metadata.
+            # Keeping base_df and replay commands alive can retain hundreds of
+            # megabytes of obsolete Binding/Edit snapshots until the worker
+            # finishes, which is what made some long sessions appear hung.
+            session_snapshot.base_df = pd.DataFrame()
+            session_snapshot.original_columns = list(self.session.original_columns)
+            session_snapshot.commands = []
+            session_snapshot.redo_commands = []
+            history_entries = self.history_entries_for_log()
+            save_revision = int(self._annotation_revision)
+        except Exception as exc:
+            self.end_loading()
+            if self.session.dirty:
+                self.schedule_recovery_snapshot()
+            QMessageBox.critical(self, "Save failed", str(exc))
+            return
+        self.end_loading()
+
+        thread = QThread(self)
+        worker = CsvSaveWorker(
+            session_snapshot,
+            Path(out_path),
+            history_entries,
+            compact_metadata_text,
+            info_events_text,
+            scale_calibration_text,
+            camera_payload,
+            frame_range=frame_range,
+        )
+        worker.moveToThread(thread)
+        relay = CsvSaveGuiRelay(self)
+        self.csv_save_thread = thread
+        self.csv_save_worker = worker
+        self.csv_save_gui_relay = relay
+        self.csv_save_revision = save_revision
+        self.csv_save_snapshot_pending = True
+        self.save_btn.setEnabled(False)
+        self.statusBar().showMessage(f"Saving annotation CSV in background: {out_path}")
+        post_save: dict[str, object | None] = {
+            "result": None,
+            "error": None,
+            "ui_finished": False,
+            "dialogs_scheduled": False,
+        }
+
+        def snapshot_ready() -> None:
+            self.csv_save_snapshot_pending = False
+            self.statusBar().showMessage(
+                f"Writing annotation CSV in background: {out_path}"
+            )
+
+        def show_post_save_dialogs() -> None:
+            error = post_save.get("error")
+            if error:
+                QMessageBox.critical(self, "Save failed", str(error))
+                return
+            result = post_save.get("result")
+            if not result:
+                return
+            csv_out, log_out, _patch_out = result
+            msg = f"Saved:\n{csv_out}\n{log_out}"
+
+            prompts: list[Callable[[], None]] = [
+                lambda: self.prompt_update_boutlist_fields(
+                    {"detection_file": str(Path(csv_out).resolve())},
+                    reason=(
+                        "The edited annotation CSV was saved. Use it as this "
+                        "bout's detection_file?"
+                    ),
+                )
+            ]
+            if self.manual_bundle is not None or self.manual_track_path is not None:
+                prompts.append(
+                    lambda: self.prompt_update_boutlist_fields(
+                        self.current_manual_boutlist_fields(),
+                        reason=(
+                            "The Match Alignment values differ from the boutlist. "
+                            "Update them?"
+                        ),
+                    )
+                )
+            prompts.append(
+                lambda: self.prompt_update_boutlist_fields(
+                    self.current_point_boutlist_fields(),
+                    reason="The Points values differ from the boutlist. Update them?",
+                    include_empty=True,
+                )
+            )
+
+            def run_prompt(index: int = 0) -> None:
+                if index >= len(prompts):
+                    QMessageBox.information(self, "Saved", msg)
+                    return
+                self.raise_()
+                self.activateWindow()
+                prompts[index]()
+                # Return through the event loop between modal dialogs.  This
+                # prevents the mouse/key release that closes one dialog from
+                # immediately accepting or rejecting the next one.
+                QTimer.singleShot(150, lambda: run_prompt(index + 1))
+
+            # Ask about the first boutlist update immediately. Showing the
+            # generic Saved dialog first made all useful follow-up questions
+            # appear delayed and could leave them behind the main window.
+            run_prompt()
+
+        def schedule_post_save_dialogs() -> None:
+            if bool(post_save.get("dialogs_scheduled")):
+                return
+            if post_save.get("result") is None and post_save.get("error") is None:
+                return
+            post_save["dialogs_scheduled"] = True
+            QTimer.singleShot(0, show_post_save_dialogs)
+
+        def finish_save_ui() -> None:
+            if not bool(post_save.get("ui_finished")):
+                post_save["ui_finished"] = True
+                self.csv_save_snapshot_pending = False
+                self.save_btn.setEnabled(True)
+                if self.session.dirty:
+                    self.schedule_recovery_snapshot()
+            schedule_post_save_dialogs()
+
+        def cleanup_save() -> None:
+            # File completion and the follow-up dialogs must not depend on the
+            # worker event loop reaching QThread.finished.  Some large saves
+            # finished writing successfully but left the command tabs disabled
+            # while Qt waited for thread teardown.
+            finish_save_ui()
+            self.csv_save_thread = None
+            self.csv_save_worker = None
+            self.csv_save_gui_relay = None
+            self.csv_save_revision = -1
+
+        def on_finished(result: object) -> None:
+            post_save["result"] = result
+            if not target_only and int(self._annotation_revision) == int(save_revision):
+                self.session.dirty = False
+            self.update_window_title()
+            finish_save_ui()
+            thread.quit()
+
+        def on_failed(message: str) -> None:
+            post_save["error"] = str(message)
+            finish_save_ui()
+            thread.quit()
+
+        thread.started.connect(worker.run)
+        # These callbacks mutate Qt widgets and must run on the GUI thread.
+        # Explicit queued connections also ensure the save worker has returned
+        # from its signal emission before thread shutdown starts.
+        worker.snapshotReady.connect(
+            relay.accept_snapshot_ready,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.finished.connect(
+            relay.accept_finished,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.failed.connect(
+            relay.accept_failed,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        relay.snapshotReady.connect(snapshot_ready)
+        relay.finished.connect(on_finished)
+        relay.failed.connect(on_failed)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(cleanup_save)
+        thread.finished.connect(thread.deleteLater)
+        # CSV conversion still contains GIL-heavy pandas/string work. Running
+        # it at low OS priority keeps repaint and dialog delivery responsive
+        # without changing the immutable snapshot or file contents.
+        thread.start(QThread.Priority.LowPriority)
+
+    def export_video(self) -> None:
+        if self.defer_until_picture_index("export_video"):
+            return
+        if not self.finish_tracking():
+            return
+        if self.session.video_path is None or self.session.working_df.empty:
+            QMessageBox.warning(self, "Cannot export", "Open both video and annotation CSV first.")
+            return
+        if self.export_thread is not None and self.export_thread.isRunning():
+            QMessageBox.information(self, "Export running", "An export is already running.")
+            return
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        csv_stamp = self.current_detection_timestamp() or stamp
+        default_name = f"{self.clean_detection_save_stem()}_detections_{csv_stamp}_{stamp}.mp4"
+        fallback_export_dir = (
+            self.session.video_path.parent
+            if self.session.video_path is not None
+            else SCRIPT_DIR
+        )
+        export_dir = Path(self.remembered_dir("paths/last_export_dir", fallback_export_dir))
+        out_path, _ = QFileDialog.getSaveFileName(self, "Export annotated video", str(export_dir / default_name), "MP4 files (*.mp4);;All files (*.*)")
+        if not out_path:
+            return
+        self.remember_dir("paths/last_export_dir", out_path)
+        encoder = str(self.settings.value("export/encoder", "libx264")).strip() or "libx264"
+        quality = max(0, safe_int(self.settings.value("export/quality", "26"), 26) or 26)
+        preset = str(self.settings.value("export/preset", "medium")).strip()
+        render_workers = max(
+            1,
+            int(self.overlay_export_workers_spin.value())
+            if hasattr(self, "overlay_export_workers_spin")
+            else (safe_int(self.settings.value("export/render_workers", max(1, min(16, (os.cpu_count() or 4) - 1))), 16) or 16),
+        )
+        ffmpeg_path = str(self.settings.value("export/ffmpeg_path", "ffmpeg")).strip() or "ffmpeg"
+        ffmpeg_executable = resolve_ffmpeg_executable(ffmpeg_path)
+        if not ffmpeg_executable:
+            QMessageBox.critical(
+                self,
+                "FFmpeg unavailable",
+                f"FFmpeg could not be found from: {ffmpeg_path}",
+            )
+            return
+        encoders, encoder_probe_error = probe_ffmpeg_encoders(ffmpeg_executable)
+        if not encoders:
+            QMessageBox.critical(
+                self,
+                "FFmpeg inspection failed",
+                encoder_probe_error or "FFmpeg did not report any usable encoders.",
+            )
+            return
+        if encoder not in encoders:
+            if "libx264" not in encoders:
+                QMessageBox.critical(
+                    self,
+                    "Export encoder unavailable",
+                    f"Encoder '{encoder}' is not provided by this FFmpeg build, and libx264 is also unavailable.",
+                )
+                return
+            answer = QMessageBox.question(
+                self,
+                "Export encoder unavailable",
+                f"Encoder '{encoder}' is not provided by this FFmpeg build.\n\n"
+                "Use libx264 for this export and save it as the export encoder?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            encoder = "libx264"
+            if preset not in ExportSettingsDialog.PRESETS[encoder]:
+                preset = "veryfast"
+            self.settings.setValue("export/encoder", encoder)
+            self.settings.setValue("export/preset", preset)
+            self.settings.sync()
+            self.update_file_panel()
+        ffmpeg_path = ffmpeg_executable
+        allowed_presets = ExportSettingsDialog.PRESETS.get(encoder)
+        if allowed_presets is not None and preset not in allowed_presets:
+            QMessageBox.warning(
+                self,
+                "Invalid export preset",
+                f"Preset '{preset}' is not valid for encoder '{encoder}'. Open File > Export Settings and choose one of: {', '.join(p or '(blank)' for p in allowed_presets)}",
+            )
+            return
+        use_start_end = str(self.settings.value("export/range_start_end", "0")).strip().lower() in {
+            "1",
+            "true",
+            "yes",
+        }
+        if use_start_end:
+            range_start = int(self.session.working_analysis_start_frame or 1)
+            range_end = int(self.session.effective_analysis_end() or self.session.max_frame)
+            export_range_text = f"{range_start}-{range_end}"
+        else:
+            export_range_text = str(self.settings.value("export/range_text", "") or "").strip()
+        try:
+            frame_ranges = self.session.make_ranges(
+                export_range_text,
+                current_frame=self.current_frame,
+                default_all=True,
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Invalid export range", str(exc))
+            return
+        if not frame_ranges:
+            QMessageBox.warning(self, "Invalid export range", "The export range contains no frames.")
+            return
+        try:
+            trail_options = self.export_trail_options()
+            display_options = self.export_display_options()
+        except Exception as exc:
+            QMessageBox.information(self, "Export canceled", str(exc))
+            return
+        output_path = Path(out_path)
+        progress = ExportProgressWindow(output_path, self)
+        progress.show()
+
+        def on_progress(frame: int, total: int) -> None:
+            if self.export_progress_dialog is not None:
+                self.export_progress_dialog.set_progress(frame, total)
+        kwargs = {
+            "encoder": encoder,
+            "quality": quality,
+            "preset": preset,
+            "render_workers": render_workers,
+            "trail_options": trail_options,
+            "display_options": display_options,
+            "ffmpeg_path": ffmpeg_path,
+            "frame_ranges": frame_ranges,
+            "_run_in_process": True,
+            "_trail_alpha_bucket_step": int(self.trail_alpha_bucket_spin.value()) if hasattr(self, "trail_alpha_bucket_spin") else 16,
+            "_trail_color_bucket_step": int(self.trail_color_bucket_spin.value()) if hasattr(self, "trail_color_bucket_spin") else 16,
+            "_gpu_layer_cache_limit": int(self.gpu_layer_cache_limit_spin.value()) if hasattr(self, "gpu_layer_cache_limit_spin") else 32,
+        }
+        thread = QThread(self)
+        relay = VideoExportGuiRelay(self)
+        export_video_info = self.session.video_info()
+        export_video_info["info_events"] = self.compact_session_events()
+        worker = VideoExportWorker(
+            Path(self.session.video_path),
+            self.session.working_df,
+            export_video_info,
+            output_path,
+            kwargs,
+        )
+        worker.moveToThread(thread)
+        self.export_thread = thread
+        self.export_worker = worker
+        self.export_gui_relay = relay
+        self.export_progress_dialog = progress
+
+        def cleanup_export() -> None:
+            self.export_thread = None
+            self.export_worker = None
+            self.export_gui_relay = None
+
+        def on_finished(path_text: str) -> None:
+            self.last_export_path = Path(path_text)
+            self.update_file_panel()
+            elapsed = format_elapsed(time.perf_counter() - progress.started_at)
+            progress.mark_finished(path_text)
+            self.statusBar().showMessage(f"Export complete in {elapsed}: {path_text}", 10000)
+
+        def on_failed(message: str) -> None:
+            canceled = "canceled by user" in str(message).lower()
+            if self.export_progress_dialog is not None:
+                if canceled:
+                    self.export_progress_dialog.mark_canceled()
+                else:
+                    self.export_progress_dialog.mark_failed(str(message))
+            if canceled:
+                self.statusBar().showMessage("Export canceled.", 5000)
+            else:
+                QMessageBox.critical(self, "Export failed", str(message))
+                lowered = str(message).lower()
+                if (
+                    "opengl export" in lowered
+                    or "offscreen opengl" in lowered
+                    or "opengl context" in lowered
+                    or "shader" in lowered
+                ) and hasattr(self, "overlay_export_backend_combo"):
+                    answer = QMessageBox.question(
+                        self,
+                        "Use CPU export backend?",
+                        "The OpenGL export backend failed.\n\n"
+                        "Switch the Export backend to CPU for the next export attempt?\n"
+                        "The failed export is not restarted automatically.",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.Yes,
+                    )
+                    if answer == QMessageBox.StandardButton.Yes:
+                        self.set_widget_value_quietly(self.overlay_export_backend_combo, "CPU")
+                        self.statusBar().showMessage(
+                            "Export backend changed to CPU. Start Export again when ready.",
+                            8000,
+                        )
+                elif (
+                    "cuda" in lowered
+                    or "gpu overlay" in lowered
+                    or "gpu export" in lowered
+                ) and hasattr(self, "overlay_export_backend_combo"):
+                    answer = QMessageBox.question(
+                        self,
+                        "Use CPU export backend?",
+                        "The CUDA export backend failed.\n\n"
+                        "Switch the Export backend to CPU for the next export attempt?\n"
+                        "The failed export is not restarted automatically.",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.Yes,
+                    )
+                    if answer == QMessageBox.StandardButton.Yes:
+                        self.set_widget_value_quietly(self.overlay_export_backend_combo, "CPU")
+                        self.statusBar().showMessage(
+                            "Export backend changed to CPU. Start Export again when ready.",
+                            8000,
+                        )
+
+        thread.started.connect(worker.run)
+        progress.cancelRequested.connect(worker.cancel)
+        worker.warning.connect(self.report_trail_shader_status, Qt.ConnectionType.QueuedConnection)
+        worker.progress.connect(
+            relay.accept_progress,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.finished.connect(
+            relay.accept_finished,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.failed.connect(
+            relay.accept_failed,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        relay.progress.connect(on_progress)
+        relay.finished.connect(on_finished)
+        relay.failed.connect(on_failed)
+        relay.finished.connect(thread.quit)
+        relay.failed.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(relay.deleteLater)
+        thread.finished.connect(cleanup_export)
+        thread.finished.connect(thread.deleteLater)
+        thread.start()

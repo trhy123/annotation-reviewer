@@ -7,9 +7,10 @@ import pandas as pd
 
 from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 from test_detection_ui import DetectionHarness
-from raw_detection_cache import RawCacheWriter
-from reviewer_core import read_boutlist, find_bout_metadata, bout_identifier
-from visualize_annotation_reviewer import MainWindow, update_boutlist_cells_preserve_text
+from detection.raw_detection_cache import RawCacheWriter
+from core.reviewer_core import read_boutlist, find_bout_metadata, bout_identifier
+from ui.window import MainWindow
+from app.config import update_boutlist_cells_preserve_text
 
 
 class DetectionFilesTests(unittest.TestCase):
@@ -95,6 +96,7 @@ class DetectionFilesTests(unittest.TestCase):
                                     csv_path=None, video_path=None),
             pending_bout_metadata={},
         )
+        fake.read_mapped_boutlist = read_boutlist
         fake.normalized_csv_keys = MethodType(MainWindow.normalized_csv_keys, fake)
         csv_path = self.root / '1-M15H-09171616__50f（00.01.56）AX60_detections_20260927_105628.csv'
         metadata = MainWindow.find_bout_metadata_for_csv(fake, csv_path, path)

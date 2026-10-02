@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -29,21 +30,21 @@ PACKAGING_ROOT = Path(__file__).resolve().parent
 ROOT = PACKAGING_ROOT.parent
 APP_ICON = PACKAGING_ROOT / "AnnotationReviewerIcon.ico"
 GUI_INTERNAL_MODULES = (
-    "manual_binding_model",
-    "manual_track_matching",
-    "overlay_data_store",
-    "trail_overlay_store",
-    "trail_shader",
-    "video_frame_reader",
-    "video_pts_index",
-    "timeline_widgets",
-    "session_recovery",
-    "detection_settings_dialog",
-    "postprocess_lab_ui",
-    "detection_config",
-    "raw_detection_cache",
-    "annotation_import",
-    "detection_artifacts",
+    "matching.manual_binding_model",
+    "matching.manual_track_matching",
+    "rendering.overlay_data_store",
+    "rendering.trail_overlay_store",
+    "rendering.trail_shader",
+    "media.video_frame_reader",
+    "media.video_pts_index",
+    "ui.timeline_widgets",
+    "core.session_recovery",
+    "ui.detection_controller",
+    "ui.postprocess_lab",
+    "detection.detection_config",
+    "detection.raw_detection_cache",
+    "core.annotation_import",
+    "detection.detection_artifacts",
 )
 
 MEDIA_RUNTIME_REPO = "trhy123/annotation-reviewer-media-runtime"
@@ -163,12 +164,11 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
         raise RuntimeError(f"Application icon is missing: {APP_ICON}")
     args = [
         py, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed",
-        "--name", APP_NAME, "--contents-directory", "_internal",
+        "--paths", ROOT, "--name", APP_NAME, "--contents-directory", "_internal",
         "--distpath", dist, "--workpath", work, "--specpath", spec,
         "--additional-hooks-dir", PACKAGING_ROOT / "hooks",
         "--runtime-hook", PACKAGING_ROOT / "hooks" / "runtime-gui.py",
         "--add-data", f"{APP_ICON}{os.pathsep}packaging",
-        "--add-data", f"{ROOT / 'presets'}{os.pathsep}presets",
         "--add-data", f"{ROOT / 'postprocess_schema.json'}{os.pathsep}.",
         "--collect-submodules", "detection",
         "--hidden-import", "PySide6.QtOpenGL", "--hidden-import", "PySide6.QtOpenGLWidgets",
@@ -182,7 +182,7 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
     ]
     for module_name in GUI_INTERNAL_MODULES:
         args.extend(["--hidden-import", module_name])
-    args.append(ROOT / "visualize_annotation_reviewer.py")
+    args.append(ROOT / "app" / "launch.py")
     run(args, log=build_root / "gui-build.log")
     if host_os() == "macos":
         candidates = list(dist.glob(f"{APP_NAME}.app")) + list(dist.glob("*.app"))
@@ -205,12 +205,11 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
         item.mkdir(parents=True, exist_ok=True)
     args = [
         py, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--console",
-        "--name", WORKER_NAME, "--contents-directory", "_internal",
+        "--paths", ROOT, "--name", WORKER_NAME, "--contents-directory", "_internal",
         "--distpath", dist, "--workpath", work, "--specpath", spec,
         "--additional-hooks-dir", PACKAGING_ROOT / "hooks",
         "--runtime-hook", PACKAGING_ROOT / "hooks" / "runtime-worker.py",
         "--collect-data", "ultralytics",
-        "--add-data", f"{ROOT / 'presets'}{os.pathsep}presets",
         "--add-data", f"{ROOT / 'postprocess_schema.json'}{os.pathsep}.",
         "--collect-submodules", "detection",
         "--hidden-import", "skimage.metrics", "--hidden-import", "scipy.optimize",
@@ -227,7 +226,7 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
     ]
     if not APP_ICON.is_file():
         raise RuntimeError(f"Application icon is missing: {APP_ICON}")
-    args.append(ROOT / "detection_worker.py")
+    args.append(ROOT / "detection" / "detection_worker.py")
     run(args, log=build_root / "worker-build.log")
     candidate = dist / WORKER_NAME
     if not candidate.exists():
@@ -464,6 +463,12 @@ def archive_directory(folder: Path, target_zip: Path) -> None:
                 zf.write(path, path.relative_to(folder.parent))
 
 
+def release_suite_name(key: str, tag: str) -> str:
+    """Use the release tag verbatim as a portable archive/directory suffix."""
+    if tag and (not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._+-]*', tag) or tag.endswith('.')):
+        raise ValueError('Release tag must be a filename-safe version using letters, digits, dot, underscore, plus or hyphen, without a trailing dot.')
+    return f'AnnotationReviewer-{key}' + (f'-{tag}' if tag else '')
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build separate self-contained GUI and DetectionWorker bundles.")
     parser.add_argument("--target", choices=["current", "windows", "macos", "linux"], default="current")
@@ -473,6 +478,8 @@ def main() -> int:
     parser.add_argument("--clean", action="store_true", help="Recreate build virtual environments and outputs.")
     parser.add_argument("--skip-install", action="store_true")
     parser.add_argument("--archive", action="store_true")
+    parser.add_argument("--release-tag", default=os.environ.get("AR_RELEASE_TAG", ""),
+                        help="Version suffix for the suite and archive; defaults to AR_RELEASE_TAG.")
     parser.add_argument(
         "--skip-media-runtime", "--skip-mpv-dev",
         dest="skip_media_runtime",
@@ -505,7 +512,7 @@ def main() -> int:
     key = f"{target}-{arch}-{flavor}"
     build_root = ROOT / "build-output" / key
     release_root = ROOT / "release"
-    suite = release_root / f"AnnotationReviewer-{key}"
+    suite = release_root / release_suite_name(key, args.release_tag)
     env_root = ROOT / ".build-envs"
     gui_env = env_root / f"gui-{target}-{arch}"
     worker_env = env_root / f"worker-{key}"
@@ -515,6 +522,7 @@ def main() -> int:
         "gui_environment": str(gui_env),
         "worker_environment": str(worker_env),
         "suite": str(suite),
+        "release_tag": args.release_tag,
         "packager": "PyInstaller onedir",
         "media_runtime_tag": args.media_runtime_tag or "latest-complete",
     }
@@ -542,7 +550,7 @@ def main() -> int:
 
     run([gui_py, "-c", "import cv2,numpy,pandas,psutil,shiboken6; from PySide6 import QtCore,QtGui,QtWidgets; print('GUI dependencies OK', QtCore.qVersion())"])
     run([worker_py, "-c", "import torch,torchvision,ultralytics,cv2,skimage,scipy; print(torch.__version__, torch.version.cuda)"])
-    run([worker_py, ROOT / "detection_worker.py", "--probe-device", "--device", "cpu"])
+    run([worker_py, ROOT / "detection" / "detection_worker.py", "--probe-device", "--device", "cpu"])
 
     started = time.perf_counter()
     gui_bundle = pyinstaller_gui(gui_py, build_root)
@@ -557,6 +565,7 @@ def main() -> int:
         copy_tree_contents(gui_bundle, suite)
     shutil.copytree(worker_bundle, suite / WORKER_NAME, symlinks=True)
     shutil.copy2(ROOT / f"settings.{target}.ini", suite / "settings.ini")
+    shutil.copytree(ROOT / "presets_detection", suite / "presets_detection")
 
     third_party: dict[str, object] = {}
     if not args.skip_media_runtime:

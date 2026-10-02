@@ -22,22 +22,19 @@ from PySide6.QtWidgets import (
     QTableWidgetSelectionRange,
 )
 
-from manual_binding_model import (
+from matching.manual_binding_model import (
     PERSISTED_MANUAL_ONLY_COLUMN,
     decode_reviewed_frame_ranges,
 )
-from reviewer_core import EditCommand
-from video_pts_index import VideoPtsIndex
-from visualize_annotation_reviewer import (
-    CsvSaveWorker,
-    ExportSettingsDialog,
-    INFO_EVENT_COLORS,
-    MainWindow,
-    PlaybackState,
-    TABLE_ROW_PAYLOAD_ROLE,
-    canonical_boutlist_value,
-    expand_camera_motion_for_save,
-)
+from core.reviewer_core import EditCommand
+from media.video_pts_index import VideoPtsIndex
+from workers.csv_save import CsvSaveWorker, expand_camera_motion_for_save
+from ui.file_dialogs import ExportSettingsDialog
+from app.constants import INFO_EVENT_COLORS
+from ui.window import MainWindow
+from media.mpv import PlaybackState
+from ui.tables import TABLE_ROW_PAYLOAD_ROLE
+from app.config import canonical_boutlist_value
 
 
 class ReviewerInputStateTests(unittest.TestCase):
@@ -116,8 +113,9 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.id_edit.setText("123, 456")
         self.window.class_combo.setCurrentText("hornet")
 
-        self.assertEqual(self.window.id_edit.toolTip(), "123, 456")
-        self.assertEqual(self.window.class_combo.toolTip(), "hornet")
+        self.assertEqual("123, 456", self.window.id_edit.toolTip())
+        self.assertIn("All IDs", self.window.id_edit.property("helpText"))
+        self.assertIn("hornet", self.window.class_combo.toolTip())
 
     def test_information_event_marks_history_dirty_without_rebuilding_hidden_table(self) -> None:
         command = EditCommand(
@@ -1443,7 +1441,8 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.apply_scale_edit()
         fields = self.window.current_point_boutlist_fields()
         self.assertEqual(fields["scale_px_per_cm"], round(float(value), 6))
-        self.assertIn(value, fields["scale_calibration"])
+        self.assertNotIn("scale_calibration", fields)
+        self.assertAlmostEqual(self.window.session.scale_px_per_cm, float(value), places=12)
 
     def test_scale_editor_preserves_entered_precision_without_silent_rounding(self) -> None:
         self.window.point_scale_edit.setText("27.46750000000000")
@@ -1462,7 +1461,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             self.window.configured_boutlist_path = lambda: path
             self.window.locate_current_boutlist_row = lambda _table: 0
             with patch(
-                "visualize_annotation_reviewer.QMessageBox.question",
+                "PySide6.QtWidgets.QMessageBox.question",
                 return_value=QMessageBox.StandardButton.Yes,
             ):
                 self.window.prompt_update_boutlist_fields(
@@ -1885,7 +1884,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         )
 
         with patch(
-            "visualize_annotation_reviewer.QMessageBox.question",
+            "PySide6.QtWidgets.QMessageBox.question",
             return_value=QMessageBox.StandardButton.Yes,
         ):
             self.window.load_camera_motion_from_working_df(
@@ -1951,7 +1950,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             self.window.configured_boutlist_path = lambda: path
             self.window.locate_current_boutlist_row = lambda _table: 0
             with patch(
-                "visualize_annotation_reviewer.QMessageBox.question",
+                "PySide6.QtWidgets.QMessageBox.question",
                 return_value=QMessageBox.StandardButton.Yes,
             ):
                 self.window.prompt_update_boutlist_fields(
@@ -2891,7 +2890,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             patch.object(self.window, "native_set_paused") as set_paused,
             patch.object(self.window, "native_seek_frame") as seek_frame,
             patch.object(self.window.exact_paused_decoder, "request") as request_decode,
-            patch("visualize_annotation_reviewer.QTimer.singleShot"),
+            patch("PySide6.QtCore.QTimer.singleShot"),
         ):
             self.window.request_exact_paused_frame(
                 4,

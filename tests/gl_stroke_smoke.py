@@ -7,8 +7,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QOpenGLContext, QOffscreenSurface
 from PySide6.QtOpenGL import QOpenGLFramebufferObject
-from overlay_data_store import OverlayDataStore, OverlayStyle
-from gl_overlay_renderer import GlOverlayRenderer
+from rendering.overlay_data_store import OverlayDataStore, OverlayStyle
+from rendering.gl_overlay_renderer import GlOverlayRenderer
 
 app = QApplication([])
 context = QOpenGLContext()

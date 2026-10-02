@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pandas as pd
 
-from overlay_data_store import (
+from rendering.overlay_data_store import (
     FLAG_MATCHED,
     FLAG_MERGE_FINAL,
     OverlayDataStore,
@@ -47,7 +47,7 @@ class OverlayBindingStateTests(unittest.TestCase):
         }
 
         with patch(
-            "overlay_data_store.records_to_arrays",
+            "rendering.overlay_data_store.records_to_arrays",
             wraps=records_to_arrays,
         ) as convert:
             first = store.build_packet(

@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from visualize_annotation_reviewer import MainWindow
+from ui.window import MainWindow
 
 
 class TrackingEndToEndTests(unittest.TestCase):
@@ -25,10 +25,10 @@ class TrackingEndToEndTests(unittest.TestCase):
             time.sleep(.005)
         self.assertTrue(condition(), "tracking timed out")
 
-    @patch("visualize_annotation_reviewer.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes)
-    @patch("visualize_annotation_reviewer.QMessageBox.warning", side_effect=AssertionError("unexpected warning dialog"))
-    @patch("visualize_annotation_reviewer.QMessageBox.critical", side_effect=AssertionError("unexpected critical dialog"))
-    @patch("visualize_annotation_reviewer.QMessageBox.information", side_effect=AssertionError("unexpected information dialog"))
+    @patch("PySide6.QtWidgets.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes)
+    @patch("PySide6.QtWidgets.QMessageBox.warning", side_effect=AssertionError("unexpected warning dialog"))
+    @patch("PySide6.QtWidgets.QMessageBox.critical", side_effect=AssertionError("unexpected critical dialog"))
+    @patch("PySide6.QtWidgets.QMessageBox.information", side_effect=AssertionError("unexpected information dialog"))
     def test_video_manual_auto_commit_undo_redo_without_csv(self, *_dialogs):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "moving.avi"

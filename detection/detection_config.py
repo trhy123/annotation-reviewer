@@ -3,6 +3,7 @@ import copy
 import json
 import math
 from pathlib import Path
+import sys
 
 
 # Keys present in the original schema distinguish complete snapshots from patches.
@@ -22,13 +23,47 @@ def _key(value):
     return str(value).strip().casefold().replace('-', '_').replace('/', '_').replace(' ', '_')
 
 
+def presets_directory():
+    """Source and both packaged executables share one root-level preset folder."""
+    if not getattr(sys, 'frozen', False):
+        return RESOURCE_DIR / 'presets_detection'
+    executable = Path(sys.executable).resolve()
+    # Windows/Linux worker lives in DetectionWorker; macOS GUI lives in *.app/Contents/MacOS.
+    parent = executable.parent
+    if parent.name == 'DetectionWorker':
+        parent = parent.parent
+    elif parent.name == 'MacOS' and parent.parent.name == 'Contents':
+        parent = parent.parent.parent.parent
+    return parent / 'presets_detection'
+
+
 def list_presets():
     result = []
-    for path in sorted((RESOURCE_DIR / "presets").glob("*.json")):
+    for path in sorted(presets_directory().glob("*.json")):
         value = json.loads(path.read_text(encoding="utf-8-sig"))
         result.append((value["preset"], value["preset"], path, value))
     return sorted(result, key=lambda entry: (not bool(entry[3].get('default')), entry[0].casefold()))
 
+
+def preset_tip(preset, key):
+    """Read preset-owned help; missing, blank or unreadable help has no fallback."""
+    try:
+        paths = sorted(presets_directory().glob('*.json'))
+    except OSError:
+        return '--'
+    for path in paths:
+        try:
+            value = json.loads(path.read_text(encoding='utf-8-sig'))
+            aliases = value.get('aliases', [])
+            names = [value.get('preset', ''), *(aliases if isinstance(aliases, list) else [])]
+            if _key(preset) not in {_key(name) for name in names}:
+                continue
+            tips = value.get('tips', {})
+            text = tips.get(key) if isinstance(tips, dict) else None
+            return text.strip() if isinstance(text, str) and text.strip() else '--'
+        except (OSError, UnicodeError, ValueError, AttributeError):
+            continue
+    return '--'
 
 def default_preset():
     presets = list_presets()
@@ -38,23 +73,6 @@ def default_preset():
     if selected is None:
         raise ValueError("No postprocessing presets found.")
     return selected[1]
-
-
-def preset_tip(preset, key):
-    """Descriptions are data owned by the preset; missing/bad tips are explicit."""
-    try:
-        for path in (RESOURCE_DIR / 'presets').glob('*.json'):
-            try:
-                value = json.loads(path.read_text(encoding='utf-8-sig'))
-            except (ValueError, OSError):
-                continue
-            if value.get('preset') == preset:
-                tips = value.get('tips', {})
-                text = tips.get(key) if isinstance(tips, dict) else None
-                return text.strip() if isinstance(text, str) and text.strip() else '--'
-    except OSError:
-        pass
-    return '--'
 
 
 def load_config(preset=None, overrides=None):

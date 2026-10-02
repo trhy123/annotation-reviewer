@@ -1,0 +1,132 @@
+from __future__ import annotations
+from collections import OrderedDict
+from pathlib import Path
+from core.reviewer_core import safe_int
+from typing import Callable
+import cv2
+import numpy as np
+import threading
+from media.decoding import open_video_capture
+
+
+class ExactPausedFrameDecoder:
+    """Coalescing frame-accurate decoder used only for paused navigation.
+
+    The worker owns its VideoCapture. New requests replace queued obsolete
+    requests, so slider scrubbing cannot build an unbounded decode backlog.
+    Results are returned through a Qt signal supplied by MainWindow.
+    """
+
+    def __init__(self, result_callback: Callable[[int, int, object, str], None]):
+        self._result_callback = result_callback
+        self._condition = threading.Condition()
+        self._pending: tuple[int, str, int] | None = None
+        self._closed = False
+        self._reset_requested = False
+        self._capture: cv2.VideoCapture | None = None
+        self._capture_path = ""
+        self._last_frame = 0
+        self._cache: OrderedDict[tuple[str, int], np.ndarray] = OrderedDict()
+        self._cache_limit = 12
+        self._thread = threading.Thread(
+            target=self._run,
+            name="annotation-reviewer-exact-paused-decode",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def request(self, generation: int, video_path: Path | str, frame_id: int) -> None:
+        with self._condition:
+            self._pending = (int(generation), str(video_path), int(frame_id))
+            self._condition.notify()
+
+    def reset(self) -> None:
+        with self._condition:
+            self._pending = None
+            self._reset_requested = True
+            self._condition.notify()
+
+    def close(self) -> None:
+        with self._condition:
+            self._closed = True
+            self._pending = None
+            self._condition.notify_all()
+        self._thread.join(timeout=1.0)
+
+    def _release_capture(self) -> None:
+        capture = self._capture
+        self._capture = None
+        self._capture_path = ""
+        self._last_frame = 0
+        if capture is not None:
+            try:
+                capture.release()
+            except Exception:
+                pass
+
+    def _open_capture(self, path: str) -> cv2.VideoCapture:
+        if self._capture is not None and self._capture_path == path:
+            return self._capture
+        self._release_capture()
+        capture = open_video_capture(path)
+        if not capture.isOpened():
+            capture.release()
+            raise RuntimeError(f"Could not open video for exact frame decoding: {path}")
+        self._capture = capture
+        self._capture_path = path
+        return capture
+
+    def _decode(self, path: str, frame_id: int) -> np.ndarray:
+        key = (path, int(frame_id))
+        cached = self._cache.pop(key, None)
+        if cached is not None:
+            self._cache[key] = cached
+            return cached
+        capture = self._open_capture(path)
+        if self._last_frame + 1 != int(frame_id):
+            capture.set(cv2.CAP_PROP_POS_FRAMES, int(frame_id) - 1)
+        ok, frame = capture.read()
+        if not ok or frame is None:
+            capture.set(cv2.CAP_PROP_POS_FRAMES, int(frame_id) - 1)
+            ok, frame = capture.read()
+        if not ok or frame is None:
+            raise RuntimeError(f"Could not decode exact frame {int(frame_id)}.")
+        reported_next = safe_int(round(capture.get(cv2.CAP_PROP_POS_FRAMES)), None)
+        if reported_next is not None and int(reported_next) != int(frame_id):
+            capture.set(cv2.CAP_PROP_POS_FRAMES, int(frame_id) - 1)
+            ok, retry = capture.read()
+            if not ok or retry is None:
+                raise RuntimeError(f"Could not verify exact frame {int(frame_id)}.")
+            frame = retry
+        self._last_frame = int(frame_id)
+        result = np.ascontiguousarray(frame)
+        self._cache[key] = result
+        while len(self._cache) > self._cache_limit:
+            self._cache.popitem(last=False)
+        return result
+
+    def _run(self) -> None:
+        while True:
+            with self._condition:
+                while self._pending is None and not self._closed and not self._reset_requested:
+                    self._condition.wait()
+                if self._closed:
+                    self._release_capture()
+                    return
+                if self._reset_requested:
+                    self._reset_requested = False
+                    self._cache.clear()
+                    self._release_capture()
+                if self._pending is None:
+                    continue
+                generation, path, frame_id = self._pending
+                self._pending = None
+            try:
+                frame = self._decode(path, frame_id)
+                error = ""
+            except Exception as exc:
+                frame = None
+                error = str(exc)
+            with self._condition:
+                if not self._closed and not self._reset_requested:
+                    self._result_callback(int(generation), int(frame_id), frame, error)

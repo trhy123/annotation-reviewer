@@ -7,7 +7,7 @@ import pandas as pd
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QImage, QMouseEvent
 from PySide6.QtWidgets import QApplication
-from visualize_annotation_reviewer import MainWindow
+from ui.window import MainWindow
 
 class PickingContinuousTests(unittest.TestCase):
     @classmethod
@@ -98,7 +98,7 @@ class PickingContinuousTests(unittest.TestCase):
         w.anchor_a={'frame':10};w.trajectory_panel.curve_start.setValue(10)
         with tempfile.TemporaryDirectory() as folder:
             p=Path(folder)/'new.csv';w.session.base_df.assign(detected=True, confidence=1.0).to_csv(p,index=False)
-            with patch.object(w,'show_frame'),patch.object(w,'schedule_overlay_snapshot_rebuild'), patch('visualize_annotation_reviewer.QMessageBox.critical', side_effect=lambda *a: self.fail(str(a[-1]))):
+            with patch.object(w,'show_frame'),patch.object(w,'schedule_overlay_snapshot_rebuild'), patch('PySide6.QtWidgets.QMessageBox.critical', side_effect=lambda *a: self.fail(str(a[-1]))):
                 w.load_csv(p,preserve_manual=False)
         self.assertIsNone(w.axis_origin_x_px);self.assertIsNone(w.canvas.axis_origin_point)
         self.assertIsNone(w.anchor_a);self.assertEqual(w.trajectory_panel.curve_start.text(),'')

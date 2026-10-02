@@ -14,7 +14,7 @@ from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtTest import QTest, QSignalSpy
 
-from visualize_annotation_reviewer import MainWindow
+from ui.window import MainWindow
 from tracking.tracking_models import TrackingSettings
 from tracking.tracking_worker import TrackingWorker
 

@@ -16,8 +16,8 @@ from tracking.tracking_matcher import match_template, transformed_template
 from tracking.tracking_engine import TrackingEngine
 from tracking.tracking_models import TrackingBuffer, TrackingSettings
 from tracking.tracking_worker import TrackingWorker
-from reviewer_core import V5AnnotationSession
-from visualize_annotation_reviewer import MainWindow
+from core.reviewer_core import V5AnnotationSession
+from ui.window import MainWindow
 
 
 def pattern():

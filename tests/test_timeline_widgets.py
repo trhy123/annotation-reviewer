@@ -4,7 +4,7 @@ import unittest
 
 from PySide6.QtWidgets import QApplication
 
-from timeline_widgets import SeekSlider
+from ui.timeline_widgets import SeekSlider
 
 
 class SeekSliderReviewRangeTests(unittest.TestCase):

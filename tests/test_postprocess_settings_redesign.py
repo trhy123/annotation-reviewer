@@ -7,8 +7,8 @@ from unittest.mock import Mock, patch
 
 import test_detection_ui as ui
 import test_detection_lifecycle as lifecycle
-from detection_config import load_config
-from detection_engine import BeeBehaviorAnalyzer
+from detection.detection_config import load_config
+from detection.detection_engine import BeeBehaviorAnalyzer
 from PySide6.QtWidgets import QApplication, QLabel
 
 
@@ -85,16 +85,17 @@ class SettingsRedesignTests(unittest.TestCase):
         self.assertEqual(cfg['confidence_policy'], 'dual_stream_v1')
 
     def test_hover_values_and_preset_explanations(self):
-        from detection.detection_settings_dialog import update_value_tip
+        from ui.detection_controller import update_value_tip
         dialog = ui.DetectionSettingsDialog(self.controller)
         editor, _, row = dialog.editors['modules', 'dual_confidence']
         self.assertIn('confirmed', dialog.table.item(row, 0).toolTip())
         editor.setChecked(True)
         update_value_tip(editor)
-        self.assertEqual(editor.toolTip(), 'True')
+        self.assertEqual('True', editor.toolTip())
+        self.assertNotIn('confirmed', editor.toolTip())
         self.main.detect_yolo_conf.setValue(.12)
         update_value_tip(self.main.detect_yolo_conf)
-        self.assertEqual(self.main.detect_yolo_conf.toolTip(), '0.12')
+        self.assertEqual('0.12', self.main.detect_yolo_conf.toolTip())
         labels = self.main.panel.findChildren(QLabel)
         self.assertTrue(any(label.text() == 'Conf floor:' and 'retain' in label.toolTip().lower() for label in labels))
         self.assertTrue(any(label.text() == 'Preview range:' for label in dialog.findChildren(QLabel)))

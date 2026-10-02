@@ -1,0 +1,2534 @@
+from __future__ import annotations
+from ui.help_text import help_message, set_help
+from PySide6.QtCore import QPoint
+from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
+from PySide6.QtGui import QDoubleValidator
+from PySide6.QtWidgets import QAbstractItemView
+from PySide6.QtWidgets import QButtonGroup
+from PySide6.QtWidgets import QCheckBox
+from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QDialogButtonBox
+from PySide6.QtWidgets import QFrame
+from PySide6.QtWidgets import QGridLayout
+from PySide6.QtWidgets import QHBoxLayout
+from PySide6.QtWidgets import QHeaderView
+from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QPushButton
+from PySide6.QtWidgets import QSizePolicy
+from PySide6.QtWidgets import QTableWidget
+from PySide6.QtWidgets import QTextEdit
+from PySide6.QtWidgets import QVBoxLayout
+from PySide6.QtWidgets import QWidget
+from matching.manual_track_matching import manual_points_by_frame
+from core.reviewer_core import EditCommand
+from core.reviewer_core import contiguous_ranges
+from core.reviewer_core import display_track_id
+from core.reviewer_core import ranges_to_text
+from core.reviewer_core import safe_float
+from core.reviewer_core import safe_int
+from typing import Any
+from typing import Iterable
+from media.video_timeline import capture_picture_refs
+from media.video_timeline import get_video_timeline
+import copy
+import math
+import numpy as np
+import pandas as pd
+from app.constants import INFO_EVENT_COLORS, INFO_EVENT_TYPES
+from media.mpv import PlaybackState
+from ui.widgets import ContentSizedTabs, CyclicTriStateCheckBox, QComboBox, QLineEdit
+
+
+class OperationsEditMixin:
+    def _build_edit_panel(self) -> QWidget:
+        panel = QWidget()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(4, 1, 2, 0)
+        layout.setSpacing(3)
+
+        shared = QWidget()
+        shared_layout = QVBoxLayout(shared)
+        shared_layout.setContentsMargins(0, 0, 0, 0)
+        shared_layout.setSpacing(2)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(2)
+        grid.setColumnStretch(1, 1)
+        self.id_edit = QLineEdit()
+        self.id_edit.setMinimumWidth(80)
+        self.id_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.id_edit.returnPressed.connect(self.jump_select_id)
+        self.id_edit.textEdited.connect(self.id_text_edited)
+        self.id_edit.editingFinished.connect(self.normalize_id_edit_text)
+        self.id_jump_btn = QPushButton("S")
+        self.id_jump_btn.clicked.connect(self.jump_select_id)
+        self.clear_id_btn = QPushButton("C")
+        set_help(self.clear_id_btn, help_message('operations.edit.clear_id_btn'))
+        self.clear_id_btn.clicked.connect(self.clear_selection)
+        set_help(self.id_jump_btn, help_message('operations.edit.id_jump_btn'))
+        self.all_ids_check = QCheckBox("All IDs")
+        self.all_ids_check.stateChanged.connect(self.all_ids_changed)
+        self.range_edit = QLineEdit()
+        self.range_edit.setMinimumWidth(80)
+        self.range_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.range_edit.textEdited.connect(self.range_text_edited)
+        self.all_frames_check = QCheckBox("All frames")
+        self.all_frames_check.stateChanged.connect(self.all_frames_changed)
+        grid.addWidget(QLabel("ID:"), 0, 0)
+        grid.addWidget(self.id_edit, 0, 1, 1, 2)
+        grid.addWidget(self.all_ids_check, 0, 3)
+        grid.addWidget(QLabel("Range:"), 1, 0)
+        grid.addWidget(self.range_edit, 1, 1, 1, 2)
+        grid.addWidget(self.all_frames_check, 1, 3)
+
+        self.up_btn = QPushButton("↑")
+        self.left_btn = QPushButton("←")
+        self.right_btn = QPushButton("→")
+        self.down_btn = QPushButton("↓")
+        for btn in [self.clear_id_btn, self.up_btn, self.left_btn, self.id_jump_btn, self.right_btn, self.down_btn]:
+            btn.setFixedSize(24, 24)
+        self.up_btn.clicked.connect(lambda: self.move_selection("up"))
+        self.left_btn.clicked.connect(lambda: self.move_selection("left"))
+        self.right_btn.clicked.connect(lambda: self.move_selection("right"))
+        self.down_btn.clicked.connect(lambda: self.move_selection("down"))
+        grid.addWidget(self.clear_id_btn, 0, 4)
+        grid.addWidget(self.up_btn, 0, 5)
+        grid.addWidget(self.left_btn, 1, 4)
+        grid.addWidget(self.id_jump_btn, 1, 5)
+        grid.addWidget(self.right_btn, 1, 6)
+        grid.addWidget(self.down_btn, 2, 5)
+
+        xywh_widget = QWidget()
+        xywh_row = QHBoxLayout(xywh_widget)
+        xywh_row.setContentsMargins(0, 0, 0, 0)
+        xywh_row.setSpacing(4)
+        self.x_edit = QLineEdit()
+        self.y_edit = QLineEdit()
+        self.w_edit = QLineEdit()
+        self.h_edit = QLineEdit()
+        for widget in [self.x_edit, self.y_edit, self.w_edit, self.h_edit]:
+            widget.setFixedWidth(40)
+            widget.textEdited.connect(self.update_change_preview)
+            widget.returnPressed.connect(
+                lambda: self.submit_change_edit("enter")
+            )
+        for label, widget in [("x", self.x_edit), ("  y", self.y_edit), ("  w", self.w_edit), ("  h", self.h_edit)]:
+            xywh_row.addWidget(QLabel(label))
+            xywh_row.addWidget(widget)
+        self.clear_xywh_btn = QPushButton("Clear")
+        self.clear_xywh_btn.clicked.connect(self.clear_box_value_fields)
+        self.clear_xywh_btn.setFixedWidth(50)
+        xywh_row.addWidget(self.clear_xywh_btn)
+        xywh_row.addStretch(1)
+        grid.addWidget(xywh_widget, 2, 0, 1, 3)
+        self.edit_link_selection_check = QCheckBox("Link selection")
+        self.edit_link_selection_check.setChecked(True)
+        self.edit_link_selection_check.toggled.connect(
+            self.match_link_selection_changed
+        )
+        grid.addWidget(self.edit_link_selection_check, 2, 3, 1, 2)
+        shared_layout.addLayout(grid)
+
+        layout.addWidget(shared)
+        layout.addSpacing(12)
+        self.edit_tabs = ContentSizedTabs()
+        self.edit_tabs.setMaximumHeight(160)
+        self.edit_tabs.currentChanged.connect(self.edit_page_changed)
+        layout.addWidget(self.edit_tabs)
+
+        box_group = QWidget()
+        bg = QGridLayout(box_group)
+        bg.setContentsMargins(4, 3, 4, 3)
+        bg.setHorizontalSpacing(5)
+        bg.setVerticalSpacing(3)
+        self.change_xy_check = QCheckBox("X/Y")
+        self.change_wh_check = QCheckBox("W/H")
+        self.change_xywh_check = QCheckBox("X/Y/W/H")
+        self.change_draw_check = QCheckBox("Draw")
+        for widget in [self.change_xy_check, self.change_wh_check, self.change_xywh_check, self.change_draw_check]:
+            widget.hide()
+        self.change_mode_combo = QComboBox()
+        self.change_mode_combo.addItem("X/Y/W/H", "xywh")
+        self.change_mode_combo.addItem("Draw", "draw_change")
+        self.change_mode_combo.addItem("X/Y", "xy")
+        self.change_mode_combo.addItem("W/H", "wh")
+        self.change_mode_combo.currentIndexChanged.connect(self.change_mode_combo_changed)
+        self.apply_change_btn = QPushButton("Change")
+        self.apply_change_btn.setCheckable(True)
+        for name, widget in [("xy", self.change_xy_check), ("wh", self.change_wh_check), ("xywh", self.change_xywh_check), ("draw_change", self.change_draw_check)]:
+            widget.stateChanged.connect(lambda _state, mode=name: self.change_mode_changed(mode))
+        self.apply_change_btn.clicked.connect(self.toggle_change_edit_mode)
+        self.change_continuous_check = QCheckBox("Continuous")
+        self.change_continuous_check.setChecked(False)
+        self.change_continuous_check.toggled.connect(self.change_continuous_toggled)
+        self.change_next_frame_check = QCheckBox("Auto next")
+        self.change_next_frame_check.setChecked(False)
+        self.change_next_frame_check.setEnabled(False)
+        self.change_confirm_check = CyclicTriStateCheckBox("Confirm")
+        self.change_confirm_check.setCheckState(Qt.CheckState.PartiallyChecked)
+        set_help(self.change_confirm_check, help_message('operations.edit.change_confirm_check'))
+        self.add_draw_check = QCheckBox("Draw")
+        self.add_draw_check.hide()
+        self.add_apply_btn = QPushButton("Apply")
+        self.add_apply_btn.setEnabled(False)
+        self.add_apply_btn.hide()
+        self.add_draw_check.stateChanged.connect(self.add_draw_mode_changed)
+        self.add_apply_btn.clicked.connect(self.command_add)
+        self.add_class_combo = QComboBox()
+        self.add_class_combo.addItems(["bee", "hornet"])
+        set_help(self.add_class_combo, help_message('operations.edit.add_class_combo'))
+        self.class_combo = self.add_class_combo
+        self.delete_btn = QPushButton("Delete")
+        self.class_btn = QPushButton("Change")
+        self.delete_btn.clicked.connect(self.command_delete)
+        self.class_btn.clicked.connect(self.command_class)
+        self.choose_range_btn = QPushButton("Select")
+        self.choose_range_btn.setCheckable(True)
+        set_help(self.choose_range_btn, help_message('operations.edit.choose_range_btn'))
+        self.choose_range_btn.clicked.connect(self.start_box_range_select)
+        self.choose_range_mode_combo = QComboBox()
+        self.choose_range_mode_combo.addItem("Center", "center")
+        self.choose_range_mode_combo.addItem("Contained", "contained")
+        self.choose_range_mode_combo.addItem("Intersects", "intersects")
+        self.choose_range_add_check = QCheckBox("Accumulate")
+        self.choose_range_over_time_check = QCheckBox("Over time")
+        bg.addWidget(QLabel("Choose range:"), 0, 0)
+        bg.addWidget(self.choose_range_mode_combo, 0, 1)
+        bg.addWidget(self.choose_range_btn, 0, 2)
+        bg.addWidget(self.choose_range_add_check, 0, 3)
+        bg.addWidget(self.choose_range_over_time_check, 0, 4)
+        bg.addWidget(QLabel("Change position:"), 1, 0)
+        bg.addWidget(self.change_mode_combo, 1, 1)
+        bg.addWidget(self.apply_change_btn, 1, 2)
+        bg.addWidget(self.change_continuous_check, 1, 3)
+        bg.addWidget(self.change_next_frame_check, 1, 4)
+        bg.addWidget(QLabel("Change class:"), 2, 0)
+        bg.addWidget(self.class_combo, 2, 1)
+        bg.addWidget(self.class_btn, 2, 2)
+        bg.addWidget(self.change_confirm_check, 2, 3)
+        bg.addWidget(self.delete_btn, 2, 4)
+        set_help(self.apply_change_btn, help_message('operations.edit.apply_change_btn'))
+        set_help(self.add_apply_btn, help_message('operations.edit.add_apply_btn'))
+        self.edit_tabs.addTab(box_group, "Box")
+
+        merge_split = QWidget()
+        ms = QGridLayout(merge_split)
+        ms.setContentsMargins(4, 3, 4, 3)
+        ms.setHorizontalSpacing(5)
+        ms.setVerticalSpacing(3)
+        self.id_interpolate_between_check = QCheckBox("Interpolate between")
+        self.id_interpolate_between_check.setChecked(True)
+        self.id_source_clear_btn = QPushButton("Clear")
+        self.id_source_clear_btn.clicked.connect(self.clear_merge_source_field)
+        self.id_pair_select_btn = QPushButton("Select")
+        self.id_pair_select_btn.clicked.connect(self.start_id_pair_select)
+        self.id_pair_clear_btn = QPushButton("Clear all")
+        self.id_pair_clear_btn.clicked.connect(self.clear_id_pair_fields)
+        self.merge_target_edit = QLineEdit()
+        self.merge_source_edit = QLineEdit()
+        self.merge_target_edit.textEdited.connect(lambda _text: self.update_slider_marks())
+        self.merge_source_edit.textEdited.connect(lambda _text: self.update_slider_marks())
+        self.merge_target_color_bar = QFrame()
+        self.merge_target_color_bar.setFixedHeight(3)
+        self.merge_target_color_bar.setStyleSheet("background: rgb(40, 120, 255);")
+        self.merge_source_color_bar = QFrame()
+        self.merge_source_color_bar.setFixedHeight(3)
+        self.merge_source_color_bar.setStyleSheet("background: rgb(40, 190, 80);")
+        self.merge_btn = QPushButton("Merge")
+        self.merge_btn.clicked.connect(self.command_merge)
+        self.split_new_id_edit = QLineEdit()
+        self.split_btn = QPushButton("Change range")
+        set_help(self.split_btn, help_message('operations.edit.split_btn'))
+        self.split_btn.clicked.connect(self.command_split)
+        self.change_id_btn = QPushButton("Change entire")
+        self.change_id_btn.clicked.connect(self.command_change_id)
+        self.find_duplicate_id_btn = QPushButton("Find")
+        self.find_duplicate_id_btn.clicked.connect(self.show_duplicate_ids)
+        set_help(self.find_duplicate_id_btn, help_message('operations.edit.find_duplicate_id_btn'))
+        self.id_tab_widget = merge_split
+        ms.addWidget(QLabel("Merge ID:"), 0, 0)
+        ms.addWidget(QLabel("Target: "), 0, 1, alignment=Qt.AlignCenter)
+        ms.addWidget(self.merge_target_edit, 0, 2)
+        ms.addWidget(QLabel("Source: "), 0, 3, alignment=Qt.AlignCenter)
+        ms.addWidget(self.merge_source_edit, 0, 4)
+        ms.addWidget(self.merge_btn, 0, 5)
+        ms.addWidget(self.merge_target_color_bar, 1, 1, 1, 2)
+        ms.addWidget(self.merge_source_color_bar, 1, 3, 1, 2)
+        ms.addWidget(self.id_interpolate_between_check, 2, 1, 1, 2)
+        ms.addWidget(self.id_pair_select_btn, 2, 3)
+        ms.addWidget(self.id_source_clear_btn, 2, 4)
+        ms.addWidget(self.id_pair_clear_btn, 2, 5)
+        ms.addWidget(QLabel("Change ID:"), 3, 0)
+        ms.addWidget(self.split_new_id_edit, 3, 1)
+        ms.addWidget(self.change_id_btn, 3, 2, 1, 1)
+        ms.addWidget(self.split_btn, 3, 3, 1, 1)
+        ms.addWidget(QLabel("Duplicate ID:"), 3, 4, alignment=Qt.AlignRight)
+        ms.addWidget(self.find_duplicate_id_btn, 3, 5)
+        self.edit_tabs.addTab(merge_split, "ID")
+
+        interp = QWidget()
+        il = QGridLayout(interp)
+        il.setContentsMargins(4, 3, 4, 3)
+        il.setHorizontalSpacing(5)
+        il.setVerticalSpacing(3)
+        self.anchor_field_edits: dict[str, dict[str, QLineEdit]] = {}
+        for which in ("a", "b"):
+            fields: dict[str, QLineEdit] = {}
+            for key, width in (("frame", 40), ("id", 40), ("x", 40), ("y", 40), ("w", 20), ("h", 20)):
+                edit = QLineEdit()
+                edit.setMinimumWidth(width)
+                fields[key] = edit
+            self.anchor_field_edits[which] = fields
+        self.use_a_btn = QPushButton("Selected as A")
+        self.use_b_btn = QPushButton("Selected as B")
+        self.interpolate_btn = QPushButton("Interpolate interval")
+        self.use_a_btn.clicked.connect(lambda: self.set_anchor("a"))
+        self.use_b_btn.clicked.connect(lambda: self.set_anchor("b"))
+        self.interpolate_btn.clicked.connect(self.command_interpolate)
+        for row, which in enumerate(("a", "b")):
+            il.addWidget(QLabel(f"{which.upper()}:"), row, 0)
+            column = 1
+            for key in ("frame", "id", "x", "y", "w", "h"):
+                il.addWidget(QLabel(f"{key}:"), row, column)
+                il.addWidget(self.anchor_field_edits[which][key], row, column + 1)
+                column += 2
+        il.addWidget(self.use_a_btn, 2, 0, 1, 4)
+        il.addWidget(self.use_b_btn, 2, 4, 1, 4)
+        il.addWidget(self.interpolate_btn, 2, 8, 1, 5)
+        self.edit_tabs.addTab(interp, "Interpolate")
+
+        swap = QWidget()
+        sl = QGridLayout(swap)
+        sl.setContentsMargins(4, 3, 4, 3)
+        sl.setHorizontalSpacing(5)
+        sl.setVerticalSpacing(3)
+        self.swap_field_edits: dict[str, dict[str, QLineEdit]] = {
+            "begin": {
+                "frame": QLineEdit(),
+                "a": QLineEdit(),
+                "b": QLineEdit(),
+            },
+            "end": {
+                "frame": QLineEdit(),
+                "a": QLineEdit(),
+                "b": QLineEdit(),
+            },
+        }
+        for fields in self.swap_field_edits.values():
+            for edit in fields.values():
+                edit.setMinimumWidth(40)
+                edit.setAlignment(Qt.AlignCenter)
+        self.use_swap_a_btn = QPushButton("Selected as Begin")
+        self.use_swap_b_btn = QPushButton("Selected as End")
+        self.swap_btn = QPushButton("Swap A ↔ B")
+        self.use_swap_a_btn.clicked.connect(lambda: self.set_swap_anchor("begin"))
+        self.use_swap_b_btn.clicked.connect(lambda: self.set_swap_anchor("end"))
+        self.swap_btn.clicked.connect(self.command_swap_rows)
+        sl.addWidget(QLabel("frame"), 0, 1, alignment=Qt.AlignCenter)
+        sl.addWidget(QLabel("ID A"), 0, 2, alignment=Qt.AlignCenter)
+        sl.addWidget(QLabel("ID B"), 0, 3, alignment=Qt.AlignCenter)
+        sl.addWidget(self.swap_btn, 0, 4)
+        sl.addWidget(QLabel("Swap Begin:"), 1, 0)
+        sl.addWidget(self.swap_field_edits["begin"]["frame"], 1, 1)
+        sl.addWidget(self.swap_field_edits["begin"]["a"], 1, 2)
+        sl.addWidget(self.swap_field_edits["begin"]["b"], 1, 3)
+        sl.addWidget(self.use_swap_a_btn, 1, 4)
+        sl.addWidget(QLabel("Swap End:"), 2, 0)
+        sl.addWidget(self.swap_field_edits["end"]["frame"], 2, 1)
+        sl.addWidget(self.swap_field_edits["end"]["a"], 2, 2)
+        sl.addWidget(self.swap_field_edits["end"]["b"], 2, 3)
+        sl.addWidget(self.use_swap_b_btn, 2, 4)
+        self.edit_tabs.addTab(swap, "Swap")
+        self.trajectory_panel = self._build_trajectory_panel()
+        self.edit_tabs.addTab(self.trajectory_panel, "Trajectory")
+        self.edit_tabs.optional_page = self.trajectory_panel
+
+        # Dedicated Scale page.  It is placed immediately to the left of
+        # Points so calibration controls no longer compete with point-review
+        # controls for horizontal space.
+        scale_page = QWidget()
+        scl = QGridLayout(scale_page)
+        scl.setContentsMargins(4, 3, 4, 3)
+        scl.setHorizontalSpacing(5)
+        scl.setVerticalSpacing(3)
+        self.point_scale_edit = QLineEdit()
+        self.point_scale_edit.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.point_scale_edit.setValidator(QDoubleValidator(0.001, 1000000000.0, 12, self.point_scale_edit))
+        self.point_scale_edit.setReadOnly(True)
+        self.point_scale_edit.textEdited.connect(self.scale_text_edited)
+        self.add_scale_bar_btn = QPushButton("Add bar")
+        self.add_scale_bar_btn.setEnabled(False)
+        self.add_scale_bar_btn.clicked.connect(self.add_scale_bar)
+        self.apply_point_scale_btn = QPushButton("Changes")
+        self.apply_point_scale_btn.setCheckable(True)
+        self.apply_point_scale_btn.clicked.connect(self.apply_point_scale)
+        self.scale_condition_label = QLabel("Condition: —")
+        self.scale_condition_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.scale_metric_status_label = QLabel("Scale metric: —")
+        self.scale_metric_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.scale_need_label = QLabel("Inputs: 0 lines · 0 lengths · 0 angles | Need: add an absolute length")
+        self.scale_need_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        scl.addWidget(QLabel("Scale (px/cm):"), 0, 0, alignment=Qt.AlignRight)
+        scl.addWidget(self.point_scale_edit, 0, 1)
+        scl.addWidget(self.add_scale_bar_btn, 0, 2)
+        scl.addWidget(self.apply_point_scale_btn, 0, 3)
+        scl.addWidget(self.scale_condition_label, 0, 4, 1, 2)
+        scl.addWidget(self.scale_metric_status_label, 1, 0, 1, 6)
+        scl.addWidget(self.scale_need_label, 2, 0, 1, 6)
+        scl.setColumnStretch(5, 1)
+        self.scale_tab_widget = scale_page
+        self.edit_tabs.addTab(scale_page, "Scale")
+
+        points = QWidget()
+        pl = QGridLayout(points)
+        pl.setContentsMargins(4, 3, 4, 3)
+        pl.setHorizontalSpacing(5)
+        pl.setVerticalSpacing(3)
+        self.goto_point_check = QCheckBox("goto point")
+        self.set_point_check = QCheckBox("set point")
+        self.point_mode_group = QButtonGroup(self)
+        self.point_mode_group.setExclusive(True)
+        self.point_mode_group.addButton(self.goto_point_check)
+        self.point_mode_group.addButton(self.set_point_check)
+        self.goto_point_check.setChecked(True)
+        self.goto_point_check.toggled.connect(lambda _checked: self.update_point_buttons())
+        self.set_point_check.toggled.connect(lambda _checked: self.update_point_buttons())
+        self.sync_points_from_boutlist_btn = QPushButton("from")
+        self.sync_points_to_boutlist_btn = QPushButton("to")
+        self.sync_points_from_boutlist_btn.clicked.connect(self.sync_points_from_boutlist)
+        self.sync_points_to_boutlist_btn.clicked.connect(self.sync_points_to_boutlist)
+        self.set_start_btn = QPushButton("Start【")
+        self.set_end_btn = QPushButton("End 】")
+        self.capture_btn = QPushButton("Capture ↑")
+        self.hive_btn = QPushButton("Hive▲")
+        self.hive_btn.setCheckable(True)
+        self.captor_point_btn = QPushButton("Captor")
+        self.victim_point_btn = QPushButton("Victim")
+        self.captor_point_btn.setCheckable(True)
+        self.victim_point_btn.setCheckable(True)
+        self.set_start_btn.clicked.connect(lambda: self.handle_named_point("start"))
+        self.set_end_btn.clicked.connect(lambda: self.handle_named_point("end"))
+        self.capture_btn.clicked.connect(lambda: self.handle_named_point("capture"))
+        self.hive_btn.clicked.connect(self.handle_hive_button)
+        self.captor_point_btn.clicked.connect(
+            lambda: self.handle_identity_point("captor_id_at_capture")
+        )
+        self.victim_point_btn.clicked.connect(
+            lambda: self.handle_identity_point("victim_id_at_capture")
+        )
+        pl.addWidget(self.goto_point_check, 0, 0)
+        pl.addWidget(self.set_point_check, 0, 1)
+        pl.addWidget(QLabel("Sync Boutlist:"), 0, 2, alignment=Qt.AlignRight)
+        pl.addWidget(self.sync_points_from_boutlist_btn, 0, 3)
+        pl.addWidget(self.sync_points_to_boutlist_btn, 0, 4)
+        pl.addWidget(self.set_start_btn, 1, 0)
+        pl.addWidget(self.set_end_btn, 1, 1)
+        pl.addWidget(self.capture_btn, 1, 2)
+        pl.addWidget(self.hive_btn, 1, 3, 1, 2)
+        pl.addWidget(self.captor_point_btn, 2, 0)
+        pl.addWidget(self.victim_point_btn, 2, 1)
+        self.review_notes_edit = QLineEdit()
+        self.review_notes_edit.setPlaceholderText("Optional review notes")
+        self.review_notes_edit.editingFinished.connect(self.commit_review_notes)
+        pl.addWidget(QLabel("Notes:"), 2, 2, alignment=Qt.AlignRight)
+        pl.addWidget(self.review_notes_edit, 2, 3, 1, 2)
+        pl.setColumnStretch(5, 1)
+        ordinary_width = max(
+            button.sizeHint().width()
+            for button in (
+                self.set_start_btn,
+                self.set_end_btn,
+                self.capture_btn,
+                self.captor_point_btn,
+                self.victim_point_btn,
+            )
+        )
+        sync_width = max(1, int(round(ordinary_width * 0.6)))
+        self.sync_points_from_boutlist_btn.setFixedWidth(sync_width)
+        self.sync_points_to_boutlist_btn.setFixedWidth(sync_width)
+        self.hive_btn.setFixedWidth(max(1, int(round(ordinary_width * 1.3))))
+        self.point_scale_edit.setMinimumWidth(max(95, ordinary_width))
+        self.points_tab_widget = points
+        self.update_point_buttons()
+        self.edit_tabs.addTab(points, "Points")
+
+        events = QWidget()
+        el = QGridLayout(events)
+        el.setContentsMargins(4, 3, 4, 3)
+        el.setHorizontalSpacing(5)
+        el.setVerticalSpacing(3)
+        self.info_event_type_combo = QComboBox()
+        for event_type in INFO_EVENT_TYPES:
+            index = self.info_event_type_combo.count()
+            self.info_event_type_combo.addItem(event_type.replace("_", " "), event_type)
+            self.info_event_type_combo.setItemData(
+                index,
+                QColor(*INFO_EVENT_COLORS[event_type]),
+                Qt.ItemDataRole.ForegroundRole,
+            )
+        self.info_event_type_combo.currentIndexChanged.connect(self.info_event_type_changed)
+        self.info_event_start_btn = QPushButton("Start")
+        self.info_event_end_btn = QPushButton("End")
+        self.info_event_delete_btn = QPushButton("Delete")
+        self.info_event_verify_btn = QPushButton("Verify")
+        self.info_event_start_btn.clicked.connect(lambda: self.set_selected_info_event_boundary("start"))
+        self.info_event_end_btn.clicked.connect(lambda: self.set_selected_info_event_boundary("end"))
+        self.info_event_delete_btn.clicked.connect(self.delete_selected_info_events)
+        self.info_event_verify_btn.clicked.connect(self.show_review_verification_dialog)
+        self.info_events_table = QTableWidget(2, 0)
+        self.info_events_table.setVerticalHeaderLabels(["Event", "Frame"])
+        self.info_events_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.info_events_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
+        self.info_events_table.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+        )
+        self.info_events_table.setSortingEnabled(False)
+        self.info_events_table.setHorizontalScrollMode(
+            QAbstractItemView.ScrollMode.ScrollPerPixel
+        )
+        event_header = self.info_events_table.horizontalHeader()
+        event_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        event_header.setMinimumSectionSize(36)
+        event_header.setFixedHeight(19)
+        event_vertical_header = self.info_events_table.verticalHeader()
+        event_vertical_header.setMinimumSectionSize(16)
+        event_vertical_header.setDefaultSectionSize(18)
+        self.info_events_table.setRowHeight(0, 30)
+        self.info_events_table.setRowHeight(1, 30)
+        self.info_events_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.info_events_table.setMinimumHeight(19 + (2 * 30) + 18 + 4)
+        self._info_event_bold_columns: tuple[int, ...] = ()
+        self._info_event_center_key: tuple[Any, ...] | None = None
+        self.info_events_table.cellClicked.connect(self.info_event_cell_clicked)
+        self.info_events_table.cellDoubleClicked.connect(self.info_event_cell_double_clicked)
+        self.info_events_table.itemChanged.connect(self.info_event_item_changed)
+        el.addWidget(self.info_event_type_combo, 0, 0, 1, 2)
+        el.addWidget(self.info_event_start_btn, 1, 0)
+        el.addWidget(self.info_event_end_btn, 1, 1)
+        el.addWidget(self.info_event_delete_btn, 2, 0)
+        el.addWidget(self.info_event_verify_btn, 2, 1)
+        el.addWidget(self.info_events_table, 0, 2, 3, 6)
+        el.setColumnStretch(2, 1)
+        self.events_tab_widget = events
+        self.edit_tabs.addTab(events, "Events")
+        self.update_info_events_table()
+
+        return panel
+
+    def clear_id_pair_fields(self) -> None:
+        if hasattr(self, "merge_target_edit"):
+            self.merge_target_edit.clear()
+        if hasattr(self, "merge_source_edit"):
+            self.merge_source_edit.clear()
+        self.id_pick_mode = False
+        self.id_pick_first = None
+        self.update_slider_marks()
+        self.statusBar().showMessage("Merge ID Select cleared.")
+
+    def clear_merge_source_field(self) -> None:
+        self.merge_source_edit.clear()
+        self.id_pick_mode = False
+        self.id_pick_first = None
+        self.update_slider_marks()
+        self.statusBar().showMessage("Merge source ID Select cleared.")
+
+    def start_id_pair_select(self) -> None:
+        selected_ids = sorted(int(value) for value in self.selected_track_ids)
+        if self.active_track_id is not None and int(self.active_track_id) not in selected_ids:
+            selected_ids.append(int(self.active_track_id))
+        if selected_ids:
+            for track_id in selected_ids:
+                self.fill_id_pair_pick(track_id, int(self.current_frame))
+            self.id_pick_mode = False
+            self.statusBar().showMessage("ID Select: selected IDs appended to Target/Source.")
+            return
+        self.id_pick_mode = True
+        self.id_pick_first = None
+        self.statusBar().showMessage("ID Select: click a target/source box.")
+
+    def fill_id_pair_pick(self, track_id: int, frame_id: int) -> None:
+        target_id = safe_int(self.merge_target_edit.text(), None)
+        source_ids = self.parse_id_text(self.merge_source_edit.text())
+        if target_id is None:
+            self.merge_target_edit.setText(str(track_id))
+            self.update_slider_marks()
+            return
+        if int(track_id) != int(target_id):
+            source_ids.add(int(track_id))
+            self.merge_source_edit.setText(
+                ", ".join(display_track_id(value) for value in sorted(source_ids))
+            )
+        self.id_pick_mode = False
+        self.id_pick_first = None
+        self.update_slider_marks()
+
+    def merge_endpoint_anchor(
+        self,
+        track_id: int,
+        frame_id: int,
+    ) -> dict[str, float] | None:
+        rows = self.session.track_rows(int(track_id), kept_only=True)
+        if rows.empty:
+            return None
+        frame_values = pd.to_numeric(rows.get("frame"), errors="coerce").round().astype("Int64")
+        candidates = rows.loc[frame_values.eq(int(frame_id)).fillna(False)].copy()
+        if candidates.empty:
+            return None
+        if "detected" in candidates.columns:
+            candidates["_endpoint_detected"] = pd.to_numeric(candidates["detected"], errors="coerce").fillna(0)
+        else:
+            candidates["_endpoint_detected"] = 0
+        if "confidence" in candidates.columns:
+            candidates["_endpoint_confidence"] = pd.to_numeric(candidates["confidence"], errors="coerce").fillna(-1)
+        else:
+            candidates["_endpoint_confidence"] = -1
+        candidates["_endpoint_interpolated"] = candidates.apply(
+            lambda row: int(
+                bool(safe_int(row.get("interpolated"), 0) or safe_int(row.get("is_interpolated"), 0))
+                or "interp" in str(row.get("source", "")).strip().lower()
+                or "interp" in str(row.get("state", "")).strip().lower()
+            ),
+            axis=1,
+        )
+        candidates = candidates.sort_values(
+            ["_endpoint_interpolated", "_endpoint_detected", "_endpoint_confidence"],
+            ascending=[True, False, False],
+            kind="stable",
+        )
+        row = candidates.iloc[0]
+        anchor = {"frame": int(frame_id)}
+        for column in ["x", "y", "w", "h"]:
+            value = safe_float(row.get(column), math.nan)
+            if not math.isfinite(value):
+                return None
+            anchor[column] = float(value)
+        return anchor
+
+    def merge_interpolation_plan(
+        self,
+        target_id: int,
+        source_ids: Iterable[int],
+        ranges: list[tuple[int, int]],
+    ) -> tuple[list[dict[str, float]], list[tuple[int, int]]]:
+        """Build chronological interpolation gaps that involve a source ID."""
+        if not getattr(self, "id_interpolate_between_check", None) or not self.id_interpolate_between_check.isChecked():
+            return [], []
+        frame_set = set(self.frames_from_ranges(ranges))
+        target_id = int(target_id)
+        source_ids = list(
+            dict.fromkeys(
+                int(value)
+                for value in source_ids
+                if int(value) != target_id
+            )
+        )
+        ids = [target_id, *source_ids]
+        frames_by_id = {
+            track_id: set(self.session.track_frames(track_id, kept_only=True)) & frame_set
+            for track_id in ids
+        }
+        occupied_frames = sorted(set().union(*frames_by_id.values())) if frames_by_id else []
+        components = contiguous_ranges(occupied_frames)
+        if len(components) < 2:
+            return [], []
+
+        def endpoint_is_source(frame_id: int) -> bool:
+            return any(
+                int(frame_id) in frames_by_id.get(track_id, set())
+                for track_id in source_ids
+            )
+
+        def anchor_for_frame(
+            frame_id: int,
+            *,
+            prefer_source: bool,
+        ) -> dict[str, float] | None:
+            ordered_ids = (
+                [*source_ids, target_id]
+                if prefer_source
+                else [target_id, *source_ids]
+            )
+            for track_id in ordered_ids:
+                if int(frame_id) not in frames_by_id.get(track_id, set()):
+                    continue
+                anchor = self.merge_endpoint_anchor(track_id, int(frame_id))
+                if anchor is not None:
+                    return anchor
+            return None
+
+        anchors: list[dict[str, float]] = []
+        gap_ranges: list[tuple[int, int]] = []
+        for (_left_start, left_frame), (right_frame, _right_end) in zip(
+            components[:-1], components[1:]
+        ):
+            if int(right_frame) <= int(left_frame) + 1:
+                continue
+            left_is_source = endpoint_is_source(int(left_frame))
+            right_is_source = endpoint_is_source(int(right_frame))
+            if not left_is_source and not right_is_source:
+                continue
+            left_anchor = anchor_for_frame(
+                int(left_frame),
+                prefer_source=left_is_source,
+            )
+            right_anchor = anchor_for_frame(
+                int(right_frame),
+                prefer_source=right_is_source,
+            )
+            if left_anchor is None or right_anchor is None:
+                continue
+            anchors.extend([left_anchor, right_anchor])
+            gap_ranges.append((int(left_frame) + 1, int(right_frame) - 1))
+        return anchors, gap_ranges
+
+    def command_ranges_for_track(self, track_id: int | None, *, default_all: bool = False) -> list[tuple[int, int]]:
+        return self.current_ranges(default_all=default_all)
+
+    def jump_select_id(self) -> None:
+        self.release_binding_table_field_source()
+        raw_text = self.id_edit.text()
+        ids = self.parse_id_text(raw_text)
+        ids &= self.all_track_ids()
+        manual_names = self.parse_manual_id_text(raw_text)
+        if not ids and not manual_names:
+            self.clear_selection()
+            return
+        if manual_names:
+            self.begin_loading("Selecting manual track...")
+        try:
+            self.selected_track_ids = set(int(tid) for tid in ids)
+            self.selected_manual_keys = set()
+            self.selected_manual_whole_track_names = set()
+            if manual_names:
+                rows = self.manual_track_rows()
+                if not rows.empty:
+                    selected = rows[rows["manual_track_name"].astype(str).isin(manual_names)]
+                    self.selected_manual_keys = {self.manual_point_key(row) for _, row in selected.iterrows()}
+                    self.selected_manual_whole_track_names = set(manual_names)
+                    if not selected.empty:
+                        first_manual = selected.sort_values(["manual_frame_aligned", "manual_track_name", "point_order"], na_position="last").iloc[0]
+                        self.active_manual_track_name = str(first_manual.get("manual_track_name", ""))
+                        self.active_manual_frame = safe_int(first_manual.get("manual_frame_aligned"), None)
+            self.active_track_id = min(self.selected_track_ids) if self.selected_track_ids else None
+            self.active_uid = None
+            self.selection_indicator_prefer_manual = bool(self.selected_manual_keys and not self.selected_track_ids)
+            self.hive_selected = False
+            if hasattr(self, "hive_btn"):
+                self.hive_btn.setChecked(False)
+            self._id_input_user_owned = False
+            self.set_selection_id_edit_text(force=True)
+            frames = self.selected_selection_frames()
+            if frames:
+                self.set_range_to_selected_all()
+                target = self.current_frame if self.current_frame in frames else (self.nearest_frame_value(frames, self.current_frame) or self.current_frame)
+                self.selected_uids = self.selected_uids_for_frame(target)
+                self.schedule_selection_indicator(target)
+                self.sync_video_to_frame(target, update_panels=True)
+                self.tabs.setCurrentWidget(self.track_table_widget)
+        finally:
+            if manual_names:
+                self.end_loading()
+
+    def current_ranges_quiet(self, *, default_all: bool = False) -> list[tuple[int, int]]:
+        if self.all_frames_check.isChecked():
+            return self.all_frame_edit_ranges()
+        try:
+            return self.session.make_ranges(self.range_edit.text(), current_frame=self.current_frame, default_all=default_all)
+        except Exception:
+            return [(self.current_frame, self.current_frame)]
+
+    def current_ranges(self, *, default_all: bool = False) -> list[tuple[int, int]]:
+        if self.all_frames_check.isChecked():
+            return self.all_frame_edit_ranges()
+        try:
+            return self.session.make_ranges(self.range_edit.text(), current_frame=self.current_frame, default_all=default_all)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Invalid Range", f"{exc}\n\nUsing current frame only.")
+            self.set_range_to_current()
+            return [(self.current_frame, self.current_frame)]
+
+    def all_frame_edit_ranges(self, track_ids: Iterable[int] | None = None) -> list[tuple[int, int]]:
+        """Return the maximum useful edit span without rewriting Range text."""
+        frames: set[int] = set()
+        ids = set(int(value) for value in (track_ids or self.selected_or_field_ids()))
+        for track_id in ids:
+            frames.update(int(frame) for frame in self.session.track_frames(track_id, kept_only=True))
+        if track_ids is None:
+            frames.update(int(frame) for frame in self.selected_selection_frames())
+        if frames:
+            return [(min(frames), max(frames))]
+        return [(int(self.session.min_frame), int(self.session.max_frame))]
+
+    def edit_scope_text(self, ranges: Iterable[tuple[int, int]], *, all_frames: bool | None = None) -> str:
+        text = ranges_to_text(list(ranges))
+        enabled = self.all_frames_check.isChecked() if all_frames is None else bool(all_frames)
+        return f"All frame ({text})" if enabled else text
+
+    def mark_command_scope(self, command: EditCommand, *, all_frames: bool | None = None) -> None:
+        enabled = self.all_frames_check.isChecked() if all_frames is None else bool(all_frames)
+        if not enabled:
+            return
+        command.params["_all_frames_scope"] = True
+        for child in command.params.get("commands", []) or []:
+            if isinstance(child, dict):
+                child.setdefault("params", {})["_all_frames_scope"] = True
+
+    def selected_or_field_id(self) -> int | None:
+        ids = self.selected_or_field_ids()
+        return next(iter(ids)) if len(ids) == 1 else None
+
+    def selected_or_field_ids(self) -> set[int]:
+        text = self.id_edit.text() if hasattr(self, "id_edit") else ""
+        return {
+            int(track_id)
+            for track_id in self.parse_id_text(text)
+            if int(track_id) in self.all_track_ids()
+        }
+
+    def edit_selection_remap_for_command(self, command: EditCommand) -> dict[int, int]:
+        """Return ID replacements that should follow a successful Edit command.
+
+        Most edits retain the same identity.  Commands that explicitly replace
+        one ID with another should move the selection to the resulting ID rather
+        than leave a selected ID that no longer exists.
+        """
+        op = str(getattr(command, "op", "") or "").strip().lower()
+        params = dict(getattr(command, "params", {}) or {})
+        if op == "set_id":
+            source = safe_int(params.get("track_id"), None)
+            target = safe_int(params.get("new_id"), None)
+            if source is not None and target is not None:
+                return {int(source): int(target)}
+        if op == "merge":
+            source = safe_int(params.get("source_id"), None)
+            target = safe_int(params.get("target_id"), None)
+            if source is not None and target is not None:
+                return {int(source): int(target)}
+        if op in {"batch_edit", "change_position"}:
+            remap: dict[int, int] = {}
+            for child in list(params.get("commands", []) or []):
+                if not isinstance(child, dict) or str(child.get("op", "")).lower() != "merge":
+                    continue
+                child_params = dict(child.get("params", {}) or {})
+                source = safe_int(child_params.get("source_id"), None)
+                target = safe_int(child_params.get("target_id"), None)
+                if source is not None and target is not None:
+                    remap[int(source)] = int(target)
+            return remap
+        return {}
+
+    def capture_edit_selection_state(self) -> dict[str, Any]:
+        """Capture the user's Edit selection before refreshing the model/UI.
+
+        The working dataframe is rebuilt after an Edit command, which can change
+        row UIDs and cause table refreshes to clear the ID field.  Track IDs are
+        the stable user intent, so preserve them independently of row UIDs.
+        """
+        raw_id_text = self.id_edit.text() if hasattr(self, "id_edit") else ""
+        track_ids = {
+            int(tid)
+            for tid in getattr(self, "selected_track_ids", set())
+            if safe_int(tid, None) is not None
+        }
+        # Edit commands may be invoked from a typed ID even when no table/canvas
+        # row is currently selected.  Treat that field as the intended selection.
+        if not track_ids and str(raw_id_text).strip():
+            track_ids.update(int(tid) for tid in self.parse_id_text(raw_id_text))
+        active_track_id = safe_int(getattr(self, "active_track_id", None), None)
+        if active_track_id is None and track_ids:
+            active_track_id = min(track_ids)
+        return {
+            "track_ids": track_ids,
+            "selected_manual_keys": set(getattr(self, "selected_manual_keys", set())),
+            "selected_manual_whole_track_names": set(
+                getattr(self, "selected_manual_whole_track_names", set())
+            ),
+            "active_track_id": active_track_id,
+            "active_manual_track_name": getattr(self, "active_manual_track_name", None),
+            "active_manual_frame": getattr(self, "active_manual_frame", None),
+            "selection_indicator_prefer_manual": bool(
+                getattr(self, "selection_indicator_prefer_manual", False)
+            ),
+            "id_text": str(raw_id_text),
+        }
+
+    def restore_edit_selection_state(
+        self,
+        state: dict[str, Any],
+        *,
+        id_remap: dict[int, int] | None = None,
+    ) -> None:
+        """Restore stable selection state after an Edit and dataframe rebuild."""
+        remap = {int(old): int(new) for old, new in dict(id_remap or {}).items()}
+        track_ids = {
+            remap.get(int(tid), int(tid))
+            for tid in set(state.get("track_ids", set()))
+            if safe_int(tid, None) is not None
+        }
+        active_track_id = safe_int(state.get("active_track_id"), None)
+        if active_track_id is not None:
+            active_track_id = remap.get(int(active_track_id), int(active_track_id))
+        if active_track_id is None and track_ids:
+            active_track_id = min(track_ids)
+
+        self.selected_track_ids = set(track_ids)
+        self.selected_uids = self.selected_uids_for_frame(self.current_frame)
+        self.active_track_id = active_track_id
+        self.active_uid = None
+        if self.active_track_id is not None:
+            row = self.row_for_track_frame(int(self.active_track_id), int(self.current_frame))
+            if row is not None:
+                self.active_uid = str(row.get("_review_uid", "")) or None
+        if self.active_uid is None and self.selected_uids:
+            self.active_uid = next(iter(sorted(self.selected_uids)))
+
+        self.selected_manual_keys = set(state.get("selected_manual_keys", set()))
+        self.selected_manual_whole_track_names = set(
+            state.get("selected_manual_whole_track_names", set())
+        )
+        self.active_manual_track_name = state.get("active_manual_track_name")
+        self.active_manual_frame = state.get("active_manual_frame")
+        self.selection_indicator_prefer_manual = bool(
+            state.get("selection_indicator_prefer_manual", False)
+        )
+        self.track_table_dirty = True
+
+        if self.selected_track_ids or self.selected_manual_keys:
+            self.set_selection_id_edit_text()
+        elif hasattr(self, "id_edit") and str(state.get("id_text", "")).strip():
+            self._id_text_guard = True
+            self.id_edit.blockSignals(True)
+            self.id_edit.setText(str(state.get("id_text", "")))
+            self.id_edit.blockSignals(False)
+            self._id_text_guard = False
+
+    def command_delete(self) -> None:
+        ranges = self.current_ranges(default_all=False)
+        ids = self.selected_or_field_ids()
+        manual_names = sorted(self.manual_selection_names_for_edit())
+        manual_count = self.manual_selected_row_count(ranges)
+        if not ids and not manual_count:
+            QMessageBox.warning(self, "Missing ID", "Select a box or enter an ID.")
+            return
+        parts = []
+        if ids:
+            parts.append(f"{len(ids)} auto ID(s): {self.format_id_set(ids)}")
+        if manual_count:
+            parts.append(
+                f"{manual_count} manual point(s) from "
+                + (", ".join(manual_names) if manual_names else "the selected manual track")
+            )
+        preview = f"Delete {'; '.join(parts)}\nframes={self.edit_scope_text(ranges)}"
+        if self.edit_confirmation_required("delete"):
+            answer = QMessageBox.question(self, "Confirm edit", preview + "\n\nApply this command?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        if not self.prepare_for_annotation_edit():
+            return
+        saved_id_text = self.id_edit.text()
+        saved_manual_names = set(manual_names)
+        auto_rows_before: dict[int, int] = {}
+        frame_values = pd.to_numeric(
+            self.session.working_df.get("frame", pd.Series(index=self.session.working_df.index, dtype=float)),
+            errors="coerce",
+        )
+        track_values = pd.to_numeric(
+            self.session.working_df.get("track_id", pd.Series(index=self.session.working_df.index, dtype=float)),
+            errors="coerce",
+        )
+        range_mask = pd.Series(False, index=self.session.working_df.index)
+        for start, end in ranges:
+            a, b = sorted((int(start), int(end)))
+            range_mask |= frame_values.between(a, b, inclusive="both")
+        for tid in ids:
+            auto_rows_before[int(tid)] = int((range_mask & track_values.eq(int(tid))).sum())
+        source_uids_before = {
+            str(value).strip()
+            for value in self.session.working_df.loc[
+                range_mask & track_values.isin(sorted(ids)),
+                "_review_uid",
+            ].fillna("").astype(str).tolist()
+            if str(value).strip()
+        } if ids and "_review_uid" in self.session.working_df.columns else set()
+        try:
+            self.begin_processing()
+            changed_manual = self.apply_manual_delete(ranges) if manual_count else 0
+            for tid in sorted(ids):
+                delete_command = EditCommand(
+                    "delete",
+                    {"track_id": int(tid), "ranges": ranges},
+                    note=f"frames={self.edit_scope_text(ranges)}",
+                )
+                self.mark_command_scope(delete_command)
+                self.session.add_command(delete_command)
+            if ids or changed_manual:
+                delete_context = EditCommand(
+                    "delete",
+                    {
+                        "track_id": min(ids) if ids else None,
+                        "track_ids": sorted(int(value) for value in ids),
+                        "ranges": list(ranges),
+                        "source_uids": sorted(source_uids_before),
+                        "manual_track_names": sorted(saved_manual_names),
+                    },
+                    note=f"frames={self.edit_scope_text(ranges)}",
+                )
+                self.after_model_changed(
+                    (
+                        f"delete: auto IDs={self.format_id_set(ids)} "
+                        f"frames={self.edit_scope_text(ranges)}"
+                        if ids
+                        else (
+                            f"manual delete: {changed_manual} point(s), "
+                            f"frames={self.edit_scope_text(ranges)}"
+                        )
+                    ),
+                    command=delete_context,
+                )
+            # Deletion changes rows, not the user's ID intent. Keep the selected
+            # IDs visible even when the selected range removed every row.
+            self.selected_track_ids = {int(tid) for tid in ids}
+            self.selected_uids = set()
+            self.selected_manual_keys = set()
+            self.selected_manual_whole_track_names = set(saved_manual_names)
+            self.active_track_id = min(ids) if ids else None
+            self.active_uid = None
+            self.id_edit.blockSignals(True)
+            self.id_edit.setText(saved_id_text)
+            self.id_edit.blockSignals(False)
+            self.update_selected_info()
+            self.update_slider_marks()
+            self.show_frame(self.current_frame, update_panels=True)
+            status_parts: list[str] = []
+            if ids:
+                counts = ", ".join(
+                    f"{display_track_id(tid)} ({auto_rows_before.get(int(tid), 0)} row(s))"
+                    for tid in sorted(ids)
+                )
+                status_parts.append(f"auto IDs={counts}")
+            if changed_manual:
+                status_parts.append(
+                    f"manual IDs={', '.join(manual_names) or '-'} ({changed_manual} point(s))"
+                )
+            self.statusBar().showMessage(
+                f"delete: {'; '.join(status_parts)} frames={self.edit_scope_text(ranges)}",
+                8000,
+            )
+        except Exception as exc:
+            QMessageBox.critical(self, "Edit failed", str(exc))
+        finally:
+            self.end_processing()
+
+    def command_class(self) -> None:
+        ranges = self.current_ranges(default_all=False)
+        ids = self.selected_or_field_ids()
+        manual_count = self.manual_selected_row_count(ranges)
+        if not ids and not manual_count:
+            QMessageBox.warning(self, "Missing ID", "Select a box or enter an ID.")
+            return
+        new_class = self.class_combo.currentText()
+        if str(new_class).strip().lower() == "multiple":
+            QMessageBox.warning(self, "Choose class", "The selected range contains multiple classes. Choose bee or hornet before applying.")
+            return
+        if len(ids) == 1 and not manual_count:
+            tid = next(iter(ids))
+            self.confirm_and_apply(EditCommand("class", {"track_id": tid, "ranges": ranges, "class": new_class}))
+            return
+        parts = []
+        if ids:
+            parts.append(f"{len(ids)} auto ID(s): {self.format_id_set(ids)}")
+        if manual_count:
+            parts.append(f"{manual_count} manual point(s)")
+        preview = f"Change class for {'; '.join(parts)}\nclass={new_class}\nframes={self.edit_scope_text(ranges)}"
+        answer = QMessageBox.question(self, "Confirm edit", preview + "\n\nApply this command?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if not self.prepare_for_annotation_edit():
+            return
+        try:
+            self.begin_processing()
+            changed_manual = self.apply_manual_class(ranges, new_class) if manual_count else 0
+            class_commands: list[EditCommand] = []
+            for tid in sorted(ids):
+                class_command = EditCommand(
+                    "class",
+                    {"track_id": int(tid), "ranges": ranges, "class": new_class},
+                )
+                self.mark_command_scope(class_command)
+                self.session.add_command(class_command)
+                class_commands.append(class_command)
+            if ids:
+                context = EditCommand(
+                    "class",
+                    {
+                        "track_ids": sorted(int(value) for value in ids),
+                        "ranges": list(ranges),
+                        "class": new_class,
+                    },
+                )
+                self.mark_command_scope(context)
+                self.after_model_changed(
+                    f"class {new_class}: IDs {self.format_id_set(ids)} frames={self.edit_scope_text(ranges)}",
+                    command=context,
+                )
+            elif changed_manual:
+                self.update_selected_info()
+                self.update_slider_marks()
+                self.show_frame(self.current_frame, update_panels=True)
+        except Exception as exc:
+            QMessageBox.critical(self, "Edit failed", str(exc))
+        finally:
+            self.end_processing()
+
+    def overlapping_frames_for_ids(self, id_a: int, id_b: int, ranges: list[tuple[int, int]]) -> set[int]:
+        frame_set = set(self.frames_from_ranges(ranges))
+        a_frames = set(self.session.track_frames(int(id_a), kept_only=False)) & frame_set
+        b_frames = set(self.session.track_frames(int(id_b), kept_only=False)) & frame_set
+        return a_frames & b_frames
+
+    def confirm_new_id_reuse(
+        self,
+        source_id: int,
+        new_id: int,
+        ranges: list[tuple[int, int]],
+    ) -> bool:
+        """Warn before reusing an ID that already exists in the edit range."""
+        frame_set = set(self.frames_from_ranges(ranges))
+        existing_frames = set(self.session.track_frames(int(new_id), kept_only=False)) & frame_set
+        if not existing_frames:
+            return True
+        source_frames = set(self.session.track_frames(int(source_id), kept_only=False)) & frame_set
+        overlap_frames = existing_frames & source_frames
+        existing_text = ranges_to_text(contiguous_ranges(existing_frames))
+        overlap_text = ranges_to_text(contiguous_ranges(overlap_frames)) if overlap_frames else "none"
+        message = (
+            f"ID {display_track_id(new_id)} already exists inside the selected Range on frames:\n"
+            f"{existing_text}\n\n"
+            f"It coexists with the current ID {display_track_id(source_id)} on frames:\n"
+            f"{overlap_text}\n\n"
+            "Continuing can create more than one box with the same ID in a single frame, "
+            "which makes later selection, matching and merging ambiguous.\n\nContinue anyway?"
+        )
+        answer = QMessageBox.question(
+            self,
+            "New ID already exists",
+            message,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def duplicate_id_frames(self) -> dict[int, list[int]]:
+        """Return IDs mapped to frames where that ID has multiple rows."""
+        df = self.session.working_df
+        if df.empty or "frame" not in df.columns or "track_id" not in df.columns:
+            return {}
+        work = pd.DataFrame(
+            {
+                "frame": pd.to_numeric(df["frame"], errors="coerce"),
+                "track_id": pd.to_numeric(df["track_id"], errors="coerce"),
+            }
+        ).dropna()
+        if work.empty:
+            return {}
+        work["frame"] = work["frame"].round().astype(int)
+        work["track_id"] = work["track_id"].round().astype(int)
+        counts = work.groupby(["track_id", "frame"], sort=True).size()
+        duplicate_pairs = counts[counts > 1]
+        result: dict[int, list[int]] = {}
+        for track_id, frame in duplicate_pairs.index.tolist():
+            result.setdefault(int(track_id), []).append(int(frame))
+        return {track_id: sorted(set(frames)) for track_id, frames in sorted(result.items())}
+
+    def show_duplicate_ids(self) -> None:
+        duplicates = self.duplicate_id_frames()
+        if not duplicates:
+            QMessageBox.information(self, "Duplicate ID", "No duplicate IDs were found.")
+            return
+        lines = [
+            f"{display_track_id(track_id)} ({ranges_to_text(contiguous_ranges(frames))})"
+            for track_id, frames in duplicates.items()
+        ]
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Duplicate ID")
+        dialog.resize(520, 420)
+        layout = QVBoxLayout(dialog)
+        note = QLabel("IDs appearing more than once in a single frame:")
+        layout.addWidget(note)
+        output = QTextEdit()
+        output.setReadOnly(True)
+        output.setPlainText("\n".join(lines))
+        layout.addWidget(output)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+
+    def command_merge(self, force_all: bool = False) -> None:
+        target_id = safe_int(self.merge_target_edit.text(), None)
+        source_ids = sorted(self.parse_id_text(self.merge_source_edit.text()))
+        source_ids = [source_id for source_id in source_ids if source_id != target_id]
+        if target_id is None or not source_ids:
+            QMessageBox.warning(self, "Missing IDs", "Enter both merge target and source IDs.")
+            return
+        child_commands: list[dict[str, Any]] = []
+        preview_lines: list[str] = []
+        interpolate_enabled = bool(
+            getattr(self, "id_interpolate_between_check", None)
+            and self.id_interpolate_between_check.isChecked()
+        )
+        all_scope = bool(force_all or self.all_frames_check.isChecked())
+        participating_ids = [int(target_id), *(int(value) for value in source_ids)]
+        merge_ranges = (
+            self.all_frame_edit_ranges(participating_ids)
+            if all_scope
+            else self.current_ranges(default_all=True)
+        )
+        interpolate_anchors, interpolate_gap_ranges = self.merge_interpolation_plan(
+            int(target_id),
+            source_ids,
+            merge_ranges,
+        )
+        for source_id in source_ids:
+            ranges = list(merge_ranges)
+            overlap = self.overlapping_frames_for_ids(target_id, source_id, ranges)
+            if overlap:
+                overlap_ranges = contiguous_ranges(overlap)
+                overlap_text = ranges_to_text(overlap_ranges)
+                answer = QMessageBox.question(
+                    self,
+                    "IDs overlap",
+                    f"Target ID {display_track_id(target_id)} and source ID {display_track_id(source_id)} both appear on frames {overlap_text}.\n\n"
+                    "Yes: keep target rows and delete source rows on overlaps.\n"
+                    "No: keep source rows and delete target rows on overlaps.\n"
+                    "Cancel: do not merge.",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                if answer == QMessageBox.StandardButton.Cancel:
+                    return
+                delete_id = source_id if answer == QMessageBox.StandardButton.Yes else target_id
+                child_commands.append(
+                    {
+                        "op": "delete",
+                        "params": {"track_id": int(delete_id), "ranges": overlap_ranges},
+                        "note": "resolve merge overlap",
+                    }
+                )
+            params: dict[str, Any] = {
+                "target_id": int(target_id),
+                "source_id": int(source_id),
+                "ranges": ranges,
+            }
+            child_commands.append({"op": "merge", "params": params})
+            line = (
+                f"Merge ID {display_track_id(source_id)} into "
+                f"{display_track_id(target_id)} on {self.edit_scope_text(ranges, all_frames=all_scope)}"
+            )
+            preview_lines.append(line + ".")
+        if interpolate_enabled and interpolate_anchors and interpolate_gap_ranges:
+            child_commands.append(
+                {
+                    "op": "interpolate",
+                    "params": {
+                        "track_id": int(target_id),
+                        "anchors": interpolate_anchors,
+                        "gap_ranges": interpolate_gap_ranges,
+                        "override_existing": False,
+                    },
+                    "note": "interpolate between merged ID segments",
+                }
+            )
+            preview_lines.append(
+                "Interpolate merged gaps "
+                + ranges_to_text(interpolate_gap_ranges)
+                + "."
+            )
+        command = EditCommand(
+            "batch_edit",
+            {"commands": child_commands},
+            note=f"Merge {len(source_ids)} source ID(s) into {display_track_id(target_id)}",
+        )
+        self.mark_command_scope(command, all_frames=all_scope)
+        preview = "\n".join(preview_lines)
+        if all_scope:
+            self.confirm_and_apply(command, preview_override=preview)
+            return
+        decision = self.confirm_partial_merge(preview)
+        if decision == "all":
+            self.command_merge(force_all=True)
+        elif decision == "apply":
+            self.confirm_and_apply(command, confirm=False, preview_override=preview)
+
+    def confirm_partial_merge(self, preview: str) -> str:
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Confirm edit")
+        layout = QVBoxLayout(dialog)
+        message = QLabel(
+            preview
+            + "\n\nCurrent Range is not All frames."
+            + "\n\nApply this command?"
+        )
+        message.setWordWrap(True)
+        layout.addWidget(message)
+        buttons = QDialogButtonBox()
+        apply_all = buttons.addButton("Apply on all", QDialogButtonBox.ButtonRole.ActionRole)
+        yes = buttons.addButton(QDialogButtonBox.StandardButton.Yes)
+        no = buttons.addButton(QDialogButtonBox.StandardButton.No)
+        buttons.layout().insertWidget(0, apply_all)
+        outcome = {"value": "cancel"}
+        apply_all.clicked.connect(lambda: (outcome.update(value="all"), dialog.accept()))
+        yes.clicked.connect(lambda: (outcome.update(value="apply"), dialog.accept()))
+        no.clicked.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec()
+        return str(outcome["value"])
+
+    def command_split(self) -> None:
+        self.command_change_id_with_scope(all_frames=False)
+
+    def command_change_id(self) -> None:
+        self.command_change_id_with_scope(all_frames=True)
+
+    def command_change_id_with_scope(self, *, all_frames: bool) -> None:
+        tid = self.selected_or_field_id()
+        raw_new = self.split_new_id_edit.text().strip()
+        new_id = safe_int(raw_new, None) if raw_new else None
+        effective_all_frames = bool(all_frames or self.all_frames_check.isChecked())
+        ranges = (
+            self.all_frame_edit_ranges({int(tid)})
+            if effective_all_frames and tid is not None
+            else self.all_frame_edit_ranges()
+            if effective_all_frames
+            else (
+                self.command_ranges_for_track(tid, default_all=False)
+                if tid is not None
+                else self.current_ranges(default_all=False)
+            )
+        )
+        manual_count = self.manual_selected_row_count(ranges)
+        if manual_count and tid is None:
+            if not raw_new:
+                QMessageBox.warning(self, "Missing new ID", "Enter the target manual ID/name in the New ID box.")
+                return
+            preview = f"Rename {manual_count} manual point(s) to {raw_new}\nframes={self.edit_scope_text(ranges, all_frames=effective_all_frames)}"
+            answer = QMessageBox.question(self, "Confirm edit", preview + "\n\nApply this command?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            if not self.prepare_for_annotation_edit():
+                return
+            self.begin_processing()
+            try:
+                self.apply_manual_rename(raw_new, ranges)
+                self.update_selected_info()
+                self.show_frame(self.current_frame, update_panels=True)
+            finally:
+                self.end_processing()
+            return
+        if tid is None:
+            QMessageBox.warning(self, "Missing ID", "Select the ID to change first.")
+            return
+        if new_id is None:
+            if raw_new:
+                QMessageBox.warning(self, "Invalid new ID", "New ID must be numeric.")
+                return
+            new_id = self.session.next_available_track_id()
+            raw_new = str(int(new_id))
+        if int(new_id) == int(tid):
+            QMessageBox.information(self, "No ID change", "New ID is the same as the current ID.")
+            return
+        if self.split_new_id_edit.text().strip() and not self.confirm_new_id_reuse(int(tid), int(new_id), ranges):
+            return
+        if manual_count:
+            preview = (
+                f"Change auto ID {display_track_id(tid)} to {display_track_id(new_id)} and rename "
+                f"{manual_count} manual point(s) to {raw_new}\nframes={self.edit_scope_text(ranges, all_frames=effective_all_frames)}"
+            )
+            answer = QMessageBox.question(self, "Confirm edit", preview + "\n\nApply this command?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            if not self.prepare_for_annotation_edit():
+                return
+            self.begin_processing()
+            try:
+                self.apply_manual_rename(raw_new, ranges)
+                set_id_command = EditCommand(
+                    "set_id",
+                    {"track_id": tid, "ranges": ranges, "new_id": new_id},
+                )
+                self.mark_command_scope(set_id_command, all_frames=effective_all_frames)
+                self.session.add_command(set_id_command)
+                self.after_model_changed(
+                    f"set_id: {tid}->{new_id} frames={self.edit_scope_text(ranges, all_frames=effective_all_frames)}",
+                    command=set_id_command,
+                    selection_remap={int(tid): int(new_id)},
+                )
+            except Exception as exc:
+                QMessageBox.critical(self, "Edit failed", str(exc))
+            finally:
+                self.end_processing()
+            return
+        command = EditCommand(
+                "set_id",
+                {
+                    "track_id": tid,
+                    "ranges": ranges,
+                    "new_id": new_id,
+                },
+            )
+        self.mark_command_scope(command, all_frames=effective_all_frames)
+        self.confirm_and_apply(command)
+
+    def box_values(self, keys: list[str] | None = None) -> dict[str, float] | None:
+        widgets = {"x": self.x_edit, "y": self.y_edit, "w": self.w_edit, "h": self.h_edit}
+        keys = keys or ["x", "y", "w", "h"]
+        values: dict[str, float] = {}
+        for key in keys:
+            value = safe_float(widgets[key].text(), math.nan)
+            if not math.isfinite(value):
+                QMessageBox.warning(self, "Invalid box", f"{key} must be numeric.")
+                return None
+            values[key] = value
+        return values
+
+    def box_values_no_warning(self, keys: list[str] | None = None) -> dict[str, float] | None:
+        widgets = {"x": self.x_edit, "y": self.y_edit, "w": self.w_edit, "h": self.h_edit}
+        keys = keys or ["x", "y", "w", "h"]
+        values: dict[str, float] = {}
+        for key in keys:
+            value = safe_float(widgets[key].text(), math.nan)
+            if not math.isfinite(value):
+                return None
+            values[key] = value
+        return values
+
+    def change_box_values(self, keys: list[str] | None = None) -> dict[str, float] | None:
+        """Read Change-position fields, defaulting an empty W/H to 30 px.
+
+        The defaults are applied only to the pending edit/preview.  The line
+        edits remain empty so an absent size is still visually distinguishable
+        from a size the user explicitly entered.
+        """
+        widgets = {"x": self.x_edit, "y": self.y_edit, "w": self.w_edit, "h": self.h_edit}
+        keys = keys or ["x", "y", "w", "h"]
+        values: dict[str, float] = {}
+        for key in keys:
+            value = safe_float(widgets[key].text(), math.nan)
+            if key in {"w", "h"} and (not math.isfinite(value) or value <= 0):
+                value = 30.0
+            if not math.isfinite(value):
+                return None
+            values[key] = float(value)
+        return values
+
+    def box_text(self, box: dict[str, Any]) -> str:
+        parts: list[str] = []
+        for key in ["x", "y", "w", "h"]:
+            value = safe_float(box.get(key), math.nan)
+            if math.isfinite(value):
+                parts.append(f"{key}={value:.0f}")
+        return " ".join(parts)
+
+    def clear_pending_draw(self) -> None:
+        self.pending_draw_box = None
+        self.pending_draw_context = None
+        self._pending_draw_frame = None
+        if hasattr(self, "canvas"):
+            self.canvas.set_pending_box(None)
+
+    def current_preview_base_box(self) -> dict[str, float] | None:
+        row = self.current_active_row()
+        if row is None:
+            x = safe_float(self.x_edit.text(), math.nan)
+            y = safe_float(self.y_edit.text(), math.nan)
+            w = safe_float(self.w_edit.text(), math.nan)
+            h = safe_float(self.h_edit.text(), math.nan)
+            if not (math.isfinite(x) and math.isfinite(y)):
+                return None
+            if not math.isfinite(w) or w <= 0:
+                w = 30.0
+            if not math.isfinite(h) or h <= 0:
+                h = 30.0
+            return {"x": float(x), "y": float(y), "w": float(w), "h": float(h)}
+        box = {key: safe_float(row.get(key), math.nan) for key in ["x", "y", "w", "h"]}
+        if not (math.isfinite(box["x"]) and math.isfinite(box["y"])):
+            return None
+        if not math.isfinite(box["w"]) or box["w"] <= 0:
+            box["w"] = 30.0
+        if not math.isfinite(box["h"]) or box["h"] <= 0:
+            box["h"] = 30.0
+        return box
+
+    def update_change_preview(self, *_args) -> None:
+        if not hasattr(self, "change_xy_check"):
+            return
+        if self.add_draw_check.isChecked() or self.change_draw_check.isChecked():
+            return
+        keys = self.active_change_keys()
+        if not keys:
+            if self.pending_draw_context is None:
+                self.canvas.set_pending_box(None)
+            return
+        base = self.current_preview_base_box()
+        if base is None:
+            return
+        values = self.change_box_values(keys)
+        if values is None:
+            return
+        preview = dict(base)
+        preview.update(values)
+        handles = bool(self.change_wh_check.isChecked() or self.change_xywh_check.isChecked())
+        resize_mode = "wh" if self.change_wh_check.isChecked() else "xywh"
+        self.canvas.set_pending_box(preview, color=QColor(255, 230, 0), handles=handles, resize_mode=resize_mode)
+
+    def set_box_fields_from_box(self, box: dict[str, Any]) -> None:
+        for key, widget in [("x", self.x_edit), ("y", self.y_edit), ("w", self.w_edit), ("h", self.h_edit)]:
+            widget.blockSignals(True)
+            widget.setText(str(int(round(safe_float(box.get(key), 0.0)))))
+            widget.blockSignals(False)
+
+    def handle_adjusted_box(self, box: dict) -> None:
+        self.pending_draw_box = {key: float(safe_float(box.get(key), 0.0)) for key in ["x", "y", "w", "h"]}
+        self.set_box_fields_from_box(box)
+
+    def command_add(self) -> bool:
+        box = self.box_values(["x", "y", "w", "h"])
+        if box is None:
+            return False
+        ranges = self.current_ranges(default_all=False)
+        tid = safe_int(self.id_edit.text(), None)
+        manual_names = self.manual_selection_names_for_edit()
+        if tid is None and manual_names:
+            name = sorted(manual_names)[0]
+            frame_count = sum(int(end) - int(start) + 1 for start, end in ranges)
+            preview = (
+                f"Add {frame_count} manual point(s) to {name} "
+                f"class={self.add_class_combo.currentText()} frames={self.edit_scope_text(ranges)}\n"
+                f"position: x={safe_float(box.get('x'), math.nan):.0f} y={safe_float(box.get('y'), math.nan):.0f}"
+            )
+            answer = QMessageBox.question(self, "Confirm edit", preview + "\n\nApply this command?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+            if not self.prepare_for_annotation_edit():
+                return False
+            self.begin_processing()
+            try:
+                ok = bool(self.apply_manual_add_points(name, ranges, box, self.add_class_combo.currentText()))
+                if ok and self.pending_draw_context == "add":
+                    self.clear_pending_draw()
+                    self.add_draw_check.setChecked(False)
+                self.update_selected_info()
+                self.show_frame(self.current_frame, update_panels=True)
+                return ok
+            finally:
+                self.end_processing()
+        if tid is None:
+            tid = self.session.next_available_track_id()
+        frame_count = sum(int(end) - int(start) + 1 for start, end in ranges)
+        preview = (
+            f"Add {frame_count} row(s) as ID {display_track_id(tid)} "
+            f"class={self.add_class_combo.currentText()} frames={self.edit_scope_text(ranges)}\n"
+            f"box: {self.box_text(box)}"
+        )
+        ok = self.confirm_and_apply(
+            EditCommand("add", {"track_id": tid, "ranges": ranges, "class": self.add_class_combo.currentText(), "box": box}),
+            preview_override=preview,
+        )
+        if ok and self.pending_draw_context == "add":
+            self.clear_pending_draw()
+            self.add_draw_check.setChecked(False)
+        return ok
+
+    def command_update_box(self, keys: list[str], *, preview_override: str | None = None) -> bool:
+        box = self.change_box_values(keys)
+        if box is None:
+            missing = [
+                key
+                for key, widget in {"x": self.x_edit, "y": self.y_edit, "w": self.w_edit, "h": self.h_edit}.items()
+                if key in keys
+                and key in {"x", "y"}
+                and not math.isfinite(safe_float(widget.text(), math.nan))
+            ]
+            detail = ", ".join(missing) if missing else "/".join(keys)
+            self.statusBar().showMessage(f"No position change: numeric {detail} required.", 5000)
+            return False
+        # Change position is intentionally frame-local. All frames controls the
+        # other Edit operations, but must never replicate one box position over
+        # a whole track.
+        ranges = [(int(self.current_frame), int(self.current_frame))]
+        manual_count = self.manual_selected_row_count(ranges)
+        manual_names = sorted(self.manual_selection_names_for_edit())
+        manual_xy_keys = [key for key in keys if key in {"x", "y"}]
+        typed_ids = self.parse_id_text(self.id_edit.text())
+        tid = next(iter(typed_ids)) if len(typed_ids) == 1 else self.selected_or_field_id()
+        if tid is None and not self.id_edit.text().strip() and self.change_continuous_check.isChecked():
+            tid = self._continuous_change_track_id
+        auto_target = tid is not None or not manual_count
+        if manual_count and not manual_xy_keys and not auto_target:
+            self.statusBar().showMessage("No position change: manual points only store x/y; w/h were ignored.", 5000)
+            return False
+        if tid is None and auto_target:
+            tid = self.session.next_available_track_id()
+        target_frames = set(self.frames_from_ranges(ranges))
+        existing_frames = set(self.session.track_frames(int(tid), kept_only=False)) & target_frames if tid is not None else set()
+        missing_frames = target_frames - existing_frames if auto_target else set()
+        full_box: dict[str, float] | None = None
+        if auto_target and (missing_frames or not existing_frames):
+            base_row = self.current_active_row()
+            if base_row is None and tid is not None:
+                track_rows = self.session.track_rows(int(tid), kept_only=False)
+                if not track_rows.empty:
+                    base_row = track_rows.iloc[0]
+            full_box = {}
+            for key in ["x", "y", "w", "h"]:
+                value = box.get(key, math.nan)
+                if not math.isfinite(safe_float(value, math.nan)) and base_row is not None:
+                    value = safe_float(base_row.get(key), math.nan)
+                if not math.isfinite(safe_float(value, math.nan)):
+                    widget = {"x": self.x_edit, "y": self.y_edit, "w": self.w_edit, "h": self.h_edit}[key]
+                    value = safe_float(widget.text(), math.nan)
+                if key in {"w", "h"} and (
+                    not math.isfinite(safe_float(value, math.nan))
+                    or safe_float(value, math.nan) <= 0
+                ):
+                    value = 30.0
+                if not math.isfinite(safe_float(value, math.nan)):
+                    self.statusBar().showMessage(
+                        f"No position change: {key} is required to add a box in missing frame(s) {ranges_to_text(contiguous_ranges(missing_frames) or ranges)}.",
+                        6000,
+                    )
+                    return False
+                full_box[key] = float(value)
+        commands: list[EditCommand] = []
+        if auto_target and existing_frames:
+            commands.append(EditCommand("update_box", {"track_id": tid, "ranges": contiguous_ranges(existing_frames), "box": box}))
+        if auto_target and missing_frames:
+            commands.append(EditCommand("add", {"track_id": tid, "ranges": contiguous_ranges(missing_frames), "class": self.add_class_combo.currentText(), "box": full_box}))
+        if auto_target and not commands:
+            commands.append(EditCommand("add", {"track_id": tid, "ranges": ranges, "class": self.add_class_combo.currentText(), "box": full_box}))
+        if preview_override is None:
+            parts = []
+            if auto_target:
+                parts.append(
+                    f"Apply box as ID {display_track_id(tid)} frames={self.edit_scope_text(ranges, all_frames=False)}\n"
+                    f"update existing rows: {len(existing_frames)} frame(s); add missing rows: {len(missing_frames)} frame(s)"
+                )
+            if manual_count and manual_xy_keys:
+                parts.append(f"Update {manual_count} manual point(s): {', '.join(manual_xy_keys)}")
+            preview_box = full_box if full_box is not None else box
+            preview_override = "\n".join(parts) + f"\nbox fields: {self.box_text(preview_box)}"
+        if self.edit_confirmation_required("change_position"):
+            answer = QMessageBox.question(self, "Confirm edit", preview_override + "\n\nApply this command?")
+            if answer != QMessageBox.StandardButton.Yes:
+                return False
+        if not self.prepare_for_annotation_edit():
+            return False
+        # Continuous controls staging.  Auto next only controls navigation and
+        # must not select a different commit path.
+        continuous_batch = bool(self.change_continuous_check.isChecked())
+        local_before = self.continuous_snapshot(tid, ranges, auto_target) if continuous_batch else None
+        try:
+            if not continuous_batch:
+                self.begin_processing()
+            old_auto_rows = pd.DataFrame()
+            if auto_target and existing_frames:
+                old_index = self.session.affected_index(
+                    EditCommand(
+                        "update_box",
+                        {
+                            "track_id": int(tid),
+                            "ranges": contiguous_ranges(existing_frames),
+                            "box": {},
+                        },
+                    )
+                )
+                if not old_index.empty:
+                    old_auto_rows = self.session.working_df.loc[old_index].copy()
+            if continuous_batch and not old_auto_rows.empty:
+                changed_existing_frames: set[int] = set()
+                for _, old_row in old_auto_rows.iterrows():
+                    frame_value = safe_int(old_row.get("frame"), None)
+                    if frame_value is None:
+                        continue
+                    if any(
+                        not math.isclose(
+                            safe_float(old_row.get(key), math.nan),
+                            float(box[key]),
+                            rel_tol=0.0,
+                            abs_tol=1e-9,
+                        )
+                        for key in keys
+                    ):
+                        changed_existing_frames.add(int(frame_value))
+                filtered_commands: list[EditCommand] = []
+                for command in commands:
+                    if command.op != "update_box":
+                        filtered_commands.append(command)
+                        continue
+                    if changed_existing_frames:
+                        command.params["ranges"] = contiguous_ranges(
+                            changed_existing_frames
+                        )
+                        filtered_commands.append(command)
+                commands = filtered_commands
+            old_manual_values: dict[str, list[float]] = {}
+            if manual_count and manual_xy_keys and self.manual_bundle is not None:
+                for key in manual_xy_keys:
+                    source_col = f"{key}_px"
+                    values: list[float] = []
+                    for track in self.manual_bundle.tracks:
+                        mask = self.manual_track_edit_mask(track, ranges)
+                        if mask.any() and source_col in track.columns:
+                            alignment_offset = (
+                                float(self.current_manual_alignment().dx_px)
+                                if key == "x"
+                                else float(self.current_manual_alignment().dy_px)
+                            )
+                            values.extend(
+                                (
+                                    pd.to_numeric(track.loc[mask, source_col], errors="coerce")
+                                    + alignment_offset
+                                ).dropna().astype(float).tolist()
+                            )
+                    old_manual_values[key] = values
+            changed_manual = 0
+            changed_manual_frames: set[int] = set()
+            if manual_count and manual_xy_keys:
+                if (
+                    continuous_batch
+                    and not self._continuous_change_manual_snapshot_saved
+                ):
+                    self.push_manual_undo()
+                    self._continuous_change_manual_snapshot_saved = True
+                changed_manual = self.apply_manual_update_points(
+                    ranges,
+                    {key: box[key] for key in manual_xy_keys},
+                    record_undo=not continuous_batch,
+                    refresh=not continuous_batch,
+                    affected_frames_out=changed_manual_frames,
+                )
+            if continuous_batch:
+                for command in commands:
+                    if command.op == "update_box" and not old_auto_rows.empty:
+                        command_frames = set(
+                            self.frames_from_ranges(
+                                command.params.get("ranges", []) or []
+                            )
+                        )
+                        old_frames = pd.to_numeric(
+                            old_auto_rows.get(
+                                "frame",
+                                pd.Series(
+                                    np.nan,
+                                    index=old_auto_rows.index,
+                                ),
+                            ),
+                            errors="coerce",
+                        ).round().astype("Int64")
+                        stage_index = old_auto_rows.index[
+                            old_frames.isin(sorted(command_frames))
+                        ]
+                        applied = self.session.stage_position_index(
+                            stage_index,
+                            command.params.get("box", {}),
+                        )
+                    else:
+                        applied = (
+                            self.session.stage_position_command(command)
+                            if command.op == "update_box"
+                            else self.session.apply_incremental(command)
+                        )
+                    if not applied:
+                        raise RuntimeError(
+                            f"Continuous edit cannot stage {command.op}."
+                        )
+                    capture_picture_refs(command.params, get_video_timeline(self.session.video_path))
+                    self._continuous_change_commands.append(command)
+                if commands:
+                    self._continuous_change_track_id = tid
+                    self.session.dirty = True
+            else:
+                if commands:
+                    self.session.add_command(
+                        self.combined_change_command(
+                            commands,
+                            manual_names=set(manual_names),
+                            manual_frames=target_frames if changed_manual else set(),
+                        )
+                    )
+            status_parts: list[str] = []
+            if commands:
+                changed_fields: list[str] = []
+                for key in keys:
+                    old_values = (
+                        pd.to_numeric(old_auto_rows.get(key, pd.Series(dtype=float)), errors="coerce")
+                        .dropna()
+                        .astype(float)
+                        .unique()
+                        .tolist()
+                    )
+                    old_text = "/".join(f"{value:g}" for value in old_values[:3]) if old_values else "-"
+                    if len(old_values) > 3:
+                        old_text += "/..."
+                    changed_fields.append(f"{key}:{old_text}->{float(box[key]):g}")
+                if missing_frames and full_box is not None:
+                    changed_fields.append(
+                        "added "
+                        + ranges_to_text(contiguous_ranges(missing_frames))
+                        + " xywh=("
+                        + ",".join(f"{full_box[key]:g}" for key in ["x", "y", "w", "h"])
+                        + ")"
+                    )
+                status_parts.append(
+                    f"box_apply: ID {display_track_id(tid)} frames={self.edit_scope_text(ranges, all_frames=False)} "
+                    + "; ".join(changed_fields)
+                )
+            elif not continuous_batch:
+                self.update_selected_info()
+                self.show_frame(self.current_frame, update_panels=True)
+            if changed_manual:
+                manual_fields: list[str] = []
+                for key in manual_xy_keys:
+                    values = sorted(set(round(float(value), 6) for value in old_manual_values.get(key, [])))
+                    old_text = "/".join(f"{value:g}" for value in values[:3]) if values else "-"
+                    if len(values) > 3:
+                        old_text += "/..."
+                    manual_fields.append(f"{key}:{old_text}->{float(box[key]):g}")
+                status_parts.append(
+                    f"manual position: IDs={', '.join(manual_names) or '-'} "
+                    f"frames={self.edit_scope_text(ranges, all_frames=False)} points={changed_manual} "
+                    + "; ".join(manual_fields)
+                )
+            if status_parts:
+                if continuous_batch:
+                    self._continuous_steps.append(dict(before=local_before,
+                        after=self.continuous_snapshot(tid, ranges, auto_target),
+                        commands=list(commands), manual=bool(changed_manual), frame=self.current_frame))
+                    self._continuous_redo_steps.clear()
+                    self._continuous_change_manual_changed |= bool(
+                        changed_manual
+                    )
+                    self._continuous_change_manual_names.update(manual_names)
+                    self._continuous_change_frames.update(changed_manual_frames)
+                    self._continuous_change_messages.append(
+                        " | ".join(status_parts)
+                    )
+                    if not (
+                        self.change_next_frame_check.isChecked()
+                        and self.current_frame < self.session.max_frame
+                    ):
+                        self.refresh_continuous_change_preview()
+                elif commands:
+                    combined = self.combined_change_command(
+                        commands,
+                        manual_names=set(manual_names),
+                        manual_frames=target_frames if changed_manual else set(),
+                    )
+                    self.after_model_changed(
+                        " | ".join(status_parts),
+                        command=combined,
+                    )
+                self.statusBar().showMessage(" | ".join(status_parts), 8000)
+                return True
+            self.statusBar().showMessage("No position change: no selected annotation was affected.", 5000)
+            return False
+        except Exception as exc:
+            QMessageBox.critical(self, "Edit failed", str(exc))
+            return False
+        finally:
+            if not continuous_batch:
+                self.end_processing()
+
+    def frames_from_ranges(self, ranges: list[tuple[int, int]]) -> list[int]:
+        frames: list[int] = []
+        for start, end in ranges:
+            a, b = sorted([int(start), int(end)])
+            frames.extend(range(max(1, a), min(int(self.session.max_frame), b) + 1))
+        return frames
+
+    def change_mode_changed(self, mode: str) -> None:
+        if not hasattr(self, "change_xy_check"):
+            return
+        checks = {
+            "xy": self.change_xy_check,
+            "wh": self.change_wh_check,
+            "xywh": self.change_xywh_check,
+            "draw_change": self.change_draw_check,
+        }
+        changed = checks.get(mode)
+        if changed is not None and changed.isChecked():
+            for key, widget in checks.items():
+                if key != mode:
+                    widget.blockSignals(True)
+                    widget.setChecked(False)
+                    widget.blockSignals(False)
+            if self.add_draw_check.isChecked():
+                self.add_draw_check.blockSignals(True)
+                self.add_draw_check.setChecked(False)
+                self.add_draw_check.blockSignals(False)
+        self.sync_box_edit_modes()
+
+    def change_mode_combo_changed(self, _index: int = -1) -> None:
+        if self.apply_change_btn.isChecked():
+            self.set_change_edit_active(True)
+
+    def clear_box_value_fields(self) -> None:
+        for widget in (self.x_edit, self.y_edit, self.w_edit, self.h_edit):
+            widget.clear()
+        self.update_change_preview()
+
+    @staticmethod
+    def serialized_edit_command(command: EditCommand) -> dict[str, Any]:
+        return {
+            "op": str(command.op),
+            "params": copy.deepcopy(command.params),
+            "created_at": str(command.created_at),
+            "note": str(command.note or ""),
+        }
+
+    def combined_change_command(
+        self,
+        commands: list[EditCommand],
+        *,
+        manual_names: set[str] | None = None,
+        manual_frames: set[int] | None = None,
+    ) -> EditCommand:
+        def expanded_frames(values: Any) -> set[int]:
+            frames: set[int] = set()
+
+            def visit(value: Any) -> None:
+                if isinstance(value, (list, tuple)):
+                    if len(value) == 2:
+                        start = safe_int(value[0], None)
+                        end = safe_int(value[1], None)
+                        if start is not None and end is not None:
+                            lo, hi = sorted((int(start), int(end)))
+                            frames.update(range(lo, hi + 1))
+                            return
+                    for nested in value:
+                        visit(nested)
+                    return
+                if isinstance(value, (set, frozenset)):
+                    for nested in value:
+                        visit(nested)
+                    return
+                scalar = safe_int(value, None)
+                if scalar is not None:
+                    frames.add(int(scalar))
+
+            visit(values)
+            return frames
+
+        frames = expanded_frames(manual_frames or set())
+        track_ids: set[int] = set()
+        source_uids: set[str] = set()
+        for child in commands:
+            frames.update(expanded_frames(child.params.get("ranges", []) or []))
+            for key in ("track_id", "source_track_id"):
+                value = safe_int(child.params.get(key), None)
+                if value is not None:
+                    track_ids.add(int(value))
+            uid = str(child.params.get("uid", "") or "").strip()
+            if uid:
+                source_uids.add(uid)
+        combined = EditCommand(
+            "change_position",
+            {
+                "commands": [
+                    self.serialized_edit_command(child)
+                    for child in commands
+                ],
+                "ranges": contiguous_ranges(frames),
+                "track_ids": sorted(track_ids),
+                "source_uids": sorted(source_uids),
+                "manual_track_names": sorted(manual_names or set()),
+            },
+            note="change position",
+        )
+        return combined
+
+    def refresh_continuous_change_preview(self) -> None:
+        """Refresh staged geometry without compiling global snapshots."""
+        self.update_change_preview()
+        self.restore_continuous_draw_preview()
+
+    def restore_continuous_draw_preview(self) -> None:
+        """Restore the staged Draw rectangle when revisiting its frame."""
+        if not (
+            hasattr(self, "change_continuous_check")
+            and hasattr(self, "change_draw_check")
+            and hasattr(self, "apply_change_btn")
+            and
+            self.change_continuous_check.isChecked()
+            and self.change_draw_check.isChecked()
+            and self.apply_change_btn.isChecked()
+        ):
+            return
+        box = self._continuous_draw_preview_by_frame.get(int(self.current_frame))
+        if box is None:
+            if self._pending_draw_frame == int(self.current_frame):
+                return
+            self.pending_draw_box = None
+            self.pending_draw_context = "change"
+            self._pending_draw_frame = None
+            self.canvas.set_pending_box(None)
+            return
+        self.pending_draw_context = "change"
+        self.pending_draw_box = dict(box)
+        self._pending_draw_frame = int(self.current_frame)
+        self.set_box_fields_from_box(box)
+        self.canvas.set_pending_box(
+            self.pending_draw_box,
+            color=QColor(255, 230, 0),
+            handles=True,
+            resize_mode="xywh",
+        )
+
+    def continuous_snapshot(self, track_id, ranges, auto_target):
+        # Only touched rows/coordinates are retained, never the full annotation file.
+        rows = pd.DataFrame()
+        if auto_target:
+            index = self.session.affected_index(EditCommand('update_box',
+                dict(track_id=track_id, ranges=ranges, box={})))
+            rows = self.session.working_df.loc[index].copy()
+        manual = []
+        if self.manual_bundle is not None:
+            for index, track in enumerate(self.manual_bundle.tracks):
+                mask = self.manual_track_edit_mask(track, ranges)
+                if mask.any():
+                    columns = [c for c in ('x_px', 'y_px') if c in track]
+                    manual.append((index, track.loc[mask, columns].copy()))
+        return dict(rows=rows, manual=manual, dirty=self.session.dirty)
+
+    def undo_continuous_step(self, redo=False):
+        source, target = (self._continuous_redo_steps, self._continuous_steps) if redo else (self._continuous_steps, self._continuous_redo_steps)
+        if not source:
+            return bool(target)
+        step = source.pop()
+        saved, replaced = (step['after'], step['before']) if redo else (step['before'], step['after'])
+        rows, other = saved['rows'], replaced['rows']
+        saved_ids = set(rows['_review_uid'].astype(str)) if not rows.empty else set()
+        other_ids = set(other['_review_uid'].astype(str)) if not other.empty else set()
+        removed = other_ids - saved_ids
+        if removed:
+            self.session.working_df.drop(index=[self.session.uid_index[u] for u in removed if u in self.session.uid_index], inplace=True)
+        additions = []
+        for _, row in rows.iterrows():
+            uid = str(row['_review_uid'])
+            index = self.session.uid_index.get(uid)
+            if index is None or uid not in other_ids:
+                additions.append(row)
+            else:
+                self.session.working_df.loc[index, row.index] = row
+        if additions:
+            self.session.working_df = pd.concat((self.session.working_df, pd.DataFrame(additions)), ignore_index=True)
+        if removed or additions:
+            self.session.rebuild_indexes()
+        for index, values in saved['manual']:
+            self.manual_bundle.tracks[index].loc[values.index, values.columns] = values
+        if saved['manual']:
+            self.refresh_manual_points_for_frames(self._continuous_change_frames)
+            self._manual_rows_cache_key = None
+        if redo:
+            self._continuous_change_commands.extend(step['commands'])
+        elif step['commands']:
+            del self._continuous_change_commands[-len(step['commands']):]
+        target.append(step)
+        self._continuous_change_manual_changed = any(item['manual'] for item in self._continuous_steps)
+        self.session.dirty = saved['dirty'] if not self._continuous_steps else True
+        self._continuous_draw_preview_by_frame.pop(step['frame'], None)
+        self._vector_trails_frame_cache_key = None
+        self.invalidate_manual_overlay_caches(refresh=False, schedule=False)
+        # Rendering/navigation is deferred; the coordinate journal itself is tiny.
+        QTimer.singleShot(0, lambda: self.seek_frame(step['frame']))
+        self.statusBar().showMessage('Redo position step' if redo else 'Undo position step', 3000)
+        return True
+
+    def finalize_continuous_change(self) -> None:
+        self._continuous_change_track_id = None
+        self._continuous_steps.clear()
+        self._continuous_redo_steps.clear()
+        commands = list(self._continuous_change_commands)
+        manual_changed = bool(self._continuous_change_manual_changed)
+        manual_names = set(self._continuous_change_manual_names)
+        manual_frames = set(self._continuous_change_frames)
+        messages = list(self._continuous_change_messages)
+        if not commands and not manual_changed:
+            if self._continuous_change_manual_snapshot_saved and self.manual_undo_stack:
+                self.manual_undo_stack.pop()
+            self._continuous_change_manual_snapshot_saved = False
+            self._continuous_change_manual_names.clear()
+            self._continuous_change_frames.clear()
+            self._continuous_change_messages.clear()
+            self._continuous_draw_preview_by_frame.clear()
+            return
+        combined = self.combined_change_command(
+            commands,
+            manual_names=manual_names,
+            manual_frames=manual_frames,
+        )
+        self._continuous_change_commands = []
+        self._continuous_change_manual_snapshot_saved = False
+        self._continuous_change_manual_changed = False
+        self._continuous_change_manual_names.clear()
+        self._continuous_change_frames.clear()
+        self._continuous_change_messages.clear()
+        self._continuous_draw_preview_by_frame.clear()
+        if commands:
+            self.session.finalize_staged_position_commands(commands)
+            self.session.commit_materialized_command(combined)
+        message = (
+            f"continuous position: {len(messages)} edit(s), "
+            f"frames={self.edit_scope_text(combined.params.get('ranges', []), all_frames=False)}"
+        )
+        if manual_changed and self.manual_bundle is not None:
+            # Per-frame staging keeps only the touched point buckets current.
+            # Materialize the complete manual data once here, then let the
+            # normal model-change path perform one coordinated Match/table/
+            # overlay refresh. Calling rebuild_manual_track_views followed by
+            # after_model_changed duplicated every expensive refresh.
+            self.manual_bundle.tracks = [
+                track.reset_index(drop=True)
+                for track in self.manual_bundle.tracks
+                if not track.empty
+            ]
+            self.manual_bundle.raw_df = (
+                pd.concat(self.manual_bundle.tracks, ignore_index=True)
+                if self.manual_bundle.tracks
+                else pd.DataFrame()
+            )
+            self.manual_points_by_frame = manual_points_by_frame(
+                self.manual_bundle.tracks,
+                self.current_manual_alignment(),
+            )
+            self.invalidate_manual_overlay_caches(
+                refresh=False,
+                schedule=False,
+            )
+        if commands or manual_changed:
+            self.after_model_changed(message, command=combined)
+        else:
+            self.statusBar().showMessage(message, 8000)
+
+    def change_continuous_toggled(self, checked: bool) -> None:
+        if hasattr(self, "apply_change_btn") and self.apply_change_btn.isChecked():
+            self.set_change_edit_active(False)
+        self.change_next_frame_check.setEnabled(bool(checked))
+        if not checked:
+            self.change_next_frame_check.setChecked(False)
+
+    def change_edit_has_input(self) -> bool:
+        if self.change_draw_check.isChecked():
+            return self.pending_draw_box is not None
+        keys = self.active_change_keys()
+        return bool(keys and self.change_box_values(keys) is not None)
+
+    def set_change_edit_active(self, active: bool) -> None:
+        if not active:
+            self.finalize_continuous_change()
+        mode = str(self.change_mode_combo.currentData() or "xy")
+        checks = {
+            "xy": self.change_xy_check,
+            "wh": self.change_wh_check,
+            "xywh": self.change_xywh_check,
+            "draw_change": self.change_draw_check,
+        }
+        for key, widget in checks.items():
+            widget.blockSignals(True)
+            widget.setChecked(bool(active and key == mode))
+            widget.blockSignals(False)
+        self.apply_change_btn.blockSignals(True)
+        self.apply_change_btn.setChecked(bool(active))
+        self.apply_change_btn.setText("Apply" if active else "Change")
+        self.apply_change_btn.blockSignals(False)
+        self.sync_box_edit_modes()
+
+    def toggle_change_edit_mode(self, checked: bool = False) -> None:
+        if checked:
+            self.set_change_edit_active(True)
+            return
+        self.submit_change_edit("apply")
+
+    def submit_change_edit(self, trigger: str = "enter") -> bool:
+        trigger_name = str(trigger or "enter").strip().lower()
+        continuous = bool(self.change_continuous_check.isChecked())
+        if not self.change_edit_has_input():
+            mode = str(self.change_mode_combo.currentText() or "position")
+            self.statusBar().showMessage(f"No position change: {mode} input is incomplete.", 5000)
+            if trigger_name == "apply" or not continuous:
+                self.set_change_edit_active(False)
+            return False
+        ok = bool(self.command_apply_change())
+        if ok and continuous:
+            if (
+                self.change_next_frame_check.isChecked()
+                and self.current_frame < self.session.max_frame
+            ):
+                self.step_continuous_change_frame()
+            if trigger_name in {"apply", "enter"}:
+                self.finalize_continuous_change()
+            if trigger_name == "apply":
+                self.set_change_edit_active(False)
+            else:
+                self.set_change_edit_active(True)
+        else:
+            self.set_change_edit_active(False)
+        return ok
+
+    def step_continuous_change_frame(self) -> None:
+        """Advance Continuous box editing without rebuilding every sidebar."""
+        target = max(
+            1,
+            min(int(self.current_frame) + 1, int(self.session.max_frame)),
+        )
+        if target == int(self.current_frame):
+            return
+        if self.timer.isActive():
+            self.timer.stop()
+            self.stop_decode_worker()
+            self.set_playback_state(PlaybackState.PAUSED)
+        if self.native_playback_enabled():
+            self.native_set_paused(True)
+        self.sync_video_to_frame(target, update_panels=False)
+        self.schedule_continuous_change_fields(target)
+
+    def schedule_continuous_change_fields(
+        self,
+        frame: int,
+        *,
+        attempts_left: int = 30,
+    ) -> None:
+        """Refresh only xywh fields after the lightweight frame commit."""
+        frame_i = int(frame)
+        if int(self.current_frame) != frame_i:
+            if (
+                attempts_left > 0
+                and self.mpv_gl_pending_frame is not None
+                and int(self.mpv_gl_pending_frame) == frame_i
+            ):
+                QTimer.singleShot(
+                    20,
+                    lambda: self.schedule_continuous_change_fields(
+                        frame_i,
+                        attempts_left=attempts_left - 1,
+                    ),
+                )
+            return
+        row = self.row_for_track_frame(self.active_track_id, frame_i)
+        if row is None:
+            return
+        self.set_box_fields_from_box(
+            {
+                key: safe_float(row.get(key), 0.0)
+                for key in ("x", "y", "w", "h")
+            }
+        )
+        self.update_change_preview()
+
+    def add_draw_mode_changed(self) -> None:
+        if self.add_draw_check.isChecked():
+            for widget in [self.change_xy_check, self.change_wh_check, self.change_xywh_check, self.change_draw_check]:
+                widget.blockSignals(True)
+                widget.setChecked(False)
+                widget.blockSignals(False)
+        self.sync_box_edit_modes()
+
+    def sync_box_edit_modes(self) -> None:
+        change_enabled = any(widget.isChecked() for widget in [self.change_xy_check, self.change_wh_check, self.change_xywh_check, self.change_draw_check])
+        draw_context = None
+        if self.change_draw_check.isChecked():
+            draw_context = "change"
+        elif self.add_draw_check.isChecked():
+            draw_context = "add"
+        if self.pending_draw_context != draw_context:
+            self.clear_pending_draw()
+        self.pending_draw_context = draw_context
+        self.canvas.set_draw_mode(draw_context is not None)
+        self.apply_change_btn.setEnabled(True)
+        self.add_apply_btn.setEnabled(self.add_draw_check.isChecked())
+        if change_enabled:
+            self.update_change_preview()
+        elif self.pending_draw_context is None:
+            self.canvas.set_pending_box(None)
+        self.canvas.setCursor(Qt.CursorShape.CrossCursor if change_enabled or self.add_draw_check.isChecked() else Qt.CursorShape.ArrowCursor)
+
+    def exit_box_range_select(self) -> None:
+        if hasattr(self, "choose_range_btn"):
+            self.choose_range_btn.blockSignals(True)
+            self.choose_range_btn.setChecked(False)
+            self.choose_range_btn.blockSignals(False)
+        if self.pending_draw_context == "select_range":
+            self.pending_draw_context = None
+        self.canvas.set_draw_mode(False)
+        self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def start_box_range_select(self, *_args) -> None:
+        if self.pending_draw_context == "select_range" and not self.choose_range_btn.isChecked():
+            self.exit_box_range_select()
+            self.statusBar().showMessage("Range selection canceled.")
+            return
+        self.choose_range_btn.setChecked(True)
+        self.set_change_edit_active(False)
+        for widget in [self.change_xy_check, self.change_wh_check, self.change_xywh_check, self.change_draw_check, self.add_draw_check]:
+            widget.blockSignals(True)
+            widget.setChecked(False)
+            widget.blockSignals(False)
+        self.clear_pending_draw()
+        self.pending_draw_context = "select_range"
+        self.canvas.set_draw_mode(True)
+        self.canvas.setCursor(Qt.CursorShape.CrossCursor)
+        mode = str(self.choose_range_mode_combo.currentText())
+        scope = "all frames" if self.choose_range_over_time_check.isChecked() else "the current frame"
+        self.statusBar().showMessage(f"Draw a selection rectangle; mode={mode}, scope={scope}.")
+
+    def select_boxes_in_video_rect(self, box: dict[str, Any]) -> None:
+        self.release_binding_table_field_source()
+        self.release_id_input_user_ownership()
+        x = safe_float(box.get("x"), math.nan)
+        y = safe_float(box.get("y"), math.nan)
+        w = safe_float(box.get("w"), math.nan)
+        h = safe_float(box.get("h"), math.nan)
+        if not all(math.isfinite(v) for v in [x, y, w, h]) or w <= 0 or h <= 0:
+            return
+        left = float(x) - float(w) / 2.0
+        right = float(x) + float(w) / 2.0
+        top = float(y) - float(h) / 2.0
+        bottom = float(y) + float(h) / 2.0
+        over_time = bool(self.choose_range_over_time_check.isChecked())
+        mode = str(self.choose_range_mode_combo.currentData() or "contained")
+        if over_time:
+            rows = self.session.working_df.copy()
+            if "_review_keep" in rows.columns:
+                rows = rows[rows["_review_keep"].fillna(False).astype(bool)]
+        else:
+            rows = self.session.frame_rows(self.current_frame, drawable_only=True)
+        new_tids: set[int] = set()
+        new_uids: set[str] = set()
+        new_manual_keys: set[tuple[str, int | None, int | None]] = set()
+        active_tid: int | None = None
+        active_uid: str | None = None
+        active_manual_key: tuple[str, int | None, int | None] | None = None
+        for _, row in rows.iterrows():
+            rx = safe_float(row.get("x"), math.nan)
+            ry = safe_float(row.get("y"), math.nan)
+            rw = safe_float(row.get("w"), math.nan)
+            rh = safe_float(row.get("h"), math.nan)
+            tid = safe_int(row.get("track_id"), None)
+            uid = str(row.get("_review_uid", ""))
+            if tid is None or not uid or not all(math.isfinite(v) for v in [rx, ry, rw, rh]):
+                continue
+            rleft = float(rx) - float(rw) / 2.0
+            rright = float(rx) + float(rw) / 2.0
+            rtop = float(ry) - float(rh) / 2.0
+            rbottom = float(ry) + float(rh) / 2.0
+            contained = rleft >= left and rright <= right and rtop >= top and rbottom <= bottom
+            center_inside = left <= float(rx) <= right and top <= float(ry) <= bottom
+            intersects = rright >= left and rleft <= right and rbottom >= top and rtop <= bottom
+            matched = contained if mode == "contained" else center_inside if mode == "center" else intersects
+            if matched:
+                new_tids.add(int(tid))
+                new_uids.add(uid)
+                active_tid = int(tid)
+                active_uid = uid
+        manual_points = (
+            [point for frame_points in self.manual_points_by_frame.values() for point in frame_points]
+            if over_time
+            else self.manual_points_by_frame.get(int(self.current_frame), [])
+        )
+        new_manual_names: set[str] = set()
+        for point in manual_points:
+            px = safe_float(point.get("x"), math.nan)
+            py = safe_float(point.get("y"), math.nan)
+            if math.isfinite(px) and math.isfinite(py) and left <= px <= right and top <= py <= bottom:
+                active_manual_key = self.manual_point_key(point)
+                new_manual_keys.add(active_manual_key)
+                name = str(point.get("name", point.get("manual_track_name", ""))).strip()
+                if name:
+                    new_manual_names.add(name)
+        if not self.choose_range_add_check.isChecked():
+            self.selected_track_ids = set()
+            self.selected_uids = set()
+            self.selected_manual_keys = set()
+            self.selected_manual_whole_track_names = set()
+        self.selected_track_ids.update(new_tids)
+        self.selected_uids.update(new_uids)
+        self.selected_manual_keys.update(new_manual_keys)
+        if over_time:
+            self.selected_manual_whole_track_names.update(new_manual_names)
+        if active_tid is not None:
+            self.active_track_id = active_tid
+            self.active_uid = active_uid
+        elif new_manual_keys:
+            first_key = active_manual_key or sorted(new_manual_keys, key=lambda item: (str(item[0]), -1 if item[1] is None else int(item[1]), -1 if item[2] is None else int(item[2])))[0]
+            self.active_manual_track_name = first_key[0] or None
+            self.active_manual_frame = first_key[1] or self.current_frame
+        elif not self.selected_track_ids:
+            self.active_track_id = None
+            self.active_uid = None
+        if self.selected_track_ids:
+            self.selection_indicator_prefer_manual = False
+            self.sync_range_after_id_selection()
+        elif self.selected_manual_keys:
+            self.selection_indicator_prefer_manual = True
+            self.set_selection_id_edit_text()
+            self.set_range_to_selected_manual()
+        else:
+            self.selection_indicator_prefer_manual = False
+            self.sync_range_after_id_selection()
+        self.update_id_color_button()
+        self.update_slider_marks()
+        indicator_target = self.selection_indicator_target_for_uid(active_uid) if active_uid else None
+        if indicator_target is None and active_manual_key is not None:
+            indicator_target = self.selection_indicator_target_for_manual_key(active_manual_key)
+        self.request_selection_indicator(self.current_frame, target=indicator_target)
+        self.show_frame(self.current_frame, update_panels=True)
+        manual_count_text = f"{len(new_manual_names)} manual ID(s)" if over_time else f"{len(new_manual_keys)} manual point(s)"
+        self.statusBar().showMessage(f"Range selected {len(new_tids)} auto ID(s), {manual_count_text}.")
+
+    def command_apply_change(self) -> bool:
+        keys = ["x", "y", "w", "h"] if self.change_draw_check.isChecked() else self.active_change_keys()
+        if not keys:
+            self.statusBar().showMessage("No position change: no edit mode is active.", 5000)
+            return False
+        preview = None
+        row = self.current_active_row()
+        if self.change_draw_check.isChecked():
+            if self.pending_draw_box is None:
+                self.statusBar().showMessage("No position change: draw a replacement box first.", 5000)
+                return False
+            if row is not None:
+                old_box = {key: safe_float(row.get(key), math.nan) for key in ["x", "y", "w", "h"]}
+                tid = safe_int(row.get("track_id"), self.selected_or_field_id())
+                preview = (
+                    f"Update ID {display_track_id(tid)} frames={int(self.current_frame)}\n"
+                    f"old box: {self.box_text(old_box)}\n"
+                    f"new box: {self.box_text(self.pending_draw_box)}"
+                )
+            drawn_box = dict(self.pending_draw_box)
+        else:
+            drawn_box = None
+        preview_frame = int(self.current_frame)
+        continuous_draw = bool(
+            self.change_draw_check.isChecked()
+            and self.change_continuous_check.isChecked()
+            and drawn_box is not None
+        )
+        previous_draw_preview = self._continuous_draw_preview_by_frame.get(
+            preview_frame
+        )
+        if continuous_draw:
+            # Register the rectangle before command_update_box refreshes the
+            # local preview. This keeps Draw and numeric XYWH staging identical.
+            self._continuous_draw_preview_by_frame[preview_frame] = dict(
+                drawn_box
+            )
+        ok = self.command_update_box(keys, preview_override=preview)
+        if not ok and continuous_draw:
+            if previous_draw_preview is None:
+                self._continuous_draw_preview_by_frame.pop(preview_frame, None)
+            else:
+                self._continuous_draw_preview_by_frame[preview_frame] = dict(
+                    previous_draw_preview
+                )
+        if ok and self.change_draw_check.isChecked():
+            self.clear_pending_draw()
+            self.sync_box_edit_modes()
+            if self.change_continuous_check.isChecked():
+                self.restore_continuous_draw_preview()
+        return bool(ok)
+
+    def command_set_window(self, *, start: int | None, end: int | None) -> None:
+        self.confirm_and_apply(EditCommand("set_window", {"start_frame": start, "end_frame": end}))
+        self.update_point_buttons()
+
+    def apply_point_scale(self) -> None:
+        if self.scale_edit_active:
+            self.apply_scale_edit()
+        else:
+            self.begin_scale_edit()
+
+    def handle_drawn_box(self, box: dict) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return
+        context = self.pending_draw_context or "change"
+        if context == "select_range":
+            self.select_boxes_in_video_rect(box)
+            if not self.choose_range_add_check.isChecked():
+                self.exit_box_range_select()
+            else:
+                self.pending_draw_context = "select_range"
+                self.canvas.set_draw_mode(True)
+                self.canvas.setCursor(Qt.CursorShape.CrossCursor)
+            return
+        self.pending_draw_context = context
+        self.pending_draw_box = {key: float(safe_float(box.get(key), 0.0)) for key in ["x", "y", "w", "h"]}
+        self._pending_draw_frame = int(self.current_frame)
+        self.set_box_fields_from_box(box)
+        color = QColor(255, 230, 0)
+        self.canvas.set_pending_box(self.pending_draw_box, color=color, handles=(context == "change"), resize_mode="xywh")
+        self.statusBar().showMessage("Drawn box captured. Press Apply to confirm.")
+
+    def start_set_hive(self) -> None:
+        self.setting_hive = True
+        self.canvas.allow_outside_click = True
+        self.statusBar().showMessage("Click the hive point in or outside the video image.")
+
+    def center_view_on_video_point(self, x: float, y: float) -> None:
+        if not math.isfinite(float(x)) or not math.isfinite(float(y)):
+            return
+        target = self.canvas.video_to_widget_float(float(x), float(y))
+        center = self.canvas.rect().center()
+        self.canvas.pan += QPoint(int(center.x() - target.x()), int(center.y() - target.y()))
+        self.canvas.viewChanged.emit()
+        self.canvas.update()
+        self.statusBar().showMessage(f"Centered view on x={float(x):.1f}, y={float(y):.1f}.")
+
+    def handle_named_point(self, point: str) -> None:
+        if self.set_point_check.isChecked():
+            if point == "start":
+                self.command_set_window(start=self.current_frame, end=self.session.working_analysis_end_frame)
+            elif point == "end":
+                self.command_set_window(start=self.session.working_analysis_start_frame, end=self.current_frame)
+            elif point == "capture":
+                if self.confirm_and_apply(EditCommand("set_capture", {"capture_frame": self.current_frame})):
+                    self.set_manual_metadata_controls({**self.manual_metadata, "capture_frame": self.current_frame})
+                    self.update_point_buttons()
+            return
+        if point == "start":
+            target = self.session.working_analysis_start_frame
+        elif point == "end":
+            target = self.session.effective_analysis_end()
+        else:
+            target = self.session.working_capture_frame
+        if target is None:
+            QMessageBox.information(self, "Point not set", f"{point} is not set.")
+            return
+        self.sync_video_to_frame(int(target), update_panels=True)
+
+    def handle_hive_button(self) -> None:
+        if self.setting_hive:
+            self.setting_hive = False
+            self.canvas.allow_outside_click = False
+            self.hive_btn.setChecked(False)
+            self.statusBar().showMessage("Hive setting canceled.")
+            return
+        if not self.set_point_check.isChecked():
+            hx = safe_float(self.session.working_hive_x_px, math.nan)
+            hy = safe_float(self.session.working_hive_y_px, math.nan)
+            self.hive_btn.setChecked(False)
+            if not (math.isfinite(hx) and math.isfinite(hy)):
+                QMessageBox.information(self, "Hive not set", "Hive point is not set yet. Enable Set point, then click Hive and choose a point.")
+                return
+            self.center_view_on_video_point(float(hx), float(hy))
+            return
+        self.hive_selected = True
+        self.clear_selection()
+        self.hive_btn.setChecked(True)
+        self.update_selected_info()
+        self.start_set_hive()

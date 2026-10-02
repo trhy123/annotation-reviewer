@@ -1,0 +1,1397 @@
+from __future__ import annotations
+from ui.help_text import help_message, set_help
+from PySide6.QtGui import QColor
+from PySide6.QtGui import QDoubleValidator
+from PySide6.QtWidgets import QFrame
+from PySide6.QtWidgets import QHBoxLayout
+from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QPushButton
+from core.reviewer_core import EditCommand
+from core.reviewer_core import safe_float
+from core.reviewer_core import safe_int
+from core.scale_calibration import bar_point_at_cm
+from core.scale_calibration import calibration_bars
+from core.scale_calibration import calibration_constraints
+from core.scale_calibration import calibration_diagnostics
+from core.scale_calibration import calibration_display_text
+from core.scale_calibration import calibration_lines
+from core.scale_calibration import calibration_local_scale
+from core.scale_calibration import calibration_mean_scale
+from core.scale_calibration import calibration_to_json_value
+from core.scale_calibration import calibration_type
+from core.scale_calibration import compact_json as compact_scale_json
+from core.scale_calibration import derive_calibration
+from core.scale_calibration import fit_bar
+from core.scale_calibration import grid_polylines
+from core.scale_calibration import nice_tick_step_cm
+from core.scale_calibration import normalize_calibration
+from typing import Any
+import copy
+import math
+import numpy as np
+from ui.widgets import QLineEdit
+
+
+class OperationsScaleMixin:
+    def current_committed_scale_calibration(self) -> Any:
+        return normalize_calibration(
+            getattr(self.session, 'scale_calibration', None),
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+
+    def scale_calibration_page_visible(self) -> bool:
+        if self.camera_page_active():
+            return True
+        if not (
+            hasattr(self, "command_mode_tabs")
+            and hasattr(self, "edit_tab_widget")
+            and self.command_mode_tabs.currentWidget() is self.edit_tab_widget
+            and hasattr(self, "edit_tabs")
+        ):
+            return False
+        return bool(
+            hasattr(self, "scale_tab_widget")
+            and self.edit_tabs.currentWidget() is self.scale_tab_widget
+        )
+
+    def current_scale_storage_space(self) -> str:
+        return "camera_canvas" if self.camera_expanded_canvas_enabled() else "source"
+
+    def scale_space_point_from_source(
+        self,
+        x: float,
+        y: float,
+        *,
+        space: str | None = None,
+        frame_id: int | None = None,
+    ) -> tuple[float, float] | None:
+        target_space = str(space or self.scale_pending_space or "source")
+        if target_space == "camera_canvas":
+            if self.camera_expanded_canvas_enabled():
+                return self.source_point_to_camera_canvas(float(x), float(y), frame_id)
+            # A saved stable-canvas calibration can still be edited after the
+            # camera transform has temporarily been disabled.  With no active
+            # mapping there is no defensible conversion, so leave it untouched.
+            return None
+        return float(x), float(y)
+
+    def scale_space_point_to_display(
+        self,
+        x: float,
+        y: float,
+        *,
+        space: str,
+        frame_id: int | None = None,
+    ) -> tuple[float, float] | None:
+        source_space = str(space or "source")
+        if source_space == "camera_canvas":
+            if self.camera_expanded_canvas_enabled():
+                return float(x), float(y)
+            return self.camera_canvas_point_to_source(float(x), float(y), frame_id)
+        if self.camera_expanded_canvas_enabled():
+            return self.source_point_to_camera_canvas(float(x), float(y), frame_id)
+        return float(x), float(y)
+
+    def scale_pending_calibration(self) -> Any:
+        fallback = calibration_mean_scale(
+            self.scale_edit_baseline,
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+        if self.scale_pending_bars or self.scale_pending_constraints:
+            cache_key = compact_scale_json({
+                "lines": self.scale_pending_bars,
+                "constraints": self.scale_pending_constraints,
+                "space": self.scale_pending_space,
+                "fallback": round(float(fallback), 12) if math.isfinite(fallback) else None,
+            })
+            if cache_key == self._scale_pending_cache_key:
+                return self._scale_pending_cache_value
+            calibration = derive_calibration(
+                self.scale_pending_bars,
+                fallback,
+                coordinate_space=self.scale_pending_space,
+                constraints=self.scale_pending_constraints,
+            )
+            self._scale_pending_cache_key = cache_key
+            self._scale_pending_cache_value = calibration
+            return calibration
+        if self.scale_text_user_dirty and hasattr(self, "point_scale_edit"):
+            value = safe_float(self.point_scale_edit.text(), math.nan)
+            if math.isfinite(value) and value > 0:
+                return float(value)
+        return normalize_calibration(self.scale_edit_baseline, fallback)
+
+    def scale_interactive_preview_calibration(self) -> Any:
+        """Cheap uniform approximation used only while a ruler point is moving."""
+        samples: list[float] = []
+        for line in self.scale_pending_bars:
+            fitted = fit_bar(line)
+            mean = safe_float((fitted or {}).get("mean_px_per_cm"), math.nan)
+            if math.isfinite(mean) and mean > 0:
+                samples.append(float(mean))
+        if samples:
+            return float(np.mean(np.asarray(samples, dtype=float)))
+        return calibration_mean_scale(
+            self.scale_edit_baseline,
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+
+    def refresh_scale_drag_preview(self) -> None:
+        if self._scale_drag_active:
+            self.refresh_metric_grid_overlay(preview=True)
+
+    def refresh_scale_drag_full(self) -> None:
+        if not self._scale_drag_active:
+            return
+        calibration = self.scale_pending_calibration()
+        self.set_scale_field_text(calibration)
+        self.refresh_scale_bar_overlay()
+
+    def set_scale_field_text(self, calibration: Any) -> None:
+        if not hasattr(self, "point_scale_edit"):
+            return
+        text = calibration_display_text(calibration)
+        self.point_scale_edit.blockSignals(True)
+        self.point_scale_edit.setText(text)
+        self.point_scale_edit.blockSignals(False)
+
+    def scale_text_edited(self, _text: str) -> None:
+        if self.scale_edit_active:
+            self.scale_text_user_dirty = True
+
+    def update_scale_status_labels(self) -> None:
+        if not hasattr(self, "scale_metric_status_label"):
+            return
+        calibration = self.scale_pending_calibration() if self.scale_edit_active else self.current_committed_scale_calibration()
+        diag = calibration_diagnostics(calibration)
+        typ = calibration_type(calibration)
+        absolute = bool(diag.get("absolute_scale", False) or isinstance(calibration, (float, int)))
+        ar = safe_int(diag.get("affine_rank"), 0) or 0
+        hr = safe_int(diag.get("homography_rank"), 0) or 0
+        one_d = "2/2 ✓" if typ == "projective_1d" else ("1/2" if absolute and ar < 2 else "—")
+        metric = (
+            f"Scale metric: Abs {'✓' if absolute else '✗'} | 1D proj. {one_d} | "
+            f"Affine {ar}/3{' ✓' if ar >= 3 else ''} | "
+            f"Homography {hr}/5{' ✓' if hr >= 5 else ''} | Selected: {typ}"
+        )
+        self.scale_metric_status_label.setText(metric)
+        n_lines = safe_int(diag.get("line_count"), 0) or 0
+        n_lengths = safe_int(diag.get("length_count"), 0) or 0
+        n_angles = safe_int(diag.get("angle_count"), 0) or 0
+        condition = str(diag.get("condition", "—") or "—")
+        self.scale_condition_label.setText(f"Condition: {condition}")
+        if not absolute:
+            need = "add an absolute segment length"
+        elif typ == "projective_1d":
+            need = "none for current 1D approximation; full 2D is optional"
+        elif typ in {"uniform", "local_field"} and ar < 3:
+            extra = f"full affine: +{3-ar} independent constraint"
+            if ar >= 1:
+                extra += " (another direction length or a real angle)"
+            need = f"none for current approximation; {extra}"
+        elif typ == "affine" and hr < 5:
+            need = f"none for current affine model; homography: +{5-hr} independent projective constraint (optional)"
+        elif condition in {"Poor", "Degenerate"}:
+            need = "none required; adding another direction/position would improve numerical conditioning"
+        else:
+            need = "none; metric definition complete"
+        self.scale_need_label.setText(
+            f"Inputs: {n_lines} lines · {n_lengths} lengths · {n_angles} angles | Need: {need}"
+        )
+        details = [
+            help_message('operations.scale.diagnostic', v0=typ),
+            help_message('operations.scale.diagnostic_2', v0=n_lines),
+            help_message('operations.scale.diagnostic_3', v0=n_lengths),
+            help_message('operations.scale.diagnostic_4', v0=n_angles),
+            help_message('operations.scale.diagnostic_5', v0=ar),
+            help_message('operations.scale.diagnostic_6', v0=hr),
+            help_message('operations.scale.diagnostic_7', v0=condition),
+        ]
+        if math.isfinite(safe_float(diag.get("condition_number"), math.nan)):
+            details.append(help_message('operations.scale.diagnostic_11', v0=safe_float(diag.get('condition_number'))))
+        if math.isfinite(safe_float(diag.get("fit_rms_cm"), math.nan)):
+            details.append(help_message('operations.scale.diagnostic_12', v0=safe_float(diag.get('fit_rms_cm'))))
+        if math.isfinite(safe_float(diag.get("max_abs_length_error_cm"), math.nan)):
+            details.append(help_message('operations.scale.diagnostic_13', v0=safe_float(diag.get('max_abs_length_error_cm'))))
+        if math.isfinite(safe_float(diag.get("angle_rms_deg"), math.nan)):
+            details.append(help_message('operations.scale.diagnostic_14', v0=safe_float(diag.get('angle_rms_deg'))))
+        cv_mean = safe_float(diag.get("cv_length_error_pct"), math.nan)
+        cv_max = safe_float(diag.get("cv_max_length_error_pct"), math.nan)
+        details.append(help_message('operations.scale.diagnostic_8', v0=cv_mean) if math.isfinite(cv_mean) else help_message('operations.scale.diagnostic_9'))
+        if math.isfinite(cv_max):
+            details.append(help_message('operations.scale.diagnostic_15', v0=cv_max))
+        details.append(help_message('operations.scale.diagnostic_10'))
+        tip = "\n".join(details)
+        set_help(self.scale_condition_label, tip)
+        set_help(self.scale_metric_status_label, tip)
+        set_help(self.scale_need_label, tip)
+
+    def begin_scale_edit(self) -> None:
+        if self.scale_edit_active:
+            return
+        baseline = calibration_to_json_value(
+            self.current_committed_scale_calibration(),
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+        self.scale_edit_baseline = copy.deepcopy(baseline)
+        self.scale_pending_bars = calibration_lines(baseline)
+        self.scale_pending_constraints = calibration_constraints(baseline)
+        if isinstance(baseline, dict):
+            self.scale_pending_space = str(baseline.get("space", "source") or "source")
+        else:
+            self.scale_pending_space = self.current_scale_storage_space()
+        self.scale_selected_point = None
+        self.scale_selected_lines = []
+        self.scale_text_user_dirty = False
+        self.scale_edit_active = True
+        self.close_scale_segment_editor()
+        if hasattr(self, "point_scale_edit"):
+            self.point_scale_edit.setReadOnly(False)
+            self.set_scale_field_text(baseline)
+            self.point_scale_edit.setFocus()
+            self.point_scale_edit.selectAll()
+        if hasattr(self, "apply_point_scale_btn"):
+            self.apply_point_scale_btn.blockSignals(True)
+            self.apply_point_scale_btn.setChecked(True)
+            self.apply_point_scale_btn.setText("Apply")
+            self.apply_point_scale_btn.blockSignals(False)
+        if hasattr(self, "add_scale_bar_btn"):
+            self.add_scale_bar_btn.setEnabled(True)
+        self.refresh_scale_bar_overlay()
+        self.update_scale_status_labels()
+        self.statusBar().showMessage("Scale calibration edit mode: Apply commits all changes as one History operation.")
+
+    def finish_scale_edit_ui(self) -> None:
+        self.close_scale_segment_editor()
+        self.scale_edit_active = False
+        self.scale_edit_baseline = None
+        self.scale_pending_bars = []
+        self.scale_pending_constraints = []
+        self.scale_selected_point = None
+        self.scale_selected_lines = []
+        self.scale_text_user_dirty = False
+        self.close_scale_angle_editor()
+        if hasattr(self, "point_scale_edit"):
+            self.point_scale_edit.setReadOnly(True)
+            self.set_scale_field_text(self.current_committed_scale_calibration())
+        if hasattr(self, "apply_point_scale_btn"):
+            self.apply_point_scale_btn.blockSignals(True)
+            self.apply_point_scale_btn.setChecked(False)
+            self.apply_point_scale_btn.setText("Changes")
+            self.apply_point_scale_btn.blockSignals(False)
+        if hasattr(self, "add_scale_bar_btn"):
+            self.add_scale_bar_btn.setEnabled(False)
+        self.refresh_scale_bar_overlay()
+        self.update_scale_status_labels()
+
+    def cancel_scale_edit(self) -> None:
+        if not self.scale_edit_active:
+            return
+        self.finish_scale_edit_ui()
+        self.statusBar().showMessage("Scale calibration changes cancelled.", 4000)
+
+    def apply_scale_edit(self) -> bool:
+        if not self.scale_edit_active:
+            return False
+        if self.scale_text_user_dirty:
+            value = safe_float(self.point_scale_edit.text(), math.nan)
+            if not math.isfinite(value) or value <= 0:
+                QMessageBox.warning(
+                    self,
+                    "Invalid scale",
+                    "Scale must be a positive number in pixels per centimetre. "
+                    "A variable Scale range cannot be edited directly; edit its scale bar instead.",
+                )
+                return False
+            if self.scale_pending_bars or self.scale_pending_constraints:
+                answer = QMessageBox.question(
+                    self,
+                    "Replace scale calibration?",
+                    "Setting a single numeric Scale will remove all Scale lines and real-angle constraints. Continue?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    self.set_scale_field_text(self.scale_pending_calibration())
+                    self.scale_text_user_dirty = False
+                    return False
+                self.scale_pending_bars = []
+                self.scale_pending_constraints = []
+                self.scale_selected_point = None
+                self.scale_selected_lines = []
+            calibration: Any = float(value)
+        else:
+            calibration = self.scale_pending_calibration()
+        calibration = normalize_calibration(
+            calibration,
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+        mean = calibration_mean_scale(calibration, math.nan)
+        if calibration is None or not math.isfinite(mean) or mean <= 0:
+            QMessageBox.warning(self, "Invalid scale", "The current Scale calibration does not define a valid positive px/cm scale.")
+            return False
+        new_payload = calibration_to_json_value(calibration, mean)
+        old_payload = calibration_to_json_value(
+            self.scale_edit_baseline,
+            getattr(self.session, "scale_px_per_cm", math.nan),
+        )
+        if compact_scale_json(new_payload) == compact_scale_json(old_payload):
+            self.finish_scale_edit_ui()
+            self.statusBar().showMessage("Scale calibration unchanged.", 3000)
+            return True
+        command = EditCommand(
+            "set_scale_calibration",
+            {
+                "scale_calibration": new_payload,
+                "scale_px_per_cm": round(float(mean), 12),
+                "scale_type": calibration_type(new_payload),
+                "display": calibration_display_text(new_payload),
+            },
+            note="Scale calibration",
+        )
+        applied = self.confirm_and_apply(
+            command,
+            confirm=False,
+            preview_override=f"Scale calibration: {calibration_display_text(new_payload)} px/cm.",
+        )
+        if applied:
+            self.finish_scale_edit_ui()
+        return bool(applied)
+
+    def next_scale_line_id(self) -> str:
+        used = {str(line.get("id", "")) for line in self.scale_pending_bars}
+        index = 1
+        while f"L{index}" in used:
+            index += 1
+        return f"L{index}"
+
+    @staticmethod
+    def scale_length_map(line: dict[str, Any]) -> dict[int, float]:
+        result: dict[int, float] = {}
+        points = list(line.get("points", []) or [])
+        raw = line.get("lengths_cm", []) or []
+        # Accept legacy dense lists during migration.
+        if raw and not any(isinstance(item, dict) for item in raw):
+            for idx, value in enumerate(raw[: max(0, len(points) - 1)]):
+                cm = safe_float(value, math.nan)
+                if math.isfinite(cm) and cm > 0:
+                    result[idx] = float(cm)
+            return result
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            idx = safe_int(item.get("segment"), None)
+            cm = safe_float(item.get("cm"), math.nan)
+            if idx is not None and 0 <= idx < len(points) - 1 and math.isfinite(cm) and cm > 0:
+                result[int(idx)] = float(cm)
+        return result
+
+    @staticmethod
+    def write_scale_length_map(line: dict[str, Any], values: dict[int, float]) -> None:
+        valid = [
+            {"segment": int(idx), "cm": float(cm)}
+            for idx, cm in sorted(values.items())
+            if math.isfinite(float(cm)) and float(cm) > 0
+        ]
+        if valid:
+            line["lengths_cm"] = valid
+        else:
+            line.pop("lengths_cm", None)
+        line.pop("segments_cm", None)
+        line.pop("fit", None)
+
+    def add_scale_bar(self) -> None:
+        if not self.scale_edit_active:
+            return
+        if not self.scale_pending_bars:
+            self.scale_pending_space = self.current_scale_storage_space()
+        if self.scale_pending_space == "camera_canvas":
+            geometry = self.camera_canvas_geometry()
+            width = float(geometry.get("width", self.session.width or 1)) if geometry else float(self.session.width or 1)
+            height = float(geometry.get("height", self.session.height or 1)) if geometry else float(self.session.height or 1)
+        else:
+            width = float(self.session.width or 1)
+            height = float(self.session.height or 1)
+        cx = width / 2.0
+        top = height / 4.0
+        bottom = top + height / 2.0
+        # New calibration lines intentionally have no default real length.
+        self.scale_pending_bars.append(
+            {"id": self.next_scale_line_id(), "points": [[cx, top], [cx, bottom]]}
+        )
+        self.scale_selected_point = None
+        self.scale_selected_lines = []
+        self.scale_text_user_dirty = False
+        self.set_scale_field_text(self.scale_pending_calibration())
+        self.update_scale_status_labels()
+        self.refresh_scale_bar_overlay()
+
+    def scale_line_point_fractions(self, bar_index: int) -> list[float]:
+        """Return endpoint-chord fractions for every point on one straight line."""
+        if not (0 <= int(bar_index) < len(self.scale_pending_bars)):
+            return []
+        pts = np.asarray(self.scale_pending_bars[int(bar_index)].get("points", []), dtype=float)
+        if pts.ndim != 2 or len(pts) < 2:
+            return []
+        a, b = pts[0], pts[-1]
+        d = b - a
+        denom = float(np.dot(d, d))
+        if denom <= 1e-12:
+            return [0.0 if i == 0 else 1.0 if i == len(pts)-1 else i/max(1,len(pts)-1) for i in range(len(pts))]
+        result = [float(np.dot(p-a, d)/denom) for p in pts]
+        result[0], result[-1] = 0.0, 1.0
+        return result
+
+    def scale_reline_middle_points(self, bar_index: int, fractions: list[float] | None = None) -> None:
+        """Keep all middle points exactly on the endpoint-defined straight line."""
+        if not (0 <= int(bar_index) < len(self.scale_pending_bars)):
+            return
+        line = self.scale_pending_bars[int(bar_index)]
+        points = [list(map(float, p[:2])) for p in list(line.get("points", []) or []) if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if len(points) < 2:
+            return
+        a = np.asarray(points[0], dtype=float); b = np.asarray(points[-1], dtype=float)
+        d = b-a; denom=float(np.dot(d,d))
+        if denom <= 1e-12:
+            return
+        if fractions is None or len(fractions) != len(points):
+            fractions = [float(np.dot(np.asarray(p)-a,d)/denom) for p in points]
+            fractions[0], fractions[-1] = 0.0, 1.0
+        eps = min(1e-5, 0.1/max(2,len(points)))
+        ts=list(map(float,fractions)); ts[0],ts[-1]=0.0,1.0
+        for i in range(1,len(ts)-1):
+            lo=ts[i-1]+eps; hi=1.0-eps*(len(ts)-1-i)
+            ts[i]=min(max(ts[i],lo),hi)
+        for i in range(len(ts)-2,0,-1):
+            lo=eps*i; hi=ts[i+1]-eps
+            ts[i]=min(max(ts[i],lo),hi)
+        line["points"] = [[float((a+t*d)[0]), float((a+t*d)[1])] for t in ts]
+        line.pop("fit", None)
+
+    def scale_project_middle_point(self, bar_index: int, point_index: int, x: float, y: float) -> tuple[float, float] | None:
+        """Project one middle point onto its ruler and keep point order."""
+        if not (0 <= int(bar_index) < len(self.scale_pending_bars)):
+            return None
+        points = [list(map(float,p[:2])) for p in self.scale_pending_bars[int(bar_index)].get("points", [])]
+        if not (0 < int(point_index) < len(points)-1):
+            return float(x), float(y)
+        a=np.asarray(points[0],float); b=np.asarray(points[-1],float); d=b-a
+        denom=float(np.dot(d,d))
+        if denom <= 1e-12:
+            return None
+        target=np.asarray([float(x),float(y)],float)
+        t=float(np.dot(target-a,d)/denom)
+        # Clamp between adjacent points so middle points cannot cross.
+        def frac(p): return float(np.dot(np.asarray(p,float)-a,d)/denom)
+        prev_t=frac(points[point_index-1]); next_t=frac(points[point_index+1])
+        margin=max(1e-6, 0.25/math.sqrt(denom))  # roughly 0.25 image pixel
+        lo=min(prev_t,next_t)+margin; hi=max(prev_t,next_t)-margin
+        if hi < lo:
+            t=0.5*(prev_t+next_t)
+        else:
+            t=min(max(t,lo),hi)
+        q=a+t*d
+        return float(q[0]),float(q[1])
+
+    def move_scale_point_to(self, bar_index: int, point_index: int, x: float, y: float, *, interactive: bool = False) -> bool:
+        """Move an endpoint freely or a middle point along the straight ruler."""
+        if not self.scale_edit_active or not (0 <= int(bar_index) < len(self.scale_pending_bars)):
+            return False
+        line=self.scale_pending_bars[int(bar_index)]
+        points=[list(map(float,p[:2])) for p in list(line.get("points",[]) or [])]
+        if not (0 <= int(point_index) < len(points)):
+            return False
+        if 0 < int(point_index) < len(points)-1:
+            q=self.scale_project_middle_point(int(bar_index),int(point_index),float(x),float(y))
+            if q is None:
+                return False
+            points[int(point_index)] = [float(q[0]),float(q[1])]
+            line["points"] = points
+        else:
+            fractions=self.scale_line_point_fractions(int(bar_index))
+            points[int(point_index)] = [float(x),float(y)]
+            line["points"] = points
+            self.scale_reline_middle_points(int(bar_index), fractions)
+        line.pop("fit",None)
+        self.scale_text_user_dirty=False
+        if interactive:
+            self.refresh_scale_bar_overlay(interactive=True)
+            self._scale_drag_preview_timer.start()
+            self._scale_drag_finalize_timer.start()
+        else:
+            calibration = self.scale_pending_calibration()
+            self.set_scale_field_text(calibration)
+            self.refresh_scale_bar_overlay()
+        return True
+
+    def begin_scale_point_drag(self, bar_index: int, point_index: int, source_x: float, source_y: float) -> None:
+        if not self.scale_edit_active:
+            return
+        key=(int(bar_index),int(point_index))
+        self._scale_drag_was_selected = self.scale_selected_point == key
+        self._scale_drag_moved = False
+        self._scale_drag_start_source = (float(source_x),float(source_y))
+        self._scale_drag_active = True
+        self.scale_selected_point = key
+        self.scale_selected_lines = []
+        self.close_scale_angle_editor()
+        self.refresh_scale_bar_overlay()
+
+    def move_scale_point_drag(self, bar_index: int, point_index: int, source_x: float, source_y: float) -> None:
+        if not self.scale_edit_active:
+            return
+        start=getattr(self,"_scale_drag_start_source",(float(source_x),float(source_y)))
+        if math.hypot(float(source_x)-float(start[0]),float(source_y)-float(start[1])) > 0.15:
+            self._scale_drag_moved=True
+        canonical=self.scale_space_point_from_source(float(source_x),float(source_y),space=self.scale_pending_space,frame_id=int(self.current_frame))
+        if canonical is None:
+            return
+        self.move_scale_point_to(
+            int(bar_index), int(point_index), float(canonical[0]), float(canonical[1]), interactive=True
+        )
+
+    def finish_scale_point_drag(self, bar_index: int, point_index: int, source_x: float, source_y: float) -> None:
+        if not self.scale_edit_active:
+            return
+        key=(int(bar_index),int(point_index))
+        moved=bool(getattr(self,"_scale_drag_moved",False))
+        was_selected=bool(getattr(self,"_scale_drag_was_selected",False))
+        if moved:
+            canonical=self.scale_space_point_from_source(float(source_x),float(source_y),space=self.scale_pending_space,frame_id=int(self.current_frame))
+            if canonical is not None:
+                self.move_scale_point_to(
+                    key[0], key[1], float(canonical[0]), float(canonical[1]), interactive=True
+                )
+        self._scale_drag_active = False
+        self._scale_drag_preview_timer.stop()
+        self._scale_drag_finalize_timer.stop()
+        if moved:
+            # Dropping a middle point near either adjacent point is equivalent
+            # to deleting that middle control point.
+            if 0 <= key[0] < len(self.scale_pending_bars):
+                points=list(self.scale_pending_bars[key[0]].get("points",[]) or [])
+                if 0 < key[1] < len(points)-1:
+                    p=np.asarray(points[key[1]],float)
+                    threshold=10.0/max(0.05,float(self.canvas.display_scale()))
+                    if min(float(np.linalg.norm(p-np.asarray(points[key[1]-1],float))),float(np.linalg.norm(p-np.asarray(points[key[1]+1],float)))) <= threshold:
+                        self.scale_selected_point=key
+                        self.scale_delete_selected_point()
+                        return
+        elif was_selected:
+            self.scale_selected_point=None
+            self.refresh_scale_bar_overlay()
+            return
+        self.scale_selected_point=key if 0 <= key[0] < len(self.scale_pending_bars) else None
+        calibration = self.scale_pending_calibration()
+        self.set_scale_field_text(calibration)
+        self.refresh_scale_bar_overlay()
+
+    def nudge_selected_scale_point(self, dx: int, dy: int) -> bool:
+        if not self.scale_edit_active or self.scale_selected_point is None:
+            return False
+        bi,pi=self.scale_selected_point
+        if not (0 <= bi < len(self.scale_pending_bars)):
+            return False
+        pts=list(self.scale_pending_bars[bi].get("points",[]) or [])
+        if not (0 <= pi < len(pts)):
+            return False
+        p=np.asarray(pts[pi],float)
+        if 0 < pi < len(pts)-1:
+            a=np.asarray(pts[0],float); b=np.asarray(pts[-1],float); u=b-a
+            n=float(np.linalg.norm(u))
+            if n <= 1e-12:
+                return False
+            u=u/n
+            key_vec=np.asarray([float(dx),float(dy)],float)
+            dot=float(np.dot(key_vec,u))
+            if abs(dot) < 1e-9:
+                # Arrow nearly perpendicular to the line: use the line
+                # direction that has the largest component along that key.
+                dot=float(u[0] if dx else u[1] if dy else 0.0)
+            if abs(dot) < 1e-9:
+                return True
+            target=p+u*(1.0 if dot>0 else -1.0)
+        else:
+            target=p+np.asarray([float(dx),float(dy)],float)
+        return self.move_scale_point_to(int(bi),int(pi),float(target[0]),float(target[1]))
+
+    @staticmethod
+    def scale_point_segment_projection(
+        point: tuple[float, float],
+        left: tuple[float, float],
+        right: tuple[float, float],
+    ) -> tuple[float, float, float, float]:
+        px, py = float(point[0]), float(point[1])
+        ax, ay = float(left[0]), float(left[1])
+        bx, by = float(right[0]), float(right[1])
+        dx, dy = bx - ax, by - ay
+        denom = dx * dx + dy * dy
+        if denom <= 1.0e-12:
+            return 0.0, ax, ay, math.hypot(px - ax, py - ay)
+        t = ((px - ax) * dx + (py - ay) * dy) / denom
+        t_clamped = max(0.0, min(1.0, t))
+        qx, qy = ax + t_clamped * dx, ay + t_clamped * dy
+        return float(t_clamped), float(qx), float(qy), float(math.hypot(px - qx, py - qy))
+
+    def scale_hit_test(self, x: float, y: float) -> tuple[str, int, int, float, tuple[float, float]] | None:
+        bars = self.scale_pending_bars if self.scale_edit_active else calibration_bars(self.current_committed_scale_calibration())
+        if not bars:
+            return None
+        threshold = 12.0 / max(0.05, float(self.canvas.display_scale()))
+        best_point: tuple[float, int, int] | None = None
+        for bar_index, bar in enumerate(bars):
+            points = list(bar.get("points", []) or [])
+            for point_index, raw in enumerate(points):
+                if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+                    continue
+                dist = math.hypot(float(x) - float(raw[0]), float(y) - float(raw[1]))
+                if dist <= threshold and (best_point is None or dist < best_point[0]):
+                    best_point = (dist, bar_index, point_index)
+        if best_point is not None:
+            _dist, bi, pi = best_point
+            raw = bars[bi]["points"][pi]
+            return "point", bi, pi, 0.0, (float(raw[0]), float(raw[1]))
+        best_segment: tuple[float, int, int, float, tuple[float, float]] | None = None
+        for bar_index, bar in enumerate(bars):
+            points = list(bar.get("points", []) or [])
+            for segment_index in range(max(0, len(points) - 1)):
+                left = (float(points[segment_index][0]), float(points[segment_index][1]))
+                right = (float(points[segment_index + 1][0]), float(points[segment_index + 1][1]))
+                t, qx, qy, dist = self.scale_point_segment_projection((x, y), left, right)
+                if dist <= threshold and (best_segment is None or dist < best_segment[0]):
+                    best_segment = (dist, bar_index, segment_index, t, (qx, qy))
+        if best_segment is None:
+            return None
+        _dist, bi, si, t, proj = best_segment
+        return "segment", bi, si, t, proj
+
+    def scale_delete_selected_point(self) -> bool:
+        if not self.scale_edit_active or self.scale_selected_point is None:
+            return False
+        bar_index, point_index = self.scale_selected_point
+        if not (0 <= bar_index < len(self.scale_pending_bars)):
+            self.scale_selected_point = None
+            return False
+        line = self.scale_pending_bars[bar_index]
+        points = [list(point) for point in line.get("points", [])]
+        lengths = self.scale_length_map(line)
+        if not (0 <= point_index < len(points)):
+            self.scale_selected_point = None
+            return False
+        if len(points) <= 2:
+            line_id = str(line.get("id", ""))
+            del self.scale_pending_bars[bar_index]
+            self.scale_pending_constraints = [
+                c for c in self.scale_pending_constraints
+                if str(c.get("line_a", "")) != line_id and str(c.get("line_b", "")) != line_id
+            ]
+            self.scale_selected_lines = [i for i in self.scale_selected_lines if i != bar_index]
+            self.scale_selected_lines = [i - 1 if i > bar_index else i for i in self.scale_selected_lines]
+        else:
+            new_lengths: dict[int, float] = {}
+            if point_index == 0:
+                points.pop(0)
+                for idx, cm in lengths.items():
+                    if idx == 0:
+                        continue
+                    new_lengths[idx - 1] = cm
+            elif point_index == len(points) - 1:
+                old_last_seg = len(points) - 2
+                points.pop()
+                for idx, cm in lengths.items():
+                    if idx != old_last_seg:
+                        new_lengths[idx] = cm
+            else:
+                left_idx, right_idx = point_index - 1, point_index
+                left_cm, right_cm = lengths.get(left_idx), lengths.get(right_idx)
+                points.pop(point_index)
+                for idx, cm in lengths.items():
+                    if idx < left_idx:
+                        new_lengths[idx] = cm
+                    elif idx > right_idx:
+                        new_lengths[idx - 1] = cm
+                # A merged segment is known only when both adjacent real
+                # lengths were known; otherwise the new segment remains unknown.
+                if left_cm is not None and right_cm is not None:
+                    new_lengths[left_idx] = float(left_cm + right_cm)
+            line["points"] = points
+            self.write_scale_length_map(line, new_lengths)
+        self.scale_selected_point = None
+        self.scale_text_user_dirty = False
+        self.set_scale_field_text(self.scale_pending_calibration())
+        self.update_scale_status_labels()
+        self.refresh_scale_bar_overlay()
+        return True
+
+    def scale_insert_middle_point(self, bar_index: int, segment_index: int, t: float, point: tuple[float, float]) -> bool:
+        if not self.scale_edit_active or not (0 <= bar_index < len(self.scale_pending_bars)):
+            return False
+        line = self.scale_pending_bars[bar_index]
+        points = [list(value) for value in line.get("points", [])]
+        if not (0 <= segment_index < len(points) - 1):
+            return False
+        lengths = self.scale_length_map(line)
+        fraction = max(0.001, min(0.999, float(t)))
+        points.insert(segment_index + 1, [float(point[0]), float(point[1])])
+        new_lengths: dict[int, float] = {}
+        for idx, cm in lengths.items():
+            if idx < segment_index:
+                new_lengths[idx] = cm
+            elif idx > segment_index:
+                new_lengths[idx + 1] = cm
+        if segment_index in lengths:
+            old_cm = float(lengths[segment_index])
+            new_lengths[segment_index] = old_cm * fraction
+            new_lengths[segment_index + 1] = old_cm * (1.0 - fraction)
+        line["points"] = points
+        self.write_scale_length_map(line, new_lengths)
+        self.scale_selected_point = (bar_index, segment_index + 1)
+        self.scale_text_user_dirty = False
+        self.set_scale_field_text(self.scale_pending_calibration())
+        self.update_scale_status_labels()
+        self.refresh_scale_bar_overlay()
+        return True
+
+    def close_scale_segment_editor(self) -> None:
+        widget = getattr(self, "scale_segment_editor", None)
+        if widget is not None:
+            try:
+                widget.hide()
+                widget.deleteLater()
+            except Exception:
+                pass
+        self.scale_segment_editor = None
+        self.scale_segment_length_edit = None
+        self.scale_segment_editor_target = None
+
+    def open_scale_segment_editor(self, bar_index: int, segment_index: int, source_x: float, source_y: float) -> None:
+        if not self.scale_edit_active or not (0 <= bar_index < len(self.scale_pending_bars)):
+            return
+        line = self.scale_pending_bars[bar_index]
+        points = list(line.get("points", []) or [])
+        if not (0 <= segment_index < len(points) - 1):
+            return
+        lengths = self.scale_length_map(line)
+        self.close_scale_segment_editor()
+        editor = QFrame(self.canvas)
+        editor.setFrameShape(QFrame.Shape.StyledPanel)
+        editor.setStyleSheet("QFrame { background: rgba(245,245,245,235); border: 1px solid #777; } QLineEdit { background: white; color: black; } QPushButton { min-width: 24px; }")
+        layout = QHBoxLayout(editor)
+        layout.setContentsMargins(3, 2, 3, 2)
+        layout.setSpacing(3)
+        line_edit = QLineEdit(editor)
+        set_help(editor, help_message("scale.segment_length"))
+        set_help(line_edit, help_message("scale.segment_length"))
+        line_edit.setValidator(QDoubleValidator(0.000001, 1000000.0, 6, line_edit))
+        if segment_index in lengths:
+            line_edit.setText(f"{float(lengths[segment_index]):g}")
+        else:
+            # For a newly added second/subsequent line, suggest the real length
+            # implied by the calibration already available at this location.
+            # The suggestion is not stored until the user confirms it.
+            p0 = np.asarray(points[segment_index], dtype=float)
+            p1 = np.asarray(points[segment_index + 1], dtype=float)
+            mid = 0.5 * (p0 + p1)
+            pix_len = float(np.linalg.norm(p1 - p0))
+            current_cal = self.scale_pending_calibration()
+            local_scale = calibration_local_scale(current_cal, float(mid[0]), float(mid[1]), math.nan)
+            if math.isfinite(local_scale) and local_scale > 0 and pix_len > 0:
+                line_edit.setText(f"{pix_len / local_scale:.6g}")
+            else:
+                line_edit.setPlaceholderText("cm")
+        line_edit.setFixedWidth(76)
+        confirm = QPushButton("✓", editor)
+        set_help(confirm, help_message("scale.segment_length"))
+        confirm.setFixedWidth(28)
+        layout.addWidget(line_edit)
+        layout.addWidget(confirm)
+        self.scale_segment_editor = editor
+        self.scale_segment_length_edit = line_edit
+        self.scale_segment_editor_target = (int(bar_index), int(segment_index))
+        widget_pos = self.canvas.video_to_widget_float(float(source_x), float(source_y))
+        editor.adjustSize()
+        x = max(0, min(self.canvas.width() - editor.width(), int(round(widget_pos.x())) + 8))
+        y = max(0, min(self.canvas.height() - editor.height(), int(round(widget_pos.y())) + 8))
+        editor.move(x, y)
+        confirm.clicked.connect(self.commit_scale_segment_editor)
+        line_edit.returnPressed.connect(self.commit_scale_segment_editor)
+        editor.show()
+        line_edit.setFocus()
+        if line_edit.text():
+            line_edit.selectAll()
+
+    def commit_scale_segment_editor(self) -> None:
+        target = self.scale_segment_editor_target
+        line_edit = self.scale_segment_length_edit
+        if target is None or line_edit is None:
+            self.close_scale_segment_editor()
+            return
+        bar_index, segment_index = target
+        text = line_edit.text().strip()
+        if not (0 <= bar_index < len(self.scale_pending_bars)):
+            self.close_scale_segment_editor()
+            return
+        line = self.scale_pending_bars[bar_index]
+        lengths = self.scale_length_map(line)
+        if not text:
+            lengths.pop(int(segment_index), None)
+        else:
+            value = safe_float(text, math.nan)
+            if not math.isfinite(value) or value <= 0:
+                QMessageBox.warning(self, "Invalid length", "Scale-bar segment length must be a positive value in centimetres, or blank to clear it.")
+                return
+            lengths[int(segment_index)] = float(value)
+        self.write_scale_length_map(line, lengths)
+        self.close_scale_segment_editor()
+        self.scale_text_user_dirty = False
+        self.set_scale_field_text(self.scale_pending_calibration())
+        self.update_scale_status_labels()
+        self.refresh_scale_bar_overlay()
+
+    def close_scale_angle_editor(self) -> None:
+        widget = getattr(self, "scale_angle_editor", None)
+        if widget is not None:
+            try:
+                widget.hide()
+                widget.deleteLater()
+            except Exception:
+                pass
+        self.scale_angle_editor = None
+        self.scale_angle_edit = None
+        self.scale_angle_editor_pair = None
+
+    def scale_line_direction_pair(self, line_index: int, direction: int) -> tuple[np.ndarray, np.ndarray] | None:
+        if not (0 <= line_index < len(self.scale_pending_bars)):
+            return None
+        points = np.asarray(self.scale_pending_bars[line_index].get("points", []), dtype=float)
+        if points.ndim != 2 or len(points) < 2:
+            return None
+        a = points[0] if int(direction) >= 0 else points[-1]
+        b = points[-1] if int(direction) >= 0 else points[0]
+        vec = b - a
+        norm = float(np.linalg.norm(vec))
+        if norm <= 1.0e-9:
+            return None
+        return a, vec / norm
+
+    def scale_pair_existing_constraint(self, first: int, second: int) -> tuple[int, dict[str, Any]] | None:
+        if not (0 <= first < len(self.scale_pending_bars) and 0 <= second < len(self.scale_pending_bars)):
+            return None
+        id_a = str(self.scale_pending_bars[first].get("id", ""))
+        id_b = str(self.scale_pending_bars[second].get("id", ""))
+        for idx, con in enumerate(self.scale_pending_constraints):
+            ca, cb = str(con.get("line_a", "")), str(con.get("line_b", ""))
+            if {ca, cb} == {id_a, id_b} and str(con.get("type", "")) == "angle":
+                if ca == id_a:
+                    return idx, dict(con)
+                swapped = dict(con)
+                swapped["line_a"], swapped["line_b"] = swapped.get("line_b"), swapped.get("line_a")
+                swapped["dir_a"], swapped["dir_b"] = swapped.get("dir_b"), swapped.get("dir_a")
+                return idx, swapped
+        return None
+
+    def scale_image_angle_deg(self, first: int, second: int, branch: int) -> float:
+        pair_a = self.scale_line_direction_pair(first, 1)
+        pair_b = self.scale_line_direction_pair(second, 1 if int(branch) == 0 else -1)
+        if pair_a is None or pair_b is None:
+            return math.nan
+        ua, ub = pair_a[1], pair_b[1]
+        return math.degrees(math.acos(float(np.clip(np.dot(ua, ub), -1.0, 1.0))))
+
+    def open_scale_angle_editor(self, first: int, second: int) -> None:
+        if not self.scale_edit_active:
+            return
+        if not (0 <= first < len(self.scale_pending_bars) and 0 <= second < len(self.scale_pending_bars)) or first == second:
+            return
+        self.close_scale_angle_editor()
+        existing = self.scale_pair_existing_constraint(first, second)
+        current_text = ""
+        if existing is not None:
+            _idx, con = existing
+            self.scale_angle_branch = 0 if int(con.get("dir_b", 1)) >= 0 else 1
+            current_text = f"{float(con.get('deg', 0.0)):g}"
+        else:
+            self.scale_angle_branch = 0
+        editor = QFrame(self.canvas)
+        editor.setFrameShape(QFrame.Shape.StyledPanel)
+        editor.setStyleSheet("QFrame { background: rgba(245,245,245,238); border: 1px solid #777; } QLineEdit { background: white; color: black; } QPushButton { min-width: 24px; }")
+        layout = QHBoxLayout(editor)
+        layout.setContentsMargins(4, 2, 4, 2)
+        layout.setSpacing(4)
+        image_label = QLabel(editor)
+        real_label = QLabel("Real:", editor)
+        set_help(real_label, help_message("scale.real_angle"))
+        angle_edit = QLineEdit(editor)
+        set_help(angle_edit, help_message("scale.real_angle"))
+        angle_edit.setValidator(QDoubleValidator(0.0001, 179.9999, 6, angle_edit))
+        angle_edit.setFixedWidth(70)
+        angle_edit.setText(current_text)
+        branch_btn = QPushButton("↔", editor)
+        set_help(branch_btn, help_message("scale.angle_branch"))
+        branch_btn.setFixedWidth(30)
+        confirm = QPushButton("✓", editor)
+        confirm.setFixedWidth(28)
+        layout.addWidget(image_label)
+        layout.addWidget(real_label)
+        layout.addWidget(angle_edit)
+        layout.addWidget(QLabel("°", editor))
+        layout.addWidget(branch_btn)
+        layout.addWidget(confirm)
+        self.scale_angle_editor = editor
+        self.scale_angle_edit = angle_edit
+        self.scale_angle_editor_pair = (int(first), int(second))
+
+        def refresh_image_label() -> None:
+            value = self.scale_image_angle_deg(first, second, self.scale_angle_branch)
+            image_label.setText(f"Image: {value:.2f}°" if math.isfinite(value) else "Image: —")
+            self.refresh_scale_bar_overlay()
+
+        def toggle_branch() -> None:
+            self.scale_angle_branch = 1 - int(self.scale_angle_branch)
+            refresh_image_label()
+
+        branch_btn.clicked.connect(toggle_branch)
+        confirm.clicked.connect(self.commit_scale_angle_editor)
+        angle_edit.returnPressed.connect(self.commit_scale_angle_editor)
+        refresh_image_label()
+        editor.adjustSize()
+        # Keep editor visible even when the mathematical line intersection lies
+        # outside the viewport.  The on-canvas bridge arc identifies the pair.
+        x = max(4, int((self.canvas.width() - editor.width()) / 2))
+        y = max(4, min(self.canvas.height() - editor.height() - 4, 12))
+        editor.move(x, y)
+        editor.show()
+        angle_edit.setFocus()
+        if current_text:
+            angle_edit.selectAll()
+
+    def commit_scale_angle_editor(self) -> None:
+        pair = self.scale_angle_editor_pair
+        edit = self.scale_angle_edit
+        if pair is None or edit is None:
+            self.close_scale_angle_editor()
+            return
+        first, second = pair
+        if not (0 <= first < len(self.scale_pending_bars) and 0 <= second < len(self.scale_pending_bars)):
+            self.close_scale_angle_editor()
+            return
+        existing = self.scale_pair_existing_constraint(first, second)
+        text = edit.text().strip()
+        if not text:
+            if existing is not None:
+                idx, _ = existing
+                if 0 <= idx < len(self.scale_pending_constraints):
+                    self.scale_pending_constraints.pop(idx)
+        else:
+            deg = safe_float(text, math.nan)
+            if not math.isfinite(deg) or not (0.0 < deg < 180.0):
+                QMessageBox.warning(self, "Invalid angle", "Real angle must be between 0 and 180 degrees, or blank to clear the constraint.")
+                return
+            con = {
+                "type": "angle",
+                "line_a": str(self.scale_pending_bars[first].get("id", f"L{first+1}")),
+                "dir_a": 1,
+                "line_b": str(self.scale_pending_bars[second].get("id", f"L{second+1}")),
+                "dir_b": 1 if int(self.scale_angle_branch) == 0 else -1,
+                "deg": float(deg),
+            }
+            if existing is None:
+                self.scale_pending_constraints.append(con)
+            else:
+                idx, _ = existing
+                self.scale_pending_constraints[idx] = con
+        self.close_scale_angle_editor()
+        self.scale_text_user_dirty = False
+        self.set_scale_field_text(self.scale_pending_calibration())
+        self.update_scale_status_labels()
+        self.refresh_scale_bar_overlay()
+
+    def scale_select_line(self, line_index: int) -> None:
+        if not (0 <= line_index < len(self.scale_pending_bars)):
+            return
+        if line_index in self.scale_selected_lines:
+            self.scale_selected_lines.remove(line_index)
+            self.close_scale_angle_editor()
+        else:
+            if len(self.scale_selected_lines) >= 2:
+                self.scale_selected_lines.pop(0)
+            self.scale_selected_lines.append(line_index)
+        self.scale_selected_point = None
+        if len(self.scale_selected_lines) == 2:
+            self.open_scale_angle_editor(self.scale_selected_lines[0], self.scale_selected_lines[1])
+        self.refresh_scale_bar_overlay()
+
+    @staticmethod
+    def scale_line_intersection(a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray) -> np.ndarray | None:
+        da, db = a1 - a0, b1 - b0
+        cross = float(da[0] * db[1] - da[1] * db[0])
+        if abs(cross) <= 1.0e-10:
+            return None
+        d = b0 - a0
+        t = float((d[0] * db[1] - d[1] * db[0]) / cross)
+        return a0 + t * da
+
+    def build_scale_angle_overlay(self, first: int, second: int, constraint: dict[str, Any] | None, *, editing: bool = False) -> dict[str, Any] | None:
+        if not (0 <= first < len(self.scale_pending_bars) and 0 <= second < len(self.scale_pending_bars)):
+            return None
+        line_a, line_b = self.scale_pending_bars[first], self.scale_pending_bars[second]
+        pa = np.asarray(line_a.get("points", []), dtype=float); pb = np.asarray(line_b.get("points", []), dtype=float)
+        if pa.ndim != 2 or pb.ndim != 2 or len(pa) < 2 or len(pb) < 2:
+            return None
+        display_a = [self.scale_space_point_to_display(float(x), float(y), space=self.scale_pending_space, frame_id=int(self.current_frame)) for x, y in (pa[0], pa[-1])]
+        display_b = [self.scale_space_point_to_display(float(x), float(y), space=self.scale_pending_space, frame_id=int(self.current_frame)) for x, y in (pb[0], pb[-1])]
+        if any(v is None for v in display_a + display_b):
+            return None
+        a0, a1 = np.asarray(display_a[0], float), np.asarray(display_a[1], float)
+        b0, b1 = np.asarray(display_b[0], float), np.asarray(display_b[1], float)
+        branch = self.scale_angle_branch if editing else (0 if constraint is None or int(constraint.get("dir_b", 1)) >= 0 else 1)
+        da = a1 - a0; db = b1 - b0
+        if np.linalg.norm(da) <= 1e-9 or np.linalg.norm(db) <= 1e-9:
+            return None
+        da = da / np.linalg.norm(da)
+        db = db / np.linalg.norm(db) * (1.0 if branch == 0 else -1.0)
+        intersection = self.scale_line_intersection(a0, a1, b0, b1)
+        width = float(self.session.width or 1); height = float(self.session.height or 1)
+        curve: list[list[float]] = []
+        label_point: np.ndarray
+        if intersection is not None and -2*width <= intersection[0] <= 3*width and -2*height <= intersection[1] <= 3*height:
+            # Circular arc around the true infinite-line intersection.  Radius
+            # is large enough to pull an off-screen intersection arc into view
+            # when practicable, then clipped naturally by the canvas painter.
+            mid_visible = (np.clip(intersection[0], 0, width), np.clip(intersection[1], 0, height))
+            r = max(24.0, min(math.hypot(width, height) * 0.45, math.hypot(mid_visible[0]-intersection[0], mid_visible[1]-intersection[1]) + 48.0))
+            theta0 = math.atan2(da[1], da[0]); theta1 = math.atan2(db[1], db[0])
+            delta = (theta1 - theta0) % (2*math.pi)
+            if delta > math.pi:
+                delta -= 2*math.pi
+            ts = np.linspace(theta0, theta0 + delta, 33)
+            pts = np.column_stack([intersection[0] + r*np.cos(ts), intersection[1] + r*np.sin(ts)])
+            curve = pts.tolist(); label_point = pts[len(pts)//2]
+        else:
+            # Very remote or parallel intersection: display-only quadratic
+            # bridge between the visible lines.  It identifies the constrained
+            # pair but never participates in the angle mathematics.
+            p0 = (a0+a1)/2; p2 = (b0+b1)/2; mid=(p0+p2)/2
+            sep=p2-p0; n=np.array([-sep[1],sep[0]],float); nn=float(np.linalg.norm(n)); n=n/nn if nn>1e-9 else np.array([0.0,-1.0])
+            control = mid + n * min(80.0, max(24.0, float(np.linalg.norm(sep))*0.18))
+            pts=[]
+            for t in np.linspace(0,1,33):
+                q=(1-t)*(1-t)*p0+2*(1-t)*t*control+t*t*p2; pts.append(q.tolist())
+            curve=pts; label_point=np.asarray(pts[len(pts)//2],float)
+        if constraint is not None:
+            label=f"{float(constraint.get('deg',0.0)):g}°"
+        elif editing and self.scale_angle_edit is not None and self.scale_angle_edit.text().strip():
+            label=f"{self.scale_angle_edit.text().strip()}°"
+        else:
+            label="?°" if editing else ""
+        return {"curve":curve,"label_point":label_point.tolist(),"label":label,"pair":[first,second]}
+
+    def scale_angle_label_hit(self, x: float, y: float) -> tuple[int, int] | None:
+        threshold = 18.0 / max(0.05, float(self.canvas.display_scale()))
+        for item in self.scale_angle_display_overlays:
+            p = item.get("label_point")
+            pair = item.get("pair")
+            if isinstance(p, (list, tuple)) and len(p) >= 2 and isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                if math.hypot(float(x)-float(p[0]), float(y)-float(p[1])) <= threshold:
+                    return int(pair[0]), int(pair[1])
+        return None
+
+    def handle_scale_left_click(self, x: float, y: float, *, ctrl: bool = False) -> bool:
+        if not self.scale_edit_active or not self.scale_calibration_page_visible():
+            return False
+        if self.scale_segment_editor is not None:
+            self.close_scale_segment_editor()
+            return True
+        canonical = self.scale_space_point_from_source(float(x), float(y), space=self.scale_pending_space, frame_id=int(self.current_frame))
+        if canonical is None:
+            return False
+        hit = self.scale_hit_test(*canonical)
+        if ctrl and hit is not None:
+            self.scale_select_line(int(hit[1]))
+            return True
+        angle_pair = self.scale_angle_label_hit(float(x), float(y))
+        if angle_pair is not None:
+            self.scale_selected_lines = [int(angle_pair[0]), int(angle_pair[1])]
+            self.open_scale_angle_editor(*angle_pair)
+            return True
+        if hit is not None and hit[0] == "point":
+            _kind, bi, pi, _t, _point = hit
+            key = (int(bi), int(pi))
+            self.scale_selected_point = None if self.scale_selected_point == key else key
+            self.refresh_scale_bar_overlay()
+            return True
+        if self.scale_selected_point is not None:
+            bi, pi = self.scale_selected_point
+            if self.move_scale_point_to(int(bi), int(pi), float(canonical[0]), float(canonical[1])):
+                return True
+        if hit is not None and hit[0] == "segment":
+            _kind, bi, si, _t, proj = hit
+            display_proj = self.scale_space_point_to_display(*proj, space=self.scale_pending_space, frame_id=int(self.current_frame))
+            if display_proj is not None:
+                self.open_scale_segment_editor(int(bi), int(si), float(display_proj[0]), float(display_proj[1]))
+            return True
+        if self.scale_selected_lines:
+            self.scale_selected_lines = []
+            self.close_scale_angle_editor()
+            self.refresh_scale_bar_overlay()
+            return True
+        return False
+
+    def handle_canvas_right_click(self, x: int, y: int, ctrl: bool, shift: bool) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return
+        if self.scale_edit_active and self.scale_calibration_page_visible():
+            if self.scale_segment_editor is not None:
+                self.close_scale_segment_editor()
+                return
+            canonical = self.scale_space_point_from_source(float(x), float(y), space=self.scale_pending_space, frame_id=int(self.current_frame))
+            if canonical is not None:
+                hit = self.scale_hit_test(*canonical)
+                if hit is not None and hit[0] == "point":
+                    _kind, bi, pi, _t, _point = hit
+                    key = (int(bi), int(pi))
+                    if self.scale_selected_point == key:
+                        self.scale_delete_selected_point()
+                    else:
+                        self.scale_selected_point = key
+                        self.refresh_scale_bar_overlay()
+                    return
+                if hit is not None and hit[0] == "segment":
+                    _kind, bi, si, t, proj = hit
+                    self.scale_insert_middle_point(int(bi), int(si), float(t), proj)
+                    return
+        self.handle_canvas_confirm_requested()
+
+    def metric_grid_origin_in_scale_space(self, calibration: Any) -> tuple[float, float]:
+        """Return the requested Metric-grid node origin in calibration pixel space."""
+        space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
+        ox = self.axis_origin_x_px
+        oy = self.axis_origin_y_px
+        hx = safe_float(getattr(self.session, "working_hive_x_px", math.nan), math.nan)
+        hy = safe_float(getattr(self.session, "working_hive_y_px", math.nan), math.nan)
+        if ox is None or oy is None:
+            if math.isfinite(hx) and math.isfinite(hy):
+                ox, oy = float(hx), float(hy)
+            else:
+                return 0.0, 0.0
+        x, y = float(ox), float(oy)
+
+        # Hive/Axis coordinates follow the currently displayed camera canvas
+        # when expanded-camera mode is active.  Convert only when their stored
+        # space and the Scale calibration space differ.
+        origin_is_canvas = bool(self.camera_hive_uses_canvas_coordinates())
+        if space == "source" and origin_is_canvas:
+            mapped = self.camera_canvas_point_to_source(x, y, int(self.current_frame))
+            if mapped is not None:
+                return float(mapped[0]), float(mapped[1])
+        elif space == "camera_canvas" and not origin_is_canvas and self.camera_expanded_canvas_enabled():
+            mapped = self.source_point_to_camera_canvas(x, y, int(self.current_frame))
+            if mapped is not None:
+                return float(mapped[0]), float(mapped[1])
+        return x, y
+
+    def refresh_metric_grid_overlay(self, *, preview: bool = False) -> None:
+        """Rebuild the optional metric grid from the authoritative Scale model."""
+        if not hasattr(self, "canvas"):
+            return
+        enabled = bool(hasattr(self, "metric_grid_check") and self.metric_grid_check.isChecked())
+        calibration = (
+            self.scale_interactive_preview_calibration()
+            if preview and self.scale_edit_active
+            else self.scale_pending_calibration()
+            if self.scale_edit_active
+            else self.current_committed_scale_calibration()
+        )
+        mean = calibration_mean_scale(calibration, math.nan)
+        if not enabled or calibration is None or not math.isfinite(mean) or mean <= 0:
+            self.canvas.set_metric_grid_overlay([], visible=False, style={})
+            return
+        space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
+        if space == "camera_canvas":
+            info = self.camera_canvas_geometry()
+            if info is not None:
+                width = float(info.get("width", self.session.width or 1))
+                height = float(info.get("height", self.session.height or 1))
+            else:
+                width = float(self.session.width or 1)
+                height = float(self.session.height or 1)
+        else:
+            width = float(self.session.width or 1)
+            height = float(self.session.height or 1)
+        origin = self.metric_grid_origin_in_scale_space(calibration)
+        grid_cm = max(1.0e-6, float(self.metric_grid_size_spin.value()))
+        payload = calibration_to_json_value(calibration, mean)
+        cache_key = (
+            compact_scale_json(payload) if payload is not None else "",
+            round(width, 6), round(height, 6),
+            round(float(origin[0]), 6), round(float(origin[1]), 6),
+            round(grid_cm, 9),
+            9 if preview else 33,
+        )
+        if cache_key in self._metric_grid_cache:
+            lines = self._metric_grid_cache[cache_key]
+            self._metric_grid_cache.move_to_end(cache_key)
+        else:
+            try:
+                lines = grid_polylines(
+                    calibration,
+                    width,
+                    height,
+                    origin_px=origin,
+                    grid_cm=grid_cm,
+                    samples=9 if preview else 33,
+                )
+            except Exception:
+                lines = []
+            self._metric_grid_cache[cache_key] = lines
+            self._metric_grid_cache.move_to_end(cache_key)
+            while len(self._metric_grid_cache) > 8:
+                self._metric_grid_cache.popitem(last=False)
+        display_lines: list[list[list[float]]] = []
+        for line in lines:
+            mapped_line: list[list[float]] = []
+            for raw in line:
+                if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+                    continue
+                mapped = self.scale_space_point_to_display(
+                    float(raw[0]), float(raw[1]), space=space, frame_id=int(self.current_frame)
+                )
+                if mapped is not None and math.isfinite(mapped[0]) and math.isfinite(mapped[1]):
+                    mapped_line.append([float(mapped[0]), float(mapped[1])])
+            if len(mapped_line) >= 2:
+                display_lines.append(mapped_line)
+        color = self.metric_grid_color if hasattr(self, "metric_grid_color") else QColor(255, 255, 255)
+        style = {
+            "color": (int(color.red()), int(color.green()), int(color.blue())),
+            "alpha": int(self.metric_grid_alpha_spin.value()),
+            "width": float(self.metric_grid_width_spin.value()),
+            "style": self.metric_grid_style_combo.currentText().strip().lower(),
+            "outline_width": float(self.metric_grid_outline_spin.value()),
+        }
+        self.canvas.set_metric_grid_overlay(display_lines, visible=bool(display_lines), style=style)
+
+    def refresh_scale_bar_overlay(self, *, interactive: bool = False) -> None:
+        if not hasattr(self, "canvas"):
+            return
+        visible = self.scale_calibration_page_visible()
+        if not visible:
+            self.close_scale_segment_editor()
+            self.close_scale_angle_editor()
+            self.scale_angle_display_overlays = []
+            self.canvas.scale_bar_edit_enabled = False
+            self.canvas.set_scale_bar_overlay([], visible=False, angles=[])
+            self.refresh_metric_grid_overlay()
+            return
+        if self.scale_edit_active:
+            lines = self.scale_pending_bars if interactive else copy.deepcopy(self.scale_pending_bars)
+            constraints = [] if interactive else copy.deepcopy(self.scale_pending_constraints)
+            space = str(self.scale_pending_space or "source")
+            selected_point = self.scale_selected_point
+            selected_lines = set(int(i) for i in self.scale_selected_lines)
+        else:
+            calibration = self.current_committed_scale_calibration()
+            lines = calibration_lines(calibration)
+            constraints = calibration_constraints(calibration)
+            space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
+            selected_point = None
+            selected_lines = set()
+        overlays: list[dict[str, Any]] = []
+        for line_index, line in enumerate(lines):
+            raw_points = list(line.get("points", []) or [])
+            display_points: list[list[float]] = []
+            for raw in raw_points:
+                if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+                    continue
+                mapped = self.scale_space_point_to_display(float(raw[0]), float(raw[1]), space=space, frame_id=int(self.current_frame))
+                if mapped is not None:
+                    display_points.append([float(mapped[0]), float(mapped[1])])
+            if len(display_points) != len(raw_points) or len(display_points) < 2:
+                continue
+            fitted = None if interactive else fit_bar(line)
+            ticks: list[dict[str, Any]] = []
+            if fitted is not None:
+                local_mean = safe_float(fitted.get("mean_px_per_cm"), math.nan)
+                if math.isfinite(local_mean) and local_mean > 0:
+                    major_step = nice_tick_step_cm(local_mean, self.canvas.display_scale(), target_px=70.0)
+                    minor_step = major_step / 5.0
+                    if minor_step * local_mean * max(self.canvas.display_scale(), 1e-9) < 8.0:
+                        minor_step = major_step / 2.0
+                    length_cm = float(fitted.get("length_cm", 0.0))
+                    if length_cm > 0 and minor_step > 0:
+                        count = int(math.floor(length_cm / minor_step + 1e-9))
+                        for tick_index in range(count + 1):
+                            distance_cm = tick_index * minor_step
+                            if distance_cm > length_cm + 1e-8:
+                                break
+                            point = bar_point_at_cm(fitted, distance_cm)
+                            if point is None:
+                                continue
+                            mapped = self.scale_space_point_to_display(*point, space=space, frame_id=int(self.current_frame))
+                            if mapped is None:
+                                continue
+                            ratio = distance_cm / major_step if major_step > 0 else 0.0
+                            major = abs(ratio - round(ratio)) <= 1e-6
+                            ticks.append({"point":[float(mapped[0]),float(mapped[1])],"major":bool(major),"label":f"{distance_cm:g}" if major else ""})
+                        if not ticks or abs((count * minor_step) - length_cm) > 1e-6:
+                            point = bar_point_at_cm(fitted, length_cm)
+                            if point is not None:
+                                mapped = self.scale_space_point_to_display(*point, space=space, frame_id=int(self.current_frame))
+                                if mapped is not None:
+                                    ticks.append({"point":[float(mapped[0]),float(mapped[1])],"major":True,"label":f"{length_cm:g}"})
+            dimensions: list[dict[str, Any]] = []
+            if not interactive:
+                length_map = self.scale_length_map(line)
+                for seg_index, cm in sorted(length_map.items()):
+                    if not (0 <= int(seg_index) < len(display_points)-1):
+                        continue
+                    dimensions.append({
+                        "p0": [float(display_points[int(seg_index)][0]), float(display_points[int(seg_index)][1])],
+                        "p1": [float(display_points[int(seg_index)+1][0]), float(display_points[int(seg_index)+1][1])],
+                        "label": f"{float(cm):g} cm",
+                    })
+            overlays.append({
+                "points": display_points,
+                "ticks": ticks,
+                "dimensions": dimensions,
+                "selected_point": selected_point[1] if selected_point is not None and selected_point[0] == line_index else None,
+                "selected_line": bool(line_index in selected_lines),
+                "line_id": str(line.get("id", f"L{line_index+1}")),
+            })
+
+        # Build angle overlays from committed/pending constraints.  The helper
+        # operates on pending lines, so temporarily expose the active set when
+        # rendering committed calibration.
+        old_lines = self.scale_pending_bars
+        old_space = self.scale_pending_space
+        self.scale_pending_bars = lines
+        self.scale_pending_space = space
+        angle_overlays: list[dict[str, Any]] = []
+        id_to_index = {str(line.get("id", f"L{i+1}")): i for i, line in enumerate(lines)}
+        for con in constraints:
+            a = id_to_index.get(str(con.get("line_a", "")))
+            b = id_to_index.get(str(con.get("line_b", "")))
+            if a is None or b is None:
+                continue
+            item = self.build_scale_angle_overlay(a, b, con, editing=False)
+            if item is not None:
+                angle_overlays.append(item)
+        if not interactive and self.scale_edit_active and len(self.scale_selected_lines) == 2:
+            a, b = self.scale_selected_lines
+            existing = self.scale_pair_existing_constraint(a, b)
+            con = existing[1] if existing is not None else None
+            item = self.build_scale_angle_overlay(a, b, con, editing=True)
+            if item is not None:
+                # Replace duplicate committed arc for this pair with editing arc.
+                angle_overlays = [x for x in angle_overlays if set(x.get("pair", [])) != {a,b}]
+                angle_overlays.append(item)
+        self.scale_pending_bars = old_lines
+        self.scale_pending_space = old_space
+        self.scale_angle_display_overlays = copy.deepcopy(angle_overlays)
+        self.canvas.scale_bar_edit_enabled = bool(self.scale_edit_active and visible)
+        self.canvas.set_scale_bar_overlay(overlays, visible=visible, angles=angle_overlays)
+        if interactive:
+            return
+        self.refresh_metric_grid_overlay()
+        self.update_scale_status_labels()

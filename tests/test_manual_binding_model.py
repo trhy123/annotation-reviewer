@@ -5,13 +5,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from manual_binding_model import (
+from matching.manual_binding_model import (
     INTERNAL_BIND_COLUMNS,
     ManualBindingModel,
     decode_ignored_frame_ranges,
     encode_ignored_frame_ranges,
 )
-from reviewer_core import (
+from core.reviewer_core import (
     dataframe_uid_delta,
     EditCommand,
     IndexedAnnotationSession,

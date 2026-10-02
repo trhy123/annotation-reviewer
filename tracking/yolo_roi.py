@@ -2,7 +2,7 @@
 import math
 
 import cv2
-from video_frame_reader import OrdinalVideoCapture
+from media.video_frame_reader import OrdinalVideoCapture
 import numpy as np
 
 

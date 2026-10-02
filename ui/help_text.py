@@ -1,0 +1,864 @@
+"""English control help shared by the assembled pages. Keys are widget attributes."""
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QWidget, QLabel, QLineEdit, QComboBox, QAbstractSpinBox,
+                              QAbstractButton, QCheckBox, QGridLayout, QFormLayout,
+                              QBoxLayout, QStackedWidget)
+
+
+def input_value_tip(widget):
+    """Input tips contain values only; explanations belong to labels."""
+    if isinstance(widget, QComboBox):
+        value = widget.currentText()
+    elif isinstance(widget, QCheckBox):
+        value = 'True' if widget.isChecked() else 'False'
+    else:
+        value = widget.text()
+    QWidget.setToolTip(widget, str(value))
+
+
+def set_help(widget, text):
+    """Bind an explanation without replacing an input's current-value tooltip."""
+    if not isinstance(widget, QWidget):
+        widget.setToolTip(text)
+        return
+    widget.setProperty('helpText', text)
+    widget.setAccessibleDescription(text)
+    if isinstance(widget, (QLineEdit, QComboBox, QAbstractSpinBox)):
+        input_value_tip(widget)
+        if not widget.property('contentTipConnected'):
+            signal = widget.currentTextChanged if isinstance(widget, QComboBox) else widget.textChanged
+            signal.connect(lambda *_args, field=widget: input_value_tip(field))
+            widget.setProperty('contentTipConnected', True)
+        if isinstance(widget, QComboBox):
+            # Unlabelled mode selectors expose their explanation on the popup option labels.
+            for index in range(widget.count()):
+                widget.setItemData(index, text, Qt.ItemDataRole.ToolTipRole)
+    else:
+        widget.setToolTip(text)
+
+
+def bind_label_help(root):
+    """Connect adjacent label/input groups in the existing layouts; never change geometry."""
+    def descriptions(widget):
+        if widget is None:
+            return []
+        if isinstance(widget, (QLineEdit, QComboBox, QAbstractSpinBox)):
+            return [str(widget.property('helpText') or '')]
+        if isinstance(widget, QStackedWidget):
+            return [value for index in range(widget.count())
+                    for value in descriptions(widget.widget(index))]
+        if widget.layout():
+            return [value for index in range(widget.layout().count())
+                    for value in descriptions(widget.layout().itemAt(index).widget())]
+        return []
+
+    def connect_row(items):
+        label = None
+        collected = []
+        def finish():
+            if label is not None and collected:
+                current = str(label.property('helpText') or '')
+                values = list(dict.fromkeys([value for value in [current, *collected] if value]))
+                set_help(label, '\n\n'.join(values))
+        for widget in items:
+            if isinstance(widget, (QLabel, QAbstractButton)):
+                finish()
+                label = widget if isinstance(widget, (QLabel, QCheckBox)) else None
+                collected = []
+            else:
+                collected.extend(descriptions(widget))
+        finish()
+
+    def visit(layout):
+        if isinstance(layout, QGridLayout):
+            rows = {}
+            for index in range(layout.count()):
+                row, col, _, _ = layout.getItemPosition(index)
+                rows.setdefault(row, []).append((col, layout.itemAt(index).widget()))
+            for row in rows.values():
+                connect_row([widget for _, widget in sorted(row, key=lambda item: item[0])])
+        elif isinstance(layout, QFormLayout):
+            for row in range(layout.rowCount()):
+                label = layout.itemAt(row, QFormLayout.ItemRole.LabelRole)
+                field = layout.itemAt(row, QFormLayout.ItemRole.FieldRole)
+                if label and field:
+                    connect_row([label.widget(), field.widget()])
+        elif isinstance(layout, QBoxLayout):
+            connect_row([layout.itemAt(index).widget() for index in range(layout.count())])
+        for index in range(layout.count()):
+            item = layout.itemAt(index)
+            if item.layout():
+                visit(item.layout())
+    for widget in [root, *root.findChildren(QWidget)]:
+        if widget.layout():
+            visit(widget.layout())
+
+WINDOW_HELP = {
+    'seg_first_btn': 'Seek to the first frame of the selected continuous ID segment.',
+    'seg_last_btn': 'Seek to the last frame of the selected continuous ID segment.',
+    'prev_segment_select_btn': 'Select the preceding continuous segment of this ID.',
+    'next_segment_select_btn': 'Select the following continuous segment of this ID.',
+    'next_gap_btn': 'Seek to the next missing interval of the selected ID; inspect both bounding frames before interpolation.',
+    'manual_seg_first_btn': 'Seek to the first frame of the selected manual trajectory segment.',
+    'manual_seg_last_btn': 'Seek to the last frame of the selected manual trajectory segment.',
+    'manual_prev_segment_select_btn': 'Select the previous manual trajectory segment.',
+    'manual_next_segment_select_btn': 'Select the next manual trajectory segment.',
+    'manual_binding_bands_always_check': 'Keep manual binding range bands visible outside the matching page.',
+    'manual_show_matches_check': 'Include matched automatic source rows in the manual trajectory table.',
+    'ids_check': 'Show object ID labels on annotations.',
+    'ids_while_playing_check': 'Show ID labels during playback when IDs are enabled.',
+    'confidence_check': 'Show available detection confidence beside annotations. This is not the Tracking template score.',
+    'confidence_while_playing_check': 'Keep confidence labels visible during playback when confidence display is enabled.',
+    'box_thickness_spin': 'Annotation outline width in display pixels. This does not change stored box geometry.',
+    'box_shape_check': 'Draw annotations as rectangular boxes.',
+    'point_shape_check': 'Draw annotation centers as point markers; stored boxes remain unchanged.',
+    'point_size_spin': 'Diameter of displayed point markers in pixels.',
+    'point_fill_check': 'Fill the inside of point markers.',
+    'point_fill_use_id_check': 'Use each object ID color for point fill instead of the unique fill color.',
+    'point_fill_color_btn': 'Choose the common point fill color used when Fill ID colors is off.',
+    'point_fill_alpha_spin': 'Point fill opacity: 0 is transparent and 255 is opaque.',
+    'id_font_size_spin': 'Size of the displayed ID text.',
+    'id_font_weight_spin': 'ID text weight from thin to bold; larger values are heavier.',
+    'id_outline_width_spin': 'Width of the outline around ID text; 0 disables the outline.',
+    'id_outline_color_btn': 'Choose the outline color around ID text for contrast.',
+    'change_id_color_btn': 'Choose a display color for the selected ID.',
+    'assign_colors_btn': 'Assign display colors to IDs using the current excluded-color settings.',
+    'avoid_colors_check': 'Exclude colors listed below when assigning ID colors.',
+    'avoid_colors_edit': 'Colors to avoid during ID color assignment. Enter hexadecimal colors or RGB triples, separated by semicolons.',
+    'pick_avoid_color_btn': 'Click the video to sample a background color to exclude from ID colors.',
+    'axis_check': 'Display coordinate axes. The axes are a visual reference and do not rewrite annotation coordinates.',
+    'axis_origin_edit': 'Current axis origin in source-image pixels. Use Set to choose it on the video.',
+    'set_axis_origin_btn': 'Click a point on the video to place the displayed axis origin.',
+    'axis_width_spin': 'Width of the displayed axis lines.',
+    'axis_color_btn': 'Choose the axis line color.',
+    'axis_outline_width_spin': 'Outline width around the axis lines.',
+    'axis_alpha_spin': 'Axis opacity: 0 is transparent and 255 is opaque.',
+    'axis_tick_len_spin': 'Length of axis tick marks in display pixels.',
+    'axis_tick_min_spacing_spin': 'Minimum screen spacing between neighboring axis ticks; larger values reduce tick density.',
+    'axis_label_font_spin': 'Font size of axis tick labels.',
+    'axis_label_color_btn': 'Choose the axis tick text color.',
+    'axis_label_outline_spin': 'Outline width around axis tick text.',
+    'metric_grid_check': 'Show a metric grid using the current spatial calibration.',
+    'metric_grid_color_btn': 'Choose the metric grid line color.',
+    'metric_grid_width_spin': 'Width of metric grid lines in display pixels.',
+    'metric_grid_alpha_spin': 'Metric grid opacity from 0 (transparent) to 255 (opaque).',
+    'metric_grid_style_combo': 'Choose solid, dashed, dotted or dash-dot grid lines.',
+    'metric_grid_size_spin': 'Grid cell spacing in centimeters. Requires a valid spatial scale.',
+    'metric_grid_outline_spin': 'Outline width around metric grid lines.',
+    'pick_all_check': 'Include the full available picking range rather than limiting it to the before/after frame counts.',
+    'decoder_backend_combo': 'Choose the frame decoding backend. This is separate from the overlay renderer and model inference device.',
+    'decoder_hwaccel_combo': 'Hardware video decode request. Auto lets the decoder choose an available device; this does not enable GPU template matching.',
+    'decoder_codec_combo': 'Video decoder preference. Auto uses the input codec and available decoder.',
+    'decoder_threads_spin': 'CPU decoding thread count. More threads may not improve small or hardware-decoded streams.',
+    'decoder_ffmpeg_edit': 'Path to the FFmpeg executable used by decoding and export. Relative paths are resolved from the application configuration.',
+    'decoder_ffprobe_edit': 'Path to FFprobe for video metadata and picture timestamp indexing.',
+    'decoder_ffmpeg_browse_btn': 'Select the FFmpeg executable.',
+    'decoder_ffprobe_browse_btn': 'Select the FFprobe executable.',
+    'decoder_seek_combo': 'Choose the decoder seek strategy. Annotation frame identities remain decoded-picture ordinals.',
+    'render_mode_combo': 'Choose the playback surface. mpv_gl renders video through libmpv; annotation overlay settings are selected separately.',
+    'mpv_path_edit': 'Path to the external mpv player executable for the selected playback mode.',
+    'mpv_path_browse_btn': 'Select the mpv executable.',
+    'libmpv_path_edit': 'Path to the libmpv shared library used by mpv_gl playback.',
+    'libmpv_path_browse_btn': 'Select the libmpv shared library.',
+    'overlay_export_backend_combo': 'Choose the annotation renderer for exported video. Auto selects an available backend; export may use a different backend from live playback.',
+    'overlay_gpu_geometry_check': 'Allow the GPU overlay backend to draw box and point geometry.',
+    'overlay_gpu_text_check': 'Allow the GPU overlay backend to use cached text sprites for labels.',
+    'overlay_gpu_trail_check': 'Allow the GPU overlay backend to draw trajectory trails.',
+    'gpu_overlay_check': 'Enable the configured GPU overlay path where supported. Video decoding and model inference are separate settings.',
+    'ui_window_width_spin': 'Saved initial main-window width in pixels. Use Sync to copy the current geometry.',
+    'ui_window_height_spin': 'Saved initial main-window height in pixels. Use Sync to copy the current geometry.',
+    'ui_right_width_spin': 'Saved right-panel width in pixels.',
+    'ui_info_height_spin': 'Saved height of the upper-right information area in pixels.',
+    'default_boutlist_edit': 'Default bout-list CSV opened by the corresponding Open action.',
+    'auto_open_video_check': 'When opening a video, also look for its corresponding annotation CSV.',
+    'selection_arrow_check': 'Show an arrow pointing to the selected annotation.',
+    'selection_arrow_always_check': 'Keep the selection arrow visible instead of limiting it to transient selection feedback.',
+    'recovery_enabled_check': 'Write recovery snapshots of the current session. Recovery snapshots do not replace Save as.',
+    'recovery_dir_edit': 'Folder used for session recovery snapshots.',
+    'recovery_dir_browse_btn': 'Choose the recovery snapshot folder.',
+    'idle_layer_cache_check': 'Build display-layer caches while idle to reduce repeated rendering work.',
+    'overlay_cache_dir_edit': 'Folder for disposable overlay layer caches.',
+    'overlay_cache_dir_browse_btn': 'Choose the overlay cache folder.',
+    'idle_layer_cache_frames_spin': 'Number of nearby frames to prepare in each idle layer cache batch.',
+    'idle_layer_cache_mb_spin': 'Disk cache budget in megabytes. Cached layers are disposable; annotation data is not stored here.',
+    'clear_layer_cache_btn': 'Remove disposable cached display layers; annotation rows are retained.',
+    'default_boutlist_browse_btn': 'Select the default bout-list CSV.',
+    'sync_ui_geometry_btn': 'Copy the current window and panel dimensions into the geometry fields.',
+    'save_display_settings_btn': 'Persist display and interface preferences in settings.ini.',
+    'history_undo_btn': 'Undo the selected History action or the most recent committed operation.',
+    'history_redo_btn': 'Redo an undone History operation.',
+    'id_edit': 'IDs affected by the Edit operation. Separate IDs with commas; All IDs overrides this field.',
+    'all_ids_check': 'Apply supported Edit operations to all IDs rather than the ID field. Review the range before a bulk operation.',
+    'range_edit': 'Inclusive frame ranges, for example 100-150,200-220. All frames overrides this field; position drawing acts on the current frame.',
+    'all_frames_check': 'Use all available frames for supported operations. In Trajectory this selects the whole chosen ID.',
+    'up_btn': 'Move the requested edit position upward by the current adjustment step.',
+    'down_btn': 'Move the requested edit position downward by the current adjustment step.',
+    'left_btn': 'Move the requested edit position left by the current adjustment step.',
+    'right_btn': 'Move the requested edit position right by the current adjustment step.',
+    'x_edit': 'Requested box center X in source-image pixels. Leave blank to preserve an unspecified coordinate.',
+    'y_edit': 'Requested box center Y in source-image pixels. Leave blank to preserve an unspecified coordinate.',
+    'w_edit': 'Requested box width in source-image pixels.',
+    'h_edit': 'Requested box height in source-image pixels.',
+    'clear_xywh_btn': 'Clear the requested position and size fields.',
+    'edit_link_selection_check': 'Link Edit identity and range fields to explicit annotation/table selection.',
+    'change_xy_check': 'Change box center only, preserving the box size.',
+    'change_wh_check': 'Change box dimensions while preserving the center.',
+    'change_xywh_check': 'Change both box center and dimensions.',
+    'change_draw_check': 'Draw a replacement box on the video.',
+    'change_mode_combo': 'Choose which position components to edit: center, dimensions, all components, or a drawn rectangle.',
+    'change_continuous_check': 'Keep position editing active across marks. Pending steps have local Undo; committing creates one History operation. Changing this checkbox exits the current edit mode.',
+    'change_next_frame_check': 'Advance one frame after a successful continuous position edit.',
+    'add_draw_check': 'Create a box by dragging its rectangle on the video.',
+    'delete_btn': 'Delete annotations in the requested ID and inclusive frame scope, subject to the confirmation policy.',
+    'class_btn': 'Apply the selected class to annotations in the current Edit scope.',
+    'choose_range_mode_combo': 'Choose how the selection rectangle tests annotation boxes, such as center inclusion.',
+    'choose_range_add_check': 'Add newly selected IDs to the existing selection instead of replacing it.',
+    'choose_range_over_time_check': 'Test the selection rectangle over the requested frame range to find IDs that pass through this region.',
+    'id_interpolate_between_check': 'Fill eligible missing frames between merged ID segments by interpolation. Inspect endpoints for identity and position continuity.',
+    'id_source_clear_btn': 'Clear the source ID field while retaining the target ID.',
+    'id_pair_select_btn': 'Select the target and source IDs to inspect their ranges and overlap.',
+    'id_pair_clear_btn': 'Clear both target and source ID fields.',
+    'merge_target_edit': 'ID that will remain after the merge.',
+    'merge_source_edit': 'Source IDs to merge into the target ID within the current range.',
+    'merge_btn': 'Merge source IDs into the target ID in the requested scope. This is an identity edit, not Match trajectory fusion.',
+    'split_new_id_edit': 'Destination ID for changing identity. An empty field lets the operation allocate an available ID.',
+    'change_id_btn': 'Change identity over the entire source trajectory rather than only the current interval.',
+    'use_a_btn': 'Store the selected annotation as interpolation endpoint A.',
+    'use_b_btn': 'Store the selected annotation as interpolation endpoint B.',
+    'interpolate_btn': 'Interpolate between the chosen endpoints. Review the preview/confirmation and verify intervening motion; synthesized points are estimates.',
+    'use_swap_a_btn': 'Store the selected annotation as the beginning boundary for the swap interval.',
+    'use_swap_b_btn': 'Store the selected annotation as the ending boundary for the swap interval.',
+    'swap_btn': 'Exchange the two specified IDs over the selected interval.',
+    'point_scale_edit': 'Spatial scale specification. Use a known physical distance to calibrate image pixels.',
+    'add_scale_bar_btn': 'Draw a scale bar between two image points with a known physical separation.',
+    'apply_point_scale_btn': 'Apply the current calibration changes.',
+    'goto_point_check': 'Point buttons navigate to their stored frame or position.',
+    'set_point_check': 'Point buttons assign the current frame or a clicked image location.',
+    'sync_points_from_boutlist_btn': 'Read point and bout metadata from the linked bout-list record.',
+    'sync_points_to_boutlist_btn': 'Write the current point and bout metadata to the linked bout-list record.',
+    'set_start_btn': 'Set or seek to the bout start frame according to the point mode.',
+    'set_end_btn': 'Set or seek to the bout end frame according to the point mode.',
+    'capture_btn': 'Set or seek to the capture frame used for bout timing and manual-track alignment.',
+    'hive_btn': 'Set or show the hive reference point in image coordinates.',
+    'captor_point_btn': 'Set or inspect the captor reference point.',
+    'victim_point_btn': 'Set or inspect the victim reference point.',
+    'review_notes_edit': 'Free-form review notes saved as session metadata.',
+    'info_event_type_combo': 'Type of information event to record; the selected type applies to a new event.',
+    'info_event_start_btn': 'Set the selected information event start to the current frame.',
+    'info_event_end_btn': 'Set the selected information event end to the current frame.',
+    'info_event_delete_btn': 'Delete the selected information event.',
+    'info_event_verify_btn': 'Mark the selected information event as reviewed.',
+    'detect_model_browse_btn': 'Select model weights for new detection inference.',
+    'detect_batch_btn': 'Open batch detection input and output settings.',
+    'detect_start_btn': 'Start the selected detection mode using the current applied model and postprocess settings.',
+    'detect_pause_btn': 'Pause or resume the external detection worker at its next safe boundary.',
+    'detect_stop_btn': 'Request detection cancellation. Partial caches retain only complete committed frames.',
+    'detect_training_btn': 'Inspect model architecture, class names and available training metadata.',
+    'detect_yolo_conf': 'Low model confidence threshold for retained observations. Lower values can help recovery but increase noise and cache size.',
+    'detect_main_conf': 'Main confidence threshold used by postprocessing; low-confidence observations remain candidates only where recovery rules permit.',
+    'detect_yolo_iou': 'IoU threshold for model non-maximum suppression when NMS is available and enabled.',
+    'detect_yolo_imgsz': 'Inference image size in pixels, rounded to the model stride. Larger sizes cost more time and memory.',
+    'detect_yolo_max_det': 'Maximum detections retained per picture. Too low a value can truncate crowded scenes.',
+    'detect_yolo_nms': 'Auto follows the model default. Explicit On/Off is available only when supported by the model/runtime.',
+    'match_capture_spin': 'Capture reference frame in the video timeline for manual-track alignment.',
+    'match_trk_capture_spin': 'Capture reference frame in the imported Tracker timeline.',
+    'match_trk_first_spin': 'First source frame represented in the imported manual trajectory.',
+    'match_trk_last_spin': 'Last source frame represented in the imported manual trajectory.',
+    'match_trk_fps_spin': 'Frame rate of the imported manual trajectory for time-to-frame conversion.',
+    'match_trk_reverse_check': 'Interpret the manual source frame order in reverse when aligning it to the video.',
+    'match_shift_spin': 'Additional temporal offset applied to the manual trajectory in video frames.',
+    'match_dx_spin': 'Horizontal translation of imported manual positions in video pixels.',
+    'match_dy_spin': 'Vertical translation of imported manual positions in video pixels.',
+    'match_reprepare_btn': 'Estimate manual-track alignment again using current reference metadata.',
+    'match_apply_offset_btn': 'Rebuild the manual point preview with the current frame and XY offsets.',
+    'match_run_btn': 'Compute candidate correspondences between the aligned manual trajectory and automatic IDs.',
+    'match_confirm_btn': 'Finalize the selected manual trajectory after reviewing its binding decisions.',
+    'match_reopen_btn': 'Reopen the finalized manual trajectory for further review.',
+    'match_finalize_track_combo': 'Manual trajectory to review, bind or finalize.',
+    'match_sync_from_boutlist_btn': 'Load matching reference metadata from the linked bout-list record.',
+    'match_sync_to_boutlist_btn': 'Save matching reference metadata to the linked bout-list record.',
+    'match_bind_ids_edit': 'Manual track names and automatic IDs involved in the action. Binding-table selection supplies the exact identities and frame union of the selected rows.',
+    'match_bind_range_edit': 'Inclusive frame ranges affected by binding actions.',
+    'bind_frame_btn': 'Confirm the selected manual-to-automatic binding in the requested range.',
+    'reject_manual_btn': 'Reject the chosen correspondence in this range. Confirmed bindings are removed; this does not confirm manual-only positions.',
+    'unbind_manual_btn': 'For confirmed rows, remove the binding and restore its source for review. For unconfirmed candidates or manual-only rows with valid manual geometry, confirm a manual-only result. True gaps without geometry stay blank.',
+    'ignore_manual_btn': 'Exclude this manual range from review/merge. When all requested frames are ignored, Restore removes that exclusion without confirming candidates.',
+    'match_position_source_combo': 'Detected uses the automatic center, Manual uses the aligned manual point, and Mix uses their midpoint. Selecting a policy updates selected Binding segments; check their frame scope first.',
+    'match_transition_frames_spin': 'Number of frames used to blend a supported transition between geometry sources. Longer transitions soften jumps but alter more positions.',
+    'match_link_selection_check': 'Link Match ID and range fields to the current binding/table selection.',
+    'camera_motion_enable_check': 'Apply camera-motion compensation to display and supported coordinate operations. Stored source-image box coordinates are retained.',
+    'camera_motion_hud_check': 'Show camera compensation status and interpolated motion information on the video.',
+    'camera_motion_marker_check': 'Show camera anchor markers for positioning and inspection.',
+    'camera_anchor_count_combo': 'Number of anchors used by the camera motion model; additional independent anchors support richer transforms.',
+    'camera_active_anchor_combo': 'Camera anchor affected by manual placement, locking or automatic tracking.',
+    'camera_anchor_lock_check': 'Lock the selected camera anchor against unintended interactive movement.',
+    'camera_motion_add_frame_btn': 'Add a camera keyframe at the current picture.',
+    'camera_motion_clear_frame_btn': 'Delete the selected camera keyframe.',
+    'camera_motion_clear_all_btn': 'Clear the camera-motion keyframes after confirmation.',
+    'camera_motion_auto_btn': 'Estimate camera motion using the available frames and anchor configuration.',
+    'file_video_edit': 'Current video source path.',
+    'file_csv_edit': 'Current annotation CSV path. Saving to a new file does not change the video source.',
+    'file_manual_edit': 'Imported manual trajectory source path.',
+    'file_demo_edit': 'Preview/demo video source path when configured.',
+    'export_btn': 'Export an annotated video using the current export settings.',
+    'export_settings_btn': 'Configure output frame range, video encoding and annotation appearance for export.',
+    'profiler_clear_btn': 'Clear accumulated runtime profiling samples.',
+    'profiler_copy_btn': 'Copy the profiling report to the clipboard.',
+    'slider': 'Drag to seek by decoded-picture number. Colored bands show the active operation scope; hovering does not change the current frame.',
+    'frame_spin': 'One-based decoded-picture number. Enter a value to seek to that picture.',
+    'frame_goto_btn': 'Seek to the picture number in the frame field.',
+    'close_bout_btn': 'Close the current bout/session, handling pending unsaved work through the normal close workflow.',
+    'first_btn': 'Seek to the first picture.',
+    'prev_btn': 'Pause and step backward by one picture.',
+    'play_btn': 'Start or pause playback.',
+    'next_btn': 'Pause and step forward by one picture.',
+    'last_btn': 'Seek to the last available picture.',
+    'loop_check': 'Repeat playback at the end of the active range.',
+    'reverse_play_check': 'Play pictures in reverse order. Tracking direction uses its own Reverse control.',
+    'speed_combo': 'Playback speed multiplier. Automatic Tracking uses this as its maximum displayed frame rate, not as a guaranteed processing speed.',
+    'zoom_out_btn': 'Zoom the video view out without changing annotation coordinates.',
+    'zoom_in_btn': 'Zoom the video view in without changing annotation coordinates.',
+    'zoom_reset_btn': 'Reset video zoom and pan.',
+    'open_files_btn': 'Choose an input action: bout list, video, annotations or manual trajectory.',
+    'save_btn': 'Save the current annotations and supported metadata to CSV. Pending interactive work must be resolved first.',
+}
+
+TRACKING_HELP = {
+    'track_id': 'Non-negative integer target ID. Confirm with Use ID or Enter. An existing ID requires confirmation before reuse.',
+    'confirm_id': 'Confirm the typed target ID. Reusing an existing identity does not by itself authorize overwriting occupied frames.',
+    'new_id': 'Allocate an available target ID for a new trajectory.',
+    'class_name': 'Class label for newly added Tracking annotations.',
+    'box_mode': 'Fixed box uses Box W/H. Previous box reuses the preceding annotation dimensions in the tracking direction.',
+    'manual_width': 'Seed box width in source-image pixels. Assist may refine a nearby box containing the specified point.',
+    'manual_height': 'Seed box height in source-image pixels. This is independent of template crop height.',
+    'show_trail': 'Show the selected target trail using Display / Trail before settings, including pending points.',
+    'edit_template': 'Drag or resize the template rectangle on the video. XYWH editing is used; keep enough distinctive object texture and little background.',
+    'edit_search': 'Move or resize the search rectangle on the video. The template must fit inside it; larger searches cost more and admit more competing objects.',
+    'search_mode': 'Predict extrapolates recent motion; Follow centers on the previous match; Fixed holds a source-image region; Cursor uses the mouse position.',
+    'threshold': 'Minimum best match Score in percent. Both Score and Margin must reach their thresholds to accept a normal match.',
+    'margin': 'Minimum difference between the best and competing location scores, in percentage points. A high score alone may be ambiguous.',
+    'stop_mode': 'Poor match pauses on a failed acceptance test. No match pauses only when no candidate is available. Never continues searching, but does not turn failed candidates into accepted measurements.',
+    'remove_template': 'Remove the selected reference templates from this session; existing annotation points are retained.',
+    'only_templates': 'Enable selected templates and disable the others without deleting them.',
+    'enable_templates': 'Enable all stored templates for matching. More enabled templates increase work per frame.',
+    'luminance_weight': 'Relative weight of luminance correlation. Enabled weights are normalized; they need not sum to 100.',
+    'gradient_weight': 'Relative weight of image-gradient similarity, emphasizing local structure.',
+    'color_weight': 'Relative weight of color similarity.',
+    'edge_weight': 'Relative weight of edge-map similarity.',
+    'motion_weight': 'Relative weight of proximity to the predicted motion center.',
+    'rotation_search': 'Search additional rotated template variants within Rotate range. This increases matching work.',
+    'scale_search': 'Search additional scaled template variants within Scale range. This increases matching work.',
+    'rotation_range': 'Maximum template rotation in either direction, in degrees, when rotation search is enabled.',
+    'scale_range': 'Maximum template size change in either direction, in percent, when scale search is enabled.',
+}
+
+TRAJECTORY_HELP = {
+    'tool': 'Edit controls curve shape; Draw replaces the path with a stroke; Smooth suppresses jitter; Redistribute changes progress along the path; Transform moves/scales/rotates the selected segment.',
+    'curve_start': 'Endpoint A, as an inclusive one-based picture number. May be later than B. Blank endpoints cannot start a range preview unless All frames is enabled.',
+    'curve_end': 'Endpoint B, as an inclusive one-based picture number. May be earlier than A.',
+    'edit_curve': 'Start a preview for the selected ID and range. Parameter changes update an active preview; Apply commits and Discard cancels.',
+    'apply_curve': 'Commit the complete trajectory preview as one History operation. Before applying, Ctrl+Z undoes individual preview steps.',
+    'discard_curve': 'Discard all changes in the current trajectory preview.',
+    'curve_mode': 'Bezier provides tangent handles; Polyline joins controls with straight segments. Frame order is preserved when assigning points.',
+    'anchors': 'Select an editable trajectory control by its associated frame.',
+    'remove_anchor': 'Remove the selected editable interior control; protected endpoints are retained.',
+    'kind': 'Corner allows independent tangent handles. Smooth aligns the handles at the selected control.',
+    'lock': 'Protect the selected anchor position while editing or fitting the trajectory.',
+    'smooth_window': 'Local window length in frames for window-based smoothing. Larger windows suppress more detail.',
+    'smooth_order': 'Polynomial order for Savitzky-Golay fitting; it must fit within the effective window.',
+    'translate_x': 'Horizontal displacement of the selected trajectory, in source-image pixels, applied after scale and rotation.',
+    'translate_y': 'Vertical displacement of the selected trajectory, in source-image pixels, applied after scale and rotation.',
+    'center_x': 'X coordinate of the scale/rotation pivot in source-image pixels.',
+    'center_y': 'Y coordinate of the scale/rotation pivot in source-image pixels.',
+    'transform_scale': 'Scale about the pivot: 100% leaves positions unchanged; 200% doubles their distances from the pivot.',
+    'transform_rotation': 'Rotation about the pivot in degrees. Positive values rotate counterclockwise on the image.',
+    'reset_transform': 'Reset transform parameters to no displacement, 100% scale and zero rotation for the active preview.',
+    'draw_endpoints': 'Retain the original segment endpoints when replacing its path with a mouse stroke.',
+    'draw_tolerance': 'Stroke simplification tolerance in source-image pixels. Larger values remove more small bends; frame count is retained.',
+    'redistribute_preset': 'Uniform speed equalizes arc distance per frame. Constant acceleration changes tangential speed linearly. Ease ramps endpoint speeds. Curvature-aware slows progress near bends.',
+}
+
+# Both trail directions expose the same controls; wording states the direction explicitly.
+for prefix, direction in [('before', 'preceding'), ('after', 'following')]:
+    for suffix, text in {
+        'style_edit': 'Line style for the {d} trail; supports the listed solid/dash/dot and wavy patterns.',
+        'apply_color_all_check': 'Use the selected unique colors for every {d} trail instead of per-ID colors.',
+        'start_color_btn': 'Color at the end of the {d} trail nearest the current frame.',
+        'end_color_btn': 'Color at the far end of the {d} trail.',
+        'start_alpha_spin': 'Opacity near the current frame for the {d} trail: 0 transparent, 255 opaque.',
+        'end_alpha_spin': 'Opacity at the far end of the {d} trail: 0 transparent, 255 opaque.',
+        'trail_frames_spin': 'Number of {d} frames displayed for the selected ID trail.',
+        'trail_frames_all_check': 'Display all available {d} trajectory frames instead of the numeric limit.',
+        'trail_simple_check': 'Use a uniform-color {d} trail instead of the age gradient.',
+        'persistent_trail_edit': 'IDs whose {d} trails remain visible even when they are not selected.',
+        'all_trail_btn': 'Pin {d} trails for all IDs.',
+        'pin_trail_btn': 'Keep {d} trails visible for the selected IDs.',
+        'clear_trail_btn': 'Remove selected IDs from the pinned {d} trail list.',
+        'far_hsv_s_edit': 'Saturation adjustment at the far end of the {d} trail, relative to the ID color.',
+        'far_hsv_v_edit': 'Brightness adjustment at the far end of the {d} trail, relative to the ID color.',
+    }.items(): WINDOW_HELP[prefix+'_'+suffix] = text.format(d=direction)
+    WINDOW_HELP['trail_'+prefix+'_check'] = 'Enable the '+direction+' trail using this group\'s style, color and length settings.'
+
+
+def apply_help(owner, descriptions):
+    for name, text in descriptions.items():
+        widget = getattr(owner, name, None)
+        if isinstance(widget, QWidget):
+            # Keep detailed existing help, including parameter-specific limits.
+            old = str(widget.property('helpText') or widget.toolTip() or '')
+            value = widget.currentText() if hasattr(widget, 'currentText') else widget.text() if hasattr(widget, 'text') else ''
+            if not old or old == value:
+                set_help(widget, text)
+
+
+def install_window_help(window):
+    apply_help(window, WINDOW_HELP)
+    apply_help(window.tracking_controller.panel, TRACKING_HELP)
+    apply_help(window.trajectory_panel, TRAJECTORY_HELP)
+    for fields in window.anchor_field_edits.values():
+        for name, widget in fields.items():
+            set_help(widget, INTERPOLATE_HELP[name])
+    for fields in window.swap_field_edits.values():
+        for name, widget in fields.items():
+            set_help(widget, SWAP_HELP[name])
+    # Swap uses column headers above two endpoint rows, rather than a label before each cell.
+    fields = window.swap_field_edits['begin']
+    grid = fields['frame'].parentWidget().layout()
+    for column, name in enumerate(('frame', 'a', 'b'), 1):
+        set_help(grid.itemAtPosition(0, column).widget(), SWAP_HELP[name])
+    bind_label_help(window)
+
+
+DIALOG_HELP = {
+    'ManualTrackMetadataDialog': {
+        'capture_frame': 'Capture reference frame in the video timeline.',
+        'trk_capture_frame': 'Corresponding capture frame in the Tracker source timeline.',
+        'trk_fps': 'Tracker source frame rate, used for temporal alignment.',
+        'trk_align_first_frame': 'First Tracker source frame represented by the imported points.',
+        'trk_align_last_frame': 'Last Tracker source frame represented by the imported points.',
+        'trk_reverse': 'Reverse the imported frame axis before aligning capture references.',
+        'scale_px_per_cm': 'Image pixels per centimeter for conversion from manual physical coordinates.',
+    },
+    'ExportSettingsDialog': {
+        'range_edit': 'Inclusive export interval. Examples: 1-2990, -2990, or 1-. This does not delete annotation rows outside the interval.',
+        'range_start_end_check': 'Use bout Start and End as the export bounds. Unchecking restores the custom interval.',
+        'ffmpeg_edit': 'FFmpeg executable used to encode the annotated output video.',
+        'encoder_combo': 'Output video encoder. Hardware encoders require a compatible FFmpeg build and device.',
+        'preset_combo': 'Speed/compression preset for the selected encoder.',
+        'quality_spin': 'Encoder-specific quality value. This controls video compression, not detection confidence.',
+        'workers_spin': 'Number of CPU overlay render workers for video export.',
+    },
+    'BatchDetectionDialog': {
+        'add_btn': 'Add source videos to the batch queue.',
+        'clear_btn': 'Remove selected queue entries without deleting their source files.',
+        'out_dir_edit': 'Destination folder for batch detection output.',
+        'browse_btn': 'Choose the batch output folder.',
+        'start_btn': 'Start queued tasks using settings captured when each task starts.',
+        'delay_btn': 'Move selected queued tasks to the end; running and completed tasks are unchanged.',
+        'pause_btn': 'Pause or resume active batch processing.',
+        'stop_btn': 'Request cancellation of batch processing; complete cache frames remain available.',
+        'parallel_spin': 'Maximum number of simultaneous detection tasks; each task consumes memory and possibly GPU memory.',
+        'auto_parallel_check': 'Choose batch concurrency automatically from available resources.',
+        'same_folder_check': 'Place each result beside its source video instead of the common output folder.',
+    },
+}
+
+
+def install_dialog_help(dialog):
+    apply_help(dialog, DIALOG_HELP.get(type(dialog).__name__, {}))
+    bind_label_help(dialog)
+
+
+# Static explanations and parameterized messages, grouped by page/control.
+TEXT = {'detection_controller.scroll': 'Unwrapped status text. Scroll horizontally for complete paths; select text '
+                                'to copy. Rate is processing speed relative to real time.',
+ 'detection_controller.combo': 'Raw only caches YOLO/tracker output; Raw + Postprocess also creates CSV; '
+                               'Replay reuses a cache without running YOLO.',
+ 'detection_controller.cache_btn': '{v0}\n'
+                                   '{v1}; committed through frame {v2}\n'
+                                   'Choose another raw cache; File > Detection > Close detaches it.',
+ 'detection_controller.cache_btn_2': 'Choose an upstream SQLite cache for this video. Raw preview is '
+                                     'read-only; Replay does not run YOLO.',
+ 'detection_controller.main_detect_model_info_label': 'Read from the selected checkpoint, not the renamed '
+                                                      'file.',
+ 'detection_dialogs.action': 'Run all committed frames with final cleanup and create a separate CSV.',
+ 'detection_dialogs.action_2': 'Cancel pending computation; keep the previous picture.',
+ 'detection_dialogs.action_3': 'Go to the previous event of the focused track.',
+ 'detection_dialogs.action_4': 'Go to the next event of the focused track.',
+ 'detection_dialogs.action_5': 'Restore normal preview emphasis.',
+ 'detection_dialogs.clear_btn': 'Remove selected tasks only. Running tasks stop first; output files are '
+                                'never deleted. Delete has the same effect.',
+ 'detection_dialogs.delay_btn': 'Move selected queued tasks to the end. Running and completed tasks are '
+                                'unchanged.',
+ 'detection_dialogs.start_btn': 'Start/resume selected tasks, or all tasks if nothing is selected. Selected '
+                                'queued tasks move to the front. New launches use the current Detection '
+                                'settings.',
+ 'detection_dialogs.pause_btn': 'Pause selected tasks, or all if nothing is selected. Paused workers keep '
+                                'their process/GPU slot; Start resumes them.',
+ 'detection_dialogs.stop_btn': 'Stop selected tasks, or all if nothing is selected. Restarting a stopped '
+                               'task creates a new run from frame 1.',
+ 'detection_dialogs.preview_label': 'Visible interval around the fixed anchor. Extra tracking context is '
+                                    'computed automatically; full replay is needed for final results.',
+ 'detection_dialogs.before_spin': 'Visible seconds before the anchor frame.',
+ 'detection_dialogs.after_spin': 'Visible seconds after the anchor frame.',
+ 'detection_dialogs.anchor_btn': 'Move the preview anchor to the current player frame.',
+ 'detection_dialogs.loop_check': 'Loop the selected preview range in the existing player.',
+ 'detection_dialogs.view_combo': 'Current draft, a kept trial, raw detections, or reviewed annotations '
+                                 '(Off).',
+ 'detection_dialogs.keep_btn': 'Keep the completed current result and its settings; up to five trials per '
+                               'video.',
+ 'detection_dialogs.update_btn': 'Replay the current draft now. Does not run YOLO or load annotations.',
+ 'detection_dialogs.scheme_combo': 'Choose a preset or kept trial for the editable Reference column. '
+                                   'Selection does not change Current; reference edits never overwrite its '
+                                   'source.',
+ 'detection_dialogs.use_btn': 'Copy the scheme into the editable Current column; the kept trial is '
+                              'unchanged.',
+ 'detection_dialogs.table_horizontalHeaderItem_2': 'Editable reference copy. Yellow means different from '
+                                                   'Current. Use reference to preview it as Current.',
+ 'detection_dialogs.table_horizontalHeaderItem_3': 'Read-only parameters of the displayed result. Red means '
+                                                   'different from Current, including stale results while '
+                                                   'updating.',
+ 'detection_dialogs.load_btn': 'Apply settings, then explicitly import the full result into reviewed '
+                               'annotations.',
+ 'detection_dialogs.cancel': 'Discard draft settings and restore the previous display. Explicitly exported '
+                             'files are not deleted.',
+ 'detection_dialogs.apply': 'Save Current settings for future runs, keep the preview and close.',
+ 'detection_dialogs.button': 'Read or export a complete parameter snapshot. Does not run code or overwrite '
+                             'annotations.',
+ 'detection_dialogs.reference': 'Temporary reference value only. Use reference copies it into Current for '
+                                'preview; the source preset/trial is unchanged.',
+ 'tracking_controller.rate_label': 'Decode wait: {v0:.1f} ms; match: {v1:.1f} ms. Decoding the next picture '
+                                   'overlaps matching this picture.',
+ 'data.boutlist_fields.button': 'Validate unique column names and save the mapping in settings.ini. This '
+                                'does not rewrite or rename columns in an existing bout list.',
+ 'data.boutlist_fields.edit': 'Bout-list CSV column for {v0}. Enter the exact header, including case. Blank '
+                              'disables reading and writing this item. Apply fields saves the mapping; '
+                              'annotation CSV field names stay unchanged.',
+ 'data.display.pick_trail_check': 'Hover a trail position within the picking range to identify its ID/frame; '
+                                  'click to seek. Alt+click remains Tracking manual takeover.',
+ 'data.display.pick_progress_check': 'Hover the progress bar to mark the nearest trajectory point within the '
+                                     'picking range without seeking. Prefer the active ID when frame '
+                                     'distances tie.',
+ 'data.display.camera_canvas_expand_check': 'Place frames on a black canvas large enough for camera-motion '
+                                            'offsets.',
+ 'data.display.overlay_preview_backend_combo': 'OpenGL uses the active OpenGL driver (NVIDIA, AMD, or Intel) '
+                                               'for retained geometry and glyph sprites. Qt raster uses the '
+                                               'legacy QPainter/OpenCV composition path and can optionally '
+                                               'accelerate selected heavy layers with CUDA. Auto prefers '
+                                               'OpenGL and asks before falling back.',
+ 'data.display.overlay_packet_workers_spin': 'Background frame-packet preparation workers. 0 uses one '
+                                             'worker, which avoids GIL and shared-cache contention on the '
+                                             'retained path. Use a larger explicit value only after '
+                                             'profiling the current data.',
+ 'data.display.overlay_packet_prefetch_frames_spin': 'Future compact frame packets prepared at low priority. '
+                                                     'Seek/goto cancels stale generations before they can '
+                                                     'reach the canvas.',
+ 'data.display.overlay_packet_cache_mib_spin': 'LRU memory budget for reusable compact frame packets, in '
+                                               'MiB.',
+ 'data.display.overlay_render_mode_combo': 'Qt/OpenCV CPU raster fallback; retained OpenGL is selected '
+                                           'above.',
+ 'data.display.gpu_tf32_check': 'Allow TensorFloat-32 for supported CUDA math. This trades some numerical '
+                                'precision for speed where the device and operation support it.',
+ 'data.display.gpu_trail_raster_check': 'Rasterize trail lines on CUDA when GPU overlay is enabled. If '
+                                        'unavailable, an explicit fallback prompt is shown.',
+ 'data.display.gpu_geometry_check': 'Rasterize boxes, points, and manual/selected/matched markers on CUDA. '
+                                    'Transfers can outweigh the benefit for small layers; compare frame '
+                                    'timings with the option on and off.',
+ 'data.display.gpu_canvas_warp_check': 'Warp expanded camera-motion frames on CUDA. Compare frame timings '
+                                       'with the option on and off; transfers can outweigh GPU savings.',
+ 'data.display.trail_alpha_bucket_spin': 'Trail alpha quantization step. Larger steps reduce the number '
+                                         'of opacity levels; 1 preserves exact opacity values.',
+ 'data.display.trail_color_bucket_spin': 'Trail color quantization step. Larger steps reduce the number '
+                                         'of color levels; 1 preserves exact per-sample colors.',
+ 'data.display.gpu_layer_cache_limit_spin': 'Maximum number of pre-rasterized overlay tensors kept on CUDA. '
+                                            'It mainly benefits simple/static trails; 0 disables this cache.',
+ 'data.display.overlay_preview_workers_spin': 'CPU workers for preview cache rasterization and CPU fallback; '
+                                              '1 is the conservative default.',
+ 'data.display.overlay_export_workers_spin': 'CPU export workers; keep 1 unless profiling shows a benefit.',
+ 'data.display.overlay_preview_batch_spin': 'Maximum future trail frames organized in one preview timer '
+                                            'pass. This currently runs on the GUI thread; use 1 for '
+                                            'responsive seek and controls.',
+ 'data.display.overlay_export_batch_spin': 'Frames sent through the export compositor per batch. Larger '
+                                           'batches can improve throughput but require more memory and '
+                                           'increase cancellation latency.',
+ 'data.display.overlay_export_decode_queue_spin': 'Decoded frame batches queued ahead of export. Larger '
+                                                  'queues can hide decoding delays but use more RAM; '
+                                                  'compare export timings before increasing this value.',
+ 'data.display.overlay_prefetch_frames_spin': 'Future trail frames scheduled during playback. Dynamic-trail '
+                                              'organization is GUI-thread work, so 0 is recommended for long '
+                                              'bouts.',
+ 'data.display.overlay_cache_layers_check': 'Cache rasterized simple/static trail layers so they are not '
+                                            'redrawn every frame. Dynamic gradient trails have little '
+                                            'long-term reuse.',
+ 'data.display.trail_shader_check': 'Compute trail color, width and opacity from picture age on the GPU. '
+                                    'Shared by playback, pending Tracking trails and OpenGL video export. Qt '
+                                    'raster and unsupported shader configurations use the existing renderer; '
+                                    'the status below explains the fallback. No CUDA dependency is required.',
+ 'data.display.playback_no_drop_check': 'Present every frame in order. Playback may run slower than the '
+                                        'selected speed when decoding or Overlay preparation cannot keep up.',
+ 'data.display.playback_correct_speed_check': 'Keep elapsed playback time close to the selected speed. '
+                                              'Frames may be skipped when decoding or rendering cannot keep '
+                                              'up.',
+ 'data.display.recovery_snapshot_btn': 'Write a recovery snapshot now. It is restored only after an unclean '
+                                       'shutdown.',
+ 'data.display.recovery_save_as_btn': 'Save a named recovery snapshot that can be opened manually.',
+ 'data.display.recovery_open_btn': 'Open a manually saved recovery snapshot.',
+ 'data.display.field': 'Maximum pickable frames ',
+ 'data.display.field_2': ' the current video frame; 0 allows only the current frame on this side. Disabled '
+                         'trail directions remain unpickable; trail display length does not limit picking.',
+ 'data.manual.manual_binding_refresh_btn': 'Refresh the Binding table from the current Match and annotation '
+                                           'state.',
+ 'data.manual.manual_binding_compact_check': 'Merge adjacent Binding rows when their automatic ID and '
+                                             'review/final state are identical. This changes display only.',
+ 'operations.camera.camera_track_anchor_btn': 'Track the selected background anchor in Tracking > Track '
+                                              'Motion. Preview first; Finish creates one Camera undo entry.',
+ 'operations.detection.detect_batch_size_spin': 'YOLO frames per GPU batch. Larger values can improve GPU '
+                                                'utilization but use more VRAM.',
+ 'operations.detection.detect_batch_wait_spin': 'Maximum seconds to wait before running a partially filled '
+                                                'YOLO batch. 0 waits until the batch is full or the video '
+                                                'ends.',
+ 'operations.detection.detect_predict_workers_spin': 'Parallel YOLO predict workers for '
+                                                     'predict_integrator/process_integrator. '
+                                                     'process_integrator loads one model per worker process.',
+ 'operations.detection.detect_model_info_label': 'Read from the selected trusted checkpoint; unknown fields '
+                                                 'are not guessed from its filename.',
+ 'operations.detection.detect_yolo_conf': 'Confidence floor: retain YOLO/tracker candidates at or above this '
+                                          'value. With Dual confidence off this is the single threshold. '
+                                          'Lowering it requires new inference if the cache discarded these '
+                                          'candidates.',
+ 'operations.detection.detect_main_conf': 'Main confidence: normal association and new identities require '
+                                          'this value. Lower-confidence retained observations can only '
+                                          'support existing confirmed identities. Enable Dual confidence in '
+                                          'Postprocess settings; this threshold is replayable.',
+ 'operations.detection.detect_yolo_iou': 'IoU for ordinary bbox NMS. Inactive with native NMS-free '
+                                         'inference; unrelated to postprocess association IoU.',
+ 'operations.detection.detect_yolo_imgsz': 'Inference size, rounded to the nearest multiple of 32 (ties '
+                                           'round up). rect=True is fixed. A model with a larger stride may '
+                                           'pad further.',
+ 'operations.detection.detect_yolo_max_det': 'Maximum upstream detections per frame; requires new inference.',
+ 'operations.detection.detect_yolo_nms': 'Auto preserves the model default. False requires a native NMS-free '
+                                         'head; older Ultralytics versions use end2end internally. This is '
+                                         'not export-time NMS.',
+ 'operations.detection.detect_yolo_augment': 'Test-time augmentation. Slower; support depends on the '
+                                             'model/head. Requires new inference.',
+ 'operations.detection.detect_yolo_agnostic_nms': 'Class-agnostic suppression with ordinary NMS. In '
+                                                  'supported end-to-end heads this instead controls '
+                                                  'class-agnostic output selection; it does not enable IoU '
+                                                  'NMS.',
+ 'operations.detection.detect_settings_btn': 'Postprocess settings: edit parameters for automatic local '
+                                             'preview, keep trials, or run full exact replay.',
+ 'operations.detection.controller_load_btn': 'Load the generated CSV for editing and saving. Existing '
+                                             'annotations require confirmation.',
+ 'operations.detection.detect_model_edit': 'Upstream model: changing this requires a new raw inference run.',
+ 'operations.detection.detect_pipeline_combo': 'Upstream inference pipeline: changing this requires a new '
+                                               'raw run.',
+ 'operations.detection.detect_show_frame_check': 'Follow inference progress with synchronized video and '
+                                                 'overlays. Disabling does not stop inference.',
+ 'operations.detection.detect_output_edit': 'Output directory for raw caches, CSVs and provenance. Each run '
+                                            'uses a separate destination.',
+ 'operations.detection.detect_device_combo': 'Upstream inference device. Changes affect the next inference '
+                                             'run; replay needs no GPU.',
+ 'operations.detection.detect_half_check': 'Use half precision when supported. Changing this requires a new '
+                                           'inference run.',
+ 'operations.detection.detect_batch_size_spin_2': 'Maximum upstream inference batch size. Larger batches may '
+                                                  'require more memory and startup time.',
+ 'operations.detection.detect_batch_wait_spin_2': 'Maximum batch formation wait in seconds. Applies to the '
+                                                  'next inference run, not postprocessing.',
+ 'operations.detection.detect_predict_workers_spin_2': 'Workers are not used by track_batch; Ultralytics '
+                                                       'track runs as one batched stream.',
+ 'operations.detection.detect_predict_workers_spin_3': 'Thread workers inside one detection process. Each '
+                                                       'worker has a YOLO model instance.',
+ 'operations.detection.detect_predict_workers_spin_4': 'Process workers. Each worker is a child process with '
+                                                       'its own YOLO model instance.',
+ 'operations.edit.clear_id_btn': 'Clear ID selection',
+ 'operations.edit.id_jump_btn': 'Select IDs from the ID field',
+ 'operations.edit.change_confirm_check': 'Checked: confirm Change position and Delete; partial: confirm '
+                                         'Delete only; unchecked: do not confirm either command.',
+ 'operations.edit.add_class_combo': 'Class used when adding a missing box through Box Apply or changing an '
+                                    'existing class.',
+ 'operations.edit.choose_range_btn': 'Draw a rectangle on the video and select annotations according to the '
+                                     'chosen spatial rule.',
+ 'operations.edit.apply_change_btn': 'Enter the selected position-edit mode; while active this button '
+                                     'applies the edit.',
+ 'operations.edit.add_apply_btn': 'Add a box using the shared ID field when present; blank ID creates the '
+                                  'next unused ID.',
+ 'operations.edit.split_btn': 'Change the selected ID only inside the public Range.',
+ 'operations.edit.find_duplicate_id_btn': 'List IDs that occur more than once in the same frame.',
+ 'operations.file.file_csv_combo': 'Select a source, then Select to replace it or Close to remove its rows. '
+                                   'Annotation changes can be undone. Closing a raw cache only detaches it. '
+                                   'Disk files remain unchanged. Save As exports annotations, not raw cache '
+                                   'rows.',
+ 'operations.match.widget': 'Alignment is shared by all manual tracks. Reopen every finalized track before '
+                            'changing it.',
+ 'operations.metadata.target_only': 'Exclude annotations before Start and after End from the exported CSV '
+                                    'only. Keep original frame numbers and all in-memory annotations.',
+ 'operations.profiler.profiler_enable_check': 'When enabled, records show_frame phase timings. When '
+                                              'disabled, it does not collect samples.',
+ 'operations.scale.diagnostic': 'Selected model: {v0}',
+ 'operations.scale.diagnostic_2': 'Lines: {v0}',
+ 'operations.scale.diagnostic_3': 'Metric lengths: {v0}',
+ 'operations.scale.diagnostic_4': 'Angle constraints: {v0}',
+ 'operations.scale.diagnostic_5': 'Affine metric rank: {v0}/3',
+ 'operations.scale.diagnostic_6': 'Homography metric rank: {v0}/5',
+ 'operations.scale.diagnostic_7': 'Condition: {v0}',
+ 'operations.scale.diagnostic_8': 'CV length error: {v0:.3g}%',
+ 'operations.scale.diagnostic_9': 'CV length error: N/A',
+ 'operations.scale.diagnostic_10': 'Fit/CV diagnostics are review aids only; analysis treats entered '
+                                   'calibration data as authoritative.',
+ 'operations.scale.diagnostic_11': 'Condition number: {v0:.4g}',
+ 'operations.scale.diagnostic_12': 'Fit RMS: {v0:.4g} cm',
+ 'operations.scale.diagnostic_13': 'Max length residual: {v0:.4g} cm',
+ 'operations.scale.diagnostic_14': 'Angle RMS: {v0:.4g}°',
+ 'operations.scale.diagnostic_15': 'Max CV length error: {v0:.3g}%',
+ 'operations.tracking.assist': 'Shared by manual and automatic marks. A refinement must contain the '
+                               'specified point, remain nearby and have width/height no more than twice the '
+                               'seed size (minimum allowance 8 px). Otherwise the original box is retained.',
+ 'operations.tracking.auto_next': 'Advance one frame after a manual mark. Alt+click enters manual takeover '
+                                  'without adding a template.',
+ 'operations.tracking.overwrite': 'Allow Auto to replace occupied frames without prompting. Otherwise Auto '
+                                  'pauses before an existing point; Resume Auto asks for permission for this '
+                                  'run.',
+ 'operations.tracking.cancel': 'Discard this uncommitted session. Canvas Escape does the same.',
+ 'operations.tracking.finish': 'Commit pending edits as one History entry. Canvas right-click or Enter does '
+                               'the same.',
+ 'operations.tracking.auto_start': 'Without a template, start/pause manual adding. With a template, '
+                                   'run/pause Auto. Alt+click takes over manually; Resume Auto continues '
+                                   'from the correction.',
+ 'operations.tracking.keyframe': 'Click this button, then choose the feature; or use Alt+Shift+left click '
+                                 'directly on the video. Modifier keys alone do nothing. Click Run Auto to '
+                                 'start. Different frames add templates; recapturing the same frame replaces '
+                                 'that template. Manual marks do not add templates.',
+ 'operations.tracking.mark_offset': 'On a recognized/keyframe image, click the final target point relative '
+                                    'to the feature. Rotate/scale transform this offset with the template. '
+                                    'Numeric offsets are in Match weights.',
+ 'operations.tracking.rate_label': "Measured display rate. '(limit Nx)' appears only while inference is "
+                                   "waiting for the bottom speed control's frame deadline.",
+ 'operations.tracking.reverse': 'Track toward frame 1. Changing direction pauses Auto and keeps pending '
+                                'points. Manual Auto next also follows this direction during a tracking '
+                                'session.',
+ 'operations.tracking.guided': 'Hold left mouse button to guide the search. Release pauses. Alt+click takes '
+                               'over with manual marking.',
+ 'operations.tracking.score_value': 'Best match score, shown as a percentage. Both Score and Margin must '
+                                    'reach their thresholds.',
+ 'operations.tracking.margin_value': "Best score minus the best competing location's score. Green means at "
+                                     'or above the margin threshold.',
+ 'operations.tracking.evolution': 'Percentage of the accepted match blended into the winning template. 0% '
+                                  'keeps its appearance fixed; 100% replaces it with the match before '
+                                  'tethering.',
+ 'operations.tracking.tether': 'Percentage of the original keyframe blended back after Evolution. 100% '
+                               'restores the original template each time.',
+ 'operations.tracking.delete_range': 'Delete pending or existing positions of this target in a frame range. '
+                                     'The non-modal range window leaves the timeline usable. Ctrl+Z restores '
+                                     'the range before Finish.',
+ 'operations.tracking.template_list': 'Check templates to enable matching; unchecked templates cost no '
+                                      'matching time. Select one or more to remove. Selecting previews the '
+                                      'image; double-click jumps to its source frame.',
+ 'operations.tracking.prefetch': 'Decode one following picture while matching the current picture. Queues '
+                                 'remain bounded; corrections discard obsolete results.',
+ 'operations.tracking.match_workers': 'Independent templates can use 1-16 CPU workers. 1 uses serial '
+                                      'matching. Frame order and template evolution remain sequential. More '
+                                      'workers may not help very small templates; hover Rate to compare '
+                                      'compute time.',
+ 'operations.tracking.template_preview': 'Frame {v0}: {v1} x {v2} px. Ctrl+wheel zooms at the pointer; '
+                                         'middle-drag pans; double-click resets the view.',
+ 'operations.tracking.edit_curve': 'Start a preview, then edit handles or draw on the image. Smooth, '
+                                   'Redistribute and Transform preview parameter changes automatically. '
+                                   'Apply commits the preview as one History step; Ctrl+Z first undoes '
+                                   'individual preview edits.',
+ 'operations.tracking.edit': "Target offset in this template's original pixels. The recognized rotation and "
+                             'scale transform the vector.',
+ 'operations.tracking.label': '{v0} >= {v1:g}%. Both Score and Margin must pass. Values describe the last '
+                              'attempted match.',
+ 'operations.tracking._tracking_delete_edit': 'Frame ranges, e.g. 100-140, 200. Both endpoints are included. '
+                                              'The video timeline remains usable while this window is open.',
+ 'operations.trajectory.pick_trail': 'Hover visible ID trails to show a 10 px ID-colored ring, class / ID / '
+                                     'frame label and timeline marker. Click to seek. Alt+click remains '
+                                     'Tracking manual takeover.',
+ 'operations.trajectory.pick_segment': 'Pressed Set: endpoint buttons store the current frame. Released Set: '
+                                       'endpoint buttons seek to the stored frame. Right-click selects the '
+                                       'whole ID. All frames in the Edit header also selects the whole ID.',
+ 'operations.trajectory.add_anchor': 'Add a control anchor at the current frame without changing the path. '
+                                     'You can also drag any point or the middle of a segment.',
+ 'operations.trajectory.mapping': 'Keep timing uses original frame-time fractions. Project ordered fits '
+                                  'points to the edited curve without reversing frame order; this can change '
+                                  'estimated speed.',
+ 'operations.trajectory.fill_gaps': 'Create missing frames inside the chosen interval in this preview. These '
+                                    'are curve estimates, not successful automatic detections.',
+ 'operations.trajectory.corners': 'Protect sharp turns. Disable to remove isolated spikes that may otherwise '
+                                  'be treated as corners.',
+ 'operations.trajectory.algorithm': 'Median removes spikes; Savitzky-Golay fits short windows; Smoothing '
+                                    'spline reduces curvature; Simplify controls uses a geometric tolerance '
+                                    'while retaining every frame.',
+ 'operations.trajectory.strength': 'Smoothing spline regularization. Larger values make the result smoother; '
+                                   '0 keeps the original points.',
+ 'operations.trajectory.tolerance': 'Source-pixel tolerance for control-point simplification and corner '
+                                    'detection.',
+ 'operations.trajectory.max_deviation': 'Maximum displacement per point in the chosen fitting coordinates; 0 '
+                                        'preserves positions.',
+ 'operations.trajectory.stabilized': 'Fit in the existing Camera compensation coordinates and transform each '
+                                     "result back to that frame's source coordinates.",
+ 'operations.trajectory.pick_center': 'Click the video to set the transformation pivot in source-image '
+                                      'pixels. Positive rotation is counterclockwise; offsets are applied '
+                                      'after scaling and rotation.',
+ 'operations.trajectory.hint': 'Choose a frame range and press Preview. Draw with the left mouse button. '
+                               'Each completed stroke has a local Undo; mouse speed is ignored. Middle drag '
+                               'and Ctrl+wheel retain their normal navigation gestures.',
+ 'operations.trajectory.influence': '0% retains every original position exactly; 100% follows the chosen '
+                                    'preset. Blend arc progress, preserving picture numbers, path order and '
+                                    'locked anchors. Missing annotation intervals are processed separately.',
+ 'operations.trajectory.acceleration': 'Constant tangential acceleration: -100% decelerates to rest; 0% is '
+                                       'uniform speed; +100% accelerates from rest. This does not impose '
+                                       'constant XY acceleration through a turn.',
+ 'operations.trajectory.turns': 'Higher values put more frames near sharper bends. This is a motion '
+                                'assumption, not a measurement of the original flight speed.',
+ 'operations.trajectory.transition': 'Ease: length of the smooth starting/stopping ramps. Curvature-aware: '
+                                     'stronger limits on acceleration between straight parts and bends.',
+ 'operations.trajectory.endpoints': 'Keep retains estimated endpoint speed for Ease. Stop requests zero '
+                                    'speed at both ends for Ease or Curvature-aware. Endpoint positions are '
+                                    'always retained.',
+ 'operations.trajectory.pick_segment_2': ' Right-click this button to use the whole ID.',
+ 'operations.trajectory.button': 'Set mode: store the current frame. Go mode: seek to this endpoint. Either '
+                                 'endpoint can be earlier. All frames overrides the interval.'}
+
+
+
+def help_message(key, **values):
+    """One lookup boundary for a future translated text catalogue."""
+    text = TEXT[key]
+    return text.format(**values) if values else text
+
+
+VERIFICATION_HELP = {
+    'left_censored': 'The true interaction onset precedes the available analysis footage; this is not inferred from the first detection.',
+    'verified_capture_pair': 'Confirm that both captor and victim identities and trajectories have been checked throughout the analysis interval.',
+    'verified_exposed_bees': 'Confirm that low and isolated bees were checked for missing, duplicate and displaced annotations.',
+    'verified_other_hornets': 'Confirm that other hornets and intervals of conspecific interference were checked; ID continuity alone is not the criterion.',
+}
+TEXT.update({
+    'scale.segment_length': 'Measured length of this segment in centimeters. Confirm to use it as calibration evidence; blank clears its length constraint. A suggested value is an estimate from the existing calibration, not an independent measurement.',
+    'scale.real_angle': 'Known real angle between these lines, in degrees (0 < angle < 180). Do not substitute the image angle without a physical basis. Blank removes the constraint.',
+    'scale.angle_branch': 'Choose which supplementary angle is constrained; verify the displayed arc before entering the known real angle.',
+})
+
+
+INTERPOLATE_HELP = {
+    'frame': 'Endpoint frame in the video, inclusive. A and B can be entered in either temporal order.',
+    'id': 'Object ID at this endpoint. Use Selected as A/B to copy the current selected annotation.',
+    'x': 'Endpoint box center X in source-image pixels.',
+    'y': 'Endpoint box center Y in source-image pixels.',
+    'w': 'Endpoint box width in source-image pixels; intermediate widths are interpolated.',
+    'h': 'Endpoint box height in source-image pixels; intermediate heights are interpolated.',
+}
+SWAP_HELP = {
+    'frame': 'Inclusive endpoint of the identity-swap interval.',
+    'a': 'First object identity at this endpoint. Swap exchanges identities without moving boxes.',
+    'b': 'Second object identity at this endpoint. Inspect both sides of the interval before applying.',
+}
+WINDOW_HELP.update({
+    'decoder_ffmpeg_edit': 'FFmpeg executable for FFmpeg video decoding. A path or an executable available on PATH is accepted.',
+    'camera_motion_hud_scale_spin': 'Display scale of the camera-motion control overlay. Stored anchor coordinates are unchanged.',
+    'camera_motion_threshold_spin': 'Minimum anchor movement in source pixels required to record a camera-motion update.',
+})
+for direction in ('before', 'after'):
+    WINDOW_HELP[direction + '_start_width_spin'] = 'Trail width near the current frame in display pixels.'
+    WINDOW_HELP[direction + '_end_width_spin'] = 'Trail width at the far end in display pixels.'

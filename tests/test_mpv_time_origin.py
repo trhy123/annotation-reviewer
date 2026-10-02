@@ -4,9 +4,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from video_pts_index import VideoPtsIndex
+from media.video_pts_index import VideoPtsIndex
 from pathlib import Path
-from visualize_annotation_reviewer import MainWindow, LibMpvOpenGLRenderer
+from ui.window import MainWindow
+from media.mpv import LibMpvOpenGLRenderer
 
 
 class MpvTimeOriginTests(unittest.TestCase):

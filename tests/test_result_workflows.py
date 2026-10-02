@@ -5,10 +5,10 @@ import tempfile
 import unittest
 
 import pandas as pd
-from detection_artifacts import create_run_directory, final_result_csvs, matching_results
-from annotation_import import tag_loaded_sources, source_entries, remove_source_command, csv_append_command
-from reviewer_core import V5AnnotationSession
-from visualize_annotation_reviewer import CsvSaveWorker
+from detection.detection_artifacts import create_run_directory, final_result_csvs, matching_results
+from core.annotation_import import tag_loaded_sources, source_entries, remove_source_command, csv_append_command
+from core.reviewer_core import V5AnnotationSession
+from workers.csv_save import CsvSaveWorker
 
 
 class ResultWorkflowTests(unittest.TestCase):

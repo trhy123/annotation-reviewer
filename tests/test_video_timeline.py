@@ -9,10 +9,10 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from reviewer_core import V5AnnotationSession, EditCommand
+from core.reviewer_core import V5AnnotationSession, EditCommand
 from tracking.tracking_models import TrackingBuffer
-from video_pts_index import VideoPtsIndex, request_video_pts_index
-from video_timeline import (begin_video_timeline, reconcile_session, PictureMapper,
+from media.video_pts_index import VideoPtsIndex, request_video_pts_index
+from media.video_timeline import (begin_video_timeline, reconcile_session, PictureMapper,
                             UnresolvedPicture, reconcile_staged_steps, capture_picture_refs)
 
 
@@ -61,7 +61,7 @@ class TimelineTests(unittest.TestCase):
 
     def test_new_manual_bundle_points_map_without_relabelling_imported_rows(self):
         from types import SimpleNamespace
-        from video_timeline import stamp_manual_rows, remap_manual_bundle
+        from media.video_timeline import stamp_manual_rows, remap_manual_bundle
         self.book.remember(60, seconds=2.36)
         rows = [dict(manual_frame_in_video=55, frame_reverse_abs=55, x_px=12)]
         stamp_manual_rows(rows, self.book, 5)
@@ -112,7 +112,7 @@ class TimelineTests(unittest.TestCase):
             entered.set()
             self.assertTrue(release.wait(3))
             return self.index
-        with patch('video_pts_index._load_or_build_video_pts_index', side_effect=build) as scan:
+        with patch('media.video_pts_index._load_or_build_video_pts_index', side_effect=build) as scan:
             a = request_video_pts_index(self.path, ffprobe_path='ffprobe', nominal_fps=25)
             self.assertTrue(entered.wait(2))
             b = request_video_pts_index(self.path, ffprobe_path='ffprobe', nominal_fps=25)

@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Condition, Thread
 
 import cv2
-from video_frame_reader import OrdinalVideoCapture
+from media.video_frame_reader import OrdinalVideoCapture
 from PySide6.QtCore import QObject, Signal
 
 from .tracking_engine import TrackingEngine

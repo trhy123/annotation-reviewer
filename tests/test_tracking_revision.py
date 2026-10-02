@@ -12,7 +12,7 @@ from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication, QMessageBox, QLineEdit, QSpinBox, QDoubleSpinBox, QGroupBox
 from PySide6.QtTest import QTest
 
-from visualize_annotation_reviewer import MainWindow
+from ui.window import MainWindow
 from tracking.tracking_engine import TrackingEngine
 from tracking.tracking_geometry import drag_box
 from tracking.tracking_models import TrackingSettings

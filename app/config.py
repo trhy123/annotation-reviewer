@@ -1,0 +1,573 @@
+from __future__ import annotations
+from PySide6.QtCore import QSettings
+from pathlib import Path
+from core.reviewer_core import safe_float
+from core.session_recovery import DEFAULT_LAYER_CACHE_DIR
+from core.session_recovery import DEFAULT_RECOVERY_DIR
+from typing import Any
+import csv
+import math
+import numpy as np
+import os
+import pandas as pd
+import re
+import shutil
+import sys
+from app.constants import SCALE_CALIBRATION_COLUMN
+
+
+def boutlist_text_value(value: Any) -> str:
+    if value is None:
+        return ""
+    try:
+        if pd.isna(value):
+            return ""
+    except Exception:
+        pass
+    if isinstance(value, (np.integer, int)):
+        return str(int(value))
+    if isinstance(value, (np.floating, float)):
+        number = float(value)
+        if not math.isfinite(number):
+            return ""
+        if math.isclose(number, round(number), abs_tol=1e-9):
+            return str(int(round(number)))
+        return f"{number:.12g}"
+    text = str(value).strip()
+    numeric = safe_float(text, math.nan)
+    if math.isfinite(numeric) and re.fullmatch(r"[-+]?\d+(?:\.0+)?", text):
+        return str(int(round(numeric)))
+    return text
+
+
+INTEGER_BOUTLIST_FIELDS = {
+    "analysis_start_frame",
+    "analysis_end_frame",
+    "capture_frame",
+    "nest_x_px",
+    "nest_y_px",
+    "trk_capture_frame",
+    "trk_align_first_frame",
+    "trk_align_last_frame",
+    "trk_reverse",
+    "trk_fps",
+    "fps",
+    "frame_offset",
+    "x_offset",
+    "y_offset",
+    "resolution_width",
+    "resolution_height",
+    "video_width",
+    "video_height",
+    "camera_motion",
+}
+
+
+BOUTLIST_PATH_FIELDS = {
+    "detection_file",
+    "origin_video_file",
+    "manual_track_file",
+    "trk_file",
+}
+
+
+def expand_portable_path(value: Any) -> str:
+    """Expand cross-platform environment variables and ``~`` in a path."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+
+    def replace_windows_variable(match: re.Match[str]) -> str:
+        name = match.group(1)
+        return os.environ.get(name, match.group(0))
+
+    text = re.sub(r"%([^%]+)%", replace_windows_variable, text)
+    text = os.path.expandvars(text)
+    return os.path.expanduser(text)
+
+
+def _portable_path_is_symbolic(text: str) -> bool:
+    stripped = str(text or "").strip()
+    return bool(
+        re.match(r"^%[^%]+%([\\/]|$)", stripped)
+        or re.match(r"^\$[A-Za-z_][A-Za-z0-9_]*(?:[\\/]|$)", stripped)
+        or re.match(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}(?:[\\/]|$)", stripped)
+        or stripped == "~"
+        or stripped.startswith(("~/", "~\\"))
+    )
+
+
+def _portable_relative_path(path_text: str, root_text: str) -> Path | None:
+    """Return a relative path using lexical normalization before resolve().
+
+    On Windows, environment variables can contain an 8.3 short user path while
+    ``Path.resolve()`` or a file dialog returns the long equivalent.  Comparing
+    normalized strings first avoids needlessly persisting a full absolute path.
+    """
+    try:
+        path_abs = os.path.abspath(os.path.normpath(expand_portable_path(path_text)))
+        root_abs = os.path.abspath(os.path.normpath(expand_portable_path(root_text)))
+        path_cmp = os.path.normcase(path_abs)
+        root_cmp = os.path.normcase(root_abs)
+        if os.path.commonpath((path_cmp, root_cmp)) != root_cmp:
+            return None
+        relative_text = os.path.relpath(path_abs, root_abs)
+        return Path() if relative_text == "." else Path(relative_text)
+    except (OSError, ValueError):
+        return None
+
+
+def _portable_path_relative_to_root(path_text: str, root_text: str) -> Path | None:
+    """Return a lexical relative path even when the target is outside *root*.
+
+    Unlike :func:`_portable_relative_path`, this helper intentionally permits
+    ``..`` segments.  It therefore provides a portable project-relative value
+    for any target on the same filesystem volume.  On Windows, ``relpath``
+    raises ``ValueError`` for different drive letters; callers can then fall
+    back to an environment-variable expression or an absolute path.
+    """
+    try:
+        path_abs = os.path.abspath(os.path.normpath(expand_portable_path(path_text)))
+        root_abs = os.path.abspath(os.path.normpath(expand_portable_path(root_text)))
+        relative_text = os.path.relpath(path_abs, root_abs)
+        return Path() if relative_text == "." else Path(relative_text)
+    except (OSError, ValueError):
+        return None
+
+
+def collapse_portable_path(value: Any) -> str:
+    """Collapse an absolute path to a portable stored representation.
+
+    Existing symbolic and relative values are preserved.  Absolute values are
+    stored as a direct project-relative path when already inside the project,
+    otherwise as an environment-variable path when possible, then as a
+    ``..``-containing project-relative path when the target is on the same
+    volume.  A full absolute path is the final fallback only.
+    """
+    raw_text = str(value or "").strip()
+    if not raw_text:
+        return ""
+    # Do not expand and rewrite an existing portable expression or relative path.
+    if _portable_path_is_symbolic(raw_text) or not Path(expand_portable_path(raw_text)).is_absolute():
+        return raw_text
+
+    text = expand_portable_path(raw_text)
+    path = Path(text)
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path.absolute()
+
+    project_relative = _portable_relative_path(str(resolved), str(PROJECT_DIR))
+    if project_relative is not None:
+        return str(project_relative)
+
+    if os.name == "nt":
+        variable_names = ("TEMP", "TMP", "LOCALAPPDATA", "APPDATA", "USERPROFILE")
+    else:
+        variable_names = ("TMPDIR", "XDG_RUNTIME_DIR", "XDG_CACHE_HOME", "HOME")
+    candidates: list[tuple[int, str, Path]] = []
+    for name in variable_names:
+        root_text = os.environ.get(name, "").strip()
+        if not root_text:
+            continue
+        relative = _portable_relative_path(str(resolved), root_text)
+        if relative is None:
+            continue
+        candidates.append((len(os.path.normpath(expand_portable_path(root_text))), name, relative))
+    if candidates:
+        _length, name, relative = max(candidates, key=lambda item: item[0])
+        prefix = f"%{name}%" if os.name == "nt" else f"${name}"
+        return prefix if not str(relative) else str(Path(prefix) / relative)
+
+    # A target outside the application directory can still be represented
+    # portably with ``..`` segments as long as both paths are on the same
+    # filesystem volume.  This is preferred over persisting a machine-specific
+    # absolute path such as E:\\...\\OriginVideos.
+    general_relative = _portable_path_relative_to_root(str(resolved), str(PROJECT_DIR))
+    if general_relative is not None:
+        return str(general_relative)
+    return str(resolved)
+
+
+def canonical_boutlist_value(field: Any, value: Any, boutlist_path: Path | None = None) -> Any:
+    """Return a typed value suitable for Boutlist equality comparisons."""
+    key = str(field or "").strip()
+    text = boutlist_text_value(value)
+    if not text:
+        return None
+    if key in INTEGER_BOUTLIST_FIELDS:
+        numeric = safe_float(text, math.nan)
+        if math.isfinite(numeric):
+            result = int(round(numeric))
+            return int(bool(result)) if key == "trk_reverse" else result
+        return text
+    if key in BOUTLIST_PATH_FIELDS:
+        expanded = Path(expand_portable_path(text))
+        if not expanded.is_absolute() and boutlist_path is not None:
+            expanded = Path(boutlist_path).resolve().parent / expanded
+        try:
+            normalized = str(expanded.resolve())
+        except OSError:
+            normalized = os.path.abspath(str(expanded))
+        return os.path.normcase(os.path.normpath(normalized))
+    numeric = safe_float(text, math.nan)
+    if math.isfinite(numeric):
+        return float(f"{numeric:.12g}")
+    return text
+
+
+def boutlist_display_value(field: Any, value: Any) -> str:
+    canonical = canonical_boutlist_value(field, value)
+    if canonical is None:
+        return ""
+    if isinstance(canonical, bool):
+        return str(int(canonical))
+    if isinstance(canonical, int):
+        return str(canonical)
+    if isinstance(canonical, float):
+        return f"{canonical:.12g}"
+    return str(value).strip()
+
+
+def boutlist_field_text(field: Any, value: Any) -> str:
+    return boutlist_display_value(field, value)
+
+
+def boutlist_path_value(field: Any, value: Any, boutlist_path: Path) -> Any:
+    """Store known file fields portably without changing unrelated cells."""
+    key = str(field or "").strip()
+    text = str(value or "").strip()
+    if key not in BOUTLIST_PATH_FIELDS or not text:
+        return value
+    expanded = Path(os.path.expandvars(text)).expanduser()
+    if not expanded.is_absolute():
+        return text
+    try:
+        resolved = expanded.resolve()
+        relative = resolved.relative_to(Path(boutlist_path).resolve().parent)
+        return str(relative)
+    except (OSError, ValueError):
+        return collapse_portable_path(expanded)
+
+
+def update_boutlist_cells_preserve_text(path: Path, row_idx: int, updates: dict[str, Any], *, field_mapping=None) -> None:
+    path = Path(path)
+    with path.open("r", encoding="utf-8-sig", newline="") as fh:
+        reader = csv.DictReader(fh)
+        fieldnames = list(reader.fieldnames or [])
+        rows = list(reader)
+    if row_idx < 0 or row_idx >= len(rows):
+        raise IndexError(f"boutlist row index out of range: {row_idx}")
+    updates = {key: value for key, value in updates.items() if key != "scale_calibration"}
+    if field_mapping is not None:
+        from core.boutlist_fields import mapped_updates
+        updates = mapped_updates({key: boutlist_field_text(key, value) for key, value in updates.items()}, field_mapping)
+    if field_mapping is None and ("detection_csv" in updates or "detection_file" in updates):
+        updates = dict(updates)
+        old_update = updates.pop("detection_csv", None)
+        if old_update is not None:
+            if "detection_file" in updates and updates["detection_file"] != old_update:
+                raise ValueError("Conflicting detection file updates.")
+            updates["detection_file"] = old_update
+        if "detection_csv" in fieldnames:
+            for row in rows:
+                old, new = row.get("detection_csv", ""), row.get("detection_file", "")
+                if old.strip() and new.strip() and old.strip() != new.strip():
+                    raise ValueError("Conflicting detection_file and detection_csv values in boutlist.")
+                row["detection_file"] = new if new.strip() else old
+                row.pop("detection_csv", None)
+            if "detection_file" not in fieldnames:
+                fieldnames[fieldnames.index("detection_csv")] = "detection_file"
+            else:
+                fieldnames.remove("detection_csv")
+    for key in updates:
+        if key not in fieldnames:
+            if key == SCALE_CALIBRATION_COLUMN and "scale_px_per_cm" in fieldnames:
+                insert_at = fieldnames.index("scale_px_per_cm") + 1
+                fieldnames.insert(insert_at, key)
+            else:
+                fieldnames.append(key)
+            for row in rows:
+                row[key] = ""
+    for key, value in updates.items():
+        rows[row_idx][key] = str(value) if field_mapping is not None else boutlist_field_text(key, value)
+    with path.open("w", encoding="utf-8-sig", newline="") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames, lineterminator="\n", extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def application_directory() -> Path:
+    if bool(getattr(sys, "frozen", False)) or "__compiled__" in globals():
+        executable = Path(sys.executable).resolve()
+        if (
+            sys.platform == "darwin"
+            and executable.parent.name == "MacOS"
+            and executable.parent.parent.name == "Contents"
+            and executable.parent.parent.parent.suffix == ".app"
+        ):
+            return executable.parent.parent.parent.parent
+        return executable.parent
+    return Path(__file__).resolve().parent.parent
+
+
+PROJECT_DIR = application_directory()
+
+
+GUI_ROOT_DIR = PROJECT_DIR
+
+
+SCRIPT_DIR = PROJECT_DIR
+
+
+SETTINGS_INI_PATH = PROJECT_DIR / "settings.ini"
+
+
+DEFAULT_BOUTLIST_CONFIG = "boutlist.csv"
+
+
+DEFAULT_DETECTION_OUTPUT_CONFIG = "detection_results"
+
+
+DEFAULT_MODEL_CONFIG = "models/model.pt"
+
+
+DETECTION_RESULTS_DIR = (PROJECT_DIR / DEFAULT_DETECTION_OUTPUT_CONFIG).resolve()
+
+
+DEFAULT_BOUTLIST_PATH = (PROJECT_DIR / DEFAULT_BOUTLIST_CONFIG).resolve()
+
+
+DEFAULT_MODEL_PATH = (PROJECT_DIR / DEFAULT_MODEL_CONFIG).resolve()
+
+
+SELECTED_BOX_FILL_ALPHA = 55
+
+
+MANUAL_ID_RESERVED_COLORS = (
+    (35, 210, 80),   # confirmed bee box green
+    (255, 220, 0),   # confirmed hornet yellow
+    (255, 165, 0),   # orange variants used by hornet themes
+)
+
+
+def resolve_config_path(value: Any, fallback: Path) -> Path:
+    text = expand_portable_path(value)
+    if not text:
+        return Path(fallback)
+    path = Path(text).expanduser()
+    if path.is_absolute():
+        return path
+    return (PROJECT_DIR / path).resolve()
+
+
+def config_path_value(path_text: Any) -> str:
+    return collapse_portable_path(path_text)
+
+
+def platform_settings_template_path() -> Path:
+    if sys.platform == "win32":
+        name = "settings.windows.ini"
+    elif sys.platform == "darwin":
+        name = "settings.macos.ini"
+    else:
+        name = "settings.linux.ini"
+    return PROJECT_DIR / name
+
+
+def ensure_settings_ini() -> None:
+    # Source checkouts keep only platform templates. The compiled release already
+    # contains its selected template under the active name ``settings.ini``.
+    if not SETTINGS_INI_PATH.exists():
+        template = platform_settings_template_path()
+        if template.is_file():
+            shutil.copy2(template, SETTINGS_INI_PATH)
+    settings = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+    defaults = {
+        "paths/default_boutlist": DEFAULT_BOUTLIST_CONFIG,
+        "paths/auto_open_video": "0",
+        "paths/last_video_dir": ".",
+        "paths/last_csv_dir": "detection_results",
+        "paths/last_trk_dir": "detection_results",
+        "paths/last_boutlist_dir": ".",
+        "paths/last_model_dir": "models",
+        "paths/last_save_dir": ".",
+        "paths/last_export_dir": ".",
+        "detection/output_dir": DEFAULT_DETECTION_OUTPUT_CONFIG,
+        "detection/model_path": DEFAULT_MODEL_CONFIG,
+        "detection/worker_path": "DetectionWorker/DetectionWorker.exe" if sys.platform == "win32" else "DetectionWorker/DetectionWorker",
+        "detection/python_executable": "",
+        "detection/device": "auto",
+        "detection/half": "1" if sys.platform == "win32" else "0",
+        "detection/progress_interval": "0.25",
+        "detection/partial_interval": "2.0",
+        "detection/parallel_jobs": "1",
+        "detection/auto_parallel_jobs": "0",
+        "detection/output_same_video_folder": "0",
+        "detection/yolo_batch_size": "32",
+        "detection/batch_wait_s": "0.10",
+        "detection/predict_workers": "1",
+        "detection/pipeline": "track_batch",
+        "detection/show_frame": "1",
+        "detection/decode_backend": "ffmpeg",
+        "detection/ffmpeg_hwaccel": "none",
+        "detection/ffmpeg_video_codec": "auto",
+        "detection/ffmpeg_threads": str(max(1, min(16, os.cpu_count() or 4))),
+        "detection/motion_max_dim": "480",
+        "detection/reid": "0",
+        "playback/default_speed": "1",
+        "playback/loop": "1",
+        "playback/display_timer_ms": "4",
+        "playback/scrub_preview_ms": "33",
+        "playback/decode_queue_frames": "180",
+        "playback/decode_buffer_frames": "240",
+        "playback/use_ffmpeg_backend": "1",
+        "playback/sync_read_fallback": "0",
+        "playback/realtime_catchup": "1",
+        "playback/frame_policy": "speed",
+        "playback/random_seek_catchup_frames": "6",
+        "playback/max_frame_step": "1",
+        "playback/render_mode": "mpv_gl" if sys.platform == "win32" else "cpu_frames",
+        "playback/mpv_path": "mpv.exe" if sys.platform == "win32" else "mpv",
+        "playback/libmpv_path": "libmpv-2.dll" if sys.platform == "win32" else "",
+        "playback/mpv_gl_step_wait_s": "0.55",
+        "playback/mpv_gl_step_retry_count": "1",
+        "playback/mpv_gl_seek_tolerance_frames": "0",
+        "playback/mpv_gl_step_retry_wait_s": "0.15",
+        "playback/mpv_gl_start_warmup_ms": "750",
+        "decoder/backend": "ffmpeg",
+        "decoder/ffmpeg_path": "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg",
+        "decoder/ffprobe_path": "ffprobe.exe" if sys.platform == "win32" else "ffprobe",
+        "decoder/hwaccel": "auto" if sys.platform == "win32" else "none",
+        "decoder/video_codec": "auto",
+        "decoder/threads": str(max(1, min(16, os.cpu_count() or 4))),
+        "decoder/ffmpeg_seek": "fast",
+        "display/show_ids": "1",
+        "display/ids_while_playing": "1",
+        "display/show_confidence": "0",
+        "display/confidence_while_playing": "0",
+        "display/box_line": "1.0",
+        "display/marker_box": "1",
+        "display/marker_point": "0",
+        "display/point_size": "6.0",
+        "display/point_fill": "1",
+        "display/point_id_fill": "1",
+        "display/point_fill_color": "255,255,0",
+        "display/point_fill_alpha": "150",
+        "display/id_font_size": "10.0",
+        "display/id_font_weight": "500",
+        "display/id_outline_width": "0.5",
+        "display/id_outline_color": "0,0,0",
+        "display/avoid_colors_enabled": "0",
+        "display/avoid_colors": "",
+        "display/axis_enabled": "0",
+        "display/axis_width": "3.0",
+        "display/axis_color": "255,255,255",
+        "display/axis_alpha": "180",
+        "display/axis_outline_width": "1.0",
+        "display/axis_tick_len": "8.0",
+        "display/axis_tick_min_spacing": "55.0",
+        "display/axis_label_font_size": "10.0",
+        "display/axis_label_color": "255,255,255",
+        "display/axis_label_outline_width": "0.5",
+        "display/metric_grid_enabled": "0",
+        "display/metric_grid_color": "255,255,255",
+        "display/metric_grid_width": "1.0",
+        "display/metric_grid_alpha": "120",
+        "display/metric_grid_style": "solid",
+        "display/metric_grid_size_cm": "5.0",
+        "display/metric_grid_outline_width": "0.0",
+        "display/trail_before_enabled": "0",
+        "display/trail_before_style": "solid",
+        "display/trail_before_apply_colors_to_all": "0",
+        "display/trail_before_frames": "500",
+        "display/trail_before_all_frames": "0",
+        "display/trail_before_simple": "0",
+        "display/trail_before_start_color": "255,255,0",
+        "display/trail_before_end_color": "140,70,0",
+        "display/trail_before_start_alpha": "200",
+        "display/trail_before_end_alpha": "100",
+        "display/trail_before_start_width": "10.0",
+        "display/trail_before_end_width": "2.0",
+        "display/trail_before_far_hsv_s": "0",
+        "display/trail_before_far_hsv_v": "0",
+        "display/trail_before_persistent_ids": "",
+        "display/trail_before_all_ids": "0",
+        "display/trail_after_enabled": "0",
+        "display/trail_after_style": "dot",
+        "display/trail_after_apply_colors_to_all": "0",
+        "display/trail_after_frames": "500",
+        "display/trail_after_all_frames": "0",
+        "display/trail_after_simple": "0",
+        "display/trail_after_start_color": "0,255,0",
+        "display/trail_after_end_color": "0,255,255",
+        "display/trail_after_start_alpha": "200",
+        "display/trail_after_end_alpha": "100",
+        "display/trail_after_start_width": "10.0",
+        "display/trail_after_end_width": "2.0",
+        "display/trail_after_far_hsv_s": "0",
+        "display/trail_after_far_hsv_v": "0",
+        "display/trail_after_persistent_ids": "",
+        "display/trail_after_all_ids": "0",
+        "display/overlay_render_mode": "cpu",
+        "display/overlay_preview_backend": "Qt raster" if sys.platform == "darwin" else "OpenGL",
+        "display/overlay_export_backend": "CPU" if sys.platform == "darwin" else "Auto",
+        "display/overlay_packet_workers": "0",
+        "display/overlay_packet_prefetch_frames": "12",
+        "display/overlay_packet_cache_mib": "256",
+        "display/overlay_gpu_text": "0" if sys.platform == "darwin" else "1",
+        "display/overlay_gpu_geometry": "0" if sys.platform == "darwin" else "1",
+        "display/overlay_gpu_trail": "0" if sys.platform == "darwin" else "1",
+        "display/gpu_overlay": "0",
+        "display/gpu_allow_tf32": "1",
+        "display/gpu_trail_raster": "0",
+        "display/gpu_geometry_primitives": "0",
+        "display/gpu_canvas_warp": "0",
+        "display/trail_alpha_bucket_step": "16",
+        "display/trail_color_bucket_step": "16",
+        "display/gpu_layer_cache_limit": "32",
+        "display/overlay_preview_workers": "1",
+        "display/overlay_preview_batch": "1",
+        "display/overlay_export_batch": "24",
+        "display/overlay_prefetch_frames": "0",
+        "display/overlay_export_decode_queue": "2",
+        "display/overlay_export_workers": "1",
+        "display/overlay_cache_layers": "1",
+        "display/idle_layer_cache": "1",
+        "display/idle_layer_cache_frames": "4",
+        "display/idle_layer_cache_mb": "512",
+        "paths/recovery_dir": collapse_portable_path(DEFAULT_RECOVERY_DIR),
+        "paths/overlay_cache_dir": collapse_portable_path(DEFAULT_LAYER_CACHE_DIR),
+        "recovery/enabled": "1",
+        "camera/enabled": "0",
+        "camera/show_anchor": "1",
+        "camera/show_hud": "1",
+        "camera/anchor_count": "1",
+        "camera/threshold_px": "1",
+        "camera/hud_scale": "3.0",
+        "export/encoder": "libx264",
+        "export/quality": "26",
+        "export/preset": "medium",
+        "export/render_workers": str(max(1, min(16, (os.cpu_count() or 4) - 1))),
+        "export/ffmpeg_path": "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg",
+        "export/container": "mp4",
+        "ui/command_panel_max_height": "300",
+        "ui/edit_tab_min_height": "0",
+        "ui/button_min_width": "0",
+        "ui/window_width": "1660",
+        "ui/window_height": "980",
+        "ui/right_panel_width": "550",
+        "ui/info_panel_height": "240",
+    }
+    for key, value in defaults.items():
+        if settings.value(key, None) is None:
+            settings.setValue(key, value)
+    settings.sync()
+
+
+def video_file_filter() -> str:
+    return "Video files (*.avi *.mp4 *.mov *.mkv *.wmv *.m4v *.mts *.m2ts *.ts *.mpg *.mpeg *.webm *.flv *.asf *.3gp *.vob);;All files (*.*)"
+
+
+MANUAL_TRACK_EXTENSIONS = {".trk", ".txt", ".tsv"}

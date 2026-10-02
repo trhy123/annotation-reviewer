@@ -4,7 +4,7 @@ import unittest
 
 import pandas as pd
 
-from manual_track_matching import ManualAlignment, match_manual_tracks
+from matching.manual_track_matching import ManualAlignment, match_manual_tracks
 
 
 class ManualTrackMatchingTests(unittest.TestCase):

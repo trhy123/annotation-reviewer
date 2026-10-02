@@ -8,7 +8,7 @@ import sqlite3
 import cv2
 import numpy as np
 
-from video_frame_reader import OrdinalVideoCapture
+from media.video_frame_reader import OrdinalVideoCapture
 
 
 def build_sheet(summary_path, output):

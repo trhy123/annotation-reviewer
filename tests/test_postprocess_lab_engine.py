@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pandas as pd
 
-import detection_engine as engine
-from detection_config import load_config
+import detection.detection_engine as engine
+from detection.detection_config import load_config
 from test_detection_lifecycle import detection, run_frames, LifecycleTests
 
 
@@ -16,6 +16,8 @@ class HistoryCompatibilityTests(unittest.TestCase):
         root = Path(engine.__file__).parent
         source = subprocess.check_output(
             ['git', 'show', '559dc2b:detection_engine.py'], cwd=root).decode('utf-8-sig')
+        source = source.replace('from detection_config import', 'from detection.detection_config import')
+        source = source.replace('from raw_detection_cache import', 'from detection.raw_detection_cache import')
         old = types.ModuleType('before_lab')
         old.__file__ = str(root / 'detection_engine.py')
         exec(compile(source, '559dc2b:detection_engine.py', 'exec'), old.__dict__)

@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from scale_calibration import (
+from core.scale_calibration import (
     calibration_constraints,
     calibration_diagnostics,
     calibration_display_text,
@@ -203,7 +203,7 @@ def test_middle_points_are_forced_collinear_and_do_not_create_fake_2d_rank() -> 
 
 
 def test_projective_1d_extends_to_full_equal_depth_metric_grid() -> None:
-    from scale_calibration import grid_polylines, metric_to_pixel, pixels_to_metric
+    from core.scale_calibration import grid_polylines, metric_to_pixel, pixels_to_metric
 
     cal = derive_calibration(
         [
@@ -235,7 +235,7 @@ def test_projective_1d_extends_to_full_equal_depth_metric_grid() -> None:
 
 
 def test_tilted_single_gradient_line_does_not_tilt_equal_depth_rows() -> None:
-    from scale_calibration import grid_polylines, axis_pixel_for_offset_cm
+    from core.scale_calibration import grid_polylines, axis_pixel_for_offset_cm
 
     # A deliberately slightly tilted ruler with shrinking pixels per 10 cm.
     # The tilt itself must not rotate equal-depth strips across the whole frame.
@@ -294,7 +294,7 @@ def test_compatible_second_bar_keeps_simplest_projective_model() -> None:
 
 
 def test_numpy_2_trapezoid_path_does_not_access_removed_trapz(monkeypatch) -> None:
-    from scale_calibration import pixels_to_metric
+    from core.scale_calibration import pixels_to_metric
 
     cal = derive_calibration(
         [
@@ -311,7 +311,7 @@ def test_numpy_2_trapezoid_path_does_not_access_removed_trapz(monkeypatch) -> No
 
 
 def test_runtime_derived_calibration_is_not_refitted_by_accessors(monkeypatch) -> None:
-    import scale_calibration as module
+    import core.scale_calibration as module
 
     cal = derive_calibration(
         [{"id": "L1", "points": [[0.0, 0.0], [200.0, 0.0]], "lengths_cm": [{"segment": 0, "cm": 10.0}]}]
