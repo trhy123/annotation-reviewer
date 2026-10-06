@@ -38,7 +38,7 @@ class OperationsMetadataMixin:
     def sync_points_to_boutlist(self) -> None:
         path = self.configured_boutlist_path()
         if path is None:
-            QMessageBox.information(self, "Boutlist unavailable", "Set an existing default boutlist in Display > Others first.")
+            QMessageBox.information(self, "Boutlist unavailable", "Set an existing default boutlist in Display > Boutlist fields first.")
             return
         if self.scale_edit_active:
             QMessageBox.information(self, "Scale edit pending", "Apply or cancel the current Scale calibration changes before syncing to the boutlist.")
@@ -54,7 +54,7 @@ class OperationsMetadataMixin:
     def sync_points_from_boutlist(self) -> None:
         path = getattr(self, "selected_boutlist_path", None) or self.configured_boutlist_path()
         if path is None:
-            QMessageBox.information(self, "Boutlist unavailable", "Set an existing default boutlist in Display > Others first.")
+            QMessageBox.information(self, "Boutlist unavailable", "Set an existing default boutlist in Display > Boutlist fields first.")
             return
         try:
             table = self.read_mapped_boutlist(path)
@@ -217,9 +217,12 @@ class OperationsMetadataMixin:
         if command.op == "set_scale_calibration":
             return {
                 "scale_px_per_cm": command.params.get("scale_px_per_cm"),
+                "scale_calibration": command.params.get("scale_calibration"),
             }
         if command.op == "set_info_points":
-            return dict(command.params.get("values", {}) or {})
+            return {**dict(command.params.get("values", {}) or {}), 'info_points': self.compact_session_metadata()}
+        if command.op == "set_info_events":
+            return {'info_events': command.params.get('events', [])}
         return {}
 
     def prompt_update_boutlist_for_manual_metadata(self) -> None:
@@ -262,7 +265,7 @@ class OperationsMetadataMixin:
             QMessageBox.information(
                 self,
                 "Boutlist unavailable",
-                "Set an existing default boutlist in Display > Others first.",
+                "Set an existing default boutlist in Display > Boutlist fields first.",
             )
             return
         try:
@@ -454,6 +457,15 @@ class OperationsMetadataMixin:
                         compact["scale_calibration"] = float(numeric)
                 if "scale_calibration" in compact:
                     break
+        if 'camera_anchor_keyframes' in df.columns:
+            for text in df['camera_anchor_keyframes'].dropna():
+                try:
+                    payload = json.loads(str(text))
+                except ValueError:
+                    continue
+                if isinstance(payload, dict):
+                    compact['camera_anchor_keyframes'] = payload
+                    break
         if compact:
             return compact
         candidates = {
@@ -485,7 +497,19 @@ class OperationsMetadataMixin:
 
     @staticmethod
     def essential_metadata_from_mapping(metadata: dict[str, Any] | None) -> dict[str, Any]:
+        from core.boutlist_fields import JSON_FIELDS
         source = dict(metadata or {})
+        for key in JSON_FIELDS:
+            if isinstance(source.get(key), str):
+                try:
+                    source[key] = json.loads(source[key])
+                except ValueError:
+                    source.pop(key, None)
+        points = source.get('info_points')
+        if isinstance(points, dict):
+            for key, value in points.items():
+                if source.get(key) in (None, ''):
+                    source[key] = value
         return {
             key: value
             for key, value in {
@@ -496,6 +520,8 @@ class OperationsMetadataMixin:
                 "nest_y_px": source.get("nest_y_px", source.get("hive_y_px")),
                 "scale_px_per_cm": source.get("scale_px_per_cm"),
                 "scale_calibration": source.get("scale_calibration"),
+                "info_events": source.get("info_events"),
+                "camera_anchor_keyframes": source.get("camera_anchor_keyframes"),
                 "victim_id_at_capture": source.get("victim_id_at_capture"),
                 "captor_id_at_capture": source.get("captor_id_at_capture"),
                 "left_censored": source.get("left_censored"),

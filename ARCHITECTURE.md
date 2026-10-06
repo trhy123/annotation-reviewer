@@ -25,9 +25,9 @@
 ### 2.2 路径与共享资源
 
 - 源码设置根由 `app/config.py` 的应用目录解析确定，`settings.ini` 为现行设置文件。
-- 源码预设在根目录 `presets_detection/`。算法 schema 在根目录 `postprocess_schema.json`。
+- 源码预设在根目录 `presets_detection/`。算法默认值与类型 schema 位于 `presets_detection/postprocess_schema.json`，GUI 与 Worker 共用外置文件，不列入预设菜单。
 - 发布套件只有一份根目录 `presets_detection/`。`detection_config.presets_directory()` 从 GUI、DetectionWorker 或 macOS 应用路径解析到同一套件根。
-- schema 是打包内部资源；用户可调整的预设是套件根资源。不要重新把 GUI 与 Worker 的预设各复制一份到其 `_internal`。
+- schema 与用户可调整预设均为套件根 `presets_detection/` 资源。不要重新把 GUI 与 Worker 的预设各复制一份到其 `_internal`。
 - Windows/Linux 的 Worker 位于套件 `DetectionWorker/`；macOS GUI 可位于 `.app/Contents/MacOS`。路径修改必须测试这些结构。
 - 模型、媒体工具、输出和缓存路径通过现有配置解析；不能随某个模块移动而改用该模块目录作为全局根。
 
@@ -69,7 +69,15 @@ UI 调用 core、matching、tracking、media、rendering 和 workers。后台算
 
 模型推理由独立 DetectionWorker 承载。GUI 不为读取模型信息或预览配置直接导入 torch/ultralytics。ROI Assist 与全视频检测需要遵循现有互斥/排队规则，避免无意中在同一设备加载多份模型。
 
-### 4.2 异步结果的有效性
+### 4.2 Detection 后处理模块
+
+`detection/detection_engine.py` 保留模型推理、解码、视频生命周期与结果输出；`detection/postprocess/` 按职责提供 appearance、filtering、confidence、motion、identity、relink、occlusion、interpolation、cleanup 算法 mixin。它们共享一个 BeeBehaviorAnalyzer 的轨迹状态，不建立独立状态副本，也不反向导入引擎。geometry 提供无状态框几何计算。
+
+pipeline.py 使用单帧 FrameContext 调度各阶段，阶段输出供后续阶段使用。`presets_detection/*.json` 的 pipeline.frame/relink/finalize 保存顺序，并写入有效配置快照。frame/finalize 的依赖顺序必须保持；relink 可排列恢复策略优先级。新增阶段须同步注册、依赖校验、预设与测试。参数及功能开关仍由配置控制。
+
+调整算法后运行生命周期、双置信度、raw cache replay、后处理试验、历史输出对照测试。Worker 来源哈希包含 postprocess 下的源码。GUI 只导入轻量 pipeline 配置校验，不因参数窗口加载模型。
+
+### 4.3 异步结果的有效性
 
 Tracking、精确 seek、后处理试验等任务带有世代、帧或会话身份。用户切帧、手动修正、换视频、改变模板/参数后，旧结果必须被拒绝，不得覆盖新状态。
 
@@ -95,7 +103,15 @@ ID 与来源 UID 有不同作用：ID 是对象身份，来源 UID 用来追踪�
 
 `info_points`、`info_events`、`scale_calibration`、Camera 数据、手工绑定数据和位置来源是文件契约，不是 Python 模块名称。事件使用统一起止帧结构；点事件 start=end。
 
-完整 Scale JSON 写入标注输出。Boutlist 只写简短尺度摘要，不能把长 JSON 写回所有表行。`core/boutlist_fields.py` 负责规范字段到实际列名的映射；读取和写入必须使用同一映射，空映射停用，重复目标列拒绝。
+完整 Scale JSON 写入标注输出；Boutlist 可按映射保存简短尺度摘要和完整 JSON，两者独立启用，只更新用户确认的当前行。`core/boutlist_fields.py` 负责规范字段到实际列名的映射；读取和写入必须使用同一映射，空映射停用，重复目标列拒绝。
+
+### 5.4 Display 设置事务
+
+`display_settings_values()` 收集界面草稿，`display_settings_group()` 定义持久化键所属分组。启动时保存有效值快照；恢复相同值后不再标记未保存。Save settings 只写选中范围，成功后更新该范围快照。Boutlist 列名只在写入成功后替换 `_boutlist_field_mapping`；数据读写不可直接读取列名输入框。
+
+### 5.5 关联文件打开
+
+标注→视频自动关联由 `core/annotation_links.py` 解析容器无关的来源字典，`ui/operations/file.py::auto_open_annotation_video` 负责读取当前标注/Boutlist 来源和候选选择。新存储格式应提供来源字典并复用该入口，不能在解析器里假定所有 SQLite 都是审阅标注。现有 SQLite raw cache 继续使用专用预览入口。
 
 ## 6. 帧身份与时间轴
 
@@ -177,6 +193,8 @@ shader 以图片年龄计算渐变样式；不适用时说明回退，不偷偷�
 新增文案应使用稳定语义键，动态值用命名占位符，保留统一翻译入口。UI 标签/对象 ID/配置键不要互相借用作为业务判断条件。暂不引入完整多语言框架。
 
 新增设置时同步：语义说明、值的单位与范围、生效时点、保存位置、所属手册、测试。手册文件按 00–15 编号，内部使用章节号和多级大纲；删除旧文件后更新所有链接，不保留重复版本入口。
+
+各章节手册文件可一键合并：运行 `python docs/build_manual.py` 能够将 `docs/00_*.md` 至连续编号的最后一章合并到 `docs/AnnotationReviewer操作手册.md`。支持 `--docs`、`--output`。脚本校验文件/标题编号和链接，按当前完整标题生成 GitHub 风格锚点并重写跨文件链接；复制相对资源，保留代码区内容。生成文件不作为编辑源稿。
 
 ## 12. 验证矩阵与运行命令
 

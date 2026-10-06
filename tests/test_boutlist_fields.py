@@ -12,7 +12,7 @@ from ui.window import MainWindow
 
 
 class BoutlistFieldTests(unittest.TestCase):
-    def test_mapped_roundtrip_preserves_unrelated_text_and_skips_scale_json(self):
+    def test_mapped_roundtrip_preserves_unrelated_text_and_scale_json(self):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'bouts.csv'
             path.write_text('Session,Video,Start,Keep\n001,clip.MTS,0002,1.2300\n',encoding='utf-8-sig')
@@ -23,7 +23,7 @@ class BoutlistFieldTests(unittest.TestCase):
             update_boutlist_cells_preserve_text(path,0,{'analysis_start_frame':23,'scale_calibration':'{"type":"local_field"}','scale_px_per_cm':20},field_mapping=mapping)
             with path.open(encoding='utf-8-sig',newline='') as f:row=next(csv.DictReader(f))
             self.assertEqual(row['Start'],'23');self.assertEqual(row['Session'],'001');self.assertEqual(row['Keep'],'1.2300')
-            self.assertNotIn('analysis_start_frame',row);self.assertNotIn('scale_calibration',row)
+            self.assertNotIn('analysis_start_frame',row);self.assertEqual(row['scale_calibration'],'{"type":"local_field"}')
             self.assertEqual(row['scale_px_per_cm'],'20')
 
     def test_duplicate_columns_rejected_and_blank_disables(self):
@@ -43,14 +43,15 @@ class BoutlistFieldTests(unittest.TestCase):
                 w=MainWindow()
             try:
                 w.boutlist_field_edits['capture_frame'].setText('Capture')
-                self.assertTrue(w.apply_boutlist_fields())
+                w.settings_scope_combo.setCurrentText('Boutlist fields')
+                w.save_display_settings()
                 self.assertEqual(QSettings(str(settings),QSettings.Format.IniFormat).value('boutlist_fields/capture_frame'),'Capture')
-                self.assertNotIn('scale_calibration',w.current_point_boutlist_fields())
+                self.assertIn('scale_calibration',w.current_point_boutlist_fields())
                 payload={'type':'uniform','px_per_cm':20}
                 command=EditCommand('set_scale_calibration',{'scale_calibration':payload,'scale_px_per_cm':20})
-                self.assertEqual(w.boutlist_fields_for_command(command),{'scale_px_per_cm':20})
+                self.assertEqual(w.boutlist_fields_for_command(command),{'scale_px_per_cm':20,'scale_calibration':payload})
                 self.assertEqual(command.params['scale_calibration'],payload)
-                self.assertTrue(all(edit.toolTip() for edit in w.boutlist_field_edits.values()))
+                self.assertTrue(all(edit.toolTip() == edit.text() for edit in w.boutlist_field_edits.values()))
             finally:w.close()
 
 if __name__=='__main__':unittest.main()

@@ -29,8 +29,10 @@ def set_help(widget, text):
             signal = widget.currentTextChanged if isinstance(widget, QComboBox) else widget.textChanged
             signal.connect(lambda *_args, field=widget: input_value_tip(field))
             widget.setProperty('contentTipConnected', True)
-        if isinstance(widget, QComboBox):
-            # Unlabelled mode selectors expose their explanation on the popup option labels.
+        if isinstance(widget, QComboBox) and not widget.isEditable():
+            # Editable combos already have label help. Updating their item data can
+            # reset typed/restored text to the current item's text (e.g. speed 0.1).
+            # Only non-editable mode selectors need help on the popup option labels.
             for index in range(widget.count()):
                 widget.setItemData(index, text, Qt.ItemDataRole.ToolTipRole)
     else:
@@ -170,7 +172,7 @@ WINDOW_HELP = {
     'ui_right_width_spin': 'Saved right-panel width in pixels.',
     'ui_info_height_spin': 'Saved height of the upper-right information area in pixels.',
     'default_boutlist_edit': 'Default bout-list CSV opened by the corresponding Open action.',
-    'auto_open_video_check': 'When opening a video, also look for its corresponding annotation CSV.',
+    'auto_open_video_check': 'When opening a video, look for its corresponding annotation file. When opening an annotation file, look for its source video using recorded metadata, the bout list, or matching filenames. Multiple matches require a choice; automatic opening does not recurse.',
     'selection_arrow_check': 'Show an arrow pointing to the selected annotation.',
     'selection_arrow_always_check': 'Keep the selection arrow visible instead of limiting it to transient selection feedback.',
     'recovery_enabled_check': 'Write recovery snapshots of the current session. Recovery snapshots do not replace Save as.',
@@ -529,10 +531,9 @@ TEXT = {'detection_controller.scroll': 'Unwrapped status text. Scroll horizontal
                                 'preview; the source preset/trial is unchanged.',
  'tracking_controller.rate_label': 'Decode wait: {v0:.1f} ms; match: {v1:.1f} ms. Decoding the next picture '
                                    'overlaps matching this picture.',
- 'data.boutlist_fields.button': 'Validate unique column names and save the mapping in settings.ini. This '
-                                'does not rewrite or rename columns in an existing bout list.',
+ 'data.display.settings_scope': 'Choose All or one Display group. Save settings writes only this scope. Other unsaved groups remain pending.',
  'data.boutlist_fields.edit': 'Bout-list CSV column for {v0}. Enter the exact header, including case. Blank '
-                              'disables reading and writing this item. Apply fields saves the mapping; '
+                              'disables reading and writing this item. Save settings (All or Boutlist fields) activates and saves the mapping; '
                               'annotation CSV field names stay unchanged.',
  'data.display.pick_trail_check': 'Hover a trail position within the picking range to identify its ID/frame; '
                                   'click to seek. Alt+click remains Tracking manual takeover.',

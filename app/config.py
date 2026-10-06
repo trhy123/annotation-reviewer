@@ -6,6 +6,7 @@ from core.session_recovery import DEFAULT_LAYER_CACHE_DIR
 from core.session_recovery import DEFAULT_RECOVERY_DIR
 from typing import Any
 import csv
+import json
 import math
 import numpy as np
 import os
@@ -193,6 +194,14 @@ def collapse_portable_path(value: Any) -> str:
 def canonical_boutlist_value(field: Any, value: Any, boutlist_path: Path | None = None) -> Any:
     """Return a typed value suitable for Boutlist equality comparisons."""
     key = str(field or "").strip()
+    from core.boutlist_fields import JSON_FIELDS
+    if key in JSON_FIELDS:
+        if isinstance(value, (dict, list)):
+            return value
+        try:
+            return json.loads(str(value))
+        except (ValueError, TypeError):
+            return str(value or '').strip() or None
     text = boutlist_text_value(value)
     if not text:
         return None
@@ -231,6 +240,9 @@ def boutlist_display_value(field: Any, value: Any) -> str:
 
 
 def boutlist_field_text(field: Any, value: Any) -> str:
+    from core.boutlist_fields import JSON_FIELDS
+    if field in JSON_FIELDS and isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
     return boutlist_display_value(field, value)
 
 
@@ -259,7 +271,6 @@ def update_boutlist_cells_preserve_text(path: Path, row_idx: int, updates: dict[
         rows = list(reader)
     if row_idx < 0 or row_idx >= len(rows):
         raise IndexError(f"boutlist row index out of range: {row_idx}")
-    updates = {key: value for key, value in updates.items() if key != "scale_calibration"}
     if field_mapping is not None:
         from core.boutlist_fields import mapped_updates
         updates = mapped_updates({key: boutlist_field_text(key, value) for key, value in updates.items()}, field_mapping)

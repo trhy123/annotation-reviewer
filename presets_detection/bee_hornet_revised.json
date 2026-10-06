@@ -178,5 +178,30 @@
     "HORNET_POSITION_HOLD_SECONDS": "Maximum position hold after hornet occlusion in seconds, independent of identity memory.",
     "dual_confidence": "Match main-confidence observations first, then use unambiguous low-confidence observations with the same raw ID to support existing confirmed identities. Weak observations never create IDs. Off uses the confidence floor only.",
     "LOW_CONF_MAX_SECONDS": "Maximum continuous low-confidence support since the last main-confidence observation, in seconds. A main observation resets this limit."
+  },
+  "pipeline": {
+    "frame": [
+      "prepare",
+      "camera_motion",
+      "association",
+      "low_confidence",
+      "observed_rows",
+      "lost_tracks",
+      "publish"
+    ],
+    "relink": [
+      "hornet_resume",
+      "general_relink",
+      "drop_relink",
+      "static_relink"
+    ],
+    "finalize": [
+      "trim_terminal",
+      "ghost_rollback",
+      "post_ignore",
+      "dedupe",
+      "first_last",
+      "sort"
+    ]
   }
 }

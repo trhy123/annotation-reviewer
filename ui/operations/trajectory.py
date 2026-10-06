@@ -134,7 +134,8 @@ class OperationsTrajectoryMixin:
         rg.addWidget(QLabel('Influence %:'),0,3,1,1,alignment=Qt.AlignRight);rg.addWidget(panel.influence,0,4,1,3)
         rg.addWidget(panel.redistribute_parameter_label,1,0,1,2,alignment=Qt.AlignRight);rg.addWidget(panel.redistribute_parameter,1,2)
         rg.addWidget(panel.redistribute_transition_label,1,3,1,1,alignment=Qt.AlignRight);rg.addWidget(panel.transition,1,4)
-        rg.addWidget(QLabel('Ends:'),1,5,alignment=Qt.AlignRight);rg.addWidget(panel.endpoints,1,6)
+        panel.redistribute_endpoints_label=QLabel('Ends:')
+        rg.addWidget(panel.redistribute_endpoints_label,1,5,alignment=Qt.AlignRight);rg.addWidget(panel.endpoints,1,6)
         set_help(panel.influence, help_message('operations.trajectory.influence'))
         set_help(panel.acceleration, help_message('operations.trajectory.acceleration'))
         set_help(panel.turns, help_message('operations.trajectory.turns'))
@@ -257,7 +258,7 @@ class OperationsTrajectoryMixin:
         tp.redistribute_parameter_label.setText('Turns %:' if preset=='Curvature-aware' else 'Acceleration %:')
         for widget in (tp.redistribute_parameter,tp.redistribute_parameter_label):
             widget.setEnabled(preset in ('Constant acceleration','Curvature-aware'))
-        for widget in (tp.transition,tp.redistribute_transition_label,tp.endpoints):
+        for widget in (tp.transition,tp.redistribute_transition_label,tp.endpoints,tp.redistribute_endpoints_label):
             widget.setEnabled(preset in ('Ease in/out','Curvature-aware'))
         self.schedule_trajectory_fit()
 

@@ -1,4 +1,5 @@
 """Per-instance detection postprocessing presets (no shared mutable defaults)."""
+from detection.postprocess.pipeline import validate_pipeline
 import copy
 import json
 import math
@@ -6,18 +7,8 @@ from pathlib import Path
 import sys
 
 
-# Keys present in the original schema distinguish complete snapshots from patches.
-RESOURCE_DIR = Path(__file__).resolve().parent.parent
-_schema = json.loads((RESOURCE_DIR / "postprocess_schema.json").read_text(encoding="utf-8"))
-LEGACY_KEYS = {
-    "modules": tuple(key for key in _schema["modules"] if key not in {
-        "dual_confidence", "gap_recovery", "position_hold", "gap_interpolation", "preserve_observed_boxes",
-        "conservative_assignment", "overlap_id_reuse", "clear_raw_aliases",
-        "guard_missing_owners", "guard_raw_continuation", "guard_gap_assignment"}),
-    "parameters": tuple(key for key in _schema["parameters"] if key not in {
-        "LOW_CONF_MAX_SECONDS", "ASSIGNMENT_AMBIGUITY_MARGIN", "ADJACENT_RESIDUAL_FACTOR", "LOW_DET_CONF_THRESHOLD"}),
-}
 
+RESOURCE_DIR = Path(__file__).resolve().parent.parent
 
 def _key(value):
     return str(value).strip().casefold().replace('-', '_').replace('/', '_').replace(' ', '_')
@@ -37,9 +28,23 @@ def presets_directory():
     return parent / 'presets_detection'
 
 
+# Keys present in the original schema distinguish complete snapshots from patches.
+_schema = json.loads((presets_directory() / "postprocess_schema.json").read_text(encoding="utf-8"))
+LEGACY_KEYS = {
+    "modules": tuple(key for key in _schema["modules"] if key not in {
+        "dual_confidence", "gap_recovery", "position_hold", "gap_interpolation", "preserve_observed_boxes",
+        "conservative_assignment", "overlap_id_reuse", "clear_raw_aliases",
+        "guard_missing_owners", "guard_raw_continuation", "guard_gap_assignment"}),
+    "parameters": tuple(key for key in _schema["parameters"] if key not in {
+        "LOW_CONF_MAX_SECONDS", "ASSIGNMENT_AMBIGUITY_MARGIN", "ADJACENT_RESIDUAL_FACTOR", "LOW_DET_CONF_THRESHOLD"}),
+}
+
+
 def list_presets():
     result = []
     for path in sorted(presets_directory().glob("*.json")):
+        if path.name == "postprocess_schema.json":
+            continue
         value = json.loads(path.read_text(encoding="utf-8-sig"))
         result.append((value["preset"], value["preset"], path, value))
     return sorted(result, key=lambda entry: (not bool(entry[3].get('default')), entry[0].casefold()))
@@ -77,7 +82,7 @@ def default_preset():
 
 def load_config(preset=None, overrides=None):
     """Validate complete historical snapshots independently of installed presets."""
-    schema = json.loads((RESOURCE_DIR / "postprocess_schema.json").read_text(encoding="utf-8"))
+    schema = json.loads((presets_directory() / "postprocess_schema.json").read_text(encoding="utf-8"))
     if overrides is not None and not isinstance(overrides, dict):
         raise ValueError("Config overrides must be a dict")
     for group in ("modules", "parameters"):
@@ -98,11 +103,13 @@ def load_config(preset=None, overrides=None):
     # A saved snapshot must not inherit new same-name preset behavior.
     if not complete:
         config['confidence_policy'] = match[3].get('confidence_policy', 'legacy')
+        config['pipeline'] = copy.deepcopy(match[3].get('pipeline', schema['pipeline']))
         for group in ("modules", "parameters"):
             config[group].update(match[3].get(group, {}))
     if overrides is not None:
         if not isinstance(overrides, dict):
             raise ValueError("Config overrides must be a dict")
+        config['pipeline'] = copy.deepcopy(overrides.get('pipeline', config['pipeline']))
         unknown = set(overrides) - (set(config) | {'display_name', 'aliases', 'default', 'tips'})
         if unknown:
             raise ValueError(f"Unknown config fields: {sorted(unknown)}")
@@ -142,4 +149,5 @@ def load_config(preset=None, overrides=None):
         raise ValueError("STATIC_HISTORY_MIN_HITS must be at least 2")
     if config["parameters"]["STATIC_RELINK_SIZE_RATIO"] < 1:
         raise ValueError("STATIC_RELINK_SIZE_RATIO must be at least 1")
+    config['pipeline'] = validate_pipeline(config['pipeline'])
     return config

@@ -1,4 +1,4 @@
-# 8 Annotation Reviewer — Tracking 操作说明
+# 8 Tracking 操作说明
 
 [返回总目录](00_操作手册.md)
 

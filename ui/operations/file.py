@@ -719,7 +719,7 @@ class OperationsFileMixin:
         notify_no_changes: bool = False,
         include_empty: bool = False,
     ) -> None:
-        fields = {key: value for key, value in fields.items() if key != "scale_calibration" and self._boutlist_field_mapping.get(key, key)}
+        fields = {key: value for key, value in fields.items() if self._boutlist_field_mapping.get(key, key)}
         book = get_video_timeline(self.session.video_path)
         if book is not None and not book.active:
             pending = copy.deepcopy(fields)
@@ -818,6 +818,11 @@ class OperationsFileMixin:
             ),
         }
         fields.update(dict(getattr(self.session, "working_info_points", {}) or {}))
+        fields['scale_calibration'] = self.compact_scale_calibration()
+        fields['info_points'] = self.compact_session_metadata()
+        fields['info_events'] = self.compact_session_events()
+        if self._boutlist_field_mapping.get('camera_anchor_keyframes'):
+            fields['camera_anchor_keyframes'] = json.loads(self.camera_save_payload()['keyframes_text'])
         return fields
 
     def choose_ffmpeg_path(self) -> None:
@@ -884,7 +889,59 @@ class OperationsFileMixin:
                 return []
         return self.temporary_detection_rows_by_frame.get(frame, [])
 
-    def load_csv(self, path: Path, metadata_override: dict[str, Any] | None = None, *, preserve_manual: bool = True) -> None:
+    def auto_open_annotation_video(self, path: Path, metadata: dict | None = None) -> str:
+        """Auto-open the companion video after an annotation container is loaded."""
+        if hasattr(self, 'auto_open_video_check') and not self.auto_open_video_check.isChecked():
+            return ''
+        from core.annotation_links import corresponding_videos
+        path = Path(path).resolve()
+        sources = []
+        for column in ('origin_video_file', 'video_path', 'video_name'):
+            if column in self.session.working_df:
+                for value in self.session.working_df[column].dropna().unique():
+                    sources.append(({column: str(value)}, path.parent))
+        if 'info_video' in self.session.working_df:
+            for value in self.session.working_df['info_video'].dropna().unique():
+                try:
+                    payload = json.loads(str(value))
+                except ValueError:
+                    continue
+                if isinstance(payload, dict):
+                    sources.append((payload, path.parent))
+        boutlist = self.configured_boutlist_path()
+        if boutlist is not None and boutlist.is_file():
+            table = self.read_mapped_boutlist(boutlist)
+            if 'detection_file' in table:
+                exact, by_name = [], []
+                for _, row in table.iterrows():
+                    value = str(row.get('detection_file', '')).strip()
+                    if not value:
+                        continue
+                    candidate = Path(os.path.expandvars(value)).expanduser()
+                    resolved = candidate if candidate.is_absolute() else boutlist.parent/candidate
+                    if resolved.resolve() == path:
+                        exact.append(row.to_dict())
+                    elif candidate.name.casefold() == path.name.casefold():
+                        by_name.append(row.to_dict())
+                sources.extend((row, boutlist.parent) for row in (exact or by_name))
+        sources.append((metadata or self.session.metadata, boutlist.parent if boutlist else path.parent))
+        search_dirs = [SCRIPT_DIR, Path(self.remembered_dir('paths/last_video_dir', path.parent))]
+        candidates = corresponding_videos(path, sources, search_dirs)
+        if not candidates:
+            return '| No corresponding video found.'
+        if len(candidates) == 1:
+            video = candidates[0]
+        else:
+            choice, ok = QInputDialog.getItem(self, 'Choose corresponding video',
+                f'Multiple videos match {path.name}:', [str(candidate) for candidate in candidates], 0, False)
+            if not ok or not choice:
+                return '| Corresponding video selection cancelled.'
+            video = Path(choice)
+        if self.session.video_path is None or Path(self.session.video_path).resolve() != video.resolve():
+            self.load_video(video, refresh=False, auto_open_csv=False)
+        return ''
+
+    def load_csv(self, path: Path, metadata_override: dict[str, Any] | None = None, *, preserve_manual: bool = True, auto_open_video: bool = True) -> None:
         if not self.finish_tracking():
             return
         self.begin_loading("Loading CSV...")
@@ -934,6 +991,7 @@ class OperationsFileMixin:
                 self.clear_manual_track_state()
                 self.manual_metadata = dict(self.session.metadata)
             self.load_camera_motion_from_working_df(
+                compact_override=resolved_meta.get('camera_anchor_keyframes'),
                 boutlist_camera_motion=(metadata_override or {}).get("camera_motion")
                 if metadata_override is not None
                 else None
@@ -942,17 +1000,17 @@ class OperationsFileMixin:
             self.update_history_table()
             self.clear_selection()
             self.persistent_trails_text_changed(None)
-            video_path = self.session.resolve_video_path_from_metadata()
-            auto_video = not hasattr(self, "auto_open_video_check") or self.auto_open_video_check.isChecked()
-            if auto_video and video_path and (self.session.video_path is None or Path(video_path) != Path(self.session.video_path)):
-                self.load_video(video_path, refresh=False, auto_open_csv=False)
+            try:
+                video_note = self.auto_open_annotation_video(path, metadata_override) if auto_open_video else ''
+            except (OSError, ValueError) as exc:
+                video_note = f'| Corresponding video lookup failed: {exc}'
             self.refresh_bounds()
             self.schedule_overlay_snapshot_rebuild("CSV loaded")
             self.show_frame(max(1, min(self.current_frame, self.session.max_frame)), update_panels=True)
             self.update_point_buttons()
             self.update_info_events_table()
             self.update_window_title()
-            self.statusBar().showMessage(f"Loaded CSV: {path.name} | {self.metadata_summary()}")
+            self.statusBar().showMessage(f"Loaded CSV: {path.name} | {self.metadata_summary()} {video_note}")
             QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("csv-loaded"))
         except Exception as exc:
             QMessageBox.critical(self, "CSV load failed", str(exc))
@@ -1226,7 +1284,7 @@ class OperationsFileMixin:
                 if csv_path is not None and csv_path.exists():
                     current_csv = self.session.csv_path
                     if current_csv is None or Path(current_csv) != Path(csv_path):
-                        self.load_csv(csv_path)
+                        self.load_csv(csv_path, auto_open_video=False)
             self.update_window_title()
             self.statusBar().showMessage(f"Loaded video: {path.name}")
             QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("video-loaded"))

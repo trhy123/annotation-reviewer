@@ -1,4 +1,4 @@
-# 6 Annotation Reviewer — Trajectory 操作说明
+# 6 Trajectory 操作说明
 
 [返回总目录](00_操作手册.md)
 

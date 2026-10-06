@@ -806,6 +806,7 @@ class OperationsCameraMixin:
     def load_camera_motion_from_working_df(
         self,
         boutlist_camera_motion: Any = None,
+        compact_override: dict | None = None,
     ) -> None:
         self.camera_motion_by_frame = {}
         self.camera_motion_keyframes = {}
@@ -831,8 +832,10 @@ class OperationsCameraMixin:
         compact_keyframes_col = "camera_anchor_keyframes"
         stored_enabled: bool | None = None
         stored_anchor_count: int | None = None
-        if compact_keyframes_col in df.columns:
-            for raw_value in df[compact_keyframes_col].dropna().tolist():
+        compact_values = ([json.dumps(compact_override)] if compact_override is not None else
+                          df[compact_keyframes_col].dropna().tolist() if compact_keyframes_col in df.columns else [])
+        if compact_values:
+            for raw_value in compact_values:
                 text = str(raw_value).strip()
                 if not text:
                     continue

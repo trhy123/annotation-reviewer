@@ -112,8 +112,8 @@ class RealDefaultRegressionTests(unittest.TestCase):
         cls.clip = cls.work / "sample.mp4"
         cls.cache = cls.work / "normal.sqlite"
         cls.source_hashes = {str(p.relative_to(ROOT)): digest(p) for p in (
-            ROOT / "detection_engine.py", ROOT / "detection.detection_config.py",
-            ROOT / "detection/raw_detection_cache.py", ROOT / "postprocess_schema.json", ROOT / "tests/fixtures/legacy_postprocess.json")}
+            ROOT / "detection/detection_engine.py", ROOT / "detection/detection_config.py",
+            ROOT / "detection/raw_detection_cache.py", ROOT / "presets_detection/postprocess_schema.json", ROOT / "tests/fixtures/legacy_postprocess.json", *(ROOT / "detection/postprocess").glob("*.py"))}
         historical_source = subprocess.check_output(
             ["git", "show", "50ebf75:detection_engine.py"], cwd=ROOT).decode("utf-8-sig")
         cls.baseline = types.ModuleType("Default_50ebf75")

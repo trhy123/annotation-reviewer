@@ -1,8 +1,9 @@
 from __future__ import annotations
 from ui.help_text import help_message, set_help
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QIntValidator
+from PySide6.QtWidgets import QAbstractButton, QLineEdit as QtLineEdit, QComboBox as QtComboBox
 from PySide6.QtWidgets import QButtonGroup
 from PySide6.QtWidgets import QCheckBox
 from PySide6.QtWidgets import QColorDialog
@@ -17,7 +18,7 @@ from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 from app.settings import load_overlay_worker_settings
-from app.settings import save_overlay_worker_settings
+from core.boutlist_fields import validate_mapping
 from app.settings import settings_path_text
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import display_track_id
@@ -40,6 +41,31 @@ import sys
 import time
 from app.config import DEFAULT_BOUTLIST_CONFIG, DEFAULT_BOUTLIST_PATH, MANUAL_ID_RESERVED_COLORS, collapse_portable_path, config_path_value, resolve_config_path
 from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit, configure_decoder_combo
+
+
+DISPLAY_SETTINGS_GROUPS = ['Box', 'Axis', 'Metric grid', 'Trail before', 'Trail after',
+                           'Trajectory picking', 'Decoder', 'Camera canvas', 'Overlay renderer',
+                           'Playback', 'Boutlist fields', 'Others']
+
+
+def display_settings_group(key):
+    if key.startswith('boutlist_fields/') or key in ('paths/default_boutlist', 'paths/auto_open_video'):
+        return 'Boutlist fields'
+    if key.startswith('display/trail_before_'): return 'Trail before'
+    if key.startswith('display/trail_after_'): return 'Trail after'
+    if key.startswith('display/pick_'): return 'Trajectory picking'
+    if key.startswith('display/axis_'): return 'Axis'
+    if key.startswith('display/metric_grid_'): return 'Metric grid'
+    if key.startswith('camera/') or key == 'display/camera_expanded_canvas': return 'Camera canvas'
+    if key.startswith('decoder/') or key in ('playback/render_mode', 'playback/mpv_path', 'playback/libmpv_path'):
+        return 'Decoder'
+    if key.startswith('playback/'): return 'Playback'
+    if key.startswith(('display/overlay_', 'display/gpu_')) or key in (
+            'display/trail_alpha_bucket_step', 'display/trail_color_bucket_step', 'display/trail_shader', 'export/render_workers'):
+        return 'Overlay renderer'
+    if key.startswith(('ui/', 'paths/', 'recovery/', 'display/idle_layer_', 'display/selection_arrow')):
+        return 'Others'
+    return 'Box'
 
 
 class DataDisplayMixin:
@@ -241,7 +267,6 @@ class DataDisplayMixin:
         self.pick_trail_check = QCheckBox("Pick trail")
         self.pick_trail_check.setChecked(str(self.settings.value('display/pick_trail', '1')).lower() not in ('0', 'false'))
         set_help(self.pick_trail_check, help_message('data.display.pick_trail_check'))
-        self.pick_trail_check.toggled.connect(lambda value: self.settings.setValue('display/pick_trail', int(value)))
         outer.addWidget(self._build_trail_group("before"))
         outer.addWidget(self._build_trail_group("after"))
         self.trajectory_pick_group = QGroupBox("Trajectory picking")
@@ -258,15 +283,12 @@ class DataDisplayMixin:
             field.setAutoMinimumWidth(False)
             field.setPreferredWidth(50)
             set_help(field, help_message('data.display.field') + side + help_message('data.display.field_2'))
-            field.valueChanged.connect(lambda value, side=side: self.settings.setValue('display/pick_'+side+'_frames', value))
         self.pick_all_check = QCheckBox("All")
         self.pick_all_check.setChecked(str(self.settings.value('display/pick_all', '0')).lower() in ('1', 'true'))
         for widget in (self.pick_trail_check, self.pick_progress_check, QLabel("Before:"), self.pick_before_edit, QLabel("After:"), self.pick_after_edit, self.pick_all_check):
             picking.addWidget(widget)
         picking.addStretch(1)
         outer.addWidget(self.trajectory_pick_group)
-        self.pick_progress_check.toggled.connect(lambda value: self.settings.setValue('display/pick_progress', int(value)))
-        self.pick_all_check.toggled.connect(lambda value: self.settings.setValue('display/pick_all', int(value)))
         for field in (self.pick_before_edit, self.pick_after_edit):
             self.pick_all_check.toggled.connect(lambda value, field=field: field.setEnabled(not value))
             field.setEnabled(not self.pick_all_check.isChecked())
@@ -683,6 +705,11 @@ class DataDisplayMixin:
         playback_layout.addWidget(self.playback_correct_speed_check)
         playback_layout.addStretch(1)
         outer.addWidget(playback_group)
+        self.default_boutlist_edit = QLineEdit(str(resolve_config_path(self.settings.value("paths/default_boutlist", DEFAULT_BOUTLIST_CONFIG), DEFAULT_BOUTLIST_PATH)))
+        self.auto_open_video_check = QCheckBox("Auto open corresponding file")
+        self.auto_open_video_check.setChecked(str(self.settings.value("paths/auto_open_video", "1")).lower() not in {"0", "false", "no"})
+        self.default_boutlist_browse_btn = QPushButton("Browse")
+        self.default_boutlist_browse_btn.clicked.connect(self.choose_default_boutlist)
         outer.addWidget(self._build_boutlist_fields_group())
 
         others_group = QGroupBox("Others")
@@ -703,9 +730,6 @@ class DataDisplayMixin:
             default_width = max(24, int(widget.sizeHint().width() * 0.25))
             widget.setPreferredWidth(default_width)
             widget.setAutoMinimumWidth(False)
-        self.default_boutlist_edit = QLineEdit(str(resolve_config_path(self.settings.value("paths/default_boutlist", DEFAULT_BOUTLIST_CONFIG), DEFAULT_BOUTLIST_PATH)))
-        self.auto_open_video_check = QCheckBox("Auto open corresponding CSV")
-        self.auto_open_video_check.setChecked(str(self.settings.value("paths/auto_open_video", "1")).lower() not in {"0", "false", "no"})
         self.selection_arrow_check = QCheckBox("Point to Selection")
         self.selection_arrow_check.setChecked(str(self.settings.value("display/selection_arrow", "1")).lower() not in {"0", "false", "no"})
         self.selection_arrow_check.toggled.connect(self.selection_arrow_options_changed)
@@ -750,8 +774,6 @@ class DataDisplayMixin:
         self.clear_layer_cache_btn = QPushButton("Clear cache")
         self.clear_layer_cache_btn.clicked.connect(self.clear_idle_layer_cache)
 
-        self.default_boutlist_browse_btn = QPushButton("Browse")
-        self.default_boutlist_browse_btn.clicked.connect(self.choose_default_boutlist)
         self.sync_ui_geometry_btn = QPushButton("Sync")
         self.sync_ui_geometry_btn.clicked.connect(self.sync_ui_geometry_controls)
         self.save_display_settings_btn = QPushButton("Save settings")
@@ -785,12 +807,18 @@ class DataDisplayMixin:
         others.addWidget(QLabel("Manual snapshot:"), 6, 1, 1, 2, alignment=Qt.AlignRight)
         others.addWidget(self.recovery_save_as_btn, 6, 3)
         others.addWidget(self.recovery_open_btn, 6, 4)
-        others.addWidget(QLabel("Boutlist:"), 7, 0)
-        others.addWidget(self.default_boutlist_edit, 7, 1, 1, 3)
-        others.addWidget(self.default_boutlist_browse_btn, 7, 4)
-        others.addWidget(self.auto_open_video_check, 8, 1, 1, 3)
-        others.addWidget(self.save_display_settings_btn, 8, 4)
         outer.addWidget(others_group)
+        save_row = QHBoxLayout()
+        self.unsaved_settings_label = QLabel('Unsaved: None')
+        self.unsaved_settings_label.setMinimumWidth(0)
+        self.unsaved_settings_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.settings_scope_combo = QComboBox()
+        self.settings_scope_combo.addItems(['All'] + DISPLAY_SETTINGS_GROUPS)
+        set_help(self.settings_scope_combo, help_message('data.display.settings_scope'))
+        save_row.addWidget(self.unsaved_settings_label, 1)
+        save_row.addWidget(self.settings_scope_combo)
+        save_row.addWidget(self.save_display_settings_btn)
+        outer.addLayout(save_row)
 
         self.load_display_settings_from_ini()
         outer.addStretch(1)
@@ -1361,10 +1389,7 @@ class DataDisplayMixin:
             self._loading_display_settings = False
         self.sync_display_control_states()
 
-    def save_display_settings(self) -> None:
-        if not self.apply_boutlist_fields():
-            return
-        s = self.settings
+    def display_settings_values(self) -> dict:
         values = {
             "display/show_ids": int(self.ids_check.isChecked()),
             "display/ids_while_playing": int(self.ids_while_playing_check.isChecked()),
@@ -1505,28 +1530,80 @@ class DataDisplayMixin:
             "ui/right_panel_width": int(self.ui_right_width_spin.value()),
             "ui/info_panel_height": int(self.ui_info_height_spin.value()),
         }
+        values.update({
+            'display/overlay_preview_workers': self.overlay_preview_workers_spin.value(),
+            'display/overlay_export_workers': self.overlay_export_workers_spin.value(),
+            'export/render_workers': self.overlay_export_workers_spin.value(),
+            'display/pick_trail': int(self.pick_trail_check.isChecked()),
+            'display/pick_progress': int(self.pick_progress_check.isChecked()),
+            'display/pick_all': int(self.pick_all_check.isChecked()),
+            'display/pick_before_frames': self.pick_before_edit.value(),
+            'display/pick_after_frames': self.pick_after_edit.value(),
+        })
+        values.update({'boutlist_fields/'+key: edit.text().strip() for key, edit in self.boutlist_field_edits.items()})
+        return values
+
+    def initialize_settings_save_state(self):
+        self._saved_display_values = self.display_settings_values()
+        self._settings_dirty_timer = QTimer(self)
+        self._settings_dirty_timer.setSingleShot(True)
+        self._settings_dirty_timer.setInterval(0)
+        self._settings_dirty_timer.timeout.connect(self.refresh_settings_dirty_state)
+        for widget in self.findChildren(QtLineEdit):
+            widget.textChanged.connect(self.schedule_settings_dirty_state)
+        for widget in self.findChildren(QtComboBox):
+            widget.currentTextChanged.connect(self.schedule_settings_dirty_state)
+        for widget in self.findChildren(QAbstractButton):
+            widget.toggled.connect(self.schedule_settings_dirty_state)
+            widget.clicked.connect(self.schedule_settings_dirty_state)
+        self.refresh_settings_dirty_state()
+
+    def schedule_settings_dirty_state(self, *_args):
+        self._settings_dirty_timer.start()
+
+    def refresh_settings_dirty_state(self):
+        current = self.display_settings_values()
+        changed = {display_settings_group(key) for key, value in current.items()
+                   if value != self._saved_display_values.get(key)}
+        self.unsaved_settings_groups = [group for group in DISPLAY_SETTINGS_GROUPS if group in changed]
+        text = 'Unsaved: ' + (', '.join(self.unsaved_settings_groups) or 'None')
+        self.unsaved_settings_label.setText(text)
+        self.unsaved_settings_label.setToolTip(text)
+
+    def save_display_settings(self) -> None:
+        scope = self.settings_scope_combo.currentText()
+        values = {key: value for key, value in self.display_settings_values().items()
+                  if scope == 'All' or display_settings_group(key) == scope}
+        mapping = None
+        if scope in ('All', 'Boutlist fields'):
+            try:
+                mapping = validate_mapping({key: edit.text() for key, edit in self.boutlist_field_edits.items()})
+            except ValueError as exc:
+                QMessageBox.warning(self, 'Invalid boutlist fields', str(exc))
+                return
         for key, value in values.items():
-            s.setValue(key, value)
-        # Anchor focus is transient UI state. Older settings may still contain
-        # this key, so remove it when settings are explicitly saved.
-        s.remove("camera/active_anchor")
-        self.save_registered_table_column_widths()
-        workers = save_overlay_worker_settings(
-            s,
-            self.overlay_preview_workers_spin.value(),
-            self.overlay_export_workers_spin.value(),
-        )
-        self.set_widget_value_quietly(self.overlay_preview_workers_spin, workers.preview_workers)
-        self.set_widget_value_quietly(self.overlay_export_workers_spin, workers.export_workers)
-        s.sync()
-        self.configure_runtime_caches()
-        self.reconfigure_overlay_packet_runtime()
-        self.apply_ui_geometry_from_controls()
-        self.statusBar().showMessage(
-            f"Display settings saved to {settings_path_text(s)} "
-            f"(preview workers={workers.preview_workers}, export workers={workers.export_workers})",
-            5000,
-        )
+            self.settings.setValue(key, value)
+        if scope in ('All', 'Camera canvas'):
+            self.settings.remove('camera/active_anchor')
+        if scope in ('All', 'Others'):
+            self.save_registered_table_column_widths()
+        self.settings.sync()
+        if self.settings.status() != self.settings.Status.NoError:
+            QMessageBox.warning(self, 'Settings save failed', settings_path_text(self.settings))
+            return
+        if mapping is not None:
+            changed = mapping != self._boutlist_field_mapping
+            self._boutlist_field_mapping = mapping
+            self.session.boutlist_field_mapping = mapping
+            if changed and self.selected_boutlist_row_index is not None:
+                self.selected_boutlist_row_snapshot = None
+        if scope in ('All', 'Overlay renderer', 'Others'):
+            self.configure_runtime_caches()
+        if scope in ('All', 'Overlay renderer'):
+            self.reconfigure_overlay_packet_runtime()
+        self._saved_display_values.update(values)
+        self.refresh_settings_dirty_state()
+        self.statusBar().showMessage(f'{scope} settings saved to {settings_path_text(self.settings)}', 5000)
 
     def apply_ui_geometry_from_controls(self, *_args) -> None:
         if getattr(self, "_ui_geometry_guard", False):

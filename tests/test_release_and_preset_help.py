@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -71,7 +72,10 @@ class ReleaseTests(unittest.TestCase):
     def test_relative_cache_follows_relocated_project_and_child_process(self):
         script = (ROOT/'start_annotation_reviewer.bat').read_text(encoding='utf-8')
         self.assertIn('cd /d "%~dp0"', script)
-        self.assertIn('set "PYTHONPYCACHEPREFIX=.pycache"', script)
+        match = re.search(r'set "PYTHONPYCACHEPREFIX=([^"\r\n]+)"', script)
+        self.assertIsNotNone(match)
+        prefix = match.group(1)
+        self.assertFalse(Path(prefix).is_absolute())
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder)/'original'
             source.mkdir()
@@ -79,15 +83,15 @@ class ReleaseTests(unittest.TestCase):
             moved = Path(folder)/'moved'
             source.rename(moved)
             moved = moved.resolve()
-            env = dict(os.environ, PYTHONPYCACHEPREFIX='.pycache')
+            env = dict(os.environ, PYTHONPYCACHEPREFIX=prefix)
             env.pop('PYTHONDONTWRITEBYTECODE', None)
             child = 'import cache_probe_module; from pathlib import Path; print(Path(cache_probe_module.__cached__).resolve())'
             parent = 'import subprocess,sys; subprocess.run([sys.executable,"-c",'+repr(child)+'],check=True)'
-            result = subprocess.run([sys.executable, '-X', 'pycache_prefix=.pycache', '-c', parent], cwd=moved,
+            result = subprocess.run([sys.executable, '-X', 'pycache_prefix='+prefix, '-c', parent], cwd=moved,
                                     env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
             cached = Path(result.stdout.strip())
-            self.assertTrue(cached.is_relative_to(moved/'.pycache'))
+            self.assertTrue(cached.is_relative_to((moved/prefix).resolve()))
             self.assertTrue(cached.is_file())
             self.assertFalse((moved/'__pycache__').exists())
 

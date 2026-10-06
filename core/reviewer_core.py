@@ -656,14 +656,6 @@ class AnnotationSession:
         ]
         self.working_info_events = [dict(event) for event in self.info_events]
 
-    def resolve_video_path_from_metadata(self) -> Path | None:
-        value = str(self.metadata.get("origin_video_file", "")).strip()
-        if value:
-            path = Path(value)
-            if path.exists():
-                return path
-        return None
-
     def set_video_info(self, video_path: str | Path, *, fps: float, total_frames: int, width: int, height: int) -> None:
         self.video_frame_count_verified = False
         self.video_duration_seconds = None

@@ -1,4 +1,4 @@
-# 4 后处理测试操作说明
+# 4 Detection 后处理测试操作说明
 
 [返回总目录](00_操作手册.md)
 
@@ -185,3 +185,17 @@ settings.ini 保存的是参数和选择，不是 Python 算法。预设为数�
 ### 4.12.3 空缓存尾部
 
 raw 只提交到第 8000 帧时，Full replay 只能处理已有范围。预览窗口越过尾部没有框并不代表模型在后半段全部漏检，应先检查缓存完成状态，再决定重新推理或仅分析已完成片段。
+
+## 4.13 预设中的算法流程
+
+每个预设 JSON 的 `pipeline` 描述三个执行序列：
+
+| 序列 | 默认顺序 | 作用 |
+| --- | --- | --- |
+| frame | prepare → camera_motion → association → low_confidence → observed_rows → lost_tracks → publish | 每帧的候选准备、运动估计、身份关联、低置信延续、结果行、丢失维护和发布 |
+| relink | hornet_resume → general_relink → drop_relink → static_relink | 未分配候选的恢复策略优先级；首个成功策略终止本次搜索 |
+| finalize | trim_terminal → ghost_rollback → post_ignore → dedupe → first_last → sort | 全段末尾的尾部清理、回滚、后处理、去重、首尾标志与排序 |
+
+frame 与 finalize 具有数据依赖，不能任意重排；缺失、重复、未知阶段或违反依赖时，加载配置会报错。relink 可以调整策略顺序，但仍受相应模块开关和分数/几何门限约束。所有算法共享当前视频的身份记忆。
+
+**例：** general_relink 与 drop_relink 都能提出候选时，前者排在前面会优先采用前者；交换顺序可能改变身份恢复结果。应在相同 raw 缓存上进行对照测试，核查实际输出再选择配置。现有预设保持原先的计算顺序。

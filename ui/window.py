@@ -600,6 +600,7 @@ class MainWindow(
         self.trail_shader_changed()
         from ui.help_text import install_window_help
         install_window_help(self)
+        self.initialize_settings_save_state()
 
     def _build_ui(self) -> None:
         self._build_video_area()

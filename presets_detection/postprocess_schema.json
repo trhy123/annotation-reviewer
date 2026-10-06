@@ -131,5 +131,30 @@
     "MAX_INTERP_SECONDS": 0.24,
     "ASSIGNMENT_AMBIGUITY_MARGIN": 0.2,
     "ADJACENT_RESIDUAL_FACTOR": 1
+  },
+  "pipeline": {
+    "frame": [
+      "prepare",
+      "camera_motion",
+      "association",
+      "low_confidence",
+      "observed_rows",
+      "lost_tracks",
+      "publish"
+    ],
+    "relink": [
+      "hornet_resume",
+      "general_relink",
+      "drop_relink",
+      "static_relink"
+    ],
+    "finalize": [
+      "trim_terminal",
+      "ghost_rollback",
+      "post_ignore",
+      "dedupe",
+      "first_last",
+      "sort"
+    ]
   }
 }

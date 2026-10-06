@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-set "PYTHONPYCACHEPREFIX=.pycache"
+set "PYTHONPYCACHEPREFIX=..\.pycache"
 set QT_LOGGING_RULES=qt.gui.imageio.warning=false;*.debug=false
 where pythonw.exe >nul 2>nul
 if %ERRORLEVEL%==0 (

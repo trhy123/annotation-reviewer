@@ -1,0 +1,70 @@
+import os
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
+import csv
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QPushButton, QMessageBox
+import test_settings_roundtrip
+from app.config import update_boutlist_cells_preserve_text
+
+
+class SettingsScopeTests(unittest.TestCase):
+    setUpClass = classmethod(test_settings_roundtrip.SettingsRoundtripTests.setUpClass.__func__)
+    window = test_settings_roundtrip.SettingsRoundtripTests.window
+
+    def test_mapping_draft_not_used_until_its_scope_saved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ini=Path(folder)/'settings.ini'
+            with self.window(ini) as w:
+                self.assertEqual(w.settings_scope_combo.currentText(),'All')
+                self.assertFalse(any(b.text()=='Apply fields' for b in w.findChildren(QPushButton)))
+                self.assertEqual(w.unsaved_settings_groups,[])
+                original=w.boutlist_field_edits['capture_frame'].text()
+                w.boutlist_field_edits['capture_frame'].setText('Capture')
+                w.box_thickness_spin.setValue(w.box_thickness_spin.value()+1)
+                w.refresh_settings_dirty_state()
+                self.assertEqual(set(w.unsaved_settings_groups),{'Box','Boutlist fields'})
+                w.settings_scope_combo.setCurrentText('Box');w.save_display_settings()
+                self.assertEqual(w._boutlist_field_mapping['capture_frame'],original)
+                self.assertEqual(w.unsaved_settings_groups,['Boutlist fields'])
+                self.assertNotEqual(QSettings(str(ini),QSettings.IniFormat).value('boutlist_fields/capture_frame'),'Capture')
+                csv_path=Path(folder)/'b.csv';csv_path.write_text('capture_frame,Capture\n1,2\n')
+                update_boutlist_cells_preserve_text(csv_path,0,{'capture_frame':3},field_mapping=w._boutlist_field_mapping)
+                with csv_path.open(encoding='utf-8-sig') as fh: self.assertEqual(next(csv.DictReader(fh)),{'capture_frame':'3','Capture':'2'})
+                w.settings_scope_combo.setCurrentText('Boutlist fields');w.save_display_settings()
+                self.assertEqual(w.unsaved_settings_groups,[])
+                update_boutlist_cells_preserve_text(csv_path,0,{'capture_frame':4},field_mapping=w._boutlist_field_mapping)
+                with csv_path.open(encoding='utf-8-sig') as fh: self.assertEqual(next(csv.DictReader(fh)),{'capture_frame':'3','Capture':'4'})
+            with self.window(ini) as w:
+                self.assertEqual(w._boutlist_field_mapping['capture_frame'],'Capture')
+                self.assertEqual(w.unsaved_settings_groups,[])
+
+    def test_restore_values_clears_dirty_and_invalid_other_group_does_not_block(self):
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
+            field=w.boutlist_field_edits['capture_frame'];old=field.text()
+            field.setText('draft');w.refresh_settings_dirty_state()
+            self.assertIn('Boutlist fields',w.unsaved_settings_groups)
+            field.setText(old);w.refresh_settings_dirty_state()
+            self.assertEqual(w.unsaved_settings_groups,[])
+            field.setText(w.boutlist_field_edits['trial_id'].text())
+            w.axis_width_spin.setValue(w.axis_width_spin.value()+1)
+            w.settings_scope_combo.setCurrentText('Axis')
+            with patch.object(QMessageBox,'warning') as warning:
+                w.save_display_settings();warning.assert_not_called()
+                before=dict(w._boutlist_field_mapping)
+                w.settings_scope_combo.setCurrentText('All');w.save_display_settings()
+                warning.assert_called_once()
+                self.assertEqual(w._boutlist_field_mapping,before)
+            self.assertEqual(w.unsaved_settings_groups,['Boutlist fields'])
+
+    def test_picking_changes_are_session_only_until_saved(self):
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
+            before=w.settings.value('display/pick_trail')
+            w.pick_trail_check.setChecked(not w.pick_trail_check.isChecked())
+            w.settings.sync()
+            self.assertEqual(w.settings.value('display/pick_trail'),before)
+            w.settings_scope_combo.setCurrentText('Trajectory picking');w.save_display_settings()
+            self.assertEqual(int(w.settings.value('display/pick_trail')),int(w.pick_trail_check.isChecked()))

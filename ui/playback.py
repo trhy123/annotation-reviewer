@@ -1487,16 +1487,12 @@ class PlaybackMixin:
                     QMessageBox.StandardButton.No,
                 )
                 if reply == QMessageBox.StandardButton.Yes:
-                    self.settings.setValue("decoder/backend", "ffmpeg")
-                    self.settings.setValue("decoder/hwaccel", "none")
-                    self.settings.setValue("decoder/video_codec", "auto")
                     if hasattr(self, "decoder_backend_combo"):
                         self.decoder_backend_combo.setCurrentText("ffmpeg")
                     if hasattr(self, "decoder_hwaccel_combo"):
                         self.decoder_hwaccel_combo.setCurrentText("none")
                     if hasattr(self, "decoder_codec_combo"):
                         self.decoder_codec_combo.setCurrentText("auto")
-                    self.settings.sync()
                     self.start_decode_worker(int(self.current_frame))
                 return
             restart_needed = False

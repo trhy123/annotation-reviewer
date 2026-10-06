@@ -1441,7 +1441,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.apply_scale_edit()
         fields = self.window.current_point_boutlist_fields()
         self.assertEqual(fields["scale_px_per_cm"], round(float(value), 6))
-        self.assertNotIn("scale_calibration", fields)
+        self.assertAlmostEqual(fields["scale_calibration"], float(value), places=12)
         self.assertAlmostEqual(self.window.session.scale_px_per_cm, float(value), places=12)
 
     def test_scale_editor_preserves_entered_precision_without_silent_rounding(self) -> None:
@@ -1941,6 +1941,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         )
 
     def test_point_boutlist_sync_can_clear_identity_fields(self) -> None:
+        self.window._boutlist_field_mapping.update(captor_id_at_capture="captor_id_at_capture", victim_id_at_capture="victim_id_at_capture")
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "boutlist.csv"
             path.write_text(

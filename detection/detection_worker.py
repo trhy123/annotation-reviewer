@@ -218,10 +218,12 @@ def collect_provenance(model: Path | None) -> dict[str, Any]:
                 digest.update(chunk)
         model_info.update(sha256=digest.hexdigest(), size_bytes=model.stat().st_size)
     sources = {}
-    for name in ("detection/detection_worker.py", "detection/detection_engine.py", "detection/raw_detection_cache.py", "detection/detection_config.py", "postprocess_schema.json", "detection/model_info.py", "detection/postprocess_lab.py", "media/video_frame_reader.py"):
-        source = PROJECT_DIR / name
+    for name in ("detection/detection_worker.py", "detection/detection_engine.py", "detection/raw_detection_cache.py", "detection/detection_config.py", "presets_detection/postprocess_schema.json", "detection/model_info.py", "detection/postprocess_lab.py", "media/video_frame_reader.py"):
+        source = (SUITE_ROOT_DIR if name.startswith("presets_detection/") else PROJECT_DIR) / name
         if source.is_file():
             sources[name] = hashlib.sha256(source.read_bytes()).hexdigest()
+    for source in sorted((PROJECT_DIR / 'detection/postprocess').glob('*.py')):
+        sources['detection/postprocess/'+source.name] = hashlib.sha256(source.read_bytes()).hexdigest()
     return {
         "worker": worker_runtime_info(),
         "code": {"commit": git("rev-parse", "HEAD"), "upstream": git("remote", "get-url", "origin"),
