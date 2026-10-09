@@ -6,7 +6,7 @@
 
 Points 记录分析边界、捕获参考帧、主体身份、巢门口和审阅备注；Events 记录行为或数据质量事件区间。它们是人工采集信息，不由轨迹自动推断实验结论。
 
-保存标注 CSV 时，基础信息写入 `info_points`，事件写入 `info_events`。基础字段可按映射同步到 boutlist；事件区间不因 Sync to 自动逐项展开为 boutlist 列。完整标尺另存于 `scale_calibration`。
+保存标注 SQLite 时，基础信息写入 `info_points`，事件写入 `info_events`。基础字段可按映射同步到 boutlist；事件区间不因 Sync to 自动逐项展开为 boutlist 列。完整标尺另存于 `scale_calibration`。
 
 ## 11.2 Points 的 Set 与 Goto
 
@@ -49,7 +49,7 @@ Notes 用于记录影响理解和分析的简短事实，例如遮挡不确定�
 4. 分别点 Captor、Victim，再在画布选正确框。
 5. 点 Hive，在画面指定巢门口参考位置。
 6. 切回 goto point，逐项点击验证记录正确。
-7. 需要时填写 Notes，并同步 boutlist；保存 CSV。
+7. 需要时填写 Notes，并同步 boutlist，最后保存标注文件。
 
 **例：视频开始时胡蜂已持续施压。** Start 使用实际可用分析起点，核验窗口勾选起点左截断；不要虚构一个画面外起点。Capture 仍按真实成功接触帧记录。
 
@@ -83,9 +83,9 @@ bee_slip 记录事件时间，不要求确定蜜蜂长期 ID。事件不自动�
 
 ## 11.7 Verify 与保存核验
 
-Events 的 Verify 和 Save as 前的核验窗口记录四项独立状态。勾选表示 true，未勾选表示 false；不要求为了允许保存而全部勾选。
+Events 的 Verify 和 Save / Save as 前的核验窗口记录四项独立状态。勾选表示 true，未勾选表示 false；不要求为了允许保存而全部勾选。
 
-Confirm 提交勾选结果并继续相应流程；Back 放弃本次核验操作，在保存流程中会取消继续保存。`Export only the target segment` 控制输出 CSV 是否限制到 Start–End，不会删除范围外内存数据。
+Confirm 提交勾选结果并继续相应流程；Back 放弃本次核验操作，在保存流程中会取消继续保存。`Export only the target segment` 仅在 Save as 时控制 SQLite 或 CSV 输出是否限制到 Start–End，不会删除范围外内存数据；Save 始终写回完整工作数据。
 
 ### 11.7.1 核验建议
 

@@ -1,8 +1,10 @@
-# 0 Annotation Reviewer 操作手册
+# Annotation Reviewer 操作手册
+
+# 0 引言
 
 ## 0.1 适用范围
 
-本手册说明 Annotation Reviewer 的输入、操作规程、实际效果、算法原理和数据边界。正文使用中文，界面名称保留英文。每册独立成文，章节号在全套手册中连续，引用对应独立文件。
+本手册说明 Annotation Reviewer 的输入、操作规程、实际效果、算法原理和数据边界。
 
 ## 0.2 分册目录
 
@@ -67,18 +69,18 @@
 
 # 1 基础操作说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 1.1 使用范围与输入准备
 
-Annotation Reviewer 用于查看视频与逐帧标注，修正身份、位置和轨迹，并记录片段事件和空间标定。视频、自动标注 CSV、Tracker 人工轨迹、raw detection cache 是不同来源；打开某一项不表示其他项已经匹配或对齐。
+Annotation Reviewer 用于查看视频与逐帧标注，修正身份、位置和轨迹，并记录片段事件和空间标定。视频、自动标注 SQLite、Tracker 人工轨迹、raw detection cache 是不同来源；打开某一项不表示其他项已经匹配或对齐。
 
-准备文件时，应保留原视频和原始检测 CSV。为人工审阅结果使用单独文件名；通过 File 核对实际载入路径，不仅依据窗口中相似的文件名判断片段。
+准备文件时，应保留原视频和标注文件。为人工审阅结果使用单独文件名；通过 File 核对实际载入路径，不仅依据窗口中相似的文件名判断片段。
 
 | 输入 | 用途 | 核对项目 |
 | --- | --- | --- |
 | 视频 | 提供逐帧图像 | 拍摄片段、分辨率、首尾画面、解码帧数 |
-| 标注 CSV | 保存框、类别、ID 和审阅元数据 | 帧号、视频对应关系、坐标单位 |
+| 结果 SQLite（旧 CSV 可导入） | 保存框、类别、ID、元数据和编辑记录 | 帧号、视频对应关系、坐标单位 |
 | `.trk` 或人工轨迹 CSV | Match 的人工身份与位置依据 | 原视频是否倒放、人工帧率、capture 对齐 |
 | raw SQLite 缓存 | Detection 后处理重放 | 原视频路径、已提交帧范围、上游推理参数 |
 | boutlist CSV | 成批组织片段和元数据 | 字段映射、路径、记录是否唯一 |
@@ -89,9 +91,9 @@ Annotation Reviewer 用于查看视频与逐帧标注，修正身份、位置和
 
 在项目根目录打开终端，使用安装了项目依赖的 Python 环境执行 `python -m app.launch`。Windows 可使用 `start_annotation_reviewer.bat`；它切换到项目根目录并优先调用 PATH 中的 `pythonw.exe`，没有该程序时调用 `python.exe`。调试启动错误时使用带控制台的 `python`。
 
-该启动脚本设置相对路径 `PYTHONPYCACHEPREFIX=.pycache`，主进程和继承环境的 Python Worker 将字节码缓存集中写入当前项目的 `.pycache/`。移动整个项目后从新位置运行脚本，缓存也随新项目位置生成。已有的 `__pycache__` 不会自动搬迁；它们不是标注数据。直接从终端启动并希望采用相同策略时，在项目根目录设置该环境变量后运行程序。
+该启动脚本设置有运行缓存路径 `PYTHONPYCACHEPREFIX`，支持相对路径，主进程和继承环境的 Python Worker 将字节码缓存集中写入当前项目的 `PYTHONPYCACHEPREFIX`，当前在目录外的 `.pycache/`。移动整个项目后从新位置运行脚本，缓存也随新项目位置生成，但已有的缓存目录 `__pycache__` 仍需手动删除。直接从终端启动并希望采用相同策略时，在项目根目录设置该环境变量后运行程序。
 
-源码窗口标题包含进程号，例如 `Annotation Reviewer GUI [12540]`。Windows、macOS 和 Linux 均采用当前进程的 PID；PID 用来区分同时打开的实例，不写入标注身份字段。加载视频或 bout 后，标题保留文件/bout 信息；星号表示工作数据尚有未保存修改。
+源码窗口标题包含进程 PID，例如 `Annotation Reviewer GUI [12540]`，可用于区分多个同时打开的实例。加载视频或 bout 后，标题增加显示文件/bout 信息；星号表示工作数据有尚未保存修改。
 
 ### 1.2.2 发布包运行
 
@@ -103,11 +105,11 @@ Annotation Reviewer 用于查看视频与逐帧标注，修正身份、位置和
 
 1. 使用底部 Open 菜单打开视频。
 2. 检查首帧、末帧和当前帧总数；索引仍在建立时留意状态提示。
-3. 打开对应标注 CSV。出现导入处理选项时核对其来源和导入方式，再执行。
+3. 打开对应标注 SQLite。出现导入处理选项时核对其来源和导入方式，再执行。
 4. 在 File 核对视频和各标注来源路径，在 Current frame 核对框位置与画面。
 5. 至少在开头、中间、末尾三个位置检查图像和标注对应关系。
 
-`Auto open corresponding file` 会尝试寻找对应文件，但不会证明找到的 CSV 是最终审阅版本。载入多个来源时，来源列表与框颜色/ID 都应检查。
+`Auto open corresponding file` 会尝试在同一文件夹下和 boutlist 中寻找对应文件，匹配到多个相关文件时会提示选择。除了确定文件是否为所需要的文件或文件版本，在载入多个来源时，来源列表与框颜色/ID 都应检查。
 
 ### 1.3.2 从 Boutlist 打开
 
@@ -135,7 +137,7 @@ File 的来源选择框用于指定待操作的来源，Select 更换来源，Cl
 | Loop | 在有效播放范围边界循环 | 不复制轨迹 |
 | Speed | 设置播放倍速；也是 Auto Tracking 显示速度上限 | 不改变视频 FPS 或 CSV 帧号 |
 | 拖动进度条 | 定位指定帧 | 进行中的 Auto Tracking 暂停并保留待提交点 |
-| Ctrl＋滚轮 | 以指针附近为中心缩放 | 不改原图坐标 |
+| Ctrl + 滚轮 | 以指针附近为中心缩放 | 不改原图坐标 |
 | 中键拖动 | 平移视图 | 不平移标注数据 |
 | Zoom − / + / R | 缩小、放大、重置视图 | 只改变观察方式 |
 
@@ -153,25 +155,56 @@ mpv_gl 使用播放器时间原点与图片索引相互映射。容器秒数、�
 
 ### 1.5.1 提交与保存的区别
 
-Tracking 的 Finish、Trajectory 的 Apply、Scale 的 Apply 将本次操作提交到工作数据；它们不会直接完成 CSV 保存。History 记录已提交操作；恢复快照用于中断恢复，也不替代正式输出。
+Tracking 的 Finish、Trajectory 的 Apply、Scale 的 Apply 将本次操作提交到工作数据；它们不会直接完成 SQLite 保存。History 记录已提交操作；恢复快照用于中断恢复，也不替代正式输出。
 
 ### 1.5.2 保存规程
 
 1. 完成当前编辑：Tracking 用 Finish/Cancel，Trajectory 用 Apply/Discard，Scale 用 Apply 或取消；结束 Continuous 编辑。
 2. 检查关键帧、轨迹两端、身份交接和元数据。
-3. 点击 Save as。在核验窗口逐项记录实际核验状态；未完成的项目可以不勾选，不应为了保存而虚报核验。
-4. 需要仅输出分析片段时勾选 `Export only the target segment (Start–End, inclusive)`。
-5. 点击 Confirm 后选择目标文件，等待后台保存成功提示。Back 会取消这次保存流程。
-6. 若提示回写 boutlist，核对记录和字段后选择；这与保存标注 CSV 是不同写入。
+3. 点击 Save（Ctrl+S）写回当前 SQLite，文件名保持原样，不追加日期时间。旧 CSV 首次正式保存时选择 SQLite 目标，默认文件名不带日期时间。
+4. 保留阶段版本或导出旧格式时使用 Save as（Ctrl+Shift+S）。默认文件名带 `YYYYMMDD_HHMMSS` 后缀；格式可选 SQLite result 或 Legacy CSV。仅此操作使用核验窗口中的 `Export only the target segment (Start–End, inclusive)` 设置，Save 始终保存完整工作数据。
+5. 在核验窗口逐项记录实际核验状态；未完成的项目可以不勾选，不应为了保存而虚报核验。Confirm 后等待后台成功提示；Back 会取消保存。CSV 仅作兼容导出，详见 1.5.5。
+6. 若提示回写 boutlist，核对记录和字段后选择；这与保存标注 SQLite 是不同写入。
 7. 重新打开输出，抽查关键帧与元数据。
 
-### 1.5.3 CSV 输出范围与内容
+### 1.5.3 SQLite 输出范围与内容
 
 完整保存输出工作标注及其元数据。仅输出 Start–End 时包含两端，保留原视频帧号，例如 1000–1200 的输出仍从 frame=1000 开始；范围外工作数据不因此从会话删除。
 
-数据区表格是查看和选择界面，Save as 导出的是当前工作标注，不等于把正在高亮的表格单元格导出。raw 缓存不自动混入人工审阅 CSV。需要后处理结果时先在 Detection 明确 Load result。
+数据区表格是查看和选择界面，Save / Save as 保存的是当前工作标注，不等于把正在高亮的表格单元格导出。工作表与 raw 原始数据分表保存，不将 raw 行混入工作标注。已载入的工程或当前同一视频的检测缓存随 SQLite 保存一并纳入结果库；需要后处理结果时先在 Detection 明确 Load result。
 
-`info_points`、`info_events`、`scale_calibration` 等承载分析元数据；完整 Scale JSON 保存在结果 CSV，boutlist 可按字段映射同时回写简短比例摘要和完整 JSON。不要仅保留 x/y 后删除身份和来源字段，再把文件当作完整审阅工程。
+`info_points`、`info_events`、`scale_calibration` 等承载分析元数据；完整 Scale JSON 保存在结果 SQLite，boutlist 可按字段映射同时回写简短比例摘要和完整 JSON。不要仅保留 x/y 后删除身份和来源字段，再把文件当作完整审阅工程。
+
+### 1.5.4 结果数据库与增量保存
+
+每个视频使用一个自包含 SQLite 结果文件，同时保存 raw 原始检测、final 工作标注、元数据和操作记录。打开该文件可审阅 final，也可在 Detection 选择同一文件作为 raw 输入重新处理。另存或移动工程不需要带走额外 raw cache、结果 JSON 或 `_edit_log.txt`。旧 CSV 没有 raw 时仅转换已有内容，不重建未保存的原始检测；旧分离式结果若引用 raw，转换时须保留原 raw 文件直至成功嵌入。
+
+| 表 | 保存内容 |
+| --- | --- |
+| `frames` / `raw_detections` | 按解码顺序记录全部 raw 帧（含空帧）及上游检测，不受人工修改影响 |
+| `raw_metadata` | 上游模型参数、视频指纹、类别与 raw 完成状态 |
+| `reviewed_detections` | 当前逐帧工作标注、来源字段及稳定行 UID，可直接 SQL 查询 |
+| `raw_sources` | 库内 raw 的来源标识与来源元数据，不依赖外部缓存文件 |
+| `manual_edits` | 每次保存新增、修改、删除行的前后内容与事务编号 |
+| `save_transactions` | 保存时间、事务类型及增删改数量 |
+| `events` | 有序事件记录 |
+| `metadata` | 视频信息、Points、完整 Scale、Camera、参数和来源信息 |
+| `history` | 可显示的操作历史 |
+| `history_commands` | 命令类型、完整参数、时间、说明及撤销状态；复杂参数使用 JSON 类型编码 |
+
+内存中的 DataFrame 和编辑/撤销行为不变。Save / Save as 冻结本次保存所需的数据，由后台线程以事务同步数据库；尚未执行保存的编辑不会提前写入正式结果。数据库不会额外生成 `_edit_log.txt` 或结果元数据 sidecar。SQLite 写入期间可能存在临时 `-wal`、`-shm` 文件，由 SQLite 管理；不要在写入期间只复制主文件作为完整备份。
+
+普通编辑再次保存到当前文件时，按稳定 UID 仅冻结新增、修改行和删除 UID，不深拷贝或暂存整张工作表；事件、元数据、命令归档和历史与工作行在同一事务提交，失败时回滚。保存期间的新编辑保留为未保存状态。首次转换、另存新库、片段导出及部分批量修改/撤销仍可能需要全量快照和比较。另一个实例已更新文件时会拒绝覆盖其新版本。
+
+完整命令归档用于溯源；重新打开文件后，既往 History / history_commands 保持只读，不重新注入当前会话撤销栈。当前会话内保存不清空其撤销能力；`.pkl` 恢复仍沿用原机制。
+
+旧 CSV 可打开、追加或作为来源替换。导入后另存 `.sqlite` 完成转换；原 CSV 保留。仅导出分析片段时使用独立数据库并保留原帧号，不能覆盖当前载入的全量库。
+
+### 1.5.5 旧版 CSV 兼容导出
+
+Save as 的 Legacy CSV 输出 UTF-8 BOM 编码的逐帧结果表，保留公开的身份、类别、来源、置信度、审核、位置、人工绑定及额外字段。视频信息、Points、Events、Scale 和 Camera JSON 写在首行对应单元格；同时生成同名 `.metadata.json`，空表也能保留这些元数据，以及 `_edit_log.txt` 可读历史。移动 CSV 时一并保留两个附属文件；范围导出包含两端并保持原帧号。
+
+CSV 不包含 raw 检测库、行级审计和完整 history_commands，不能代替 SQLite 工程。导出后当前工作文件路径和未保存状态保持原样，不把 boutlist 自动切换到 CSV。还需保留完整修改时执行 Save。CSV 可重新导入，但未知额外列中的复杂对象会变成 JSON 文本，旧 CSV 的类型推断也可能改变前导零或空值；需要精确类型与完整溯源时使用 SQLite。
 
 ## 1.6 带标注视频导出
 
@@ -208,7 +241,7 @@ Tracking 的 Finish、Trajectory 的 Apply、Scale 的 Apply 将本次操作提�
 
 # 2 界面与逐段审阅说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 2.1 主界面分区
 
@@ -318,7 +351,7 @@ before 表示当前帧之前，after 表示之后。Frames 指显示帧数，All
 
 # 3 Detection 操作说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 3.1 目的与启动检查
 
@@ -359,15 +392,15 @@ Training info 展示权重保存日期、有效的 checkpoint epoch、训练日�
 
 | 模式 | 用途 | 输出 |
 | --- | --- | --- |
-| Raw only | 先完成昂贵的推理，以后再调后处理 | raw SQLite、元数据 |
-| Raw + Postprocess | 推理并同时生成初版后处理结果 | raw SQLite、正式 CSV、参数 sidecar |
+| Raw only | 先完成昂贵的推理，以后再调后处理 | 一个 SQLite 工程，含 raw 与元数据，尚无 final 工作行 |
+| Raw + Postprocess | 推理并同时生成初版后处理结果 | 一个 SQLite 工程，含 raw、final、参数与来源 |
 | Replay | 使用已有 raw 重新生成结果 | 新结果及 sidecar；原 raw 只读 |
 
 单视频和 Batch 都支持三种模式。批量任务在各自实际启动时读取设置，已运行任务不会改参数。暂停/停止会提交已完成的缓存帧；未完成的尾部不是完整视频。
 
-Raw 是 YOLO/tracker 已输出的检测，保存在自定义后处理之前；不是网络未阈值化张量。旧 CSV 已筛掉一些检测且可能含插值行，不能充当完整 raw。旧 CSV 仍可按原方式审阅和保存。
+Raw 是 YOLO/tracker 已输出的检测，保存在自定义后处理之前；不是网络未阈值化张量。旧 CSV 已筛掉一些检测且可能含插值行，不能充当完整 raw。旧 CSV 仍可导入审阅，正式结果保存为 SQLite。
 
-Follow progress 用于跟随识别帧。识别中的框是临时结果；最终 CSV 来自全片清理后的数据。速率 `0.45x` 表示每秒约处理 0.45 秒视频，暂停时间不计入活跃处理时长。
+Follow progress 用于跟随识别帧。识别中的框是临时结果；结果库运行时批量保存临时后处理行；结束时事务写回全片清理后的数据，以 metadata 中的 state 判断是否完整。速率 `0.45x` 表示每秒约处理 0.45 秒视频，暂停时间不计入活跃处理时长。
 
 正常检测完成时，空白审阅会话可以自动载入结果；已有标注仍需确认。Load 保留用于正式载入。不要把只读预览当成已经写入审阅数据。
 
@@ -380,7 +413,7 @@ Inference 中的 **Conf floor** 是保留候选框的低阈值；**Conf main** �
 
 **Low Conf Max Seconds** 限制自最后一次主检测之后，连续仅靠低置信观测支撑身份的时长，默认 1 秒。超过后停止低置信延续，不无限拖住旧 ID；出现主检测后重新计时。这是保守试验起点，不是已验证的最优阈值。已有的 Low Conf Hints 只是重连评分线索，不能替代 Dual confidence。
 
-调整 Conf main 可直接回放。降低 Conf floor 只能利用 raw 缓存中已存在的候选；YOLO 或其跟踪器已经丢弃的框不能凭回放恢复，需要重新推理。回放可按已有完整 sidecar 配置重现相应分流行为。GUI 编辑会话采用以下开关语义：关闭时使用单阈值；Apply 后保存 `confidence_policy=dual_stream_v1`。不会重写旧 sidecar、CSV 或替换当前选择的场景预设。
+调整 Conf main 可直接回放。降低 Conf floor 只能利用 raw 缓存中已存在的候选；YOLO 或其跟踪器已经丢弃的框不能凭回放恢复，需要重新推理。回放可按已有缓存中保存的配置重现相应分流行为。GUI 编辑会话采用以下开关语义：关闭时使用单阈值；Apply 后保存 `confidence_policy=dual_stream_v1`。不会重写旧 sidecar、CSV 或替换当前选择的场景预设。
 
 
 ## 3.6 单视频操作 protocol
@@ -444,11 +477,11 @@ Start 启动当前设置对应的任务；Pause 暂停活动任务，保留其�
 
 # 4 Detection 后处理测试操作说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 4.1 输入与状态边界
 
-输入为同一视频的 raw 缓存；局部试验重放候选并重新建立身份状态。它不修改已审阅 CSV，也不重新运行 YOLO。设置窗口可与播放器同时操作。进入试验前处理未提交编辑；试验图层为只读检查，正式标注编辑应返回审阅图层。
+输入为同一视频的 raw 缓存；局部试验重放候选并重新建立身份状态。它不修改已审阅 SQLite，也不重新运行 YOLO。设置窗口可与播放器同时操作。进入试验前处理未提交编辑；试验图层为只读检查，正式标注编辑应返回审阅图层。
 
 ## 4.2 标准试验规程
 
@@ -486,14 +519,14 @@ Preset / Trial 下拉框可选择预设文件或暂存 Trial，复制到 Referen
 
 **Open JSON** 把完整参数快照复制到草稿；**Save JSON** 导出当前完整参数，不运行算法，也不载入/覆盖标注。保存文件是显式操作，之后点 Cancel 不会删除该文件。
 
-## 4.4 Apply 与右上角 ×
+## 4.4 Apply 与 关闭窗口
 
 - **Apply / Close**：提交 Current、前后秒数、循环等选项到 settings.ini，并保留预览。
-- **Cancel / × / Esc**：丢弃这一轮草稿及区间修改，取消未完成请求，恢复打开窗口前的设置和预览。
+- **Cancel / 关闭窗口 / Esc**：丢弃这一轮草稿及区间修改，取消未完成请求，恢复打开窗口前的设置和预览。
 - 已明确执行 Full replay/Save JSON 生成的独立文件不会被取消操作删除。
 - 只有正式 **Load result** 才将结果载入审阅数据；未保存标注的保护仍生效。
 
-设置窗口是非模态，可以开着它播放、定位视频。自动预览不修改已审阅 CSV。
+设置窗口是非模态，可以开着它播放、定位视频。自动预览不修改已审阅 SQLite。
 
 ## 4.5 单只观察、恢复标记和事件
 
@@ -548,9 +581,9 @@ settings.ini 保存的是参数和选择，不是 Python 算法。预设为数�
 
 局部试验会加入至少 15 秒前置上下文，身份记忆更长时相应增加；末尾增加 2 秒。仅显示所选区间。有限上下文不能保证 stable ID 编号和最终清理与全片一致。
 
-**Full replay** 从缓存起点计算到最后已提交帧并执行最终清理，自动显示结果，同时生成独立 CSV。缓存不完整时只处理已有范围，不补造缺失帧，也不自动重新跑 YOLO。
+**Full replay** 从缓存起点计算到最后已提交帧并执行最终清理，自动显示结果，同时生成独立结果 SQLite。缓存不完整时只处理已有范围，不补造缺失帧，也不自动重新跑 YOLO。
 
-选择 `实验5/csv` 为输出目录时，试验结果写入同级 `实验5/postprocess_lab`。每次独立运行保存 preview.sqlite、result.json；全片结果还有兼容 CSV 及配置/provenance sidecar。原视频、boutlist、原 raw、既有审阅 CSV 保持不变。
+选择 `实验5/csv` 为输出目录时，试验结果写入同级 `实验5/postprocess_lab`。局部试验保存临时 preview.sqlite；全片结果保存一个自包含 SQLite 工程，包含 raw、final、试验预览与诊断表，metadata 保存配置与 provenance，不另存 result.json。可重复使用的 features.sqlite 属于试验工作缓存，不是最终结果文件。原视频、boutlist、原 raw、既有审阅 SQLite 保持不变。
 
 常驻回放进程复用 raw 输入和与关联参数无关的图像特征。每次试验都重置身份状态；不会复用旧参数算出的轨迹。解码缓存有限容量，不能保证长窗口即时完成。
 
@@ -648,7 +681,7 @@ frame 与 finalize 具有数据依赖，不能任意重排；缺失、重复、�
 
 # 5 Edit 操作说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 5.1 范围与共同输入
 
@@ -780,7 +813,7 @@ Swap 表包含 Begin/End 的 frame、ID A、ID B。Selected as Begin/End 从当�
 
 # 6 Trajectory 操作说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 6.1 公共轨迹工具：范围与预览
 
@@ -1074,13 +1107,21 @@ Transform 不自动在范围外创建平滑衔接。局部整体平移可能在�
 
 # 7 Match 操作说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 7.1 功能目的与数据关系
 
 Match 将 Tracker 人工轨迹与自动检测结果对齐，计算候选身份关系，允许逐帧或逐段确认、拒绝、解除绑定和忽略，最后形成可继续编辑的审阅轨迹。
 
-人工轨迹提供连续身份和大致空间范围，但可能有点击误差、时延和少量异常点。自动框通常能提供更细致的逐帧几何，但可能断轨、串号或漏检。Match 使用两类信息，不把任意一类的每个点都视为绝对正确。
+人工轨迹提供连续身份和大致空间范围，但可能有点击误差、时延和少量异常点。自动框通常能提供更细致的逐帧几何，但可能断轨、串号或漏检。将二者匹配合并可以实现信息互补，从而提升标注质量。Match 功能使用两类信息，不把任意一类的每个点都视为绝对正确。
+
+自动检测 CSV 中的轨迹来自 YOLO/跟踪流程，通常有 `track_id`、`x/y/w/h`、`class` 等字段。手工轨迹来自 Tracker 的 `.trk` 文件或已经转换过的 `manual_track_file` CSV，通常只有点坐标、轨迹名、角色、类别和帧号。`Match` 功能的目标是把二者放到同一个视频帧坐标轴上，并建立“某段手工轨迹对应哪个自动检测 ID”的绑定关系。
+
+核心分成三步：
+
+1. 对齐：确定手工轨迹在视频中的帧位置和 x/y 偏移。
+2. 预览匹配：根据距离和路径连续性自动给出手工点到自动框的候选绑定。
+3. 确认应用：把绑定关系写入当前工作 CSV，必要时用手工点位置修正自动轨迹位置。
 
 | 数据层 | 含义 | 是否等于最终审阅结果 |
 | --- | --- | --- |
@@ -1114,13 +1155,13 @@ Match 与 Tracking 的模板搜索不同，也与 Edit → ID 的直接改号不
 | 界面项目 | 含义与单位 |
 | --- | --- |
 | Start-End range in trk | 参与处理的 Tracker 原始帧范围；不是视频 Range |
-| Fps of trk | 人工轨迹所用视频的帧率，用于映射时间比例 |
-| reversed | 人工轨迹来自倒放视频时反向映射帧轴 |
-| Calibration frame (capture) in trk | 人工时间轴中的事件参考帧 |
+| Fps of trk | 人工轨迹所用视频的帧率，用于按时间比例把手工帧映射到视频帧 |
+| reversed | 人工轨迹来自倒放视频时反向映射帧轴，如 Tracker 使用的是倒放视频标注，则需要勾选此选项 |
+| Calibration frame (capture) in trk | 人工时间轴中的事件参考帧，用作时间轴的对齐锚点，一般使用捕获帧 |
 | align to video | 同一事件在当前视频中的对应帧 |
-| Frame offset | 在基础映射上增加的视频帧偏移 |
-| x/y offset | 人工点在原图坐标中的像素偏移，X 向右、Y 向下 |
-| Auto set offset | 按当前 timing 信息重新准备人工数据并估计对齐，可能改写现有偏移 |
+| Frame offset | 在基础映射上增加的视频帧偏移，向前为正 |
+| x/y offset | 人工点在原图坐标中的像素偏移，X 向右为正、Y 向下为正 |
+| Auto set offset | 按当前 timing 信息重新准备人工数据并估计对齐，可能改写现有偏移（frame/x/y offset），改写前会弹窗确认 |
 | Preview points | 使用当前偏移刷新人工点预览，不等于生成最终绑定 |
 | Sync from / Sync to | 从所选 boutlist 记录读取或向其回写相关对齐字段 |
 
@@ -1133,13 +1174,11 @@ Match 与 Tracking 的模板搜索不同，也与 Edit → ID 的直接改号不
 5. 仅整体偏移时修改 Frame offset 或 x/y offset，执行 Preview points。
 6. 快速运动段也能对齐后，再运行 Match。
 
-### 7.3.3 实例：时间晚 3 帧
+**例：手工轨迹整体落后 3 帧。** 人工点沿目标轨迹运动，但相同位置总比图像晚 3 帧。将 Frame offset 相对当前值减 3（输入 `-3`），点击 Preview points 后观察多个位置。
 
-人工点沿目标轨迹运动，但相同位置总比图像晚 3 帧。将 Frame offset 相对当前值减 3，Preview points 后观察多个位置。如果误差随时间增长，则应检查 FPS，不能只用一个固定 offset 掩盖比例错误。
+**例：时间对齐误差随时间增长。** 检查帧率 FPS 是否相同，不能用固定 offset 应对比例错误。
 
-### 7.3.4 实例：人工点偏右 12 px、偏上 4 px
-
-将 x offset 相对当前值减 12，y offset 加 4，再 Preview points。结果是全部人工点左移 12、下移 4；原自动框位置没有被这一步整体平移。
+**例：人工点偏右 12 px、偏上 4 px。** 将 x offset 相对当前值减 12（输入 `-12`），y offset 加 4（输入 `4`），再 Preview points。这一操作的效果是全部人工点左移 12、下移 4；原自动框位置没有被这一步整体平移。
 
 ## 7.4 Match 与候选预览
 
@@ -1265,11 +1304,25 @@ Transition 指定本次生成的连续相邻行中，位置来源类型切换处
 
 绑定表示身份审阅决定，平滑表示几何处理，二者不能互相替代。连续人工身份并不保证精确中心；自动框中心较准确也不保证身份正确。下游统计应区分实测、人工位置、混合位置和补间，并结合审阅状态选择分析范围。
 
+### 7.11.1 如何查验匹配是否可靠
+
+建议同时检查三类信息：
+
+1. 视频画面：手工点、自动框、高亮绑定符号是否空间一致。
+2. Manual traj 表：每帧手工点对应的 `matched_auto_id`、`match_status`、距离等字段。
+3. 进度条/段显示：绑定段是否覆盖了期望范围，是否跨过了不应跨过的 gap。
+
+推荐原则：
+
+- 有 gap 时不要盲目整段绑定。
+- 自动匹配距离明显变大时，优先人工检查。
+- 胡蜂和蜜蜂类别不一致时，不要直接合并，除非确认是自动分类错误。
+
 ---
 
 # 8 Tracking 操作说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 8.1 用途与功能边界
 
@@ -1312,7 +1365,7 @@ Tracking、Detection 和 Match 的职责不同：Detection 从视频中检测目
 
 ### 8.2.3 四种数据状态
 
-| 状态 | 含义 | 进入正式 History | 写入普通结果 CSV |
+| 状态 | 含义 | 进入正式 History | 写入普通结果 SQLite |
 | --- | --- | --- | --- |
 | 匹配候选 | 当前算法找到的位置，可能未通过阈值 | 否 | 否 |
 | Tracking 待提交点 | 人工标记、接受的自动点或待执行的删除 | 尚未作为整段命令提交 | 保存前先提交会话 |
@@ -1425,7 +1478,7 @@ Tracking 包含顶部公共区域和三个子页：`Track Motion`、`Templates`�
 9. 点击 `Run Auto`。观察框是否覆盖同一个体，同时检查 Score、Margin、Rate 和状态行。
 10. 暂停后检查当前点、轨迹及时间轴覆盖范围。对错误点采用人工接管或局部重新追踪。
 11. 点击 `Finish`，将本次追踪提交为一次 History 编辑。
-12. 使用程序的保存入口保存结果 CSV，并完成保存流程中的检查项目。
+12. 使用程序的保存入口保存结果 SQLite，并完成保存流程中的检查项目。
 
 **结果：** 模板来源帧产生一个待提交框；后续只有同时满足接受条件的匹配才生成自动点。没有识别成功的帧不会因视频经过该帧而自动拥有标注。
 
@@ -1496,7 +1549,7 @@ Tracking 包含顶部公共区域和三个子页：`Track Motion`、`Templates`�
 | `Finish` | 提交整个会话、清空本会话模板库、解除身份锁定 |
 | `Cancel` | 丢弃整个会话、清空模板库、恢复会话前的选择状态 |
 
-需要确定保留或舍弃一段结果时，应显式使用 `Finish` 或 `Cancel`，不要依赖切换面板的间接行为。恢复快照与普通 CSV 保存是不同机制，不能用“正在等待恢复快照”代替结果保存。
+需要确定保留或舍弃一段结果时，应显式使用 `Finish` 或 `Cancel`，不要依赖切换面板的间接行为。恢复快照与普通 SQLite 保存是不同机制，不能用“正在等待恢复快照”代替结果保存。
 
 ### 8.5.4 状态按钮
 
@@ -1615,7 +1668,7 @@ Alt + Shift + 左键在视频内完成同样的取样，并跳到 `Tracking → 
 
 模板保留在当前追踪会话中，暂停、普通导航、人工接管和 Tracking 子页切换不会清空模板库。`Finish`、`Cancel` 及触发会话结束的动作会清空模板库。
 
-普通标注 CSV 保存位置和相关评分字段，不保存模板图像及可继续演化的模板库。重新打开结果后需要重新取模板再自动追踪。
+普通标注 SQLite 保存位置和相关评分字段，不保存模板图像及可继续演化的模板库。重新打开结果后需要重新取模板再自动追踪。
 
 ## 8.8 模板区域、搜索区域与搜索方式
 
@@ -2002,7 +2055,7 @@ shader 是在图形设备上执行的绘制程序。这里用于根据轨迹点�
 
 Template/Search 框、控制手柄、曲线预览和悬停圆环等少量交互元素保留 Qt 绘制。标注框及轨迹使用已有 Qt/OpenGL 标注后端。启用 Gradient shader 不需要 CUDA，也不启用 GPU 模板匹配。
 
-播放及导出中轨迹的颜色、透明度和线宽取决于相同显示配置。预览后端可选 Auto、OpenGL、Qt raster；导出后端可选 Auto、OpenGL、CPU。导出使用 OpenGL 路径时可使用 shader，CPU 路径不使用该 shader。导出的轨迹图形不改变原标注 CSV。
+播放及导出中轨迹的颜色、透明度和线宽取决于相同显示配置。预览后端可选 Auto、OpenGL、Qt raster；导出后端可选 Auto、OpenGL、CPU。导出使用 OpenGL 路径时可使用 shader，CPU 路径不使用该 shader。导出的轨迹图形不改变原标注 SQLite。
 
 Gradient shader 自身失败后的回退，与整个 OpenGL 标注后端不可用时的处理不同。前者可回到原有 OpenGL 绘制方式；后者按 Overlay renderer 的后端回退流程处理，可能要求确认改用 Qt raster。
 
@@ -2023,7 +2076,7 @@ Gradient shader 自身失败后的回退，与整个 OpenGL 标注后端不可�
 
 仅点击 Pause 不完成步骤 3；仅点击 Finish 不完成步骤 5。保存入口可以先提交待提交 Tracking，但不替代对曲线预览的明确决定。
 
-恢复快照用于意外中断恢复，可以包含待提交位置副本；它不提前把每一个局部操作写入普通 History。不能假定恢复文件或结果 CSV 能重新建立当时的图像模板及所有运行状态。
+恢复快照用于意外中断恢复，可以包含待提交位置副本；它不提前把每一个局部操作写入普通 History。不能假定恢复文件或结果 SQLite 能重新建立当时的图像模板及所有运行状态。
 
 ### 8.17.2 位置来源
 
@@ -2201,7 +2254,7 @@ Gradient shader 自身失败后的回退，与整个 OpenGL 标注后端不可�
 
 # 9 Scale 操作说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 9.1 目的与测量前提
 
@@ -2350,7 +2403,7 @@ Changes → 点击该段 → 更正 cm → 确认 → 检查模型和其他残�
 
 # 10 Camera 操作说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 10.1 用途与坐标
 
@@ -2461,13 +2514,13 @@ Estimate 使用图像整体位移线索快速生成候选相机记录，容易�
 
 # 11 Points 与 Events 操作说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 11.1 记录目的与存储
 
 Points 记录分析边界、捕获参考帧、主体身份、巢门口和审阅备注；Events 记录行为或数据质量事件区间。它们是人工采集信息，不由轨迹自动推断实验结论。
 
-保存标注 CSV 时，基础信息写入 `info_points`，事件写入 `info_events`。基础字段可按映射同步到 boutlist；事件区间不因 Sync to 自动逐项展开为 boutlist 列。完整标尺另存于 `scale_calibration`。
+保存标注 SQLite 时，基础信息写入 `info_points`，事件写入 `info_events`。基础字段可按映射同步到 boutlist；事件区间不因 Sync to 自动逐项展开为 boutlist 列。完整标尺另存于 `scale_calibration`。
 
 ## 11.2 Points 的 Set 与 Goto
 
@@ -2510,7 +2563,7 @@ Notes 用于记录影响理解和分析的简短事实，例如遮挡不确定�
 4. 分别点 Captor、Victim，再在画布选正确框。
 5. 点 Hive，在画面指定巢门口参考位置。
 6. 切回 goto point，逐项点击验证记录正确。
-7. 需要时填写 Notes，并同步 boutlist；保存 CSV。
+7. 需要时填写 Notes，并同步 boutlist，最后保存标注文件。
 
 **例：视频开始时胡蜂已持续施压。** Start 使用实际可用分析起点，核验窗口勾选起点左截断；不要虚构一个画面外起点。Capture 仍按真实成功接触帧记录。
 
@@ -2544,9 +2597,9 @@ bee_slip 记录事件时间，不要求确定蜜蜂长期 ID。事件不自动�
 
 ## 11.7 Verify 与保存核验
 
-Events 的 Verify 和 Save as 前的核验窗口记录四项独立状态。勾选表示 true，未勾选表示 false；不要求为了允许保存而全部勾选。
+Events 的 Verify 和 Save / Save as 前的核验窗口记录四项独立状态。勾选表示 true，未勾选表示 false；不要求为了允许保存而全部勾选。
 
-Confirm 提交勾选结果并继续相应流程；Back 放弃本次核验操作，在保存流程中会取消继续保存。`Export only the target segment` 控制输出 CSV 是否限制到 Start–End，不会删除范围外内存数据。
+Confirm 提交勾选结果并继续相应流程；Back 放弃本次核验操作，在保存流程中会取消继续保存。`Export only the target segment` 仅在 Save as 时控制 SQLite 或 CSV 输出是否限制到 Start–End，不会删除范围外内存数据；Save 始终写回完整工作数据。
 
 ### 11.7.1 核验建议
 
@@ -2565,7 +2618,7 @@ Sync from/to 使用 Display 中配置的 boutlist 字段映射；Hive 在 boutli
 
 # 12 撤销与恢复说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 12.1 三个不同层次
 
@@ -2573,9 +2626,9 @@ Sync from/to 使用 Display 中配置的 boutlist 字段映射；Hive 在 boutli
 | --- | --- | --- |
 | 当前交互预览 | 尚未提交的点、曲线或标定修改 | Tracking、Trajectory、Continuous、Scale |
 | 工作会话历史 | 已提交到当前工作数据的命令 | History → Undo / Redo |
-| 持久保存与恢复 | 磁盘 CSV、自动恢复快照、手工快照 | Save as、Display → Recovery |
+| 持久保存与恢复 | 磁盘结果 SQLite、自动恢复快照、手工快照 | Save / Save as、Display → Recovery |
 
-撤销一项命令不等于删除保存过的 CSV；恢复快照不等于自动把结果另存为 CSV。预览仍在画面上也不代表它已进入 History。
+撤销一项命令不等于删除保存过的 结果 SQLite；恢复快照不等于自动把结果另存为 结果 SQLite。预览仍在画面上也不代表它已进入 History。
 
 ## 12.2 当前交互中的撤销
 
@@ -2603,6 +2656,8 @@ Continuous 会话内按步骤回退位置修改，结束会话后按已提交的
 
 Undo 退回当前命令栈的一步，Redo 恢复已撤销的一步。撤销后执行新的编辑可能建立新的历史分支，旧 Redo 链不能作为永久备份使用。
 
+Save 写回当前 SQLite 后，当前会话的 Undo/Redo 仍可使用。关闭后重新打开 SQLite，其 `history` / `history_commands` 作为只读溯源记录显示，不恢复既往命令的撤销栈；重新打开后产生的新操作仍可撤销。选择 CSV 为输出格式时导出的 `_edit_log.txt` 也只读。恢复快照另行保存会话状态，仍使用现有 `.pkl` 机制。
+
 **规程：** 暂停并结束当前交互 → 查看最近命令的 IDs/Frames → Undo → 核对画布和表格 → 需要恢复时 Redo → 再保存。
 
 ## 12.4 Recovery 设置
@@ -2619,7 +2674,9 @@ Undo 退回当前命令栈的一步，Redo 恢复已撤销的一步。撤销后�
 
 快照由后台工作完成，不应把点击 Snapshot 的时刻当作磁盘写入必已完成。恢复目录应存在且可写；网络盘断连、空间不足等情况需要检查错误状态。
 
-自动恢复针对非正常结束的会话；正常退出后的自动快照不应作为持久工程库使用。需要长期保留阶段状态时使用命名快照，同时保存正式 CSV。
+这里的 Save as... 保存恢复快照；底部 Save / Save as 保存正式结果文件，两处用途不同。底部 Save as 的 CSV 选项仅导出兼容表，既不建立恢复快照，也不清除当前工程的未保存状态。
+
+自动恢复针对非正常结束的会话；正常退出后的自动快照不应作为持久工程库使用。需要长期保留阶段状态时使用命名快照，同时保存正式 结果 SQLite。
 
 ## 12.5 异常中断恢复规程
 
@@ -2632,25 +2689,25 @@ Undo 退回当前命令栈的一步，Redo 恢复已撤销的一步。撤销后�
 
 ### 12.5.1 实例：自动追踪途中进程意外退出
 
-恢复内容可能包括已提交数据和记录在快照中的待提交追踪状态。先检查最近帧、模板和缓冲点；不要假设退出前最后看到的一帧必已写入快照。确认后继续追踪或 Finish，再保存 CSV。
+恢复内容可能包括已提交数据和记录在快照中的待提交追踪状态。先检查最近帧、模板和缓冲点；不要假设退出前最后看到的一帧必已写入快照。确认后继续追踪或 Finish，再保存 结果 SQLite。
 
 ### 12.5.2 实例：希望保留两种编辑方案
 
-在分支前显式保存命名快照和 CSV。完成第一种方案另存结果，再从明确的起点载入快照做第二种方案。不要仅靠多次 Undo/Redo 代替命名版本。
+在分支前显式保存命名快照和 结果 SQLite。完成第一种方案另存结果，再从明确的起点载入快照做第二种方案。不要仅靠多次 Undo/Redo 代替命名版本。
 
 ## 12.6 限制与核对
 
-恢复依赖可读取的视频和源数据；快照不能重建已经丢失的视频图片。图层缓存用于加速显示，不能替代恢复快照；清除或更换显示缓存不应被用作撤销操作。正式输出以保存成功并可重新打开核对的 CSV 为准。
+恢复依赖可读取的视频和源数据；快照不能重建已经丢失的视频图片。图层缓存用于加速显示，不能替代恢复快照；清除或更换显示缓存不应被用作撤销操作。正式输出以保存成功并可重新打开核对的 结果 SQLite 为准。
 
 ---
 
 # 13 Boutlist 制作与使用
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 13.1 用途与一行记录的范围
 
-Boutlist 是普通 CSV 表，每行组织一个需要审阅的 bout：视频、自动标注、人工轨迹及对齐/分析元数据。它便于逐条打开和回写简短信息，不保存全部逐帧框，也不替代标注 CSV。
+Boutlist 是普通 CSV 表，每行组织一个需要审阅的 bout：视频、自动标注、人工轨迹及对齐/分析元数据。它便于逐条打开和回写简短信息，不保存全部逐帧框，也不替代标注 SQLite。
 
 同一视频可以有多个分析片段，但应使用明确 bout_id 和范围区分。回写前必须核对当前选中行，不能只凭视频文件名认定某一行就是目标。
 
@@ -2685,7 +2742,7 @@ trial02,E:/videos/clip02.MP4,,1,950,930
 - 改映射不会直接重命名或重写 CSV 列。
 - 更改后应重新打开当前 boutlist 记录，避免沿用旧映射选行时的快照。
 
-**例：** 表格列名为 `Video`、`Start`、`Capture`，分别填入 origin_video_file、analysis_start_frame、capture_frame 对应文本框。程序仍把它们理解为视频路径、分析开始帧和捕获帧；输出标注 CSV 的规范字段名不改变。
+**例：** 表格列名为 `Video`、`Start`、`Capture`，分别填入 origin_video_file、analysis_start_frame、capture_frame 对应文本框。程序仍把它们理解为视频路径、分析开始帧和捕获帧；输出标注 SQLite 的规范字段名不改变。
 
 ## 13.4 可映射字段
 
@@ -2697,7 +2754,7 @@ trial02,E:/videos/clip02.MP4,,1,950,930
 | trial_id | 实验/试次标识 |
 | phase | 阶段信息 |
 | origin_video_file | 视频文件 |
-| detection_file | 自动或审阅标注 CSV |
+| detection_file | 自动或审阅标注 SQLite |
 | manual_track_file | 人工轨迹文件 |
 | trk_file | Tracker 工程来源 |
 
@@ -2746,13 +2803,13 @@ Open Boutlist → 选择记录 → 核对 File 中实际路径 → 检查 Points
 3. 确认显示的目标行和实际列名。
 4. 完成后重新读取这一行验证。
 
-Sync from 会把表中内容重新带入对应元数据。若当前会话有更准确的新值，应先判断是否需要覆盖。取消回写不意味着撤销已经保存到标注 CSV 的结果。
+Sync from 会把表中内容重新带入对应元数据。若当前会话有更准确的新值，应先判断是否需要覆盖。取消回写不意味着撤销已经保存到标注 SQLite 的结果。
 
 ## 13.6 写入边界与文本保留
 
 回写只更新相应映射字段，其他列和未修改单元格的文本保持原样，例如标识 `001` 和自定义列 `1.2300` 不应因为更新 Capture 而被整体重新格式化。
 
-完整 `scale_calibration` JSON 始终写入输出标注 CSV。Boutlist fields 中可独立指定 `scale_px_per_cm` 与 `scale_calibration` 列名，二者可以同时启用。另可启用 `info_points`、`info_events` 和 `camera_anchor_keyframes` JSON 列。清空输入框只灰显项目标签，输入框保持可编辑；点击 Save settings（All 或 Boutlist fields） 后该项停止读写，不会清空表中已有内容。默认映射启用现有 tethered boutlist 中的同名列，其他项目为空；已保存的自定义映射优先。Points JSON 与单独标量字段并存时，非空的单独标量字段优先。加载标注 CSV 时，元数据冲突仍通过原有对话框选择来源。
+完整 `scale_calibration` JSON 始终写入输出标注 SQLite。Boutlist fields 中可独立指定 `scale_px_per_cm` 与 `scale_calibration` 列名，二者可以同时启用。另可启用 `info_points`、`info_events` 和 `camera_anchor_keyframes` JSON 列。清空输入框只灰显项目标签，输入框保持可编辑；点击 Save settings（All 或 Boutlist fields） 后该项停止读写，不会清空表中已有内容。默认映射启用现有 tethered boutlist 中的同名列，其他项目为空；已保存的自定义映射优先。Points JSON 与单独标量字段并存时，非空的单独标量字段优先。加载标注 SQLite 时，元数据冲突仍通过原有对话框选择来源。
 
 Events、逐帧位置、模板图像和全部 History 不在此表逐项保存。多人或多个实例同时修改同一个 CSV 时，应避免互相覆盖同一记录，并以写入前差异核对为准。
 
@@ -2770,13 +2827,13 @@ Boutlist fields 中的 Auto open corresponding file 控制双向关联：打开�
 - 某项未读入：检查映射是否空白、拼写大小写、列是否存在、值是否有效。
 - 更换映射后不能直接回写：重新选择 boutlist 记录建立新映射下的行快照。
 - 回写后出现新列：确认映射填写的是原有列名，而不是另一个相似名称。
-- 需要精确空间分析：读取标注 CSV 的完整标定，不能只用 boutlist 的平均比例。
+- 需要精确空间分析：读取标注 SQLite 的完整标定，不能只用 boutlist 的平均比例。
 
 ---
 
 # 14 设置与性能说明
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 14.1 设置的作用范围
 
@@ -2806,7 +2863,7 @@ Render/Backend 选择视频呈现和解码组合。Qt raster、OpenGL Overlay �
 
 ### 14.2.2 Playback 的两种约束
 
-No drop 强调逐帧显示；处理能力不足时实际播放速度可能下降。Correct speed 强调时间节奏；应结合当前实现和状态观察是否通过跳过显示帧维持速度。它们不删除 CSV 记录，也不改变识别使用的连续图片编号。
+No drop 强调逐帧显示；处理能力不足时实际播放速度可能下降。Correct speed 强调时间节奏；应结合当前实现和状态观察是否通过跳过显示帧维持速度。它们不删除标注记录，也不改变识别使用的连续图片编号。
 
 正常播放和自动追踪的性能不同。Tracking 必须按顺序更新预测与模板，不能像纯播放一样只把已计算结果快速显示出来。Speed 也会限制追踪显示节奏；达到限速时 Tracking Rate 才附带 `(limit Nx)`。
 
@@ -2874,7 +2931,7 @@ Match weights 中 Decode ahead 允许下一图片解码与当前图片匹配重�
 
 **例：** 同时修改 Box 线宽和 Boutlist 列名，范围选择 Box 后保存，只持久化线宽。Boutlist 保存仍使用原列名，Unsaved 继续显示 Boutlist fields。之后选择该组并保存，才启用新列名。
 
-恢复目录与显示缓存目录用途不同。不要把缓存文件当作标注 CSV，也不要因为更改缓存目录就删除原始数据目录。
+恢复目录与显示缓存目录用途不同。不要把缓存文件当作标注 SQLite，也不要因为更改缓存目录就删除原始数据目录。
 
 ## 14.6 Profiler
 
@@ -2900,6 +2957,14 @@ Profiler 主要用于定位本程序的阶段开销，不能替代显卡驱动�
 - GUI 响应差但资源占用不高：检查 GUI 线程批量任务、表格刷新和等待链。
 - 导出慢：分别比较解码、Overlay 合成、编码和写盘。
 
+### 14.6.4 标注保存与大表开销
+
+Save（Ctrl+S）写回当前 SQLite，普通编辑只冻结变化行及删除 UID，并在一个事务中保存数据、元数据和历史。后台保存完成仅清除本次已保存的变化；保存期间继续产生的编辑仍待下次 Save。多实例同时编辑同一文件时，版本检查会阻止覆盖较新的保存。
+
+首次 CSV 转换、Save as 新库、片段导出及部分批量操作/撤销仍使用全量快照。CSV 兼容导出还需重写整张输出表，不具有 SQLite 的增量性能；raw、审计和完整命令留在 SQLite。内存编辑层仍为 DataFrame，打开全量结果仍需要读取工作表。恢复 `.pkl` 快照的内容寻址去重机制保持原样。
+
+Save 首次选择目标的默认名不带日期时间；Save as 默认带日期时间。Save settings 只保存配置，不能代替标注 Save。操作及 CSV 附属文件要求见 [基础操作](#15-保存标注与导出数据表)，恢复与只读历史见 [撤销与恢复](#12-撤销与恢复说明)。
+
 ## 14.7 配置保存与故障复核
 
 记录有效配置和对应视频样本。使用受支持环境启动后，分别验证播放、精确 seek、反向切帧、修改后刷新和短片导出。改变后台或硬件开关后出现问题时，恢复上一组已验证配置，再逐项定位，不修改标注几何来补偿显示错误。
@@ -2908,7 +2973,7 @@ Profiler 主要用于定位本程序的阶段开销，不能替代显卡驱动�
 
 # 15 术语、快捷操作与数据约定
 
-[返回总目录](#0-annotation-reviewer-操作手册)
+[返回总目录](#0-引言)
 
 ## 15.1 术语
 
@@ -2933,16 +2998,37 @@ Profiler 主要用于定位本程序的阶段开销，不能替代显卡驱动�
 
 | 操作 | 作用范围与行为 |
 | --- | --- |
-| Alt + 左键 | 画面内人工 Tracking 点；会话外临时修正按松键规则结束，会话内不自动提交整段 |
-| Alt + Shift + 左键 | 画面内选模板并转到 Track Motion；之后手工 Run Auto |
-| 仅按 Alt / Alt+Shift | 不因修饰键本身在画面外建立模板 |
+| Space | 播放 / 暂停 |
+| ← / D | 上一帧 |
+| → / F | 下一帧 |
+| Shift + ← / Shift + D | 上一秒（按 round(FPS) 帧步进） |
+| Shift + → / Shift + F | 下一秒（按 round(FPS) 帧步进） |
 | Ctrl + 左键 | 普通选择中的多选；已有编辑工具可优先处理其交互 |
 | Ctrl + 滚轮 | 视频或模板预览缩放 |
 | 中键拖动 | 视频或模板预览平移 |
-| Enter / 右键 | Tracking 画面提交；Trajectory 使用 Enter/Apply，右键不替代曲线 Apply |
-| Esc | 取消当前 Tracking/曲线交互；Continuous 的退出按该工具规则处理 |
-| Ctrl+Z / Ctrl+Y | 活跃编辑中的局部撤销/重做，或已提交 History；文本焦点可优先处理文字撤销 |
-| Delete | Tracking 当前点删除；其他工具按其选择和范围处理 |
+| Ctrl + A | 选择当前帧目标；文本框有焦点时按其文字全选行为处理 |
+| Ctrl + O | 打开标注 SQLite 或旧 CSV，不是打开视频 |
+| Ctrl + S | 保存标注文件；写回当前标注文件 SQLite；旧 CSV 首次保存需选择 SQLite |
+| Ctrl + Shift + S | 另存为；默认名追加日期时间后缀；可另存 SQLite 或兼容导出 CSV |
+| Ctrl + ← / Ctrl + D | 在当前帧的目标中向左移动选择，不切帧 |
+| Ctrl + → / Ctrl + F | 在当前帧的目标中向右移动选择，不切帧 |
+| Ctrl + ↑ | 在当前帧的目标中向上移动选择，不切帧 |
+| Ctrl + ↓ | 在当前帧的目标中向下移动选择，不切帧 |
+| 无 Ctrl 的方向键 | 选中 Scale 点或 Camera anchor 时按 1 像素微调，优先于普通切帧 |
+| Enter | 帧号框确认定位；Scale 的角度/长度编辑器确认输入；选中 Camera anchor 时记录关键帧 |
+| Enter / 右键 | Tracking 提交；Edit → Change position 的 Change 模式提交位置编辑，Continuous 按其会话规则处理。Trajectory 使用 Enter/Apply，右键不替代曲线 Apply |
+| 右键（Camera 页） | 当前帧已是关键帧时，跳到下一个关键帧；只有一个时提示，不等同 Enter 的关键帧提交 |
+| Esc | 取消、放弃未提交的修改；退出 Tracking、丢弃曲线预览；关闭 Scale 编辑器或退出其选择/编辑；其他工具取消当前模式，Continuous 按会话规则结束 |
+| Delete | 删除；Tracking 删除当前点；Trajectory 删除曲线锚点；Scale 删除选中点；Camera 删除选中关键帧/差值；普通编辑按当前 ID 和范围删除 |
+| Ctrl + Z | 活跃编辑中的局部撤销或提交 History；文本焦点可优先处理文字撤销 |
+| Ctrl + Y | 活跃编辑中的局部重做或提交 History；文本焦点可优先处理文字重做 |
+| H / B | 有活动目标时改为 hornet / bee 并提交类别命令 |
+| M | Edit 的 ID 页中将活动 ID 填入 Merge target；已有 target 时追加至 source 集合 |
+| Alt + 左键 | 画面内人工 Tracking 点；会话外临时修正按松键规则结束，会话内不自动提交整段 |
+| Alt + Shift + 左键 | 画面内选模板并转到 Track Motion；之后手工 Run Auto |
+| 仅按 Alt / Alt + Shift | 不因修饰键本身在画面外建立模板 |
+
+快捷操作受焦点和当前工具影响。输入框/下拉框优先处理文字与选择，画布快捷键需先将焦点移出输入框；只读 Postprocess Lab 会拦截修改用的 Enter / Delete。表格中 Ctrl + C 等按相应表格自身行为处理。Enter、右键、Finish、Apply 仅提交工作数据，不代替 Save；重新打开文件的既往 History 保持只读。
 
 ## 15.3 数据字段
 
@@ -2973,14 +3059,13 @@ Profiler 主要用于定位本程序的阶段开销，不能替代显卡驱动�
 | `margin` | best_score − second_score |
 | `template_frame` | 本次获胜模板的来源帧 |
 | `recognition_x / recognition_y` | 应用 Mark offset 前的识别特征中心 |
-| `match_rotation_deg` | 相对模板基准的旋转角度，度 |
+| `match_rotation_deg` | 相对模板基准的旋转角度（°） |
 | `match_scale` | 相对模板基准的尺度倍率，1 表示不缩放 |
 | `assist_confidence` | YOLO 辅助的检测置信度，不等同于模板 Score |
 
 字段只在相应操作产生信息时有意义；人工重写会清除不再适用的匹配数据。最终 x/y 可能包含 Mark offset 和 Assist 调整，而 recognition_x/y 描述识别阶段的位置，二者不同不一定是错误。
 
 已有数据的其他字段按编辑规则保留。Tracking 的位置来源应优先查看 position_source 及 History，不能只用原有 `detected` 或 `confidence` 推断当前位置完全来自哪种算法。
-
 
 ### 15.3.3 Match 与 Detection 来源
 
@@ -2989,3 +3074,11 @@ Match 还记录 manual_track_name、manual_binding_state、manual_binding_finali
 Detection 的观测与估计必须结合 detected、插值/来源标识及参数快照解释。后处理 R 表示恢复事件，~ 表示估计位置。置信度、匹配 Score、Margin、审核状态是不同量，不能用单一阈值代替全部质量控制。
 
 连续序号确保图片对应，并不保证物理拍摄时钟连续。帧差/FPS 给出标称帧时间；采用此模型做运动分析时，应在分析方法中说明。
+
+### 15.3.4 标注保存 与 boutlist
+
+标注文件为与视频文件对应，内部同时保存 immutable raw、当前 reviewed/final、元数据、修改审计和命令历史（SQLite 是正式工作格式，旧版 csv 格式择不包含 immutable raw、且修改审计和命令历史则记录于同文件名前缀的 _edit_log.txt 中）。`_review_uid` 是工作行的稳定内部标识，不用 DataFrame 行序号定位保存目标；CSV 兼容导出不输出内部列。`raw_track_id` 保留上游身份，`track_id` 表示当前身份；`raw_det_index` 联同 raw 帧号定位原始检测，人工新增和插值不伪造 raw 关联。绑定对齐改变最终 `frame` 时，`raw_frame` 保留原始观测帧；`source_annotation_path` 保留标注来源。
+
+不同 raw 来源的工程不能直接追加到同一库，否则 raw 行索引可能误指另一段检测。另存新工程不能覆盖另一份已有项目；当前文件 Save 可正常更新。无可核验 raw 身份的旧 CSV 追加可保留 `legacy_raw_det_index` / `legacy_raw_frame` 供核对，但不建立与当前 raw 的关联。
+
+CSV 保留为兼容输入/导出。首行 JSON 及 `.metadata.json` 承载元数据，`_edit_log.txt` 保存可读历史；它们不包含 raw 库、完整命令参数或数据库审计。额外列按编辑规则保留，复杂对象导出为 JSON 文本；CSV 的隐式类型推断可能改变前导零、空字符串等，精确类型以 SQLite 为准。完整保存规程见 [基础操作](#15-保存标注与导出数据表)。
