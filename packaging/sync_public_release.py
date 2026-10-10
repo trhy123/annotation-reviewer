@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 SOURCE_REPOSITORY = 'trhy123/annotation-reviewer'
 PUBLIC_REPOSITORY = 'trhy123/annotation-reviewer-release'
-DESCRIPTION_PREFIX = 'Annotation Reviewer 在开放源代码之前的试用通道'
+DESCRIPTION_PREFIX = '动物行为标注审阅与编辑工具 Annotation Reviewer 在开放源代码之前的试用通道'
 PUBLIC_FILES = ('README.md', 'ARCHITECTURE.md', 'release-manifest.json')
 ARCHIVE_NAME = re.compile(r'AnnotationReviewer-[A-Za-z0-9_.+-]+\.(?:zip|7z)(?:\.part-[0-9]+)?\Z')
 
