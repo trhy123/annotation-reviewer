@@ -1,0 +1,60 @@
+name: Sync public trial channel
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Private Release tag to mirror, e.g. 0.58; leave blank for documentation only'
+        required: false
+        type: string
+      docs_ref:
+        description: 'Documentation-only source branch/tag; ignored when release_tag is set'
+        required: true
+        default: main
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-public-trial-channel
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check sync configuration
+        env:
+          PUBLIC_RELEASE_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+        run: |
+          if [ -z "$PUBLIC_RELEASE_TOKEN" ]; then
+            echo 'Set PUBLIC_RELEASE_TOKEN in this source repository. See packaging/PUBLIC_RELEASE.md.' >&2
+            exit 1
+          fi
+
+      - name: Check out private source and version tags
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out independent public documentation repository
+        uses: actions/checkout@v4
+        with:
+          repository: trhy123/annotation-reviewer-release
+          ref: main
+          token: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+          path: public
+          fetch-depth: 0
+
+      - name: Sync documentation and verified Release attachments
+        env:
+          SOURCE_TOKEN: ${{ github.token }}
+          PUBLIC_RELEASE_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+          SYNC_RELEASE_TAG: ${{ inputs.release_tag }}
+          SYNC_DOCS_REF: ${{ inputs.docs_ref }}
+        run: python3 source/packaging/sync_public_release.py --source source --public public

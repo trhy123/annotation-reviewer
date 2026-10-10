@@ -1,0 +1,303 @@
+"""Copy documentation and verified release attachments to the public trial channel."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import subprocess
+import tempfile
+from urllib.parse import quote
+
+
+SOURCE_REPOSITORY = 'trhy123/annotation-reviewer'
+PUBLIC_REPOSITORY = 'trhy123/annotation-reviewer-release'
+DESCRIPTION_PREFIX = 'Annotation Reviewer 在开放源代码之前的试用通道'
+PUBLIC_FILES = ('README.md', 'ARCHITECTURE.md', 'release-manifest.json')
+ARCHIVE_NAME = re.compile(r'AnnotationReviewer-[A-Za-z0-9_.+-]+\.(?:zip|7z)(?:\.part-[0-9]+)?\Z')
+
+
+def run(args, cwd=None, env=None, check=True):
+    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True)
+    if check and result.returncode:
+        raise RuntimeError(result.stderr.decode('utf-8', errors='replace').strip())
+    return result
+
+
+def git(folder, *args, check=True):
+    return run(['git', '-C', str(folder), *args], check=check)
+
+
+def gh(public, *args, check=True):
+    token = os.environ.get('PUBLIC_RELEASE_TOKEN' if public else 'SOURCE_TOKEN', '')
+    if not token:
+        raise RuntimeError('Set PUBLIC_RELEASE_TOKEN and SOURCE_TOKEN before syncing.')
+    return run(['gh', *args], env=dict(os.environ, GH_TOKEN=token), check=check)
+
+
+def api(public, endpoint, allow_missing=False):
+    result = gh(public, 'api', endpoint, check=False)
+    if result.returncode:
+        error = result.stderr.decode('utf-8', errors='replace')
+        if allow_missing and '(HTTP 404)' in error:
+            return None
+        raise RuntimeError(error.strip())
+    return json.loads(result.stdout)
+
+
+def tracked_files(folder, ref, *paths):
+    output = git(folder, 'ls-tree', '-r', '-z', ref, '--', *paths).stdout
+    for record in output.split(b'\0'):
+        if record:
+            header, name = record.split(b'\t', 1)
+            mode, kind, blob = header.decode('ascii').split()
+            name = name.decode('utf-8')
+            path = PurePosixPath(name)
+            if mode not in ('100644', '100755') or kind != 'blob':
+                raise ValueError(f'Refusing symlink/submodule: {name}')
+            if path.is_absolute() or '..' in path.parts or '\\' in name or '.git' in path.parts:
+                raise ValueError(f'Unsafe document path: {name}')
+            yield name, blob
+
+
+def public_path(name):
+    return name in PUBLIC_FILES or name.startswith('docs/')
+
+
+def check_public_tree(folder, ref='HEAD'):
+    for name, _ in tracked_files(folder, ref):
+        if not public_path(name):
+            raise ValueError(f'Unexpected file in public repository: {name}')
+
+
+def description(source_description):
+    suffix = (source_description or '').strip()
+    return DESCRIPTION_PREFIX + ('。' + suffix if suffix else '')
+
+
+def documents(source, commit, ref, tag, source_description):
+    files = {}
+    for name, blob in tracked_files(source, commit, 'docs', 'ARCHITECTURE.md'):
+        content = git(source, 'cat-file', 'blob', blob).stdout
+        if len(content) >= 100 * 1024 * 1024:
+            raise ValueError(f'Document is too large for Git; attach it to a Release: {name}')
+        files[name] = content
+    if 'docs/00_操作手册.md' not in files or 'ARCHITECTURE.md' not in files:
+        raise ValueError('The selected source revision has no manual or architecture document.')
+    readme = f'''# Annotation Reviewer
+
+{description(source_description)}。
+
+视频标注审核与检测工具，支持 Windows、macOS 和 Linux。
+
+- [下载程序及查看全部版本](https://github.com/{PUBLIC_REPOSITORY}/releases)
+- [用户操作手册](docs/00_操作手册.md)
+- [程序架构与数据约定](ARCHITECTURE.md)
+
+请在 Releases 中选择版本和平台下载。合并的 PDF 用户文档如已提供，也在对应版本的附件中。
+使用同一版本的 `SHA256SUMS.txt` 校验平台压缩包；分卷包请同时下载该版本的重组说明。
+各版本标签保留对应版本的文档；仓库自动生成的 Source code 压缩包只包含本仓库的文档。
+
+此仓库用于提供试用程序和文档，程序源代码尚未开放。
+'''
+    files['README.md'] = readme.encode('utf-8')
+    files['release-manifest.json'] = (json.dumps({
+        'source_commit': commit, 'source_ref': ref, 'release_tag': tag or None,
+    }, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    return files
+
+
+def write_documents(public, files):
+    check_public_tree(public)
+    if git(public, 'status', '--porcelain').stdout.strip():
+        raise ValueError('The public checkout must be clean before syncing.')
+    for name, _ in tracked_files(public, 'HEAD'):
+        if name not in files:
+            (public / name).unlink()
+    for name, content in files.items():
+        path = public / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    git(public, 'add', '-A', '--', *PUBLIC_FILES, 'docs')
+    if git(public, 'diff', '--cached', '--quiet', check=False).returncode:
+        git(public, 'config', 'user.name', 'github-actions[bot]')
+        git(public, 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com')
+        git(public, 'commit', '-m', 'Sync public Annotation Reviewer documentation')
+    return git(public, 'rev-parse', 'HEAD').stdout.decode().strip()
+
+
+def file_hash(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def checksums(path):
+    result = {}
+    for line in path.read_text(encoding='utf-8-sig').splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(r'([0-9a-fA-F]{64}) [ *](.+)', line)
+        if not match or not ARCHIVE_NAME.fullmatch(match[2]):
+            raise ValueError(f'Invalid SHA256SUMS entry: {line}')
+        name = match[2]
+        if name in result:
+            raise ValueError(f'Duplicate SHA256SUMS entry: {name}')
+        result[name] = match[1].lower()
+    if not result:
+        raise ValueError('SHA256SUMS.txt contains no archive checksums.')
+    return result
+
+
+def download(public, tag, names, folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    args = ['release', 'download', tag, '--repo', PUBLIC_REPOSITORY if public else SOURCE_REPOSITORY,
+            '--dir', str(folder)]
+    for name in names:
+        args.extend(['--pattern', name])
+    gh(public, *args)
+
+
+def prepare_assets(release, tag, folder):
+    assets = {item['name']: item for item in release['assets']
+              if ARCHIVE_NAME.fullmatch(item['name']) or
+              item['name'] in ('SHA256SUMS.txt', 'REASSEMBLE_SPLIT_ARCHIVES.txt')}
+    if 'SHA256SUMS.txt' not in assets or not any(ARCHIVE_NAME.fullmatch(name) for name in assets):
+        raise ValueError('Source Release needs platform archives and SHA256SUMS.txt.')
+    if any(item['size'] >= 2 * 1024 ** 3 for item in assets.values()):
+        raise ValueError('Each GitHub Release attachment must be smaller than 2 GiB.')
+    download(False, tag, assets, folder)
+    expected = checksums(folder / 'SHA256SUMS.txt')
+    if set(expected) != {name for name in assets if ARCHIVE_NAME.fullmatch(name)}:
+        raise ValueError('SHA256SUMS.txt does not exactly cover the platform archives.')
+    hashes = {}
+    for name, item in assets.items():
+        path = folder / name
+        digest = file_hash(path)
+        if path.stat().st_size != item['size']:
+            raise ValueError(f'Attachment size changed: {name}')
+        if name in expected and digest != expected[name]:
+            raise ValueError(f'SHA-256 mismatch: {name}')
+        if item.get('digest') and item['digest'] != 'sha256:' + digest:
+            raise ValueError(f'GitHub attachment digest mismatch: {name}')
+        hashes[name] = digest
+    return hashes
+
+
+def missing_assets(release, tag, hashes, folder):
+    existing = {item['name']: item for item in release['assets']} if release else {}
+    missing = []
+    for name, digest in hashes.items():
+        item = existing.get(name)
+        if item is None:
+            missing.append(name)
+            continue
+        actual = item.get('digest')
+        if not actual:
+            download(True, tag, [name], folder)
+            actual = 'sha256:' + file_hash(folder / name)
+        if actual != 'sha256:' + digest:
+            raise ValueError(f'Existing public attachment differs; use a new version tag: {name}')
+    if release and missing and (not release['draft'] or release.get('immutable')):
+        raise ValueError('Only a draft Release may receive missing attachments; use a new version tag.')
+    return missing
+
+
+def existing_tag(public, tag, commit):
+    result = git(public, 'rev-parse', '--verify', '--quiet', f'refs/tags/{tag}^{{commit}}', check=False)
+    if result.returncode:
+        return None
+    public_commit = result.stdout.decode().strip()
+    check_public_tree(public, public_commit)
+    result = git(public, 'show', f'{public_commit}:release-manifest.json', check=False)
+    marker = json.loads(result.stdout) if result.returncode == 0 else {}
+    if marker.get('source_commit') != commit or marker.get('release_tag') != tag:
+        raise ValueError('Public tag already exists with different provenance; it will not be moved.')
+    return public_commit
+
+
+def sync(source, public, tag='', docs_ref='main'):
+    source = Path(source).resolve()
+    public = Path(public).resolve()
+    if source == public or source in public.parents or public in source.parents:
+        raise ValueError('Source and public checkouts must be separate directories.')
+    source_info = api(False, f'repos/{SOURCE_REPOSITORY}')
+    public_info = api(True, f'repos/{PUBLIC_REPOSITORY}')
+    if not source_info['private'] or public_info['private'] or public_info['fork']:
+        raise ValueError('Expected a private source and an independent public documentation repository.')
+    if git(public, 'branch', '--show-current').stdout.decode().strip() != 'main':
+        raise ValueError('Check out the public main branch before syncing.')
+    check_public_tree(public)
+    source_release = None
+    if tag:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+-]{0,127}', tag) or tag.endswith('.'):
+            raise ValueError('Use a release tag containing only letters, numbers, dots, underscores, plus signs and hyphens.')
+        ref = 'refs/tags/' + tag
+        source_release = api(False, f'repos/{SOURCE_REPOSITORY}/releases/tags/{quote(tag, safe="")}')
+        if source_release['draft']:
+            raise ValueError('Publish the private source Release before mirroring it.')
+    else:
+        ref = docs_ref
+    commit = git(source, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}').stdout.decode().strip()
+    files = documents(source, commit, ref, tag, source_info.get('description'))
+    public_release = api(True, f'repos/{PUBLIC_REPOSITORY}/releases/tags/{quote(tag, safe="")}',
+                         allow_missing=True) if tag else None
+    public_commit = existing_tag(public, tag, commit) if tag else None
+    if public_release and not public_commit:
+        raise ValueError('Public Release has no matching documentation tag; refusing to replace it.')
+    with tempfile.TemporaryDirectory(prefix='annotation-reviewer-release-') as temp:
+        temp = Path(temp)
+        hashes = prepare_assets(source_release, tag, temp / 'assets') if tag else {}
+        missing = missing_assets(public_release, tag, hashes, temp / 'existing') if tag else []
+        gh(True, 'api', '--method', 'PATCH', f'repos/{PUBLIC_REPOSITORY}',
+           '-f', 'description=' + description(source_info.get('description')))
+        if not public_commit:
+            public_commit = write_documents(public, files)
+            refs = ['HEAD:refs/heads/main']
+            if tag:
+                git(public, 'tag', tag, public_commit)
+                refs.append('refs/tags/' + tag)
+            git(public, 'push', '--atomic', 'origin', *refs)
+        if tag:
+            if not public_release:
+                notes = temp / 'release-notes.md'
+                notes.write_text(f'''Annotation Reviewer {tag} 试用版。
+
+请根据系统选择平台压缩包，使用随附的 SHA256SUMS.txt 校验下载文件。
+分卷文件需下载全部分卷及 REASSEMBLE_SPLIT_ARCHIVES.txt 后按说明重组。
+合并的 PDF 用户文档可由维护者补充到本页附件。
+
+本版本[用户手册](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/docs/00_操作手册.md)及
+[架构说明](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/ARCHITECTURE.md)已保存在对应文档标签中。
+''', encoding='utf-8')
+                args = ['release', 'create', tag, '--repo', PUBLIC_REPOSITORY, '--verify-tag', '--draft',
+                        '--title', source_release['name'] or f'Annotation Reviewer {tag}',
+                        '--notes-file', str(notes)]
+                if source_release['prerelease']:
+                    args.append('--prerelease')
+                gh(True, *args)
+            if missing:
+                gh(True, 'release', 'upload', tag, '--repo', PUBLIC_REPOSITORY,
+                   *[str(temp / 'assets' / name) for name in missing])
+    url = f'https://github.com/{PUBLIC_REPOSITORY}/releases' if tag else f'https://github.com/{PUBLIC_REPOSITORY}'
+    summary = f'Public sync complete: {tag or docs_ref}; source {commit}; public {public_commit}.\n{url}\n'
+    if tag:
+        summary += f'Verified {len(hashes)} attachments; uploaded {len(missing)}. New releases remain drafts.\n'
+    print(summary)
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream:
+            stream.write(summary)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source', required=True)
+    parser.add_argument('--public', required=True)
+    parser.add_argument('--tag', default=os.environ.get('SYNC_RELEASE_TAG', ''))
+    parser.add_argument('--docs-ref', default=os.environ.get('SYNC_DOCS_REF', 'main'))
+    args = parser.parse_args()
+    sync(args.source, args.public, args.tag.strip(), args.docs_ref.strip() or 'main')
+
+
+if __name__ == '__main__':
+    main()

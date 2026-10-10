@@ -1,0 +1,235 @@
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('public_release_sync', ROOT / 'packaging/sync_public_release.py')
+syncer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(syncer)
+
+
+class PublicReleaseSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.source = root / 'source'
+        self.public = root / 'public'
+        for folder in (self.source, self.public):
+            folder.mkdir()
+            syncer.git(folder, 'init', '-b', 'main')
+            syncer.git(folder, 'config', 'user.name', 'Release test')
+            syncer.git(folder, 'config', 'user.email', 'test@example.invalid')
+        (self.source / 'docs').mkdir()
+        (self.source / 'docs/00_操作手册.md').write_text('Version 0.58 manual', encoding='utf-8')
+        (self.source / 'docs/build_manual.py').write_text('print("documentation builder")\n', encoding='utf-8')
+        (self.source / 'ARCHITECTURE.md').write_text('Architecture', encoding='utf-8')
+        (self.source / 'private_application.py').write_text('PRIVATE_APPLICATION_SENTINEL', encoding='utf-8')
+        (self.source / 'README.md').write_text('Private developer README', encoding='utf-8')
+        syncer.git(self.source, 'add', '.')
+        syncer.git(self.source, 'commit', '-m', 'Private release source')
+        syncer.git(self.source, 'tag', '0.58')
+        self.source_commit = self.head(self.source)
+        (self.public / 'README.md').write_text('Public channel', encoding='utf-8')
+        syncer.git(self.public, 'add', '.')
+        syncer.git(self.public, 'commit', '-m', 'Independent public root')
+        self.public_root = self.head(self.public)
+        remote = root / 'public.git'
+        syncer.run(['git', 'init', '--bare', str(remote)])
+        syncer.git(self.public, 'remote', 'add', 'origin', str(remote))
+        syncer.git(self.public, 'push', '-u', 'origin', 'main')
+        self.archive = 'AnnotationReviewer-windows-amd64-cpu-0.58.zip'
+        binary = b'Original private platform archive\x00\xff'
+        digest = hashlib.sha256(binary).hexdigest()
+        self.source_assets = {self.archive: binary, 'SHA256SUMS.txt': f'{digest}  {self.archive}\n'.encode()}
+        self.source_release = {'name': 'Annotation Reviewer v0.58', 'draft': False, 'prerelease': False,
+                               'assets': [self.asset(name, data) for name, data in self.source_assets.items()]}
+        self.public_release = None
+        self.public_assets = {}
+        self.writes = []
+
+    @staticmethod
+    def head(folder):
+        return syncer.git(folder, 'rev-parse', 'HEAD').stdout.decode().strip()
+
+    @staticmethod
+    def asset(name, data):
+        return {'name': name, 'size': len(data), 'digest': 'sha256:' + hashlib.sha256(data).hexdigest()}
+
+    def fake_api(self, public, endpoint, allow_missing=False):
+        if endpoint.endswith('/releases/tags/0.58'):
+            return self.public_release if public else self.source_release
+        return {'private': not public, 'fork': False, 'description': '视频标注审核工具'}
+
+    def fake_gh(self, public, *args, check=True):
+        if args[:2] == ('release', 'download'):
+            folder = Path(args[args.index('--dir') + 1])
+            blobs = self.public_assets if public else self.source_assets
+            for index, value in enumerate(args):
+                if value == '--pattern':
+                    name = args[index + 1]
+                    (folder / name).write_bytes(blobs[name])
+        elif args[:2] == ('release', 'create'):
+            self.writes.append('create')
+            self.assertTrue(public)
+            self.assertIn('--draft', args)
+            self.assertIn('--verify-tag', args)
+            self.public_release = {'draft': True, 'assets': []}
+        elif args[:2] == ('release', 'upload'):
+            self.writes.append('upload')
+            self.assertNotIn('--clobber', args)
+            for value in args[args.index('--repo') + 2:]:
+                path = Path(value)
+                self.public_assets[path.name] = path.read_bytes()
+                self.public_release['assets'].append(self.asset(path.name, path.read_bytes()))
+        elif args[:3] == ('api', '--method', 'PATCH'):
+            self.writes.append('description')
+            self.assertIn('description=' + syncer.DESCRIPTION_PREFIX + '。视频标注审核工具', args)
+        else:
+            self.fail(f'Unexpected GitHub operation: {args}')
+        return subprocess.CompletedProcess(args, 0, stdout=b'', stderr=b'')
+
+    def sync(self, tag='0.58'):
+        with patch.object(syncer, 'api', side_effect=self.fake_api), patch.object(syncer, 'gh', side_effect=self.fake_gh):
+            syncer.sync(self.source, self.public, tag=tag)
+
+    def test_manual_workflow_and_separate_credentials(self):
+        import yaml
+        workflow = yaml.safe_load((ROOT / '.github/workflows/sync-public-release.yml').read_text(encoding='utf-8'))
+        self.assertEqual(set(workflow.get('on', workflow.get(True))), {'workflow_dispatch'})
+        self.assertEqual(workflow['permissions'], {'contents': 'read'})
+        steps = workflow['jobs']['sync']['steps']
+        source_checkout = next(step for step in steps if step.get('with', {}).get('path') == 'source')
+        public_checkout = next(step for step in steps if step.get('with', {}).get('path') == 'public')
+        self.assertFalse(source_checkout['with']['persist-credentials'])
+        self.assertEqual(public_checkout['with']['repository'], syncer.PUBLIC_REPOSITORY)
+        self.assertEqual(public_checkout['with']['token'], '${{ secrets.PUBLIC_RELEASE_TOKEN }}')
+        sync_step = steps[-1]
+        self.assertEqual(sync_step['env']['SOURCE_TOKEN'], '${{ github.token }}')
+        self.assertNotIn('${{ inputs.', sync_step['run'])
+
+    def test_document_export_includes_scripts_and_excludes_application(self):
+        files = syncer.documents(self.source, self.source_commit, 'refs/tags/0.58', '0.58', None)
+        self.assertIn('docs/build_manual.py', files)
+        self.assertNotIn('private_application.py', files)
+        self.assertNotIn('Private developer README', files['README.md'].decode())
+        syncer.write_documents(self.public, files)
+        syncer.check_public_tree(self.public)
+        self.assertEqual((self.public / 'docs/build_manual.py').read_bytes(), files['docs/build_manual.py'])
+        self.assertNotEqual(self.head(self.public), self.source_commit)
+        self.assertNotEqual(syncer.git(self.public, 'cat-file', '-e', self.source_commit, check=False).returncode, 0)
+
+    def test_unexpected_public_source_is_rejected(self):
+        (self.public / 'application.py').write_text('Do not publish this', encoding='utf-8')
+        syncer.git(self.public, 'add', '.')
+        syncer.git(self.public, 'commit', '-m', 'Unexpected source')
+        with self.assertRaisesRegex(ValueError, 'Unexpected file'):
+            self.sync()
+        self.assertEqual(self.writes, [])
+
+    def test_document_symlink_is_rejected_without_following_it(self):
+        blob = syncer.git(self.source, 'rev-parse', 'HEAD:private_application.py').stdout.decode().strip()
+        syncer.git(self.source, 'update-index', '--add', '--cacheinfo', f'120000,{blob},docs/shortcut')
+        syncer.git(self.source, 'commit', '-m', 'Symlink in documents')
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            syncer.documents(self.source, self.head(self.source), 'main', '', None)
+
+    def test_unsafe_and_duplicate_checksum_entries_are_rejected(self):
+        path = Path(self.temp.name) / 'SHA256SUMS.txt'
+        digest = 'a' * 64
+        for text in (f'{digest}  ../escape.zip\n', f'{digest}  .git/config\n',
+                     f'{digest}  {self.archive}\n{digest}  {self.archive}\n', 'malformed\n', ''):
+            with self.subTest(text=text):
+                path.write_text(text, encoding='utf-8')
+                with self.assertRaises(ValueError):
+                    syncer.checksums(path)
+
+    def test_bad_checksum_fails_before_public_writes(self):
+        self.source_assets['SHA256SUMS.txt'] = f'{"0" * 64}  {self.archive}\n'.encode()
+        self.source_release['assets'] = [self.asset(name, data) for name, data in self.source_assets.items()]
+        with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+            self.sync()
+        self.assertEqual(self.head(self.public), self.public_root)
+        self.assertEqual(self.writes, [])
+
+    def test_manifest_must_cover_all_archives(self):
+        extra = 'AnnotationReviewer-linux-amd64-cpu-0.58.zip'
+        self.source_assets[extra] = b'Another platform'
+        self.source_release['assets'].append(self.asset(extra, self.source_assets[extra]))
+        with self.assertRaisesRegex(ValueError, 'exactly cover'):
+            self.sync()
+        self.assertEqual(self.writes, [])
+
+    def test_repeat_preserves_manual_pdf_and_newer_documentation(self):
+        self.sync()
+        first_tag = syncer.git(self.public, 'rev-parse', 'refs/tags/0.58').stdout
+        self.assertEqual(self.public_assets, self.source_assets)
+        self.assertEqual(syncer.git(self.public, 'rev-parse', 'HEAD^').stdout.decode().strip(), self.public_root)
+        self.public_assets['用户文档.pdf'] = b'Manually uploaded PDF'
+        self.public_release['assets'].append(self.asset('用户文档.pdf', self.public_assets['用户文档.pdf']))
+        self.public_release['draft'] = False
+        (self.source / 'docs/00_操作手册.md').write_text('Newer manual', encoding='utf-8')
+        syncer.git(self.source, 'add', '.')
+        syncer.git(self.source, 'commit', '-m', 'Newer documentation')
+        self.sync(tag='')
+        newer_head = self.head(self.public)
+        self.sync()
+        self.assertEqual(self.head(self.public), newer_head)
+        self.assertEqual((self.public / 'docs/00_操作手册.md').read_text(encoding='utf-8'), 'Newer manual')
+        self.assertEqual(syncer.git(self.public, 'rev-parse', 'refs/tags/0.58').stdout, first_tag)
+        self.assertIn('用户文档.pdf', self.public_assets)
+        self.assertEqual(self.writes.count('upload'), 1)
+
+    def test_interrupted_draft_upload_is_resumable(self):
+        self.sync()
+        self.public_release['assets'] = [item for item in self.public_release['assets'] if item['name'] != self.archive]
+        del self.public_assets[self.archive]
+        self.sync()
+        self.assertEqual(self.public_assets, self.source_assets)
+        self.assertEqual(self.writes.count('create'), 1)
+        self.assertEqual(self.writes.count('upload'), 2)
+
+    def test_existing_asset_mismatch_is_not_overwritten(self):
+        self.sync()
+        self.public_release['assets'][0]['digest'] = 'sha256:' + '0' * 64
+        before = list(self.writes)
+        with self.assertRaisesRegex(ValueError, 'Existing public attachment differs'):
+            self.sync()
+        self.assertEqual(self.writes, before)
+
+    def test_missing_attachment_on_published_version_is_not_added(self):
+        self.sync()
+        self.public_release['draft'] = False
+        self.public_release['assets'] = []
+        before = list(self.writes)
+        with self.assertRaisesRegex(ValueError, 'Only a draft Release'):
+            self.sync()
+        self.assertEqual(self.writes, before)
+
+    def test_existing_assets_without_api_digests_are_downloaded_for_verification(self):
+        self.sync()
+        for item in self.public_release['assets']:
+            item.pop('digest')
+        self.sync()
+        self.assertEqual(self.writes.count('upload'), 1)
+
+    def test_tag_provenance_is_never_replaced(self):
+        self.sync()
+        first_tag = syncer.git(self.public, 'rev-parse', 'refs/tags/0.58').stdout
+        (self.source / 'docs/00_操作手册.md').write_text('Changed source for same version', encoding='utf-8')
+        syncer.git(self.source, 'add', '.')
+        syncer.git(self.source, 'commit', '-m', 'Changed source')
+        syncer.git(self.source, 'tag', '-f', '0.58')
+        with self.assertRaisesRegex(ValueError, 'different provenance'):
+            self.sync()
+        self.assertEqual(syncer.git(self.public, 'rev-parse', 'refs/tags/0.58').stdout, first_tag)
+
+
+if __name__ == '__main__':
+    unittest.main()
