@@ -36,7 +36,7 @@ jobs:
           fi
 
       - name: Check out private source and version tags
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: main
           path: source
@@ -44,7 +44,7 @@ jobs:
           persist-credentials: false
 
       - name: Check out independent public documentation repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: trhy123/annotation-reviewer-release
           ref: main

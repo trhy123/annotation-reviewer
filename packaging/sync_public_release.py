@@ -243,6 +243,12 @@ def sync(source, public, tag='', docs_ref='main'):
     files = documents(source, commit, ref, tag, source_info.get('description'))
     public_release = api(True, f'repos/{PUBLIC_REPOSITORY}/releases/tags/{quote(tag, safe="")}',
                          allow_missing=True) if tag else None
+    if tag and public_release is None:
+        # The tag endpoint only returns published releases; listing also includes accessible drafts.
+        pages = json.loads(gh(True, 'api', f'repos/{PUBLIC_REPOSITORY}/releases?per_page=100',
+                              '--paginate', '--slurp').stdout)
+        public_release = next((release for page in pages for release in page
+                               if release['tag_name'] == tag), None)
     public_commit = existing_tag(public, tag, commit) if tag else None
     if public_release and not public_commit:
         raise ValueError('Public Release has no matching documentation tag; refusing to replace it.')

@@ -64,11 +64,19 @@ class PublicReleaseSyncTests(unittest.TestCase):
 
     def fake_api(self, public, endpoint, allow_missing=False):
         if endpoint.endswith('/releases/tags/0.58'):
-            return self.public_release if public else self.source_release
+            if not public:
+                return self.source_release
+            return self.public_release if self.public_release and not self.public_release['draft'] else None
         return {'private': not public, 'fork': False, 'description': 'Video annotation review tool'}
 
     def fake_gh(self, public, *args, check=True):
-        if args[:2] == ('release', 'download'):
+        if args[:2] == ('api', f'repos/{syncer.PUBLIC_REPOSITORY}/releases?per_page=100'):
+            self.assertTrue(public)
+            self.assertIn('--paginate', args)
+            self.assertIn('--slurp', args)
+            pages = getattr(self, 'public_release_pages', [[self.public_release] if self.public_release else []])
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(pages).encode(), stderr=b'')
+        elif args[:2] == ('release', 'download'):
             folder = Path(args[args.index('--dir') + 1])
             blobs = self.public_assets if public else self.source_assets
             for index, value in enumerate(args):
@@ -76,11 +84,12 @@ class PublicReleaseSyncTests(unittest.TestCase):
                     name = args[index + 1]
                     (folder / name).write_bytes(blobs[name])
         elif args[:2] == ('release', 'create'):
+            self.assertIsNone(self.public_release, 'An existing draft must not be recreated.')
             self.writes.append('create')
             self.assertTrue(public)
             self.assertIn('--draft', args)
             self.assertIn('--verify-tag', args)
-            self.public_release = {'draft': True, 'assets': []}
+            self.public_release = {'tag_name': args[2], 'draft': True, 'assets': []}
         elif args[:2] == ('release', 'upload'):
             self.writes.append('upload')
             self.assertNotIn('--clobber', args)
@@ -212,6 +221,17 @@ class PublicReleaseSyncTests(unittest.TestCase):
         self.assertEqual(self.public_assets, self.source_assets)
         self.assertEqual(self.writes.count('create'), 1)
         self.assertEqual(self.writes.count('upload'), 2)
+
+    def test_draft_release_on_later_page_is_reused(self):
+        self.sync()
+        first_tag = syncer.git(self.public, 'rev-parse', 'refs/tags/0.58').stdout
+        self.public_release_pages = [[{'tag_name': f'other-{index}'} for index in range(100)],
+                                     [self.public_release]]
+        self.sync()
+        self.assertEqual(self.writes.count('create'), 1)
+        self.assertEqual(self.writes.count('upload'), 1)
+        self.assertTrue(self.public_release['draft'])
+        self.assertEqual(syncer.git(self.public, 'rev-parse', 'refs/tags/0.58').stdout, first_tag)
 
     def test_existing_asset_mismatch_is_not_overwritten(self):
         self.sync()
