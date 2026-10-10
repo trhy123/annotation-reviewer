@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QPushButton
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QStackedWidget
 from PySide6.QtWidgets import QWidget
+from shiboken6 import isValid
 from app.settings import save_overlay_worker_settings
 from ui.export_window import ExportProgressWindow
 from ui.export_window import format_elapsed
@@ -25,6 +26,7 @@ from pathlib import Path
 from core.reviewer_core import V5AnnotationSession
 from core.reviewer_core import VIDEO_EXTENSIONS
 from core.reviewer_core import bout_identifier
+from core.reviewer_core import read_boutlist
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from core.scale_calibration import calibration_mean_scale
@@ -45,13 +47,13 @@ import re
 import sqlite3
 import sys
 import time
-from app.config import DEFAULT_BOUTLIST_PATH, DETECTION_RESULTS_DIR, MANUAL_TRACK_EXTENSIONS, SCRIPT_DIR, boutlist_display_value, boutlist_path_value, canonical_boutlist_value, config_path_value, resolve_config_path, update_boutlist_cells_preserve_text, video_file_filter
+from app.config import DEFAULT_BOUTLIST_PATH, DETECTION_RESULTS_DIR, MANUAL_TRACK_EXTENSIONS, SCRIPT_DIR, boutlist_display_value, boutlist_path_value, boutlist_values_equal, config_path_value, resolve_config_path, update_boutlist_cells_preserve_text, video_file_filter
 from media.decoding import open_video_capture, probe_ffmpeg_encoders, resolve_ffmpeg_executable
 from media.mpv import PlaybackState
 from ui.file_dialogs import BoutSelectDialog, ExportSettingsDialog, ManualTrackMetadataDialog
 from ui.widgets import QComboBox, QLineEdit
 from ui.worker_relays import CsvSaveGuiRelay, VideoExportGuiRelay
-from workers.csv_save import CsvSaveWorker
+from workers.annotation_save import AnnotationSaveWorker
 from workers.video_export import VideoExportWorker
 
 
@@ -247,7 +249,7 @@ class OperationsFileMixin:
         from core.annotation_import import source_entries
         sources = source_entries(self.session.working_df)
         cache = getattr(getattr(self, "detection_ui", None), "raw_cache", None)
-        if cache is not None:
+        if cache is not None and not any(source and Path(source).resolve() == Path(cache).resolve() for source, count in sources):
             sources.append((str(cache), None))
         selected = self.file_csv_combo.currentData()
         self.file_csv_combo.blockSignals(True)
@@ -255,6 +257,7 @@ class OperationsFileMixin:
         for source, count in sources:
             label = f"{source} (Raw cache, read-only)" if count is None else f"{source or 'Unsaved annotations'} ({count} rows)"
             self.file_csv_combo.addItem(label, source)
+            self.file_csv_combo.setItemData(self.file_csv_combo.count()-1, count is None, Qt.ItemDataRole.UserRole+1)
         self.file_csv_combo.setCurrentIndex(max(0, self.file_csv_combo.findData(selected)))
         self.file_csv_combo.blockSignals(False)
         self.file_csv_stack.setCurrentIndex(1 if len(sources) > 1 else 0)
@@ -297,7 +300,7 @@ class OperationsFileMixin:
                 if chosen:
                     self.import_csv_dialog(chosen)
                 elif not candidates:
-                    QMessageBox.information(self, "No final CSV", "This folder has no completed annotation CSV. Use Choose raw to preview a raw-only cache.")
+                    QMessageBox.information(self, "No final result", "This folder has no completed annotation database. Use Choose raw to preview a raw-only cache.")
             elif path.suffix.lower() in {".csv", ".sqlite", ".sqlite3", ".db"}:
                 self.import_csv_dialog(path)
             elif path.suffix.lower() in VIDEO_EXTENSIONS:
@@ -326,7 +329,7 @@ class OperationsFileMixin:
 
     def select_csv_source(self) -> None:
         source = self.file_csv_combo.currentData()
-        if source and self.detection_ui.raw_cache is not None and Path(source) == self.detection_ui.raw_cache:
+        if source and self.file_csv_combo.currentData(Qt.ItemDataRole.UserRole+1):
             self.detection_ui.choose_cache()
             return
         if source is None or source == "":
@@ -335,7 +338,7 @@ class OperationsFileMixin:
         path, _ = QFileDialog.getOpenFileName(self, "Select detection file", str(source), "Detection files (*.csv *.sqlite *.sqlite3 *.db);;All files (*.*)")
         if not path or not self.finish_tracking():
             return
-        if Path(path).suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
+        if self.is_raw_detection_file(Path(path)):
             self.detection_ui.mount_cache(path)
             return
         if QMessageBox.question(self, "Replace source", f"Replace only this source's annotations?\n{source}\n\nOther sources and unsaved new tracks remain. This can be undone.",
@@ -345,7 +348,7 @@ class OperationsFileMixin:
         from core.annotation_import import source_mask, csv_append_command
         try:
             mask = source_mask(self.session.working_df, source)
-            command, _ = csv_append_command(Path(path), self.session.working_df.loc[~mask])
+            command, _ = csv_append_command(Path(path), self.session.working_df.loc[~mask], raw_source_id=self.session.metadata.get('raw_source_id'))
             command.params["remove_uids"] = self.session.working_df.loc[mask, "_review_uid"].astype(str).tolist()
             command.note = f"Replace source: {Path(source).name} with {Path(path).name}"
             self.confirm_and_apply(command, confirm=False, preview_override=command.note)
@@ -355,7 +358,7 @@ class OperationsFileMixin:
 
     def close_selected_csv_source(self) -> None:
         source = self.file_csv_combo.currentData()
-        if source and self.detection_ui.raw_cache is not None and Path(source) == self.detection_ui.raw_cache:
+        if source and self.file_csv_combo.currentData(Qt.ItemDataRole.UserRole+1):
             self.detection_ui.clear_cache()
             self.show_frame(self.current_frame)
             return
@@ -373,8 +376,14 @@ class OperationsFileMixin:
         self.confirm_and_apply(command, confirm=False, preview_override=command.note)
         self.update_file_panel()
 
+    @staticmethod
+    def is_raw_detection_file(path: Path) -> bool:
+        from core.annotation_store import SQLITE_SUFFIXES, is_result_database, metadata
+        return path.suffix.lower() in SQLITE_SUFFIXES and (
+            not is_result_database(path) or metadata(path).get('has_reviewed') is False)
+
     def import_csv_dialog(self, path: Path) -> None:
-        if path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
+        if self.is_raw_detection_file(path):
             self.detection_ui.mount_cache(path)
             return
         if not self.finish_tracking():
@@ -383,7 +392,7 @@ class OperationsFileMixin:
             self.load_csv(path)
             return
         box = QMessageBox(self)
-        box.setWindowTitle("Import annotation CSV")
+        box.setWindowTitle("Import annotation database")
         box.setText(f"Import {path.name} into this review?")
         box.setInformativeText("Append keeps current annotations and assigns new IDs to conflicts. "
                                "Sources must use the same video, frame numbering and pixel coordinates. "
@@ -398,13 +407,13 @@ class OperationsFileMixin:
         elif box.clickedButton() is append:
             from core.annotation_import import csv_append_command
             try:
-                command, remap = csv_append_command(path, self.session.working_df)
+                command, remap = csv_append_command(path, self.session.working_df, raw_source_id=self.session.metadata.get('raw_source_id'))
                 if self.confirm_and_apply(command, confirm=False, preview_override=f"Append {path.name}"):
                     self.update_file_panel()
                     count = sum(old != new for old, new in remap.items())
                     self.statusBar().showMessage(f"Appended {path.name}; {count} conflicting IDs reassigned. Save As to export combined results.")
             except Exception as exc:
-                QMessageBox.warning(self, "CSV import failed", str(exc))
+                QMessageBox.warning(self, "Annotation import failed", str(exc))
 
     def open_trk_dialog(self) -> None:
         start_dir = resolve_config_path(self.settings.value("paths/last_trk_dir", "detection_results"), DETECTION_RESULTS_DIR)
@@ -527,11 +536,13 @@ class OperationsFileMixin:
                 self.default_boutlist_edit.setText(path)
         self.remember_dir("paths/last_boutlist_dir", path)
         try:
-            table = self.read_mapped_boutlist(Path(path))
+            from core.boutlist_fields import canonical_columns
+            source_table = read_boutlist(Path(path), raw_columns=True)
+            table = canonical_columns(source_table, self._boutlist_field_mapping)
             if table.empty:
                 QMessageBox.warning(self, "Empty boutlist", "No rows found.")
                 return
-            dialog = BoutSelectDialog(table, self)
+            dialog = BoutSelectDialog(source_table, self)
             if dialog.exec() != QDialog.DialogCode.Accepted or dialog.selected_index is None:
                 return
             if not self.confirm_save_if_dirty("opening another bout"):
@@ -550,7 +561,7 @@ class OperationsFileMixin:
             if video and video.exists():
                 self.load_video(video, auto_open_csv=False)
             if csv_name and csv_path and csv_path.exists():
-                if csv_path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
+                if self.is_raw_detection_file(csv_path):
                     self.detection_ui.mount_cache(csv_path)
                 else:
                     self.load_csv(csv_path, metadata_override=self.pending_bout_metadata, preserve_manual=False)
@@ -558,7 +569,7 @@ class OperationsFileMixin:
                 if trk_path and trk_path.exists():
                     self.load_manual_track(trk_path, metadata_override=row.to_dict(), quiet=True)
             elif csv_name:
-                QMessageBox.warning(self, "CSV not found", f"Could not find detection CSV: {csv_name}")
+                QMessageBox.warning(self, "Annotation file not found", f"Could not find annotation file: {csv_name}")
         except Exception as exc:
             QMessageBox.critical(self, "Boutlist failed", str(exc))
 
@@ -747,10 +758,8 @@ class OperationsFileMixin:
                 continue
             if key not in table.columns:
                 table[key] = ""
-            old_value = canonical_boutlist_value(key, table.at[row_idx, key], path)
             new_value: Any = "" if value is None else boutlist_path_value(key, value, path)
-            new_canonical = canonical_boutlist_value(key, new_value, path)
-            if old_value != new_canonical:
+            if not boutlist_values_equal(key, table.at[row_idx, key], new_value, path):
                 updates[key] = new_value
         if not updates:
             message = "No boutlist fields changed."
@@ -872,7 +881,7 @@ class OperationsFileMixin:
         self.temporary_detection_rows_by_frame.clear()
         target = max(1, min(int(self.current_frame), int(metadata["last_frame"])))
         self.sync_video_to_frame(target, update_panels=True)
-        self.detection_ui.set_status(f"Raw preview (read-only): {path}\nRaw IDs are not postprocessed stable IDs. Load a CSV to return to reviewed results.")
+        self.detection_ui.set_status(f"Raw preview (read-only): {path}\nRaw IDs are not postprocessed stable IDs. Load a result database to return to reviewed results.")
 
     def detection_preview_rows(self, frame: int) -> list[dict]:
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
@@ -944,10 +953,13 @@ class OperationsFileMixin:
     def load_csv(self, path: Path, metadata_override: dict[str, Any] | None = None, *, preserve_manual: bool = True, auto_open_video: bool = True) -> None:
         if not self.finish_tracking():
             return
-        self.begin_loading("Loading CSV...")
+        self.begin_loading("Loading annotations...")
         try:
             self.clear_cross_file_undo_history()
             self.session.boutlist_field_mapping = self._boutlist_field_mapping
+            boutlist_path = getattr(self, 'selected_boutlist_path', None) or self.configured_boutlist_path()
+            if boutlist_path is not None:
+                self.session.boutlist_path = Path(boutlist_path)
             self.session.load_csv(path)
             self.clear_file_visual_state()
             from core.annotation_import import tag_loaded_sources
@@ -961,12 +973,13 @@ class OperationsFileMixin:
                 self.read_persisted_manual_only_frames()
             )
             self.last_export_path = None
+            self.last_annotation_save_path = None
             csv_meta = self.infer_unique_metadata_from_loaded_csv()
             bout_meta = self.essential_metadata_from_mapping(
-                metadata_override if metadata_override is not None else self.session.metadata
+                metadata_override if metadata_override is not None else self.find_bout_metadata_for_csv(path, self.session.boutlist_path)
             )
             resolved_meta = self.resolve_metadata_conflicts(csv_meta, bout_meta)
-            if resolved_meta:
+            if any(self.session.metadata.get(key) != value for key, value in resolved_meta.items()):
                 self.session.metadata.update(resolved_meta)
                 self.session._load_metadata_values()
                 self.session.rebuild()
@@ -1010,17 +1023,17 @@ class OperationsFileMixin:
             self.update_point_buttons()
             self.update_info_events_table()
             self.update_window_title()
-            self.statusBar().showMessage(f"Loaded CSV: {path.name} | {self.metadata_summary()} {video_note}")
-            QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("csv-loaded"))
+            self.statusBar().showMessage(f"Loaded annotations: {path.name} | {self.metadata_summary()} {video_note}")
+            QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("csv-loaded") if isValid(self) else None)
         except Exception as exc:
-            QMessageBox.critical(self, "CSV load failed", str(exc))
+            QMessageBox.critical(self, "Annotation load failed", str(exc))
         finally:
             self.update_file_panel()
             self.end_loading()
 
     def load_detection_result_csv(self, path: Path) -> None:
         if not path.exists():
-            QMessageBox.warning(self, "Detection CSV missing", f"Detection reported a CSV that does not exist:\n{path}")
+            QMessageBox.warning(self, "Detection result missing", f"Detection reported a result file that does not exist:\n{path}")
             return
         current_video = self.session.video_path
         self.load_csv(path)
@@ -1034,7 +1047,7 @@ class OperationsFileMixin:
         self.update_frame_table()
         self.update_track_table()
         self.update_slider_marks()
-        self.statusBar().showMessage(f"Loaded detection CSV: {path.name}")
+        self.statusBar().showMessage(f"Loaded detection results: {path.name}")
 
     def clear_manual_track_state(self) -> None:
         self.manual_track_path = None
@@ -1095,7 +1108,7 @@ class OperationsFileMixin:
         if len(candidates) == 1:
             return candidates[0]
         items = [str(path) for path in candidates]
-        choice, ok = QInputDialog.getItem(self, "Choose annotation CSV", f"Multiple detection CSVs match:\n{video_path.name}", items, 0, False)
+        choice, ok = QInputDialog.getItem(self, "Choose annotation database", f"Multiple annotation files match:\n{video_path.name}", items, 0, False)
         return Path(choice) if ok and choice else None
 
     def clear_file_visual_state(self):
@@ -1164,6 +1177,7 @@ class OperationsFileMixin:
         self.current_frame = 1
         self.last_cap_frame = 0
         self.last_export_path = None
+        self.last_annotation_save_path = None
         self.frame_cache.clear()
         self.clear_decode_queue()
         self.temporary_detection_rows_by_frame.clear()
@@ -1271,6 +1285,7 @@ class OperationsFileMixin:
                 self.detection_ui.clear_cache()
             self.start_video_pts_index_build(Path(path))
             self.last_export_path = None
+            self.last_annotation_save_path = None
             self.frame_cache.clear()
             self.clear_decode_queue()
             self.last_cap_frame = 0
@@ -1301,13 +1316,13 @@ class OperationsFileMixin:
             answer = QMessageBox.question(
                 self,
                 "Unsaved changes",
-                f"Save edited CSV before {action_text}?",
+                f"Save annotation database before {action_text}?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
             )
             if answer == QMessageBox.StandardButton.Cancel:
                 return False
             if answer == QMessageBox.StandardButton.Yes:
-                self.save_edited_csv()
+                self.save_current_annotations()
                 if self.session.dirty:
                     return False
         return True
@@ -1367,6 +1382,7 @@ class OperationsFileMixin:
         self.update_manual_match_summary()
         self.update_manual_tables()
         self.last_export_path = None
+        self.last_annotation_save_path = None
         self.refresh_bounds()
         self.schedule_overlay_snapshot_rebuild(
             "annotation closed",
@@ -1397,6 +1413,7 @@ class OperationsFileMixin:
         self.current_frame = max(1, min(int(self.current_frame), int(self.session.max_frame)))
         self.last_cap_frame = 0
         self.last_export_path = None
+        self.last_annotation_save_path = None
         self.frame_cache.clear()
         self.clear_decode_queue()
         self.canvas.set_image(QImage())
@@ -1491,11 +1508,18 @@ class OperationsFileMixin:
         self.statusBar().showMessage("Export settings saved.", 4000)
 
     def save_edited_csv(self) -> None:
-        if self.defer_until_picture_index("save_edited_csv"):
+        OperationsFileMixin._save_annotations(self, save_as=True)
+
+    def save_current_annotations(self) -> None:
+        OperationsFileMixin._save_annotations(self, save_as=False)
+
+    def _save_annotations(self, *, save_as: bool) -> None:
+        if self.defer_until_picture_index("save_edited_csv" if save_as else "save_current_annotations"):
             return
         if not self.finish_tracking():
             return
-        if self.session.working_df.empty:
+        has_annotation_source = bool(self.session.csv_path or getattr(self.session, 'last_saved_path', None) or self.session.commands)
+        if self.session.working_df.empty and not has_annotation_source:
             controller = self.detection_ui
             if controller.result_path is not None and controller.result_video and self.session.video_path is not None and Path(controller.result_video).resolve() == Path(self.session.video_path).resolve():
                 if not controller.load_result():
@@ -1503,11 +1527,12 @@ class OperationsFileMixin:
             elif self.detection_process is not None:
                 QMessageBox.information(self, "Detection preview", "Detection is still running. Pause or stop to load its partial result, or wait for the final result before saving annotations.")
                 return
-        if self.session.working_df.empty:
+        has_annotation_source = bool(self.session.csv_path or getattr(self.session, 'last_saved_path', None) or self.session.commands)
+        if self.session.working_df.empty and not has_annotation_source:
             QMessageBox.warning(self, "Nothing to save", "Open or create annotations first.")
             return
         if self.csv_save_thread is not None and self.csv_save_thread.isRunning():
-            QMessageBox.information(self, "Save running", "The annotation CSV is already being saved.")
+            QMessageBox.information(self, "Save running", "The annotation database is already being saved.")
             return
         if not self.show_review_verification_dialog():
             self.statusBar().showMessage("Save canceled: review verification was not confirmed.", 5000)
@@ -1517,19 +1542,41 @@ class OperationsFileMixin:
                 "The review verification was not confirmed. No file was saved.",
             )
             return
-        target_only = str(self.settings.value("save_csv/target_only", "false")).lower() in {"true", "1"}
+        target_only = save_as and str(self.settings.value("save_csv/target_only", "false")).lower() in {"true", "1"}
         frame_range = (int(self.session.working_analysis_start_frame or 1),
                        int(self.session.effective_analysis_end() or self.session.max_frame)) if target_only else None
-        stamp = time.strftime("%Y%m%d_%H%M%S")
         stem = self.clean_detection_save_stem()
         default_dir = (
             self.session.video_path.parent
             if self.session.video_path is not None
             else (self.session.csv_path.parent if self.session.csv_path is not None else resolve_config_path(self.settings.value("paths/last_save_dir", "."), SCRIPT_DIR))
         )
-        default_path = default_dir / f"{stem}_detections_{stamp}.csv"
-        out_path, _ = QFileDialog.getSaveFileName(self, "Save annotation CSV", str(default_path), "CSV files (*.csv);;All files (*.*)")
+        stamp_suffix = f"_{time.strftime('%Y%m%d_%H%M%S')}" if save_as else ""
+        default_path = default_dir / f"{stem}_detections{stamp_suffix}.sqlite"
+        previous = getattr(self.session, "last_saved_path", None) or getattr(self, "last_annotation_save_path", None) or self.session.csv_path
+        if not save_as and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
+            default_path = Path(previous)
+        if target_only:
+            default_path = default_dir / f"{stem}_detections_segment_{frame_range[0]}_{frame_range[1]}{stamp_suffix}.sqlite"
+        selected_filter = ""
+        if not save_as and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
+            out_path = str(previous)
+        else:
+            filters = "SQLite result (*.sqlite)"
+            if save_as:
+                filters += ";;Legacy CSV (*.csv)"
+            out_path, selected_filter = QFileDialog.getSaveFileName(self, "Save annotations", str(default_path), filters)
         if not out_path:
+            return
+        csv_export = save_as and (Path(out_path).suffix.lower() == '.csv' or selected_filter == 'Legacy CSV (*.csv)')
+        if csv_export:
+            out_path = str(Path(out_path).with_suffix('.csv'))
+        elif Path(out_path).suffix.lower() not in {'.sqlite', '.sqlite3', '.db'}:
+            out_path += '.sqlite'
+        protected_paths = (self.session.csv_path, getattr(self, 'last_annotation_save_path', None),
+                           getattr(self.session, 'last_saved_path', None))
+        if target_only and any(path and Path(out_path).resolve() == Path(path).resolve() for path in protected_paths):
+            QMessageBox.warning(self, "Separate segment output", "Choose a separate result database for a segment export. The loaded database contains the full review.")
             return
         self.remember_dir("paths/last_save_dir", out_path)
         # A recovery snapshot serializes the same large dataframe.  Do not let
@@ -1539,7 +1586,6 @@ class OperationsFileMixin:
         self.begin_loading("Preparing annotation save...")
         QApplication.processEvents()
         try:
-            self.sync_persisted_manual_binding_state()
             compact_metadata_text = json.dumps(
                 self.compact_session_metadata(),
                 ensure_ascii=True,
@@ -1553,19 +1599,27 @@ class OperationsFileMixin:
             scale_payload = self.compact_scale_calibration()
             scale_calibration_text = compact_scale_json(scale_payload) if scale_payload is not None else ""
             camera_payload = self.camera_save_payload()
-            # Freeze scalar/list state here.  The large dataframe is copied as
-            # the worker's first operation so Save As does not block Qt.
-            session_snapshot = copy.copy(self.session)
-            session_snapshot.working_df = self.session.working_df
-            # Saving only needs the frozen working table and output metadata.
-            # Keeping base_df and replay commands alive can retain hundreds of
-            # megabytes of obsolete Binding/Edit snapshots until the worker
-            # finishes, which is what made some long sessions appear hung.
-            session_snapshot.base_df = pd.DataFrame()
-            session_snapshot.original_columns = list(self.session.original_columns)
-            session_snapshot.commands = []
-            session_snapshot.redo_commands = []
-            history_entries = self.history_entries_for_log()
+            saving_session = self.session
+            saving_document = getattr(saving_session, '_document_generation', 0)
+            history_entries = copy.deepcopy(self.history_entries_for_log())
+            session_snapshot, save_token = saving_session.prepare_save(
+                Path(out_path), history_entries=history_entries, force_full=target_only or csv_export,
+            )
+            self.sync_persisted_manual_binding_state(
+                frame=session_snapshot.working_df,
+                persist_ranges=session_snapshot.save_mode != 'delta',
+            )
+            from matching.manual_binding_model import encode_ignored_frame_ranges
+            session_snapshot.store_metadata = {
+                key: json.loads(encode_ignored_frame_ranges(values) or '{}')
+                for key, values in (
+                    ('manual_binding_ignored_ranges', self.manual_binding_model.ignored_frames),
+                    ('manual_binding_manual_only_ranges', self.manual_binding_model.manual_only_frames),
+                )
+            }
+            detection = getattr(self, 'detection_ui', None)
+            if not session_snapshot.metadata.get('raw_cache') and detection and detection.raw_cache and self.session.video_path and detection.raw_video == Path(self.session.video_path).resolve():
+                session_snapshot.metadata['raw_cache'] = str(detection.raw_cache)
             save_revision = int(self._annotation_revision)
         except Exception as exc:
             self.end_loading()
@@ -1576,7 +1630,7 @@ class OperationsFileMixin:
         self.end_loading()
 
         thread = QThread(self)
-        worker = CsvSaveWorker(
+        worker = AnnotationSaveWorker(
             session_snapshot,
             Path(out_path),
             history_entries,
@@ -1594,7 +1648,8 @@ class OperationsFileMixin:
         self.csv_save_revision = save_revision
         self.csv_save_snapshot_pending = True
         self.save_btn.setEnabled(False)
-        self.statusBar().showMessage(f"Saving annotation CSV in background: {out_path}")
+        self.save_current_btn.setEnabled(False)
+        self.statusBar().showMessage(f"Saving annotations in background: {out_path}")
         post_save: dict[str, object | None] = {
             "result": None,
             "error": None,
@@ -1605,10 +1660,12 @@ class OperationsFileMixin:
         def snapshot_ready() -> None:
             self.csv_save_snapshot_pending = False
             self.statusBar().showMessage(
-                f"Writing annotation CSV in background: {out_path}"
+                f"Writing annotations in background: {out_path}"
             )
 
         def show_post_save_dialogs() -> None:
+            if not isValid(self):
+                return
             error = post_save.get("error")
             if error:
                 QMessageBox.critical(self, "Save failed", str(error))
@@ -1616,14 +1673,21 @@ class OperationsFileMixin:
             result = post_save.get("result")
             if not result:
                 return
-            csv_out, log_out, _patch_out = result
-            msg = f"Saved:\n{csv_out}\n{log_out}"
+            csv_out, log_out, metadata_out = result
+            msg = f"Saved:\n{csv_out}" + (f"\n{log_out}" if log_out else "")
+            if csv_export:
+                msg += f"\n{metadata_out}\n\nCSV exported. The current working file is unchanged. Use Save to persist the complete SQLite project."
+                QMessageBox.information(self, "CSV exported", msg)
+                return
+            if self.session is not saving_session or getattr(self.session, '_document_generation', 0) != saving_document:
+                QMessageBox.information(self, "Saved", msg)
+                return
 
             prompts: list[Callable[[], None]] = [
                 lambda: self.prompt_update_boutlist_fields(
                     {"detection_file": str(Path(csv_out).resolve())},
                     reason=(
-                        "The edited annotation CSV was saved. Use it as this "
+                        "The edited annotation database was saved. Use it as this "
                         "bout's detection_file?"
                     ),
                 )
@@ -1647,6 +1711,8 @@ class OperationsFileMixin:
             )
 
             def run_prompt(index: int = 0) -> None:
+                if not isValid(self):
+                    return
                 if index >= len(prompts):
                     QMessageBox.information(self, "Saved", msg)
                     return
@@ -1676,6 +1742,7 @@ class OperationsFileMixin:
                 post_save["ui_finished"] = True
                 self.csv_save_snapshot_pending = False
                 self.save_btn.setEnabled(True)
+                self.save_current_btn.setEnabled(True)
                 if self.session.dirty:
                     self.schedule_recovery_snapshot()
             schedule_post_save_dialogs()
@@ -1693,8 +1760,13 @@ class OperationsFileMixin:
 
         def on_finished(result: object) -> None:
             post_save["result"] = result
-            if not target_only and int(self._annotation_revision) == int(save_revision):
-                self.session.dirty = False
+            if not target_only and not csv_export and self.session is saving_session and getattr(self.session, '_document_generation', 0) == saving_document:
+                self.last_annotation_save_path = Path(result[0])
+                saving_session.mark_saved(save_token, session_snapshot.saved_store_revision, Path(result[0]))
+                if int(self._annotation_revision) != int(save_revision):
+                    if not saving_session.dirty:
+                        saving_session.invalidate_incremental_save()
+                    saving_session.dirty = True
             self.update_window_title()
             finish_save_ui()
             thread.quit()
@@ -1738,7 +1810,7 @@ class OperationsFileMixin:
         if not self.finish_tracking():
             return
         if self.session.video_path is None or self.session.working_df.empty:
-            QMessageBox.warning(self, "Cannot export", "Open both video and annotation CSV first.")
+            QMessageBox.warning(self, "Cannot export", "Open both video and annotation database first.")
             return
         if self.export_thread is not None and self.export_thread.isRunning():
             QMessageBox.information(self, "Export running", "An export is already running.")

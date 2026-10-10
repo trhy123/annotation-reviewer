@@ -272,7 +272,7 @@ class ReplayService:
         self.provenance = None
 
     def run(self, request, cancelled=lambda: False, progress=lambda _: None):
-        from detection.detection_engine import BeeBehaviorAnalyzer, _save_sorted_csv, _csv_dataframe
+        from detection.detection_engine import BeeBehaviorAnalyzer, _csv_dataframe
         from detection.detection_worker import collect_provenance
         started = time.perf_counter()
         if self.provenance is None:
@@ -334,8 +334,8 @@ class ReplayService:
         selected = canonical.loc[canonical['frame'].between(start, end)].to_dict('records')
         run_dir = root / ('run-' + time.strftime('%Y%m%d-%H%M%S') + '-' + uuid4().hex[:10])
         run_dir.mkdir()
-        path = run_dir / 'preview.sqlite'
-        partial = run_dir / 'preview.building.sqlite'
+        path = run_dir / (inputs.video.stem + '.sqlite' if mode == 'full' else 'preview.sqlite')
+        partial = path.with_name(path.stem + '.building.sqlite')
         result = dict(event='result', request_id=request['request_id'], result_path=str(path),
             csv=None, video=str(inputs.video), start=start, end=end, compute_start=first, compute_end=final,
             mode=mode, config_hash=signature(config), config=config, elapsed_s=0,
@@ -343,32 +343,30 @@ class ReplayService:
             total_frames=int(inputs.metadata['total_frames']), raw_cache=str(cache),
             raw_cache_metadata=inputs.original_metadata, provenance=self.provenance,
             feature_hits=inputs.features.hits-hits_before, feature_misses=inputs.features.misses-misses_before)
+        if mode == 'full':
+            from core.annotation_store import ResultStore
+            result_path = path
+            values = dict(state='complete' if metadata['state']=='complete' else 'cached_prefix',
+                video=str(inputs.video), postprocess_config=config, provenance=collect_provenance(None),
+                video_info=info, frame_numbering='decoded_order_1_based')
+            with ResultStore(partial, exclusive=True) as store:
+                store.save(canonical, metadata_values=values, raw_cache=cache,
+                           raw_metadata=inputs.original_metadata, kind='postprocess', audit=False)
+            result['result'] = str(result_path)
+            result['csv'] = str(result_path)  # Protocol alias; never a CSV file.
         with contextlib.closing(sqlite3.connect(str(partial))) as db:
             db.executescript('CREATE TABLE preview_rows(frame INTEGER,track_id INTEGER,det_index INTEGER,data TEXT);'
                 'CREATE INDEX preview_frame ON preview_rows(frame);'
-                'CREATE TABLE events(frame INTEGER,track_id INTEGER,det_index INTEGER,data TEXT);'
-                'CREATE INDEX event_frame ON events(frame,track_id);CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT);')
+                'CREATE TABLE postprocess_events(frame INTEGER,track_id INTEGER,det_index INTEGER,data TEXT);'
+                'CREATE INDEX event_frame ON postprocess_events(frame,track_id);CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT);')
             db.executemany('INSERT INTO preview_rows VALUES (?,?,?,?)',
                 ((int(row['frame']), int(row['track_id']), row.get('raw_det_index', -1), packed(row)) for row in selected))
-            db.executemany('INSERT INTO events VALUES (?,?,?,?)',
+            db.executemany('INSERT INTO postprocess_events VALUES (?,?,?,?)',
                 ((ev.get('frame'), ev.get('track_id'), ev.get('det_index'), packed(ev)) for ev in events))
             db.commit()
         if cancelled():
             partial.unlink()
             raise KeyboardInterrupt('Superseded preview')
-        if mode == 'full':
-            csv_path = run_dir / (inputs.video.stem + '.csv')
-            temp = run_dir / 'final.building.csv'
-            _save_sorted_csv(rows, str(temp))
-            with temp.open('rb+') as stream:
-                os.fsync(stream.fileno())
-            os.link(temp, csv_path)
-            temp.unlink()
-            result['csv'] = str(csv_path)
-            sidecar = dict(state='complete' if metadata['state']=='complete' else 'cached_prefix',
-                video=str(inputs.video), raw_cache=str(cache), raw_cache_metadata=inputs.original_metadata,
-                postprocess_config=config, provenance=collect_provenance(None), video_info=info)
-            csv_path.with_suffix('.metadata.json').write_text(packed(sidecar), encoding='utf-8')
         result['elapsed_s'] = time.perf_counter()-started
         result['timings'] = dict(inputs_s=inputs_ready-started, processing_s=processed-inputs_ready,
                                  output_s=time.perf_counter()-processed)
@@ -378,7 +376,6 @@ class ReplayService:
             db.execute('INSERT INTO meta VALUES (?,?)', ('result', packed(result)))
             db.commit()
         partial.rename(path)
-        (run_dir / 'result.json').write_text(packed(result), encoding='utf-8')
         return result
 
     def close(self):

@@ -2,6 +2,7 @@ from datetime import date
 from detection.detection_config import load_config
 import os
 import time
+from pathlib import Path
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'TRUE'
 from detection.postprocess.pipeline import FrameContext, run_frame, run_finalize
 from detection.postprocess.geometry import compute_iou, bbox_distance
@@ -1441,8 +1442,41 @@ def _csv_dataframe(all_data, include_diagnostics=False):
     return df if include_diagnostics else df[CSV_COLUMN_ORDER]
 
 
-def _save_sorted_csv(all_data, csv_path):
-    _csv_dataframe(all_data).to_csv(csv_path, index=False, encoding="utf-8-sig")
+def process_video_to_project(analyzer, video_path, output_path, **options):
+    """Batch entry point: commit raw input and materialized results in one file."""
+    from core.annotation_store import ResultStore
+    from detection.raw_detection_cache import RawCacheWriter
+    with ResultStore(output_path, exclusive=True) as store:
+        raw = RawCacheWriter(output_path, connection=store.db)
+        pending = []
+        last_flush = time.monotonic()
+        store.save(pd.DataFrame(columns=CSV_COLUMN_ORDER), audit=False,
+                   metadata_values=dict(video=str(Path(video_path).resolve()), state='running', has_reviewed=True))
+
+        def progress(frame, total, rows, motion):
+            nonlocal last_flush
+            pending.extend(rows)
+            if len(pending) >= 2000 or time.monotonic() - last_flush >= .5:
+                raw.flush()
+                if pending:
+                    store.save(_csv_dataframe(pending, include_diagnostics=True), replace=False, audit=False,
+                               kind='postprocess', metadata_values={'last_processed_frame': frame})
+                    pending.clear()
+                last_flush = time.monotonic()
+        try:
+            data, details, info = analyzer.process_video(video_path, **options, raw_cache_writer=raw,
+                progress_callback=progress, diagnostic_callback=lambda event: None)
+            raw.flush()
+            store.save(_csv_dataframe(data, include_diagnostics=True), raw_cache=output_path, audit=False,
+                       kind='postprocess_finalize', metadata_values=dict(state='complete', video_info=info))
+            return data, details, info
+        except BaseException:
+            raw.flush(None if raw.metadata.get('complete') else 'interrupted')
+            store.save(_csv_dataframe(pending, include_diagnostics=True), replace=False, raw_cache=output_path,
+                       audit=False, metadata_values=dict(state='interrupted'))
+            raise
+        finally:
+            raw.close()
 
 
 def _build_output_stub(job_index):
@@ -1465,11 +1499,9 @@ def _analyze_worker_main(worker_idx, model_path, output_folder, jobs_queue, expo
                 if not os.path.exists(video_path):
                     raise FileNotFoundError(f"Video not found: {video_path}")
 
-                all_data, frame_details, video_info = analyzer.process_video(
-                    video_path, scale_value=scale_value, job_tag=job_tag, show_progress=bool(LIVE_PROGRESS_WHEN_PARALLEL)
-                )
-                csv_path = os.path.join(output_folder, f"{video_info['video_name']}_{output_stub}_detections.csv")
-                _save_sorted_csv(all_data, csv_path)
+                csv_path = os.path.join(output_folder, f"{Path(video_path).stem}_{output_stub}_detections.sqlite")
+                all_data, frame_details, video_info = process_video_to_project(analyzer,
+                    video_path, csv_path, scale_value=scale_value, job_tag=job_tag, show_progress=bool(LIVE_PROGRESS_WHEN_PARALLEL))
 
                 payload_path = None
                 if enable_video_export and export_queue is not None:
@@ -1732,11 +1764,9 @@ if __name__ == "__main__":
                 job_tag = f"[{idx}/{len(jobs)}]"
                 output_stub = _build_output_stub(idx)
                 try:
-                    all_data, frame_details, video_info = analyzer.process_video(
-                        video_path, scale_value=scale_value, job_tag=job_tag
-                    )
-                    csv_path = os.path.join(OUTPUT_FOLDER, f"{video_info['video_name']}_{output_stub}_detections.csv")
-                    _save_sorted_csv(all_data, csv_path)
+                    csv_path = os.path.join(OUTPUT_FOLDER, f"{Path(video_path).stem}_{output_stub}_detections.sqlite")
+                    all_data, frame_details, video_info = process_video_to_project(analyzer,
+                        video_path, csv_path, scale_value=scale_value, job_tag=job_tag)
                     if ENABLE_VIDEO_EXPORT:
                         _export_annotated_video(frame_details, video_info, OUTPUT_FOLDER, job_tag=job_tag, output_stub=output_stub)
                     finished_bouts += 1

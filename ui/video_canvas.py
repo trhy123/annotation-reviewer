@@ -2491,7 +2491,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
 
             if self._image is None:
                 painter.setPen(QPen(QColor(180, 180, 180)))
-                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Open a video and annotation CSV")
+                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Open a video and annotations")
                 return
 
             self._update_rects()

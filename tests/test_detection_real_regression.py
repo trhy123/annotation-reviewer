@@ -251,7 +251,7 @@ class RealDefaultRegressionTests(unittest.TestCase):
             writer.close()
         self.assert_output_equal(self.normal, self.replay(cache), "raw_only_replay_vs_normal")
 
-    def test_worker_cli_three_modes_and_final_csv_replay(self):
+    def test_worker_cli_three_modes_and_final_sqlite_replay(self):
         import pandas as pd
         from detection.raw_detection_cache import read_metadata
 
@@ -269,14 +269,15 @@ class RealDefaultRegressionTests(unittest.TestCase):
 
         normal = worker("raw-postprocess")
         replay = worker("replay", normal["raw_cache"])
-        pd.testing.assert_frame_equal(pd.read_csv(normal["csv"]), pd.read_csv(replay["csv"]), check_exact=True)
+        from core.annotation_store import load_annotations
+        pd.testing.assert_frame_equal(load_annotations(normal['result'])[0], load_annotations(replay['result'])[0], check_exact=True)
         raw = worker("raw-only")
-        self.assertFalse(raw["csv"])
+        self.assertFalse(raw['result'])
         metadata = read_metadata(raw["raw_cache"])
         self.assertTrue(metadata["complete"])
         self.assertEqual(metadata["last_frame"], self.count)
         self.assertTrue(metadata["provenance"]["model"]["sha256"])
-        self.report["worker_cli"] = {"all_modes_passed": True, "normal_replay_csv_exact": True,
+        self.report["worker_cli"] = {"all_modes_passed": True, "normal_replay_sqlite_exact": True,
                                     "final_rows": normal["rows"], "raw_detections": raw["rows"]}
 
     @classmethod

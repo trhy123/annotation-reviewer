@@ -4,7 +4,7 @@
 
 ## 13.1 用途与一行记录的范围
 
-Boutlist 是普通 CSV 表，每行组织一个需要审阅的 bout：视频、自动标注、人工轨迹及对齐/分析元数据。它便于逐条打开和回写简短信息，不保存全部逐帧框，也不替代标注 CSV。
+Boutlist 是普通 CSV 表，每行组织一个需要审阅的 bout：视频、自动标注、人工轨迹及对齐/分析元数据。它便于逐条打开和回写简短信息，不保存全部逐帧框，也不替代标注 SQLite。
 
 同一视频可以有多个分析片段，但应使用明确 bout_id 和范围区分。回写前必须核对当前选中行，不能只凭视频文件名认定某一行就是目标。
 
@@ -17,7 +17,7 @@ Boutlist 是普通 CSV 表，每行组织一个需要审阅的 bout：视频、�
 5. 保存后，在 Display → Boutlist fields 配置列名映射，再 Open Boutlist。
 6. 用一行试开并检查同步结果，确认后批量组织其他记录。
 
-**最小示例：**
+**示例：**
 
 ```csv
 bout_id,origin_video_file,detection_file,analysis_start_frame,analysis_end_frame,capture_frame
@@ -37,9 +37,11 @@ trial02,E:/videos/clip02.MP4,,1,950,930
 - 列名输入框为草稿。只有范围选为 All 或 Boutlist fields 并点击 Save settings 后，映射才写入 `settings.ini`，并从本次会话开始生效。保存其他分组不会应用这组草稿。
 - 未保存时打开或回写 Boutlist，继续使用上一次保存的映射。恢复为已保存值后，未保存提示自动消失。
 - 改映射不会直接重命名或重写 CSV 列。
+- Open Boutlist 选择窗口按 CSV 原始列名和原始列顺序显示，包括未映射的自定义列；内部规范字段只用于读取和回写，不额外显示一份。`setting.ini` 中的 `column_widths` 仅控制列宽，不控制列顺序。
 - 更改后应重新打开当前 boutlist 记录，避免沿用旧映射选行时的快照。
+- 直接打开标注文件时，元数据查找沿用已选 Boutlist；未选记录时使用当前配置的 Boutlist 路径，不沿用启动时的旧默认路径。
 
-**例：** 表格列名为 `Video`、`Start`、`Capture`，分别填入 origin_video_file、analysis_start_frame、capture_frame 对应文本框。程序仍把它们理解为视频路径、分析开始帧和捕获帧；输出标注 CSV 的规范字段名不改变。
+**例：** 如果视频路径、分析开始帧和捕获帧这三个字段在表格中的列名分别为 `Video`、`Start`、`Capture`，将它们分别填入 origin_video_file、analysis_start_frame、capture_frame 对应的文本框，则程序会将其理解为视频路径、分析开始帧和捕获帧，选择窗口显示实际列名，并在回写时只更新映射的新列而不会补出旧列；程序内部使用的变量名称和输出标注 SQLite 的规范字段名不改变。
 
 ## 13.4 可映射字段
 
@@ -51,7 +53,7 @@ trial02,E:/videos/clip02.MP4,,1,950,930
 | trial_id | 实验/试次标识 |
 | phase | 阶段信息 |
 | origin_video_file | 视频文件 |
-| detection_file | 自动或审阅标注 CSV |
+| detection_file | 自动或审阅标注 SQLite |
 | manual_track_file | 人工轨迹文件 |
 | trk_file | Tracker 工程来源 |
 
@@ -100,13 +102,19 @@ Open Boutlist → 选择记录 → 核对 File 中实际路径 → 检查 Points
 3. 确认显示的目标行和实际列名。
 4. 完成后重新读取这一行验证。
 
-Sync from 会把表中内容重新带入对应元数据。若当前会话有更准确的新值，应先判断是否需要覆盖。取消回写不意味着撤销已经保存到标注 CSV 的结果。
+Sync from 会把表中内容重新带入对应元数据。若当前会话有更准确的新值，应先判断是否需要覆盖。取消回写不意味着撤销已经保存到标注 SQLite 的结果。
+
+读取冲突、Sync from 和 Sync to 共用数值比较：普通浮点数允许保存舍入误差（相对容差 `1e-7`、绝对容差 `5e-7`）；JSON 内浮点使用相对 `1e-7`、绝对 `1e-12`，JSON 键顺序不影响一致性。帧号、身份等整数仍精确比较；缺失或停用的映射不会在同步时清除现有值。精度差异一致时保留标注文件原有精度，不提示覆盖，也不为此重写 Boutlist。
+
+`scale_px_per_cm` 只代表固定比例或完整标定的近似平均摘要。标注已含标定线、局部场或矩阵模型时，Boutlist 的简单比例不会触发替换完整标定的提示，Sync from 也不把它变成固定比例。
+
+Boutlist 配置并提供有效完整 `scale_calibration` 时，可以与标注完整标定比较；真正不一致时再选择来源，默认保留标注。只有固定单值标尺时，选择新比例会同时更新比例和对应单值标定。
 
 ## 13.6 写入边界与文本保留
 
 回写只更新相应映射字段，其他列和未修改单元格的文本保持原样，例如标识 `001` 和自定义列 `1.2300` 不应因为更新 Capture 而被整体重新格式化。
 
-完整 `scale_calibration` JSON 始终写入输出标注 CSV。Boutlist fields 中可独立指定 `scale_px_per_cm` 与 `scale_calibration` 列名，二者可以同时启用。另可启用 `info_points`、`info_events` 和 `camera_anchor_keyframes` JSON 列。清空输入框只灰显项目标签，输入框保持可编辑；点击 Save settings（All 或 Boutlist fields） 后该项停止读写，不会清空表中已有内容。默认映射启用现有 tethered boutlist 中的同名列，其他项目为空；已保存的自定义映射优先。Points JSON 与单独标量字段并存时，非空的单独标量字段优先。加载标注 CSV 时，元数据冲突仍通过原有对话框选择来源。
+完整 `scale_calibration` JSON 始终写入输出标注 SQLite。Boutlist fields 中可独立指定 `scale_px_per_cm` 与 `scale_calibration` 列名，二者可以同时启用。另可启用 `info_points`、`info_events` 和 `camera_anchor_keyframes` JSON 列。清空输入框只灰显项目标签，输入框保持可编辑；点击 Save settings（All 或 Boutlist fields） 后该项停止读写，不会清空表中已有内容。默认映射启用现有 tethered boutlist 中的同名列，其他项目为空；已保存的自定义映射优先。Points JSON 与单独标量字段并存时，非空的单独标量字段优先。加载标注 SQLite 时，元数据冲突仍通过原有对话框选择来源。
 
 Events、逐帧位置、模板图像和全部 History 不在此表逐项保存。多人或多个实例同时修改同一个 CSV 时，应避免互相覆盖同一记录，并以写入前差异核对为准。
 
@@ -124,4 +132,4 @@ Boutlist fields 中的 Auto open corresponding file 控制双向关联：打开�
 - 某项未读入：检查映射是否空白、拼写大小写、列是否存在、值是否有效。
 - 更换映射后不能直接回写：重新选择 boutlist 记录建立新映射下的行快照。
 - 回写后出现新列：确认映射填写的是原有列名，而不是另一个相似名称。
-- 需要精确空间分析：读取标注 CSV 的完整标定，不能只用 boutlist 的平均比例。
+- 需要精确空间分析：读取标注 SQLite 的完整标定，不能只用 boutlist 的平均比例。

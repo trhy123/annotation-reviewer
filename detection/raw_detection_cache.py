@@ -1,4 +1,4 @@
-"""Transactional upstream detections; independent of the reviewed CSV store.
+"""Transactional upstream detections, standalone or inside an annotation project.
 
 Frames (including empty frames) and their ordered detections commit together.
 Only committed frames are visible to a concurrent replay reader. A hard kill can
@@ -15,6 +15,20 @@ import time
 SCHEMA_VERSION = 1
 
 
+def metadata_table(connection):
+    return 'raw_metadata' if connection.execute(
+        "SELECT name FROM sqlite_master WHERE name='raw_metadata'").fetchone() else 'metadata'
+
+
+def create_raw_tables(connection, table='raw_metadata'):
+    for sql in (
+        f'CREATE TABLE IF NOT EXISTS {table}(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS frames(frame INTEGER PRIMARY KEY, has_track_ids INTEGER NOT NULL, detection_count INTEGER NOT NULL)',
+        'CREATE TABLE IF NOT EXISTS raw_detections(frame INTEGER NOT NULL, det_index INTEGER NOT NULL, raw_track_id INTEGER, class_id INTEGER NOT NULL, confidence REAL NOT NULL, x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL, PRIMARY KEY(frame,det_index), FOREIGN KEY(frame) REFERENCES frames(frame))',
+    ):
+        connection.execute(sql)
+
+
 def _connect_read(path):
     path = Path(path).resolve()
     # Finished, checkpointed caches never acquire a writer again (creation is
@@ -24,9 +38,12 @@ def _connect_read(path):
     if not Path(str(path) + '-wal').exists():
         probe = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True, timeout=10)
         try:
-            row = probe.execute("SELECT value FROM metadata WHERE key='state'").fetchone()
+            table = metadata_table(probe)
+            row = probe.execute(f"SELECT value FROM {table} WHERE key='state'").fetchone()
             terminal = row and json.loads(row[0]) in ('complete', 'incomplete', 'interrupted', 'stopped')
-            if terminal and not Path(str(path) + '-wal').exists():
+            # Projects remain editable after inference; only exclusive raw-only
+            # legacy caches are immutable.
+            if table == 'metadata' and terminal and not Path(str(path) + '-wal').exists():
                 connection = probe
         except sqlite3.DatabaseError:
             pass
@@ -35,14 +52,19 @@ def _connect_read(path):
                 probe.close()
     if connection is None:
         connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)
-    if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+    try:
+        if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+            raise ValueError("Not a supported upstream raw detection cache (CSV cannot be replayed).")
+        if not connection.execute("SELECT name FROM sqlite_master WHERE name='raw_detections'").fetchone():
+            raise ValueError('This annotation database contains no upstream raw detections.')
+    except Exception:
         connection.close()
-        raise ValueError("Not a supported upstream raw detection cache (CSV cannot be replayed).")
+        raise
     return connection
 
 
 def _metadata(connection):
-    return {key: json.loads(value) for key, value in connection.execute("SELECT key,value FROM metadata")}
+    return {key: json.loads(value) for key, value in connection.execute(f'SELECT key,value FROM {metadata_table(connection)}')}
 
 
 def read_metadata(path):
@@ -77,25 +99,21 @@ def preview_frame(path, frame):
 
 
 class RawCacheWriter:
-    def __init__(self, path, metadata=None, commit_frames=32):
+    def __init__(self, path, metadata=None, commit_frames=32, *, connection=None):
         self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        # Reserve the name without ever opening an existing cache for writing.
-        descriptor = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        os.close(descriptor)
-        self.connection = sqlite3.connect(str(self.path), timeout=10)
-        self.connection.execute("PRAGMA journal_mode=WAL")
-        self.connection.execute("PRAGMA synchronous=FULL")
-        self.connection.executescript("""
-            CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE frames(frame INTEGER PRIMARY KEY, has_track_ids INTEGER NOT NULL,
-                                detection_count INTEGER NOT NULL);
-            CREATE TABLE raw_detections(
-                frame INTEGER NOT NULL, det_index INTEGER NOT NULL, raw_track_id INTEGER,
-                class_id INTEGER NOT NULL, confidence REAL NOT NULL,
-                x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
-                PRIMARY KEY(frame,det_index), FOREIGN KEY(frame) REFERENCES frames(frame));
-        """)
+        self.owns_connection = connection is None
+        self.metadata_table = 'metadata' if self.owns_connection else 'raw_metadata'
+        if self.owns_connection:
+            descriptor = os.open(str(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(descriptor)
+            connection = sqlite3.connect(str(self.path), timeout=10)
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=FULL")
+        self.connection = connection
+        if connection.execute("SELECT name FROM sqlite_master WHERE name='raw_detections'").fetchone():
+            raise ValueError('Refusing to overwrite upstream raw detections.')
+        create_raw_tables(connection, self.metadata_table)
         self.connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         self.commit_frames = max(1, int(commit_frames))
         self.pending_frames = 0
@@ -142,7 +160,7 @@ class RawCacheWriter:
             self.metadata["state"] = state
             self.metadata["complete"] = state == "complete"
         self.metadata["updated_at"] = time.time()
-        self.connection.executemany("INSERT OR REPLACE INTO metadata VALUES (?,?)",
+        self.connection.executemany(f"INSERT OR REPLACE INTO {self.metadata_table} VALUES (?,?)",
                                     [(k, json.dumps(v, ensure_ascii=False, allow_nan=False))
                                      for k, v in self.metadata.items()])
         self.connection.commit()
@@ -163,7 +181,8 @@ class RawCacheWriter:
                 self.flush("interrupted")
             else:
                 self.flush()
-            self.connection.close()
+            if self.owns_connection:
+                self.connection.close()
             self.connection = None
 
 

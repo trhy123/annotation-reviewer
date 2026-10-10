@@ -48,10 +48,13 @@ class LabServiceTests(unittest.TestCase):
             rows, _, _ = self.fixture.analyzer(False).process_video(
                 str(self.fixture.video), replay_cache=self.fixture.cache, show_progress=False)
         result = self.service.run(self.request)
+        self.assertEqual(result['result_path'],result['result'])
+        self.assertEqual(list(Path(result['result']).parent.iterdir()),[Path(result['result'])])
         expected = engine._csv_dataframe(rows).reset_index(drop=True)
         actual = self.read_result(result).reset_index(drop=True)
         pd.testing.assert_frame_equal(expected, actual, check_dtype=False, check_exact=True)
-        csv = pd.read_csv(result['csv'])
+        from core.annotation_store import load_annotations
+        csv = load_annotations(result['result'])[0][engine.CSV_COLUMN_ORDER]
         pd.testing.assert_frame_equal(csv, actual, check_dtype=False)
         self.assertEqual(original_hash, file_hash(self.fixture.cache))
         with contextlib.closing(sqlite3.connect(result['result_path'])) as db:
@@ -78,7 +81,7 @@ class LabServiceTests(unittest.TestCase):
         with patch.object(engine.BeeBehaviorAnalyzer, '_is_likely_duplicate_new_detection', return_value=True):
             result = self.service.run(self.request)
         with contextlib.closing(sqlite3.connect(result['result_path'])) as db:
-            events = [json.loads(row[0]) for row in db.execute('SELECT data FROM events')]
+            events = [json.loads(row[0]) for row in db.execute('SELECT data FROM postprocess_events')]
         suppressed = [event for event in events if event['route']=='suppressed_observation']
         self.assertTrue(suppressed)
         self.assertTrue(all(event['det_index'] >= 0 for event in suppressed))

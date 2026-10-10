@@ -5,6 +5,7 @@ from types import SimpleNamespace
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import numpy as np
 import pandas as pd
+from core.annotation_store import load_annotations, metadata as project_metadata, read_history
 from PySide6.QtWidgets import QApplication
 from core.reviewer_core import V5AnnotationSession
 from ui.window import MainWindow
@@ -18,10 +19,13 @@ class VideoMetadataTests(unittest.TestCase):
         s.working_df=pd.DataFrame(dict(frame=[1,434],track_id=[1,1],info_points=['{}',''],info_video=['old','old']))
         s.original_columns=list(s.working_df)
         with tempfile.TemporaryDirectory() as folder:
-            p=Path(folder)/'saved.csv';s.save_edited_as(p)
-            out=pd.read_csv(p,keep_default_na=False)
-        self.assertEqual(out.columns.get_loc('info_video')+1,out.columns.get_loc('info_points'))
-        self.assertEqual(json.loads(out.info_video.iloc[0]),dict(fps=25.,frames=432,duration_s=17.28,size=[1920,1080]))
+            p=Path(folder)/'saved.sqlite';s.save_edited_as(p)
+            out=load_annotations(p)[0]
+        self.assertIn('info_video',out);self.assertIn('info_points',out)
+        video=json.loads(out.info_video.iloc[0])
+        self.assertEqual(video['fps'],25.)
+        self.assertEqual(video['total_frames'],432)
+        self.assertEqual((video['width'],video['height']),(1920,1080))
         self.assertEqual(out.info_video.iloc[1],'')
         self.assertEqual(out.frame.tolist(),[1,434])
         self.assertEqual(s.working_df.info_video.iloc[0],'old')

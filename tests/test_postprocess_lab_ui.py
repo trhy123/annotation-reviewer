@@ -43,10 +43,10 @@ class LabUITests(unittest.TestCase):
             config={'preset': 'Default'}, config_hash='abc', row_count=1, csv=None)
         with sqlite3.connect(self.result['result_path']) as db:
             db.executescript('CREATE TABLE preview_rows(frame,track_id,det_index,data);'
-                            'CREATE TABLE events(frame,track_id,det_index,data);')
+                            'CREATE TABLE postprocess_events(frame,track_id,det_index,data);')
             db.execute('INSERT INTO preview_rows VALUES (?,?,?,?)', (10, 7, 2,
                        json.dumps(dict(x=10, y=20, w=4, h=6, association_route='observed'))))
-            db.execute('INSERT INTO events VALUES (?,?,?,?)', (10, 7, 2, '{"kind":"matched"}'))
+            db.execute('INSERT INTO postprocess_events VALUES (?,?,?,?)', (10, 7, 2, '{"kind":"matched"}'))
         db.close()
 
     def tearDown(self):
@@ -171,7 +171,7 @@ class LabUITests(unittest.TestCase):
         self.assertEqual(self.lab.focused_id(), 7)
         other = dict(self.result, result_path=str(self.root / 'trial.sqlite'))
         with sqlite3.connect(other['result_path']) as db:
-            db.executescript('CREATE TABLE preview_rows(frame,track_id,det_index,data); CREATE TABLE events(frame,track_id,det_index,data);')
+            db.executescript('CREATE TABLE preview_rows(frame,track_id,det_index,data); CREATE TABLE postprocess_events(frame,track_id,det_index,data);')
             db.execute('INSERT INTO preview_rows VALUES (10,42,2,?)', (json.dumps({'x':10,'y':20,'w':4,'h':6}),))
             db.execute('INSERT INTO preview_rows VALUES (10,7,3,?)', (json.dumps({'x':50,'y':20,'w':4,'h':6}),))
         db.close()
@@ -184,7 +184,7 @@ class LabUITests(unittest.TestCase):
 
     def test_recovery_and_estimated_markers(self):
         with sqlite3.connect(self.result['result_path']) as db:
-            db.execute('INSERT INTO events VALUES (10,7,2,?)', (json.dumps({'gap_frames': 30}),))
+            db.execute('INSERT INTO postprocess_events VALUES (10,7,2,?)', (json.dumps({'gap_frames': 30}),))
             db.execute('INSERT INTO preview_rows VALUES (10,9,-1,?)', (json.dumps({'detected': 0}),))
         db.close()
         rows = ResultReader(self.result).rows(10)

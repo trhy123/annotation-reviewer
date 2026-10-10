@@ -222,6 +222,13 @@ class DataHistoryMixin:
 
     def load_prior_history_from_log(self, csv_path: Path) -> None:
         self.prior_history_entries = []
+        from core.annotation_store import SQLITE_SUFFIXES, read_history
+        if Path(csv_path).suffix.lower() in SQLITE_SUFFIXES:
+            for entry in read_history(csv_path):
+                entry = dict(entry)
+                entry.update(readonly=True, source='prior', undone=bool(entry.get('undone', False)))
+                self.prior_history_entries.append(entry)
+            return
         log_path = self.edit_log_path_for_csv(csv_path)
         if not log_path.is_file():
             return
@@ -589,6 +596,7 @@ class DataHistoryMixin:
                     setattr(self.session, name, analysis_state[name])
         if "session_working_df" in snapshot:
             self.session.working_df = snapshot["session_working_df"].copy(deep=True)
+            self.session.invalidate_incremental_save()
             self.session.dirty = bool(snapshot.get("session_dirty", self.session.dirty))
             self.session.rebuild_indexes()
         self.manual_binding_model.reconcile_working_state(
@@ -700,6 +708,7 @@ class DataHistoryMixin:
         for entry in self.manual_history_entries:
             if str(entry.get("kind", "")) == "camera":
                 entry["undone"] = int(entry.get("seq", 0)) not in active_history_seqs
+        self.session.invalidate_incremental_save()
         self._camera_picture_refs = copy.deepcopy(snapshot.get('camera_picture_refs', {}))
         self._camera_timeline_base = copy.deepcopy(snapshot.get('camera_timeline_base', {}))
         self.camera_motion_keyframes = copy.deepcopy(snapshot.get("camera_motion_keyframes", {}))
@@ -711,6 +720,7 @@ class DataHistoryMixin:
         self.selected_camera_anchor_index = None if selected is None else max(0, min(int(selected), int(self.camera_anchor_count) - 1))
         if "session_working_df" in snapshot:
             self.session.working_df = snapshot["session_working_df"].copy(deep=True)
+            self.session.invalidate_incremental_save()
             self.session.rebuild_indexes()
         self.session.dirty = bool(snapshot.get("session_dirty", self.session.dirty))
         self._camera_canvas_cache = None

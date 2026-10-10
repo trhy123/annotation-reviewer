@@ -44,6 +44,8 @@ GUI_INTERNAL_MODULES = (
     "detection.detection_config",
     "detection.raw_detection_cache",
     "core.annotation_import",
+    "core.annotation_store",
+    "workers.annotation_save",
     "detection.detection_artifacts",
 )
 

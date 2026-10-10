@@ -1,0 +1,160 @@
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from core.annotation_store import ResultStore, load_annotations
+from core.reviewer_core import EditCommand, V5AnnotationSession
+from workers.annotation_save import AnnotationSaveWorker
+from test_annotation_store import rows
+
+
+class IncrementalSaveUiTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / 'result.sqlite'
+        with ResultStore(self.path) as store:
+            store.save(rows())
+        self.session = V5AnnotationSession()
+        self.session.load_csv(self.path)
+
+    def test_worker_uses_frozen_sparse_rows_and_compact_metadata(self):
+        uid = self.session.working_df['_review_uid'].iloc[0]
+        self.session.add_command(EditCommand('update_box', dict(track_id=1, uid=uid, box=dict(x=70, y=20, w=8, h=8))))
+        snapshot, token = self.session.prepare_save(self.path)
+        self.assertEqual(snapshot.save_mode, 'delta')
+        self.assertLess(len(snapshot.working_df), len(self.session.working_df))
+        worker = AnnotationSaveWorker(snapshot, self.path, [], '{"review_notes":"saved"}', '[]', '', {})
+        failures = []
+        worker.failed.connect(failures.append)
+        # A prepared worker must never deep-copy the live full dataframe.
+        with patch.object(self.session.working_df, 'copy', side_effect=AssertionError('full copy')):
+            worker.run()
+        self.assertEqual(failures, [])
+        self.session.mark_saved(token, snapshot.saved_store_revision, self.path)
+        loaded, meta = load_annotations(self.path)
+        self.assertEqual(len(loaded), 3)
+        self.assertEqual(loaded.loc[loaded._review_uid.eq(uid), 'x'].iloc[0], 70)
+        self.assertEqual(meta['info_points']['review_notes'], 'saved')
+
+    def test_current_save_skips_chooser_and_segment_setting(self):
+        from ui.operations.file import OperationsFileMixin
+        fake = self.dialog_fake()
+        with patch('ui.operations.file.QFileDialog.getSaveFileName') as choose:
+            with self.assertRaisesRegex(RuntimeError, 'destination chosen'):
+                OperationsFileMixin.save_current_annotations(fake)
+        choose.assert_not_called()
+        self.assertEqual(fake.chosen, str(self.path))
+
+    def test_csv_current_save_requests_sqlite_destination(self):
+        from ui.operations.file import OperationsFileMixin
+        fake = self.dialog_fake()
+        fake.session.last_saved_path = None
+        fake.session.csv_path = self.path.with_suffix('.csv')
+        with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(self.path), '')) as choose:
+            with self.assertRaisesRegex(RuntimeError, 'destination chosen'):
+                OperationsFileMixin.save_current_annotations(fake)
+        choose.assert_called_once()
+        self.assertEqual(fake.chosen, str(self.path))
+
+    def dialog_fake(self):
+        fake = SimpleNamespace(session=self.session, csv_save_thread=None,
+            defer_until_picture_index=lambda name: False, finish_tracking=lambda: True,
+            show_review_verification_dialog=lambda: True,
+            settings=SimpleNamespace(value=lambda key, default=None: 'true' if key == 'save_csv/target_only' else default),
+            clean_detection_save_stem=lambda: 'result')
+        def remember(key, value):
+            fake.chosen = value
+            raise RuntimeError('destination chosen')
+        fake.remember_dir = remember
+        return fake
+
+
+class SaveButtonsTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import os
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_buttons_shortcuts_and_real_current_save(self):
+        from PySide6.QtCore import QCoreApplication, QEvent
+        from PySide6.QtTest import QTest
+        from ui.window import MainWindow
+        import time
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            result = root / 'result.sqlite'
+            with ResultStore(result) as store:
+                store.save(rows())
+            with patch('ui.window.SETTINGS_INI_PATH', root / 'settings.ini'), \
+                 patch('app.config.SETTINGS_INI_PATH', root / 'settings.ini'), \
+                 patch('ui.window.DEFAULT_RECOVERY_DIR', root / 'recovery'), \
+                 patch('ui.recovery.DEFAULT_RECOVERY_DIR', root / 'recovery'):
+                window = MainWindow()
+                try:
+                    window.recovery_debounce_timer.stop()
+                    window.session.load_csv(result)
+                    uid = window.session.working_df['_review_uid'].iloc[0]
+                    window.session.add_command(EditCommand('update_box', dict(track_id=1, uid=uid, box=dict(x=75, y=25, w=8, h=8))))
+                    self.assertEqual(window.save_current_btn.text(), 'Save')
+                    self.assertEqual(window.save_btn.text(), 'Save as')
+                    shortcuts = {a.text(): a.shortcut().toString() for a in window.actions()}
+                    self.assertEqual(shortcuts['Save'], 'Ctrl+S')
+                    self.assertEqual(shortcuts['Save as'], 'Ctrl+Shift+S')
+                    with patch.object(window, 'defer_until_picture_index', return_value=False), \
+                         patch.object(window, 'show_review_verification_dialog', return_value=True), \
+                         patch.object(window, 'finish_tracking', return_value=True), \
+                         patch.object(window, 'prompt_update_boutlist_fields'), \
+                         patch.object(window, 'schedule_recovery_snapshot'), \
+                         patch('ui.operations.file.QFileDialog.getSaveFileName') as choose, \
+                         patch('ui.operations.file.QMessageBox.information'), \
+                         patch('ui.operations.file.QMessageBox.critical') as failed:
+                        window.save_current_btn.click()
+                        deadline = time.monotonic() + 10
+                        while window.csv_save_thread is not None and time.monotonic() < deadline:
+                            self.app.processEvents()
+                            QTest.qWait(10)
+                        self.app.processEvents()
+                        self.assertIsNone(window.csv_save_thread)
+                        choose.assert_not_called()
+                        failed.assert_not_called()
+                        self.assertFalse(window.session.dirty)
+                        self.assertEqual(load_annotations(result)[0].loc[lambda d: d._review_uid.eq(uid), 'x'].iloc[0], 75)
+                        # Deleting every row must persist deletions rather than
+                        # reload the detection result or reject an empty table.
+                        window.session.add_command(EditCommand('delete', dict(track_id=1, ranges=[(1, 3)])))
+                        self.assertTrue(window.session.working_df.empty)
+                        window.save_current_btn.click()
+                        deadline = time.monotonic() + 10
+                        while window.csv_save_thread is not None and time.monotonic() < deadline:
+                            self.app.processEvents()
+                            QTest.qWait(10)
+                        self.assertIsNone(window.csv_save_thread)
+                        self.assertTrue(load_annotations(result)[0].empty)
+                        # Loading another document reuses the same session;
+                        # the old save callback must not retarget that document.
+                        other = root / 'other.sqlite'
+                        with ResultStore(other) as store:
+                            store.save(rows())
+                        window.session.mark_metadata_dirty()
+                        window.save_current_btn.click()
+                        window.session.load_csv(other)
+                        deadline = time.monotonic() + 10
+                        while window.csv_save_thread is not None and time.monotonic() < deadline:
+                            self.app.processEvents()
+                            QTest.qWait(10)
+                        self.assertIsNone(window.csv_save_thread)
+                        self.assertEqual(window.session.last_saved_path, other)
+                        self.assertFalse(window.session.dirty)
+                        failed.assert_not_called()
+                        QTest.qWait(400)
+                finally:
+                    window.session.dirty = False
+                    window.close()
+                    window.deleteLater()
+                    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                    self.app.processEvents()

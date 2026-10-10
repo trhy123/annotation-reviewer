@@ -299,7 +299,7 @@ WINDOW_HELP = {
     'camera_motion_clear_all_btn': 'Clear the camera-motion keyframes after confirmation.',
     'camera_motion_auto_btn': 'Estimate camera motion using the available frames and anchor configuration.',
     'file_video_edit': 'Current video source path.',
-    'file_csv_edit': 'Current annotation CSV path. Saving to a new file does not change the video source.',
+    'file_csv_edit': 'Current annotation database path. Legacy CSV can also be imported. Saving to a new file does not change the video source.',
     'file_manual_edit': 'Imported manual trajectory source path.',
     'file_demo_edit': 'Preview/demo video source path when configured.',
     'export_btn': 'Export an annotated video using the current export settings.',
@@ -322,7 +322,8 @@ WINDOW_HELP = {
     'zoom_in_btn': 'Zoom the video view in without changing annotation coordinates.',
     'zoom_reset_btn': 'Reset video zoom and pan.',
     'open_files_btn': 'Choose an input action: bout list, video, annotations or manual trajectory.',
-    'save_btn': 'Save the current annotations and supported metadata to CSV. Pending interactive work must be resolved first.',
+    'save_current_btn': 'Save changes to the current SQLite file (Ctrl+S). Imported CSV annotations first need a SQLite destination.',
+    'save_btn': 'Save as a new SQLite project or export legacy CSV (Ctrl+Shift+S). The default name includes date and time. CSV export keeps the current working file. Segment export uses a separate file.',
 }
 
 TRACKING_HELP = {
@@ -474,8 +475,8 @@ def install_dialog_help(dialog):
 # Static explanations and parameterized messages, grouped by page/control.
 TEXT = {'detection_controller.scroll': 'Unwrapped status text. Scroll horizontally for complete paths; select text '
                                 'to copy. Rate is processing speed relative to real time.',
- 'detection_controller.combo': 'Raw only caches YOLO/tracker output; Raw + Postprocess also creates CSV; '
-                               'Replay reuses a cache without running YOLO.',
+ 'detection_controller.combo': 'Raw only stores YOLO/tracker output in one SQLite project. Raw + Postprocess stores raw and final rows together; '
+                                 'Replay reads embedded raw without running YOLO and creates a self-contained result.',
  'detection_controller.cache_btn': '{v0}\n'
                                    '{v1}; committed through frame {v2}\n'
                                    'Choose another raw cache; File > Detection > Close detaches it.',
@@ -483,7 +484,7 @@ TEXT = {'detection_controller.scroll': 'Unwrapped status text. Scroll horizontal
                                      'read-only; Replay does not run YOLO.',
  'detection_controller.main_detect_model_info_label': 'Read from the selected checkpoint, not the renamed '
                                                       'file.',
- 'detection_dialogs.action': 'Run all committed frames with final cleanup and create a separate CSV.',
+ 'detection_dialogs.action': 'Run all committed raw frames with final cleanup and create one self-contained SQLite project.',
  'detection_dialogs.action_2': 'Cancel pending computation; keep the previous picture.',
  'detection_dialogs.action_3': 'Go to the previous event of the focused track.',
  'detection_dialogs.action_4': 'Go to the next event of the focused track.',
@@ -534,7 +535,7 @@ TEXT = {'detection_controller.scroll': 'Unwrapped status text. Scroll horizontal
  'data.display.settings_scope': 'Choose All or one Display group. Save settings writes only this scope. Other unsaved groups remain pending.',
  'data.boutlist_fields.edit': 'Bout-list CSV column for {v0}. Enter the exact header, including case. Blank '
                               'disables reading and writing this item. Save settings (All or Boutlist fields) activates and saves the mapping; '
-                              'annotation CSV field names stay unchanged.',
+                              'annotation database field names stay unchanged.',
  'data.display.pick_trail_check': 'Hover a trail position within the picking range to identify its ID/frame; '
                                   'click to seek. Alt+click remains Tracking manual takeover.',
  'data.display.pick_progress_check': 'Hover the progress bar to mark the nearest trajectory point within the '
@@ -648,14 +649,14 @@ TEXT = {'detection_controller.scroll': 'Unwrapped status text. Scroll horizontal
                                                   'NMS.',
  'operations.detection.detect_settings_btn': 'Postprocess settings: edit parameters for automatic local '
                                              'preview, keep trials, or run full exact replay.',
- 'operations.detection.controller_load_btn': 'Load the generated CSV for editing and saving. Existing '
+ 'operations.detection.controller_load_btn': 'Load the generated result database for editing and saving. Existing '
                                              'annotations require confirmation.',
  'operations.detection.detect_model_edit': 'Upstream model: changing this requires a new raw inference run.',
  'operations.detection.detect_pipeline_combo': 'Upstream inference pipeline: changing this requires a new '
                                                'raw run.',
  'operations.detection.detect_show_frame_check': 'Follow inference progress with synchronized video and '
                                                  'overlays. Disabling does not stop inference.',
- 'operations.detection.detect_output_edit': 'Output directory for raw caches, CSVs and provenance. Each run '
+ 'operations.detection.detect_output_edit': 'Output directory for SQLite projects containing raw, final rows and provenance. Each run '
                                             'uses a separate destination.',
  'operations.detection.detect_device_combo': 'Upstream inference device. Changes affect the next inference '
                                              'run; replay needs no GPU.',
@@ -691,7 +692,7 @@ TEXT = {'detection_controller.scroll': 'Unwrapped status text. Scroll horizontal
                                    'rows.',
  'operations.match.widget': 'Alignment is shared by all manual tracks. Reopen every finalized track before '
                             'changing it.',
- 'operations.metadata.target_only': 'Exclude annotations before Start and after End from the exported CSV '
+ 'operations.metadata.target_only': 'Exclude working annotations before Start and after End from the output SQLite '
                                     'only. Keep original frame numbers and all in-memory annotations.',
  'operations.profiler.profiler_enable_check': 'When enabled, records show_frame phase timings. When '
                                               'disabled, it does not collect samples.',

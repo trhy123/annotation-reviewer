@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 def output_root(value):
     path = Path(value)
-    if path.suffix.lower() == '.csv':
+    if path.suffix.lower() in {'.csv', '.sqlite', '.sqlite3', '.db'}:
         path = path.parent
     if path.name.lower() == 'csv':
         path = path.parent
@@ -49,7 +49,7 @@ class ResultReader:
                        _review_uid=f"lab:{self.result['request_id']}:{frame}:{track}:{det}")
             rows.append(row)
         recoveries = {int(track) for track, data in self._query(
-            'SELECT track_id,data FROM events WHERE frame=?', (int(frame),))
+            'SELECT track_id,data FROM postprocess_events WHERE frame=?', (int(frame),))
             if track is not None and json.loads(data).get('gap_frames', 0) > 0}
         for row in rows:
             row['_lab_marker'] = ' ~' if not row.get('detected', 1) else (' R' if row['track_id'] in recoveries else '')
@@ -59,7 +59,7 @@ class ResultReader:
         if det is None or int(det) < 0:
             return []  # Synthetic/post-ignore rows have no upstream ordinal.
         return [json.loads(item[0]) for item in self._query(
-            'SELECT data FROM events WHERE frame=? AND ((track_id=? AND det_index IS NULL) OR det_index=?)',
+            'SELECT data FROM postprocess_events WHERE frame=? AND ((track_id=? AND det_index IS NULL) OR det_index=?)',
             (int(frame), int(track), int(det)))]
 
 
@@ -344,8 +344,8 @@ class PostprocessLabController(QObject):
                     self.stale = False
                     self.status = (f"{'Full exact' if payload['mode'] == 'full' else 'Local approximate'} "
                                    f"frames {payload['start']}–{payload['end']} · {payload.get('row_count', '?')} rows")
-                    if payload.get('csv'):
-                        self.detection.result_path = Path(payload['csv'])
+                    if payload.get('result') or payload.get('csv'):
+                        self.detection.result_path = Path(payload.get('result') or payload['csv'])
                         self.detection.result_video = payload['video']
                     self.refresh()
                 except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
@@ -431,7 +431,7 @@ class PostprocessLabController(QObject):
         else:
             operator, order = ('>', 'ASC') if direction > 0 else ('<', 'DESC')
             frames = reader._query(
-                f'SELECT frame FROM events WHERE track_id=? AND frame{operator}? ORDER BY frame {order} LIMIT 1',
+                f'SELECT frame FROM postprocess_events WHERE track_id=? AND frame{operator}? ORDER BY frame {order} LIMIT 1',
                 (int(track), int(self.main.current_frame)))
             if frames:
                 self.main.sync_video_to_frame(int(frames[0][0]))
@@ -465,7 +465,7 @@ class PostprocessLabController(QObject):
                         det = row.get('_lab_det_index', row.get('raw_det_index', -1))
                         if self.view == 'Raw':
                             result['events'] = [json.loads(data) for (data,) in reader._query(
-                                'SELECT data FROM events WHERE frame=? AND det_index=?',
+                                'SELECT data FROM postprocess_events WHERE frame=? AND det_index=?',
                                 (int(self.main.current_frame), int(det)))] if det is not None and int(det) >= 0 else []
                         else:
                             result['events'] = reader.events(self.main.current_frame, row['track_id'], det)

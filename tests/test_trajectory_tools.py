@@ -9,6 +9,7 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 import pandas as pd
+from core.annotation_store import load_annotations, metadata as project_metadata, read_history
 from PySide6.QtCore import Qt, QEvent
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QApplication
@@ -486,11 +487,11 @@ class CameraVideoTests(unittest.TestCase):
                 expected=copy.deepcopy(w.camera_motion_keyframes)
                 self.assertEqual(w.session.track_rows(42).shape,original.shape)
                 self.assertEqual(set(w.session.working_df.track_id),{42})
-                output=Path(folder)/'anchors.csv'
+                output=Path(folder)/'anchors.sqlite'
                 worker=CsvSaveWorker(copy.copy(w.session),output,[], '{}','[]','',w.camera_save_payload())
                 errors=[];worker.failed.connect(errors.append);worker.run()
                 self.assertFalse(errors)
-                saved=pd.read_csv(output)
+                saved=load_annotations(output)[0]
                 self.assertEqual(len(saved),2)
                 self.assertTrue(saved.camera_anchor_keyframes.iloc[0])
                 w.session.load_csv(str(output))

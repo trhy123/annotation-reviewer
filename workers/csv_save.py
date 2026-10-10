@@ -122,6 +122,10 @@ class CsvSaveWorker(QObject):
         # Do not make a second full copy before the export-only transforms.
         out = self.session_snapshot.working_df
         if self.frame_range is not None:
+            protected_paths = (self.session_snapshot.csv_path,
+                               getattr(self.session_snapshot, 'last_saved_path', None))
+            if any(path and self.output_path.resolve() == Path(path).resolve() for path in protected_paths):
+                raise ValueError("Choose a separate result database for a segment export; full review files cannot be overwritten.")
             start, end = self.frame_range
             if start > end:
                 raise ValueError("Start must not be after End.")
@@ -224,6 +228,12 @@ class CsvSaveWorker(QObject):
             original_columns.append("camera_anchor_keyframes")
         self.session_snapshot.original_columns = list(dict.fromkeys(original_columns))
         self.session_snapshot.working_df = out
+        import json
+        self.session_snapshot.store_metadata = dict(
+            info_points=json.loads(self.compact_metadata_text or '{}'),
+            info_events=json.loads(self.info_events_text or '[]'),
+            scale_calibration=json.loads(self.scale_calibration_text) if self.scale_calibration_text else None,
+            camera_anchor_keyframes=json.loads(self.camera_payload.get('keyframes_text') or '{}'))
 
     @Slot()
     def run(self) -> None:
@@ -234,6 +244,9 @@ class CsvSaveWorker(QObject):
             self.session_snapshot.working_df = (
                 self.session_snapshot.working_df.copy(deep=True)
             )
+            if hasattr(self.session_snapshot, 'command_records'):
+                import copy
+                self.session_snapshot.command_records = copy.deepcopy(self.session_snapshot.command_records)
             self.snapshotReady.emit()
             # Let the GUI consume snapshotReady before pandas/CSV work starts
             # another long GIL-heavy section.

@@ -10,6 +10,7 @@ from unittest.mock import patch, MagicMock
 
 import numpy as np
 import pandas as pd
+from core.annotation_store import load_annotations, metadata as project_metadata, read_history
 from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QImage, QPainter, QKeyEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -320,7 +321,7 @@ class UnifiedGuiTests(unittest.TestCase):
         original=self.window.session.working_df.copy(deep=True)
         snapshot=copy.copy(self.window.session)
         with tempfile.TemporaryDirectory() as folder:
-            output=Path(folder)/'saved.csv'
+            output=Path(folder)/'saved.sqlite'
             scale='{"type":"constant","px_per_cm":50.123456789012}'
             worker=CsvSaveWorker(snapshot,output,[],'{"capture_frame":1}','[]',scale,
                 dict(enabled=True,motion_by_frame={1:(4,-3)},keyframes_text='{"enabled":true}'))
@@ -328,7 +329,7 @@ class UnifiedGuiTests(unittest.TestCase):
             worker.finished.connect(results.append)
             worker.run()
             self.assertTrue(output.exists(),repr(results))
-            saved=pd.read_csv(output)
+            saved=load_annotations(output)[0]
             self.assertEqual(saved.loc[0,'scale_calibration'],scale)
             self.assertEqual(saved.loc[0,'camera_motion_dx'],4)
             reloaded=type(self.window.session)()

@@ -495,6 +495,7 @@ class RecoveryMixin:
             if video_path is not None and Path(video_path).exists():
                 self.load_video(Path(video_path), refresh=False, auto_open_csv=False)
             self.session = restored_session
+            self.session.invalidate_incremental_save()
             book = get_video_timeline(self.session.video_path)
             if book is not None and payload.get('video_picture_identities'):
                 with book.lock:

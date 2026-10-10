@@ -41,15 +41,15 @@ Training info 展示权重保存日期、有效的 checkpoint epoch、训练日�
 
 | 模式 | 用途 | 输出 |
 | --- | --- | --- |
-| Raw only | 先完成昂贵的推理，以后再调后处理 | raw SQLite、元数据 |
-| Raw + Postprocess | 推理并同时生成初版后处理结果 | raw SQLite、正式 CSV、参数 sidecar |
+| Raw only | 先完成昂贵的推理，以后再调后处理 | 一个 SQLite 工程，含 raw 与元数据，尚无 final 工作行 |
+| Raw + Postprocess | 推理并同时生成初版后处理结果 | 一个 SQLite 工程，含 raw、final、参数与来源 |
 | Replay | 使用已有 raw 重新生成结果 | 新结果及 sidecar；原 raw 只读 |
 
 单视频和 Batch 都支持三种模式。批量任务在各自实际启动时读取设置，已运行任务不会改参数。暂停/停止会提交已完成的缓存帧；未完成的尾部不是完整视频。
 
-Raw 是 YOLO/tracker 已输出的检测，保存在自定义后处理之前；不是网络未阈值化张量。旧 CSV 已筛掉一些检测且可能含插值行，不能充当完整 raw。旧 CSV 仍可按原方式审阅和保存。
+Raw 是 YOLO/tracker 已输出的检测，保存在自定义后处理之前；不是网络未阈值化张量。旧 CSV 已筛掉一些检测且可能含插值行，不能充当完整 raw。旧 CSV 仍可导入审阅，正式结果保存为 SQLite。
 
-Follow progress 用于跟随识别帧。识别中的框是临时结果；最终 CSV 来自全片清理后的数据。速率 `0.45x` 表示每秒约处理 0.45 秒视频，暂停时间不计入活跃处理时长。
+Follow progress 用于跟随识别帧。识别中的框是临时结果；结果库运行时批量保存临时后处理行；结束时事务写回全片清理后的数据，以 metadata 中的 state 判断是否完整。速率 `0.45x` 表示每秒约处理 0.45 秒视频，暂停时间不计入活跃处理时长。
 
 正常检测完成时，空白审阅会话可以自动载入结果；已有标注仍需确认。Load 保留用于正式载入。不要把只读预览当成已经写入审阅数据。
 
@@ -62,7 +62,7 @@ Inference 中的 **Conf floor** 是保留候选框的低阈值；**Conf main** �
 
 **Low Conf Max Seconds** 限制自最后一次主检测之后，连续仅靠低置信观测支撑身份的时长，默认 1 秒。超过后停止低置信延续，不无限拖住旧 ID；出现主检测后重新计时。这是保守试验起点，不是已验证的最优阈值。已有的 Low Conf Hints 只是重连评分线索，不能替代 Dual confidence。
 
-调整 Conf main 可直接回放。降低 Conf floor 只能利用 raw 缓存中已存在的候选；YOLO 或其跟踪器已经丢弃的框不能凭回放恢复，需要重新推理。回放可按已有完整 sidecar 配置重现相应分流行为。GUI 编辑会话采用以下开关语义：关闭时使用单阈值；Apply 后保存 `confidence_policy=dual_stream_v1`。不会重写旧 sidecar、CSV 或替换当前选择的场景预设。
+调整 Conf main 可直接回放。降低 Conf floor 只能利用 raw 缓存中已存在的候选；YOLO 或其跟踪器已经丢弃的框不能凭回放恢复，需要重新推理。回放可按已有缓存中保存的配置重现相应分流行为。GUI 编辑会话采用以下开关语义：关闭时使用单阈值；Apply 后保存 `confidence_policy=dual_stream_v1`。不会重写旧 sidecar、CSV 或替换当前选择的场景预设。
 
 
 ## 3.6 单视频操作 protocol

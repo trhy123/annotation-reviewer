@@ -1,0 +1,264 @@
+import csv
+import json
+from pathlib import Path
+from types import SimpleNamespace
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import pandas as pd
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from app.config import boutlist_values_equal, update_boutlist_cells_preserve_text
+from core.annotation_store import ResultStore
+from core.boutlist_fields import canonical_columns, validate_mapping
+from core.reviewer_core import V5AnnotationSession, read_boutlist
+from core.scale_calibration import calibration_mean_scale, calibration_to_json_value, normalize_calibration
+from ui.file_dialogs import BoutSelectDialog
+from ui.operations.file import OperationsFileMixin
+from ui.operations.metadata import OperationsMetadataMixin
+from test_annotation_store import rows
+import test_settings_roundtrip as window_support
+
+
+def spatial_scale(factor=0.05):
+    return {'type': 'affine', 'matrix_px_to_cm': [[factor, 0, 0], [0, factor * 2, 0], [0, 0, 1]],
+            'mean': 15.0, 'space': 'image'}
+
+
+class BoutlistMetadataTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def test_raw_selection_headers_and_mapped_values_are_separate(self):
+        path = self.root / 'bouts.csv'
+        path.write_text('num,trial_id,camera_motion_enable,Custom,analysis_start_frame\n'
+                        '0002,trial2,1,1.2300,0010\n0001,trial1,0,2.3000,0020\n', encoding='utf-8-sig')
+        mapping = validate_mapping({'camera_motion': 'camera_motion_enable'})
+        source = read_boutlist(path, raw_columns=True)
+        mapped = read_boutlist(path, field_mapping=mapping)
+        self.assertEqual(mapped.columns.tolist(), ['num', 'trial_id', 'camera_motion', 'Custom', 'analysis_start_frame'])
+        self.assertEqual(mapped.iloc[0]['camera_motion'], '1')
+        self.assertNotIn('camera_motion_enable', mapped)
+        dialog = BoutSelectDialog(source)
+        try:
+            self.assertEqual([dialog.table.horizontalHeaderItem(c).text() for c in range(dialog.table.columnCount())], source.columns.tolist())
+            self.assertEqual(dialog.table.item(0, 0).text(), '0002')
+            dialog.table.sortItems(0, Qt.SortOrder.AscendingOrder)
+            dialog.accept_row(0)
+            self.assertEqual(dialog.selected_index, 1)
+            self.assertEqual(mapped.iloc[dialog.selected_index]['trial_id'], 'trial1')
+        finally:
+            dialog.close()
+            dialog.deleteLater()
+        update_boutlist_cells_preserve_text(path, 1, {'camera_motion': 1}, field_mapping=mapping)
+        with path.open(encoding='utf-8-sig', newline='') as stream:
+            reader = csv.DictReader(stream)
+            saved = list(reader)
+        self.assertEqual(reader.fieldnames, source.columns.tolist())
+        self.assertEqual(saved[1]['camera_motion_enable'], '1')
+        self.assertEqual(saved[1]['Custom'], '2.3000')
+        self.assertNotIn('camera_motion', saved[1])
+
+    def test_open_boutlist_passes_original_table_to_dialog_and_canonical_row_to_loader(self):
+        path = self.root / 'bouts.csv'
+        path.write_text('num,trial_id,camera_motion_enable,Custom\n0001,trial1,1,1.2300\n', encoding='utf-8-sig')
+        raw_headers = read_boutlist(path, raw_columns=True).columns.tolist()
+        fake = SimpleNamespace(default_boutlist_edit=SimpleNamespace(text=lambda: str(path)),
+            _boutlist_field_mapping=validate_mapping({'camera_motion': 'camera_motion_enable'}),
+            remember_dir=lambda *_args: None, confirm_save_if_dirty=lambda *_args: True,
+            reset_loaded_bout_state=lambda **_kwargs: None, session=SimpleNamespace(),
+            resolve_video_from_boutlist=lambda *_args: None, resolve_csv_from_boutlist=lambda *_args: None)
+        with patch('ui.operations.file.BoutSelectDialog') as factory, patch('ui.operations.file.QMessageBox.critical') as failed:
+            factory.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            factory.return_value.selected_index = 0
+            OperationsFileMixin.open_boutlist_dialog(fake)
+            self.assertEqual(factory.call_args.args[0].columns.tolist(), raw_headers)
+            failed.assert_not_called()
+        self.assertEqual(fake.pending_bout_metadata['camera_motion'], '1')
+        self.assertNotIn('camera_motion_enable', fake.pending_bout_metadata)
+
+    def test_swapped_mapping_does_not_drop_source_or_duplicate_columns(self):
+        source = pd.DataFrame({'capture_frame': ['10'], 'analysis_start_frame': ['20'], 'Custom': ['001']})
+        mapping = validate_mapping({'capture_frame': 'analysis_start_frame', 'analysis_start_frame': 'capture_frame'})
+        result = canonical_columns(source, mapping)
+        self.assertEqual(result.columns.tolist(), ['analysis_start_frame', 'capture_frame', 'Custom'])
+        self.assertEqual(result.iloc[0]['capture_frame'], '20')
+        self.assertEqual(source.iloc[0]['capture_frame'], '10')
+
+    def engine(self):
+        return SimpleNamespace(incoming_boutlist_scale=OperationsMetadataMixin.incoming_boutlist_scale)
+
+    def resolve(self, annotation, bout, answer=QMessageBox.StandardButton.Yes):
+        with patch('ui.operations.metadata.QMessageBox.question', return_value=answer) as question:
+            result = OperationsMetadataMixin.resolve_metadata_conflicts(self.engine(), annotation, bout)
+        return result, question
+
+    def test_precision_only_differences_do_not_prompt_or_reduce_saved_precision(self):
+        result, question = self.resolve({'scale_px_per_cm': 23.2643016312, 'nest_x_px': 814},
+                                        {'scale_px_per_cm': '23.264302', 'nest_x_px': '814.0'})
+        question.assert_not_called()
+        self.assertEqual(result['scale_px_per_cm'], 23.2643016312)
+        self.assertTrue(boutlist_values_equal('trk_fps', '29.97000001', 29.97))
+        self.assertFalse(boutlist_values_equal('trk_fps', 29.97, 30))
+        self.assertFalse(boutlist_values_equal('capture_frame', 10000000, 10000001))
+        self.assertFalse(boutlist_values_equal('victim_id_at_capture', 10000000, 10000001))
+        self.assertFalse(boutlist_values_equal('trial_id', '001', '1'))
+        self.assertTrue(boutlist_values_equal('camera_motion', True, '1'))
+
+    def test_json_comparison_ignores_key_order_and_numeric_noise(self):
+        self.assertTrue(boutlist_values_equal('camera_anchor_keyframes', {'enabled': True, 'points': [[0, 23.2643016312]]},
+                                              '{"points":[[0.0,23.264302]],"enabled":true}'))
+        self.assertFalse(boutlist_values_equal('scale_calibration', {'matrix': [[1e-9]]}, {'matrix': [[2e-9]]}))
+        self.assertFalse(boutlist_values_equal('info_events', [{'start': 10000000}], [{'start': 10000001}]))
+        self.assertFalse(boutlist_values_equal('info_events', [{'start': 10000000}], [{'start': 10000001.0}]))
+        self.assertTrue(boutlist_values_equal('info_events', [{'start': 10000000}], [{'start': 10000000.0}]))
+
+    def test_bare_scalar_cannot_replace_complete_scale_or_trigger_its_conflict(self):
+        model = spatial_scale()
+        result, question = self.resolve({'scale_calibration': model, 'scale_px_per_cm': 15.0}, {'scale_px_per_cm': 99.0})
+        question.assert_not_called()
+        self.assertEqual(result['scale_calibration'], model)
+        self.assertEqual(result['scale_px_per_cm'], calibration_mean_scale(normalize_calibration(model)))
+        # Even accepting an unrelated conflict cannot replace the scale model.
+        result, question = self.resolve({'scale_calibration': model, 'capture_frame': 1},
+                                        {'scale_px_per_cm': 99.0, 'capture_frame': 2})
+        question.assert_called_once()
+        self.assertEqual(result['capture_frame'], 2)
+        self.assertEqual(result['scale_calibration'], model)
+        self.assertNotIn('scale_px_per_cm', question.call_args.args[2])
+
+    def test_complete_bout_scale_is_compared_and_can_be_chosen_or_kept(self):
+        original = spatial_scale()
+        incoming = spatial_scale(0.08)
+        result, question = self.resolve({'scale_calibration': original, 'scale_px_per_cm': 15},
+                                        {'scale_calibration': incoming, 'scale_px_per_cm': 999})
+        question.assert_called_once()
+        self.assertEqual(result['scale_calibration']['matrix_px_to_cm'], incoming['matrix_px_to_cm'])
+        self.assertEqual(result['scale_px_per_cm'], 15)
+        result, question = self.resolve({'scale_calibration': original, 'scale_px_per_cm': 15},
+                                        {'scale_calibration': incoming, 'scale_px_per_cm': 999}, QMessageBox.StandardButton.No)
+        self.assertEqual(result['scale_calibration'], original)
+        self.assertEqual(result['scale_px_per_cm'], 15)
+
+    def test_scalar_scale_updates_as_one_pair_and_no_keeps_both(self):
+        result, question = self.resolve({'scale_calibration': 20.0, 'scale_px_per_cm': 20.0}, {'scale_px_per_cm': 25.0})
+        self.assertEqual((result['scale_calibration'], result['scale_px_per_cm']), (25.0, 25.0))
+        result, _ = self.resolve({'scale_calibration': 20.0, 'scale_px_per_cm': 20.0}, {'scale_px_per_cm': 25.0}, QMessageBox.StandardButton.No)
+        self.assertEqual((result['scale_calibration'], result['scale_px_per_cm']), (20.0, 20.0))
+
+    def sync_engine(self, source, calibration):
+        session = V5AnnotationSession()
+        session.base_df = rows()
+        session.original_columns = list(session.base_df)
+        session.base_scale_calibration = normalize_calibration(calibration)
+        session.base_scale_px_per_cm = calibration_mean_scale(session.base_scale_calibration)
+        session.info_points = {'review_notes': 'keep notes', 'verified_capture_pair': True}
+        session.rebuild()
+        fake = SimpleNamespace(session=session, configured_boutlist_path=lambda: self.root / 'bouts.csv',
+            read_mapped_boutlist=lambda path: pd.DataFrame([source]), locate_or_choose_current_boutlist_row=lambda table: 0,
+            incoming_boutlist_scale=OperationsMetadataMixin.incoming_boutlist_scale,
+            prepare_for_annotation_edit=lambda: True, begin_processing=lambda: None, end_processing=lambda: None,
+            manual_metadata={}, after_model_changed=lambda *_args: None, update_point_buttons=lambda: None,
+            statusBar=lambda: SimpleNamespace(showMessage=lambda *_args: None),
+            apply_loaded_camera_enable_state=Mock(), _boutlist_field_mapping=validate_mapping({}),
+            compact_scale_calibration=lambda: calibration_to_json_value(session.scale_calibration),
+            compact_session_metadata=lambda: {}, compact_session_events=lambda: [])
+        fake.current_point_boutlist_fields = lambda: OperationsFileMixin.current_point_boutlist_fields(fake)
+        return fake
+
+    def test_sync_ignores_bare_scale_and_absent_disabled_fields(self):
+        fake = self.sync_engine({'scale_px_per_cm': 99, 'capture_frame': 2}, spatial_scale())
+        original = calibration_to_json_value(fake.session.scale_calibration)
+        with patch('ui.operations.metadata.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes), \
+             patch('ui.operations.metadata.QMessageBox.critical') as failed:
+            OperationsMetadataMixin.sync_points_from_boutlist(fake)
+        failed.assert_not_called()
+        self.assertEqual(calibration_to_json_value(fake.session.scale_calibration), original)
+        self.assertEqual([c.op for c in fake.session.commands], ['set_capture'])
+        self.assertEqual(fake.session.working_info_points['review_notes'], 'keep notes')
+        self.assertTrue(fake.session.working_info_points['verified_capture_pair'])
+        fake.apply_loaded_camera_enable_state.assert_not_called()
+
+    def test_sync_scalar_precision_alone_does_not_prompt_or_add_commands(self):
+        fake = self.sync_engine({'scale_px_per_cm': 23.264302}, 23.2643016312)
+        with patch('ui.operations.metadata.QMessageBox.question') as question:
+            OperationsMetadataMixin.sync_points_from_boutlist(fake)
+        question.assert_not_called()
+        self.assertEqual(fake.session.commands, [])
+        self.assertEqual(fake.session.scale_px_per_cm, 23.2643016312)
+
+    def test_sync_boolean_decimal_spelling_does_not_change_state(self):
+        fake = self.sync_engine({'verified_capture_pair': '1.0'}, 20.0)
+        with patch('ui.operations.metadata.QMessageBox.question') as question:
+            OperationsMetadataMixin.sync_points_from_boutlist(fake)
+        question.assert_not_called()
+        self.assertTrue(fake.session.working_info_points['verified_capture_pair'])
+        self.assertEqual(fake.session.commands, [])
+
+    def test_empty_sqlite_uses_its_own_metadata_in_conflict_check(self):
+        path = self.root / 'empty.sqlite'
+        model = spatial_scale()
+        with ResultStore(path) as store:
+            store.save(rows().iloc[:0], metadata_values={'scale_calibration': model, 'info_points': {'capture_frame': 2}})
+        session = V5AnnotationSession()
+        session.load_csv(path)
+        fake = SimpleNamespace(session=session, essential_metadata_from_mapping=OperationsMetadataMixin.essential_metadata_from_mapping)
+        result = OperationsMetadataMixin.infer_unique_metadata_from_loaded_csv(fake)
+        self.assertEqual(result['scale_calibration'], model)
+        self.assertEqual(result['capture_frame'], 2)
+
+    def test_window_load_keeps_complete_sqlite_scale_against_bare_boutlist_scale(self):
+        path = self.root / 'trial1.sqlite'
+        model = spatial_scale()
+        with ResultStore(path) as store:
+            store.save(rows(), metadata_values={'scale_calibration': model, 'scale_px_per_cm': 15})
+        with window_support.SettingsRoundtripTests.window(self, self.root / 'settings.ini') as window:
+            with patch('ui.operations.metadata.QMessageBox.question') as question, \
+                 patch('ui.operations.file.QMessageBox.critical') as failed, \
+                 patch.object(window, 'schedule_overlay_snapshot_rebuild'), patch.object(window, 'show_frame'):
+                window.load_csv(path, metadata_override={'scale_px_per_cm': '99.000000'}, auto_open_video=False)
+            failed.assert_not_called()
+            question.assert_not_called()
+            self.assertEqual(window.session.scale_calibration['matrix_px_to_cm'], model['matrix_px_to_cm'])
+            self.assertEqual(window.session.scale_px_per_cm, 15)
+
+    def test_window_load_compares_complete_boutlist_scale_when_opened_directly(self):
+        path = self.root / 'trial1.sqlite'
+        original, incoming = spatial_scale(), spatial_scale(0.08)
+        with ResultStore(path) as store:
+            store.save(rows(), metadata_values={'scale_calibration': original, 'scale_px_per_cm': 15})
+        bout = self.root / 'bouts.csv'
+        with bout.open('w', encoding='utf-8-sig', newline='') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(['trial_id', 'detection_file', 'scale_calibration', 'scale_px_per_cm'])
+            writer.writerow(['trial1', path.name, json.dumps(incoming), '999'])
+        with window_support.SettingsRoundtripTests.window(self, self.root / 'settings.ini') as window:
+            window.default_boutlist_edit.setText(str(bout))
+            window._boutlist_field_mapping['scale_calibration'] = 'scale_calibration'
+            with patch('ui.operations.metadata.QMessageBox.question', return_value=QMessageBox.StandardButton.No) as question, \
+                 patch('ui.operations.file.QMessageBox.critical') as failed, \
+                 patch.object(window, 'schedule_overlay_snapshot_rebuild'), patch.object(window, 'show_frame'):
+                window.load_csv(path, auto_open_video=False)
+            failed.assert_not_called()
+            question.assert_called_once()
+            self.assertEqual(window.session.scale_calibration['matrix_px_to_cm'], original['matrix_px_to_cm'])
+            self.assertEqual(window.session.scale_px_per_cm, 15)
+
+    def test_precision_only_sync_to_boutlist_does_not_write_user_csv(self):
+        path = self.root / 'bouts.csv'
+        path.write_text('trial_id,scale_px_per_cm\ntrial1,23.2643016312\n', encoding='utf-8-sig')
+        with window_support.SettingsRoundtripTests.window(self, self.root / 'settings.ini') as window:
+            window.default_boutlist_edit.setText(str(path))
+            window.locate_or_choose_current_boutlist_row = lambda table: 0
+            with patch('ui.operations.file.QMessageBox.question') as question, \
+                 patch('ui.operations.file.update_boutlist_cells_preserve_text') as write:
+                window.prompt_update_boutlist_fields({'scale_px_per_cm': 23.264302}, reason='test')
+            question.assert_not_called()
+            write.assert_not_called()

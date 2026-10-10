@@ -35,7 +35,7 @@ class DisplayBoutlistTests(unittest.TestCase):
             self.assertEqual(w.default_boutlist_edit.parentWidget().title(),'Boutlist fields')
             self.assertEqual(w.auto_open_video_check.parentWidget().title(),'Boutlist fields')
             self.assertNotIsInstance(w.save_display_settings_btn.parentWidget(),QGroupBox)
-            self.assertEqual(w.boutlist_field_edits['bout_id'].text(),'')
+            self.assertEqual(w.boutlist_field_edits['bout_id'].text(), str(w.settings.value('boutlist_fields/bout_id', DEFAULT_MAPPING['bout_id'])))
 
     def test_json_columns_roundtrip_and_disable(self):
         payloads={'scale_calibration':{'type':'uniform','px_per_cm':20}, 'info_points':{'capture_frame':12},

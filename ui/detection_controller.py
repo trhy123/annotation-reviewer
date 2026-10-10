@@ -5,6 +5,7 @@ from ui.help_text import help_message, set_help
 import copy
 import json
 import sqlite3
+import tempfile
 from detection.detection_artifacts import create_run_directory
 from pathlib import Path
 
@@ -17,6 +18,12 @@ from PySide6.QtWidgets import (
 
 
 MODES = (("Raw only", "raw-only"), ("Raw + Postprocess", "raw-postprocess"), ("Replay", "replay"))
+
+
+def temporary_worker_file(text, suffix):
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='annotation-reviewer-', suffix=suffix, delete=False) as file:
+        file.write(text)
+        return Path(file.name)
 from detection.detection_config import default_preset
 MAIN_PARAMETERS = ("MAIN_DET_CONF_THRESHOLD", "LOW_DET_CONF_THRESHOLD", "LOW_CONF_MAX_SECONDS", "MAX_LOST_SECONDS", "RETRIEVAL_WINDOW_SECONDS", "DORMANT_STATIC_SECONDS",
                    "MAX_INTERP_SECONDS", "MAX_DROP_INTERP_SECONDS", "STATIC_RELINK_DIST_FACTOR",
@@ -360,12 +367,11 @@ class DetectionUIController(QObject):
                 metadata = cache_metadata(cache)
                 video = Path(metadata["video_path"])
             config = self.effective_config()
-            # Each run owns a fresh directory, including its effective config. Reviewed CSVs cannot be overwritten.
+            # Each run owns a fresh result; effective settings are stored inside it.
             output = Path(output)
             output.mkdir(parents=True, exist_ok=True)
             run_dir = create_run_directory(output, video)
-            config_path = run_dir / (run_dir.name + ".postprocess.json")
-            config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+            config_path = temporary_worker_file(json.dumps(config, ensure_ascii=False), '.json')
             args = ["--mode", mode, "--run-name", run_dir.name, "--preset", config["preset"], "--postprocess-config", str(config_path)]
             if mode == "replay":
                 args += ["--raw-cache", str(cache)]
@@ -397,10 +403,8 @@ class DetectionUIController(QObject):
             output = Path(self.main.detect_output_edit.text().strip() or "detection_results")
             output.mkdir(parents=True, exist_ok=True)
             run_dir = create_run_directory(output, video)
-            config_path = run_dir / (run_dir.name + ".postprocess.json")
-            config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
-            control = run_dir / "replay.ctl"
-            control.write_text("run", encoding="utf-8")
+            config_path = temporary_worker_file(json.dumps(config, ensure_ascii=False), '.json')
+            control = temporary_worker_file('run', '.ctl')
             program, prefix = self.main.detection_worker_command()
             proc = QProcess(self)
             proc.setProgram(program)
@@ -412,6 +416,7 @@ class DetectionUIController(QObject):
                 args += ["--preview-end", str(endpoint)]
             proc.setArguments(args)
             proc.setProperty("control_file", str(control))
+            proc.setProperty("config_file", str(config_path))
             proc.setProperty("stdout_buffer", "")
             proc.setProperty("worker_backend", "source" if prefix else "compiled")
             proc.setProperty("video_path", str(video))
@@ -480,6 +485,8 @@ class DetectionUIController(QObject):
             self.set_status(f"Replay stopped or failed ({proc.property('worker_backend')}, exit {code}). {self.detail}")
         control = Path(proc.property("control_file"))
         control.unlink(missing_ok=True)
+        config = proc.property('config_file')
+        if config: Path(config).unlink(missing_ok=True)
         if self.dialog:
             self.dialog.refresh_state()
         proc.deleteLater()
@@ -539,7 +546,7 @@ class DetectionUIController(QObject):
             self.result_path = None
             self.load_btn.setEnabled(False)
         if event in {"partial", "paused", "done", "stopped"}:
-            csv_path = payload.get("csv") or payload.get("partial_csv")
+            csv_path = payload.get("result") or payload.get("partial_result") or payload.get("csv") or payload.get("partial_csv")
             if csv_path:
                 self.result_path = Path(csv_path)
                 self.result_video = proc.property("video_path")
@@ -597,7 +604,7 @@ class DetectionUIController(QObject):
         if not self.result_path.is_file():
             QMessageBox.warning(self.main, "Result missing", str(self.result_path))
             return
-        if confirm and QMessageBox.question(self.main, "Load detection result", f"Replace the currently displayed annotations with:\n{self.result_path}\n\nExisting saved CSV files will remain unchanged.",
+        if confirm and QMessageBox.question(self.main, "Load detection result", f"Replace the currently displayed annotations with:\n{self.result_path}\n\nExisting saved result files will remain unchanged.",
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return

@@ -30,7 +30,7 @@ from typing import Iterable
 import json
 import math
 import pandas as pd
-from app.config import boutlist_field_text, boutlist_text_value
+from app.config import boutlist_field_text, boutlist_text_value, boutlist_values_equal
 from app.constants import INFO_EVENTS_COLUMN, INFO_EVENT_COLORS, INFO_EVENT_TYPES, OBSOLETE_REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_KEYS, SCALE_CALIBRATION_COLUMN
 
 
@@ -78,7 +78,11 @@ class OperationsMetadataMixin:
         def bool_field(name: str) -> bool:
             value = row.get(name)
             if isinstance(value, str):
-                return value.strip().lower() in {"1", "true", "yes", "on"}
+                text = value.strip().lower()
+                if text in {"true", "yes", "on"}:
+                    return True
+                if text in {"false", "no", "off"}:
+                    return False
             return bool(safe_int(value, 0) or 0)
 
         def scale_calibration_field() -> Any:
@@ -114,10 +118,16 @@ class OperationsMetadataMixin:
             "camera_motion": int(bool_field("camera_motion")),
         }
         current = self.current_point_boutlist_fields()
+        incoming = {key: value for key, value in incoming.items() if key in row.index}
+        scale_values = self.incoming_boutlist_scale(getattr(self.session, 'scale_calibration', None), incoming)
+        incoming.pop('scale_calibration', None)
+        incoming.pop('scale_px_per_cm', None)
+        incoming.update(scale_values)
+        changes = {key: value for key, value in incoming.items()
+                   if not boutlist_values_equal(key, current.get(key), value)}
         lines = [
             f"{key}: {boutlist_text_value(current.get(key)) or '-'} -> {boutlist_text_value(value) or '-'}"
-            for key, value in incoming.items()
-            if boutlist_text_value(current.get(key)) != boutlist_text_value(value)
+            for key, value in changes.items()
         ]
         if not lines:
             self.statusBar().showMessage("Points information already matches the boutlist.", 4000)
@@ -134,30 +144,35 @@ class OperationsMetadataMixin:
 
         try:
             self.begin_processing()
-            self.session.add_command(
-                EditCommand(
-                    "set_window",
-                    {
-                        "start_frame": incoming["analysis_start_frame"],
-                        "end_frame": incoming["analysis_end_frame"],
-                    },
-                    note="Sync Points from boutlist",
+            if {'analysis_start_frame', 'analysis_end_frame'} & changes.keys():
+                self.session.add_command(
+                    EditCommand(
+                        "set_window",
+                        {
+                            "start_frame": incoming.get("analysis_start_frame", current.get("analysis_start_frame")),
+                            "end_frame": incoming.get("analysis_end_frame", current.get("analysis_end_frame")),
+                        },
+                        note="Sync Points from boutlist",
+                    )
                 )
-            )
-            self.session.add_command(EditCommand("set_capture", {"capture_frame": incoming["capture_frame"]}, note="Sync Points from boutlist"))
-            self.session.add_command(
-                EditCommand(
-                    "set_hive",
-                    {"x": incoming["nest_x_px"], "y": incoming["nest_y_px"]},
-                    note="Sync Points from boutlist",
+            if 'capture_frame' in changes:
+                self.session.add_command(EditCommand("set_capture", {"capture_frame": incoming["capture_frame"]}, note="Sync Points from boutlist"))
+                self.manual_metadata["capture_frame"] = incoming["capture_frame"]
+            if {'nest_x_px', 'nest_y_px'} & changes.keys():
+                self.session.add_command(
+                    EditCommand(
+                        "set_hive",
+                        {"x": incoming.get("nest_x_px", current.get("nest_x_px")),
+                         "y": incoming.get("nest_y_px", current.get("nest_y_px"))},
+                        note="Sync Points from boutlist",
+                    )
                 )
-            )
             incoming_calibration = normalize_calibration(
                 incoming.get("scale_calibration"),
                 incoming.get("scale_px_per_cm"),
             )
             incoming_scale = calibration_mean_scale(incoming_calibration, incoming.get("scale_px_per_cm"))
-            if math.isfinite(incoming_scale) and incoming_scale > 0:
+            if 'scale_calibration' in changes and math.isfinite(incoming_scale) and incoming_scale > 0:
                 self.session.add_command(
                     EditCommand(
                         "set_scale_calibration",
@@ -171,27 +186,29 @@ class OperationsMetadataMixin:
                     )
                 )
             info_values = {
-                key: incoming.get(key)
-                for key in (
+                key: value
+                for key, value in changes.items()
+                if key in (
                     "victim_id_at_capture", "captor_id_at_capture",
                     "left_censored", "verified_capture_pair",
                     "verified_exposed_bees", "verified_other_hornets",
                     "review_notes",
                 )
             }
-            self.session.add_command(
-                EditCommand(
-                    "set_info_points",
-                    {"values": info_values},
-                    note="Sync Points from boutlist",
+            if info_values:
+                self.session.add_command(
+                    EditCommand(
+                        "set_info_points",
+                        {"values": info_values},
+                        note="Sync Points from boutlist",
+                    )
                 )
-            )
-            self.apply_loaded_camera_enable_state(
-                bool(incoming["camera_motion"]),
-                record_change=True,
-                reason="Camera compensation enabled state synced from boutlist",
-            )
-            self.manual_metadata["capture_frame"] = incoming["capture_frame"]
+            if 'camera_motion' in changes:
+                self.apply_loaded_camera_enable_state(
+                    bool(incoming["camera_motion"]),
+                    record_change=True,
+                    reason="Camera compensation enabled state synced from boutlist",
+                )
             self.after_model_changed("Synced Points information from boutlist")
             self.update_point_buttons()
         except Exception as exc:
@@ -296,12 +313,12 @@ class OperationsMetadataMixin:
         if not math.isfinite(float(incoming["trk_fps"])):
             incoming["trk_fps"] = 0.0
         current = self.current_manual_boutlist_fields()
+        incoming = {key: value for key, value in incoming.items() if key in row.index}
         lines = [
             f"{key}: {boutlist_text_value(current.get(key)) or '-'} -> "
             f"{boutlist_text_value(value) or '-'}"
             for key, value in incoming.items()
-            if boutlist_text_value(current.get(key))
-            != boutlist_text_value(value)
+            if not boutlist_values_equal(key, current.get(key), value)
         ]
         if not lines:
             self.statusBar().showMessage(
@@ -317,6 +334,7 @@ class OperationsMetadataMixin:
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
+        incoming = {**current, **incoming}
         self.set_manual_metadata_controls(incoming)
         self.set_manual_alignment_controls(
             ManualAlignment(
@@ -387,8 +405,9 @@ class OperationsMetadataMixin:
 
     def infer_unique_metadata_from_loaded_csv(self) -> dict[str, Any]:
         df = self.session.working_df
+        stored = self.essential_metadata_from_mapping(getattr(self.session, 'annotation_metadata', {}))
         if df is None or df.empty:
-            return {}
+            return stored
         compact: dict[str, Any] = {}
         if REVIEWER_METADATA_COLUMN in df.columns:
             for raw_value in df[REVIEWER_METADATA_COLUMN].dropna().tolist():
@@ -467,7 +486,7 @@ class OperationsMetadataMixin:
                     compact['camera_anchor_keyframes'] = payload
                     break
         if compact:
-            return compact
+            return {**stored, **compact}
         candidates = {
             "analysis_start_frame": ["analysis_start_frame", "start_frame"],
             "analysis_end_frame": ["analysis_end_frame", "end_frame"],
@@ -493,7 +512,7 @@ class OperationsMetadataMixin:
                     value = unique[0]
                     out[key] = int(round(value)) if math.isclose(value, round(value), abs_tol=1e-9) else float(value)
                     break
-        return out
+        return {**stored, **out}
 
     @staticmethod
     def essential_metadata_from_mapping(metadata: dict[str, Any] | None) -> dict[str, Any]:
@@ -668,32 +687,63 @@ class OperationsMetadataMixin:
         self.session.original_columns.append(INFO_EVENTS_COLUMN)
         self.session.original_columns.append(SCALE_CALIBRATION_COLUMN)
 
+    @staticmethod
+    def incoming_boutlist_scale(current_calibration: Any, values: dict[str, Any]) -> dict[str, Any]:
+        """A representative scalar cannot replace calibration evidence or a spatial model."""
+        calibration = normalize_calibration(values.get('scale_calibration'))
+        if calibration is None:
+            calibration = normalize_calibration(values.get('scale_calibration'), values.get('scale_px_per_cm'))
+        if isinstance(current_calibration, dict) and not isinstance(calibration, dict):
+            return {}
+        scale = calibration_mean_scale(calibration)
+        if not math.isfinite(scale) or scale <= 0:
+            return {}
+        return {'scale_calibration': calibration_to_json_value(calibration), 'scale_px_per_cm': scale}
+
     def resolve_metadata_conflicts(self, csv_meta: dict[str, Any], override: dict[str, Any] | None) -> dict[str, Any]:
         resolved = dict(csv_meta)
         if not override:
             return resolved
         override_clean = {str(k): v for k, v in override.items() if v is not None}
+        current_calibration = normalize_calibration(csv_meta.get('scale_calibration'), csv_meta.get('scale_px_per_cm'))
+        scale_values = self.incoming_boutlist_scale(current_calibration, override_clean)
+        for key in ('scale_calibration', 'scale_px_per_cm'):
+            override_clean.pop(key, None)
+        override_clean.update(scale_values)
+        comparison = dict(csv_meta)
+        if current_calibration is not None:
+            comparison['scale_calibration'] = calibration_to_json_value(current_calibration)
         conflicts = []
-        for key, value in override_clean.items():
-            if key not in csv_meta:
+        for key, value in list(override_clean.items()):
+            if key == 'scale_px_per_cm' or key not in comparison:
                 continue
-            a = boutlist_field_text(key, csv_meta.get(key))
+            a = boutlist_field_text(key, comparison.get(key))
             b = boutlist_field_text(key, value)
-            if a and b and a != b:
+            if boutlist_values_equal(key, comparison.get(key), value):
+                # Keep the annotation's original precision when values agree.
+                override_clean.pop(key, None)
+                if key == 'scale_calibration':
+                    override_clean.pop('scale_px_per_cm', None)
+            elif a and b:
                 conflicts.append((key, a, b))
         if conflicts:
-            lines = "\n".join(f"{key}: CSV={csv_value}, boutlist={bout_value}" for key, csv_value, bout_value in conflicts)
+            lines = "\n".join(f"{key}: Annotation={csv_value}, boutlist={bout_value}" for key, csv_value, bout_value in conflicts)
             answer = QMessageBox.question(
                 self,
                 "Metadata conflict",
-                f"CSV metadata and boutlist metadata differ.\n\n{lines}\n\nUse boutlist values? Choose No to keep CSV values.",
+                f"Annotation metadata and boutlist metadata differ.\n\n{lines}\n\nUse boutlist values? Choose No to keep annotation values.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
+                QMessageBox.StandardButton.No,
             )
             if answer == QMessageBox.StandardButton.No:
                 for key, _csv_value, _bout_value in conflicts:
                     override_clean.pop(key, None)
+                    if key == 'scale_calibration':
+                        override_clean.pop('scale_px_per_cm', None)
         resolved.update(override_clean)
+        calibration = normalize_calibration(resolved.get('scale_calibration'), resolved.get('scale_px_per_cm'))
+        if isinstance(calibration, dict):
+            resolved['scale_px_per_cm'] = calibration_mean_scale(calibration)
         return resolved
 
     def update_point_buttons(self) -> None:
@@ -1068,7 +1118,7 @@ class OperationsMetadataMixin:
             check.setChecked(bool(current.get(key, False)))
             checks[key] = check
             layout.addWidget(check)
-        target_only = QCheckBox("Export only the target segment (Start–End, inclusive)")
+        target_only = QCheckBox("Save as: export only the target segment (Start–End, inclusive)")
         target_only.setObjectName("csv_export_target_only")
         target_only.setChecked(str(self.settings.value("save_csv/target_only", "false")).lower() in {"true", "1"})
         set_help(target_only, help_message('operations.metadata.target_only'))

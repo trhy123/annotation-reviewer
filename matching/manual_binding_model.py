@@ -2234,6 +2234,11 @@ class ManualBindingModel:
                 class_name = "hornet" if "hornet" in identity_hint else "bee"
             if source is not None:
                 row = source.to_dict()
+                if _safe_int(source.get("raw_det_index"), -1) >= 0:
+                    row["raw_frame"] = _safe_int(source.get("raw_frame"),
+                                                  _safe_int(source.get("frame"), frame))
+                else:
+                    row.pop("raw_frame", None)
                 x, y = self._choose_position(source, candidate, position_source)
                 row["x"] = x
                 row["y"] = y

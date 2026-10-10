@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from detection.raw_detection_cache import _connect_read, _metadata
+from core.annotation_store import is_result_database, load_annotations, metadata as project_metadata
 
 
 def sha256(path):
@@ -29,7 +30,7 @@ def sha256(path):
 
 
 def screen(csv_path, raw, last, fps):
-    result = pd.read_csv(csv_path)
+    result = load_annotations(csv_path)[0] if is_result_database(csv_path) else pd.read_csv(csv_path)
     outside = int((result.frame > last).sum())
     result = result[result.frame.between(1, last)].copy()
     observed = result[result.detected.eq(1)].sort_values(['track_id', 'frame']).copy()
@@ -152,13 +153,18 @@ def audit(boutlist, output):
             target = Path(video)
             # Reviewed CSVs may have been saved elsewhere and have no sidecar.
             # Baseline must use the raw cache's original generated companion.
-            cache_root = target.parent.parent / 'csv'
-            candidates = list(cache_root.rglob(target.stem + '_*.raw.sqlite'))
-            if len(candidates) != 1:
-                raise ValueError(f'Expected one original raw cache, found {len(candidates)}')
-            raw_path = candidates[0]
-            csv_path = raw_path.with_name(raw_path.name.removesuffix('.raw.sqlite')+'.csv')
-            sidecar = json.loads(csv_path.with_suffix('.metadata.json').read_text(encoding='utf-8-sig'))
+            if is_result_database(reviewed_path) and project_metadata(reviewed_path).get('raw_storage') == 'embedded':
+                raw_path = csv_path = reviewed_path
+                sidecar = project_metadata(reviewed_path)
+            else:
+                cache_root = target.parent.parent / 'csv'
+                candidates = list(cache_root.rglob(target.stem + '_*.raw.sqlite'))
+                if len(candidates) != 1:
+                    raise ValueError(f'Expected one original raw cache, found {len(candidates)}')
+                raw_path = candidates[0]
+                csv_path = raw_path.with_name(raw_path.name.removesuffix('.raw.sqlite')+'.sqlite')
+                if not csv_path.is_file(): csv_path = csv_path.with_suffix('.csv')
+                sidecar = project_metadata(csv_path) if is_result_database(csv_path) else json.loads(csv_path.with_suffix('.metadata.json').read_text(encoding='utf-8-sig'))
             with contextlib.closing(_connect_read(raw_path)) as db:
                 metadata = _metadata(db)
                 integrity = db.execute('PRAGMA quick_check').fetchone()[0]

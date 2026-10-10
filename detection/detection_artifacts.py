@@ -42,14 +42,18 @@ def create_run_directory(output, video):
 
 def final_result_csvs(folder, *, nested=False):
     folder = Path(folder)
-    candidates = list(folder.glob("*.csv"))
+    candidates = [p for pattern in ("*.csv", "*.sqlite", "*.sqlite3", "*.db") for p in folder.glob(pattern)]
     if nested:
-        candidates.extend(folder.glob("*/*.csv"))
+        candidates.extend(p for pattern in ("*/*.csv", "*/*.sqlite", "*/*.sqlite3", "*/*.db") for p in folder.glob(pattern))
     results = []
     for path in candidates:
         name = path.name.lower()
         if not path.is_file() or any(marker in name for marker in (".partial.", ".tmp.", "_partial_detection")):
             continue
+        if path.suffix.lower() != '.csv':
+            from core.annotation_store import is_result_database, metadata
+            if not is_result_database(path) or metadata(path).get('state') != 'complete' or metadata(path).get('has_reviewed') is False:
+                continue
         sidecar = path.with_suffix(".metadata.json")
         if sidecar.is_file():
             try:
@@ -68,7 +72,11 @@ def matching_results(video, folders):
     for folder in folders:
         for path in final_result_csvs(folder, nested=True):
             sidecar = path.with_suffix(".metadata.json")
-            if sidecar.is_file():
+            if path.suffix.lower() != '.csv':
+                from core.annotation_store import metadata
+                recorded = metadata(path).get('video', '')
+                matches = bool(recorded) and Path(recorded).name.casefold() == video.name.casefold()
+            elif sidecar.is_file():
                 try:
                     recorded = json.loads(sidecar.read_text(encoding="utf-8")).get("video", "")
                 except (OSError, ValueError):

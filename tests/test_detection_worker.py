@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import pandas as pd
+from core.annotation_store import load_annotations, metadata as result_metadata
 import hashlib
 import json
 import os
@@ -124,7 +126,8 @@ class DetectionWorkerTests(unittest.TestCase):
         module = types.ModuleType("detection.detection_engine")
         module.BeeBehaviorAnalyzer = FakeAnalyzer
         module.CSV_COLUMN_ORDER = COLUMNS
-        module._save_sorted_csv = self.save_csv
+        self.save_csv = Mock(side_effect=lambda rows, include_diagnostics=False: pd.DataFrame(rows, columns=COLUMNS))
+        module._csv_dataframe = self.save_csv
         for patcher in (
             patch.dict(sys.modules, {"detection.detection_engine": module, "detection.detection_engine": module}),
             patch.dict(os.environ),
@@ -148,48 +151,45 @@ class DetectionWorkerTests(unittest.TestCase):
         return next(event for event in reversed(self.events) if event["event"] == name)
 
     def csv_rows(self, path):
-        with Path(path).open(encoding="utf-8-sig", newline="") as stream:
-            reader = csv.DictReader(stream)
-            self.assertEqual(reader.fieldnames, COLUMNS)
-            return list(reader)
+        data,_ = load_annotations(path)
+        return [{col: '' if pd.isna(row[col]) else str(int(row[col])) if col != 'class' else str(row[col])
+                 for col in COLUMNS} for row in data.to_dict('records')]
 
     def metadata(self):
-        return json.loads(Path(self.event("started")["metadata"]).read_text(encoding="utf-8"))
+        path = Path(self.event("started")["metadata"])
+        return result_metadata(path)
 
     def test_named_run_artifacts_match_enclosing_directory(self):
         self.args.output_dir = self.root / "source_detections_20260926_160000"
         self.args.run_name = self.args.output_dir.name
         result = self.run_worker()
-        self.assertEqual(result, self.args.output_dir / (self.args.run_name + ".csv"))
-        for suffix in (".raw.sqlite", ".metadata.json", ".partial.csv"):
-            self.assertTrue((self.args.output_dir / (self.args.run_name + suffix)).is_file())
+        self.assertEqual(result, self.args.output_dir / (self.args.run_name + ".sqlite"))
+        self.assertEqual(list(self.args.output_dir.glob('*.sqlite')), [result])
+        self.assertEqual(Path(self.event('done')['raw_cache']),result)
 
-    def test_final_csv_uses_postpass_rows_and_is_atomic(self):
+    def test_final_result_reconciles_postpasses_in_same_database(self):
         original = self.save_csv.side_effect
-
-        def inspect_publish(rows, target):
+        def inspect(rows, include_diagnostics=False):
             self.assertEqual(rows, self.final_rows)
-            self.assertTrue(list(self.args.output_dir.glob("*.partial.csv")))
-            official = [p for p in self.args.output_dir.glob("*.csv")
-                        if not p.name.endswith((".partial.csv", ".final.tmp.csv"))]
-            self.assertEqual(official, [])
-            original(rows, target)
-
-        self.save_csv.side_effect = inspect_publish
+            path = self.event('started')['result']
+            provisional = self.csv_rows(path)
+            self.assertEqual([r['track_id'] for r in provisional], ['17','99','99'])
+            self.assertEqual(self.metadata()['state'], 'running')
+            return original(rows, include_diagnostics)
+        self.save_csv.side_effect = inspect
         result = self.run_worker()
-        done = self.event("done")
-        self.assertEqual(result, Path(done["csv"]))
-        rows = self.csv_rows(result)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0], {"frame": "1", "track_id": "7", "class": "hornet", "detected": "1",
-                                  "is_first_frame": "1", "is_last_frame": "1"})
-        partial = self.csv_rows(done["partial_csv"])
-        self.assertEqual([row["track_id"] for row in partial], ["17", "99", "99"])
-        self.assertEqual(done["rows"], 1)
-        self.assertEqual(done["raw_state"], "complete")
+        done = self.event('done')
+        self.assertEqual(result, Path(done['result']))
+        result_rows = self.csv_rows(result)
+        self.assertEqual(len(result_rows), 1)
+        self.assertEqual(result_rows[0]['track_id'], '7')
+        self.assertEqual(result_rows[0]['class'], 'hornet')
+        self.assertEqual(self.metadata()['state'], 'complete')
+        self.assertEqual(done['partial_result'], '')
+        self.assertEqual(done['raw_state'], 'complete')
         self.assertTrue(self.instances[0].closed)
-        self.assertEqual(self.constructor_kwargs["postprocess_config"], load_config())
-        self.assertFalse(list(self.args.output_dir.glob("*.tmp*")))
+        self.assertFalse(list(self.args.output_dir.glob('*.csv')))
+        self.assertFalse(list(self.args.output_dir.glob('*.metadata.json')))
 
     def test_throttled_progress_keeps_all_preview_frames_and_reports_rate(self):
         self.args.progress_interval = 1e12
@@ -210,7 +210,7 @@ class DetectionWorkerTests(unittest.TestCase):
         self.empty_final = True
         result = self.run_worker()
         self.assertEqual(self.csv_rows(result), [])
-        self.assertEqual(len(self.csv_rows(self.event("done")["partial_csv"])), 3)
+        self.assertEqual(self.event("done")["partial_result"], '')
         self.assertEqual(self.event("done")["rows"], 0)
         self.save_csv.assert_called_once()
 
@@ -218,7 +218,7 @@ class DetectionWorkerTests(unittest.TestCase):
         self.empty_progress = True
         result = self.run_worker()
         self.assertEqual(self.csv_rows(result), [])
-        self.assertEqual(self.event("done")["partial_csv"], "")
+        self.assertEqual(self.event("done")["partial_result"], "")
 
     def test_raw_only_has_cache_sidecar_and_stats_but_no_csv(self):
         self.args.mode = "raw-only"
@@ -227,7 +227,7 @@ class DetectionWorkerTests(unittest.TestCase):
         self.assertEqual(result, Path(done["raw_cache"]))
         self.assertEqual(done["rows"], 2)
         self.assertEqual(done["raw_frames"], 2)
-        self.assertTrue(all(event["csv"] == "" for event in self.events))
+        self.assertTrue(all(event["result"] == "" for event in self.events))
         self.assertEqual(list(self.args.output_dir.glob("*.csv")), [])
         self.save_csv.assert_not_called()
         self.assertEqual(self.metadata()["state"], "complete")
@@ -275,9 +275,9 @@ class DetectionWorkerTests(unittest.TestCase):
                 patch.object(worker.time, "sleep", side_effect=lambda _: control.__setitem__(0, "stop")):
             result = self.run_worker()
         stopped = self.event("stopped")
-        self.assertEqual(stopped["csv"], stopped["partial_csv"])
-        self.assertTrue(stopped["csv"].endswith(".partial.csv"))
-        self.assertEqual(result, Path(stopped["partial_csv"]))
+        self.assertEqual(stopped["result"], stopped["partial_result"])
+        self.assertTrue(stopped["result"].endswith(".sqlite"))
+        self.assertEqual(result, Path(stopped["partial_result"]))
         self.assertEqual(self.metadata()["state"], "interrupted")
         self.assertNotIn("done", [item["event"] for item in self.events])
         self.save_csv.assert_not_called()
@@ -297,7 +297,7 @@ class DetectionWorkerTests(unittest.TestCase):
         self.assertEqual(metadata["state"], "failed")
         self.assertEqual(metadata["last_frame"], 1)
         self.assertEqual(self.metadata()["state"], "failed")
-        self.assertEqual(self.metadata()["csv"], self.metadata()["partial_csv"])
+        self.assertEqual(self.metadata()["result"], self.metadata()["partial_result"])
         self.assertTrue(self.instances[0].closed)
 
     def test_postprocess_failure_preserves_complete_raw(self):
@@ -308,9 +308,9 @@ class DetectionWorkerTests(unittest.TestCase):
         self.assertEqual(metadata["state"], "failed")
         self.assertEqual(metadata["raw_state"], "complete")
         self.assertTrue(metadata["raw_complete"])
-        self.assertEqual(read_metadata(metadata["raw_cache"])["state"], "complete")
+        self.assertEqual(read_metadata(self.args.output_dir / metadata["raw_cache"])["state"], "complete")
         self.assertIn("postpass failed", metadata["error"])
-        self.assertTrue(metadata["csv"].endswith(".partial.csv"))
+        self.assertTrue(metadata["result"].endswith(".sqlite"))
 
     def test_csv_failure_has_no_final_file_and_preserves_complete_raw(self):
         self.save_csv.side_effect = OSError("disk full")
@@ -319,7 +319,7 @@ class DetectionWorkerTests(unittest.TestCase):
         metadata = self.metadata()
         self.assertEqual(metadata["state"], "failed")
         self.assertEqual(metadata["raw_state"], "complete")
-        self.assertTrue(metadata["csv"].endswith(".partial.csv"))
+        self.assertTrue(metadata["result"].endswith(".sqlite"))
         self.assertEqual(list(self.args.output_dir.glob("*.final.tmp.csv")), [])
 
     def test_preview_is_not_advertised_as_complete_raw(self):
@@ -333,29 +333,20 @@ class DetectionWorkerTests(unittest.TestCase):
     def test_repeated_runs_get_distinct_artifacts(self):
         self.run_worker()
         first = dict(self.event("done"))
-        before = {key: Path(first[key]).read_bytes() for key in ("csv", "partial_csv", "raw_cache", "metadata")}
+        before = {key: Path(first[key]).read_bytes() for key in ("result", "raw_cache", "metadata")}
         self.run_worker()
         second = self.event("done")
         for key, contents in before.items():
             self.assertNotEqual(first[key], second[key])
             self.assertEqual(Path(first[key]).read_bytes(), contents)
 
-    def test_publish_refuses_to_overwrite_existing_csv(self):
-        original = self.save_csv.side_effect
-        target = []
-
-        def collision(rows, path):
-            original(rows, path)
-            destination = Path(str(path).replace(".final.tmp.csv", ".csv"))
-            destination.write_text("existing result", encoding="utf-8")
-            target.append(destination)
-
-        self.save_csv.side_effect = collision
-        with self.assertRaises(FileExistsError):
-            self.run_worker()
-        self.assertEqual(target[0].read_text(encoding="utf-8"), "existing result")
-        self.assertNotEqual(self.metadata()["csv"], str(target[0]))
-        self.assertNotIn("done", [item["event"] for item in self.events])
+    def test_result_creation_refuses_existing_database(self):
+        self.args.output_dir = self.root / 'fixed_run'
+        self.args.run_name = 'fixed_run'
+        result = self.run_worker()
+        before = result.read_bytes()
+        with self.assertRaises(FileExistsError): self.run_worker()
+        self.assertEqual(result.read_bytes(), before)
 
     def test_replay_restores_engine_settings_classes_and_leaves_input_untouched(self):
         cache = self.root / "source.raw.sqlite"
@@ -405,7 +396,7 @@ class DetectionWorkerTests(unittest.TestCase):
         self.assertEqual(self.event("done")["mode"], "replay")
         self.assertEqual((self.process_kwargs["device"], self.process_kwargs["half"]), ("cpu", False))
         self.assertFalse(self.constructor_kwargs["load_model"])
-        self.assertEqual(self.process_kwargs["replay_cache"], str(cache.resolve()))
+        self.assertEqual(Path(self.process_kwargs["replay_cache"]).resolve(), Path(self.event('done')['result']).resolve())
 
     def test_cli_accepts_both_revised_preset_spellings(self):
         for preset in ("bee_hornet_revised", "bee-hornet-revised"):
@@ -428,7 +419,7 @@ class DetectionWorkerTests(unittest.TestCase):
         self.args.video = self.root / (("long-name-" * 18) + ".mp4")
         self.args.video.write_bytes(b"mock source video")
         self.run_worker()
-        for key in ("csv", "partial_csv", "raw_cache", "metadata"):
+        for key in ("result", "raw_cache", "metadata"):
             self.assertLess(len(Path(self.event("done")[key]).name), 120)
 
     def test_cli_defaults_and_config_override(self):
@@ -450,7 +441,7 @@ class DetectionWorkerTests(unittest.TestCase):
         with patch.object(sys, "argv", argv):
             self.assertEqual(worker.main(), 1)
         error = self.event("error")
-        self.assertTrue(error["csv"].endswith(".partial.csv"))
+        self.assertTrue(error["result"].endswith(".sqlite"))
         self.assertEqual(error["raw_state"], "complete")
         self.assertTrue(Path(error["metadata"]).is_file())
 

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import csv
 from datetime import datetime
 import hashlib
 from importlib import metadata as package_metadata
@@ -21,6 +20,7 @@ if not __package__ and not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from typing import Any
 
+import pandas as pd
 import numpy as np
 
 
@@ -236,9 +236,11 @@ def collect_provenance(model: Path | None) -> dict[str, Any]:
 def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     # Keep the device probe lightweight; import the full Ultralytics/scientific
     # stack only when inference actually starts.
-    from detection.detection_engine import BeeBehaviorAnalyzer, CSV_COLUMN_ORDER, _save_sorted_csv
+    from detection.detection_engine import BeeBehaviorAnalyzer, CSV_COLUMN_ORDER, _csv_dataframe
     from detection.detection_config import load_config
     from detection.raw_detection_cache import RawCacheWriter, read_metadata
+
+    from core.annotation_store import ResultStore
 
     mode = getattr(args, "mode", "raw-postprocess")
     raw_only = mode == "raw-only"
@@ -290,24 +292,22 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     if run_name and (Path(run_name).name != run_name or run_name != output_dir.name):
         raise ValueError("Run name must equal the output directory name.")
     stub = output_dir / (run_name or f"{clean_video_stem_for_detection(args.video)[:60]}_detections_{stamp}")
-    out_csv = Path(str(stub) + ".csv")
-    partial_csv = Path(str(stub) + ".partial.csv")
-    raw_cache = Path(args.raw_cache).resolve() if replay else Path(str(stub) + ".raw.sqlite")
-    sidecar = Path(str(stub) + ".metadata.json")
+    out_csv = Path(str(stub) + ".sqlite")
+    raw_cache = out_csv
+    result_store = ResultStore(out_csv, exclusive=True)
     run_metadata = {
         "mode": mode, "state": "running", "video": str(Path(args.video).resolve()),
         "raw_cache": str(raw_cache), "postprocess_config": effective_config,
         "worker_settings": settings, "device": device, "half": half,
-        "preview_end": int(getattr(args, "preview_end", 0)),
-        "worker": worker_runtime_info(),
+        "preview_end": int(getattr(args, "preview_end", 0)), "worker": worker_runtime_info(),
+        "frame_numbering": "decoded_order_1_based", "format": "annotation-reviewer",
+        "confidence_scale": "0..100", "coordinate_format": "xywh_center_pixels",
+        "has_reviewed": not raw_only,
     }
-    # Exclusive creation reserves this run's artifact names, including its sidecar.
-    with sidecar.open("x", encoding="utf-8") as stream:
-        json.dump(jsonable(run_metadata), stream, ensure_ascii=False, indent=2)
     last_seen_frame = 0
     rows_written = 0
-    csv_header_written = False
-    final_csv_published = False
+    pending_rows = []
+    last_result_flush = time.monotonic()
     preview_frames = []
     processing_started_at = time.perf_counter()
     paused_seconds = 0.0
@@ -315,66 +315,53 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     def artifacts() -> dict[str, Any]:
         raw_metadata = raw_writer.metadata if raw_writer is not None else source_metadata
         return {
-            "csv": (str(out_csv) if final_csv_published else
-                    str(partial_csv) if not raw_only and csv_header_written else ""),
-            "partial_csv": str(partial_csv) if not raw_only and csv_header_written else "",
-            "raw_cache": str(raw_cache), "metadata": str(sidecar),
+            "result": str(out_csv) if not raw_only else "",
+            "partial_result": str(out_csv) if not raw_only and run_metadata["state"] != 'complete' else "",
+            "raw_cache": str(raw_cache), "metadata": str(raw_cache if raw_only else out_csv),
             "raw_state": raw_metadata.get("state"),
             "raw_complete": bool(raw_metadata.get("complete", False)), "mode": mode,
             "raw_frames": int(raw_metadata.get("frame_count", 0)),
             "raw_detections": int(raw_metadata.get("detection_count", 0)),
         }
 
+    def flush_result():
+        nonlocal last_result_flush
+        if result_store is not None and pending_rows:
+            if raw_writer is not None:
+                raw_writer.flush()
+            batch = pd.DataFrame(pending_rows)
+            batch = batch.reindex(columns=list(dict.fromkeys([*CSV_COLUMN_ORDER, *batch.columns])))
+            result_store.save(batch, metadata_values={'last_processed_frame': last_seen_frame}, replace=False, kind='postprocess', audit=False)
+            pending_rows.clear()
+        last_result_flush = time.monotonic()
+
     def save_metadata(state: str, **values: Any) -> None:
-        run_metadata.update(state=state, **values)
+        flush_result()
+        if raw_writer is not None: raw_writer.flush()
+        run_metadata.update(state=state, last_processed_frame=last_seen_frame, **values)
         run_metadata.update(artifacts())
-        if raw_writer is not None:
-            run_metadata["raw_metadata"] = dict(raw_writer.metadata)
-        temporary = Path(str(sidecar) + "." + uuid.uuid4().hex[:8] + ".tmp")
-        created = False
-        try:
-            with temporary.open("x", encoding="utf-8") as stream:
-                created = True
-                json.dump(jsonable(run_metadata), stream, ensure_ascii=False, indent=2)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, sidecar)
-        finally:
-            if created and temporary.exists():
-                temporary.unlink()
+        raw_metadata = dict(raw_writer.metadata) if raw_writer is not None else source_metadata
+        if result_store is not None:
+            with result_store.db:
+                result_store.set_metadata(jsonable(run_metadata))
+                result_store.raw_source(raw_cache, raw_metadata)
+        elif raw_writer is not None:
+            raw_writer.update_metadata({'run_metadata': jsonable(run_metadata)})
+            raw_writer.flush()
         args._worker_artifacts = artifacts()
 
     def flush_raw(state: str) -> None:
-        # The engine finishes raw capture before postpasses. Never downgrade it
-        # when a postpass, CSV export, or user interruption subsequently fails.
         if raw_writer is not None and raw_writer.metadata.get("state") != "complete":
             raw_writer.flush(state)
 
-    def csv_scalar(value: Any) -> Any:
-        if value is None:
-            return ""
-        if isinstance(value, (np.integer,)):
-            return int(value)
-        if isinstance(value, (np.floating,)):
-            value = float(value)
-        if isinstance(value, float):
-            return value if math.isfinite(value) else ""
-        return value
-
     def append_detection_rows(rows: list[dict[str, Any]]) -> None:
-        nonlocal rows_written, csv_header_written
+        nonlocal rows_written
         if raw_only or not rows:
             return
-        write_header = not csv_header_written
-        encoding = "utf-8-sig" if write_header else "utf-8"
-        with partial_csv.open("x" if write_header else "a", encoding=encoding, newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=CSV_COLUMN_ORDER, extrasaction="ignore")
-            if write_header:
-                writer.writeheader()
-            for row in rows:
-                writer.writerow({col: csv_scalar(row.get(col, "")) for col in CSV_COLUMN_ORDER})
-        csv_header_written = True
+        pending_rows.extend(rows)
         rows_written += len(rows)
+        if len(pending_rows) >= 2000 or time.monotonic() - last_result_flush >= 0.5:
+            flush_result()
 
     def should_stop() -> bool:
         return read_control(args.control_file) == "stop"
@@ -431,11 +418,15 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         run_metadata["provenance"] = provenance
         if replay:
             run_metadata["source_metadata"] = source_metadata
+            with result_store.db:
+                result_store.raw_source(args.raw_cache, source_metadata)
         else:
             raw_writer = RawCacheWriter(raw_cache, metadata={
                 "worker_settings": settings, "provenance": provenance,
                 "postprocess_config": effective_config,
-            })
+            }, connection=result_store.db)
+        if result_store is not None:
+            result_store.save(pd.DataFrame(columns=CSV_COLUMN_ORDER), audit=False, kind='postprocess')
         save_metadata("running")
         emit("started", video=str(args.video), model="" if replay else str(args.model),
              output_dir=str(output_dir), device=device, half=half,
@@ -471,6 +462,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
             raw_only=raw_only,
             preview_end=int(getattr(args, "preview_end", 0)),
             progress_callback=progress,
+            diagnostic_callback=lambda _event: None,
             stop_callback=should_stop,
         )
         if should_stop():
@@ -478,21 +470,9 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         if raw_writer is not None and raw_writer.metadata.get("state") in {"running", "paused"}:
             raw_writer.finish("complete")
         if not raw_only:
-            temporary_csv = Path(str(stub) + ".final.tmp.csv")
-            created = False
-            try:
-                with temporary_csv.open("x", encoding="utf-8"):
-                    created = True
-                _save_sorted_csv(all_data, str(temporary_csv))
-                with temporary_csv.open("rb+") as stream:
-                    os.fsync(stream.fileno())
-                # A hard link publishes the complete file atomically and refuses
-                # an existing destination; unlike replace it cannot overwrite.
-                os.link(temporary_csv, out_csv)
-                final_csv_published = True
-            finally:
-                if created and temporary_csv.exists():
-                    temporary_csv.unlink()
+            flush_result()
+            result_store.save(_csv_dataframe(all_data, include_diagnostics=True),
+                metadata_values=dict(video_info=video_info), kind='postprocess_finalize', audit=False)
         final_rows = int(raw_writer.metadata["detection_count"]) if raw_only else len(all_data)
         save_metadata("complete", rows=final_rows, video_info=video_info)
         emit("done", rows=final_rows, video_info=video_info, device=device, **artifacts())
@@ -503,7 +483,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         emit("stopped", rows=rows_written, frame=int(last_seen_frame),
              preview_frames=list(preview_frames),
              error="Detection stopped by user", **artifacts())
-        return partial_csv if partial_csv.exists() else raw_cache
+        return out_csv if result_store is not None else raw_cache
     except Exception as exc:
         flush_raw("failed")
         save_metadata("failed", error=f"{type(exc).__name__}: {exc}", rows=rows_written)
@@ -517,6 +497,8 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         finally:
             if raw_writer is not None:
                 raw_writer.close()
+            if result_store is not None:
+                result_store.close()
 
 
 def main() -> int:

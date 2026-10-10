@@ -98,7 +98,7 @@ from ui.transport import TransportMixin
 from ui.video_canvas import ZoomVideoCanvas
 from ui.widgets import ContentSizedTabs, QLineEdit
 from ui.worker_relays import CsvSaveGuiRelay, VideoExportGuiRelay
-from workers.csv_save import CsvSaveWorker
+from workers.annotation_save import AnnotationSaveWorker
 from workers.decoding import ExactPausedFrameDecoder
 from workers.playback_decode import Playback_DecodeMixin
 from workers.video_export import VideoExportWorker
@@ -369,7 +369,7 @@ class MainWindow(
         self.export_gui_relay: VideoExportGuiRelay | None = None
         self.export_progress_dialog: ExportProgressWindow | None = None
         self.csv_save_thread: QThread | None = None
-        self.csv_save_worker: CsvSaveWorker | None = None
+        self.csv_save_worker: AnnotationSaveWorker | None = None
         self.csv_save_gui_relay: CsvSaveGuiRelay | None = None
         self.csv_save_revision = -1
         self.csv_save_snapshot_pending = False
@@ -764,7 +764,8 @@ class MainWindow(
     def _build_actions(self) -> None:
         for text, shortcut, callback in [
             ("Open", "Ctrl+O", self.open_csv_dialog),
-            ("Save", "Ctrl+S", self.save_edited_csv),
+            ("Save", "Ctrl+S", self.save_current_annotations),
+            ("Save as", "Ctrl+Shift+S", self.save_edited_csv),
             ("Undo", "Ctrl+Z", self.undo),
             ("Redo", "Ctrl+Y", self.redo),
         ]:
@@ -848,7 +849,7 @@ class MainWindow(
             QMessageBox.information(
                 self,
                 "Save running",
-                "Wait for the annotation CSV save to finish before closing.",
+                "Wait for the annotation database save to finish before closing.",
             )
             event.ignore()
             return
@@ -864,7 +865,7 @@ class MainWindow(
                 event.ignore()
                 return
             if answer == QMessageBox.StandardButton.Yes:
-                self.save_edited_csv()
+                self.save_current_annotations()
                 if self.session.dirty:
                     event.ignore()
                     return

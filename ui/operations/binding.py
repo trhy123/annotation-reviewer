@@ -434,9 +434,12 @@ class OperationsBindingMixin:
                 return decoded
         return {}
 
-    def sync_persisted_manual_binding_state(self) -> None:
-        """Mirror stable Final-row semantics into public CSV columns."""
-        df = self.session.working_df
+    def sync_persisted_manual_binding_state(self, *, frame: pd.DataFrame | None = None, persist_ranges: bool = True) -> None:
+        """Project stable binding state onto the rows being saved or edited."""
+        live = frame is None
+        df = self.session.working_df if live else frame
+        if live:
+            self.session.invalidate_incremental_save()
         if df.empty:
             return
         persisted_ranges = (
@@ -449,7 +452,7 @@ class OperationsBindingMixin:
                 self.manual_binding_model.manual_only_frames,
             ),
         )
-        for column, values in persisted_ranges:
+        for column, values in persisted_ranges if persist_ranges else ():
             if column not in df.columns:
                 df[column] = pd.Series("", index=df.index, dtype=object)
             else:
@@ -467,11 +470,13 @@ class OperationsBindingMixin:
             for name, frames in self.manual_binding_model.manual_only_frames.items()
         }
         if "_bind_derived" not in df.columns:
-            self.session.working_df = df
+            if live:
+                self.session.working_df = df
             return
         derived = df["_bind_derived"].fillna(False).astype(bool)
         if not bool(derived.any()):
-            self.session.working_df = df
+            if live:
+                self.session.working_df = df
             return
         defaults: dict[str, Any] = {
             "manual_binding_state": "",
@@ -554,7 +559,8 @@ class OperationsBindingMixin:
             df.loc[known_mask, "manual_binding_finalized"] = (
                 finalized.loc[known_mask].astype(int)
             )
-        self.session.working_df = df
+        if live:
+            self.session.working_df = df
 
     def retain_manual_selection_after_binding_action(
         self,

@@ -51,16 +51,21 @@ INTEGER_BOUTLIST_FIELDS = {
     "trk_align_first_frame",
     "trk_align_last_frame",
     "trk_reverse",
-    "trk_fps",
-    "fps",
     "frame_offset",
     "x_offset",
     "y_offset",
+    "victim_id_at_capture",
+    "captor_id_at_capture",
     "resolution_width",
     "resolution_height",
     "video_width",
     "video_height",
     "camera_motion",
+}
+
+BOOLEAN_BOUTLIST_FIELDS = {
+    'camera_motion', 'trk_reverse', 'left_censored', 'verified_capture_pair',
+    'verified_exposed_bees', 'verified_other_hornets',
 }
 
 
@@ -205,6 +210,11 @@ def canonical_boutlist_value(field: Any, value: Any, boutlist_path: Path | None 
     text = boutlist_text_value(value)
     if not text:
         return None
+    if key in BOOLEAN_BOUTLIST_FIELDS:
+        if text.lower() in {'true', 'yes', 'on', '1'}:
+            return True
+        if text.lower() in {'false', 'no', 'off', '0'}:
+            return False
     if key in INTEGER_BOUTLIST_FIELDS:
         numeric = safe_float(text, math.nan)
         if math.isfinite(numeric):
@@ -224,6 +234,33 @@ def canonical_boutlist_value(field: Any, value: Any, boutlist_path: Path | None 
     if math.isfinite(numeric):
         return float(f"{numeric:.12g}")
     return text
+
+
+def boutlist_values_equal(field: Any, left: Any, right: Any, boutlist_path: Path | None = None) -> bool:
+    """Compare stored values, allowing float serialization noise, not frame/ID changes."""
+    a = canonical_boutlist_value(field, left, boutlist_path)
+    b = canonical_boutlist_value(field, right, boutlist_path)
+    if field in {'bout_id', 'trial_id', 'phase', 'review_notes'}:
+        return ('' if left is None else str(left).strip()) == ('' if right is None else str(right).strip())
+    if field in INTEGER_BOUTLIST_FIELDS or field in BOOLEAN_BOUTLIST_FIELDS:
+        return a == b
+    from core.boutlist_fields import JSON_FIELDS
+    absolute_tolerance = 1e-12 if field in JSON_FIELDS else 5e-7
+
+    def equal(a, b):
+        if isinstance(a, dict) and isinstance(b, dict):
+            return a.keys() == b.keys() and all(equal(a[key], b[key]) for key in a)
+        if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+            return len(a) == len(b) and all(equal(x, y) for x, y in zip(a, b))
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            if isinstance(a, bool) or isinstance(b, bool):
+                return a == b
+            if (isinstance(a, int) or a.is_integer()) and (isinstance(b, int) or b.is_integer()):
+                return a == b
+            return math.isclose(a, b, rel_tol=1e-7, abs_tol=absolute_tolerance)
+        return a == b
+
+    return equal(a, b)
 
 
 def boutlist_display_value(field: Any, value: Any) -> str:

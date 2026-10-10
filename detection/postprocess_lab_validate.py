@@ -69,7 +69,7 @@ def mechanism_configs(baseline):
 def diagnostics(result):
     with contextlib.closing(sqlite3.connect(result['result_path'])) as db:
         rows = [json.loads(r[0]) for r in db.execute('SELECT data FROM preview_rows')]
-        events = [json.loads(r[0]) for r in db.execute('SELECT data FROM events WHERE frame BETWEEN ? AND ?',
+        events = [json.loads(r[0]) for r in db.execute('SELECT data FROM postprocess_events WHERE frame BETWEEN ? AND ?',
                                                       (result['start'], result['end']))]
     observed = [r for r in rows if r['detected']==1]
     unique = Counter((r['frame'],r.get('raw_det_index',-1)) for r in observed if r.get('raw_det_index',-1)>=0)

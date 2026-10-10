@@ -6,7 +6,7 @@
 
 Points 记录分析边界、捕获参考帧、主体身份、巢门口和审阅备注；Events 记录行为或数据质量事件区间。它们是人工采集信息，不由轨迹自动推断实验结论。
 
-保存标注 CSV 时，基础信息写入 `info_points`，事件写入 `info_events`。基础字段可按映射同步到 boutlist；事件区间不因 Sync to 自动逐项展开为 boutlist 列。完整标尺另存于 `scale_calibration`。
+保存标注 SQLite 时，基础信息写入 `info_points`，事件写入 `info_events`。基础字段可按映射同步到 boutlist；事件区间不因 Sync to 自动逐项展开为 boutlist 列。完整标尺另存于 `scale_calibration`。
 
 ## 11.2 Points 的 Set 与 Goto
 
@@ -49,7 +49,7 @@ Notes 用于记录影响理解和分析的简短事实，例如遮挡不确定�
 4. 分别点 Captor、Victim，再在画布选正确框。
 5. 点 Hive，在画面指定巢门口参考位置。
 6. 切回 goto point，逐项点击验证记录正确。
-7. 需要时填写 Notes，并同步 boutlist；保存 CSV。
+7. 需要时填写 Notes，并同步 boutlist，最后保存标注文件。
 
 **例：视频开始时胡蜂已持续施压。** Start 使用实际可用分析起点，核验窗口勾选起点左截断；不要虚构一个画面外起点。Capture 仍按真实成功接触帧记录。
 
@@ -75,6 +75,8 @@ bee_slip 记录事件时间，不要求确定蜜蜂长期 ID。事件不自动�
 
 没有选中事件时点击 Start 或 End 都会以当前帧创建点事件。单帧事件使用 start=end，与区间共用结构，例如 `{"type":"bee_slip","start":2301,"end":2301}`。
 
+同类干扰区间、其他胡蜂施压区间和 loss_or_blur 可以在时间上重叠；重叠表示不同事实同时成立，不应强制合并成一个排他分类。
+
 ### 11.6.2 修改既有事件
 
 点击事件列选择它，改变类型下拉框可更新类型；定位新的边界帧后用 Start/End 更新所选事件。双击相应表格内容可编辑类型或范围。多个事件同时选中时，边界或类型修改可能作用于全部所选事件，执行前核对选择。
@@ -83,9 +85,9 @@ bee_slip 记录事件时间，不要求确定蜜蜂长期 ID。事件不自动�
 
 ## 11.7 Verify 与保存核验
 
-Events 的 Verify 和 Save as 前的核验窗口记录四项独立状态。勾选表示 true，未勾选表示 false；不要求为了允许保存而全部勾选。
+Events 的 Verify 和 Save / Save as 前的核验窗口记录四项独立状态。勾选表示 true，未勾选表示 false；不要求为了允许保存而全部勾选。
 
-Confirm 提交勾选结果并继续相应流程；Back 放弃本次核验操作，在保存流程中会取消继续保存。`Export only the target segment` 控制输出 CSV 是否限制到 Start–End，不会删除范围外内存数据。
+Confirm 提交勾选结果并继续相应流程；Back 放弃本次核验操作，在保存流程中会取消继续保存。`Export only the target segment` 仅在 Save as 时控制 SQLite 或 CSV 输出是否限制到 Start–End，不会删除范围外内存数据；Save 始终写回完整工作数据。
 
 ### 11.7.1 核验建议
 
@@ -98,4 +100,4 @@ Confirm 提交勾选结果并继续相应流程；Back 放弃本次核验操作�
 
 Sync from/to 使用 Display 中配置的 boutlist 字段映射；Hive 在 boutlist 中按程序映射使用 nest 坐标列。同步前核对当前行，空白映射字段不读写。保存后重新载入，检查 Start/End/Capture、Captor/Victim、Hive、四项布尔状态、Notes 和事件区间。
 
-同类干扰区间、其他胡蜂施压区间和 loss_or_blur 可以在时间上重叠；重叠表示不同事实同时成立，不应强制合并成一个排他分类。
+Points 的 Boutlist 同步只处理已映射且实际存在的字段，未提供的列不会清除当前身份、核验或 Camera 状态。数值保存精度差异不作为冲突；已有完整 Scale 标定不会被简单 `scale_px_per_cm` 摘要替换。完整标定的来源选择见 [Scale](09_Scale操作说明.md#98-单值范围和完整输出)，字段和比较规则见 [Boutlist](13_Boutlist制作与使用.md#135-打开与同步规程)。

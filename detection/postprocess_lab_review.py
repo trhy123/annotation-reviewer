@@ -17,7 +17,7 @@ def build_sheet(summary_path, output):
     with contextlib.closing(sqlite3.connect(result['result_path'])) as db:
         rows = [json.loads(r[0]) for r in db.execute('SELECT data FROM preview_rows WHERE frame BETWEEN ? AND ?',
                                                     (clip['start'],clip['end']))]
-        events = [json.loads(e[0]) for e in db.execute('SELECT data FROM events WHERE frame BETWEEN ? AND ?',
+        events = [json.loads(e[0]) for e in db.execute('SELECT data FROM postprocess_events WHERE frame BETWEEN ? AND ?',
                                                       (clip['start'],clip['end']))]
     tracks = {}
     for row in rows:

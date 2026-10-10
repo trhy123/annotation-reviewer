@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
+from core.annotation_store import load_annotations, metadata as project_metadata, read_history
 
 from core.reviewer_core import V5AnnotationSession, EditCommand
 from tracking.tracking_models import TrackingBuffer
@@ -140,13 +141,13 @@ class TimelineTests(unittest.TestCase):
 
     def test_csv_cannot_export_unresolved_picture_numbers(self):
         self.point()
-        output = Path(self.folder.name)/'annotations.csv'
+        output = Path(self.folder.name)/'annotations.sqlite'
         with self.assertRaisesRegex(RuntimeError, 'verified'):
             self.session.save_edited_as(output)
         self.assertFalse(output.exists())
         reconcile_session(self.session, self.book, self.index)
         self.session.save_edited_as(output)
-        saved = pd.read_csv(output)
+        saved = load_annotations(output)[0]
         self.assertEqual(saved.frame.tolist(), [41])
         self.assertNotIn('_picture_refs', saved.columns)
         self.assertNotIn('_picture_serial', saved.columns)

@@ -68,6 +68,8 @@ class Edit_CommandsMixin:
     ) -> None:
         if command is not None:
             self.mark_command_scope(command)
+        else:
+            self.session.invalidate_incremental_save()
         edit_selection_state = self.capture_edit_selection_state()
         self._annotation_revision += 1
         metadata_ops = {

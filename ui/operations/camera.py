@@ -246,9 +246,10 @@ class OperationsCameraMixin:
             self._camera_timeline_last = copy.deepcopy(self.camera_motion_keyframes)
         if self.session.working_df is None or self.session.working_df.empty:
             return
+        self.session.invalidate_incremental_save()
         self.session.dirty = True
         self.update_window_title()
-        self.statusBar().showMessage(f"{reason}. Save the CSV to persist it.", 4000)
+        self.statusBar().showMessage(f"{reason}. Save annotations to persist it.", 4000)
         QTimer.singleShot(400, lambda: self.schedule_recovery_snapshot("camera-changed"))
 
     def camera_anchor_colors(self) -> list[tuple[int, int, int]]:
@@ -2303,6 +2304,7 @@ class OperationsCameraMixin:
         for col in saved_columns:
             if col not in self.session.original_columns:
                 self.session.original_columns.append(col)
+        self.session.invalidate_incremental_save()
         self.session.dirty = True
         self.update_window_title()
         if refresh:

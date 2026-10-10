@@ -142,7 +142,7 @@ class BatchDetectionDialog(QDialog):
         self.same_folder_check.toggled.connect(lambda checked: self.main.settings.setValue("detection/output_same_video_folder", int(checked)))
         row.addWidget(self.add_btn)
         row.addWidget(self.clear_btn)
-        row.addWidget(QLabel("CSV folder"))
+        row.addWidget(QLabel("Results folder"))
         row.addWidget(self.out_dir_edit, 1)
         row.addWidget(self.browse_btn)
         row.addWidget(self.same_folder_check)
@@ -315,7 +315,7 @@ class BatchDetectionDialog(QDialog):
         self.parallel_spin.setEnabled(not checked)
 
     def choose_output_dir(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Choose detection CSV output folder", self.out_dir_edit.text())
+        path = QFileDialog.getExistingDirectory(self, "Choose detection output folder", self.out_dir_edit.text())
         if path:
             self.out_dir_edit.setText(path)
             self.main.settings.setValue("detection/output_dir", config_path_value(path))
@@ -550,10 +550,10 @@ class BatchDetectionDialog(QDialog):
         elif event == "done":
             job["status"] = "done"
             job["frame"] = safe_int(job.get("total"), safe_int(job.get("frame"), 0) or 0) or 0
-            job["output"] = str(payload.get("csv") or payload.get("raw_cache") or "")
+            job["output"] = str(payload.get("result") or payload.get("csv") or payload.get("raw_cache") or "")
             self.update_job_row(idx)
         elif event == "partial":
-            csv_text = str(payload.get("csv", "")).strip()
+            csv_text = str(payload.get("partial_result") or payload.get("result") or payload.get("csv") or "").strip()
             if csv_text:
                 job["output"] = csv_text
             frame = safe_int(payload.get("frame"), None)

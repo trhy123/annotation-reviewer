@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pandas as pd
+from core.annotation_store import load_annotations, metadata as project_metadata, read_history
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -712,11 +713,11 @@ class ManualBindingModelTests(unittest.TestCase):
         ]
         with TemporaryDirectory() as directory:
             session.csv_path = Path(directory) / "source.csv"
-            output = Path(directory) / "saved.csv"
+            output = Path(directory) / "saved.sqlite"
             session.save_edited_as(output)
-            saved = pd.read_csv(output)
+            saved = load_annotations(output)[0]
         self.assertFalse(set(INTERNAL_BIND_COLUMNS).intersection(saved.columns))
-        self.assertNotIn("a1", set(saved.get("_review_uid", pd.Series(dtype=str)).astype(str)))
+        self.assertEqual(set(saved["_review_uid"]), set(session.working_df["_review_uid"]))
         self.assertEqual(set(saved["manual_binding_state"].dropna()), {"final"})
         self.assertEqual(set(saved["manual_match_status"].dropna()), {"matched_final"})
         saved_frame_one = saved.loc[
@@ -893,17 +894,17 @@ class ManualBindingModelTests(unittest.TestCase):
         ]
         with TemporaryDirectory() as directory:
             session.csv_path = Path(directory) / "source.csv"
-            output = Path(directory) / "saved.csv"
+            output = Path(directory) / "saved.sqlite"
             _csv_path, log_path, _patch_path = session.save_edited_as(
                 output,
                 history_entries=history,
             )
-            log_text = log_path.read_text(encoding="utf-8")
-        self.assertIn("history_count=1", log_text)
-        self.assertIn('history_json={"time":"20260803_120000"', log_text)
-        self.assertNotIn("analysis_start_frame=", log_text)
-        self.assertNotIn("capture_frame=", log_text)
-        self.assertNotIn("hive_x_px=", log_text)
+            self.assertIsNone(log_path)
+            saved_history = read_history(output)
+        self.assertEqual(saved_history, history)
+        self.assertNotIn('analysis_start_frame', saved_history[0])
+        self.assertNotIn('capture_frame', saved_history[0])
+        self.assertNotIn('hive_x_px', saved_history[0])
 
     def test_restore_ignored_returns_to_unreviewed_manual_only(self) -> None:
         model = ManualBindingModel()

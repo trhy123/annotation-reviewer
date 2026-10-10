@@ -3,8 +3,11 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pandas as pd
+from core.annotation_store import load_annotations, metadata as project_metadata, read_history
 from detection.detection_artifacts import create_run_directory, final_result_csvs, matching_results
 from core.annotation_import import tag_loaded_sources, source_entries, remove_source_command, csv_append_command
 from core.reviewer_core import V5AnnotationSession
@@ -25,24 +28,57 @@ class ResultWorkflowTests(unittest.TestCase):
 
     def test_range_export_inclusive_keeps_memory_and_frame_numbers(self):
         before = self.session.working_df.copy(deep=True)
-        worker = CsvSaveWorker(copy.copy(self.session), self.root / 'trimmed.csv', [], '{"start_frame":2}', '[]', '', {}, frame_range=(2, 3))
+        worker = CsvSaveWorker(copy.copy(self.session), self.root / 'trimmed.sqlite', [], '{"start_frame":2}', '[]', '', {}, frame_range=(2, 3))
         errors = []
         worker.failed.connect(errors.append)
         worker.run()
         self.assertEqual(errors, [])
-        exported = pd.read_csv(self.root / 'trimmed.csv')
+        exported = load_annotations(self.root / 'trimmed.sqlite')[0]
         self.assertEqual(exported.frame.tolist(), [2, 3])
         self.assertNotIn('import_source_csv', exported.columns)
         pd.testing.assert_frame_equal(self.session.working_df, before)
 
     def test_empty_range_does_not_create_output(self):
-        output = self.root / 'empty.csv'
+        output = self.root / 'empty.sqlite'
         worker = CsvSaveWorker(copy.copy(self.session), output, [], '{}', '[]', '', {}, frame_range=(10, 20))
         errors = []
         worker.failed.connect(errors.append)
         worker.run()
         self.assertTrue(errors)
         self.assertFalse(output.exists())
+
+    def test_segment_worker_rejects_latest_full_save_path(self):
+        output = self.root/'full.sqlite'
+        self.session.save_edited_as(output)
+        before = load_annotations(output)[0]
+        worker = CsvSaveWorker(copy.copy(self.session), output, [], '{}', '[]', '', {}, frame_range=(2, 2))
+        errors = []; worker.failed.connect(errors.append); worker.run()
+        self.assertTrue(errors)
+        pd.testing.assert_frame_equal(load_annotations(output)[0], before)
+
+    def test_segment_dialog_protects_loaded_and_last_saved_paths(self):
+        from ui.operations.file import OperationsFileMixin
+        output = self.root/'full.sqlite'
+        self.session.save_edited_as(output)
+        fake = SimpleNamespace(session=self.session, last_annotation_save_path=output, csv_save_thread=None,
+            defer_until_picture_index=lambda name: False, finish_tracking=lambda: True,
+            show_review_verification_dialog=lambda: True,
+            settings=SimpleNamespace(value=lambda key, default=None: 'true' if key=='save_csv/target_only' else default),
+            clean_detection_save_stem=lambda: 'source')
+        class SaveReached(Exception): pass
+        def reached(*args): raise SaveReached()
+        fake.remember_dir = reached
+        loaded = self.root/'loaded.sqlite'
+        for target in (loaded, output, self.root/'segment.sqlite'):
+            with self.subTest(target=target), patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(target), '')), patch('ui.operations.file.QMessageBox.warning') as warning:
+                fake.session.csv_path = loaded if target == loaded else self.csv
+                if target.name == 'segment.sqlite':
+                    with self.assertRaises(SaveReached): OperationsFileMixin.save_edited_csv(fake)
+                    warning.assert_not_called()
+                else:
+                    OperationsFileMixin.save_edited_csv(fake)
+                    warning.assert_called_once()
+        self.session.csv_path = self.csv
 
     def test_source_close_preserves_other_sources_and_is_undoable(self):
         tag_loaded_sources(self.session, self.csv)
@@ -56,6 +92,26 @@ class ResultWorkflowTests(unittest.TestCase):
         self.session.undo()
         self.assertEqual(set(self.session.working_df.track_id), {1, 2})
         self.assertTrue(self.csv.exists())
+
+    def test_import_sources_survive_save_reopen_and_source_delete(self):
+        tag_loaded_sources(self.session, self.csv)
+        second = self.root / 'second.csv'
+        second.write_bytes(self.csv.read_bytes())
+        command, _ = csv_append_command(second, self.session.working_df)
+        self.session.add_command(command)
+        output = self.root / 'combined.sqlite'
+        self.session.save_edited_as(output)
+        reopened = V5AnnotationSession()
+        reopened.load_csv(output)
+        tag_loaded_sources(reopened, output)
+        self.assertEqual(dict(source_entries(reopened.working_df)), {str(self.csv.resolve()): 3, str(second.resolve()): 3})
+        reopened.add_command(remove_source_command(reopened.working_df, str(self.csv.resolve())))
+        snapshot, token = reopened.prepare_save(output)
+        self.assertEqual(snapshot.save_mode, 'delta')
+        snapshot.save_edited_as(output, copy_working=False)
+        reopened.mark_saved(token, snapshot.saved_store_revision, output)
+        self.assertEqual(project_metadata(output)['import_sources'], {str(second.resolve()): 3})
+        self.assertEqual(len(load_annotations(output)[0]), 3)
 
     def test_run_name_unique_and_nested_results_exclude_partial(self):
         video = self.root / 'test.mp4'

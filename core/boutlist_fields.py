@@ -34,11 +34,14 @@ def validate_mapping(values):
 def canonical_columns(table, mapping):
     """Build a canonical view without modifying the source CSV or its cell spelling."""
     mapping = validate_mapping(mapping)
-    source = table.copy()
-    result = table.drop(columns=[key for key in BOUTLIST_FIELDS if key in table], errors='ignore').copy()
-    for key, column in mapping.items():
-        if column and column in source:
-            result[key] = source[column]
+    names = {column: key for key, column in mapping.items() if column and column in table}
+    result = table.drop(columns=[key for key in BOUTLIST_FIELDS if key in table and key not in names]).rename(columns=names).copy()
+    identifiers = [key for key in ('bout_id', 'trial_id') if key in result]
+    if len(identifiers) > 1:
+        values = result[identifiers].apply(lambda column: column.str.strip())
+        first = values.replace('', None).bfill(axis=1).iloc[:, 0]
+        if values.apply(lambda column: column.ne('') & column.ne(first)).any(axis=None):
+            raise ValueError('Conflicting bout_id and trial_id values in boutlist.')
     result.attrs.update(table.attrs)
     return result
 

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QHeaderView
 from PySide6.QtWidgets import QTableWidget
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
+from shiboken6 import isValid
 from core.reviewer_core import display_track_id
 from core.reviewer_core import safe_int
 import copy
@@ -75,6 +76,10 @@ class InputMixin:
         return host
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj in (getattr(self, '_transport_panel', None), getattr(self, 'video_container', None)) and event.type() in {
+            QEvent.Type.Resize, QEvent.Type.LayoutRequest, QEvent.Type.Show,
+        }:
+            QTimer.singleShot(0, self.position_play_button)
         if isinstance(obj, QWidget) and obj in getattr(self, "_undo_focus_snapshots", {}):
             if event.type() == QEvent.Type.FocusIn:
                 kind = self._undo_focus_snapshots[obj][0]
@@ -264,7 +269,28 @@ class InputMixin:
             self.mpv_command(["set_property", "video-pan-y", float(pan_y)], tries=1)
 
     def position_play_button(self) -> None:
-        return
+        panel = getattr(self, '_transport_panel', None)
+        row = getattr(self, '_transport_row', None)
+        if panel is None or row is None or not isValid(panel) or not isValid(row):
+            return
+        left = row.itemAt(0).widget()
+        transport = row.itemAt(1).widget()
+        right = row.itemAt(2).widget()
+        margins = panel.layout().contentsMargins()
+        transport_width = transport.minimumSizeHint().width()
+        available = panel.width() - margins.left() - margins.right() - 2 * row.spacing() - transport_width
+        center = panel.width() / 2
+        video = getattr(self, 'video_container', None)
+        if video is not None and isValid(video):
+            origin = panel.mapFromGlobal(video.mapToGlobal(video.rect().topLeft()))
+            center = origin.x() + video.width() / 2
+        # Clamp to the closest possible center while keeping both wings visible.
+        left_width = round(center - margins.left() - row.spacing() - transport_width / 2)
+        left_width = max(left.minimumSizeHint().width(), min(left_width, available - right.minimumSizeHint().width()))
+        right_width = max(1, available - left_width)
+        for index, width in ((0, max(1, left_width)), (2, right_width)):
+            if row.stretch(index) != width:
+                row.setStretch(index, width)
 
     def create_ids_section(self, title: str) -> tuple[QGroupBox, QTableWidget]:
         group = QGroupBox("")

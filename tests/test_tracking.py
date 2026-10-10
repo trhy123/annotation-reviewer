@@ -6,6 +6,7 @@ import unittest
 
 import numpy as np
 import pandas as pd
+from core.annotation_store import load_annotations, metadata as project_metadata, read_history
 
 from core.reviewer_core import V5AnnotationSession, EditCommand
 from tracking.tracking_models import TrackingBuffer, TrackingSettings, centered_box
@@ -88,7 +89,7 @@ class TrackingDataTests(unittest.TestCase):
         buffer.put(3, dict(x=60, y=50, w=15, h=15), "guided_track", best_score=.91, second_score=.2, margin=.71)
         session.add_command(buffer.command())
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "track.csv"
+            path = Path(directory) / "track.sqlite"
             session.save_edited_as(path)
             loaded = V5AnnotationSession()
             loaded.load_csv(path)

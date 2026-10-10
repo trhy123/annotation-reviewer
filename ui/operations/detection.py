@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QSpinBox
 from PySide6.QtWidgets import QTabWidget
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
-from ui.detection_controller import DetectionUIController
+from ui.detection_controller import DetectionUIController, temporary_worker_file
 from ui.detection_controller import configure_status_area
 from ui.detection_controller import input_label
 from ui.detection_controller import mode_combo
@@ -368,6 +368,7 @@ class OperationsDetectionMixin:
             self.settings.setValue("detection/model_path", config_path_value(self.detect_model_edit.text().strip()))
         launch_device = "cpu" if mode == "replay" else self.resolve_detection_device_for_launch()
         if launch_device is None:
+            Path(mode_args[mode_args.index('--postprocess-config') + 1]).unlink(missing_ok=True)
             return None
         if mode != "replay" and hasattr(self, "detect_device_combo"):
             self.settings.setValue("detection/device", launch_device)
@@ -384,8 +385,7 @@ class OperationsDetectionMixin:
         if hasattr(self, "detect_predict_workers_spin"):
             self.settings.setValue("detection/predict_workers", int(self.detect_predict_workers_spin.value()))
         self.settings.sync()
-        control = output_dir / "detection.ctl"
-        control.write_text("run", encoding="utf-8")
+        control = temporary_worker_file('run', '.ctl')
         proc = QProcess(self)
         proc.setProperty("detection_job", True)
         proc.setProperty("detection_mode", mode)
@@ -464,6 +464,7 @@ class OperationsDetectionMixin:
         proc.setProperty("stdout_buffer", "")
         proc.setProperty("batch_dialog", batch_dialog)
         proc.setProperty("control_file", str(control))
+        proc.setProperty("config_file", mode_args[mode_args.index('--postprocess-config') + 1])
         proc.setProperty("started_at", time.perf_counter())
         proc.readyReadStandardOutput.connect(lambda p=proc: self.handle_detection_stdout(p))
         proc.readyReadStandardError.connect(lambda p=proc: self.handle_detection_stderr(p))
@@ -603,9 +604,9 @@ class OperationsDetectionMixin:
             self.detect_stop_btn.setEnabled(False)
             self.detect_pause_btn.setText("Pause")
         try:
-            control_path = Path(str(proc.property("control_file") or ""))
-            if control_path.exists():
-                control_path.unlink()
+            for key in ('control_file', 'config_file'):
+                value = proc.property(key)
+                if value: Path(str(value)).unlink(missing_ok=True)
         except Exception:
             pass
         if batch_dialog is None:

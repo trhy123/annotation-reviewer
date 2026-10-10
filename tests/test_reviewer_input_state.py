@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+from core.annotation_store import load_annotations, metadata as project_metadata, read_history
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -1729,7 +1730,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         with patch.object(
             snapshot,
             "save_edited_as",
-            return_value=(Path("saved.csv"), Path("saved.log"), None),
+            return_value=(Path("saved.sqlite"), Path("saved.log"), None),
         ) as save_mock:
             worker.run()
 
@@ -1745,7 +1746,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             copy_working=False,
         )
 
-    def test_save_edited_as_writes_explicit_chunks_without_duplicate_headers(self) -> None:
+    def test_save_edited_as_writes_all_rows_and_compact_metadata(self) -> None:
         row_count = 10_001
         source = pd.DataFrame(
             {
@@ -1759,12 +1760,14 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.session.csv_path = Path("source.csv")
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            output = Path(temp_dir) / "saved.csv"
+            output = Path(temp_dir) / "saved.sqlite"
             self.window.session.save_edited_as(output)
-            saved = pd.read_csv(output)
+            saved = load_annotations(output)[0]
 
         self.assertEqual(len(saved.index), row_count)
-        self.assertEqual(saved.columns.tolist(), source.columns.tolist() + ["info_video", "info_points"])
+        self.assertTrue(set(source.columns).issubset(saved.columns))
+        self.assertIn("info_video", saved)
+        self.assertIn("info_points", saved)
         self.assertEqual(saved.iloc[-1]["frame"], row_count)
 
     def test_direct_save_drops_obsolete_metadata_and_never_writes_patch(self) -> None:
@@ -1783,9 +1786,9 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.session.working_capture_frame = 2
 
         with tempfile.TemporaryDirectory() as temp_dir:
-            output = Path(temp_dir) / "saved.csv"
+            output = Path(temp_dir) / "saved.sqlite"
             csv_path, _log_path, patch_path = self.window.session.save_edited_as(output)
-            saved = pd.read_csv(csv_path)
+            saved = load_annotations(csv_path)[0]
             patch_files = list(Path(temp_dir).glob("boutlist_patch_*.csv"))
 
         self.assertIsNone(patch_path)
