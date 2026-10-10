@@ -86,21 +86,17 @@ def documents(source, commit, ref, tag, source_description):
     source_readme = files.pop('README.md', None)
     if source_readme is None or 'docs/00_操作手册.md' not in files or 'ARCHITECTURE.md' not in files:
         raise ValueError('The selected source revision needs a README, manual and architecture document.')
-    readme = f'''# Annotation Reviewer
+    readme = f'''{description(source_description)}。
 
-{description(source_description)}。
+- [下载程序](https://github.com/{PUBLIC_REPOSITORY}/releases)
+- [查看用户操作手册](docs/00_操作手册.md)
+- [查看架构与数据约定文档](ARCHITECTURE.md)
 
-视频标注审核与检测工具，支持 Windows、macOS 和 Linux。
-
-- [下载程序及查看全部版本](https://github.com/{PUBLIC_REPOSITORY}/releases)
-- [用户操作手册](docs/00_操作手册.md)
-- [程序架构与数据约定](ARCHITECTURE.md)
-
-请在 Releases 中选择版本和平台下载。合并的 PDF 用户文档如已提供，也在对应版本的附件中。
+请在 Releases 中选择版本和平台下载。离线用户文档 PDF 也在 Release 的附件中。
 使用同一版本的 `SHA256SUMS.txt` 校验平台压缩包；分卷包请同时下载该版本的重组说明。
 各版本标签保留对应版本的文档；仓库自动生成的 Source code 压缩包只包含本仓库的文档。
 
-此仓库用于提供试用程序和文档，程序源代码尚未开放。
+此仓库用于提供试用程序和文档，源代码仓库尚未开放。
 '''
     files['README.md'] = readme.encode('utf-8') + b'\n---\n\n' + source_readme
     files['release-manifest.json'] = (json.dumps({
@@ -243,6 +239,12 @@ def sync(source, public, tag='', docs_ref='main'):
     files = documents(source, commit, ref, tag, source_info.get('description'))
     public_release = api(True, f'repos/{PUBLIC_REPOSITORY}/releases/tags/{quote(tag, safe="")}',
                          allow_missing=True) if tag else None
+    if tag and public_release is None:
+        # The tag endpoint only returns published releases; listing also includes accessible drafts.
+        pages = json.loads(gh(True, 'api', f'repos/{PUBLIC_REPOSITORY}/releases?per_page=100',
+                              '--paginate', '--slurp').stdout)
+        public_release = next((release for page in pages for release in page
+                               if release['tag_name'] == tag), None)
     public_commit = existing_tag(public, tag, commit) if tag else None
     if public_release and not public_commit:
         raise ValueError('Public Release has no matching documentation tag; refusing to replace it.')
@@ -265,8 +267,7 @@ def sync(source, public, tag='', docs_ref='main'):
                 notes.write_text(f'''Annotation Reviewer {tag} trial release.
 
 Choose the platform archive for your operating system and verify it with SHA256SUMS.txt.
-For split archives, download all parts and follow REASSEMBLE_SPLIT_ARCHIVES.txt.
-The maintainer may attach a combined PDF user manual to this release.
+For split archives (if present), download all parts and follow REASSEMBLE_SPLIT_ARCHIVES.txt.
 
 The version-specific [user manual](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/docs/00_操作手册.md) and
 [architecture guide](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/ARCHITECTURE.md) are stored in the matching documentation tag.
