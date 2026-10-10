@@ -30,7 +30,8 @@ jobs:
           PUBLIC_RELEASE_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
         run: |
           if [ -z "$PUBLIC_RELEASE_TOKEN" ]; then
-            echo 'Set PUBLIC_RELEASE_TOKEN in this source repository. See packaging/PUBLIC_RELEASE.md.' >&2
+            echo 'Add the PUBLIC_RELEASE_TOKEN repository secret to trhy123/annotation-reviewer.' >&2
+            echo 'Use a fine-grained token for annotation-reviewer-release with Contents and Administration: read and write.' >&2
             exit 1
           fi
 

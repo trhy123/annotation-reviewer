@@ -78,13 +78,14 @@ def description(source_description):
 
 def documents(source, commit, ref, tag, source_description):
     files = {}
-    for name, blob in tracked_files(source, commit, 'docs', 'ARCHITECTURE.md'):
+    for name, blob in tracked_files(source, commit, 'docs', 'ARCHITECTURE.md', 'README.md'):
         content = git(source, 'cat-file', 'blob', blob).stdout
         if len(content) >= 100 * 1024 * 1024:
             raise ValueError(f'Document is too large for Git; attach it to a Release: {name}')
         files[name] = content
-    if 'docs/00_操作手册.md' not in files or 'ARCHITECTURE.md' not in files:
-        raise ValueError('The selected source revision has no manual or architecture document.')
+    source_readme = files.pop('README.md', None)
+    if source_readme is None or 'docs/00_操作手册.md' not in files or 'ARCHITECTURE.md' not in files:
+        raise ValueError('The selected source revision needs a README, manual and architecture document.')
     readme = f'''# Annotation Reviewer
 
 {description(source_description)}。
@@ -101,7 +102,7 @@ def documents(source, commit, ref, tag, source_description):
 
 此仓库用于提供试用程序和文档，程序源代码尚未开放。
 '''
-    files['README.md'] = readme.encode('utf-8')
+    files['README.md'] = readme.encode('utf-8') + b'\n---\n\n' + source_readme
     files['release-manifest.json'] = (json.dumps({
         'source_commit': commit, 'source_ref': ref, 'release_tag': tag or None,
     }, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
@@ -261,14 +262,14 @@ def sync(source, public, tag='', docs_ref='main'):
         if tag:
             if not public_release:
                 notes = temp / 'release-notes.md'
-                notes.write_text(f'''Annotation Reviewer {tag} 试用版。
+                notes.write_text(f'''Annotation Reviewer {tag} trial release.
 
-请根据系统选择平台压缩包，使用随附的 SHA256SUMS.txt 校验下载文件。
-分卷文件需下载全部分卷及 REASSEMBLE_SPLIT_ARCHIVES.txt 后按说明重组。
-合并的 PDF 用户文档可由维护者补充到本页附件。
+Choose the platform archive for your operating system and verify it with SHA256SUMS.txt.
+For split archives, download all parts and follow REASSEMBLE_SPLIT_ARCHIVES.txt.
+The maintainer may attach a combined PDF user manual to this release.
 
-本版本[用户手册](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/docs/00_操作手册.md)及
-[架构说明](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/ARCHITECTURE.md)已保存在对应文档标签中。
+The version-specific [user manual](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/docs/00_操作手册.md) and
+[architecture guide](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/ARCHITECTURE.md) are stored in the matching documentation tag.
 ''', encoding='utf-8')
                 args = ['release', 'create', tag, '--repo', PUBLIC_REPOSITORY, '--verify-tag', '--draft',
                         '--title', source_release['name'] or f'Annotation Reviewer {tag}',

@@ -183,7 +183,3 @@ Actions 的 `Optional release tag; blank uses build-<run number>` 同时决定 R
 ## 使用说明
 
 参见 [操作手册](docs/00_操作手册.md)，各功能说明独立成文件。
-
-## 公开试用通道
-
-公开下载与文档仓库为 [annotation-reviewer-release](https://github.com/trhy123/annotation-reviewer-release)。在本私有源码仓库的 Actions 中手动运行 `Sync public trial channel`，可以只同步文档，或将指定私有 Release 的附件校验后同步为公开 Release 草稿。一次性令牌配置、多版本保留和手动补传 PDF 的步骤见 [公开发布说明](packaging/PUBLIC_RELEASE.md)。

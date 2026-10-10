@@ -65,7 +65,7 @@ class PublicReleaseSyncTests(unittest.TestCase):
     def fake_api(self, public, endpoint, allow_missing=False):
         if endpoint.endswith('/releases/tags/0.58'):
             return self.public_release if public else self.source_release
-        return {'private': not public, 'fork': False, 'description': '视频标注审核工具'}
+        return {'private': not public, 'fork': False, 'description': 'Video annotation review tool'}
 
     def fake_gh(self, public, *args, check=True):
         if args[:2] == ('release', 'download'):
@@ -90,7 +90,7 @@ class PublicReleaseSyncTests(unittest.TestCase):
                 self.public_release['assets'].append(self.asset(path.name, path.read_bytes()))
         elif args[:3] == ('api', '--method', 'PATCH'):
             self.writes.append('description')
-            self.assertIn('description=' + syncer.DESCRIPTION_PREFIX + '。视频标注审核工具', args)
+            self.assertIn('description=' + syncer.description('Video annotation review tool'), args)
         else:
             self.fail(f'Unexpected GitHub operation: {args}')
         return subprocess.CompletedProcess(args, 0, stdout=b'', stderr=b'')
@@ -113,12 +113,14 @@ class PublicReleaseSyncTests(unittest.TestCase):
         sync_step = steps[-1]
         self.assertEqual(sync_step['env']['SOURCE_TOKEN'], '${{ github.token }}')
         self.assertNotIn('${{ inputs.', sync_step['run'])
+        self.assertNotIn('packaging/PUBLIC_RELEASE.md', json.dumps(workflow))
 
     def test_document_export_includes_scripts_and_excludes_application(self):
         files = syncer.documents(self.source, self.source_commit, 'refs/tags/0.58', '0.58', None)
         self.assertIn('docs/build_manual.py', files)
         self.assertNotIn('private_application.py', files)
-        self.assertNotIn('Private developer README', files['README.md'].decode())
+        source_readme = syncer.git(self.source, 'show', 'refs/tags/0.58:README.md').stdout
+        self.assertTrue(files['README.md'].endswith(b'\n---\n\n' + source_readme))
         syncer.write_documents(self.public, files)
         syncer.check_public_tree(self.public)
         self.assertEqual((self.public / 'docs/build_manual.py').read_bytes(), files['docs/build_manual.py'])
@@ -132,6 +134,22 @@ class PublicReleaseSyncTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unexpected file'):
             self.sync()
         self.assertEqual(self.writes, [])
+
+    def test_readme_tracks_selected_revision_and_refreshes_on_document_sync(self):
+        original_readme = syncer.git(self.source, 'show', 'refs/tags/0.58:README.md').stdout
+        updated_readme = b'# Updated source README\n\nNew feature documentation.\n'
+        (self.source / 'README.md').write_bytes(updated_readme)
+        syncer.git(self.source, 'add', 'README.md')
+        syncer.git(self.source, 'commit', '-m', 'Update source README')
+        version_files = syncer.documents(self.source, self.source_commit, 'refs/tags/0.58', '0.58', None)
+        self.assertTrue(version_files['README.md'].endswith(b'\n---\n\n' + original_readme))
+        self.sync(tag='')
+        public_readme = (self.public / 'README.md').read_bytes()
+        self.assertTrue(public_readme.endswith(b'\n---\n\n' + updated_readme))
+        self.assertIn(syncer.DESCRIPTION_PREFIX.encode('utf-8'), public_readme.split(b'\n---\n\n', 1)[0])
+        first_sync = self.head(self.public)
+        self.sync(tag='')
+        self.assertEqual(self.head(self.public), first_sync)
 
     def test_document_symlink_is_rejected_without_following_it(self):
         blob = syncer.git(self.source, 'rev-parse', 'HEAD:private_application.py').stdout.decode().strip()
