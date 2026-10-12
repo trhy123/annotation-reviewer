@@ -94,7 +94,7 @@ class ResultRoutingTests(unittest.TestCase):
             w.update_file_panel()
             self.assertEqual(w.file_csv_combo.count(),1)
             self.assertFalse(w.file_csv_combo.currentData(Qt.ItemDataRole.UserRole+1))
-            with patch.object(w.detection_ui,'choose_cache') as choose,patch('ui.operations.file.QFileDialog.getOpenFileName',return_value=('','')) as dialog:
+            with patch.object(w.detection_ui,'choose_cache') as choose,patch('ui.operations.file.get_open_file_name',return_value=('','')) as dialog:
                 w.select_csv_source();choose.assert_not_called();dialog.assert_called_once()
             with patch.object(w.detection_ui,'clear_cache') as detach,patch.object(w,'confirm_and_apply',return_value=True) as apply,patch('ui.operations.file.QMessageBox.question',return_value=QMessageBox.StandardButton.Yes):
                 w.close_selected_csv_source();detach.assert_not_called();apply.assert_called_once()

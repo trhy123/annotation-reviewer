@@ -306,7 +306,7 @@ WINDOW_HELP = {
     'export_settings_btn': 'Configure output frame range, video encoding and annotation appearance for export.',
     'profiler_clear_btn': 'Clear accumulated runtime profiling samples.',
     'profiler_copy_btn': 'Copy the profiling report to the clipboard.',
-    'slider': 'Drag to seek by decoded-picture number. Colored bands show the active operation scope; hovering does not change the current frame.',
+    'slider': 'Click or drag in the upper track to seek by decoded-picture number. Below it, click a visible band or point marker; blank space does not seek. Band clicks stay within the real frame range. Click within 12 logical pixels of an endpoint to snap to it. A lower marker click keeps its target until release. Hovering does not change the frame. Browse Back: Alt+Left or Backspace. Browse Forward: Alt+Right. Add Ctrl to restore object selections and their frame. Mouse Back/Forward buttons use the same rules.',
     'frame_spin': 'One-based decoded-picture number. Enter a value to seek to that picture.',
     'frame_goto_btn': 'Seek to the picture number in the frame field.',
     'close_bout_btn': 'Close the current bout/session, handling pending unsaved work through the normal close workflow.',
@@ -473,7 +473,16 @@ def install_dialog_help(dialog):
 
 
 # Static explanations and parameterized messages, grouped by page/control.
-TEXT = {'detection_controller.scroll': 'Unwrapped status text. Scroll horizontally for complete paths; select text '
+TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z). Available in Edit mode. Annotation History is separate.',
+        'boutlist.redo': 'Redo a Boutlist cell edit (Ctrl+Y). Available in Edit mode. Changes are written to the Boutlist immediately.',
+        'boutlist.edit': 'Enable double-click cell editing. Leaving a cell saves changed text immediately. Closing this window does not revert saved cells. Undo and redo are kept for this file until the application exits.',
+        'boutlist.browse': 'While Edit is enabled, double-click a cell, then click Browse. Existing relative paths are resolved from the application folder first, then the Boutlist folder. An existing file is preselected; a directory is opened. Empty or missing paths start in the Boutlist folder. The selected file is saved immediately as an application-relative path on the same drive, or an absolute path across drives. Use Boutlist Undo to revert it. Canceling file selection leaves any text already committed unchanged.',
+        'boutlist.browse_cell': 'Double-click the cell you want to edit, then click Browse to choose a file for that cell.',
+        'boutlist.browse_title': 'Select file for {v0}',
+        'boutlist.open': 'Open the selected bout and close this window. Selecting the currently open bout keeps its files and unsaved edits loaded.',
+        'transport.frame_count': 'Total navigable frames: {v0}. Frame numbers follow decoded-picture order, starting at 1.',
+        'timeline.frame_count_mismatch': 'The annotation file contains frame {v0}, but this video has {v1} decoded pictures. Navigation is limited to the video; annotation rows are retained.',
+        'detection_controller.scroll': 'Unwrapped status text. Scroll horizontally for complete paths; select text '
                                 'to copy. Rate is processing speed relative to real time.',
  'detection_controller.combo': 'Raw only stores YOLO/tracker output in one SQLite project. Raw + Postprocess stores raw and final rows together; '
                                  'Replay reads embedded raw without running YOLO and creates a self-contained result.',
@@ -537,7 +546,8 @@ TEXT = {'detection_controller.scroll': 'Unwrapped status text. Scroll horizontal
                               'disables reading and writing this item. Save settings (All or Boutlist fields) activates and saves the mapping; '
                               'annotation database field names stay unchanged.',
  'data.display.pick_trail_check': 'Hover a trail position within the picking range to identify its ID/frame; '
-                                  'click to seek. Alt+click remains Tracking manual takeover.',
+                                  'click to seek. Hold Ctrl to suspend trail hover and picking temporarily; '
+                                  'release to restore the original setting. Alt+click remains Tracking manual takeover.',
  'data.display.pick_progress_check': 'Hover the progress bar to mark the nearest trajectory point within the '
                                      'picking range without seeking. Prefer the active ID when frame '
                                      'distances tie.',
@@ -774,7 +784,8 @@ TEXT = {'detection_controller.scroll': 'Unwrapped status text. Scroll horizontal
  'operations.tracking._tracking_delete_edit': 'Frame ranges, e.g. 100-140, 200. Both endpoints are included. '
                                               'The video timeline remains usable while this window is open.',
  'operations.trajectory.pick_trail': 'Hover visible ID trails to show a 10 px ID-colored ring, class / ID / '
-                                     'frame label and timeline marker. Click to seek. Alt+click remains '
+                                     'frame label and timeline marker. Click to seek. Hold Ctrl to suspend trail hover and picking temporarily; '
+                                     'release to restore the original setting. Alt+click remains '
                                      'Tracking manual takeover.',
  'operations.trajectory.pick_segment': 'Pressed Set: endpoint buttons store the current frame. Released Set: '
                                        'endpoint buttons seek to the stored frame. Right-click selects the '

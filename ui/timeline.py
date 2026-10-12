@@ -24,6 +24,7 @@ from media.video_timeline import resolve_picture_refs
 import copy
 import pandas as pd
 from media.mpv import PlaybackState
+from ui.help_text import help_message, set_help
 
 
 class TrajectoryTimelineMarker(QWidget):
@@ -31,7 +32,6 @@ class TrajectoryTimelineMarker(QWidget):
         super().__init__(slider)
         self.frame = None
         self.color = QColor()
-        self.bands=[]
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         slider.installEventFilter(self)
         self.setGeometry(slider.rect())
@@ -46,17 +46,9 @@ class TrajectoryTimelineMarker(QWidget):
         slider=self.parentWidget()
         painter=QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        def x_at(frame):
-            return 10+(frame-slider.minimum())/max(1,slider.maximum()-slider.minimum())*max(1,slider.width()-20)
-        for ranges,color,offset in self.bands:
-            painter.setPen(QPen(QColor(*color),5))
-            for first,last in ranges:
-                x1,x2=x_at(first),x_at(last)
-                if x2-x1<2:x1-=1;x2+=1
-                painter.drawLine(QPointF(x1,slider.height()//2+offset),QPointF(x2,slider.height()//2+offset))
         if self.frame is None:
             return
-        x=x_at(self.frame)
+        x=slider.x_for_frame(self.frame)
         painter.setPen(QPen(self.color,2))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawEllipse(QPointF(x,slider.height()/2),5,5)
@@ -184,6 +176,7 @@ class TimelineMixin:
         self.cancel_exact_paused_request(clear_visible=False)
         self.exact_paused_decoder.reset()
         self.stop_decode_worker()
+        self.browse_history.reconcile(mapper)
         book.activate()
         self.video_pts_index = index
         self.session.total_frames = index.frame_count
@@ -277,8 +270,8 @@ class TimelineMixin:
         self.frame_count_label.setText(f"/ {max_frame}")
         last = int(pd.to_numeric(self.session.working_df['frame'], errors='coerce').max()) if not self.session.working_df.empty else 0
         mismatch = getattr(self.session, 'video_frame_count_verified', False) and last > max_frame
-        message = f"CSV contains frame {last}, but this video has {max_frame} decoded pictures. Navigation is limited to the video; CSV rows are retained." if mismatch else ''
-        self.frame_count_label.setToolTip(message)
+        message = help_message('timeline.frame_count_mismatch', v0=last, v1=max_frame) if mismatch else ''
+        set_help(self.frame_count_label, message or help_message('transport.frame_count', v0=max_frame))
         if message and message != getattr(self, '_video_count_warning', ''):
             self.statusBar().showMessage(message, 12000)
         self._video_count_warning = message

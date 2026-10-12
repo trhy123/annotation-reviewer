@@ -65,6 +65,8 @@ class Frame_PresenterMixin:
         )
         profile_mark("read")
         self.current_frame = frame_id
+        if hasattr(self, 'browse_history'):
+            self.browse_history.observe_frame(frame_id)
         if self.camera_page_active():
             self.sync_camera_motion_table_current_key(center=True)
         if self.active_manual_track_name and any(str(name) == str(self.active_manual_track_name) and frame == frame_id for name, frame, _order in self.selected_manual_keys):

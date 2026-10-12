@@ -687,7 +687,7 @@ class TrackingController(QObject):
                 self.fixed_search_center = (self.engine.box["x"], self.engine.box["y"])
             self.window.schedule_recovery_snapshot("tracking-local-undo")
             buffer = self.buffer
-            QTimer.singleShot(0, lambda: self.window.seek_frame(frame) if self.buffer is buffer else None)
+            QTimer.singleShot(0, lambda: self.window.seek_frame(frame, browse=False) if self.buffer is buffer else None)
             self.window.schedule_tracking_overlay_refresh()
         self.status("Local redo." if redo else "Local undo." if frame is not None else "No more pending steps to undo.")
         return True

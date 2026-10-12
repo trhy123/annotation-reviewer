@@ -2045,7 +2045,7 @@ class OperationsEditMixin:
         self._vector_trails_frame_cache_key = None
         self.invalidate_manual_overlay_caches(refresh=False, schedule=False)
         # Rendering/navigation is deferred; the coordinate journal itself is tiny.
-        QTimer.singleShot(0, lambda: self.seek_frame(step['frame']))
+        QTimer.singleShot(0, lambda: self.seek_frame(step['frame'], browse=False))
         self.statusBar().showMessage('Redo position step' if redo else 'Undo position step', 3000)
         return True
 

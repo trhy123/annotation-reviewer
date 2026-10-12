@@ -1,0 +1,292 @@
+"""Modeless Boutlist selection and text editing."""
+from ui.file_picker import get_open_file_name
+from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, Signal
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDialogButtonBox,
+                              QHBoxLayout, QLineEdit, QMessageBox, QPushButton,
+                              QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+from pathlib import Path
+import os
+import pandas as pd
+
+from app.config import PROJECT_DIR, resolve_boutlist_path
+from ui.help_text import help_message, set_help
+from ui.tables import TABLE_SOURCE_ROW_ROLE, ClipNoEllipsisDelegate, apply_configured_table_sort, apply_table_item_alignment, configure_table_headers
+
+
+class BoutlistDelegate(ClipNoEllipsisDelegate):
+    def __init__(self, dialog):
+        super().__init__(dialog.table)
+        self.editor = None
+        self.cell = None
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        brush = index.data(Qt.ItemDataRole.ForegroundRole)
+        color = (brush.color() if hasattr(brush, 'color') else brush) if brush is not None else QColor('black')
+        option.palette.setColor(QPalette.ColorRole.HighlightedText, color)
+
+    def createEditor(self, parent, option, index):
+        self.editor = super().createEditor(parent, option, index)
+        self.cell = (int(index.data(TABLE_SOURCE_ROW_ROLE)), index.column())
+        self.editor.destroyed.connect(lambda _=None, source=self.editor: self.editor_destroyed(source))
+        return self.editor
+
+    def editor_destroyed(self, editor):
+        if self.editor is editor:
+            self.editor = None
+
+    def flush(self):
+        if self.editor is not None:
+            editor = self.editor
+            self.commitData.emit(editor)
+            self.closeEditor.emit(editor)
+            self.editor = None
+
+
+class BoutSelectDialog(QDialog):
+    cellSaved = Signal(int, str, str)
+
+    def __init__(self, boutlist, parent=None, *, editor=None):
+        # A parent-owned dialog stays above its owner on Windows and has no
+        # independent taskbar entry. Keep only the main window's Python reference.
+        super().__init__(None, Qt.WindowType.Window | Qt.WindowType.WindowTitleHint
+                         | Qt.WindowType.WindowSystemMenuHint | Qt.WindowType.WindowMinMaxButtonsHint
+                         | Qt.WindowType.WindowCloseButtonHint)
+        if parent is not None:
+            self.setWindowIcon(parent.windowIcon())
+        self.setWindowTitle('Select bout')
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        self.resize(1100, 620)
+        self.editor = editor
+        self.boutlist = boutlist.reset_index(drop=True)
+        self.selected_index = None
+        self._updating = False
+        self._write_ok = True
+        layout = QVBoxLayout(self)
+        self.table = QTableWidget(self)
+        configure_table_headers(self.table)
+        self.table.setStyleSheet(self.table.styleSheet().replace('color: black;', ''))
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.delegate = BoutlistDelegate(self)
+        self.table.setItemDelegate(self.delegate)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.populate()
+        self.table.resizeColumnsToContents()
+        if parent is not None and hasattr(parent, 'register_table_widget'):
+            parent.register_table_widget(self.table, 'bout_select')
+            self.table.setItemDelegate(self.delegate)
+            self.table.setStyleSheet(self.table.styleSheet().replace('color: black;', ''))
+        self.table.cellDoubleClicked.connect(self.cell_double_clicked)
+        self.table.itemChanged.connect(self.save_item)
+        layout.addWidget(self.table)
+        row = QHBoxLayout()
+        self.undo_button, self.redo_button = QPushButton('↶'), QPushButton('↷')
+        self.edit_button = QPushButton('Edit')
+        self.browse_button = QPushButton('Browse')
+        self.browse_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.edit_button.setCheckable(True)
+        self.edit_button.setEnabled(editor is not None)
+        for button, key in ((self.edit_button, 'edit'), (self.undo_button, 'undo'),
+                            (self.redo_button, 'redo'), (self.browse_button, 'browse')):
+            button.setAutoDefault(False)
+            set_help(button, help_message('boutlist.' + key))
+            row.addWidget(button)
+        for button in (self.undo_button, self.redo_button):
+            button.setFixedWidth(button.fontMetrics().horizontalAdvance(button.text()) + 18)
+        width = max(self.edit_button.sizeHint().width(), self.browse_button.sizeHint().width())
+        self.edit_button.setFixedWidth(width)
+        self.browse_button.setFixedWidth(width)
+        self.undo_button.clicked.connect(lambda: self.step(redo=False))
+        self.redo_button.clicked.connect(lambda: self.step(redo=True))
+        self.browse_button.clicked.connect(self.browse_file)
+        self.edit_button.toggled.connect(self.toggle_edit)
+        row.addStretch()
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Open)
+        for button in self.buttons.buttons():
+            button.setAutoDefault(False)
+            set_help(button, help_message('boutlist.open'))
+        self.buttons.accepted.connect(self.accept_current)
+        row.addWidget(self.buttons)
+        layout.addLayout(row)
+        self.update_actions()
+        QApplication.instance().installEventFilter(self)
+
+    def source_row(self, row):
+        item = self.table.item(int(row), 0)
+        return int(item.data(TABLE_SOURCE_ROW_ROLE)) if item is not None else None
+
+    def populate(self):
+        self._updating = True
+        try:
+            self.table.clearContents()
+            self.table.setRowCount(len(self.boutlist))
+            self.table.setColumnCount(len(self.boutlist.columns))
+            self.table.setHorizontalHeaderLabels(list(self.boutlist.columns))
+            for r, values in self.boutlist.iterrows():
+                for c, column in enumerate(self.boutlist.columns):
+                    item = QTableWidgetItem(str(values[column]))
+                    item.setData(TABLE_SOURCE_ROW_ROLE, int(r))
+                    apply_table_item_alignment(item, column)
+                    self.table.setItem(r, c, item)
+                    self.color_item(item, r, column)
+        finally:
+            self._updating = False
+        apply_configured_table_sort(self.table)
+
+    def color_item(self, item, row, column):
+        accent = QApplication.palette().color(getattr(QPalette.ColorRole, 'Accent', QPalette.ColorRole.Highlight))
+        item.setData(Qt.ItemDataRole.ForegroundRole,
+                     accent if self.editor is not None and self.editor.changed(row, column) else None)
+
+    def center_source_row(self, source_row):
+        self.table.clearSelection()
+        if source_row is None:
+            return
+        for row in range(self.table.rowCount()):
+            if self.source_row(row) == source_row:
+                self.table.setCurrentCell(row, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect
+                                          | QItemSelectionModel.SelectionFlag.Rows)
+                self.table.scrollToItem(self.table.item(row, 0), QAbstractItemView.ScrollHint.PositionAtCenter)
+                return
+
+    def refresh(self, *, trusted=False):
+        if not self.flush_editor():
+            return False
+        self.editor.reload(trusted=trusted)
+        self.boutlist = pd.DataFrame(self.editor.rows, columns=self.editor.columns)
+        self.populate()
+        self.update_actions()
+        return True
+
+    def flush_editor(self):
+        self._write_ok = True
+        self.delegate.flush()
+        return self._write_ok
+
+    def toggle_edit(self, enabled):
+        self.flush_editor()
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked if enabled else QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.update_actions()
+
+    def update_actions(self):
+        enabled = self.editor is not None and self.edit_button.isChecked()
+        self.undo_button.setEnabled(bool(enabled and self.editor.undo_stack))
+        self.redo_button.setEnabled(bool(enabled and self.editor.redo_stack))
+        self.browse_button.setEnabled(enabled)
+
+    def browse_file(self):
+        if not self.edit_button.isChecked():
+            return
+        if self.delegate.editor is None:
+            QMessageBox.information(self, 'Select a cell', help_message('boutlist.browse_cell'))
+            return
+        source_row, column = self.delegate.cell
+        initial = resolve_boutlist_path(self.delegate.editor.text(), self.editor.path)
+        if initial is None or not initial.exists():
+            initial = self.editor.path.parent
+        if not self.flush_editor():
+            return
+        path, _ = get_open_file_name(self,
+            help_message('boutlist.browse_title', v0=self.boutlist.columns[column]), str(initial), 'All files (*)')
+        if path:
+            selected = Path(path).resolve()
+            try:
+                value = os.path.relpath(selected, PROJECT_DIR)
+            except ValueError:  # Windows drive letters or UNC shares differ.
+                value = str(selected)
+            for row in range(self.table.rowCount()):
+                if self.source_row(row) == source_row:
+                    self.table.item(row, column).setText(value)
+                    break
+
+    def save_item(self, item):
+        if self._updating or self.editor is None:
+            return
+        source_row = int(item.data(TABLE_SOURCE_ROW_ROLE))
+        column = str(self.boutlist.columns[item.column()])
+        try:
+            change = self.editor.commit(source_row, column, item.text())
+        except (OSError, ValueError) as exc:
+            self._write_ok = False
+            self._updating = True
+            item.setText(self.editor.value(source_row, column))
+            self._updating = False
+            QMessageBox.warning(self, 'Boutlist update failed', str(exc))
+            return
+        if change is not None:
+            self.boutlist.at[source_row, column] = change.after
+            self._updating = True
+            self.color_item(item, source_row, column)
+            apply_table_item_alignment(item, column)
+            self._updating = False
+            self.cellSaved.emit(source_row, column, change.after)
+        self.update_actions()
+
+    def step(self, *, redo):
+        if not self.edit_button.isChecked() or not self.flush_editor():
+            return
+        try:
+            change = self.editor.redo() if redo else self.editor.undo()
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Boutlist update failed', str(exc))
+            return
+        if change is not None:
+            value = change.after if redo else change.before
+            self.boutlist.at[change.row, change.column] = value
+            self._updating = True
+            try:
+                for row in range(self.table.rowCount()):
+                    if self.source_row(row) == change.row:
+                        item = self.table.item(row, list(self.boutlist.columns).index(change.column))
+                        item.setText(value)
+                        self.color_item(item, change.row, change.column)
+                        apply_table_item_alignment(item, change.column)
+                        self.table.scrollToItem(item)
+                        break
+            finally:
+                self._updating = False
+            self.cellSaved.emit(change.row, change.column, value)
+        self.update_actions()
+
+    def cell_double_clicked(self, row, column):
+        if not self.edit_button.isChecked():
+            self.accept_row(row)
+
+    def accept_current(self):
+        rows = self.table.selectionModel().selectedRows()
+        if not rows:
+            QMessageBox.warning(self, 'No row', 'Select one bout row.')
+            return
+        self.accept_row(rows[0].row())
+
+    def accept_row(self, row):
+        source_row = self.source_row(row)
+        if self.flush_editor():
+            try:
+                if self.editor is not None:
+                    self.editor.check_version()
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, 'Boutlist changed', str(exc))
+                return
+            self.selected_index = source_row
+            self.accept()
+
+    def done(self, result):
+        if self.flush_editor():
+            super().done(result)
+
+    def eventFilter(self, watched, event):
+        if isinstance(watched, QWidget) and watched.window() is self:
+            if event.type() == QEvent.Type.WindowDeactivate and watched is self:
+                self.flush_editor()
+            if event.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+                if event.modifiers() == Qt.KeyboardModifier.ControlModifier and event.key() in (Qt.Key.Key_Z, Qt.Key.Key_Y):
+                    if event.type() == QEvent.Type.ShortcutOverride:
+                        event.accept()
+                        return True
+                    if isinstance(watched, QLineEdit):
+                        return False
+                    self.step(redo=event.key() == Qt.Key.Key_Y)
+                    return True
+        return False

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ui.file_picker import get_open_file_name
 from ui.help_text import help_message, set_help
 from app.constants import application_title
 from PySide6.QtCore import QThread
@@ -47,10 +48,12 @@ import re
 import sqlite3
 import sys
 import time
-from app.config import DEFAULT_BOUTLIST_PATH, DETECTION_RESULTS_DIR, MANUAL_TRACK_EXTENSIONS, SCRIPT_DIR, boutlist_display_value, boutlist_path_value, boutlist_values_equal, config_path_value, resolve_config_path, update_boutlist_cells_preserve_text, video_file_filter
+from app.config import DEFAULT_BOUTLIST_PATH, DETECTION_RESULTS_DIR, MANUAL_TRACK_EXTENSIONS, SCRIPT_DIR, boutlist_display_value, boutlist_path_value, boutlist_values_equal, config_path_value, expand_portable_path, resolve_boutlist_path, resolve_config_path, update_boutlist_cells_preserve_text, video_file_filter
 from media.decoding import open_video_capture, probe_ffmpeg_encoders, resolve_ffmpeg_executable
 from media.mpv import PlaybackState
-from ui.file_dialogs import BoutSelectDialog, ExportSettingsDialog, ManualTrackMetadataDialog
+from ui.boutlist_dialog import BoutSelectDialog
+from ui.file_dialogs import ExportSettingsDialog, ManualTrackMetadataDialog
+from core.boutlist_edit import BoutlistEditor
 from ui.widgets import QComboBox, QLineEdit
 from ui.worker_relays import CsvSaveGuiRelay, VideoExportGuiRelay
 from workers.annotation_save import AnnotationSaveWorker
@@ -313,7 +316,7 @@ class OperationsFileMixin:
     def open_video_dialog(self) -> None:
         current = self.session.video_path
         start = str(current) if current and Path(current).is_file() else self.remembered_dir("paths/last_video_dir", SCRIPT_DIR)
-        path, _ = QFileDialog.getOpenFileName(self, "Open source video", start, video_file_filter())
+        path, _ = get_open_file_name(self, "Open source video", start, video_file_filter())
         if path:
             self.remember_dir("paths/last_video_dir", path)
             if self.confirm_save_if_dirty("opening another video"):
@@ -322,7 +325,7 @@ class OperationsFileMixin:
     def open_csv_dialog(self) -> None:
         current = self.session.csv_path
         start = str(current) if current and Path(current).is_file() else self.remembered_dir("paths/last_csv_dir", DETECTION_RESULTS_DIR)
-        path, _ = QFileDialog.getOpenFileName(self, "Open detection file", start, "Detection files (*.csv *.sqlite *.sqlite3 *.db);;All files (*.*)")
+        path, _ = get_open_file_name(self, "Open detection file", start, "Detection files (*.csv *.sqlite *.sqlite3 *.db);;All files (*.*)")
         if path:
             self.remember_dir("paths/last_csv_dir", path)
             self.import_csv_dialog(Path(path))
@@ -335,7 +338,7 @@ class OperationsFileMixin:
         if source is None or source == "":
             self.open_csv_dialog()
             return
-        path, _ = QFileDialog.getOpenFileName(self, "Select detection file", str(source), "Detection files (*.csv *.sqlite *.sqlite3 *.db);;All files (*.*)")
+        path, _ = get_open_file_name(self, "Select detection file", str(source), "Detection files (*.csv *.sqlite *.sqlite3 *.db);;All files (*.*)")
         if not path or not self.finish_tracking():
             return
         if self.is_raw_detection_file(Path(path)):
@@ -417,7 +420,7 @@ class OperationsFileMixin:
 
     def open_trk_dialog(self) -> None:
         start_dir = resolve_config_path(self.settings.value("paths/last_trk_dir", "detection_results"), DETECTION_RESULTS_DIR)
-        path, _ = QFileDialog.getOpenFileName(
+        path, _ = get_open_file_name(
             self,
             "Open manual track file",
             str(self.manual_track_path if self.manual_track_path and Path(self.manual_track_path).is_file()
@@ -529,43 +532,101 @@ class OperationsFileMixin:
         if configured.exists() and not force_choose:
             path = str(configured)
         else:
-            path, _ = QFileDialog.getOpenFileName(self, "Open boutlist CSV", self.remembered_dir("paths/last_boutlist_dir", SCRIPT_DIR), "CSV files (*.csv);;All files (*.*)")
+            path, _ = get_open_file_name(self, "Open boutlist CSV", str(configured) if configured.is_file() else self.remembered_dir("paths/last_boutlist_dir", SCRIPT_DIR), "CSV files (*.csv);;All files (*.*)")
             if not path:
                 return
             if hasattr(self, "default_boutlist_edit"):
                 self.default_boutlist_edit.setText(path)
         self.remember_dir("paths/last_boutlist_dir", path)
         try:
+            path = Path(path).resolve()
+            editor = self._boutlist_editors.get(path)
+            if editor is None:
+                editor = self._boutlist_editors[path] = BoutlistEditor(path)
+            dialog = getattr(self, 'boutlist_dialog', None)
+            if dialog is not None and dialog.editor is editor:
+                if not dialog.refresh():
+                    return
+            else:
+                if dialog is not None:
+                    if not dialog.flush_editor():
+                        return
+                    dialog.reject()
+                    dialog.deleteLater()
+                editor.reload()
+                source_table = pd.DataFrame(editor.rows, columns=editor.columns)
+                if source_table.empty:
+                    QMessageBox.warning(self, "Empty boutlist", "No rows found.")
+                    return
+                dialog = BoutSelectDialog(source_table, self, editor=editor)
+                self.boutlist_dialog = dialog
+                dialog.accepted.connect(lambda source=dialog: self.open_selected_bout(source))
+                dialog.cellSaved.connect(lambda row, column, value, source=dialog: self.boutlist_cell_saved(source, row))
+            try:
+                table = self.read_mapped_boutlist(path)
+                current_row = self.locate_current_boutlist_row(table, allow_changed=True)
+            except ValueError:
+                # The raw table must remain editable while related metadata cells are being corrected.
+                current_row = None
+            if dialog.isMinimized():
+                dialog.showNormal()
+            else:
+                dialog.show()
+            dialog.center_source_row(current_row)
+            dialog.raise_()
+            dialog.activateWindow()
+        except Exception as exc:
+            QMessageBox.critical(self, "Boutlist failed", str(exc))
+
+    def boutlist_cell_saved(self, dialog, row_index):
+        if (getattr(self, 'selected_boutlist_path', None) == dialog.editor.path
+                and getattr(self, 'selected_boutlist_row_index', None) == row_index):
             from core.boutlist_fields import canonical_columns
-            source_table = read_boutlist(Path(path), raw_columns=True)
-            table = canonical_columns(source_table, self._boutlist_field_mapping)
-            if table.empty:
-                QMessageBox.warning(self, "Empty boutlist", "No rows found.")
-                return
-            dialog = BoutSelectDialog(source_table, self)
-            if dialog.exec() != QDialog.DialogCode.Accepted or dialog.selected_index is None:
+            table = canonical_columns(dialog.boutlist, self._boutlist_field_mapping)
+            self.selected_boutlist_row_snapshot = table.iloc[row_index].to_dict()
+
+    def refresh_boutlist_editor(self, path):
+        """Notify the text editor of a successful in-application metadata sync."""
+        path = Path(path).resolve()
+        editor = self._boutlist_editors.get(path)
+        if editor is not None:
+            dialog = getattr(self, 'boutlist_dialog', None)
+            if dialog is not None and dialog.editor is editor:
+                dialog.refresh(trusted=True)
+            else:
+                editor.reload(trusted=True)
+
+    def open_selected_bout(self, dialog):
+        if dialog.selected_index is None:
+            return
+        try:
+            path = dialog.editor.path
+            table = self.read_mapped_boutlist(path)
+            if self.locate_current_boutlist_row(table, allow_changed=True) == dialog.selected_index:
                 return
             if not self.confirm_save_if_dirty("opening another bout"):
                 return
             row = table.iloc[dialog.selected_index]
-            self.reset_loaded_bout_state(refresh_ui=False)
-            self.session.boutlist_path = Path(path)
+            video = self.resolve_video_from_boutlist(str(row.get("origin_video_file", "")).strip(), path)
+            preserve_browse = (video is not None and self.session.video_path is not None
+                               and video.resolve() == Path(self.session.video_path).resolve())
+            self.reset_loaded_bout_state(refresh_ui=False, preserve_browse=preserve_browse)
+            self.session.boutlist_path = path
             self.pending_bout_metadata = row.to_dict()
             self.pending_bout_metadata["bout_id"] = bout_identifier(row)
-            self.selected_boutlist_path = Path(path).resolve()
+            self.selected_boutlist_path = path
             self.selected_boutlist_row_index = int(dialog.selected_index)
             self.selected_boutlist_row_snapshot = row.to_dict()
-            video = self.resolve_video_from_boutlist(str(row.get("origin_video_file", "")).strip(), Path(path))
             csv_name = str(row.get("detection_file", "")).strip()
-            csv_path = self.resolve_csv_from_boutlist(csv_name, Path(path))
+            csv_path = self.resolve_csv_from_boutlist(csv_name, path)
             if video and video.exists():
-                self.load_video(video, auto_open_csv=False)
+                self.load_video(video, auto_open_csv=False, preserve_browse=preserve_browse)
             if csv_name and csv_path and csv_path.exists():
                 if self.is_raw_detection_file(csv_path):
                     self.detection_ui.mount_cache(csv_path)
                 else:
                     self.load_csv(csv_path, metadata_override=self.pending_bout_metadata, preserve_manual=False)
-                trk_path = self.resolve_trk_from_boutlist(str(row.get("manual_track_file", "")).strip(), Path(path))
+                trk_path = self.resolve_trk_from_boutlist(str(row.get("manual_track_file", "")).strip(), path)
                 if trk_path and trk_path.exists():
                     self.load_manual_track(trk_path, metadata_override=row.to_dict(), quiet=True)
             elif csv_name:
@@ -589,51 +650,50 @@ class OperationsFileMixin:
         self.update_file_panel()
 
     def resolve_video_from_boutlist(self, video_name: str, boutlist_path: Path) -> Path | None:
-        if not video_name:
+        value = expand_portable_path(video_name)
+        if not value:
             return None
-        raw = Path(os.path.expandvars(video_name)).expanduser()
-        candidates = [raw]
+        raw = Path(value)
+        candidates = [resolve_boutlist_path(video_name, boutlist_path)]
         if not raw.is_absolute():
-            candidates.extend([boutlist_path.parent / raw, SCRIPT_DIR / raw, SCRIPT_DIR / raw.name])
+            candidates.append(SCRIPT_DIR / raw.name)
         for candidate in candidates:
-            if candidate.exists():
+            if candidate is not None and candidate.exists():
                 return candidate
         return None
 
     def resolve_csv_from_boutlist(self, csv_name: str, boutlist_path: Path | None = None) -> Path | None:
-        if not csv_name:
+        value = expand_portable_path(csv_name)
+        if not value:
             return None
-        raw = Path(os.path.expandvars(csv_name)).expanduser()
-        candidates = [raw]
+        raw = Path(value)
+        candidates = [resolve_boutlist_path(csv_name, boutlist_path)]
         if not raw.is_absolute():
-            if boutlist_path is not None:
-                candidates.append(boutlist_path.parent / raw)
-            candidates.extend([SCRIPT_DIR / raw, SCRIPT_DIR / "detection_results" / raw])
+            candidates.append(SCRIPT_DIR / "detection_results" / raw)
         stem = raw.stem
         merged = SCRIPT_DIR / f"{stem}_manual_merged.csv"
         if raw.suffix.lower() == ".csv" and merged.exists():
             return merged
         for candidate in candidates:
-            if candidate.exists():
+            if candidate is not None and candidate.exists():
                 return candidate
         return None
 
     def resolve_trk_from_boutlist(self, trk_name: str, boutlist_path: Path | None = None) -> Path | None:
-        if not trk_name:
+        value = expand_portable_path(trk_name)
+        if not value:
             return None
-        raw = Path(os.path.expandvars(trk_name)).expanduser()
-        candidates = [raw]
+        raw = Path(value)
+        candidates = [resolve_boutlist_path(trk_name, boutlist_path)]
         if not raw.is_absolute():
-            if boutlist_path is not None:
-                candidates.append(boutlist_path.parent / raw)
-            candidates.extend([SCRIPT_DIR / raw, SCRIPT_DIR / "detection_results" / raw, SCRIPT_DIR / raw.name])
+            candidates.extend([SCRIPT_DIR / "detection_results" / raw, SCRIPT_DIR / raw.name])
         for candidate in candidates:
-            if candidate.exists():
+            if candidate is not None and candidate.exists():
                 return candidate
         return None
 
     def choose_default_boutlist(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Choose default boutlist CSV", self.default_boutlist_edit.text(), "CSV files (*.csv);;All files (*.*)")
+        path, _ = get_open_file_name(self, "Choose default boutlist CSV", self.default_boutlist_edit.text(), "CSV files (*.csv);;All files (*.*)")
         if path:
             self.default_boutlist_edit.setText(path)
 
@@ -645,7 +705,7 @@ class OperationsFileMixin:
         session_path = Path(getattr(self.session, "boutlist_path", "") or "")
         return session_path if session_path.exists() else None
 
-    def locate_current_boutlist_row(self, table: pd.DataFrame) -> int | None:
+    def locate_current_boutlist_row(self, table: pd.DataFrame, *, allow_changed=False) -> int | None:
         self._ambiguous_boutlist_rows = []
         if table.empty:
             return None
@@ -655,13 +715,33 @@ class OperationsFileMixin:
             source_path = table.attrs.get("source_path")
             if source_path is None or Path(source_path).resolve() != selected_path:
                 return None
-            if selected_index not in table.index:
-                return None
             snapshot = getattr(self, "selected_boutlist_row_snapshot", None)
-            if snapshot is None or any(str(table.at[selected_index, key]) != str(value)
-                                       for key, value in snapshot.items() if key in table.columns):
+            if not snapshot:
                 return None
-            return selected_index
+            from core.boutlist_fields import BOUTLIST_FIELDS
+            columns = [key for key in snapshot if key in table.columns]
+
+            def matches(index, keys):
+                return bool(keys) and all(
+                    boutlist_values_equal(key, table.at[index, key], snapshot[key], selected_path)
+                    if key in BOUTLIST_FIELDS else str(table.at[index, key]) == str(snapshot[key])
+                    for key in keys)
+
+            if selected_index in table.index and matches(selected_index, columns):
+                return selected_index
+            candidates = [index for index in table.index if matches(index, columns)]
+            if not candidates and allow_changed:
+                # Display can recognize a bout whose metadata was changed externally;
+                # writes still require the complete snapshot to match.
+                identity = [key for key in ('bout_id', 'trial_id', 'phase', 'origin_video_file',
+                                            'detection_file', 'manual_track_file', 'trk_file')
+                            if key in columns and str(snapshot[key]).strip()]
+                if any(key != 'phase' for key in identity):
+                    candidates = [index for index in table.index if matches(index, identity)]
+            if len(candidates) == 1:
+                self.selected_boutlist_row_index = int(candidates[0])
+                return self.selected_boutlist_row_index
+            return None
         meta = dict(self.session.metadata)
         if self.pending_bout_metadata:
             meta.update(self.pending_bout_metadata)
@@ -780,7 +860,11 @@ class OperationsFileMixin:
         if answer != QMessageBox.StandardButton.Yes:
             return
         try:
+            editor = getattr(self, '_boutlist_editors', {}).get(Path(path).resolve())
+            if editor is not None:
+                editor.check_version()
             update_boutlist_cells_preserve_text(path, int(row_idx), updates, field_mapping=self._boutlist_field_mapping)
+            self.refresh_boutlist_editor(path)
         except Exception as exc:
             QMessageBox.warning(
                 self,
@@ -837,21 +921,21 @@ class OperationsFileMixin:
     def choose_ffmpeg_path(self) -> None:
         current = self.decoder_ffmpeg_edit.text().strip() if hasattr(self, "decoder_ffmpeg_edit") else "ffmpeg"
         file_filter = "Executable (*.exe);;All files (*.*)" if os.name == "nt" else "All files (*)"
-        path, _ = QFileDialog.getOpenFileName(self, "Choose ffmpeg executable", current, file_filter)
+        path, _ = get_open_file_name(self, "Choose ffmpeg executable", current, file_filter)
         if path:
             self.decoder_ffmpeg_edit.setText(path)
 
     def choose_ffprobe_path(self) -> None:
         current = self.decoder_ffprobe_edit.text().strip() if hasattr(self, "decoder_ffprobe_edit") else ("ffprobe.exe" if os.name == "nt" else "ffprobe")
         file_filter = "Executable (*.exe);;All files (*.*)" if os.name == "nt" else "All files (*)"
-        path, _ = QFileDialog.getOpenFileName(self, "Choose ffprobe executable", current, file_filter)
+        path, _ = get_open_file_name(self, "Choose ffprobe executable", current, file_filter)
         if path:
             self.decoder_ffprobe_edit.setText(path)
 
     def choose_mpv_path(self) -> None:
         current = self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else "mpv"
         file_filter = "Executable (*.exe);;All files (*.*)" if os.name == "nt" else "All files (*)"
-        path, _ = QFileDialog.getOpenFileName(self, "Choose mpv executable", current, file_filter)
+        path, _ = get_open_file_name(self, "Choose mpv executable", current, file_filter)
         if path:
             self.mpv_path_edit.setText(path)
 
@@ -864,7 +948,7 @@ class OperationsFileMixin:
             title, file_filter = "Choose libmpv dynamic library", "libmpv (*.dylib);;All files (*)"
         else:
             title, file_filter = "Choose libmpv shared library", "libmpv (*.so *.so.*);;All files (*)"
-        path, _ = QFileDialog.getOpenFileName(self, title, start, file_filter)
+        path, _ = get_open_file_name(self, title, start, file_filter)
         if path:
             self.libmpv_path_edit.setText(path)
 
@@ -961,6 +1045,7 @@ class OperationsFileMixin:
             if boutlist_path is not None:
                 self.session.boutlist_path = Path(boutlist_path)
             self.session.load_csv(path)
+            self.browse_history.reset(selection_only=True)
             self.clear_file_visual_state()
             from core.annotation_import import tag_loaded_sources
             tag_loaded_sources(self.session, path)
@@ -1135,7 +1220,7 @@ class OperationsFileMixin:
             field.clear()
             field.blockSignals(False)
 
-    def reset_loaded_bout_state(self, *, refresh_ui: bool = True) -> None:
+    def reset_loaded_bout_state(self, *, refresh_ui: bool = True, preserve_browse: bool = False) -> None:
         """Clear every Bout-owned state without changing application settings."""
         if not self.finish_tracking():
             return
@@ -1171,6 +1256,7 @@ class OperationsFileMixin:
         self.clear_file_visual_state()
         self.session = V5AnnotationSession()
         self.pending_bout_metadata = None
+        self.browse_history.reset(selection_only=preserve_browse)
         self.selected_boutlist_path = None
         self.selected_boutlist_row_index = None
         self.selected_boutlist_row_snapshot = None
@@ -1255,11 +1341,14 @@ class OperationsFileMixin:
         refresh: bool = True,
         auto_open_csv: bool = True,
         replace_bout: bool = False,
+        preserve_browse: bool = False,
     ) -> None:
         if not self.finish_tracking():
             return
+        preserve_browse = preserve_browse or (self.session.video_path is not None
+                           and Path(self.session.video_path).resolve() == Path(path).resolve())
         if replace_bout:
-            self.reset_loaded_bout_state(refresh_ui=False)
+            self.reset_loaded_bout_state(refresh_ui=False, preserve_browse=preserve_browse)
         self.cancel_exact_paused_request(clear_visible=True)
         self.set_playback_state(PlaybackState.LOADING)
         self.begin_loading("Loading video...")
@@ -1280,6 +1369,8 @@ class OperationsFileMixin:
             height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
             if self.session.video_path is None or Path(self.session.video_path).resolve() != Path(path).resolve():
                 self.clear_file_visual_state()
+                if not preserve_browse:
+                    self.browse_history.reset()
             self.session.set_video_info(path, fps=fps, total_frames=total, width=width, height=height)
             if self.detection_ui.raw_cache is not None and self.detection_ui.raw_video != Path(path).resolve():
                 self.detection_ui.clear_cache()
@@ -1379,6 +1470,7 @@ class OperationsFileMixin:
         self.clear_manual_match_preview_index()
         self.temporary_detection_rows_by_frame.clear()
         self.clear_selection()
+        self.browse_history.reset(selection_only=True)
         self.update_manual_match_summary()
         self.update_manual_tables()
         self.last_export_path = None
@@ -1404,6 +1496,7 @@ class OperationsFileMixin:
             self.cap.release()
         self.cap = None
         self.session.video_path = None
+        self.browse_history.reset()
         self.detection_ui.clear_cache()
         self.session.metadata.pop("video_path", None)
         self.session.metadata.pop("origin_video_file", None)

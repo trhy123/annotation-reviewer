@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QFont, QMouseEvent
+from PySide6.QtWidgets import QApplication, QStyle, QStyleFactory
 
 from ui.timeline_widgets import SeekSlider
 
@@ -66,6 +69,223 @@ class SeekSliderReviewRangeTests(unittest.TestCase):
         )
 
         self.assertEqual(slider.event_ranges, events)
+
+
+class SeekSliderPickingTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.slider = SeekSlider()
+        self.slider.resize(1020, 52)
+        self.slider.setRange(1, 1001)
+        self.slider.setValue(50)
+        self.addCleanup(self.slider.close)
+        self.started, self.requested, self.committed = [], [], []
+        self.slider.seekStarted.connect(lambda: self.started.append(True))
+        self.slider.seekRequested.connect(self.requested.append)
+        self.slider.seekCommitted.connect(self.committed.append)
+
+    def marks(self, **kwargs):
+        values = dict(id_ranges=[], analysis_start=None, analysis_end=None, capture_frame=None)
+        values.update(kwargs)
+        self.slider.set_marks(**values)
+
+    def point(self, frame, y):
+        return QPointF(self.slider.x_for_frame(frame), y)
+
+    def mouse(self, kind, point):
+        button = Qt.MouseButton.NoButton if kind == QEvent.Type.MouseMove else Qt.MouseButton.LeftButton
+        buttons = Qt.MouseButton.NoButton if kind == QEvent.Type.MouseButtonRelease else Qt.MouseButton.LeftButton
+        QApplication.sendEvent(self.slider, QMouseEvent(kind, point, point, button, buttons,
+                                                        Qt.KeyboardModifier.NoModifier))
+
+    def click(self, point, release=None):
+        self.mouse(QEvent.Type.MouseButtonPress, point)
+        self.mouse(QEvent.Type.MouseButtonRelease, point if release is None else release)
+
+    def test_upper_drag_can_leave_track_and_commits_once(self):
+        self.mouse(QEvent.Type.MouseButtonPress, self.point(100, 5))
+        self.mouse(QEvent.Type.MouseMove, self.point(300, 46))
+        self.mouse(QEvent.Type.MouseButtonRelease, self.point(400, 70))
+        self.assertEqual(self.requested, [100, 300])
+        self.assertEqual(self.committed, [400])
+        self.assertEqual(len(self.started), 1)
+
+    def test_lower_mark_release_keeps_press_target(self):
+        self.marks(target_ranges=[(100, 200)])
+        self.click(self.point(150, 36), self.point(900, 5))
+        self.assertEqual(self.requested, [150])
+        self.assertEqual(self.committed, [150])
+        self.assertEqual(len(self.started), 1)
+
+    def test_lower_whitespace_cannot_start_drag(self):
+        self.marks(target_ranges=[(100, 200)])
+        self.mouse(QEvent.Type.MouseButtonPress, self.point(700, 36))
+        self.mouse(QEvent.Type.MouseMove, self.point(150, 5))
+        self.mouse(QEvent.Type.MouseButtonRelease, self.point(150, 5))
+        self.assertEqual((self.started, self.requested, self.committed), ([], [], []))
+        self.assertEqual(self.slider.value(), 50)
+
+    def test_interval_interior_is_exact_and_endpoint_snap_is_limited(self):
+        self.marks(target_ranges=[(100, 200)])
+        for frame in (100, 103, 150, 197, 200):
+            self.assertEqual(self.slider.mark_frame_at(self.point(frame, 36)), frame)
+        self.assertEqual(self.slider.mark_frame_at(self.point(100, 36)-QPointF(12, 0)), 100)
+        self.assertIsNone(self.slider.mark_frame_at(self.point(100, 36)-QPointF(12.1, 0)))
+        self.assertEqual(self.slider.mark_frame_at(self.point(200, 40)+QPointF(10, 0)), 200)
+        self.assertIsNone(self.slider.mark_frame_at(self.point(150, 41)))
+
+    def test_short_gap_ties_prefer_current_frame_then_earlier(self):
+        self.marks(target_ranges=[(100, 200), (220, 300)])
+        self.assertEqual(self.slider.mark_frame_at(self.point(205, 36)), 200)
+        self.assertEqual(self.slider.mark_frame_at(self.point(215, 36)), 220)
+        self.slider.setValue(300)
+        self.assertEqual(self.slider.mark_frame_at(self.point(210, 36)), 220)
+        self.slider.setValue(210)
+        self.assertEqual(self.slider.mark_frame_at(self.point(210, 36)), 200)
+
+    def test_all_builtin_band_layers_are_pickable(self):
+        cases = [
+            ('id_ranges', [(100, 200)], 29),
+            ('binding_ranges', [(100, 200, (10, 20, 30), 'ID')], 29),
+            ('review_ranges', [(100, 200, (10, 20, 30))], 25),
+            ('target_ranges', [(100, 200)], 36),
+            ('source_ranges', [(100, 200)], 41),
+            ('overlap_ranges', [(100, 200)], 46),
+            ('match_auto_ranges', [(100, 200)], 36),
+            ('match_manual_ranges', [(100, 200)], 41),
+            ('match_overlap_ranges', [(100, 200)], 46),
+        ]
+        for key, values, y in cases:
+            with self.subTest(layer=key):
+                kwargs = dict(id_ranges=[], analysis_start=None, analysis_end=None, capture_frame=None)
+                kwargs[key] = values
+                self.slider.set_marks(**kwargs)
+                self.assertEqual(self.slider.mark_frame_at(self.point(150, y)), 150)
+        for event, y in [('noncaptor_engagement', 36), ('conspecific_interference', 41),
+                         ('bee_slip', 36), ('loss_or_blur', 41)]:
+            with self.subTest(event=event):
+                self.marks(event_ranges=[(100, 200, event)])
+                self.assertEqual(self.slider.mark_frame_at(self.point(150, y)), 150)
+
+    def test_extra_layers_share_draw_order_and_true_frame_bounds(self):
+        self.marks(target_ranges=[(100, 300)], source_ranges=[(600, 700)])
+        self.slider.set_extra_bands([([(200, 200)], (20, 30, 40), 10),
+                                     ([(400, 500)], (0, 0, 0), 15),
+                                     ([(450, 460)], (255, 40, 40), 20)])
+        self.assertEqual(self.slider.mark_frame_at(self.point(200, 36)+QPointF(.8, 0)), 200)
+        self.assertEqual(self.slider.mark_frame_at(self.point(450, 41)), 450)
+        self.assertEqual(self.slider.mark_frame_at(self.point(455, 46)), 455)
+        self.assertEqual(self.slider.mark_frame_at(self.point(650, 40)), 650)
+        self.slider.set_extra_bands([])
+        self.assertIsNone(self.slider.mark_frame_at(self.point(450, 46)))
+
+    def test_minimum_display_width_clamps_to_real_single_frame(self):
+        self.marks(id_ranges=[(200, 200)])
+        band = self.slider.band_layout()[0]
+        for x in (band.x1, band.x2, (band.x1+band.x2)/2):
+            self.assertEqual(self.slider.mark_frame_at(QPointF(x, band.y)), 200)
+
+    def test_symbols_use_their_drawn_glyph_bounds(self):
+        self.slider.set_marks(id_ranges=[], analysis_start=100, analysis_end=300,
+                              capture_frame=500, camera_keyframes=[700])
+        for symbol in self.slider.symbol_layout():
+            with self.subTest(symbol=symbol.text):
+                self.assertEqual(self.slider.mark_frame_at(symbol.bounds.center()), symbol.frame)
+                self.click(symbol.bounds.center(), self.point(900, 5))
+                self.assertEqual(self.committed[-1], symbol.frame)
+        camera = self.slider.symbol_layout()[-1]
+        snap_y = max(self.slider.track_rect().bottom()+1, camera.bounds.center().y())
+        self.assertEqual(self.slider.mark_frame_at(self.point(700, snap_y)+
+                                                   QPointF(12, 0)), 700)
+        self.assertIsNone(self.slider.mark_frame_at(self.point(700, snap_y)+
+                                                    QPointF(13, 0)))
+
+    def test_hidden_and_out_of_range_marks_do_not_hit(self):
+        self.marks(target_ranges=[(-100, -50), (1200, 1400)])
+        self.assertEqual(self.slider.band_layout(), [])
+        self.assertIsNone(self.slider.mark_frame_at(self.point(150, 36)))
+        self.marks(target_ranges=[(100, 200)])
+        self.marks()
+        self.assertIsNone(self.slider.mark_frame_at(self.point(150, 36)))
+
+    def test_style_resize_and_range_share_native_axis_geometry(self):
+        for name in QStyleFactory.keys():
+            with self.subTest(style=name):
+                self.slider.setStyle(QStyleFactory.create(name))
+                for width, height in [(1020, 52), (500, 50), (1400, 54)]:
+                    self.slider.resize(width, height)
+                    option = self.slider.track_option()
+                    self.assertTrue(option.subControls & QStyle.SubControl.SC_SliderGroove)
+                    self.assertTrue(option.subControls & QStyle.SubControl.SC_SliderHandle)
+                    handle = self.slider.style().subControlRect(QStyle.ComplexControl.CC_Slider, option,
+                                                               QStyle.SubControl.SC_SliderHandle, self.slider)
+                    self.assertLessEqual(handle.bottom(), self.slider.track_rect().bottom())
+                    for frame in (1, 200, 500, 1001):
+                        self.assertEqual(self.slider.frame_for_x(self.slider.x_for_frame(frame)), frame)
+                    self.slider.grab()  # Exercise native painting and custom marks with each style.
+        self.slider.setRange(100, 800)
+        self.assertEqual(self.slider.frame_for_x(self.slider.x_for_frame(800)), 800)
+        self.assertEqual(self.slider.frame_for_x(self.slider.x_for_frame(100)), 100)
+
+    def test_position_only_refresh_reuses_marks_and_moves_native_handle(self):
+        ranges = [(frame, frame+1) for frame in range(1, 20000, 4)]
+        self.slider.setRange(1, 20000)
+        with patch.object(self.slider, 'paint_marks', wraps=self.slider.paint_marks) as paint:
+            self.marks(id_ranges=ranges)
+            first = self.slider.grab().toImage()
+            for frame in (100, 1000, 10000, 19000):
+                self.slider.setValue(frame)
+                self.marks(id_ranges=list(ranges))  # Main-window refreshes may pass a new, equal list.
+                self.slider.grab()
+            self.assertEqual(paint.call_count, 1)
+            self.assertNotEqual(first, self.slider.grab().toImage())
+
+    def test_cache_follows_direct_and_in_place_band_changes(self):
+        self.marks(id_ranges=[(100, 200)])
+        with patch.object(self.slider, 'paint_marks', wraps=self.slider.paint_marks) as paint:
+            self.slider.grab()
+            self.slider.id_ranges = [(300, 400)]  # Tracking updates this field directly.
+            self.slider.grab()
+            self.assertIsNone(self.slider.mark_frame_at(self.point(150, 29)))
+            self.assertEqual(self.slider.mark_frame_at(self.point(350, 29)), 350)
+            self.slider.id_ranges.append((500, 600))
+            self.slider.grab()
+            self.assertEqual(self.slider.mark_frame_at(self.point(550, 29)), 550)
+            self.slider.set_extra_bands([([(700, 800)], (0, 0, 0), 15)])
+            self.slider.grab()
+            self.assertEqual(self.slider.mark_frame_at(self.point(750, 41)), 750)
+            self.assertEqual(paint.call_count, 4)
+
+    def test_cache_follows_direct_camera_marker_updates(self):
+        with patch.object(self.slider, 'paint_marks', wraps=self.slider.paint_marks) as paint:
+            self.slider.grab()
+            self.slider.camera_keyframes = [400]
+            self.slider.grab()
+            marker = self.slider.symbol_layout()[0]
+            self.assertEqual(self.slider.mark_frame_at(marker.bounds.center()), 400)
+            self.slider.camera_keyframes.append(700)
+            self.slider.grab()
+            self.assertEqual([item.frame for item in self.slider.symbol_layout()], [400, 700])
+            self.assertEqual(paint.call_count, 3)
+
+    def test_cache_follows_resize_range_and_font_changes(self):
+        self.marks(target_ranges=[(100, 200)])
+        with patch.object(self.slider, 'paint_marks', wraps=self.slider.paint_marks) as paint:
+            self.slider.grab()
+            self.slider.resize(500, 52)
+            self.slider.grab()
+            self.assertEqual(self.slider.mark_frame_at(self.point(150, 36)), 150)
+            self.slider.setRange(1, 500)
+            self.slider.grab()
+            self.assertEqual(self.slider.mark_frame_at(self.point(150, 36)), 150)
+            font = QFont(self.slider.font())
+            font.setPointSize(14)
+            self.slider.setFont(font)
+            self.slider.grab()
+            self.assertEqual(paint.call_count, 4)
 
 
 if __name__ == "__main__":

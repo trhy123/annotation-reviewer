@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt,QEvent,QPoint,QPointF
-from PySide6.QtGui import QWheelEvent,QKeyEvent,QPixmap,QImage
+from PySide6.QtGui import QWheelEvent,QKeyEvent,QPixmap,QImage,QMouseEvent
 from PySide6.QtWidgets import QApplication
 from tracking.tracking_models import TrackingBuffer
 from tracking.tracking_matcher import Match
@@ -185,7 +185,7 @@ class RefinementTests(unittest.TestCase):
         self.populate();self.window.show_tracking_delete_range()
         self.assertIsNone(QApplication.activeModalWidget())
         self.window._tracking_delete_edit.setText('3-6')
-        bands=self.window._trajectory_marker.bands
+        bands=self.window.slider.extra_bands
         self.assertEqual(bands[0],([(1,9)],(40,210,80),10))
         self.assertEqual(bands[1],([(3,6)],(0,0,0),15))
         self.assertEqual(bands[2],([(3,6)],(255,40,40),20))
@@ -215,9 +215,27 @@ class RefinementTests(unittest.TestCase):
         self.window.edit_tabs.setCurrentWidget(self.window.trajectory_panel)
         self.panel.curve_start.setValue(8);self.panel.curve_end.setValue(2)
         self.window.update_slider_marks()
-        self.assertEqual(self.window._trajectory_marker.bands,[([(2,8)],(70,140,255),10)])
+        self.assertEqual(self.window.slider.extra_bands,[([(2,8)],(70,140,255),10)])
         self.window.edit_tabs.setCurrentIndex(0);self.window.update_slider_marks()
-        self.assertEqual(self.window._trajectory_marker.bands,[])
+        self.assertEqual(self.window.slider.extra_bands,[])
+
+    def test_tracking_band_seek_keeps_pending_points_and_pauses_auto(self):
+        self.populate()
+        self.window.refresh_bounds()
+        slider=self.window.slider
+        slider.resize(1020,52)
+        before=copy.deepcopy(self.ctrl.buffer.rows)
+        self.ctrl.running=True
+        for kind,frame in ((QEvent.Type.MouseButtonPress,5),(QEvent.Type.MouseButtonRelease,9)):
+            point=QPointF(slider.x_for_frame(frame),slider.height()//2+10)
+            event=QMouseEvent(kind,point,point,Qt.MouseButton.LeftButton,
+                Qt.MouseButton.LeftButton if kind==QEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier)
+            self.app.sendEvent(slider,event)
+        self.assertEqual(self.window.current_frame,5)
+        self.assertEqual(self.ctrl.buffer.rows,before)
+        self.assertFalse(self.ctrl.running)
+        self.assertEqual([e.frame for e in self.window.browse_history.positions.entries],[1,5])
 
     def activate_trajectory(self,mode):
         self.populate()

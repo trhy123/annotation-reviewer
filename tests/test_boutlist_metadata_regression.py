@@ -14,7 +14,7 @@ from core.annotation_store import ResultStore
 from core.boutlist_fields import canonical_columns, validate_mapping
 from core.reviewer_core import V5AnnotationSession, read_boutlist
 from core.scale_calibration import calibration_mean_scale, calibration_to_json_value, normalize_calibration
-from ui.file_dialogs import BoutSelectDialog
+from ui.boutlist_dialog import BoutSelectDialog
 from ui.operations.file import OperationsFileMixin
 from ui.operations.metadata import OperationsMetadataMixin
 from test_annotation_store import rows
@@ -71,15 +71,25 @@ class BoutlistMetadataTests(unittest.TestCase):
         path.write_text('num,trial_id,camera_motion_enable,Custom\n0001,trial1,1,1.2300\n', encoding='utf-8-sig')
         raw_headers = read_boutlist(path, raw_columns=True).columns.tolist()
         fake = SimpleNamespace(default_boutlist_edit=SimpleNamespace(text=lambda: str(path)),
+            _boutlist_editors={}, boutlist_dialog=None,
             _boutlist_field_mapping=validate_mapping({'camera_motion': 'camera_motion_enable'}),
             remember_dir=lambda *_args: None, confirm_save_if_dirty=lambda *_args: True,
-            reset_loaded_bout_state=lambda **_kwargs: None, session=SimpleNamespace(),
-            resolve_video_from_boutlist=lambda *_args: None, resolve_csv_from_boutlist=lambda *_args: None)
-        with patch('ui.operations.file.BoutSelectDialog') as factory, patch('ui.operations.file.QMessageBox.critical') as failed:
-            factory.return_value.exec.return_value = QDialog.DialogCode.Accepted
+            reset_loaded_bout_state=lambda **_kwargs: None, session=SimpleNamespace(video_path=None),
+            resolve_video_from_boutlist=lambda *_args: None, resolve_csv_from_boutlist=lambda *_args: None,
+            read_mapped_boutlist=lambda p: read_boutlist(p, field_mapping=validate_mapping({'camera_motion':'camera_motion_enable'})),
+            locate_current_boutlist_row=lambda table, **_kwargs: None)
+        fake.open_selected_bout = lambda d: OperationsFileMixin.open_selected_bout(fake, d)
+        fake.boutlist_cell_saved = lambda *_args: None
+        with patch('ui.operations.file.BoutSelectDialog') as factory, patch('ui.operations.file.QMessageBox.critical') as failed, \
+                patch('ui.operations.file.QApplication.keyboardModifiers', return_value=Qt.KeyboardModifier.NoModifier):
             factory.return_value.selected_index = 0
+            factory.return_value.editor.path = path.resolve()
+            factory.return_value.isMinimized.return_value = False
             OperationsFileMixin.open_boutlist_dialog(fake)
             self.assertEqual(factory.call_args.args[0].columns.tolist(), raw_headers)
+            factory.return_value.exec.assert_not_called()
+            factory.return_value.show.assert_called_once()
+            OperationsFileMixin.open_selected_bout(fake, factory.return_value)
             failed.assert_not_called()
         self.assertEqual(fake.pending_bout_metadata['camera_motion'], '1')
         self.assertNotIn('camera_motion_enable', fake.pending_bout_metadata)

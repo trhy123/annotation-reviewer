@@ -92,6 +92,21 @@ def expand_portable_path(value: Any) -> str:
     return os.path.expanduser(text)
 
 
+def resolve_boutlist_path(value: Any, boutlist_path: Path | None = None) -> Path | None:
+    """Resolve file cells from the application root, then the Boutlist folder."""
+    text = expand_portable_path(value)
+    if not text:
+        return None
+    path = Path(text)
+    candidates = [path] if path.is_absolute() else [PROJECT_DIR / path]
+    if not path.is_absolute() and boutlist_path is not None:
+        candidates.append(Path(boutlist_path).resolve().parent / path)
+    try:
+        return next((candidate for candidate in candidates if candidate.exists()), candidates[0]).resolve()
+    except (OSError, ValueError):
+        return None
+
+
 def _portable_path_is_symbolic(text: str) -> bool:
     stripped = str(text or "").strip()
     return bool(
@@ -222,13 +237,8 @@ def canonical_boutlist_value(field: Any, value: Any, boutlist_path: Path | None 
             return int(bool(result)) if key == "trk_reverse" else result
         return text
     if key in BOUTLIST_PATH_FIELDS:
-        expanded = Path(expand_portable_path(text))
-        if not expanded.is_absolute() and boutlist_path is not None:
-            expanded = Path(boutlist_path).resolve().parent / expanded
-        try:
-            normalized = str(expanded.resolve())
-        except OSError:
-            normalized = os.path.abspath(str(expanded))
+        resolved = resolve_boutlist_path(text, boutlist_path)
+        normalized = str(resolved) if resolved is not None else expand_portable_path(text)
         return os.path.normcase(os.path.normpath(normalized))
     numeric = safe_float(text, math.nan)
     if math.isfinite(numeric):

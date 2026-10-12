@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 from ui.timeline_widgets import SeekSlider
 from ui.widgets import QComboBox, SimpleIntEdit
+from ui.help_text import help_message, set_help
 
 
 class TransportMixin:
@@ -52,6 +53,7 @@ class TransportMixin:
         resize_frame_input()
         self.frame_spin.editingFinished.connect(lambda: self.seek_frame(self.frame_spin.value()))
         self.frame_count_label = QLabel("/ 1")
+        set_help(self.frame_count_label, help_message('transport.frame_count', v0=1))
         self.frame_count_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.frame_goto_btn = QPushButton("Goto")
         self.frame_goto_btn.setFixedWidth(45)

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ui.browse_history import browse_selection
 from PySide6.QtWidgets import QSplitter, QTextEdit, QTableWidget, QAbstractScrollArea, QHeaderView, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QPushButton, QSizePolicy, QStackedLayout
 from PySide6.QtCore import Qt
 from PySide6.QtCore import Qt
@@ -115,6 +116,7 @@ class DataIdsMixin:
             self.ids_other_group.setVisible(bool(bucket_rows["other"]))
         self._table_updating = False
 
+    @browse_selection
     def ids_table_clicked(self, row_idx: int, _col_idx: int, table: QTableWidget | None = None) -> None:
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()

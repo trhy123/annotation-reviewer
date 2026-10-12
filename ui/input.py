@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ui.browse_history import browse_selection
 from PySide6.QtCore import QEvent
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
@@ -388,6 +389,7 @@ class InputMixin:
             return
         self.apply_current_pending_operation()
 
+    @browse_selection
     def move_selection(self, direction: str) -> None:
         if not self.active_uid:
             return
@@ -404,6 +406,7 @@ class InputMixin:
                     self.set_range_to_selected_all()
                     self.show_frame(self.current_frame, update_panels=True)
 
+    @browse_selection
     def select_all_current_frame(self) -> None:
         self.release_id_input_user_ownership()
         rows = self.session.frame_rows(self.current_frame, drawable_only=True)

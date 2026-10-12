@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ui.file_picker import get_open_file_name
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QProcess
 from PySide6.QtCore import QProcessEnvironment
@@ -243,8 +244,8 @@ class OperationsDetectionMixin:
 
     def choose_detection_model_file(self) -> None:
         current = resolve_config_path(self.detect_model_edit.text().strip() or self.settings.value("detection/model_path", DEFAULT_MODEL_CONFIG), DEFAULT_MODEL_PATH)
-        start_dir = str(current.parent if current.exists() or current.parent.exists() else resolve_config_path(self.settings.value("paths/last_model_dir", "models"), DEFAULT_MODEL_PATH.parent))
-        path, _ = QFileDialog.getOpenFileName(
+        start_dir = str(current if current.is_file() else current.parent if current.parent.exists() else resolve_config_path(self.settings.value("paths/last_model_dir", "models"), DEFAULT_MODEL_PATH.parent))
+        path, _ = get_open_file_name(
             self,
             "Choose detection model",
             start_dir,
@@ -545,7 +546,7 @@ class OperationsDetectionMixin:
                           (proc is None or not proc.property("video_path") or
                            Path(self.session.video_path).resolve() == Path(proc.property("video_path")).resolve()))
             if same_video and not batch and show_detection_frame:
-                self.sync_video_to_frame(int(frame), update_panels=False)
+                self.sync_video_to_frame(int(frame), update_panels=False, browse=False)
             elif self.session.video_path is not None and not batch and not self.timer.isActive() and int(frame) == int(self.current_frame):
                 self.show_frame(int(self.current_frame), update_panels=False)
         elif event == "partial":

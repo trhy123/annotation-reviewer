@@ -24,6 +24,7 @@ import time
 from app.config import PROJECT_DIR, expand_portable_path
 from media.decoding import hidden_subprocess_kwargs, resolve_ffprobe_executable
 from media.mpv import LibMpvOpenGLRenderer, PlaybackState
+from ui.browse_history import browse_navigation
 
 
 class PlaybackMixin:
@@ -735,6 +736,8 @@ class PlaybackMixin:
     def set_navigation_widgets_to_frame(self, frame: int) -> None:
         frame_i = self.navigation_frame(frame)
         self.current_frame = frame_i
+        if hasattr(self, 'browse_history'):
+            self.browse_history.observe_frame(frame_i)
         if hasattr(self, "slider"):
             self.slider.blockSignals(True)
             self.slider.setValue(frame_i)
@@ -975,7 +978,8 @@ class PlaybackMixin:
             target = int(segment["end"])
         self.sync_video_to_frame(target, update_panels=True)
 
-    def step_frame(self, delta: int) -> None:
+    @browse_navigation(step=True)
+    def step_frame(self, delta: int, *, browse: bool = True) -> None:
         if hasattr(self, "tracking_controller"):
             self.tracking_controller.navigation()
         self.pending_seek_frame = None
@@ -1145,6 +1149,7 @@ class PlaybackMixin:
                 self.start_decode_worker(frame_i + 1)
 
     def begin_timeline_seek(self) -> None:
+        self.browse_history.begin_scrub()
         if hasattr(self, 'tracking_controller'):
             self.tracking_controller.navigation()
         # Capture this once, before the first preview seek changes PLAYING into
@@ -1157,9 +1162,12 @@ class PlaybackMixin:
         resume = self.timeline_seek_resume_intent
         self.seek_frame(int(frame), preserve_playback=resume)
         self.timeline_seek_resume_intent = None
+        self.browse_history.end_scrub(frame)
         self.sync_play_button_state()
 
     def queue_seek_frame(self, frame: int) -> None:
+        if self.browse_history.scrub_origin is None:
+            self.browse_history.begin_scrub()
         if hasattr(self, 'tracking_controller'):
             self.tracking_controller.navigation()
         self.pending_seek_frame = int(frame)
@@ -1184,11 +1192,13 @@ class PlaybackMixin:
             ),
         )
 
+    @browse_navigation(step=False)
     def seek_frame(
         self,
         frame: int,
         *,
         preserve_playback: bool | None = None,
+        browse: bool = True,
     ) -> None:
         if hasattr(self, "tracking_controller"):
             self.tracking_controller.navigation()
@@ -1234,7 +1244,8 @@ class PlaybackMixin:
         self.native_seek_frame(target)
         self.reset_playback_clock(target)
 
-    def sync_video_to_frame(self, frame: int, *, update_panels: bool = True) -> None:
+    @browse_navigation(step=False)
+    def sync_video_to_frame(self, frame: int, *, update_panels: bool = True, browse: bool = True) -> None:
         if hasattr(self, "tracking_controller"):
             self.tracking_controller.navigation()
         target = self.navigation_frame(frame)

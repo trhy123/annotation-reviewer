@@ -158,7 +158,7 @@ class DetectionUITests(unittest.TestCase):
         self.main.handle_detection_event(dict(event="progress", frame=6, total=20, device="cuda:0",
                                              rate=.45, rows=frames[-1]["rows"], preview_frames=frames), proc=proc)
         self.assertEqual(set(self.main.temporary_detection_rows_by_frame), set(range(1, 7)))
-        self.main.sync_video_to_frame.assert_called_once_with(6, update_panels=False)
+        self.main.sync_video_to_frame.assert_called_once_with(6, update_panels=False, browse=False)
         self.main.show_frame.assert_not_called()
         self.assertIn("(0.45x)", self.main.detect_status_label.text())
 
@@ -445,7 +445,7 @@ class DetectionUITests(unittest.TestCase):
                 window.load_csv(Default)
                 critical.assert_not_called()
                 self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7})
-                with patch.object(__import__("PySide6.QtWidgets", fromlist=["QFileDialog"]).QFileDialog, "getOpenFileName", return_value=("", "")) as chooser:
+                with patch("ui.operations.file.get_open_file_name", return_value=("", "")) as chooser:
                     window.open_csv_dialog()
                     self.assertEqual(chooser.call_args.args[2], str(Default))
                     window.session.video_path = self.video
@@ -508,7 +508,7 @@ class DetectionUITests(unittest.TestCase):
         self.assertTrue(json.loads(output.read_text(encoding="utf-8"))["modules"]["roi_similarity"])
         dialog.compare_scheme()
         dialog.use_scheme()
-        with patch("ui.detection_controller.QFileDialog.getOpenFileName", return_value=(str(output), "")):
+        with patch("ui.detection_dialogs.get_open_file_name", return_value=(str(output), "")):
             dialog.load_preset()
         self.assertTrue(dialog.effective_config()["modules"]["roi_similarity"])
         dialog.close()

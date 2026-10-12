@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ui.file_picker import get_open_file_name
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QItemSelectionModel
 from PySide6.QtCore import QProcess
@@ -972,7 +973,7 @@ class DetectionSettingsDialog(QDialog):
 
     def load_preset(self):
         from detection.detection_config import load_config
-        path, _ = QFileDialog.getOpenFileName(self, 'Open settings snapshot', '', 'JSON (*.json)')
+        path, _ = get_open_file_name(self, 'Open settings snapshot', '', 'JSON (*.json)')
         if path:
             try:
                 self.scheme = load_config(overrides=json.loads(Path(path).read_text(encoding='utf-8-sig')))

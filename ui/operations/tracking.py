@@ -736,7 +736,7 @@ class OperationsTrackingMixin:
         if not hasattr(self,'slider') or not hasattr(self,'tracking_controller'):return
         ctrl=self.tracking_controller
         if not hasattr(self,'_trajectory_marker'):self._trajectory_marker=TrajectoryTimelineMarker(self.slider)
-        marker=self._trajectory_marker;marker.bands=[]
+        marker=self._trajectory_marker;bands=[]
         if self.command_mode_tabs.currentWidget() is ctrl.panel and ctrl.buffer is not None:
             buffer=ctrl.buffer
             if hasattr(buffer, 'visible_intervals'):
@@ -751,10 +751,11 @@ class OperationsTrackingMixin:
             self.slider.id_ranges=list(visible_ranges)
             delete=self.tracking_delete_ranges()
             overlap=[(max(a,c),min(b,d)) for a,b in visible_ranges for c,d in delete if max(a,c)<=min(b,d)]
-            marker.bands=[(list(pending_ranges),(40,210,80),10),(delete,(0,0,0),15),(overlap,(255,40,40),20)]
+            bands=[(list(pending_ranges),(40,210,80),10),(delete,(0,0,0),15),(overlap,(255,40,40),20)]
         elif self.command_mode_tabs.currentWidget() is self.edit_tab_widget and self.edit_tabs.currentWidget() is self.trajectory_panel:
             tp=self.trajectory_panel
             if ctrl.curve_preview is not None or self.active_track_id is not None:
                 bounds = self.trajectory_range()
-                marker.bands=[([bounds],(70,140,255),10)] if bounds else []
+                bands=[([bounds],(70,140,255),10)] if bounds else []
+        self.slider.set_extra_bands(bands)
         marker.raise_();marker.update();self.slider.update()

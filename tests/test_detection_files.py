@@ -134,6 +134,30 @@ class DetectionFilesTests(unittest.TestCase):
         fake.selected_boutlist_row_snapshot = changed.iloc[1].to_dict()
         self.assertEqual(MainWindow.locate_current_boutlist_row(fake, changed), 1)
 
+    def test_current_row_accepts_external_numeric_formatting_and_relocation(self):
+        path = self.root / 'external.csv'
+        path.write_text('trial_id,phase,fps,capture_frame\n001,before,50.000,0010\n002,after,50,20\n', encoding='utf-8')
+        table = read_boutlist(path)
+        fake = SimpleNamespace(selected_boutlist_path=path.resolve(), selected_boutlist_row_index=0,
+                               selected_boutlist_row_snapshot=table.iloc[0].to_dict())
+        path.write_text('trial_id,phase,fps,capture_frame\n002,changed,50,20\n001,before,50,10.0\n', encoding='utf-8')
+        changed = read_boutlist(path)
+        self.assertEqual(MainWindow.locate_current_boutlist_row(fake, changed), 1)
+        self.assertEqual(fake.selected_boutlist_row_index, 1)
+
+    def test_display_identity_retains_current_row_without_authorizing_metadata_overwrite(self):
+        path = self.root / 'external.csv'
+        path.write_text('trial_id,phase,review_notes\n001,before,old\n002,after,other\n', encoding='utf-8')
+        table = read_boutlist(path)
+        fake = SimpleNamespace(selected_boutlist_path=path.resolve(), selected_boutlist_row_index=0,
+                               selected_boutlist_row_snapshot=table.iloc[0].to_dict())
+        path.write_text('trial_id,phase,review_notes\n002,after,other\n001,before,new\n', encoding='utf-8')
+        changed = read_boutlist(path)
+        self.assertEqual(MainWindow.locate_current_boutlist_row(fake, changed, allow_changed=True), 1)
+        self.assertIsNone(MainWindow.locate_current_boutlist_row(fake, changed))
+        changed.loc[2] = changed.loc[1]
+        self.assertIsNone(MainWindow.locate_current_boutlist_row(fake, changed, allow_changed=True))
+
     def test_boutlist_prompt_updates_selected_second_row_twice(self):
         path = self.root / 'duplicate_prompt.csv'
         path.write_text('trial_id,phase,detection_file\n1-A,before,old.csv\n1-A,after,old.csv\n', encoding='utf-8')

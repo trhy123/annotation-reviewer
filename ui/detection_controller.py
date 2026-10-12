@@ -1,5 +1,6 @@
 """Detection controls and cache replay UI. No inference libraries are imported here."""
 from __future__ import annotations
+from ui.file_picker import get_open_file_name
 from ui.help_text import help_message, set_help
 
 import copy
@@ -308,7 +309,7 @@ class DetectionUIController(QObject):
         self.dialog.show()
 
     def choose_cache(self):
-        path, _ = QFileDialog.getOpenFileName(self.main, "Choose upstream raw detection cache", str(self.raw_cache or ""), CACHE_FILTER)
+        path, _ = get_open_file_name(self.main, "Choose upstream raw detection cache", str(self.raw_cache or ""), CACHE_FILTER)
         if path:
             self.mount_cache(path)
         self.cache_btn.setChecked(self.raw_cache is not None)
@@ -580,7 +581,7 @@ class DetectionUIController(QObject):
             self.set_status(f"Detection {payload.get('device', 'cpu')} ({backend}): frame {frame}/{total}{rate_text}")
             if (proc is not self.replay_process and same_video and self.main.detect_show_frame_check.isChecked()
                     and proc.property("detection_mode") == "raw-only"):
-                self.main.sync_video_to_frame(frame, update_panels=False)
+                self.main.sync_video_to_frame(frame, update_panels=False, browse=False)
             # Separate replay must never replace the raw inference overlay or control state.
             return proc is self.replay_process or proc.property("detection_mode") == "raw-only"
         if event in {"started", "error", "fallback"}:

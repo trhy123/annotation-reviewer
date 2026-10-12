@@ -1,16 +1,14 @@
 from __future__ import annotations
+from ui.file_picker import get_open_file_name
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QCheckBox
 from PySide6.QtWidgets import QDialog
 from PySide6.QtWidgets import QDialogButtonBox
-from PySide6.QtWidgets import QFileDialog
 from PySide6.QtWidgets import QFormLayout
 from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QLabel
 from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWidgets import QPushButton
-from PySide6.QtWidgets import QTableWidget
-from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 from app.settings import load_overlay_worker_settings
@@ -21,52 +19,7 @@ import math
 import os
 import pandas as pd
 from app.config import config_path_value
-from ui.tables import TABLE_SOURCE_ROW_ROLE, apply_table_item_alignment, configure_table_headers
 from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit
-
-
-class BoutSelectDialog(QDialog):
-    def __init__(self, boutlist: pd.DataFrame, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setWindowTitle("Select bout")
-        self.resize(1100, 620)
-        self.boutlist = boutlist.reset_index(drop=True)
-        self.selected_index: int | None = None
-        layout = QVBoxLayout(self)
-        self.table = QTableWidget()
-        cols = list(self.boutlist.columns)
-        self.table.setRowCount(len(self.boutlist))
-        self.table.setColumnCount(len(cols))
-        self.table.setHorizontalHeaderLabels(cols)
-        configure_table_headers(self.table)
-        for r, row in self.boutlist.iterrows():
-            for c, col in enumerate(cols):
-                item = QTableWidgetItem("" if pd.isna(row[col]) else str(row[col]))
-                item.setData(TABLE_SOURCE_ROW_ROLE, int(r))
-                apply_table_item_alignment(item, col)
-                self.table.setItem(r, c, item)
-        self.table.resizeColumnsToContents()
-        if parent is not None and hasattr(parent, "register_table_widget"):
-            parent.register_table_widget(self.table, "bout_select")
-        self.table.cellDoubleClicked.connect(lambda r, c: self.accept_row(r))
-        layout.addWidget(self.table)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept_current)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def accept_current(self) -> None:
-        rows = self.table.selectionModel().selectedRows()
-        if not rows:
-            QMessageBox.warning(self, "No row", "Select one bout row.")
-            return
-        self.accept_row(rows[0].row())
-
-    def accept_row(self, row: int) -> None:
-        item = self.table.item(int(row), 0)
-        source_row = safe_int(item.data(TABLE_SOURCE_ROW_ROLE), None) if item is not None else None
-        self.selected_index = int(source_row if source_row is not None else row)
-        self.accept()
 
 
 class ManualTrackMetadataDialog(QDialog):
@@ -262,7 +215,7 @@ class ExportSettingsDialog(QDialog):
     def choose_ffmpeg(self) -> None:
         current = self.ffmpeg_edit.text().strip() or "ffmpeg"
         file_filter = "Executable (*.exe);;All files (*.*)" if os.name == "nt" else "All files (*)"
-        path, _ = QFileDialog.getOpenFileName(self, "Choose ffmpeg executable", current, file_filter)
+        path, _ = get_open_file_name(self, "Choose ffmpeg executable", current, file_filter)
         if path:
             self.ffmpeg_edit.setText(path)
 

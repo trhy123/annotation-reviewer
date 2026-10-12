@@ -10,8 +10,8 @@ import cv2
 import numpy as np
 import pandas as pd
 from core.annotation_store import load_annotations, metadata as project_metadata, read_history
-from PySide6.QtCore import Qt, QEvent
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtCore import Qt, QEvent, QPoint
+from PySide6.QtGui import QImage, QKeyEvent, QPainter
 from PySide6.QtWidgets import QApplication
 from tracking.trajectory_edit import CurvePreview, smooth_positions, ordered_projection
 from tracking.camera_tracking import CameraAnchorBuffer
@@ -179,6 +179,39 @@ class TrajectoryGuiTests(unittest.TestCase):
         self.window.trail_color_bucket_spin.setValue(1)
         self.mouse(QEvent.Type.MouseMove,50,60)
         self.assertEqual(self.window.tracking_input.hover_colors()[1].getRgb()[:3],(125,100,50))
+
+    def test_ctrl_temporarily_suspends_trail_hover_and_picking(self):
+        self.populate()
+        self.window.current_frame=9
+        self.window.trail_before_check.setChecked(True)
+        self.window.show()
+        self.app.processEvents()
+        interaction=self.window.tracking_input
+        self.mouse(QEvent.Type.MouseMove,50,60)
+        self.assertEqual(interaction.hover_point[1],4)
+        press=QKeyEvent(QEvent.Type.KeyPress,Qt.Key.Key_Control,Qt.KeyboardModifier.ControlModifier)
+        self.assertFalse(interaction.eventFilter(self.window.canvas,press))
+        self.assertIsNone(interaction.hover_point)
+        self.assertIsNone(self.window._trajectory_marker.frame)
+        self.assertTrue(self.panel.pick_trail.isChecked())
+        self.mouse(QEvent.Type.MouseMove,50,60,Qt.KeyboardModifier.ControlModifier)
+        self.assertIsNone(interaction.hover_point)
+        with patch.object(self.window,'seek_frame') as seek:
+            self.assertFalse(self.mouse(QEvent.Type.MouseButtonPress,50,60,Qt.KeyboardModifier.ControlModifier))
+        seek.assert_not_called()
+        point=interaction.point(50,60)
+        screen=self.window.canvas.mapToGlobal(QPoint(round(point.x()),round(point.y())))
+        release=QKeyEvent(QEvent.Type.KeyRelease,Qt.Key.Key_Control,Qt.KeyboardModifier.NoModifier)
+        with patch('ui.tracking_interaction.QCursor.pos',return_value=screen):
+            self.assertFalse(interaction.eventFilter(self.window.canvas,release))
+        self.assertEqual(interaction.hover_point[1],4)
+        self.assertTrue(self.panel.pick_trail.isChecked())
+        self.panel.pick_trail.setChecked(False)
+        interaction.eventFilter(self.window.canvas,press)
+        with patch('ui.tracking_interaction.QCursor.pos',return_value=screen):
+            interaction.eventFilter(self.window.canvas,release)
+        self.assertFalse(self.panel.pick_trail.isChecked())
+        self.assertIsNone(interaction.hover_point)
 
     def test_whole_id_shortcut_sets_both_endpoints(self):
         self.populate()

@@ -5,12 +5,13 @@ from PySide6.QtCore import QPoint
 from PySide6.QtCore import QPointF
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
+from PySide6.QtGui import QCursor
 from PySide6.QtGui import QPainterPath
 from PySide6.QtGui import QPen
 from PySide6.QtGui import QPolygon
 from PySide6.QtGui import QPolygonF
 from PySide6.QtGui import QTransform
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 from rendering.overlay_data_store import FrameOverlayPacket
 from rendering.trail_overlay_store import make_entity_style
 import math
@@ -189,9 +190,11 @@ class TrackingCanvasInteraction(QObject):
             visible &= points[:, 1] <= window.current_frame+window.pick_after_edit.value()
         return points[visible]
 
-    def nearest_trail_point(self, pos):
+    def nearest_trail_point(self, pos, *, modifiers=None):
         window = self.window
-        if not window.pick_trail_check.isChecked() or window.canvas._image is None:
+        modifiers = QApplication.keyboardModifiers() if modifiers is None else modifiers
+        if (not window.pick_trail_check.isChecked() or window.canvas._image is None
+                or modifiers & Qt.KeyboardModifier.ControlModifier):
             return None
         points = self.pickable_trail_points()
         if not len(points):
@@ -225,14 +228,17 @@ class TrackingCanvasInteraction(QObject):
         if getattr(self, 'hover_source', 'trail') == 'progress':
             self.set_hover(None)
 
-    def pick_trail(self, pos):
-        point = self.nearest_trail_point(pos)
+    def pick_trail(self, pos, *, modifiers=None):
+        point = self.nearest_trail_point(pos, modifiers=modifiers)
         if point is None:
             return False
         track_id, frame, _, _ = point
+        history = self.window.browse_history
+        before = history.capture(selection=True)
         self.window.active_track_id = int(track_id)
         self.window.selected_track_ids.add(int(track_id))
         self.window.seek_frame(int(frame))
+        history.selections.record(before, history.capture(selection=True))
         return True
 
     def paint_trail(self, painter):
@@ -459,6 +465,19 @@ class TrackingCanvasInteraction(QObject):
         ctrl = getattr(self.window, 'tracking_controller', None)
         if ctrl is None:
             return False
+        if (kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Control
+                and not event.isAutoRepeat() and isinstance(watched, QWidget)
+                and watched.window() in (self.window, self.window.canvas)):
+            if getattr(self, 'hover_source', 'trail') == 'trail':
+                if kind == QEvent.Type.KeyPress:
+                    self.set_hover(None)
+                elif self.drag is None and self.curve_drag is None and self.draw_stroke is None:
+                    canvas = self.window.canvas
+                    pos = canvas.mapFromGlobal(QCursor.pos())
+                    if canvas.isVisible() and canvas.rect().contains(pos):
+                        self.set_hover(self.nearest_trail_point(pos,
+                            modifiers=event.modifiers() & ~Qt.KeyboardModifier.ControlModifier))
+            return False
         if ctrl.alt_state is not None:
             if kind == QEvent.Type.KeyRelease and event.key() == Qt.Key.Key_Alt and not event.isAutoRepeat():
                 ctrl.end_alt()
@@ -517,7 +536,7 @@ class TrackingCanvasInteraction(QObject):
                 return True
             if source is None and ctrl.held:
                 ctrl.pause()
-            hover = self.nearest_trail_point(pos)
+            hover = self.nearest_trail_point(pos, modifiers=event.modifiers())
             self.set_hover(hover)
             if ctrl.armed or ctrl.held:
                 self.window.canvas.update()
@@ -629,7 +648,7 @@ class TrackingCanvasInteraction(QObject):
             return True
         edit_active = ctrl.panel.edit_template.isChecked() or ctrl.panel.edit_search.isChecked()
         if ctrl.panel.pick_trail.isChecked() and (not ctrl.manual_active and not ctrl.running and not ctrl.armed and not edit_active):
-            if self.pick_trail(pos):
+            if self.pick_trail(pos, modifiers=modifiers):
                 return True
         if ctrl.buffer is None or (not track_page and not ctrl.manual_active):
             return False

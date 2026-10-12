@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ui.browse_history import browse_selection
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
@@ -543,6 +544,7 @@ class DataManualMixin:
             self._table_updating = previous_table_guard
         self.update_match_position_controls_from_binding_selection()
 
+    @browse_selection
     def manual_summary_clicked(self, row_idx: int, col_idx: int) -> None:
         started_loading = int(getattr(self, "_loading_depth", 0)) == 0
         if started_loading:
@@ -678,6 +680,7 @@ class DataManualMixin:
             return
         self.manual_binding_selection_changed()
 
+    @browse_selection
     def manual_binding_selection_changed(self) -> None:
         if (
             self._table_updating
@@ -869,6 +872,7 @@ class DataManualMixin:
         # refresh without polling or changing any other selection entry point.
         QTimer.singleShot(0, lambda value=generation: self.restore_match_binding_fields_from_context(value))
 
+    @browse_selection
     def manual_frame_clicked(self, row_idx: int, col_idx: int) -> None:
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()
@@ -902,6 +906,7 @@ class DataManualMixin:
         if header is not None and header.text() == "matched_auto_id" and uid:
             self.select_uid(uid, jump=True)
 
+    @browse_selection
     def manual_frame_selection_changed(self) -> None:
         if self._table_updating or not hasattr(self, "manual_frame_table"):
             return

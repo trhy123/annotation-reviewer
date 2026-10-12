@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ui.file_picker import get_open_file_name
 from PySide6.QtCore import QProcess
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
@@ -86,7 +87,7 @@ class RecoveryMixin:
     def open_recovery_snapshot(self) -> None:
         initial_dir = self.recovery_store.directory
         initial_dir.mkdir(parents=True, exist_ok=True)
-        chosen, _filter = QFileDialog.getOpenFileName(
+        chosen, _filter = get_open_file_name(
             self,
             "Open recovery snapshot",
             str(initial_dir),

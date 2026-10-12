@@ -1,4 +1,5 @@
 from __future__ import annotations
+from ui.browse_history import browse_selection
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
@@ -52,6 +53,7 @@ class SelectionMixin:
                 self.all_ids_check.setChecked(False)
                 self.all_ids_check.blockSignals(False)
 
+    @browse_selection
     def normalize_id_edit_text(self) -> None:
         if not hasattr(self, "id_edit") or getattr(self, "_id_text_guard", False):
             return
@@ -79,6 +81,7 @@ class SelectionMixin:
         self._id_input_user_auto_ids = set(ids)
         self._id_input_user_manual_names = set(manual_names)
 
+    @browse_selection
     def all_ids_changed(self) -> None:
         if getattr(self, "_id_text_guard", False):
             return
@@ -796,6 +799,7 @@ class SelectionMixin:
         frames = pd.to_numeric(track.get("manual_frame_in_video", pd.Series(dtype=float)), errors="coerce")
         return frames + int(alignment.frame_shift)
 
+    @browse_selection
     def select_manual_names(self, names: set[str]) -> bool:
         self.begin_loading("Selecting manual track...")
         rows = self.manual_track_rows()
@@ -852,6 +856,7 @@ class SelectionMixin:
                 best = (dist, point)
         return best[1] if best is not None else None
 
+    @browse_selection
     def select_manual_point(self, point: dict[str, Any], *, ctrl: bool = False) -> None:
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()
@@ -894,6 +899,7 @@ class SelectionMixin:
             self.clear_selection_indicator()
         self.show_frame(self.current_frame, update_panels=True)
 
+    @browse_selection
     def select_uid(self, uid: str, *, jump: bool = False) -> None:
         row = self.session.row_by_uid(str(uid))
         if row is None:
@@ -910,6 +916,7 @@ class SelectionMixin:
             self.tabs.setCurrentWidget(self.track_table_widget)
         self.sync_video_to_frame(int(frame), update_panels=True)
 
+    @browse_selection
     def frame_table_selection_changed(self) -> None:
         if self._table_updating:
             return
@@ -945,6 +952,7 @@ class SelectionMixin:
         else:
             self.clear_selection_indicator()
 
+    @browse_selection
     def track_table_selection_changed(self) -> None:
         if self._table_updating:
             return
@@ -1214,6 +1222,7 @@ class SelectionMixin:
         self.selection_indicator_prefer_manual = False
         return True
 
+    @browse_selection
     def handle_canvas_click(self, x: int, y: int, ctrl: bool, shift: bool) -> None:
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
@@ -1361,6 +1370,7 @@ class SelectionMixin:
             self.clear_selection_indicator()
         self.show_frame(self.current_frame, update_panels=True)
 
+    @browse_selection
     def frame_table_clicked(self, row_idx: int, col_idx: int) -> None:
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()
@@ -1387,6 +1397,7 @@ class SelectionMixin:
             self.request_selection_indicator(self.current_frame, target=self.selection_indicator_target_for_uid(uid))
             self.show_frame(self.current_frame, update_panels=True)
 
+    @browse_selection
     def track_table_clicked(self, row_idx: int, col_idx: int) -> None:
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()
@@ -1433,6 +1444,7 @@ class SelectionMixin:
             self.request_selection_indicator(frame, target=self.selection_indicator_target_for_uid(uid))
             self.sync_video_to_frame(frame, update_panels=True)
 
+    @browse_selection
     def clear_selection(self) -> None:
         self.release_binding_table_field_source()
         self._match_linked_auto_ids.clear()

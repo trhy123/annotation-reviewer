@@ -29,6 +29,11 @@ class QLineEdit(_QtQLineEdit):
         self.textChanged.connect(self._sync_content_tooltip)
         self._sync_content_tooltip(self.text())
 
+    def setText(self, text: str) -> None:  # noqa: N802
+        super().setText(text)
+        # Programmatic frame updates deliberately block textChanged signals.
+        self._sync_content_tooltip(self.text())
+
     def setToolTip(self, text: str) -> None:
         self.setProperty("helpText", str(text))
         self._sync_content_tooltip(self.currentText() if hasattr(self, "currentText") else self.text())

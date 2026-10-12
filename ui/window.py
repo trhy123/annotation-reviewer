@@ -71,6 +71,7 @@ from ui.edit_commands import Edit_CommandsMixin
 from ui.frame_presenter import Frame_PresenterMixin
 from ui.info import InfoMixin
 from ui.input import InputMixin
+from ui.browse_history import BrowseHistory
 from ui.operations.binding import OperationsBindingMixin
 from ui.operations.binding_actions import OperationsBinding_ActionsMixin
 from ui.operations.camera import OperationsCameraMixin
@@ -175,6 +176,8 @@ class MainWindow(
         self.last_cap_frame = 0
         self.frame_cache: OrderedDict[int, np.ndarray] = OrderedDict()
         self.frame_cache_limit = 8
+        self._boutlist_editors = {}
+        self.boutlist_dialog = None
         self.pending_bout_metadata: dict[str, Any] | None = None
         self.selected_boutlist_path: Path | None = None
         self.selected_boutlist_row_index: int | None = None
@@ -574,6 +577,7 @@ class MainWindow(
         self._scale_drag_finalize_timer.setInterval(160)
         self._scale_drag_finalize_timer.timeout.connect(self.refresh_scale_drag_full)
         self.initialize_table_features()
+        self.browse_history = BrowseHistory(self)
         self._build_actions()
         self.install_button_focus_fix()
         self.trail_prefetch_timer = QTimer(self)
@@ -884,6 +888,14 @@ class MainWindow(
                 self.detection_process.kill()
             except Exception:
                 pass
+        if self.boutlist_dialog is not None and not self.boutlist_dialog.flush_editor():
+            event.ignore()
+            return
+        if self.boutlist_dialog is not None:
+            self.boutlist_dialog.close()
+            self.boutlist_dialog.deleteLater()
+            self.boutlist_dialog = None
+        QApplication.instance().removeEventFilter(self.browse_history)
         self._closing = True
         self.detection_ui.close()
         self._trajectory_smooth_timer.stop()
