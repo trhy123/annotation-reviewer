@@ -73,6 +73,9 @@ class DataIdsMixin:
     def update_ids_table(self) -> None:
         if not hasattr(self, "ids_tables"):
             return
+        key = (self.session.navigation_revision, frozenset(self.selected_track_ids))
+        if getattr(self, "_ids_table_refresh_key", None) == key:
+            return
         self._table_updating = True
         df = self.session.working_df
         columns = ["class", "ID(track_id)", "frame", "manual_track_name", "raw_track_id"]
@@ -85,6 +88,7 @@ class DataIdsMixin:
             if hasattr(self, "ids_other_group"):
                 self.ids_other_group.setVisible(False)
             self._table_updating = False
+            self._ids_table_refresh_key = key
             return
         work = df.copy()
         work["_track_sort"] = pd.to_numeric(work.get("track_id"), errors="coerce")
@@ -115,6 +119,7 @@ class DataIdsMixin:
         if hasattr(self, "ids_other_group"):
             self.ids_other_group.setVisible(bool(bucket_rows["other"]))
         self._table_updating = False
+        self._ids_table_refresh_key = key
 
     @browse_selection
     def ids_table_clicked(self, row_idx: int, _col_idx: int, table: QTableWidget | None = None) -> None:

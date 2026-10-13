@@ -1,17 +1,109 @@
 """Modeless Boutlist selection and text editing."""
 from ui.file_picker import get_open_file_name
-from PySide6.QtCore import QEvent, QItemSelectionModel, Qt, Signal
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDialogButtonBox,
-                              QHBoxLayout, QLineEdit, QMessageBox, QPushButton,
-                              QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                              QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton,
+                              QTableWidget, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
 from pathlib import Path
 import os
 import pandas as pd
 
 from app.config import PROJECT_DIR, resolve_boutlist_path
+from core.boutlist_edit import fill_values
 from ui.help_text import help_message, set_help
 from ui.tables import TABLE_SOURCE_ROW_ROLE, ClipNoEllipsisDelegate, apply_configured_table_sort, apply_table_item_alignment, configure_table_headers
+
+
+class BoutlistTable(QTableWidget):
+    fillRequested = Signal(int, int, int, int)
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.fill_enabled = False
+        self._fill_hover = False
+        self._fill_origin = self._fill_end = None
+        self.setMouseTracking(True)
+        self.currentCellChanged.connect(lambda *_: self.viewport().update())
+
+    def set_fill_enabled(self, enabled):
+        self.fill_enabled = enabled
+        self._fill_hover = False
+        self._fill_origin = self._fill_end = None
+        self.viewport().unsetCursor()
+        self.viewport().update()
+
+    def fill_handle_rect(self):
+        index = self.currentIndex()
+        if not self.fill_enabled or not index.isValid() or self.state() == QAbstractItemView.State.EditingState:
+            return QRect()
+        rect = self.visualRect(index)
+        handle = QRect(rect.right()-5, rect.bottom()-5, 6, 6)
+        return handle if self.viewport().rect().contains(handle) else QRect()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if not self.fill_enabled:
+            return
+        painter = QPainter(self.viewport())
+        color = self.palette().color(QPalette.ColorRole.Highlight)
+        if self._fill_origin is not None:
+            a, b = self._fill_origin, self._fill_end
+            rect = self.visualRect(self.model().index(*a)).united(self.visualRect(self.model().index(*b)))
+            painter.setPen(QPen(color, 2))
+            painter.drawRect(rect.adjusted(1, 1, -1, -1))
+        if self._fill_hover or self._fill_origin is not None:
+            painter.fillRect(self.fill_handle_rect(), color)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.fill_handle_rect().contains(event.position().toPoint()):
+            self._fill_origin = self._fill_end = (self.currentRow(), self.currentColumn())
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        pos = event.position().toPoint()
+        if self._fill_origin is not None:
+            index = self.indexAt(pos)
+            if index.isValid():
+                row, column = self._fill_origin
+                self._fill_end = ((index.row(), column) if abs(index.row()-row) >= abs(index.column()-column)
+                                  else (row, index.column()))
+            self.viewport().update()
+            event.accept()
+            return
+        hover = self.fill_enabled and self.visualRect(self.currentIndex()).contains(pos)
+        if hover != self._fill_hover:
+            self._fill_hover = hover
+            self.viewport().update()
+        if self.fill_handle_rect().contains(pos):
+            self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.viewport().unsetCursor()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self._fill_origin is not None:
+            origin, end = self._fill_origin, self._fill_end
+            self._fill_origin = self._fill_end = None
+            self.viewport().update()
+            if origin != end:
+                self.fillRequested.emit(*origin, *end)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def leaveEvent(self, event):
+        self._fill_hover = False
+        self.viewport().update()
+        super().leaveEvent(event)
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.ToolTip and self.fill_handle_rect().contains(event.pos()):
+            QToolTip.showText(event.globalPos(), help_message('boutlist.fill_handle'), self)
+            return True
+        return super().viewportEvent(event)
 
 
 class BoutlistDelegate(ClipNoEllipsisDelegate):
@@ -64,7 +156,7 @@ class BoutSelectDialog(QDialog):
         self._updating = False
         self._write_ok = True
         layout = QVBoxLayout(self)
-        self.table = QTableWidget(self)
+        self.table = BoutlistTable(self)
         configure_table_headers(self.table)
         self.table.setStyleSheet(self.table.styleSheet().replace('color: black;', ''))
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -79,6 +171,7 @@ class BoutSelectDialog(QDialog):
             self.table.setStyleSheet(self.table.styleSheet().replace('color: black;', ''))
         self.table.cellDoubleClicked.connect(self.cell_double_clicked)
         self.table.itemChanged.connect(self.save_item)
+        self.table.fillRequested.connect(self.fill_cells)
         layout.addWidget(self.table)
         row = QHBoxLayout()
         self.undo_button, self.redo_button = QPushButton('↶'), QPushButton('↷')
@@ -167,6 +260,41 @@ class BoutSelectDialog(QDialog):
     def toggle_edit(self, enabled):
         self.flush_editor()
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.DoubleClicked if enabled else QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems if enabled else QAbstractItemView.SelectionBehavior.SelectRows)
+        if not enabled and self.table.currentRow() >= 0:
+            self.table.selectRow(self.table.currentRow())
+        self.table.set_fill_enabled(enabled and self.editor is not None)
+        self.update_actions()
+
+    def fill_cells(self, from_row, from_column, to_row, to_column):
+        if not self.edit_button.isChecked() or not self.flush_editor():
+            return
+        source_row = self.source_row(from_row)
+        source_column = str(self.boutlist.columns[from_column])
+        if from_column == to_column:
+            step = 1 if to_row > from_row else -1
+            targets = [(self.source_row(row), source_column) for row in range(from_row+step, to_row+step, step)]
+        elif from_row == to_row:
+            step = 1 if to_column > from_column else -1
+            targets = [(source_row, str(self.boutlist.columns[column])) for column in range(from_column+step, to_column+step, step)]
+        else:
+            return
+        if not targets:
+            return
+        seed = self.editor.value(source_row, source_column)
+        menu = QMenu(self)
+        copy = menu.addAction(help_message('boutlist.fill_copy'))
+        series = menu.addAction(help_message('boutlist.fill_series'))
+        action = menu.exec(self.table.viewport().mapToGlobal(self.table.visualRect(self.table.model().index(to_row, to_column)).bottomRight()))
+        if action not in (copy, series):
+            return
+        values = fill_values([seed], len(targets), series=action is series, direction=step)
+        try:
+            change = self.editor.commit_cells([(row, column, value) for (row, column), value in zip(targets, values)])
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, 'Boutlist update failed', str(exc))
+            return
+        self.apply_cells(change)
         self.update_actions()
 
     def update_actions(self):
@@ -231,23 +359,35 @@ class BoutSelectDialog(QDialog):
         except (OSError, ValueError) as exc:
             QMessageBox.warning(self, 'Boutlist update failed', str(exc))
             return
-        if change is not None:
-            value = change.after if redo else change.before
-            self.boutlist.at[change.row, change.column] = value
-            self._updating = True
-            try:
-                for row in range(self.table.rowCount()):
-                    if self.source_row(row) == change.row:
-                        item = self.table.item(row, list(self.boutlist.columns).index(change.column))
-                        item.setText(value)
-                        self.color_item(item, change.row, change.column)
-                        apply_table_item_alignment(item, change.column)
-                        self.table.scrollToItem(item)
-                        break
-            finally:
-                self._updating = False
-            self.cellSaved.emit(change.row, change.column, value)
+        self.apply_cells(change, undo=not redo, scroll=True)
         self.update_actions()
+
+    def apply_cells(self, change, *, undo=False, scroll=False):
+        if change is None:
+            return
+        edits = getattr(change, 'edits', (change,))
+        rows = {self.source_row(row): row for row in range(self.table.rowCount())}
+        blocked = self.table.blockSignals(True)
+        sorting = self.table.isSortingEnabled()
+        self.table.setSortingEnabled(False)
+        self._updating = True
+        try:
+            for edit in edits:
+                value = edit.before if undo else edit.after
+                self.boutlist.at[edit.row, edit.column] = value
+                item = self.table.item(rows[edit.row], list(self.boutlist.columns).index(edit.column))
+                item.setText(value)
+                self.color_item(item, edit.row, edit.column)
+                apply_table_item_alignment(item, edit.column)
+                if scroll:
+                    self.table.scrollToItem(item)
+        finally:
+            self._updating = False
+            self.table.setSortingEnabled(sorting)
+            self.table.blockSignals(blocked)
+        apply_configured_table_sort(self.table)
+        for edit in edits:
+            self.cellSaved.emit(edit.row, edit.column, edit.before if undo else edit.after)
 
     def cell_double_clicked(self, row, column):
         if not self.edit_button.isChecked():
@@ -255,6 +395,8 @@ class BoutSelectDialog(QDialog):
 
     def accept_current(self):
         rows = self.table.selectionModel().selectedRows()
+        if not rows and self.edit_button.isChecked():
+            rows = self.table.selectionModel().selectedIndexes()
         if not rows:
             QMessageBox.warning(self, 'No row', 'Select one bout row.')
             return

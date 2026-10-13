@@ -815,7 +815,13 @@ class OperationsFileMixin:
         if book is not None and not book.active:
             pending = copy.deepcopy(fields)
             capture_picture_refs(pending, book)
-            self._pending_boutlist_updates = getattr(self, '_pending_boutlist_updates', []) + [
+            origin = (self.session, getattr(self.session, '_document_generation', 0))
+            previous = getattr(self, '_pending_boutlist_document', None)
+            updates = getattr(self, '_pending_boutlist_updates', [])
+            if previous is None or previous[0] is not origin[0] or previous[1] != origin[1]:
+                updates = []
+            self._pending_boutlist_document = origin
+            self._pending_boutlist_updates = updates + [
                 (pending, reason, notify_no_changes, include_empty)]
             self.statusBar().showMessage("Boutlist update queued until frame mapping is verified.", 6000)
             return
@@ -1611,6 +1617,8 @@ class OperationsFileMixin:
             return
         if not self.finish_tracking():
             return
+        if self.defer_until_picture_index("save_edited_csv" if save_as else "save_current_annotations"):
+            return
         has_annotation_source = bool(self.session.csv_path or getattr(self.session, 'last_saved_path', None) or self.session.commands)
         if self.session.working_df.empty and not has_annotation_source:
             controller = self.detection_ui
@@ -1866,6 +1874,7 @@ class OperationsFileMixin:
 
         def on_failed(message: str) -> None:
             post_save["error"] = str(message)
+            self.statusBar().showMessage(help_message('file.save_failed', v0=message))
             finish_save_ui()
             thread.quit()
 

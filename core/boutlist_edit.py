@@ -1,10 +1,12 @@
 """Text-preserving Boutlist cell transactions, independent of annotation History."""
 from dataclasses import dataclass
+from decimal import Decimal, localcontext
 import csv
 import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import tempfile
 
 
@@ -18,6 +20,39 @@ class CellEdit:
     column: str
     before: str
     after: str
+
+
+@dataclass(frozen=True)
+class CellBatch:
+    edits: tuple[CellEdit, ...]
+
+
+def fill_values(seeds, count, *, series=False, direction=1):
+    """Return subsequent fill values; seed order follows the drag direction."""
+    seeds = [str(value) for value in seeds]
+    count = int(count)
+    if count < 0 or not seeds:
+        raise ValueError('Fill requires at least one source cell and a non-negative count.')
+    copy_values = [seeds[i % len(seeds)] for i in range(count)]
+    numbers = [value.strip() for value in seeds]
+    if not series or len(numbers) > 2 or not all(
+            re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)', value) for value in numbers):
+        return copy_values
+    places = max(len(value.partition('.')[2]) for value in numbers)
+    integers = [value.lstrip('+-').partition('.')[0] for value in numbers]
+    width = max(map(len, integers)) if any(value.startswith('0') and len(value) > 1 for value in integers) else 0
+    plus = all(value.startswith('+') for value in numbers)
+    result = []
+    with localcontext() as context:
+        context.prec = max(28, max(map(len, numbers)) + len(str(count)) + 4)
+        values = [Decimal(value) for value in numbers]
+        step = values[1] - values[0] if len(values) == 2 else Decimal(-1 if direction < 0 else 1)
+        for i in range(1, count + 1):
+            text = format(values[-1] + step*i, f'.{places}f')
+            sign = '-' if text.startswith('-') else '+' if plus else ''
+            integer, dot, fraction = text.lstrip('-').partition('.')
+            result.append(sign + integer.zfill(width) + dot + fraction)
+    return result
 
 
 class BoutlistEditor:
@@ -59,18 +94,22 @@ class BoutlistEditor:
             raise BoutlistConflict('The Boutlist changed outside this editor. Reopen Select bout to refresh before editing.')
 
     def _write(self, edit, *, undo=False):
-        expected, value = (edit.after, edit.before) if undo else (edit.before, edit.after)
+        edits = edit.edits if isinstance(edit, CellBatch) else (edit,)
         self.check_version()
-        if self.value(edit.row, edit.column) != expected:
-            raise BoutlistConflict('This cell no longer has the expected value. The change was not applied.')
+        changes = {}
+        for cell in edits:
+            expected, value = (cell.after, cell.before) if undo else (cell.before, cell.after)
+            if self.value(cell.row, cell.column) != expected:
+                raise BoutlistConflict('This cell no longer has the expected value. The change was not applied.')
+            changes.setdefault(cell.row, {})[self.columns.index(cell.column)] = value
         output = io.StringIO(newline='')
         writer = csv.writer(output, lineterminator=self.newline)
         writer.writerow(self.columns)
-        column_index = self.columns.index(edit.column)
         for row_index, row in enumerate(self.rows):
-            if row_index == edit.row:
+            if row_index in changes:
                 row = list(row)
-                row[column_index] = value
+                for column_index, value in changes[row_index].items():
+                    row[column_index] = value
             writer.writerow(row)
         payload = output.getvalue().encode('utf-8-sig' if self.bom else 'utf-8')
         fd, name = tempfile.mkstemp(prefix='.' + self.path.name + '.', suffix='.tmp', dir=self.path.parent)
@@ -85,19 +124,36 @@ class BoutlistEditor:
         finally:
             if os.path.exists(name):
                 os.unlink(name)
-        self.rows[edit.row][column_index] = value
+        for row_index, cells in changes.items():
+            for column_index, value in cells.items():
+                self.rows[row_index][column_index] = value
         self.digest = hashlib.sha256(payload).digest()
 
     def commit(self, row, column, value):
-        before = self.value(row, column)
-        if before == value:
+        batch = self.commit_cells([(row, column, value)])
+        return batch.edits[0] if batch is not None else None
+
+    def commit_cells(self, changes):
+        edits, seen = [], set()
+        for row, column, value in changes:
+            row, column, value = int(row), str(column), str(value)
+            if row < 0 or row >= len(self.rows):
+                raise ValueError('The source Boutlist row is outside the loaded table.')
+            if (row, column) in seen:
+                raise ValueError('A batch cannot change the same Boutlist cell more than once.')
+            seen.add((row, column))
+            before = self.value(row, column)
+            if before != value:
+                edits.append(CellEdit(row, column, before, value))
+        if not edits:
             return None
-        edit = CellEdit(int(row), str(column), before, str(value))
-        self._write(edit)
-        self.baseline.setdefault((edit.row, edit.column), edit.before)
-        self.undo_stack.append(edit)
+        batch = CellBatch(tuple(edits))
+        self._write(batch)
+        for cell in edits:
+            self.baseline.setdefault((cell.row, cell.column), cell.before)
+        self.undo_stack.append(batch if len(edits) > 1 else edits[0])
         self.redo_stack.clear()
-        return edit
+        return batch
 
     def undo(self):
         if not self.undo_stack:

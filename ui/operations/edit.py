@@ -2372,14 +2372,14 @@ class OperationsEditMixin:
             self.active_uid = None
         if self.selected_track_ids:
             self.selection_indicator_prefer_manual = False
-            self.sync_range_after_id_selection()
+            self.sync_range_after_id_selection(preserve_all_frames=True)
         elif self.selected_manual_keys:
             self.selection_indicator_prefer_manual = True
             self.set_selection_id_edit_text()
-            self.set_range_to_selected_manual()
+            self.set_range_to_selected_manual(preserve_all_frames=True)
         else:
             self.selection_indicator_prefer_manual = False
-            self.sync_range_after_id_selection()
+            self.sync_range_after_id_selection(preserve_all_frames=True)
         self.update_id_color_button()
         self.update_slider_marks()
         indicator_target = self.selection_indicator_target_for_uid(active_uid) if active_uid else None

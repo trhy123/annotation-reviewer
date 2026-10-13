@@ -74,31 +74,50 @@ class VideoPtsIndexTests(unittest.TestCase):
             video_pts_index._cache_path(second),
         )
 
-    def test_regular_mp4_uses_sample_table_without_full_frame_decode(self):
-        payload = {'streams': [{'codec_name': 'h264', 'nb_frames': '3', 'field_order': 'progressive'}],
-                   'packets': [{'pts_time': '2.000', 'flags': 'K_'},
-                               {'pts_time': '2.080', 'flags': '__'},
-                               {'pts_time': '2.040', 'flags': '__'}]}
+    def test_mp4_counts_decoded_pictures_instead_of_estimated_or_packet_frames(self):
+        payload = {'frames': [{'best_effort_timestamp_time': '2.000', 'key_frame': 1},
+                              {'best_effort_timestamp_time': '2.040'},
+                              {'best_effort_timestamp_time': '2.080'}]}
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'regular.mp4'
             path.write_bytes(b'video')
             with patch.object(video_pts_index, '_cache_root', return_value=Path(folder)), patch.object(
                     video_pts_index, '_run_probe', return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), '')) as run:
-                index = video_pts_index.load_or_build_video_pts_index(path, ffprobe_path='ffprobe', nominal_fps=25, expected_frames=3)
+                index = video_pts_index.load_or_build_video_pts_index(path, ffprobe_path='ffprobe', nominal_fps=25, expected_frames=4)
                 self.assertEqual(index.frame_count, 3)
                 self.assertEqual(index.raw_pts, (2., 2.04, 2.08))
                 self.assertEqual(run.call_count, 1)
+                command = run.call_args.args[0]
+                self.assertEqual(command[command.index('-show_entries')+1], 'frame=best_effort_timestamp_time,key_frame')
 
-    def test_gap_or_damaged_packet_table_is_not_accepted_as_ordinal_index(self):
-        payload = {'streams': [{'codec_name': 'h264', 'nb_frames': '3', 'field_order': 'progressive'}],
-                   'packets': [{'pts_time': '0.000', 'flags': 'K_'},
-                               {'pts_time': '0.040', 'flags': '__'},
-                               {'pts_time': '0.840', 'flags': '__'}]}
-        with patch.object(video_pts_index, '_run_probe', return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), '')):
-            self.assertIsNone(video_pts_index._packet_frame_index(Path('gap.mp4'), 'ffprobe', 25, 0))
-        payload['packets'][-1] = {'pts_time': '0.080', 'flags': '_C'}
-        with patch.object(video_pts_index, '_run_probe', return_value=subprocess.CompletedProcess([], 0, json.dumps(payload), '')):
-            self.assertIsNone(video_pts_index._packet_frame_index(Path('damaged.mp4'), 'ffprobe', 25, 0))
+    def test_old_mp4_family_caches_are_revalidated_by_decoding(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(video_pts_index, '_cache_root', return_value=Path(folder)):
+            for suffix in ('.mp4', '.MOV', '.m4v'):
+                with self.subTest(suffix=suffix):
+                    path = Path(folder)/('video'+suffix)
+                    path.write_bytes(b'video')
+                    cache = video_pts_index._cache_path(video_pts_index._source_signature(path, 0))
+                    cache.write_text(json.dumps({'signature': video_pts_index._source_signature(path, 0),
+                        'pts': [0., .04, .08, .12], 'raw_pts': [2., 2.04, 2.08, 2.12], 'keyframes': [1]}), encoding='utf8')
+                    frames = {'frames': [{'best_effort_timestamp_time': t} for t in (2., 2.04, 2.12)]}
+                    with patch.object(video_pts_index, '_run_probe', return_value=subprocess.CompletedProcess([], 0, json.dumps(frames), '')) as run:
+                        index = video_pts_index._load_or_build_video_pts_index(path, ffprobe_path='ffprobe', nominal_fps=25, expected_frames=4)
+                    self.assertEqual(index.frame_count, 3)
+                    self.assertEqual(index.raw_pts, (2., 2.04, 2.12))
+                    self.assertTrue(json.loads(cache.read_text(encoding='utf8'))['verified_decoded'])
+                    run.assert_called_once()
+
+    def test_old_transport_stream_decoded_cache_is_reused(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(video_pts_index, '_cache_root', return_value=Path(folder)):
+            path = Path(folder)/'video.MTS'
+            path.write_bytes(b'video')
+            signature = video_pts_index._source_signature(path, 0)
+            video_pts_index._cache_path(signature).write_text(json.dumps({'signature': signature,
+                'pts': [0., .04, .08], 'raw_pts': [2., 2.04, 2.08], 'keyframes': [1]}), encoding='utf8')
+            with patch.object(video_pts_index, '_run_probe') as run:
+                index = video_pts_index._load_or_build_video_pts_index(path, ffprobe_path='ffprobe', nominal_fps=25, expected_frames=4)
+                self.assertEqual(index.frame_count, 3)
+                run.assert_not_called()
 
     def test_ffprobe_result_is_cached(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -115,13 +134,13 @@ class VideoPtsIndexTests(unittest.TestCase):
                 patch.object(video_pts_index, "_cache_root", return_value=cache_dir),
                 patch.object(video_pts_index, "_run_probe", return_value=completed) as run,
             ):
-                first = video_pts_index.load_or_build_video_pts_index(
+                first = video_pts_index._load_or_build_video_pts_index(
                     path,
                     ffprobe_path="ffprobe",
                     nominal_fps=25.0,
                     expected_frames=2,
                 )
-                second = video_pts_index.load_or_build_video_pts_index(
+                second = video_pts_index._load_or_build_video_pts_index(
                     path,
                     ffprobe_path="ffprobe",
                     nominal_fps=25.0,
@@ -130,7 +149,7 @@ class VideoPtsIndexTests(unittest.TestCase):
         self.assertAlmostEqual(first.pts[0], 0.0)
         self.assertAlmostEqual(first.pts[1], 0.04)
         self.assertEqual(first.pts, second.pts)
-        self.assertEqual(run.call_count, 2)  # Packet check, then decoded-frame fallback; shared on reuse.
+        self.assertEqual(run.call_count, 1)  # A new decoded-picture disk cache skips the second scan.
 
 
 if __name__ == "__main__":

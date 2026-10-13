@@ -276,7 +276,7 @@ class OrdinalVideoCapture:
                 self._stop_pipe()
         # Counting from the beginning is slower, but cannot silently return a
         # timestamp/FPS-derived frame. Never use CAP_PROP_POS_FRAMES to seek.
-        if frame <= self.cv_position:
+        if self.cv_position < 0 or frame <= self.cv_position:
             self.cap.release()
             self.cap = cv2.VideoCapture(self.path)
             self.cv_position = 0

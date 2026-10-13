@@ -75,6 +75,35 @@ class TimelineGuiTests(unittest.TestCase):
         self.assertFalse(self.book.active)
         self.assertEqual(w.current_frame, 60)
 
+    def test_detached_manual_history_uses_its_own_working_rows(self):
+        w = self.window
+        first = TrackingBuffer(w.session, 1, 'bee', 'Manual')
+        first.put(60, dict(x=10, y=10, w=5, h=5), 'manual_point')
+        w.session.add_command(first.command())
+        w.manual_undo_stack.append(w.manual_state_snapshot(include_session_replay_state=True))
+        self.book.remember(20, ordinal=20)
+        second = TrackingBuffer(w.session, 1, 'bee', 'Manual')
+        second.put(20, dict(x=20, y=10, w=5, h=5), 'manual_point')
+        w.session.add_command(second.command())
+        w.reconcile_picture_timeline(self.book, self.index)
+        self.assertEqual(w.session.track_frames(1), [20, 41])
+        w.restore_manual_state(w.manual_undo_stack[-1])
+        self.assertEqual(w.session.track_frames(1), [41])
+
+    def test_camera_only_history_never_gains_annotation_snapshot(self):
+        w = self.window
+        snapshot = w.camera_state_snapshot(include_session_df=False)
+        self.assertNotIn('session_working_df', snapshot)
+        w.camera_undo_stack.append(snapshot)
+        point = TrackingBuffer(w.session, 1, 'bee', 'Manual')
+        point.put(60, dict(x=10, y=10, w=5, h=5), 'manual_point')
+        w.session.add_command(point.command())
+        w.reconcile_picture_timeline(self.book, self.index)
+        mapped = w.camera_undo_stack[-1]
+        self.assertNotIn('session_working_df', mapped)
+        w.restore_camera_state(mapped)
+        self.assertEqual(w.session.track_frames(1), [41])
+
     def test_pending_playback_uses_identifiable_decoded_pictures(self):
         with patch.object(self.window, 'playback_frame_policy', return_value='realtime'):
             self.assertTrue(self.window.playback_preserves_every_frame())

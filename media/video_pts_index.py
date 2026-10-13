@@ -72,7 +72,9 @@ def request_video_pts_index(video_path, *, ffprobe_path, nominal_fps, expected_f
     key = json.dumps(signature, sort_keys=True)
     with _index_jobs_lock:
         future = _index_jobs.get(key)
-        if future is not None:
+        if future is not None and not (
+            future.done() and (future.cancelled() or future.exception() is not None)
+        ):
             _index_jobs.move_to_end(key)
             return future
         future = Future()
@@ -86,6 +88,8 @@ def request_video_pts_index(video_path, *, ffprobe_path, nominal_fps, expected_f
     def build():
         try:
             with _index_slots:
+                if not future.set_running_or_notify_cancel():
+                    return
                 result = _load_or_build_video_pts_index(video_path, ffprobe_path=ffprobe_path,
                     nominal_fps=nominal_fps, expected_frames=expected_frames, stream_index=stream_index)
             future.set_result(result)
@@ -263,45 +267,6 @@ class VideoPtsIndex:
         return cls(str(video_path), pts, fps, False)
 
 
-def _packet_frame_index(path, ffprobe_path, nominal_fps, stream_index):
-    """Cheap container check. Only accept a complete, regular MP4 sample table.
-
-    Transport streams, timestamp gaps, ambiguous packets and damaged inputs
-    still require decoded-picture counting. A packet is not generally a frame.
-    """
-    if path.suffix.lower() not in {'.mp4', '.mov', '.m4v', '.mts', '.m2ts', '.ts'}:
-        return None
-    result = _run_probe([str(ffprobe_path), '-v', 'error', '-select_streams', f'v:{stream_index}',
-        '-show_entries', 'packet=pts_time,flags:stream=codec_name,nb_frames,field_order', '-of', 'json', str(path)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
-        timeout=120., check=False, **_hidden_subprocess_kwargs())
-    if result.returncode or result.stderr.strip():
-        return None
-    try:
-        payload = json.loads(result.stdout)
-        stream = payload.get('streams', [{}])[0]
-        packets = payload.get('packets', [])
-        if path.suffix.lower() not in {'.mp4', '.mov', '.m4v'}:
-            return None
-        if (stream.get('codec_name') not in {'h264', 'hevc'} or
-                stream.get('field_order') not in {'progressive', 'unknown', None} or
-                int(stream.get('nb_frames', 0)) != len(packets) or not packets):
-            return None
-        records = sorted((float(p['pts_time']), p.get('flags', '')) for p in packets)
-        raw = tuple(t for t, flags in records)
-        step = 1. / nominal_fps
-        if any(not math.isfinite(t) or 'C' in flags or 'D' in flags for t, flags in records):
-            return None
-        if any(abs(b-a-step) > max(2e-6, step*.001) for a, b in zip(raw, raw[1:])):
-            return None
-        keys = tuple(i+1 for i, (_, flags) in enumerate(records) if 'K' in flags)
-        if not keys or keys[0] != 1:
-            return None
-        return raw, keys
-    except (ValueError, TypeError, KeyError, IndexError):
-        return None
-
-
 def _load_or_build_video_pts_index(
     video_path: str | Path,
     *,
@@ -315,31 +280,16 @@ def _load_or_build_video_pts_index(
     cache_path = _cache_path(signature)
     try:
         cached = json.loads(cache_path.read_text(encoding="utf-8"))
-        if cached.get("signature") == signature:
+        # Older MP4-family caches may count packets rather than decoded pictures.
+        decoded_cache = cached.get("verified_decoded") is True
+        requires_decoded_cache = path.suffix.lower() in {'.mp4', '.mov', '.m4v'}
+        if cached.get("signature") == signature and (decoded_cache or not requires_decoded_cache):
             pts = tuple(float(value) for value in cached.get("pts", ()))
             if pts:
                 return VideoPtsIndex(str(path), pts, float(nominal_fps), True,
                                      tuple(cached.get("raw_pts", ())), tuple(cached.get("keyframes", ())))
     except Exception:
         pass
-
-    try:
-        packet_index = _packet_frame_index(path, ffprobe_path, nominal_fps, stream_index)
-    except (OSError, subprocess.TimeoutExpired):
-        packet_index = None
-    if packet_index is not None:
-        raw, keyframes = packet_index
-        pts = tuple(t-raw[0] for t in raw)
-        payload = {'signature': signature, 'pts': pts, 'raw_pts': raw, 'keyframes': keyframes}
-        temporary = cache_path.with_suffix(f'.{uuid4().hex}.tmp')
-        try:
-            temporary.write_text(json.dumps(payload, separators=(',', ':')), encoding='utf-8')
-            os.replace(temporary, cache_path)
-        except OSError:
-            pass
-        finally:
-            temporary.unlink(missing_ok=True)
-        return VideoPtsIndex(str(path), pts, float(nominal_fps), True, raw, keyframes)
 
     command = [
         str(ffprobe_path),
@@ -389,7 +339,8 @@ def _load_or_build_video_pts_index(
     )
     if not pts:
         raise RuntimeError("ffprobe returned no video-frame timestamps")
-    payload = {"signature": signature, "pts": pts, "raw_pts": raw, "keyframes": keyframes}
+    payload = {"signature": signature, "pts": pts, "raw_pts": raw, "keyframes": keyframes,
+               "verified_decoded": True}
     temporary = cache_path.with_suffix(f".{uuid4().hex}.tmp")
     try:
         temporary.write_text(

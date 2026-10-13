@@ -639,6 +639,7 @@ class OperationsMetadataMixin:
     def sync_compact_session_metadata_for_save(self) -> None:
         if self.session.working_df is None or self.session.working_df.empty:
             return
+        self._track_table_refresh_key = None
         payload_text = json.dumps(
             self.compact_session_metadata(),
             ensure_ascii=True,

@@ -313,11 +313,33 @@ class SelectionMixin:
             for frame in pd.to_numeric(rows.get("manual_frame_aligned"), errors="coerce").dropna().round().astype(int).tolist()
         }
 
+    def _selected_auto_frame_data(self, *, kept_only: bool) -> tuple[frozenset[int], frozenset[int]]:
+        key = (self.session.navigation_revision, tuple(sorted(self.selected_track_ids)))
+        cache = getattr(self, '_selected_auto_frames_cache', {})
+        entry = cache.get(kept_only)
+        if entry is not None and entry[0] == key:
+            return entry[1]
+        frame_sets = [frozenset(self.session.track_frames(track_id, kept_only=kept_only))
+                      for track_id in key[1]]
+        if len(frame_sets) == 1:
+            data = (frame_sets[0], frame_sets[0])
+        elif frame_sets:
+            data = (frozenset().union(*frame_sets), frozenset(intersection_of_frame_sets(frame_sets)))
+        else:
+            data = (frozenset(), frozenset())
+        cache[kept_only] = (key, data)
+        self._selected_auto_frames_cache = cache
+        return data
+
     def selected_entity_frame_intersection(self) -> set[int]:
-        frame_sets: list[set[int]] = []
-        for track_id in sorted(self.selected_track_ids):
-            frame_sets.append(set(int(frame) for frame in self.session.track_frames(int(track_id), kept_only=False)))
-        for track_name in self.selected_manual_names():
+        auto_frames = self._selected_auto_frame_data(kept_only=False)[1]
+        manual_names = self.selected_manual_names()
+        if not manual_names:
+            return set(auto_frames)
+        # Manual alignment and staged edits have their own lifecycle. Reuse the
+        # automatic intersection, but read the manual frames on every update.
+        frame_sets = [auto_frames] if self.selected_track_ids else []
+        for track_name in manual_names:
             frame_sets.append(self.full_frames_for_manual_name(track_name))
         return intersection_of_frame_sets(frame_sets)
 
@@ -506,10 +528,7 @@ class SelectionMixin:
         self.match_bind_ids_edit.blockSignals(True)
         self.match_bind_ids_edit.setText(", ".join(chunk for chunk in chunks if str(chunk).strip()))
         self.match_bind_ids_edit.blockSignals(False)
-        frames = self.selected_entity_frame_intersection()
-        self.match_bind_range_edit.blockSignals(True)
-        self.match_bind_range_edit.setText(ranges_to_text(contiguous_ranges(frames)) if frames else "")
-        self.match_bind_range_edit.blockSignals(False)
+        self.set_match_binding_range_frames(self.selected_entity_frame_intersection())
         self.update_match_binding_action_state()
 
     def set_match_binding_fields_exact(self, auto_ids: set[int], manual_names: set[str], frames: set[int]) -> None:
@@ -523,10 +542,19 @@ class SelectionMixin:
         self.match_bind_ids_edit.blockSignals(True)
         self.match_bind_ids_edit.setText(", ".join(part for part in parts if part))
         self.match_bind_ids_edit.blockSignals(False)
-        self.match_bind_range_edit.blockSignals(True)
-        self.match_bind_range_edit.setText(ranges_to_text(contiguous_ranges(sorted(int(frame) for frame in frames))) if frames else "")
-        self.match_bind_range_edit.blockSignals(False)
+        self.set_match_binding_range_frames(frames)
         self.update_match_binding_action_state()
+
+    def set_match_binding_range_frames(self, frames: Iterable[int]) -> None:
+        key = tuple(sorted(int(frame) for frame in frames))
+        entry = getattr(self, '_match_binding_range_text_cache', None)
+        if entry is None or entry[0] != key:
+            entry = (key, ranges_to_text(contiguous_ranges(key)) if key else "")
+            self._match_binding_range_text_cache = entry
+        if self.match_bind_range_edit.text() != entry[1]:
+            self.match_bind_range_edit.blockSignals(True)
+            self.match_bind_range_edit.setText(entry[1])
+            self.match_bind_range_edit.blockSignals(False)
 
     def release_binding_table_field_source(self, *_args) -> None:
         """Let direct edits or another selection source take ownership after a Binding-row selection."""
@@ -717,18 +745,16 @@ class SelectionMixin:
         self.update_match_binding_fields_from_selection()
 
     def selected_selection_frames(self) -> list[int]:
-        frames: set[int] = set()
-        for tid in self.selected_track_ids:
-            frames.update(int(frame) for frame in self.session.track_frames(int(tid), kept_only=True))
+        frames = set(self._selected_auto_frame_data(kept_only=True)[0])
         frames.update(self.selected_manual_frames())
         return sorted(frames)
 
-    def set_range_to_selected_manual(self) -> None:
+    def set_range_to_selected_manual(self, *, preserve_all_frames: bool = False) -> None:
         frames = self.selected_manual_frames()
         if not frames or not hasattr(self, "range_edit"):
             return
         self._range_guard = True
-        if hasattr(self, "all_frames_check"):
+        if hasattr(self, "all_frames_check") and not preserve_all_frames:
             self.all_frames_check.setChecked(False)
         self.range_edit.setText(ranges_to_text(contiguous_ranges(frames)))
         self._range_guard = False
@@ -1113,11 +1139,19 @@ class SelectionMixin:
         ranges = self.current_ranges_quiet(default_all=False) if hasattr(self, "range_edit") else [(self.current_frame, self.current_frame)]
         classes: list[str] = []
         if self.selected_track_ids and not self.session.working_df.empty:
-            df = self.session.working_df
-            mask = pd.to_numeric(df.get("track_id"), errors="coerce").isin(self.selected_track_ids)
-            if "frame" in df.columns:
-                mask &= self._range_mask_for_series(df["frame"], ranges)
-            classes.extend(self._clean_class_values(df.loc[mask, "class"].tolist() if "class" in df.columns else []))
+            key = (self.session.navigation_revision, tuple(sorted(self.selected_track_ids)), tuple(ranges))
+            entry = getattr(self, '_selection_auto_classes_cache', None)
+            if entry is None or entry[0] != key:
+                df = self.session.working_df
+                if "frame" in df.columns and ranges and all(start == end for start, end in ranges):
+                    df = df.loc[self.session._index_for_frames(start for start, _end in ranges)]
+                mask = pd.to_numeric(df.get("track_id"), errors="coerce").isin(self.selected_track_ids)
+                if "frame" in df.columns:
+                    mask &= self._range_mask_for_series(df["frame"], ranges)
+                values = self._clean_class_values(df.loc[mask, "class"].tolist() if "class" in df.columns else [])
+                entry = (key, tuple(values))
+                self._selection_auto_classes_cache = entry
+            classes.extend(entry[1])
         manual_names = set(self.selected_manual_names())
         if manual_names:
             rows = self.manual_track_rows()
@@ -1488,17 +1522,18 @@ class SelectionMixin:
         self.all_frames_check.setChecked(True)
         self._range_guard = False
 
-    def sync_range_after_id_selection(self) -> None:
+    def sync_range_after_id_selection(self, *, preserve_all_frames: bool = False) -> None:
         self.sync_tracking_selection()
         self.set_selection_id_edit_text()
         if hasattr(self, "all_frames_check") and self.all_frames_check.isChecked() and (self.selected_track_ids or self.selected_manual_keys):
             self.set_range_to_selected_all()
         else:
-            self.set_range_to_current()
+            self.set_range_to_current(preserve_all_frames=preserve_all_frames)
 
-    def set_range_to_current(self) -> None:
+    def set_range_to_current(self, *, preserve_all_frames: bool = False) -> None:
         self._range_guard = True
-        self.all_frames_check.setChecked(False)
+        if not preserve_all_frames:
+            self.all_frames_check.setChecked(False)
         self.range_edit.setText(str(int(self.current_frame)))
         self._range_guard = False
 

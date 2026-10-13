@@ -6,6 +6,8 @@ import json
 import math
 import re
 import time
+import weakref
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -1657,6 +1659,8 @@ class AnnotationSession:
         for start, end in ranges:
             for frame in range(int(start), int(end) + 1):
                 row = dict(template)
+                row.pop('_picture_refs', None)
+                row.pop('_picture_serial', None)
                 for col in self.original_columns + REVIEW_COLUMNS + INTERNAL_COLUMNS:
                     row.setdefault(col, "")
                 row["frame"] = int(frame)
@@ -1907,7 +1911,7 @@ class AnnotationSession:
             raise ValueError('CSV export requires a full annotation snapshot.')
         if any(has_picture_refs(c.params) for c in self.commands) or (
             '_picture_refs' in self.working_df and any(
-                isinstance(v, list) and v for v in self.working_df['_picture_refs']
+                has_picture_refs({'_picture_refs': v}) for v in self.working_df['_picture_refs']
             )
         ):
             raise RuntimeError('Picture identities must be verified before CSV export.')
@@ -2028,7 +2032,7 @@ class AnnotationSession:
         from media.video_timeline import has_picture_refs
         if any(has_picture_refs(c.params) for c in self.commands):
             raise RuntimeError('Picture identities are still being verified. Final annotation output must wait for the frame index.')
-        if '_picture_refs' in self.working_df and any(isinstance(v, list) and v for v in self.working_df['_picture_refs']):
+        if '_picture_refs' in self.working_df and any(has_picture_refs({'_picture_refs': v}) for v in self.working_df['_picture_refs']):
             raise RuntimeError('Some annotation pictures have not been mapped to decoded frame numbers yet.')
         csv_out = Path(csv_out)
         out_dir = csv_out.parent
@@ -2131,6 +2135,70 @@ class IndexedAnnotationSession(AnnotationSession):
         self.uid_index: dict[str, Any] = {}
         self.max_numeric_track_id = 0
         self.last_incremental = False
+        self._navigation_index_revision = 0
+        self._navigation_cache_revision = None
+        self._navigation_queries = OrderedDict()
+
+    def __getstate__(self) -> dict:
+        """Keep derived query results out of copies and recovery snapshots."""
+        state = dict(self.__dict__)
+        state.pop("_navigation_queries", None)
+        state.pop("_navigation_cache_revision", None)
+        state.pop("_navigation_dataframe_ref", None)
+        state.pop("_navigation_dataframe_token", None)
+        return state
+
+    @property
+    def navigation_revision(self) -> tuple[object, int, int]:
+        """Revision for frame, identity and class queries, not coordinate previews."""
+        reference = getattr(self, "_navigation_dataframe_ref", None)
+        if reference is None or reference() is not self.working_df:
+            self._navigation_dataframe_ref = weakref.ref(self.working_df)
+            self._navigation_dataframe_token = object()
+        return (self._navigation_dataframe_token, self._save_generation,
+                getattr(self, "_navigation_index_revision", 0))
+
+    def _navigation_query_cache(self) -> OrderedDict:
+        revision = self.navigation_revision
+        if getattr(self, "_navigation_cache_revision", None) != revision:
+            self._navigation_queries = OrderedDict()
+            self._navigation_cache_revision = revision
+        return self._navigation_queries
+
+    def _store_navigation_query(self, key: tuple, value: Any) -> None:
+        cache = self._navigation_query_cache()
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > 128:
+            cache.popitem(last=False)
+
+    def _dataframe_frame_bounds(self) -> tuple[int, int]:
+        key = ("frame_bounds",)
+        cache = self._navigation_query_cache()
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+        bounds = (1, 1)
+        if not self.working_df.empty:
+            frames = pd.to_numeric(self.working_df["frame"], errors="coerce")
+            minimum = safe_int(frames.min(), 1) or 1
+            maximum = safe_int(frames.max(), 1) or 1
+            bounds = (max(1, int(minimum)), int(maximum))
+        self._store_navigation_query(key, bounds)
+        return bounds
+
+    @property
+    def min_frame(self) -> int:
+        return self._dataframe_frame_bounds()[0]
+
+    @property
+    def max_frame(self) -> int:
+        if getattr(self, "video_frame_count_verified", False) and self.total_frames > 0:
+            return int(self.total_frames)
+        candidates = [self.total_frames, self._dataframe_frame_bounds()[1]]
+        if self.working_capture_frame:
+            candidates.append(int(self.working_capture_frame))
+        return max(1, *(int(value) for value in candidates if value))
 
     def load_csv(self, csv_path: str) -> None:
         super().load_csv(csv_path)
@@ -2142,6 +2210,7 @@ class IndexedAnnotationSession(AnnotationSession):
         self.last_incremental = False
 
     def rebuild_indexes(self) -> None:
+        self._navigation_index_revision = getattr(self, "_navigation_index_revision", 0) + 1
         self.frame_index = {}
         self.track_index = {}
         self.uid_index = {}
@@ -2780,11 +2849,25 @@ class IndexedAnnotationSession(AnnotationSession):
         return rows.sort_values(sort_cols, na_position="last") if sort_cols else rows
 
     def track_frames(self, track_id: Any, *, kept_only: bool = True) -> list[int]:
-        rows = self.track_rows(track_id, kept_only=kept_only)
-        if rows.empty or "frame" not in rows.columns:
-            return []
-        frames = pd.to_numeric(rows["frame"], errors="coerce").dropna().round().astype(int)
-        return sorted(set(int(v) for v in frames.tolist()))
+        tid = safe_int(track_id, None)
+        key = ("frames", tid, kept_only)
+        cache = self._navigation_query_cache()
+        frames = cache.get(key)
+        if frames is None:
+            idx = self._index_for_track(tid)
+            if idx.empty or "frame" not in self.working_df:
+                frames = ()
+            else:
+                columns = ["frame"] + (["analysis_keep"] if kept_only and "analysis_keep" in self.working_df else [])
+                rows = self.working_df.loc[idx, columns]
+                if kept_only:
+                    rows = rows.loc[bool_keep_mask(rows)]
+                values = pd.to_numeric(rows["frame"], errors="coerce").dropna().round().astype(int)
+                frames = tuple(sorted(set(int(v) for v in values.tolist())))
+            self._store_navigation_query(key, frames)
+        else:
+            cache.move_to_end(key)
+        return list(frames)
 
     def track_rows(self, track_id: Any, *, kept_only: bool = False) -> pd.DataFrame:
         idx = self._index_for_track(track_id)
@@ -2806,26 +2889,34 @@ class IndexedAnnotationSession(AnnotationSession):
         return int(self.max_numeric_track_id) + 1 if self.max_numeric_track_id > 0 else super().next_available_track_id()
 
     def track_summary(self, track_id: Any) -> dict[str, Any]:
-        rows = self.track_rows(track_id, kept_only=False)
         tid = safe_int(track_id, None)
-        frames = self.track_frames(track_id)
-        classes = sorted(set(rows.get("class", pd.Series(dtype=str)).dropna().astype(str).tolist())) if not rows.empty else []
-        ranges = contiguous_ranges(frames)
         analysis_start = self.working_analysis_start_frame
         analysis_end = self.effective_analysis_end()
+        key = ("summary", tid, analysis_start, analysis_end)
+        cache = self._navigation_query_cache()
+        summary = cache.get(key)
+        if summary is not None:
+            cache.move_to_end(key)
+            return dict(summary, ranges=list(summary["ranges"]))
+        frames = self.track_frames(track_id)
+        idx = self._index_for_track(tid)
+        classes = sorted(set(self.working_df.loc[idx, "class"].dropna().astype(str).tolist())) if not idx.empty and "class" in self.working_df else []
+        ranges = contiguous_ranges(frames)
         crosses_window = False
         if frames and (analysis_start is not None or analysis_end is not None):
             crosses_window = any((analysis_start is not None and f < analysis_start) or (analysis_end is not None and f > analysis_end) for f in frames)
-        return {
+        summary = {
             "track_id": tid,
             "display_id": display_track_id(tid),
             "frame_count": len(frames),
-            "ranges": ranges,
+            "ranges": tuple(ranges),
             "ranges_text": ranges_to_text(ranges),
             "classes": ", ".join(classes),
             "has_gap": len(ranges) > 1,
             "crosses_analysis_window": crosses_window,
         }
+        self._store_navigation_query(key, summary)
+        return dict(summary, ranges=list(ranges))
 
 
 class V5AnnotationSession(IndexedAnnotationSession):

@@ -203,6 +203,64 @@ class SeekSliderPickingTests(unittest.TestCase):
         self.assertIsNone(self.slider.mark_frame_at(self.point(700, snap_y)+
                                                     QPointF(13, 0)))
 
+    def test_start_end_can_be_clicked_in_the_lower_marker_row(self):
+        self.marks(analysis_start=100, analysis_end=300, capture_frame=500)
+        lower_y = self.slider.track_rect().bottom()+1
+        for frame in (100, 300):
+            with self.subTest(frame=frame):
+                self.click(self.point(frame, lower_y), self.point(900, 5))
+                self.assertEqual(self.requested[-1], frame)
+                self.assertEqual(self.committed[-1], frame)
+        self.assertEqual(len(self.started), 2)
+
+    def test_lower_start_end_snap_is_limited_and_upper_track_stays_free(self):
+        self.marks(analysis_start=100, analysis_end=300)
+        lower_y = self.slider.track_rect().bottom()+1
+        for frame, direction in ((100, 1), (300, -1)):
+            self.assertEqual(self.slider.mark_frame_at(self.point(frame, lower_y)+QPointF(direction*12, 0)), frame)
+            self.assertIsNone(self.slider.mark_frame_at(self.point(frame, lower_y)+QPointF(direction*12.1, 0)))
+        upper = self.point(100, self.slider.track_rect().bottom()-1)+QPointF(8, 0)
+        self.assertIsNone(self.slider.mark_frame_at(upper))
+        self.click(upper)
+        self.assertEqual(self.committed, [self.slider.frame_for_x(upper.x())])
+        self.assertNotEqual(self.committed[0], 100)
+
+    def test_lower_start_end_preserves_existing_band_and_symbol_hits(self):
+        self.marks(analysis_start=100, analysis_end=300, capture_frame=500,
+                   camera_keyframes=[700], id_ranges=[(400, 450)], target_ranges=[(200, 250)])
+        lower_y = self.slider.track_rect().bottom()+1
+        self.assertEqual(self.slider.mark_frame_at(self.point(100, lower_y)), 100)
+        self.assertEqual(self.slider.mark_frame_at(self.point(420, lower_y)), 420)
+        self.assertEqual(self.slider.mark_frame_at(self.point(390, lower_y)), 400)
+        self.assertEqual(self.slider.mark_frame_at(self.point(225, 36)), 225)
+        for symbol in self.slider.symbol_layout()[2:]:
+            self.assertEqual(self.slider.mark_frame_at(symbol.bounds.center()), symbol.frame)
+
+    def test_lower_start_end_glyphs_win_over_overlapping_bands(self):
+        self.marks(analysis_start=100, analysis_end=300, id_ranges=[(50, 350)])
+        lower_y = self.slider.track_rect().bottom()+1
+        for symbol in self.slider.symbol_layout():
+            point = QPointF(symbol.lower_bounds.center().x(), lower_y)
+            self.click(point)
+            self.assertEqual(self.committed[-1], symbol.frame)
+        self.assertEqual(self.slider.mark_frame_at(self.point(200, lower_y)), 200)
+        self.assertEqual(self.slider.mark_frame_at(self.point(100, lower_y)+QPointF(10, 0)), 110)
+        self.assertEqual(self.slider.mark_frame_at(self.point(300, lower_y)-QPointF(10, 0)), 290)
+
+    def test_lower_start_end_follows_marker_geometry_without_moving_glyphs(self):
+        for width, height, size in ((500, 50, 9), (1400, 54, 14)):
+            with self.subTest(width=width, height=height, font_size=size):
+                self.slider.resize(width, height)
+                font = QFont(self.slider.font())
+                font.setPointSize(size)
+                self.slider.setFont(font)
+                self.marks(analysis_start=100, analysis_end=300, capture_frame=500)
+                start, end, capture = self.slider.symbol_layout()
+                for symbol in (start, end):
+                    self.assertEqual(symbol.origins[0].y(), height//2-13)
+                    self.assertEqual(self.slider.mark_frame_at(self.point(symbol.frame, height//2)), symbol.frame)
+                self.assertEqual(capture.origins[0].y(), height//2)
+
     def test_hidden_and_out_of_range_marks_do_not_hit(self):
         self.marks(target_ranges=[(-100, -50), (1200, 1400)])
         self.assertEqual(self.slider.band_layout(), [])

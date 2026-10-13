@@ -68,11 +68,13 @@ def configure_table_headers(table: QTableWidget, *, enable_sort: bool = True) ->
     table.setTextElideMode(Qt.TextElideMode.ElideNone)
     table.setWordWrap(False)
     table.setAlternatingRowColors(True)
-    table.setStyleSheet(
+    style = (
         "QTableWidget { alternate-background-color: rgb(246, 246, 246); } "
         "QTableWidget::item:selected, QTableWidget::item:selected:active, QTableWidget::item:selected:!active "
         "{ background: rgb(255, 230, 0); color: black; outline: none; }"
     )
+    if table.styleSheet() != style:
+        table.setStyleSheet(style)
     if not isinstance(table.itemDelegate(), ClipNoEllipsisDelegate):
         table.setItemDelegate(ClipNoEllipsisDelegate(table))
     if not getattr(table, "_review_tooltip_filters_installed", False):
@@ -488,15 +490,20 @@ class TablesMixin:
         table.setHorizontalHeaderLabels(columns)
         configure_table_headers(table)
         active_item: QTableWidgetItem | None = None
-        for r, (_, row) in enumerate(rows.iterrows()):
-            selected = safe_int(row.get("track_id"), None) in self.selected_track_ids if selected_by_track else False
+        positions = {col: i for i, col in enumerate(rows.columns)}
+        for r, values in enumerate(rows.itertuples(index=False, name=None)):
+            uid = str(values[positions["_review_uid"]]) if "_review_uid" in positions else "None"
+            tid = safe_int(values[positions["track_id"]], None) if "track_id" in positions else None
+            frame = safe_int(values[positions["frame"]], None) if "frame" in positions else None
+            selected = tid in self.selected_track_ids if selected_by_track else False
             for c, col in enumerate(columns):
-                item = QTableWidgetItem("" if pd.isna(row.get(col)) else str(row.get(col)))
-                item.setData(Qt.ItemDataRole.UserRole, str(row.get("_review_uid")))
-                item.setData(Qt.ItemDataRole.UserRole + 1, safe_int(row.get("track_id"), None))
-                item.setData(Qt.ItemDataRole.UserRole + 2, safe_int(row.get("frame"), None))
+                value = values[positions[col]]
+                item = QTableWidgetItem("" if pd.isna(value) else str(value))
+                item.setData(Qt.ItemDataRole.UserRole, uid)
+                item.setData(Qt.ItemDataRole.UserRole + 1, tid)
+                item.setData(Qt.ItemDataRole.UserRole + 2, frame)
                 apply_table_item_alignment(item, col)
-                if selected and str(row.get("_review_uid")) == self.active_uid:
+                if selected and uid == self.active_uid:
                     active_item = item
                 table.setItem(r, c, item)
         if table is self.frame_table and self.frame_sort_section is not None and self.frame_sort_section < table.columnCount():

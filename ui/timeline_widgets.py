@@ -31,6 +31,7 @@ class _Symbol:
     font: QFont
     color: QColor
     bounds: QRectF
+    lower_bounds: QRectF | None = None
 
 
 class SeekSlider(QSlider):
@@ -213,19 +214,26 @@ class SeekSlider(QSlider):
         center = self.height() // 2
         base_font = self.font()
 
-        def add(frame, text, offsets, y, rgb, font=base_font):
+        def add(frame, text, offsets, y, rgb, font=base_font, lower=False):
             if frame is None or not self.minimum() <= frame <= self.maximum():
                 return
             x = self.x_for_frame(frame)
             origins = [QPointF(x+offset, y) for offset in offsets]
-            glyph = QRectF(QFontMetrics(font).boundingRect(text))
+            metrics = QFontMetrics(font)
+            glyph = QRectF(metrics.boundingRect(text))
             bounds = glyph.translated(origins[0])
             for origin in origins[1:]:
                 bounds = bounds.united(glyph.translated(origin))
-            symbols.append(_Symbol(frame, text, origins, font, QColor(*rgb), bounds))
+            lower_bounds = None
+            if lower:
+                lower_glyph = QRectF(metrics.tightBoundingRect(text))
+                lower_bounds = lower_glyph.translated(origins[0].x(), center)
+                for origin in origins[1:]:
+                    lower_bounds = lower_bounds.united(lower_glyph.translated(origin.x(), center))
+            symbols.append(_Symbol(frame, text, origins, font, QColor(*rgb), bounds, lower_bounds))
 
-        add(self.analysis_start, '【', (-10, -9, -8), center-13, (0, 0, 0))
-        add(self.analysis_end, '】', (-3, -2, -1), center-13, (0, 0, 0))
+        add(self.analysis_start, '【', (-10, -9, -8), center-13, (0, 0, 0), lower=True)
+        add(self.analysis_end, '】', (-3, -2, -1), center-13, (0, 0, 0), lower=True)
         add(self.capture_frame, '↑', (-2, -1), center, (255, 90, 0))
         camera_font = QFont(base_font)
         camera_font.setBold(True)
@@ -239,6 +247,9 @@ class SeekSlider(QSlider):
         symbols = self.symbol_layout()
         for symbol in reversed(symbols):
             if symbol.bounds.adjusted(-2, -2, 2, 2).contains(pos):
+                return symbol.frame
+            if (symbol.lower_bounds is not None and not self.track_rect().contains(pos.toPoint())
+                    and symbol.lower_bounds.adjusted(-2, -2, 2, 2).contains(pos)):
                 return symbol.frame
         bands = self.band_layout()
         nearby = [(abs(pos.y()-band.y), i, band) for i, band in enumerate(bands)
@@ -262,6 +273,14 @@ class SeekSlider(QSlider):
                                   abs(symbol.frame-self.value()), symbol.frame, -i))
         if snaps:
             best = min(snaps)
+            if best[0] <= 12:
+                return best[2]
+        lower_snaps = [(round(abs(pos.x()-self.x_for_frame(symbol.frame)), 6),
+                        abs(symbol.frame-self.value()), symbol.frame, -i)
+                       for i, symbol in enumerate(symbols) if symbol.lower_bounds is not None
+                       and symbol.lower_bounds.top()-2 <= pos.y() <= symbol.lower_bounds.bottom()+2]
+        if lower_snaps:
+            best = min(lower_snaps)
             if best[0] <= 12:
                 return best[2]
         return None

@@ -619,7 +619,7 @@ def render_annotated_frame(
     if offset_label:
         frame_label = f"{frame_label} {offset_label}"
     if show_frame_text:
-        event_labels: list[str] = []
+        event_labels = frame_marker_labels(frame_id, video_info)
         for event in video_info.get("info_events", []) or []:
             if not isinstance(event, dict):
                 continue
@@ -2623,10 +2623,17 @@ def _draw_manual_points(frame: np.ndarray, frame_id: int, options: dict[str, Any
             _put_text_alpha_outline(frame, name[:24], (x + 8, max(12, y - 7)), cv2.FONT_HERSHEY_SIMPLEX, 0.42, color, 1)
 
 
+def frame_marker_labels(frame_id: int, video_info: dict[str, Any]) -> list[str]:
+    """Point markers share the existing Events HUD in preview and export."""
+    return [label for label, key in (
+        ('Start', 'analysis_start_frame'), ('End', 'analysis_end_frame'), ('Capture', 'capture_frame'))
+        if safe_int(video_info.get(key), None) == int(frame_id) and int(frame_id) > 0]
+
+
 def _draw_display_hud(frame: np.ndarray, frame_id: int, details: dict[str, Any], video_info: dict[str, Any]) -> None:
     h, w = frame.shape[:2]
     total = int(video_info.get("total_frames") or 1)
-    event_labels: list[str] = []
+    event_labels = frame_marker_labels(frame_id, video_info)
     for event in video_info.get("info_events", []) or []:
         if not isinstance(event, dict):
             continue
@@ -2799,7 +2806,7 @@ def _augment_gl_export_packet(
 
     if bool(display_options.get("show_hud", True)):
         total = max(1, safe_int(video_info.get("total_frames"), 1) or 1)
-        event_labels: list[str] = []
+        event_labels = frame_marker_labels(frame_id, video_info)
         for event in video_info.get("info_events", []) or []:
             if not isinstance(event, dict):
                 continue

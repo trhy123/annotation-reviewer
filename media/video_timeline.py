@@ -112,9 +112,18 @@ _FRAME_KEYS = {'frame_a', 'frame_b', 'frame', 'start_frame', 'end_frame', 'captu
 _RANGE_KEYS = {'ranges', 'gap_ranges'}
 
 
+def _reference_list(value):
+    if value is None or (isinstance(value, float) and math.isnan(value)) or (
+            isinstance(value, str) and not value.strip()):
+        return ()
+    if isinstance(value, (list, tuple)):
+        return value
+    raise UnresolvedPicture('Invalid picture identity metadata; edits are retained until it can be verified.')
+
+
 def picture_fields(value, path=(), parent=''):
     if isinstance(value, dict):
-        if path and '_picture_refs' in value:
+        if path and _reference_list(value.get('_picture_refs')):
             return
         for key, child in value.items():
             if key.startswith('_picture'):
@@ -146,10 +155,14 @@ def _replace_at(value, path, replacement):
 
 def capture_picture_refs(params, timeline):
     """Freeze identities now, not from a mutable navigation cache at save time."""
-    if timeline is None or timeline.active or '_picture_refs' in params:
+    if timeline is None or timeline.active or _reference_list(params.get('_picture_refs')):
         return
-    params['_picture_refs'] = [(list(path), timeline.reference(frame))
-                               for path, frame in picture_fields(params)]
+    refs = [(list(path), timeline.reference(frame))
+            for path, frame in picture_fields(params)]
+    if refs:
+        params['_picture_refs'] = refs
+    else:
+        params.pop('_picture_refs', None)
 
 
 def capture_command_pictures(session, command):
@@ -162,15 +175,26 @@ def capture_command_pictures(session, command):
 
 def has_picture_refs(value):
     if isinstance(value, dict):
-        return '_picture_refs' in value or any(has_picture_refs(v) for v in value.values())
+        return bool(_reference_list(value.get('_picture_refs'))) or any(has_picture_refs(v) for v in value.values())
     if isinstance(value, (list, tuple)):
         return any(has_picture_refs(v) for v in value)
     return False
 
 
+def session_has_picture_refs(session):
+    """Check pending frame identities in current rows and both History branches."""
+    if any(has_picture_refs(command.params)
+           for commands in (session.commands, session.redo_commands) for command in commands):
+        return True
+    frame = session.working_df
+    return '_picture_refs' in frame and any(
+        bool(_reference_list(value))
+        for value in frame['_picture_refs'])
+
+
 def resolve_picture_refs(params, mapper):
     result = copy.deepcopy(params)
-    refs = result.pop('_picture_refs', [])
+    refs = _reference_list(result.pop('_picture_refs', None))
     for path, ref in refs:
         result = _replace_at(result, path, mapper(ref))
     def children(value):
@@ -193,6 +217,33 @@ def reconcile_session(session, timeline, index):
     Replaying range/interpolation commands recomputes their frame-dependent
     results. The original CSV and pre-existing commands retain their ordinals.
     """
+    # Rebuild can only retain working rows represented by replayable commands.
+    # Refuse orphan picture references before replacing any History payloads.
+    if '_picture_refs' in session.working_df:
+        mask = session.working_df['_picture_refs'].map(lambda value: bool(_reference_list(value)))
+        pending = session.working_df.loc[mask].to_dict('records')
+        if pending:
+            outputs = {}
+
+            def collect(value):
+                if isinstance(value, dict):
+                    for key, child in value.items():
+                        if key in {'added_rows', 'modified_rows', 'add_rows'}:
+                            for row in child or []:
+                                identity = (row.get('_review_uid'), row.get('frame'))
+                                outputs.setdefault(identity, []).append(_reference_list(row.get('_picture_refs')))
+                        else:
+                            collect(child)
+                elif isinstance(value, (tuple, list)):
+                    for child in value:
+                        collect(child)
+
+            for command in session.commands:
+                collect(command.params)
+            for row in pending:
+                identity = (row.get('_review_uid'), row.get('frame'))
+                if _reference_list(row['_picture_refs']) not in outputs.get(identity, []):
+                    raise UnresolvedPicture('A pending annotation has no replayable edit; its rows are retained unchanged.')
     mapper = timeline.mapper(index)
     commands = session.commands+session.redo_commands
     replacements = []

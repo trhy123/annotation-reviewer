@@ -14,7 +14,8 @@ from core.reviewer_core import V5AnnotationSession, EditCommand
 from tracking.tracking_models import TrackingBuffer
 from media.video_pts_index import VideoPtsIndex, request_video_pts_index
 from media.video_timeline import (begin_video_timeline, reconcile_session, PictureMapper,
-                            UnresolvedPicture, reconcile_staged_steps, capture_picture_refs)
+                            UnresolvedPicture, reconcile_staged_steps, capture_picture_refs,
+                            has_picture_refs, session_has_picture_refs, resolve_picture_refs)
 
 
 class TimelineTests(unittest.TestCase):
@@ -151,6 +152,158 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(saved.frame.tolist(), [41])
         self.assertNotIn('_picture_refs', saved.columns)
         self.assertNotIn('_picture_serial', saved.columns)
+
+    def test_empty_picture_reference_markers_do_not_count_as_pending(self):
+        for empty in ('', ' '):
+            self.assertFalse(has_picture_refs({'_picture_refs': empty}))
+        self.assertFalse(has_picture_refs({'_picture_refs': []}))
+        self.assertFalse(has_picture_refs({'_picture_refs': None}))
+        self.assertFalse(has_picture_refs({'_picture_refs': float('nan')}))
+        self.assertFalse(has_picture_refs({'commands': [{'params': {'_picture_refs': []}}]}))
+        self.assertTrue(has_picture_refs({'_picture_refs': [], 'child': {
+            '_picture_refs': [(['frame'], {'unresolved': 60})]}}))
+        self.assertEqual(resolve_picture_refs({'row': {'frame': 10, '_picture_refs': float('nan')}},
+                                              self.book.mapper(self.index)), {'row': {'frame': 10}})
+        with self.assertRaises(UnresolvedPicture):
+            has_picture_refs({'_picture_refs': 'invalid'})
+
+    def test_capture_ignores_metadata_without_frames_and_recaptures_empty_markers(self):
+        metadata = {'scale_px_per_cm': 5., '_picture_refs': []}
+        capture_picture_refs(metadata, self.book)
+        self.assertNotIn('_picture_refs', metadata)
+        params = {'_picture_refs': [], 'row': {'frame': 60, '_picture_refs': []}}
+        capture_picture_refs(params, self.book)
+        self.assertEqual(params['_picture_refs'], [(['row', 'frame'], {'seconds': 2.36, 'boundary': True})])
+
+    def test_metadata_only_command_and_legacy_empty_markers_can_save(self):
+        command = EditCommand('set_scale', {'scale_px_per_cm': 5.})
+        self.session.add_command(command)
+        self.assertNotIn('_picture_refs', command.params)
+        # Older recovery/History commands can retain an empty marker after the
+        # same video index has already completed.
+        command.params['_picture_refs'] = []
+        self.book.activate()
+        self.assertFalse(session_has_picture_refs(self.session))
+        output = Path(self.folder.name)/'metadata.sqlite'
+        self.session.save_edited_as(output)
+        self.assertTrue(output.exists())
+
+    def test_session_reference_check_includes_redo_and_row_only_references(self):
+        self.point()
+        self.assertTrue(session_has_picture_refs(self.session))
+        self.session.undo()
+        self.assertTrue(session_has_picture_refs(self.session))
+        reconcile_session(self.session, self.book, self.index)
+        self.assertFalse(session_has_picture_refs(self.session))
+        self.session.redo()
+        self.assertFalse(session_has_picture_refs(self.session))
+        self.session.working_df['_picture_refs'] = pd.Series(
+            [[(['frame'], {'unresolved': 60})]], dtype=object)
+        self.assertTrue(session_has_picture_refs(self.session))
+        self.session.working_df.at[self.session.working_df.index[0], '_picture_refs'] = []
+        self.assertFalse(session_has_picture_refs(self.session))
+
+    def test_completed_book_still_resolves_retained_command_copies(self):
+        self.point()
+        old_command = copy.deepcopy(self.session.commands[0])
+        reconcile_session(self.session, self.book, self.index)
+        self.book.activate()
+        self.session.add_command(old_command)
+        self.assertTrue(session_has_picture_refs(self.session))
+        output = Path(self.folder.name)/'retained-command.sqlite'
+        with self.assertRaisesRegex(RuntimeError, 'verified'):
+            self.session.save_edited_as(output)
+        reconcile_session(self.session, self.book, self.index)
+        self.assertFalse(session_has_picture_refs(self.session))
+        self.session.save_edited_as(output)
+        self.assertEqual(load_annotations(output)[0].frame.tolist(), [41])
+
+    def test_completed_book_does_not_bypass_genuinely_unresolved_references(self):
+        self.point()
+        self.session.commands[0].params['_picture_refs'].append((['track_id'], {'unresolved': 90}))
+        self.book.activate()
+        before = copy.deepcopy(self.session.commands[0].params)
+        with self.assertRaises(UnresolvedPicture):
+            reconcile_session(self.session, self.book, self.index)
+        self.assertEqual(self.session.commands[0].params, before)
+        output = Path(self.folder.name)/'unresolved.sqlite'
+        with self.assertRaisesRegex(RuntimeError, 'verified'):
+            self.session.save_edited_as(output)
+        self.assertFalse(output.exists())
+
+    def test_tracking_removed_original_rows_with_pandas_nan_reconcile(self):
+        self.session.base_df = pd.DataFrame([dict(frame=f, track_id=2, x=10, y=10,
+                                                w=4, h=4, **{'class':'bee'}) for f in (20, 41)])
+        self.session.rebuild()
+        self.point()  # Adds _picture_refs; existing raw rows receive pandas NaN.
+        self.assertTrue(pd.isna(self.session.track_rows(2).iloc[0]['_picture_refs']))
+        self.book.remember(20, ordinal=20)
+        buffer = TrackingBuffer(self.session, 2, 'bee', 'Manual')
+        buffer.put(20, dict(x=30, y=20, w=5, h=5), 'manual_point')
+        command = buffer.command()
+        self.assertTrue(pd.isna(command.params['removed_rows'][0]['_picture_refs']))
+        # This is the former ordinary failure: a copied pandas missing-value
+        # marker was treated as a pending list and iterated during reconciliation.
+        with self.assertRaises(TypeError):
+            iter(command.params['removed_rows'][0]['_picture_refs'])
+        self.session.add_command(command)
+        reconcile_session(self.session, self.book, self.index)
+        self.assertFalse(session_has_picture_refs(self.session))
+        self.assertEqual(self.session.track_rows(2).frame.tolist(), [20, 41])
+        self.assertEqual(self.session.track_rows(2).x.tolist(), [30, 10])
+        output = Path(self.folder.name)/'nan-original.sqlite'
+        self.session.save_edited_as(output)
+        self.assertEqual(len(load_annotations(output)[0]), 3)
+
+    def test_row_only_picture_refs_do_not_discard_working_rows(self):
+        self.point()
+        orphan = self.session.working_df.iloc[0].to_dict()
+        orphan.update(_review_uid='orphan', frame=20, track_id=2)
+        orphan['_picture_refs'] = [(['frame'], {'ordinal': 20})]
+        self.session.working_df = pd.concat([self.session.working_df, pd.DataFrame([orphan])],
+                                           ignore_index=True)
+        before_df = self.session.working_df
+        before = before_df.copy(deep=True)
+        commands = copy.deepcopy(self.session.commands[0].params)
+        with self.assertRaisesRegex(UnresolvedPicture, 'no replayable edit'):
+            reconcile_session(self.session, self.book, self.index)
+        self.assertIs(self.session.working_df, before_df)
+        pd.testing.assert_frame_equal(self.session.working_df, before)
+        self.assertEqual(self.session.commands[0].params, commands)
+
+    def test_row_only_tuple_picture_refs_cannot_be_saved(self):
+        self.session.base_df = pd.DataFrame([dict(frame=20, track_id=2, x=10, y=10,
+                                                w=4, h=4, **{'class':'bee'})])
+        self.session.rebuild()
+        self.session.working_df['_picture_refs'] = pd.Series(
+            [((['frame'], {'ordinal': 20}),)], dtype=object)
+        output = Path(self.folder.name)/'row-only.sqlite'
+        with self.assertRaisesRegex(UnresolvedPicture, 'no replayable edit'):
+            reconcile_session(self.session, self.book, self.index)
+        with self.assertRaisesRegex(RuntimeError, 'not been mapped'):
+            self.session.save_edited_as(output)
+        with self.assertRaisesRegex(RuntimeError, 'verified before CSV export'):
+            self.session.export_legacy_csv(Path(self.folder.name)/'row-only.csv')
+        self.assertFalse(output.exists())
+        self.assertEqual(self.session.working_df.frame.tolist(), [20])
+
+    def test_binding_rows_and_nested_tracking_rows_remain_replayable(self):
+        self.session.base_df = pd.DataFrame([dict(frame=10, track_id=3, x=10, y=10,
+                                                w=4, h=4, **{'class':'bee'})])
+        self.session.rebuild()
+        self.book.remember(60, seconds=2.36)
+        buffer = TrackingBuffer(self.session, 1, 'bee', 'Manual')
+        buffer.put(60, dict(x=20, y=20, w=5, h=5), 'manual_point')
+        child = buffer.command()
+        self.session.add_command(EditCommand('batch_edit', {'commands': [
+            {'op': child.op, 'params': child.params}]}))
+        row = dict(frame=20, track_id=2, x=30, y=30, w=5, h=5,
+                   _review_uid='binding:20', **{'class':'bee'})
+        capture_picture_refs(row, self.book)
+        self.session.add_command(EditCommand('binding_delta', {'add_rows': [row]}))
+        reconcile_session(self.session, self.book, self.index)
+        self.assertFalse(session_has_picture_refs(self.session))
+        self.assertEqual(sorted(self.session.working_df.frame.tolist()), [10, 20, 41])
 
 
 if __name__ == '__main__':

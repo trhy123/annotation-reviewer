@@ -24,6 +24,7 @@ from core.reviewer_core import display_track_id
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from rendering.reviewer_render import track_color
+from rendering.reviewer_render import frame_marker_labels
 from core.scale_calibration import axis_offset_cm
 from core.scale_calibration import axis_pixel_for_offset_cm
 from core.scale_calibration import calibration_local_scale
@@ -102,6 +103,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
         self.pan = QPoint(0, 0)
         self._base_rect = QRectF()
         self._draw_rect = QRectF()
+        self._rects_key = None
         self._middle_drag = False
         self._last_mouse = QPoint()
         self.draw_mode = False
@@ -2316,10 +2318,11 @@ class ZoomVideoCanvas(QOpenGLWidget):
         margin = 12
         frame_text = f"Frame {self.overlay_frame_id}/{self.overlay_total_frames}"
         left_base = QPoint(margin, self.height() - 46)
-        active_events = [
+        active_events = frame_marker_labels(self.overlay_frame_id, self.overlay_video_info)
+        active_events += [
             str(value).strip()
             for value in self.overlay_video_info.get("active_events", []) or []
-            if str(value).strip()
+            if str(value).strip() and str(value).strip() not in active_events
         ]
         if active_events:
             self.draw_outlined_text(
@@ -2405,16 +2408,22 @@ class ZoomVideoCanvas(QOpenGLWidget):
         if self._image is None:
             self._base_rect = QRectF()
             self._draw_rect = QRectF()
+            self._rects_key = None
             return
         img_w = self._image.width()
         img_h = self._image.height()
         if img_w <= 0 or img_h <= 0:
             return
-        scale = min(self.width() / img_w, self.height() / img_h)
+        widget_w, widget_h = self.width(), self.height()
+        key = (img_w, img_h, widget_w, widget_h, self.zoom, self.pan.x(), self.pan.y())
+        if key == self._rects_key:
+            return
+        self._rects_key = key
+        scale = min(widget_w / img_w, widget_h / img_h)
         base_w = img_w * scale
         base_h = img_h * scale
-        base_x = (self.width() - base_w) / 2.0
-        base_y = (self.height() - base_h) / 2.0
+        base_x = (widget_w - base_w) / 2.0
+        base_y = (widget_h - base_h) / 2.0
         self._base_rect = QRectF(base_x, base_y, base_w, base_h)
         draw_w = base_w * self.zoom
         draw_h = base_h * self.zoom

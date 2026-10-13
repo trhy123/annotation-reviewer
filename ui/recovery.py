@@ -25,7 +25,7 @@ from core.session_recovery import SessionRecoveryStore
 from core.session_recovery import runtime_path
 from core.session_recovery import snapshot_bout_component
 from typing import Any
-from media.video_timeline import get_video_timeline
+from media.video_timeline import get_video_timeline, session_has_picture_refs
 import copy
 import json
 import math
@@ -34,6 +34,15 @@ import tempfile
 import time
 from app.config import collapse_portable_path, expand_portable_path
 from ui.widgets import QComboBox
+
+
+_CONTINUOUS_RECOVERY_FIELDS = (
+    '_continuous_change_track_id', '_continuous_change_commands',
+    '_continuous_steps', '_continuous_redo_steps',
+    '_continuous_change_manual_snapshot_saved', '_continuous_change_manual_changed',
+    '_continuous_change_manual_names', '_continuous_change_frames',
+    '_continuous_change_messages', '_continuous_draw_preview_by_frame',
+)
 
 
 class RecoveryMixin:
@@ -273,6 +282,10 @@ class RecoveryMixin:
             "created_at": time.time(),
             "reason": str(reason),
             "session": self.tracking_controller.recovery_session(deferred=True) if hasattr(self, "tracking_controller") else copy.deepcopy(self.session),
+            "continuous_edit_state": copy.deepcopy({
+                'enabled': bool(self.change_continuous_check.isChecked()),
+                **{name: getattr(self, name) for name in _CONTINUOUS_RECOVERY_FIELDS},
+            }),
             "current_frame": int(self.current_frame),
             "video_picture_identities": get_video_timeline(self.session.video_path).snapshot_identities()
                 if get_video_timeline(self.session.video_path) is not None and not get_video_timeline(self.session.video_path).active else {},
@@ -497,11 +510,22 @@ class RecoveryMixin:
                 self.load_video(Path(video_path), refresh=False, auto_open_csv=False)
             self.session = restored_session
             self.session.invalidate_incremental_save()
+            continuous = payload.get('continuous_edit_state')
+            if isinstance(continuous, dict):
+                continuous = copy.deepcopy(continuous)
+                for name in _CONTINUOUS_RECOVERY_FIELDS:
+                    if name in continuous:
+                        setattr(self, name, continuous[name])
+                if 'enabled' in continuous:
+                    self.set_widget_value_quietly(self.change_continuous_check, bool(continuous['enabled']))
+                    self.change_next_frame_check.setEnabled(bool(continuous['enabled']))
             book = get_video_timeline(self.session.video_path)
-            if book is not None and payload.get('video_picture_identities'):
-                with book.lock:
-                    book.identities.update({int(f): dict(ref) for f, ref in payload['video_picture_identities'].items()})
-                    book.active = False
+            identities = payload.get('video_picture_identities')
+            if book is not None and (identities or session_has_picture_refs(self.session)):
+                if identities:
+                    with book.lock:
+                        book.identities.update({int(f): dict(ref) for f, ref in identities.items()})
+                        book.active = False
                 self.video_pts_future = book.future
                 self.video_pts_future_generation = self.video_pts_generation
                 self.video_pts_poll_timer.start()

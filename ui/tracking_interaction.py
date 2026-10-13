@@ -29,6 +29,9 @@ class TrackingCanvasInteraction(QObject):
         self.curve_drag = None
         self.hover_point = None
         self.pick_key = None
+        self.pick_visible_key = self.pick_screen_key = None
+        self.pick_visible_points = np.empty((0, 4))
+        self.pick_screen_points = np.empty((0, 2))
         self.geometry_key = self.paths_key = None
         self.segment_start = None
         self.draw_stroke = None
@@ -158,7 +161,8 @@ class TrackingCanvasInteraction(QObject):
 
     def pickable_trail_points(self):
         window, ctrl = self.window, self.window.tracking_controller
-        ids = self.pick_ids('before') | self.pick_ids('after')
+        before_ids, after_ids = self.pick_ids('before'), self.pick_ids('after')
+        ids = before_ids | after_ids
         key = (window._annotation_revision, tuple(sorted(ids)),
                (ctrl.buffer.token, ctrl.buffer.version) if ctrl.buffer else None)
         if key != self.pick_key:
@@ -174,21 +178,33 @@ class TrackingCanvasInteraction(QObject):
                     batches.append(np.column_stack((np.full(len(values), track_id), values)))
             self.pick_points = np.concatenate(batches) if batches else np.empty((0, 4))
             self.pick_key = key
+        visible_key = (key, tuple(sorted(before_ids)), tuple(sorted(after_ids)),
+                       window.current_frame, window.trail_before_check.isChecked(),
+                       window.trail_after_check.isChecked(), window.before_trail_simple_check.isChecked(),
+                       window.after_trail_simple_check.isChecked(), window.pick_all_check.isChecked(),
+                       window.pick_before_edit.value(), window.pick_after_edit.value())
+        if visible_key == self.pick_visible_key:
+            return self.pick_visible_points
         points = self.pick_points
         if not len(points):
+            self.pick_visible_key = visible_key
+            self.pick_visible_points = points
             return points
         visible = np.zeros(len(points), dtype=bool)
-        for mode in ('before', 'after'):
+        finite = np.all(np.isfinite(points[:, 1:]), axis=1)
+        for mode, mode_ids in (('before', before_ids), ('after', after_ids)):
             if not getattr(window, 'trail_'+mode+'_check').isChecked():
                 continue
-            part = np.all(np.isfinite(points[:, 1:]), axis=1) & np.isin(points[:,0],list(self.pick_ids(mode)))
+            part = finite & np.isin(points[:,0], list(mode_ids))
             if not getattr(window, mode+'_trail_simple_check').isChecked():
                 part &= points[:,1] <= window.current_frame if mode == 'before' else points[:,1] >= window.current_frame
             visible |= part
         if not window.pick_all_check.isChecked():
             visible &= points[:, 1] >= window.current_frame-window.pick_before_edit.value()
             visible &= points[:, 1] <= window.current_frame+window.pick_after_edit.value()
-        return points[visible]
+        self.pick_visible_key = visible_key
+        self.pick_visible_points = points[visible]
+        return self.pick_visible_points
 
     def nearest_trail_point(self, pos, *, modifiers=None):
         window = self.window
@@ -200,8 +216,12 @@ class TrackingCanvasInteraction(QObject):
         if not len(points):
             return None
         matrix = self.source_transform()
-        hom = np.column_stack((points[:, 2:4], np.ones(len(points)))) @ matrix.T
-        screen = hom[:, :2] / np.where(abs(hom[:, 2,None]) > 1e-9, hom[:, 2,None], np.nan)
+        screen_key = (self.pick_visible_key, tuple(matrix.ravel()))
+        if screen_key != self.pick_screen_key:
+            hom = np.column_stack((points[:, 2:4], np.ones(len(points)))) @ matrix.T
+            self.pick_screen_points = hom[:, :2] / np.where(abs(hom[:, 2,None]) > 1e-9, hom[:, 2,None], np.nan)
+            self.pick_screen_key = screen_key
+        screen = self.pick_screen_points
         distance = np.sum((screen - (pos.x(), pos.y())) ** 2, axis=1)
         distance[~np.isfinite(distance)] = np.inf
         best = float(np.min(distance))

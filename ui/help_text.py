@@ -474,6 +474,14 @@ def install_dialog_help(dialog):
 
 # Static explanations and parameterized messages, grouped by page/control.
 TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z). Available in Edit mode. Annotation History is separate.',
+        'boutlist.fill_copy': 'Copy fill',
+        'boutlist.fill_series': 'Fill series',
+        'boutlist.fill_handle': 'In Edit mode, move to the lower-right corner of the current cell and drag along its row or column. On release, choose Copy fill or Fill series. Copy fill repeats the original text. Fill series increments numeric values by 1 down or right, decrements them by 1 up or left, and preserves leading zeros and decimal places; other text is copied. The entire fill is saved together and can be undone in one step.',
+        'timeline.ffprobe_missing': 'FFprobe is unavailable. Check Display > Decoder > FFprobe.',
+        'timeline.output_waiting': 'Output queued until picture identities are verified. Preview and editing remain available.',
+        'timeline.index_error': 'Frame mapping pending: {v0}. Edits are retained; click Save to retry.',
+        'timeline.recovery_advice': '{v0}\n\nEdits are retained. Save a recovery snapshot with Display > Others > Manual snapshot > Save as... before closing. Correct the index error, then click Save or Save as to retry.',
+        'file.save_failed': 'Save failed: {v0}',
         'boutlist.redo': 'Redo a Boutlist cell edit (Ctrl+Y). Available in Edit mode. Changes are written to the Boutlist immediately.',
         'boutlist.edit': 'Enable double-click cell editing. Leaving a cell saves changed text immediately. Closing this window does not revert saved cells. Undo and redo are kept for this file until the application exits.',
         'boutlist.browse': 'While Edit is enabled, double-click a cell, then click Browse. Existing relative paths are resolved from the application folder first, then the Boutlist folder. An existing file is preselected; a directory is opened. Empty or missing paths start in the Boutlist folder. The selected file is saved immediately as an application-relative path on the same drive, or an absolute path across drives. Use Boutlist Undo to revert it. Canceling file selection leaves any text already committed unchanged.',

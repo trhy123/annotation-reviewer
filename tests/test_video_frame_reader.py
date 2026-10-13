@@ -1,5 +1,6 @@
 import json
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -96,6 +97,75 @@ class OrdinalDecoderTests(unittest.TestCase):
             np.testing.assert_array_equal(reader.read_frame(50), self.pictures[49])
         finally:
             reader.release()
+
+    def test_preview_activation_counts_from_start_when_timestamps_are_unseekable(self):
+        future = Future()
+        index = VideoPtsIndex(str(self.path), self.index.pts, 25, True, (None,)*60, ())
+        with patch('media.video_frame_reader.request_video_pts_index', return_value=future):
+            reader = OrdinalVideoCapture(self.path, preview=True)
+        try:
+            reader.read_frame(20)
+            future.set_result(index)
+            reader.timeline.activate()
+            for frame in (3, 45, 2):
+                np.testing.assert_array_equal(reader.read_frame(frame), self.pictures[frame-1])
+        finally:
+            reader.release()
+
+    def test_preview_activation_counts_from_start_when_verified_seek_fails(self):
+        future = Future()
+        with patch('media.video_frame_reader.request_video_pts_index', return_value=future):
+            reader = OrdinalVideoCapture(self.path, preview=True)
+        try:
+            reader.read_frame(20)
+            future.set_result(self.index)
+            reader.timeline.activate()
+            with patch.object(reader, '_start_pipe', side_effect=RuntimeError('Decoder unavailable')):
+                for frame in (3, 45, 2):
+                    np.testing.assert_array_equal(reader.read_frame(frame), self.pictures[frame-1])
+        finally:
+            reader.release()
+
+    def test_damaged_mp4_samples_are_not_counted_as_decoded_pictures(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'damaged.mp4'
+            encoded = subprocess.run(['ffmpeg', '-y', '-v', 'error', '-f', 'lavfi', '-i',
+                'testsrc2=size=64x48:rate=25:duration=4.8', '-c:v', 'libx264', '-g', '1',
+                '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(path)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_hidden_subprocess_kwargs())
+            if b'Unknown encoder' in encoded.stderr:
+                self.skipTest('libx264 required for damaged MP4 regression')
+            self.assertEqual(encoded.returncode, 0, encoded.stderr)
+            command = ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                'packet=pos,size,pts_time,flags:stream=nb_frames,codec_name,field_order', '-of', 'json', str(path)]
+            packets = json.loads(subprocess.check_output(command, **_hidden_subprocess_kwargs()))['packets']
+            self.assertEqual(len(packets), 120)
+            # Keep the sample table and packet flags intact, but replace one
+            # late IDR slice with a header followed by a legal filler NAL.
+            data = bytearray(path.read_bytes())
+            position = int(packets[90]['pos'])
+            end = position + int(packets[90]['size'])
+            while position+4 < end:
+                size = struct.unpack('>I', data[position:position+4])[0]
+                if data[position+4] & 31 in (1, 5):
+                    data[position:position+4] = struct.pack('>I', 1)
+                    filler_size = size-5
+                    data[position+5:position+9] = struct.pack('>I', filler_size)
+                    data[position+9] = 12
+                    data[position+10:position+4+size] = b'\xff'*(filler_size-1)
+                    break
+                position += 4+size
+            else:
+                self.fail('Generated MP4 did not contain the expected IDR slice')
+            path.write_bytes(data)
+            probed = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                check=True, **_hidden_subprocess_kwargs())
+            self.assertEqual(probed.stderr, b'')
+            self.assertEqual(len(json.loads(probed.stdout)['packets']), 120)
+            with patch('media.video_pts_index._cache_root', return_value=Path(folder)):
+                index = load_or_build_video_pts_index(path, ffprobe_path=shutil.which('ffprobe'), nominal_fps=25, expected_frames=120)
+            self.assertTrue(index.exact)
+            self.assertEqual(index.frame_count, 119)
 
 
 if __name__=='__main__':unittest.main()

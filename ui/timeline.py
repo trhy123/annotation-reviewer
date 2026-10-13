@@ -21,6 +21,7 @@ from media.video_timeline import reconcile_staged_steps
 from media.video_timeline import remap_camera_keyframes
 from media.video_timeline import remap_manual_bundle
 from media.video_timeline import resolve_picture_refs
+from media.video_timeline import session_has_picture_refs
 import copy
 import pandas as pd
 from media.mpv import PlaybackState
@@ -98,15 +99,17 @@ class TimelineMixin:
                 result['camera_picture_refs'] = {}
                 result['camera_timeline_base'] = {}
             if '_picture_session_commands' in snapshot:
-                shadow = copy.copy(self.session)
-                shadow.base_df = snapshot.get('session_base_df', self.session.base_df)
-                shadow.commands = copy.deepcopy(snapshot['_picture_session_commands'])
-                shadow.redo_commands = copy.deepcopy(snapshot.get('session_redo_commands', []))
-                reconcile_session(shadow, book, index)
-                result['session_working_df'] = shadow.working_df
-                if 'session_commands' in snapshot:
-                    result['session_commands'] = shadow.commands
-                    result['session_redo_commands'] = shadow.redo_commands
+                if 'session_working_df' in snapshot:
+                    shadow = copy.copy(self.session)
+                    shadow.base_df = snapshot.get('session_base_df', self.session.base_df)
+                    shadow.working_df = snapshot['session_working_df']
+                    shadow.commands = copy.deepcopy(snapshot['_picture_session_commands'])
+                    shadow.redo_commands = copy.deepcopy(snapshot.get('session_redo_commands', []))
+                    reconcile_session(shadow, book, index)
+                    result['session_working_df'] = shadow.working_df
+                    if 'session_commands' in snapshot:
+                        result['session_commands'] = shadow.commands
+                        result['session_redo_commands'] = shadow.redo_commands
                 result.pop('_picture_session_commands', None)
             return result
         history = {name: [remap_snapshot(item) for item in getattr(self, name)]
@@ -224,9 +227,14 @@ class TimelineMixin:
                 self.video_pts_future = None
                 return
             book = get_video_timeline(path)
+            pending_updates = getattr(self, '_pending_boutlist_updates', [])
+            bout_session, bout_document = getattr(self, '_pending_boutlist_document', None) or (
+                self.session, getattr(self.session, '_document_generation', 0))
+            if bout_session is not self.session or bout_document != getattr(self.session, '_document_generation', 0):
+                pending_updates = []
             updates = [(resolve_picture_refs(fields, book.mapper(index)), reason, notify, include)
-                for fields, reason, notify, include in getattr(self, '_pending_boutlist_updates', [])]
-            if book is not None and not book.active:
+                for fields, reason, notify, include in pending_updates]
+            if book is not None and (not book.active or session_has_picture_refs(self.session)):
                 self.reconcile_picture_timeline(book, index)
             else:
                 self.video_pts_index = index
@@ -236,26 +244,34 @@ class TimelineMixin:
                 self.refresh_bounds()
         except Exception as exc:
             self.video_pts_poll_timer.setInterval(2000)
-            message = f"Frame mapping pending: {exc}. Edits are retained; final output is waiting."
+            message = help_message('timeline.index_error', v0=exc)
             if message != getattr(self, '_timeline_index_error', ''):
                 self._timeline_index_error = message
                 self.statusBar().showMessage(message, 10000)
             return
         self.video_pts_future = None
         self.video_pts_poll_timer.stop()
+        self._timeline_index_error = ''
         if getattr(self, "_video_count_warning", ""):
             self.statusBar().showMessage(self._video_count_warning, 12000)
         self._pending_boutlist_updates = []
+        self._pending_boutlist_document = None
         generation = self.video_pts_generation
         for fields, reason, notify, include in updates:
-            QTimer.singleShot(0, lambda fields=fields, reason=reason, notify=notify, include=include, token=generation:
+            QTimer.singleShot(0, lambda fields=fields, reason=reason, notify=notify, include=include,
+                token=generation, session=bout_session, revision=bout_document:
                 self.prompt_update_boutlist_fields(fields, reason=reason, notify_no_changes=notify, include_empty=include)
-                if token == self.video_pts_generation else None)
+                if token == self.video_pts_generation and self.session is session
+                and getattr(session, '_document_generation', 0) == revision else None)
         pending, self._pending_index_outputs = getattr(self, '_pending_index_outputs', []), []
+        origin, document = getattr(self, '_pending_index_output_document', None) or (
+            self.session, getattr(self.session, '_document_generation', 0))
+        self._pending_index_output_document = None
         generation = self.video_pts_generation
         for action in pending:
-            QTimer.singleShot(0, lambda name=action, token=generation:
-                getattr(self, name)() if token == self.video_pts_generation else None)
+            QTimer.singleShot(0, lambda name=action, token=generation, session=origin, revision=document:
+                getattr(self, name)() if token == self.video_pts_generation
+                and self.session is session and getattr(session, '_document_generation', 0) == revision else None)
 
     def navigation_frame(self, frame):
         target = max(1, min(int(frame), self.session.max_frame))
@@ -278,10 +294,10 @@ class TimelineMixin:
         self.update_slider_marks()
 
     def current_selected_ranges(self) -> list[tuple[int, int]]:
-        frames: set[int] = set()
-        for tid in self.selected_track_ids:
-            frames.update(self.session.track_frames(tid))
         manual_names = set(self.selected_manual_names())
+        if not manual_names:
+            return self._selected_auto_ranges(kept_only=True)
+        frames = set(self._selected_auto_frame_data(kept_only=True)[0])
         if manual_names:
             rows = self.manual_track_rows()
             if not rows.empty and "manual_track_name" in rows.columns and "manual_frame_aligned" in rows.columns:
@@ -289,17 +305,38 @@ class TimelineMixin:
                 frames.update(pd.to_numeric(selected["manual_frame_aligned"], errors="coerce").dropna().astype(int).tolist())
         return contiguous_ranges(frames)
 
+    def _selected_auto_ranges(self, *, kept_only: bool) -> list[tuple[int, int]]:
+        data = self._selected_auto_frame_data(kept_only=kept_only)
+        cache = getattr(self, '_selected_auto_ranges_cache', {})
+        entry = cache.get(kept_only)
+        if entry is None or entry[0] is not data:
+            entry = (data, tuple(contiguous_ranges(data[0])))
+            cache[kept_only] = entry
+            self._selected_auto_ranges_cache = cache
+        return list(entry[1])
+
     def ranges_for_track_id(self, track_id: int | None) -> list[tuple[int, int]]:
         if track_id is None:
             return []
-        return contiguous_ranges(set(self.session.track_frames(int(track_id), kept_only=False)))
+        key = (self.session.navigation_revision, int(track_id))
+        entry = getattr(self, '_track_ranges_cache', None)
+        if entry is None or entry[0] != key:
+            entry = (key, tuple(contiguous_ranges(self.session.track_frames(int(track_id), kept_only=False))))
+            self._track_ranges_cache = entry
+        return list(entry[1])
 
     def overlap_ranges_for_ids(self, target_id: int | None, source_id: int | None) -> list[tuple[int, int]]:
         if target_id is None or source_id is None:
             return []
+        key = (self.session.navigation_revision, int(target_id), int(source_id))
+        entry = getattr(self, '_overlap_ranges_cache', None)
+        if entry is not None and entry[0] == key:
+            return list(entry[1])
         target_frames = set(self.session.track_frames(int(target_id), kept_only=False))
         source_frames = set(self.session.track_frames(int(source_id), kept_only=False))
-        return contiguous_ranges(target_frames & source_frames)
+        ranges = tuple(contiguous_ranges(target_frames & source_frames))
+        self._overlap_ranges_cache = (key, ranges)
+        return list(ranges)
 
     def match_page_active(self) -> bool:
         return bool(
@@ -309,9 +346,7 @@ class TimelineMixin:
         )
 
     def match_selected_frame_sets(self) -> tuple[set[int], set[int]]:
-        auto_frames: set[int] = set()
-        for track_id in self.selected_track_ids:
-            auto_frames.update(int(frame) for frame in self.session.track_frames(int(track_id), kept_only=False))
+        auto_frames = set(self._selected_auto_frame_data(kept_only=False)[0])
         manual_frames: set[int] = set()
         names = set(self.selected_manual_names())
         if names:
@@ -328,12 +363,29 @@ class TimelineMixin:
         manual_names = self.selected_manual_names()
         if not self.match_page_active() or len(manual_names) > 1:
             return [], [], []
+        if not manual_names:
+            return self._selected_auto_ranges(kept_only=False), [], []
         auto_frames, manual_frames = self.match_selected_frame_sets()
         return (
-            contiguous_ranges(auto_frames),
+            self._selected_auto_ranges(kept_only=False),
             contiguous_ranges(manual_frames),
             contiguous_ranges(auto_frames & manual_frames),
         )
+
+    def _merge_slider_ranges(self, target_id, source_ids):
+        key = (self.session.navigation_revision, target_id, tuple(source_ids))
+        entry = getattr(self, '_merge_slider_ranges_cache', None)
+        if entry is None or entry[0] != key:
+            target_frames = (set(self.session.track_frames(int(target_id), kept_only=False))
+                             if target_id is not None else set())
+            source_frames = set()
+            for source_id in source_ids:
+                source_frames.update(self.session.track_frames(int(source_id), kept_only=False))
+            data = (tuple(self.ranges_for_track_id(target_id)), tuple(contiguous_ranges(source_frames)),
+                    tuple(contiguous_ranges(target_frames & source_frames)))
+            entry = (key, data)
+            self._merge_slider_ranges_cache = entry
+        return tuple(list(ranges) for ranges in entry[1])
 
     def update_slider_marks(self) -> None:
         if not hasattr(self, "slider"):
@@ -345,18 +397,9 @@ class TimelineMixin:
             else []
         )
         show_id_tab_marks = self.id_edit_page_active()
-        source_frames: set[int] = set()
-        overlap_frames: set[int] = set()
-        if show_id_tab_marks:
-            target_frames = (
-                set(self.session.track_frames(int(target_id), kept_only=False))
-                if target_id is not None
-                else set()
-            )
-            for source_id in source_ids:
-                frames = set(self.session.track_frames(int(source_id), kept_only=False))
-                source_frames.update(frames)
-                overlap_frames.update(target_frames & frames)
+        target_ranges, source_ranges, overlap_ranges = (
+            self._merge_slider_ranges(target_id, source_ids) if show_id_tab_marks else ([], [], [])
+        )
         show_camera_marks = hasattr(self, "camera_tab_widget") and hasattr(self, "command_mode_tabs") and self.command_mode_tabs.currentWidget() is self.camera_tab_widget
         match_auto_ranges, match_manual_ranges, match_overlap_ranges = self.match_comparison_slider_ranges()
         event_ranges = (
@@ -372,9 +415,9 @@ class TimelineMixin:
             analysis_start=self.session.working_analysis_start_frame,
             analysis_end=self.session.effective_analysis_end(),
             capture_frame=self.session.working_capture_frame,
-            target_ranges=self.ranges_for_track_id(target_id) if show_id_tab_marks else [],
-            source_ranges=contiguous_ranges(source_frames) if show_id_tab_marks else [],
-            overlap_ranges=contiguous_ranges(overlap_frames) if show_id_tab_marks else [],
+            target_ranges=target_ranges,
+            source_ranges=source_ranges,
+            overlap_ranges=overlap_ranges,
             camera_keyframes=sorted(self.camera_motion_keyframes) if show_camera_marks else [],
             binding_ranges=self.binding_slider_ranges(),
             review_ranges=self.binding_review_slider_ranges(),

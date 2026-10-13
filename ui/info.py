@@ -7,6 +7,11 @@ import math
 import pandas as pd
 
 
+def set_info_text(widget: QTextEdit, text: str) -> None:
+    if widget.toPlainText() != text:
+        widget.setPlainText(text)
+
+
 class InfoMixin:
     def metadata_summary(self) -> str:
         parts = []
@@ -32,10 +37,10 @@ class InfoMixin:
             hx = self.session.working_hive_x_px
             hy = self.session.working_hive_y_px
             if hx is None or hy is None:
-                self.id_info.setPlainText("Hive: not specified\nClick Hive, then click the image to set it.")
+                set_info_text(self.id_info, "Hive: not specified\nClick Hive, then click the image to set it.")
             else:
-                self.id_info.setPlainText(f"Hive point\nx_px: {hx:.1f}\ny_px: {hy:.1f}")
-            self.row_detail.setPlainText("")
+                set_info_text(self.id_info, f"Hive point\nx_px: {hx:.1f}\ny_px: {hy:.1f}")
+            set_info_text(self.row_detail, "")
             return
         if self.selected_manual_keys and not self.selected_track_ids:
             self.update_id_color_button()
@@ -61,14 +66,14 @@ class InfoMixin:
             if field_point is None and self.selected_manual_keys:
                 field_point = self.manual_point_from_key(sorted(self.selected_manual_keys, key=lambda item: (str(item[0]), -1 if item[1] is None else int(item[1]), -1 if item[2] is None else int(item[2])))[0])
             self.fill_fields_from_manual_point(field_point)
-            self.id_info.setPlainText(f"Selected manual points: {len(self.selected_manual_keys)}\n\n" + "\n".join(selected_points[:24]))
-            self.row_detail.setPlainText("Manual trajectory point selection")
+            set_info_text(self.id_info, f"Selected manual points: {len(self.selected_manual_keys)}\n\n" + "\n".join(selected_points[:24]))
+            set_info_text(self.row_detail, "Manual trajectory point selection")
             return
         if not self.selected_track_ids:
             self.update_id_color_button()
             self.set_id_edit_text(set())
-            self.id_info.setPlainText("No selected ID.")
-            self.row_detail.setPlainText("")
+            set_info_text(self.id_info, "No selected ID.")
+            set_info_text(self.row_detail, "")
             return
         self.set_selection_id_edit_text()
         current_rows = self.session.frame_rows(self.current_frame, drawable_only=False)
@@ -93,14 +98,14 @@ class InfoMixin:
         manual_text = ""
         if self.selected_manual_keys:
             manual_text = f"\n\nSelected manual points: {len(self.selected_manual_keys)}\n" + ", ".join(self.selected_manual_names()[:16])
-        self.id_info.setPlainText(box_count_text + ("\n\n" + "\n\n".join(summary_chunks) if summary_chunks else "") + manual_text)
+        set_info_text(self.id_info, box_count_text + ("\n\n" + "\n\n".join(summary_chunks) if summary_chunks else "") + manual_text)
         row = self.current_active_row()
         if row is not None:
-            self.row_detail.setPlainText("\n".join(f"{col}: {row.get(col)}" for col in row.index if not str(col).startswith("_")))
+            set_info_text(self.row_detail, "\n".join(f"{col}: {row.get(col)}" for col in row.index if not str(col).startswith("_")))
             self.fill_fields_from_row(row)
             self.update_change_preview()
         else:
-            self.row_detail.setPlainText("")
+            set_info_text(self.row_detail, "")
         self.update_id_color_button()
 
     def _build_information_area(self):

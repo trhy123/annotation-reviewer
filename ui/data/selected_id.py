@@ -481,9 +481,57 @@ class DataSelected_IdMixin:
         if current_item is not None:
             self.track_table.scrollToItem(current_item, QTableWidget.ScrollHint.PositionAtCenter)
 
+    def update_track_table_focus(self) -> None:
+        # Table contents stay unchanged while browsing; only focus follows time.
+        for item in self._track_table_focused_items:
+            font = item.font()
+            font.setBold(False)
+            item.setFont(font)
+        previous_gap = self._track_table_focused_gap
+        if previous_gap is not None:
+            item, segment = previous_gap
+            edge = segment["kind"] in {"before", "after"}
+            item.setBackground(QColor(30, 95, 180) if edge else QColor(220, 30, 30))
+        self._track_table_focused_gap = None
+        selected = self._track_table_frame_items.get(int(self.current_frame), [])
+        current_item = selected[0] if selected else None
+        if current_item is None:
+            for item, segment in self._track_table_gap_items:
+                if int(segment["start"]) <= self.current_frame <= int(segment["end"]):
+                    edge = segment["kind"] in {"before", "after"}
+                    item.setBackground(QColor(20, 70, 145) if edge else QColor(180, 0, 0))
+                    self._track_table_focused_gap = (item, segment)
+                    current_item = item
+                    break
+        self.select_table_rows(self.track_table, [item.row() for item in selected])
+        segments = self._track_table_segments
+        self.update_segment_position_label(segments, self.segment_index_for_segments(segments, self.current_frame))
+        if hasattr(self, "next_gap_btn"):
+            self.next_gap_btn.setEnabled(bool(self._track_table_gap_items))
+        self._track_table_focused_items = []
+        if current_item is not None:
+            self.bold_table_row(self.track_table, current_item.row())
+            self._track_table_focused_items = [
+                item for col in range(self.track_table.columnCount())
+                if (item := self.track_table.item(current_item.row(), col)) is not None
+            ]
+            self.track_table.scrollToItem(current_item, QTableWidget.ScrollHint.PositionAtCenter)
+
     def update_track_table(self) -> None:
         self.track_table_dirty = False
         self._table_updating = True
+        key = (self.session.navigation_revision, self.active_track_id,
+               self.session.min_frame, self.session.max_frame,
+               len(self._continuous_steps), len(self._continuous_redo_steps))
+        if self.active_track_id is not None and getattr(self, "_track_table_refresh_key", None) == key:
+            self.update_track_table_focus()
+            self._table_updating = False
+            return
+        self._track_table_refresh_key = None
+        self._track_table_focused_items = []
+        self._track_table_focused_gap = None
+        self._track_table_frame_items = {}
+        self._track_table_gap_items = []
         self.track_table.clearSelection()
         self.track_table.clearSpans()
         if self.active_track_id is None:
@@ -525,8 +573,11 @@ class DataSelected_IdMixin:
             .astype(int)
             .tolist()
         }
-        decorated_rows: list[tuple[str, pd.Series | None, dict[str, Any] | None]] = []
+        decorated_rows: list[tuple[str, dict[str, Any] | None, dict[str, Any] | None]] = []
+        row_values = rows.to_dict("records")
+        row_frames = rows["_frame_sort"].to_numpy(dtype=float)
         segments = self.active_track_segments()
+        self._track_table_segments = segments
         gap_total = sum(1 for segment in segments if str(segment.get("kind")) == "gap")
         gap_index = 0
         for segment in segments:
@@ -538,33 +589,28 @@ class DataSelected_IdMixin:
                     label = self.segment_label_text(segment)
                 decorated_rows.append((label, None, segment))
                 continue
-            seg_rows = rows[rows["_frame_sort"].between(int(segment["start"]), int(segment["end"]), inclusive="both")]
-            for _, row in seg_rows.iterrows():
+            start = int(np.searchsorted(row_frames, int(segment["start"]), side="left"))
+            end = int(np.searchsorted(row_frames, int(segment["end"]), side="right"))
+            for row in row_values[start:end]:
                 decorated_rows.append(("", row, segment))
         self.track_table.setRowCount(len(decorated_rows))
         self.track_table.setColumnCount(len(columns))
         self.track_table.setHorizontalHeaderLabels(columns)
         configure_table_headers(self.track_table)
-        current_item: QTableWidgetItem | None = None
-        focus_row: int | None = None
-        selected_rows: list[int] = []
         for r, (gap_text, row, segment) in enumerate(decorated_rows):
             if row is None:
                 item = QTableWidgetItem(gap_text)
-                in_gap = bool(segment and int(segment["start"]) <= self.current_frame <= int(segment["end"]))
                 edge_segment = bool(segment and segment.get("kind") in {"before", "after"})
                 if edge_segment:
-                    item.setBackground(QColor(30, 95, 180) if not in_gap else QColor(20, 70, 145))
+                    item.setBackground(QColor(30, 95, 180))
                 else:
-                    item.setBackground(QColor(180, 0, 0) if in_gap else QColor(220, 30, 30))
+                    item.setBackground(QColor(220, 30, 30))
                 item.setForeground(QColor(255, 255, 255))
                 self.track_table.setItem(r, 0, item)
                 if columns:
                     self.track_table.setSpan(r, 0, 1, len(columns))
                 self.track_table.setRowHeight(r, 18)
-                if in_gap and current_item is None:
-                    current_item = item
-                    focus_row = r
+                self._track_table_gap_items.append((item, segment))
                 continue
             for c, col in enumerate(columns):
                 item = QTableWidgetItem("" if pd.isna(row.get(col)) else str(row.get(col)))
@@ -575,19 +621,12 @@ class DataSelected_IdMixin:
                     item.setBackground(QColor(255, 220, 220))
                     item.setData(TABLE_DUPLICATE_FRAME_ROLE, True)
                 apply_table_item_alignment(item, col)
-                if safe_int(row.get("frame"), None) == self.current_frame and current_item is None:
-                    current_item = item
-                    focus_row = r
                 self.track_table.setItem(r, c, item)
-            uid = str(row.get("_review_uid"))
-            if safe_int(row.get("frame"), None) == self.current_frame:
-                selected_rows.append(r)
-        self.select_table_rows(self.track_table, selected_rows)
-        self.update_segment_position_label(segments, self.segment_index_for_segments(segments, self.current_frame))
-        self.update_gap_navigation_button()
-        self.bold_table_row(self.track_table, focus_row)
-        if current_item is not None:
-            self.track_table.scrollToItem(current_item, QTableWidget.ScrollHint.PositionAtCenter)
+            frame = safe_int(row.get("frame"), None)
+            if frame is not None and columns:
+                self._track_table_frame_items.setdefault(frame, []).append(self.track_table.item(r, 0))
+        self._track_table_refresh_key = key
+        self.update_track_table_focus()
         self._table_updating = False
 
     def _build_selected_id_tab(self):

@@ -11,6 +11,7 @@ from media.video_pts_index import VideoPtsIndex
 from media.video_pts_index import request_video_pts_index
 from media.video_timeline import begin_video_timeline
 from media.video_timeline import get_video_timeline
+from media.video_timeline import session_has_picture_refs
 import ctypes
 import ctypes.util
 import cv2
@@ -25,6 +26,7 @@ from app.config import PROJECT_DIR, expand_portable_path
 from media.decoding import hidden_subprocess_kwargs, resolve_ffprobe_executable
 from media.mpv import LibMpvOpenGLRenderer, PlaybackState
 from ui.browse_history import browse_navigation
+from ui.help_text import help_message
 
 
 class PlaybackMixin:
@@ -120,11 +122,22 @@ class PlaybackMixin:
         offset = int(round(position)) if nearest else int(math.floor(position + 1e-7))
         return max(1, min(offset + 1, self.session.max_frame))
 
-    def start_video_pts_index_build(self, path: Path) -> None:
+    def start_video_pts_index_build(self, path: Path, *, retry: bool = False) -> None:
         self.video_pts_generation += 1
         generation = int(self.video_pts_generation)
         self.video_pts_index = None
         self.video_pts_build_started_at = time.perf_counter()
+        self._timeline_index_error = ''
+        if not retry:
+            self.video_pts_future = None
+            self._pending_index_outputs = []
+            self._pending_boutlist_updates = []
+            self._pending_index_output_document = None
+            self._pending_boutlist_document = None
+            self.video_pts_poll_timer.stop()
+            for name in ('_camera_timeline_base', '_camera_timeline_last', '_camera_picture_refs'):
+                if hasattr(self, name):
+                    delattr(self, name)
         ffprobe_text = (
             self.decoder_ffprobe_edit.text().strip()
             if hasattr(self, "decoder_ffprobe_edit")
@@ -138,6 +151,7 @@ class PlaybackMixin:
         ffprobe = resolve_ffprobe_executable(ffprobe_text, ffmpeg_text)
         if not ffprobe:
             self.video_pts_index = self.fallback_video_pts_index()
+            self._timeline_index_error = help_message('timeline.ffprobe_missing')
             return
         self.video_pts_future_generation = generation
         self.video_pts_future = request_video_pts_index(
@@ -146,26 +160,43 @@ class PlaybackMixin:
             nominal_fps=safe_float(self.session.fps, 25.0),
             expected_frames=int(self.session.max_frame),
         )
-        begin_video_timeline(path, self.session.fps, self.video_pts_future)
-        self._pending_index_outputs = []
-        self._pending_boutlist_updates = []
-        self._timeline_index_error = ''
+        book = get_video_timeline(path) if retry else None
+        if book is not None:
+            # Keep identities captured by preview readers and pending edits.
+            book.future = self.video_pts_future
+        else:
+            begin_video_timeline(path, self.session.fps, self.video_pts_future)
         self.video_pts_poll_timer.setInterval(80)
-        for name in ('_camera_timeline_base', '_camera_timeline_last', '_camera_picture_refs'):
-            if hasattr(self, name):
-                delattr(self, name)
         if not self.video_pts_poll_timer.isActive():
             self.video_pts_poll_timer.start()
 
     def defer_until_picture_index(self, action: str) -> bool:
         book = get_video_timeline(self.session.video_path)
-        if book is None or book.active:
+        if (book is None or book.active) and not session_has_picture_refs(self.session):
             return False
         pending = getattr(self, '_pending_index_outputs', [])
+        origin = (self.session, getattr(self.session, '_document_generation', 0))
+        previous = getattr(self, '_pending_index_output_document', None)
+        if previous is None or previous[0] is not origin[0] or previous[1] != origin[1]:
+            pending = []
+        self._pending_index_output_document = origin
         if action not in pending:
             pending.append(action)
         self._pending_index_outputs = pending
-        self.statusBar().showMessage("Output queued until picture identities are verified. Preview and editing remain available.", 8000)
+        future = book.future if book is not None else None
+        if future is None or future.cancelled() or (future.done() and future.exception() is not None):
+            self.start_video_pts_index_build(Path(self.session.video_path), retry=True)
+        elif self.video_pts_future is None:
+            # A restored or newly committed command may still carry references
+            # after the shared index was published. Reconcile before output.
+            self.video_pts_future = future
+            self.video_pts_future_generation = self.video_pts_generation
+            self.video_pts_poll_timer.setInterval(80)
+            self.video_pts_poll_timer.start()
+        if getattr(self, '_timeline_index_error', ''):
+            QMessageBox.warning(self, 'Frame mapping pending',
+                help_message('timeline.recovery_advice', v0=self._timeline_index_error))
+        self.statusBar().showMessage(help_message('timeline.output_waiting'), 8000)
         return True
 
     def render_mode(self) -> str:

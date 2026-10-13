@@ -1954,7 +1954,9 @@ class DataDisplayMixin:
         self.refresh_display()
 
     def update_color_button(self, button: QPushButton, color: QColor) -> None:
-        button.setStyleSheet(f"background-color: rgb({color.red()}, {color.green()}, {color.blue()});")
+        style = f"background-color: rgb({color.red()}, {color.green()}, {color.blue()});"
+        if button.styleSheet() != style:
+            button.setStyleSheet(style)
 
     def pick_plain_color(self, which: str) -> None:
         current = {
@@ -2154,10 +2156,16 @@ class DataDisplayMixin:
         self.refresh_display()
 
     def all_track_ids(self) -> set[int]:
+        revision = self.session.navigation_revision
+        if getattr(self, "_all_track_ids_revision", None) == revision:
+            return set(self._all_track_ids_cache)
         if self.session.working_df.empty or "track_id" not in self.session.working_df.columns:
             return set()
         ids = pd.to_numeric(self.session.working_df["track_id"], errors="coerce").dropna().astype(int)
-        return set(int(tid) for tid in ids.tolist())
+        result = set(int(tid) for tid in ids.tolist())
+        self._all_track_ids_cache = frozenset(result)
+        self._all_track_ids_revision = revision
+        return result
 
     def target_color_ids(self) -> set[int]:
         if self.selected_track_ids or self.selected_manual_names():

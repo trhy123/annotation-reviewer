@@ -2193,6 +2193,7 @@ class OperationsCameraMixin:
         }
 
     def sync_camera_motion_columns_for_save(self) -> None:
+        self._track_table_refresh_key = None
         if self.camera_motion_keyframes:
             self.recompute_camera_motion_from_keyframes(refresh=False)
         if self.camera_motion_keyframes:
