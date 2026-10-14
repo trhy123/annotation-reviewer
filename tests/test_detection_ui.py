@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+import numpy as np
 import os
 from pathlib import Path
 import subprocess
@@ -97,6 +99,43 @@ class DetectionUITests(unittest.TestCase):
     def args(self, proc):
         values = proc.arguments()
         return {values[i]: values[i + 1] for i in range(len(values) - 1) if values[i].startswith("--")}
+
+    def test_cancel_settings_after_new_cache_keeps_binding_and_raw_range(self):
+        dialog = DetectionSettingsDialog(self.ui)
+        self.main.preview_raw_cache = Mock()
+        self.ui.lab.client.send = Mock()
+        self.assertTrue(self.ui.mount_cache(self.cache))
+        dialog.reject()
+        self.assertTrue(self.ui.lab.active())
+        self.assertEqual(self.ui.lab.view, 'Raw')
+        self.assertEqual(self.ui.lab.last, 10)
+        self.assertEqual((self.ui.lab.start, self.ui.lab.end), (1, 10))
+        self.ui.lab.client.send.assert_not_called()
+
+    def test_apply_unchanged_raw_settings_does_not_compute(self):
+        self.main.preview_raw_cache = Mock()
+        self.ui.lab.client.send = Mock()
+        self.assertTrue(self.ui.mount_cache(self.cache))
+        dialog = DetectionSettingsDialog(self.ui)
+        dialog.use_settings()
+        self.assertEqual(self.ui.lab.view, 'Raw')
+        self.assertFalse(self.ui.lab.debounce.isActive())
+        self.ui.lab.client.send.assert_not_called()
+
+    def test_preview_timeline_disables_old_marker_picking_without_deleting_marks(self):
+        from ui.timeline_widgets import SeekSlider
+        slider = SeekSlider()
+        slider.resize(800, 90)
+        slider.setRange(1, 1000)
+        slider.set_marks(id_ranges=[(10, 100)], analysis_start=10, analysis_end=100, capture_frame=None)
+        position = slider.symbol_layout()[0].bounds.center()
+        expected = slider.mark_frame_at(position)
+        self.assertIsNotNone(expected)
+        slider.setProperty('labPreview', True)
+        self.assertIsNone(slider.mark_frame_at(position))
+        self.assertEqual(slider.id_ranges, [(10, 100)])
+        slider.setProperty('labPreview', False)
+        self.assertEqual(slider.mark_frame_at(position), expected)
 
     def test_compact_row_above_status_and_three_modes(self):
         combo = self.main.detect_mode_combo
@@ -472,15 +511,52 @@ class DetectionUITests(unittest.TestCase):
                 self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7})
                 window.session.dirty = False
                 reviewed = window.session.working_df.copy()
+                with sqlite3.connect(self.cache) as db:
+                    db.execute('INSERT INTO raw_detections(frame,det_index,raw_track_id,class_id,confidence,x,y,w,h) '
+                               'VALUES (5,0,99,0,0.9,50,60,10,12)')
+                db.close()
+                window.session.set_video_info(self.video, fps=25, total_frames=10, width=640, height=480)
+                window.current_frame = 5
                 with patch.object(window, "sync_video_to_frame") as sync:
                     self.assertTrue(window.detection_ui.mount_cache(self.cache))
                     sync.assert_called_once()
-                self.assertIsNotNone(window._raw_preview_cache)
+                self.assertIsNone(window._raw_preview_cache)
+                self.assertTrue(window.detection_ui.lab.active())
+                self.assertEqual(window.detection_ui.lab.view, 'Raw')
+                self.assertFalse(window.detection_ui.lab.debounce.isActive())
+                self.assertIn('RAW', window.detection_ui.lab.hud.text())
+                self.assertTrue(window.slider.property('labPreview'))
+                self.assertFalse(window.tabs.isTabVisible(0))
+                self.assertTrue(window.right_vertical_splitter.widget(0).isHidden())
+                pd.testing.assert_frame_equal(window.session.working_df, reviewed)
+                base, raw_rows = window.packet_gl_dynamic_items(5, include_base=True)
+                self.assertEqual(base, [])
+                self.assertEqual([r['track_id'] for r in raw_rows], [99])
+                from rendering.overlay_data_store import OverlayStyle
+                packet = window.build_overlay_packet(5, generation=123, style=OverlayStyle(),
+                    trails=None, trail_config=None, manual_points=None, dynamic_items=raw_rows,
+                    use_snapshot=False, selected_uids=set(), selected_track_ids={99})
+                self.assertEqual(list(packet.track_ids), [99])
+                with patch.object(window, 'opengl_overlay_requested', return_value=False):
+                    window.show_frame(5, frame_override=np.zeros((480, 640, 3), dtype=np.uint8))
+                self.assertEqual([r['track_id'] for r in window.canvas.overlay_items], [99])
+                lab = window.detection_ui.lab
+                interval = (lab.start, lab.end, lab.anchor_frame)
+                with patch.object(lab.client, 'send') as send:
+                    dialog = DetectionSettingsDialog(window.detection_ui)
+                    self.assertEqual(lab.view, 'Raw')
+                    self.assertEqual((lab.start, lab.end, lab.anchor_frame), interval)
+                    self.assertFalse(lab.debounce.isActive())
+                    send.assert_not_called()
+                    dialog.reject()
                 self.assertEqual(window.file_csv_combo.count(), 2)
                 window.file_csv_combo.setCurrentIndex(window.file_csv_combo.findData(str(self.cache.resolve())))
                 with patch.object(window, "show_frame"):
                     window.close_selected_csv_source()
                 self.assertIsNone(window.detection_ui.raw_cache)
+                self.assertTrue(window.tabs.isTabVisible(0))
+                self.assertFalse(window.slider.property('labPreview'))
+                self.assertTrue(lab.hud.isHidden())
                 self.assertFalse(window.detection_ui.cache_btn.isChecked())
                 self.assertTrue(self.cache.exists())
                 self.assertEqual(window.detection_preview_rows(1), [])

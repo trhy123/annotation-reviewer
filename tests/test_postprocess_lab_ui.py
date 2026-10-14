@@ -75,12 +75,54 @@ class LabUITests(unittest.TestCase):
             self.lab.cache_changed()
         self.assertEqual((self.lab.start, self.lab.end), (301, 550))
         self.assertEqual(int(settings.value('detection/lab/start')), 301)
-        self.assertTrue(self.lab.debounce.isActive())
+        self.assertFalse(self.lab.debounce.isActive())
+        self.assertEqual(self.lab.view, 'Raw')
+        self.lab.client.send.assert_not_called()
         self.detection.raw_cache = self.root / 'other.sqlite'
         with patch('ui.detection_controller.cache_metadata',
                    return_value={'last_frame': 1000, 'fps': 25}):
             self.lab.cache_changed()
-        self.assertEqual((self.lab.start, self.lab.end), (1, 250))
+        self.assertEqual((self.lab.start, self.lab.end), (1, 760))
+
+    def test_raw_view_does_not_recompute_or_get_stolen_by_result(self):
+        self.lab.active_id = 1
+        self.lab.request_video = str(self.video)
+        self.lab.select_view('Raw')
+        self.assertFalse(self.lab.debounce.isActive())
+        self.lab.client.send.assert_not_called()
+        self.lab.handle_event(self.result)
+        self.assertEqual(self.lab.view, 'Raw')
+        self.assertIsNotNone(self.lab.b)
+
+    def test_same_request_inflight_and_finished_are_reused(self):
+        self.lab.start, self.lab.end = 1, 20
+        metadata = {'last_frame': 20, 'video_path': str(self.video)}
+        with patch('ui.detection_controller.cache_metadata', return_value=metadata):
+            self.lab.update()
+            self.lab.config_changed()
+            self.lab.update()
+            self.assertEqual(self.lab.client.send.call_count, 1)
+            self.lab.handle_event(self.result)
+            self.lab.update()
+            self.assertEqual(self.lab.client.send.call_count, 1)
+            self.assertFalse(self.lab.stale)
+            self.lab.end = 19
+            self.lab.update()
+            self.assertEqual(self.lab.client.send.call_count, 2)
+
+    def test_clear_cache_resets_range_and_view(self):
+        self.lab.last = 1000
+        self.detection.raw_cache = None
+        self.lab.cache_changed()
+        self.assertFalse(self.lab.active())
+        self.assertEqual((self.lab.start, self.lab.end, self.lab.last), (1, 1, 1))
+
+    def test_unscoped_worker_error_is_not_silently_ignored(self):
+        self.lab.active_id = 1
+        self.lab.request_video = str(self.video)
+        self.lab.handle_event({'event': 'error', 'request_id': None, 'error': 'worker failed'})
+        self.assertIsNone(self.lab.active_id)
+        self.assertIn('worker failed', self.lab.status)
 
     def test_readonly_rows_geometry_provenance_and_missing_file(self):
         reader = ResultReader(self.result)

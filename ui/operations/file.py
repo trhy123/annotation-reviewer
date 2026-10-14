@@ -969,10 +969,9 @@ class OperationsFileMixin:
             self.load_video(video, refresh=False, auto_open_csv=False)
         if self.session.video_path is None or Path(self.session.video_path).resolve() != video.resolve():
             return
-        self._raw_preview_cache = (Path(path), video.resolve())
+        # Binding and rendering are committed together by mount_cache. Do not
+        # draw an independent raw layer over the current review in between.
         self.temporary_detection_rows_by_frame.clear()
-        target = max(1, min(int(self.current_frame), int(metadata["last_frame"])))
-        self.sync_video_to_frame(target, update_panels=True)
         self.detection_ui.set_status(f"Raw preview (read-only): {path}\nRaw IDs are not postprocessed stable IDs. Load a result database to return to reviewed results.")
 
     def detection_preview_rows(self, frame: int) -> list[dict]:
@@ -1053,6 +1052,7 @@ class OperationsFileMixin:
             if boutlist_path is not None:
                 self.session.boutlist_path = Path(boutlist_path)
             self.session.load_csv(path)
+            self.detection_ui.lab.set_option('enabled', False, persist=False)
             self.browse_history.reset(selection_only=True)
             self.clear_file_visual_state()
             from core.annotation_import import tag_loaded_sources

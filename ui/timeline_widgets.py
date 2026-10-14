@@ -265,6 +265,8 @@ class SeekSlider(QSlider):
         return symbols
 
     def mark_frame_at(self, pos) -> int | None:
+        if self.property('labPreview'):
+            return None
         symbols = self.symbol_layout()
         for symbol in reversed(symbols):
             if symbol.bounds.adjusted(-2, -2, 2, 2).contains(pos):
@@ -374,7 +376,7 @@ class SeekSlider(QSlider):
         painter.setClipRect(option.rect)
         self.style().drawComplexControl(QStyle.ComplexControl.CC_Slider, option, painter, self)
         painter.restore()
-        if self.maximum() <= self.minimum():
+        if self.maximum() <= self.minimum() or self.property('labPreview'):
             return
         bands, symbols = self.band_layout(), self.symbol_layout()
         dpr = self.devicePixelRatioF()

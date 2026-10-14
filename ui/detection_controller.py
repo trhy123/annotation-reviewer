@@ -171,6 +171,7 @@ class DetectionUIController(QObject):
                 floor, self.config['parameters']['MAIN_DET_CONF_THRESHOLD'])
 
     def set_config(self, config):
+        changed = self.config != config
         self.config = copy.deepcopy(config)
         self.main.settings.setValue("detection/preset", config["preset"])
         self.main.settings.setValue("detection/postprocess_config", json.dumps(config, ensure_ascii=False))
@@ -178,7 +179,7 @@ class DetectionUIController(QObject):
             self.main.settings.setValue('detection/yolo_conf', config['parameters']['LOW_DET_CONF_THRESHOLD'])
         self.main.settings.sync()
         self.sync_confidence_controls(config)
-        if hasattr(self, 'lab') and (self.lab.b is None or self.lab.b.result.get('config') != config):
+        if changed and hasattr(self, 'lab') and (self.lab.b is None or self.lab.b.result.get('config') != config):
             self.lab.config_changed()
 
     def sync_confidence_controls(self, config=None):
@@ -331,6 +332,10 @@ class DetectionUIController(QObject):
 
     def mount_cache(self, path):
         try:
+            tracking = getattr(self.main, 'tracking_controller', None)
+            if (getattr(tracking, 'buffer', None) is not None
+                    or getattr(tracking, 'curve_preview', None) is not None):
+                raise ValueError('Finish or cancel the manual track edit before opening Raw preview.')
             metadata = cache_metadata(path)
             video = Path(metadata["video_path"]).resolve()
             current = self.main.session.video_path
@@ -347,7 +352,10 @@ class DetectionUIController(QObject):
             if self.main.session.video_path is None or Path(self.main.session.video_path).resolve() != video:
                 return False
             self.raw_cache, self.raw_video = Path(path).resolve(), video
+            self.main._raw_preview_cache = None
             self.lab.cache_changed()
+            target = max(1, min(int(self.main.current_frame), int(metadata['last_frame'])))
+            self.main.sync_video_to_frame(target, update_panels=True)
             self.show_cache(metadata)
             return True
         except (OSError, ValueError, sqlite3.Error) as exc:
@@ -356,8 +364,8 @@ class DetectionUIController(QObject):
 
     def clear_cache(self):
         self.raw_cache = self.raw_video = None
-        self.lab.cache_changed()
         self.main._raw_preview_cache = None
+        self.lab.cache_changed()
         self.show_cache({})
 
     def show_cache(self, metadata):

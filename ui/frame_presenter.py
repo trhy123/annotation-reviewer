@@ -81,6 +81,8 @@ class Frame_PresenterMixin:
             )
             lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
             lab_active = lab is not None and lab.active()
+            if lab is not None:
+                lab.sync_preview_ui()
             if lab_active:
                 auto_snapshot_ready = False
             manual_snapshot_ready = (
@@ -89,6 +91,9 @@ class Frame_PresenterMixin:
             trail_snapshot_ready = (
                 self.trail_overlay_store.snapshot_revision() == revision
             )
+            if lab_active:
+                manual_snapshot_ready = False
+                trail_snapshot_ready = False
             gl_path = bool(self.opengl_overlay_requested())
             if profile_on and gl_path:
                 jit_signature = (
@@ -151,6 +156,9 @@ class Frame_PresenterMixin:
                             item["manual_match_status"] = "matched_preview"
                             item["manual_identity"] = match_names_by_uid.get(uid, "preview")
             hidden_track_ids = self.tracking_hidden_ids(frame_id)
+            if lab_active:
+                hidden_track_ids = set()
+                current_uids = set()
             if hidden_track_ids:
                 overlay_items = [item for item in overlay_items if safe_int(item.get('track_id'), -1) not in hidden_track_ids]
                 dynamic_items = [item for item in dynamic_items if safe_int(item.get('track_id'), -1) not in hidden_track_ids]
@@ -177,7 +185,7 @@ class Frame_PresenterMixin:
                 if trail_config is not None and trail_snapshot_ready
                 else None
             )
-            trails = [] if gl_path else self.build_vector_trails(frame_id)
+            trails = [] if gl_path or lab_active else self.build_vector_trails(frame_id)
             profile_mark("build_overlay")
             hx = safe_int(self.session.working_hive_x_px, None)
             hy = safe_int(self.session.working_hive_y_px, None)
@@ -207,6 +215,10 @@ class Frame_PresenterMixin:
             video_info["active_events"] = self.active_info_event_labels(frame_id)
             video_info["info_events"] = self.compact_session_events()
             manual_points = self.manual_points_by_frame.get(int(frame_id), [])
+            if lab_active:
+                manual_points = []
+                video_info['active_events'] = []
+                video_info['info_events'] = []
             camera_motion = (
                 self.camera_motion_for_frame(frame_id)
                 if hasattr(self, "camera_motion_enable_check") and self.camera_motion_enable_check.isChecked() and self.camera_motion_hud_check.isChecked()
@@ -306,12 +318,12 @@ class Frame_PresenterMixin:
                 class_counts = (
                     sum(
                         1
-                        for item in overlay_items
+                        for item in (dynamic_items if lab_active else overlay_items)
                         if str(item.get("class", "")).strip().lower() == "bee"
                     ),
                     sum(
                         1
-                        for item in overlay_items
+                        for item in (dynamic_items if lab_active else overlay_items)
                         if str(item.get("class", "")).strip().lower() == "hornet"
                     ),
                 )
@@ -350,7 +362,7 @@ class Frame_PresenterMixin:
                     "label_outline_width": self.axis_label_outline_spin.value(),
                 },
                 manual_points=overlay_manual_points,
-                selected_manual_keys=self.selected_manual_keys,
+                selected_manual_keys=set() if lab_active else self.selected_manual_keys,
                 camera_motion=camera_motion,
                 camera_marker=camera_marker,
                 show_camera_marker=hasattr(self, "camera_motion_marker_check") and self.camera_motion_marker_check.isChecked(),
@@ -373,6 +385,8 @@ class Frame_PresenterMixin:
                     if manual_snapshot_ready
                     else self.packet_manual_points(frame_id)
                 )
+                if lab_active:
+                    packet_manual = []
                 packet_selected = set(self.selected_uids_for_frame(frame_id))
                 packet_selected_tracks = set(int(value) for value in self.selected_track_ids)
                 packet_match_colors = self.packet_match_colors(frame_id)
@@ -416,7 +430,7 @@ class Frame_PresenterMixin:
                 )
             else:
                 self.canvas.clear_gl_overlay()
-            arrow_enabled = hasattr(self, "selection_arrow_check") and self.selection_arrow_check.isChecked()
+            arrow_enabled = not lab_active and hasattr(self, "selection_arrow_check") and self.selection_arrow_check.isChecked()
             arrow_always = bool(
                 arrow_enabled
                 and hasattr(self, "selection_arrow_always_check")

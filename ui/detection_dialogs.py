@@ -672,6 +672,7 @@ class DetectionSettingsDialog(QDialog):
              'stale', 'status', 'trials', 'history', 'focus_anchor', 'loop')}
         self.opening_readers = (self.lab.a, self.lab.b)
         self.opening_raw = getattr(controller.main, '_raw_preview_cache', None)
+        self.opening_binding = (controller.raw_cache, controller.raw_video)
         self.opening_view_setting = controller.main.settings.value('detection/lab/view', None)
         self.opening_lab_settings = {key: controller.main.settings.value(key) for key in
                                      controller.main.settings.allKeys() if key.startswith('detection/lab/')}
@@ -799,14 +800,6 @@ class DetectionSettingsDialog(QDialog):
         from ui.help_text import bind_label_help
         bind_label_help(self)
         protect_inputs(self, value_tips=True)
-        if controller.raw_cache:
-            if not self.lab.metadata:
-                self.lab.cache_changed()
-            self.center_here()
-            self.lab.set_option('enabled', True, persist=False)
-            self.lab.view = 'B'
-            controller.main._raw_preview_cache = None
-            self.lab.config_changed()
 
     def populate(self, config):
         from detection.detection_config import preset_tip
@@ -889,6 +882,7 @@ class DetectionSettingsDialog(QDialog):
         try:
             self.controller.draft_config = self.effective_config()
             self.controller.sync_confidence_controls(self.controller.draft_config)
+            self.lab.set_option('enabled', True, persist=False)
             self.lab.view = 'B'
             self.lab.config_changed()
             self.render_scheme()
@@ -984,6 +978,8 @@ class DetectionSettingsDialog(QDialog):
     def interval_changed(self, *_):
         self.lab.before_seconds, self.lab.after_seconds = self.before_spin.value(), self.after_spin.value()
         self.lab.update_interval()
+        self.lab.set_option('enabled', True, persist=False)
+        self.lab.view = 'B'
         self.lab.config_changed()
 
     def center_here(self):
@@ -1053,10 +1049,14 @@ class DetectionSettingsDialog(QDialog):
             self._finished = True
             self.lab.cancel()
             self.controller.draft_config = None
-            for name, value in self.opening.items():
-                setattr(self.lab, name, value)
-            self.lab.a, self.lab.b = self.opening_readers
-            self.controller.main._raw_preview_cache = self.opening_raw
+            same_binding = self.opening_binding == (self.controller.raw_cache, self.controller.raw_video)
+            if same_binding:
+                for name, value in self.opening.items():
+                    setattr(self.lab, name, value)
+                self.lab.a, self.lab.b = self.opening_readers
+                self.controller.main._raw_preview_cache = self.opening_raw
+            else:
+                self.lab.cache_changed()
             settings = self.controller.main.settings
             self.controller.sync_confidence_controls()
             floor = self.controller.main.detect_yolo_conf
@@ -1067,14 +1067,15 @@ class DetectionSettingsDialog(QDialog):
                 settings.remove('detection/yolo_conf')
             else:
                 settings.setValue('detection/yolo_conf', self.opening_conf_floor)
-            self.controller.result_path, self.controller.result_video = self.opening_result
-            settings.remove('detection/lab')
-            for key, value in self.opening_lab_settings.items():
-                settings.setValue(key, value)
-            if self.opening_view_setting is None:
-                settings.remove('detection/lab/view')
-            else:
-                settings.setValue('detection/lab/view', self.opening_view_setting)
+            if same_binding:
+                self.controller.result_path, self.controller.result_video = self.opening_result
+                settings.remove('detection/lab')
+                for key, value in self.opening_lab_settings.items():
+                    settings.setValue(key, value)
+                if self.opening_view_setting is None:
+                    settings.remove('detection/lab/view')
+                else:
+                    settings.setValue('detection/lab/view', self.opening_view_setting)
             settings.sync()
             self.lab.refresh()
         super().reject()

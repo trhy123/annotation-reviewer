@@ -6,7 +6,8 @@ import json
 import sqlite3
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, QTimer, Signal
+from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Qt
+from PySide6.QtWidgets import QLabel
 
 
 def output_root(value):
@@ -71,6 +72,7 @@ class LabClient(QObject):
         self.main = main
         self.process = None
         self.buffer = b''
+        self.stderr = b''
         self.pending = []
 
     def send(self, command):
@@ -81,8 +83,9 @@ class LabClient(QObject):
             proc = QProcess(self)
             self.process = proc
             self.buffer = b''
+            self.stderr = b''
             proc.readyReadStandardOutput.connect(self.read_stdout)
-            proc.readyReadStandardError.connect(lambda: proc.readAllStandardError())
+            proc.readyReadStandardError.connect(lambda: self.read_stderr(proc))
             proc.started.connect(self.flush)
             proc.errorOccurred.connect(lambda _: self.process_error(proc))
             proc.finished.connect(lambda *_: self.finished(proc))
@@ -97,6 +100,9 @@ class LabClient(QObject):
         pending, self.pending = self.pending, []
         for command in pending:
             self.send(command)
+
+    def read_stderr(self, proc):
+        self.stderr = (self.stderr + bytes(proc.readAllStandardError()))[-4096:]
 
     def process_error(self, proc):
         self.event.emit({'event': 'error', 'error': proc.errorString()})
@@ -121,7 +127,8 @@ class LabClient(QObject):
             self.read_stdout()
             self.process = None
             self.pending.clear()
-            self.event.emit({'event': 'error', 'error': 'Lab worker exited; update to restart.'})
+            detail = self.stderr.decode('utf-8', errors='replace').strip()
+            self.event.emit({'event': 'error', 'error': 'Lab worker exited; update to restart. ' + detail})
         proc.deleteLater()
 
     def close(self):
@@ -157,6 +164,9 @@ class PostprocessLabController(QObject):
         self.request_id = 0
         self.active_id = None
         self.request_video = None
+        self.request_key = None
+        self._preview_widgets = None
+        self.hud = None
         self.stale = False
         self.status = 'Select a raw cache. Local = approximate; Full = exact within cached scope.'
         self.client = LabClient(self.main)
@@ -180,19 +190,26 @@ class PostprocessLabController(QObject):
         self.trials.clear()
         self.focus_anchor = None
         self.metadata = {}
+        self.start = self.end = self.last = 1
         if self.detection.raw_cache:
             from ui.detection_controller import cache_metadata
             self.metadata = cache_metadata(self.detection.raw_cache)
             self.last = int(self.metadata['last_frame'])
-            self.start, self.end = centered_interval(self.main.current_frame,
-                self.metadata.get('source_fps') or self.metadata.get('fps') or
-                getattr(self.main.session, 'fps', 30) or 30, self.last)
+            self.anchor_frame = int(self.main.current_frame)
+            self.update_interval()
             settings = self.main.settings
             if settings.value('detection/lab/interval_cache', '') == str(self.detection.raw_cache):
                 self.start = max(1, min(int(settings.value('detection/lab/start', self.start)), self.last))
                 self.end = max(self.start, min(int(settings.value('detection/lab/end', self.end)), self.last))
             self.save_interval()
-            self.config_changed()
+            self.view = 'Raw'
+            self.enabled = True
+            self.stale = False
+            self.status = f'Raw preview (read-only) · cached frames 1–{self.last}'
+        else:
+            self.enabled = False
+            self.status = 'Select a raw cache for this video.'
+        self.refresh()
         self.changed.emit()
 
     def center(self):
@@ -263,17 +280,21 @@ class PostprocessLabController(QObject):
             self.main.settings.setValue('detection/lab/' + name, value)
         if name == 'enabled' and not value:
             self.cancel()
-        elif name == 'enabled' and value:
-            self.config_changed()
         self.refresh()
         self.changed.emit()
 
     def config_changed(self):
         if self.active():
+            signature = (str(self.detection.raw_cache), self.start, self.end,
+                         json.dumps(self.preview_config(), sort_keys=True))
+            if self.active_id is not None and getattr(self, '_running_signature', None) == signature:
+                self.refresh()
+                return
             self.stale = True
             self.cancel()
             self.status = 'Settings changed; previous layer is stale.'
             self.debounce.start()
+            self.refresh()
             self.changed.emit()
 
     def cancel(self):
@@ -291,7 +312,6 @@ class PostprocessLabController(QObject):
             self.status = 'Enable the lab and select a raw cache for the current video.'
             self.changed.emit()
             return
-        self.cancel()
         try:
             from ui.detection_controller import cache_metadata
             self.metadata = cache_metadata(self.detection.raw_cache)
@@ -301,14 +321,43 @@ class PostprocessLabController(QObject):
             value = self.main.detect_output_edit.text().strip()
             if not value:
                 raise ValueError('Choose an output directory first.')
+            config = self.preview_config()
+            cache = Path(self.detection.raw_cache)
+            stamps = []
+            for path in (cache, Path(str(cache) + '-wal'), Path(self.main.session.video_path)):
+                stat = path.stat() if path.exists() else None
+                stamps.append((stat.st_size, stat.st_mtime_ns) if stat else None)
+            key = json.dumps([str(cache.resolve()), stamps, self.last,
+                str(self.main.session.video_path), config, mode,
+                1 if mode == 'full' else self.start, self.last if mode == 'full' else self.end,
+                str(output_root(value))], sort_keys=True)
+            if self.active_id is not None and self.request_key == key:
+                self.debounce.stop()
+                return
+            self.cancel()
+            for result in self.history:
+                if result.get('_request_key') == key and Path(result['result_path']).is_file():
+                    self.b = ResultReader(result)
+                    if result.get('result') or result.get('csv'):
+                        self.detection.result_path = Path(result.get('result') or result['csv'])
+                        self.detection.result_video = result['video']
+                    self.stale = False
+                    self.status = f"Cached {mode} preview · frames {result['start']}–{result['end']}"
+                    self.refresh()
+                    self.changed.emit()
+                    return
+            self.request_key = key
+            self._running_signature = (str(self.detection.raw_cache), self.start, self.end,
+                                       json.dumps(config, sort_keys=True)) if mode == 'local' else None
             self.request_id += 1
             self.active_id = self.request_id
             self.request_video = str(self.main.session.video_path)
             self.stale = True
             self.status = f'{"Full exact" if mode == "full" else "Local approximate"} running; previous layer is stale.'
+            self.refresh()
             self.loading_notice('Updating preview…')
             self.client.send(dict(op='run', request_id=self.active_id,
-                raw_cache=str(self.detection.raw_cache), config=self.preview_config(),
+                raw_cache=str(self.detection.raw_cache), config=config,
                 start=1 if mode == 'full' else self.start, end=self.last if mode == 'full' else self.end,
                 mode=mode, output_root=str(output_root(value)), video=self.request_video))
         except (OSError, ValueError, sqlite3.Error) as exc:
@@ -318,6 +367,8 @@ class PostprocessLabController(QObject):
         self.changed.emit()
 
     def handle_event(self, payload):
+        if payload.get('event') == 'error' and payload.get('request_id') is None:
+            payload = dict(payload, request_id=self.active_id)
         if 'request_id' not in payload and payload.get('event') != 'error':
             return
         if self.active_id is None or payload.get('request_id', self.active_id) != self.active_id:
@@ -334,12 +385,11 @@ class PostprocessLabController(QObject):
                 self.active_id = None
             else:
                 try:
+                    payload = dict(payload, _request_key=self.request_key)
                     reader = ResultReader(payload)
                     reader.rows(self.main.current_frame)  # Validate before replacing the prior layer.
                     self.b = reader
                     self.history = [copy.deepcopy(payload), *self.history][:5]
-                    self.view = 'B'
-                    self.main.settings.setValue('detection/lab/view', 'B')
                     self.active_id = None
                     self.stale = False
                     self.status = (f"{'Full exact' if payload['mode'] == 'full' else 'Local approximate'} "
@@ -355,11 +405,14 @@ class PostprocessLabController(QObject):
             self.active_id = None
             self.stale = True
             self.status = f"{payload.get('error', event)}; previous layer is stale."
+            if hasattr(self.detection, 'set_status'):
+                self.detection.set_status(self.status)
         elif event == 'progress':
             first = int(payload.get('compute_start', 1))
             percent = max(0, min(100, 100*(int(payload.get('frame', 0))-first+1)//max(1, int(payload.get('total', 1))-first+1)))
             self.loading_notice(f'Updating preview… {percent}%')
             self.status = f"Processing {payload.get('frame', '')}/{payload.get('total', '')}; previous layer is stale."
+        self.sync_preview_ui()
         self.changed.emit()
 
     def pin(self):
@@ -396,6 +449,8 @@ class PostprocessLabController(QObject):
             return rows
         except (OSError, ValueError, sqlite3.Error) as exc:
             self.status = f'Cannot read preview: {exc}'
+            if hasattr(self.detection, 'set_status'):
+                self.detection.set_status(self.status)
             self.changed.emit()
             return []
 
@@ -478,6 +533,7 @@ class PostprocessLabController(QObject):
         return None
 
     def refresh(self):
+        self.sync_preview_ui()
         # Render generations include view changes even though annotations did not change.
         if hasattr(self.main, 'overlay_packet_context_signature'):
             self.main.overlay_packet_context_signature = None
@@ -488,6 +544,62 @@ class PostprocessLabController(QObject):
             return
         self.main.show_frame(self.main.current_frame, update_panels=True)
 
+    def sync_preview_ui(self):
+        """Hide review-only UI without altering annotations or selection state."""
+        active = self.active()
+        tabs = getattr(self.main, 'tabs', None)
+        if tabs is not None and active and self._preview_widgets is None:
+            indices = [i for i in range(tabs.count()) if tabs.tabText(i) != 'Display']
+            split = getattr(self.main, 'right_vertical_splitter', None)
+            info = split.widget(0) if split is not None else None
+            self._preview_widgets = (tabs.currentIndex(), [(i, tabs.isTabVisible(i)) for i in indices],
+                                     info, info.isHidden() if info is not None else True)
+            for i in indices:
+                tabs.setTabVisible(i, False)
+            if info is not None:
+                info.hide()
+        elif not active and self._preview_widgets is not None:
+            selected, visible, info, hidden = self._preview_widgets
+            self._preview_widgets = None
+            for i, state in visible:
+                tabs.setTabVisible(i, state)
+            tabs.setCurrentIndex(selected)
+            if info is not None:
+                info.setVisible(not hidden)
+        slider = getattr(self.main, 'slider', None)
+        if slider is not None:
+            slider.setProperty('labPreview', active)
+            slider.update()
+        if self.hud is None and hasattr(self.main, 'loading_label'):
+            self.hud = QLabel(self.main.loading_label.parentWidget())
+            self.hud.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            self.hud.setStyleSheet('background: #18384d; color: white; padding: 4px;')
+            self.hud.move(10, 66)
+        if self.hud is not None:
+            if active:
+                frame = self.main.current_frame
+                reader = self.selected_reader() if self.view != 'Raw' else None
+                label = 'RAW · tracker IDs · read-only' if self.view == 'Raw' else 'POSTPROCESS · read-only'
+                if self.status.startswith('Cannot read preview:'):
+                    label += ' · Read error — see Detection status'
+                elif self.view == 'Raw' and not 1 <= frame <= self.last:
+                    label += ' · Outside cached range'
+                elif self.view != 'Raw' and reader is None:
+                    label += ' · ' + (self.status if 'error' in self.status.lower() or 'exited' in self.status.lower()
+                                      else 'No result — click Center here / Update')
+                elif reader and not reader.result['start'] <= frame <= reader.result['end']:
+                    label += ' · Outside preview range'
+                elif self.view != 'Raw' and self.stale:
+                    label += ' · Previous result (stale)'
+                self.hud.setText(label)
+                self.hud.adjustSize()
+                self.hud.show()
+                self.hud.raise_()
+            else:
+                self.hud.hide()
+
     def close(self):
         self.cancel()
+        self.enabled = False
+        self.sync_preview_ui()
         self.client.close()

@@ -541,6 +541,9 @@ class OverlayMixin:
         )
 
     def packet_manual_points(self, frame_id: int) -> list[dict[str, Any]]:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return []
         colors = self.all_manual_id_colors()
         result: list[dict[str, Any]] = []
         for source in self.manual_points_by_frame.get(int(frame_id), []):
@@ -712,6 +715,13 @@ class OverlayMixin:
         image_size: tuple[int, int] | None = None,
         cache_token: tuple[int, int] | None = None,
     ) -> FrameOverlayPacket:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        preview = lab is not None and lab.active()
+        if preview:
+            use_snapshot = False
+            selected_uids, selected_track_ids = set(), set()
+            matched_uid_colors = {}
+            manual_points, trails, trail_config = [], [], None
         width, height = image_size or (
             max(1, int(self.session.width or 1)),
             max(1, int(self.session.height or 1)),
@@ -730,17 +740,17 @@ class OverlayMixin:
             selected_track_ids=(int(value) for value in (selected_track_ids or set())),
             dynamic_items=dynamic_items,
             manual_points=manual_points,
-            selected_manual_keys=self.selected_manual_keys,
+            selected_manual_keys=() if preview else self.selected_manual_keys,
             manual_id_colors=self.all_manual_id_colors(),
             trails=trails or (),
             trail_geometry=trail_geometry,
             use_snapshot=bool(use_snapshot),
             matched_uid_colors=matched_uid_colors or {},
             authoritative_binding_final_uid_hashes=(
-                self.authoritative_binding_final_uid_hashes(int(frame_id))
+                () if preview else self.authoritative_binding_final_uid_hashes(int(frame_id))
             ),
             cache_token=cache_token,
-            hidden_track_ids=self.tracking_hidden_ids(frame_id),
+            hidden_track_ids=() if preview else self.tracking_hidden_ids(frame_id),
         )
 
     def overlay_packet_signature(
@@ -830,6 +840,9 @@ class OverlayMixin:
         if lab is not None and lab.active():
             auto_snapshot_ready = False
         manual_snapshot_ready = store.manual_snapshot_revision() == revision
+        if lab is not None and lab.active():
+            manual_snapshot_ready = False
+            trail_config = None
         selected_tracks = tuple(sorted(int(value) for value in self.selected_track_ids))
         selected_uids = tuple(
             sorted(int(uid_hash(value)) for value in self.selected_uids)
@@ -849,6 +862,10 @@ class OverlayMixin:
             )
             for target_frame in frames
         }
+        if lab is not None and lab.active():
+            selected_tracks = selected_uids = selected_manual = ()
+            match_colors_by_frame = {}
+            authoritative_final_hashes_by_frame = {}
         dynamic_items_by_frame: dict[int, list[dict[str, Any]]] = {}
         manual_points_by_frame: dict[int, list[dict[str, Any]] | None] = {}
         if not auto_snapshot_ready or self.manual_match_preview_active or self.temporary_detection_rows_by_frame or getattr(self, "_raw_preview_cache", None):
