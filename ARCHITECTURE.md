@@ -43,6 +43,8 @@
 | Current frame/IDs/Selected ID | `ui/data/current_frame.py`, `ids.py`, `selected_id.py` | `ui/tables.py`, `ui/selection.py` |
 | Manual traj/Binding 表 | `ui/data/manual.py`, `binding.py` | `ui/operations/binding.py`, `binding_actions.py` |
 | Box/ID/Swap/Interpolate | `ui/operations/edit.py`, `interpolate.py` | `core/reviewer_core.py` |
+| Filter/运动派生指标 | `ui/operations/filter.py`, `ui/filter_controller.py` | `core/annotation_filter.py`, `workers/filter_query.py` |
+| 操作暂存 | `ui/operations/stash.py` | `core/operation_stash.py`, `ui/timeline.py` |
 | Tracking 页面与控制 | `ui/operations/tracking.py`, `ui/tracking_controller.py` | `tracking/` |
 | Trajectory 页面 | `ui/operations/trajectory.py` | `tracking/trajectory_edit.py`, `trajectory_worker.py` |
 | Detection 页面/参数窗口 | `ui/operations/detection.py`, `ui/detection_controller.py`, `ui/detection_dialogs.py` | `detection/detection_config.py` |
@@ -58,6 +60,10 @@
 | 英文悬停文案 | `ui/help_text.py` | `ui/widgets.py`, `ui/detection_controller.py` 的内容提示 |
 
 UI 页面通过普通 mixin 方法使用同一个 MainWindow 状态，不是彼此独立的窗口。移动方法前检查其 `self.*` 依赖和信号连接；不要为了拆分复制一套 Session、选择集合或撤销栈。
+
+主操作区在 `ui/window.py::_build_command_panel` 使用原生 `QTabWidget` 和 `setFixedHeight`。高度唯一读取 `ui/command_panel_height`；默认值集中在 `app/config.py::DEFAULT_COMMAND_PANEL_HEIGHT`。不要恢复按页面 sizeHint 推算主操作区高度或另加 maximum-height 配置。
+
+Tracking 的四个子页为 Track Motion、Templates、Weights、Advanced。空间不够时使用可滚动区域而不扩大主操作区。`tracking/tracking_candidates.py` 为普通及姿态模板共用候选生成和颜色描述，`tracking_engine.py` 区分位置接受与可选的模板更新门槛。候选／颜色设置改变后需使旧请求与权重标定证据失效，不能继续使用旧特征下的标定结果。
 
 ## 4. 依赖与线程边界
 
@@ -103,6 +109,14 @@ ID 与来源 UID 有不同作用：ID 是对象身份，来源 UID 用来追踪�
 
 逐帧追踪不能每次深拷贝整个 Session 或写完整 History 快照。修改回放/撤销时同时测试新建、覆盖、单点删除、范围删除、Redo 和取消。
 
+Filter 先按单条记录执行 Rows 条件，再按命中行汇总 IDs 条件。规则只允许受控运算符与 All/Any 组，不执行用户表达式。后台处理数据快照；查询结果由数据/查询世代校验，测量缓存不随播放帧变化。Continuous 暂存修改和局部撤销同样须失效查询快照，不能只依赖用于身份/帧索引的 navigation_revision 判断坐标是否变化。
+
+Use matched rows 冻结稳定行 UID 与人工点三元身份；普通 ID/Range 不能扩大精确作用域。当前支持 Delete/Class，其他工具要求释放作用域。自动修改使用一个带 target_uids 的增量命令，核心 affected_index 直接查询 UID 索引，再与帧/可选身份限制取交集，完整回放 mask 使用同一交集。混合人工来源时，既有 manual_state_snapshot 连同 Session replay 状态形成一次撤销；_manual_history_owner 防止在 History 中重复显示内部命令，命令仍被归档。不得将筛选结果转换成 ID×Range 笛卡尔积。
+
+Operation Stash 按视频在内存中保存草稿，不持久化、不入编辑 History。端点记录 PictureRef，在索引完成时原子协调；Use/Send 只恢复输入。QDialog 不可使用 window 作为实例属性遮蔽 QWidget.window()，全局输入过滤器依赖此方法。
+
+暂存表以稳定草稿 key 定位，排序后的显示行号不能直接索引后端条目。New 建立当前帧草稿，Connect／Add point 修改选中草稿，并维护 last_frame 及相应画面引用。列宽使用 tables/operation_stash/column_widths，在隐藏窗口时保存。Filter 忽略完全空白的条件及空分组；未取得有效查询结果时显示原表，并禁用精确筛选编辑入口，不能把这些行当作有效命中集合。
+
 ### 5.4 元数据契约
 
 `info_points`、`info_events`、`scale_calibration`、Camera 数据、手工绑定数据和位置来源是文件契约，不是 Python 模块名称。事件使用统一起止帧结构；点事件 start=end。
@@ -125,11 +139,13 @@ BoutSelect 显示 `BoutlistEditor` 读取的原始列名、顺序和单元格文
 
 ### 5.8 数据结果保存
 
+`annotation_writer()` 对新文件及经验证无数据的失败空壳先在同目录暂存，提交并 checkpoint 后发布；已有正常库保持增量事务写入。发布不得覆盖保存过程中由其他实例新建的文件。`resolve_raw_source()` 优先使用项目内嵌 raw，再按记录路径及源标注同目录的同名文件查找，并核验来源身份。`OperationsFileMixin.prepare_save_raw_source()` 在 GUI 线程提供指定来源／不带 raw 保存／取消，决定只进入冻结快照，成功后再更新当前会话；Worker 不弹窗。没有 raw 的标注工程合法，明确舍弃状态使用 metadata.raw_storage=omitted，raw 表与引用清理属于同一保存事务，不能在 GUI 预检查时直接删库内数据。缺少列元数据的未提交空库应明确报错，不能生成空 SELECT 或当作有效空标注载入。
+
 `core/annotation_store.py` 定义带 application_id 与 schema version 的结果库；不要仅凭 `.sqlite` 后缀把结果库当作 raw 缓存。`AnnotationSession.load_csv()` 保留内部入口名称，按格式读取旧 CSV 或 reviewed_detections 到同一 DataFrame。该名称及 session.csv_path 不作为磁盘格式判断依据；恢复 pickle 和编辑算法沿用原契约。
 
 每视频一个结果库，内含 frames/raw_detections、raw_metadata、reviewed_detections、raw_sources、metadata、events、history、history_commands、manual_edits 和 save_transactions。raw_sources 只记录来源，不承担外部依赖。metadata 的 raw_storage=embedded 时，载入器将 raw_cache 解析为当前库路径，不能持久化对自身文件名的依赖。稳定 `_review_uid` 必须持久化，不能在每次载入时重建。首行 compact JSON 在磁盘提升到 metadata，载入时重构同名内存列以复用现有控件与算法；空工作表也必须保存元数据。
 
-ResultStore 使用单写者 WAL/FULL 事务。普通 Save 通过 Session 的 UID 变更记录冻结新增/修改行与删除 UID，`save_delta()` 仅读取和更新这些行，同时提交 metadata/events/history 与增删改审计；成功仅清理该保存版本的变更，保留后台保存期间的新编辑。加载行与 save_revision 来自同一读事务，保存拒绝覆盖其他实例提交的新版本；文档加载世代保护旧保存任务不会改写新文档的路径。所有 schema/行/审计修改同一事务回滚，关闭写连接时 checkpoint；只读连接不得忽略活跃 WAL。
+ResultStore 使用单写者 WAL/FULL 事务。普通 Save 通过 Session 的 UID 变更记录冻结新增/修改行与删除 UID，`save_delta()` 仅读取和更新这些行，同时提交 metadata/events/history 与增删改审计；成功仅清理该保存版本的变更，保留后台保存期间的新编辑。加载行与 save_revision 来自同一读事务，保存拒绝覆盖其他实例提交的新版本；文档加载世代保护旧保存任务不会改写新文档的路径。所有 schema/行/审计修改同一事务回滚，关闭写连接时 checkpoint；标注保存使用 finalize=True，非阻塞地尝试转回 DELETE 日志模式，被并发连接占用则保留 WAL。Detection 默认不切换模式；只读连接不得忽略活跃 WAL，也不得手动删除活跃辅助文件。
 
 首次导入、另存新文件、Undo/Redo 重建、Camera 全表变化和未跟踪的外部物化修改使用完整比较回退。未变化的命令归档不重复复制或编码；变化的 History payload 仍可能较大，不能宣称整个保存过程严格只与脏行数有关。重开后的 history_commands 保持只读。现有内容寻址 pickle 恢复机制保留，恢复后首次保存使用完整比较。
 
@@ -175,6 +191,8 @@ Scale 保存 `source` 或 `camera_canvas` 空间及原始约束。缺少必要 C
 多个模板可独立并行评分，但帧间预测和模板 Evolution 按顺序更新。仅获胜且被接受的模板演化；拒绝结果不能污染原模板、位置预测和缓冲。Tether 引用原始模板，姿态搜索以原始模板为基准，不能逐帧累计缩放/角度。
 
 Mark offset 在模板坐标中定义，随已识别姿态转换为最终标注位置。Assist 必须保持人工/自动指定点在可接受局部框内，受中心与尺寸边界保护。迟到 Assist 结果必须同时通过会话和帧版本检查。
+
+tracking_weights.py 管理 Fixed/Calibrated/Adaptive 的共有有效权重。Match.components/evidence 只记录匹配器原有分项，标准候选最多 12 项、姿态背景证据有固定数量上限；不能额外累计每帧证据。候选生成及五项评分公式保持原样，自动权重不让颜色/边缘生成新的候选。Motion 不从背景差异学习。Calibrated 在模板/显式标定时计算，Adaptive 只从可信接受结果低频更新；Worker 拷贝和既有世代检查隔离迟到结果。UI 保留固定输入与只读有效百分比两套值，不能把自动显示值重新作为输入而造成反馈。
 
 ### 8.2 Trajectory
 

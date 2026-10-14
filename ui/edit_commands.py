@@ -11,6 +11,8 @@ import math
 
 class Edit_CommandsMixin:
     def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True, preview_override: str | None = None) -> bool:
+        if getattr(self,'filter_edit_rows',None) is not None and self.filter_edit_guard():
+            return False
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
             self.statusBar().showMessage('Lab preview is read-only. Disable lab or Load result to review.', 4000)
@@ -72,6 +74,9 @@ class Edit_CommandsMixin:
             self.session.invalidate_incremental_save()
         edit_selection_state = self.capture_edit_selection_state()
         self._annotation_revision += 1
+        if hasattr(self,'filter_controller'):
+            self.filter_controller.invalidate()
+            self.refresh_filter_fields()
         metadata_ops = {
             "set_window", "set_capture", "set_hive", "set_scale", "set_scale_calibration",
             "set_info_points", "set_info_events",
@@ -226,6 +231,8 @@ class Edit_CommandsMixin:
     def after_lightweight_metadata_changed(self, message: str, command: EditCommand) -> None:
         """Commit non-geometric metadata without rebuilding video/binding layers."""
         self._annotation_revision += 1
+        if hasattr(self,'filter_controller'):
+            self.filter_controller.invalidate()
         self.operation_label.setText(message)
         if command.op == "set_info_events":
             self.update_info_events_table()

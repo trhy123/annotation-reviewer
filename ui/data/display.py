@@ -873,6 +873,11 @@ class DataDisplayMixin:
             widget.setBaseMinimumWidth(42)
             widget.valueChanged.connect(self.refresh_display)
         ids_edit = QLineEdit()
+        range_edit = QLineEdit(str(self.settings.value(f'display/trail_{which}_frame_ranges', '') or ''))
+        range_edit.setPlaceholderText('All frames, or 100-300, 500-800')
+        set_help(range_edit, help_message('data.display.trail_frame_ranges'))
+        range_edit.editingFinished.connect(self.invalidate_trail_preview_cache)
+        setattr(self, which+'_trail_range_edit', range_edit)
         ids_edit.setPlaceholderText("IDs, e.g. 12, 107, 200-203")
         all_btn = QCheckBox("All IDs")
         pin_btn = QPushButton("Pin selected")
@@ -959,9 +964,13 @@ class DataDisplayMixin:
         layout.addWidget(far_hsv_v, 4, 4)
         layout.addWidget(QLabel("Always trail IDs:"), 5, 0)
         layout.addWidget(ids_edit, 5, 1, 1, 4)
-        layout.addWidget(all_btn, 6, 0)
-        layout.addWidget(pin_btn, 6, 1, 1, 2)
-        layout.addWidget(clear_btn, 6, 3, 1, 2)
+        range_label = QLabel('Frame range:')
+        set_help(range_label, help_message('data.display.trail_frame_ranges'))
+        layout.addWidget(range_label, 6, 0)
+        layout.addWidget(range_edit, 6, 1, 1, 4)
+        layout.addWidget(all_btn, 7, 0)
+        layout.addWidget(pin_btn, 7, 1, 1, 2)
+        layout.addWidget(clear_btn, 7, 3, 1, 2)
         return group
 
     def setting_bool(self, key: str, default: bool = False) -> bool:
@@ -1427,6 +1436,7 @@ class DataDisplayMixin:
             "display/metric_grid_size_cm": f"{float(self.metric_grid_size_spin.value()):.6f}",
             "display/metric_grid_outline_width": f"{float(self.metric_grid_outline_spin.value()):.3f}",
             "display/trail_before_enabled": int(self.trail_before_check.isChecked()),
+            "display/trail_before_frame_ranges": self.before_trail_range_edit.text().strip(),
             "display/trail_before_style": self.display_control_text(self.before_style_edit),
             "display/trail_before_apply_colors_to_all": int(self.before_apply_color_all_check.isChecked()),
             "display/trail_before_frames": int(self.before_trail_frames_spin.value()),
@@ -1443,6 +1453,7 @@ class DataDisplayMixin:
             "display/trail_before_far_hsv_v": self.before_far_hsv_v_edit.text().strip() or "0",
             "display/trail_before_persistent_ids": "",
             "display/trail_after_enabled": int(self.trail_after_check.isChecked()),
+            "display/trail_after_frame_ranges": self.after_trail_range_edit.text().strip(),
             "display/trail_after_style": self.display_control_text(self.after_style_edit),
             "display/trail_after_apply_colors_to_all": int(self.after_apply_color_all_check.isChecked()),
             "display/trail_after_frames": int(self.after_trail_frames_spin.value()),
@@ -1572,6 +1583,10 @@ class DataDisplayMixin:
 
     def save_display_settings(self) -> None:
         scope = self.settings_scope_combo.currentText()
+        for mode in ('before', 'after'):
+            if scope in ('All', 'Trail '+mode) and self.trail_allowed_frame_ranges(mode) == ((0, 0),):
+                QMessageBox.warning(self, 'Invalid trail frame range', help_message('data.display.trail_frame_ranges'))
+                return
         values = {key: value for key, value in self.display_settings_values().items()
                   if scope == 'All' or display_settings_group(key) == scope}
         mapping = None

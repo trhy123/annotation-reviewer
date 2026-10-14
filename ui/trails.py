@@ -100,6 +100,28 @@ class TrailsMixin:
         spin = self.before_trail_frames_spin if mode == "before" else self.after_trail_frames_spin
         return max(1, int(spin.value()))
 
+    def trail_allowed_frame_ranges(self, mode: str) -> tuple[tuple[int, int], ...]:
+        edit = getattr(self, mode+'_trail_range_edit', None)
+        text = edit.text().strip() if edit is not None else ''
+        cache = getattr(self, '_trail_range_cache', {})
+        if mode in cache and cache[mode][0] == text:
+            return cache[mode][1]
+        try:
+            ranges = tuple(parse_frame_ranges(text, min_frame=1, max_frame=2**31-1)) if text else ()
+        except ValueError:
+            ranges = ((0, 0),)  # An incomplete range must never expose the whole trail.
+        cache[mode] = (text, ranges)
+        self._trail_range_cache = cache
+        return ranges
+
+    def trail_ranges_intersection(self, mode, binding_ranges):
+        ranges = self.trail_allowed_frame_ranges(mode)
+        if not ranges:
+            return binding_ranges
+        if binding_ranges is None:
+            return list(ranges)
+        return [(max(a,c), min(b,d)) for a,b in ranges for c,d in binding_ranges if max(a,c) <= min(b,d)]
+
     def active_trail_ids(self) -> set[int]:
         return self.trail_ids_for_mode("before") | self.trail_ids_for_mode("after")
 
@@ -323,12 +345,12 @@ class TrailsMixin:
         group: list[tuple[int | float, float, float]],
         allowed_ranges: list[tuple[int, int]] | None,
     ) -> list[list[tuple[int | float, float, float]]]:
-        if not allowed_ranges:
+        if allowed_ranges is None:
             return [group]
         slices: list[list[tuple[int | float, float, float]]] = []
         for start, end in allowed_ranges:
             start_i, end_i = sorted((int(start), int(end)))
-            clipped = [point for point in group if start_i <= int(round(float(point[0]))) <= end_i]
+            clipped = [point for point in group if start_i <= float(point[0]) <= end_i]
             if len(clipped) >= 2:
                 slices.append(clipped)
         return slices
@@ -534,6 +556,8 @@ class TrailsMixin:
             self.color_tuple(self.before_end_color),
             self.color_tuple(self.after_start_color),
             self.color_tuple(self.after_end_color),
+            self.trail_allowed_frame_ranges('before'),
+            self.trail_allowed_frame_ranges('after'),
             self.trail_far_hsv_delta("before"),
             self.trail_far_hsv_delta("after"),
             tuple(sorted((int(k), tuple(v)) for k, v in self.id_color_overrides.items())),
@@ -659,6 +683,9 @@ class TrailsMixin:
                     if binding_scope and int(tid) in binding_scope["auto_ids"]
                     else None
                 )
+                allowed_ranges = self.trail_ranges_intersection(mode, allowed_ranges)
+                if allowed_ranges == []:
+                    continue
                 if simple:
                     color = self.color_tuple(self.before_start_color if mode == "before" else self.after_start_color) if (
                         self.before_apply_color_all_check.isChecked() if mode == "before" else self.after_apply_color_all_check.isChecked()
@@ -711,6 +738,9 @@ class TrailsMixin:
                     if binding_scope and str(name) in binding_scope["manual_names"]
                     else None
                 )
+                allowed_ranges = self.trail_ranges_intersection(mode, allowed_ranges)
+                if allowed_ranges == []:
+                    continue
                 if simple:
                     color = self.color_tuple(self.before_start_color if mode == "before" else self.after_start_color) if (
                         self.before_apply_color_all_check.isChecked() if mode == "before" else self.after_apply_color_all_check.isChecked()
@@ -807,6 +837,7 @@ class TrailsMixin:
                 for name in sorted(active_manual_names)
             },
             "before": {
+                "frame_ranges": self.trail_allowed_frame_ranges('before'),
                 "style": self.display_control_text(self.before_style_edit).strip().lower(),
                 "simple": self.before_trail_simple_check.isChecked(),
                 "gradient_colors": True,
@@ -822,6 +853,7 @@ class TrailsMixin:
                 "max_frame_distance": None if self.before_trail_frames_all_check.isChecked() else self.before_trail_frames_spin.value(),
             },
             "after": {
+                "frame_ranges": self.trail_allowed_frame_ranges('after'),
                 "style": self.display_control_text(self.after_style_edit).strip().lower(),
                 "simple": self.after_trail_simple_check.isChecked(),
                 "gradient_colors": True,

@@ -1,8 +1,30 @@
 """English control help shared by the assembled pages. Keys are widget attributes."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QObject, QEvent
 from PySide6.QtWidgets import (QWidget, QLabel, QLineEdit, QComboBox, QAbstractSpinBox,
                               QAbstractButton, QCheckBox, QGridLayout, QFormLayout,
-                              QBoxLayout, QStackedWidget)
+                              QBoxLayout, QStackedWidget, QToolTip)
+
+
+class ComboContentTips(QObject):
+    def eventFilter(self, view, event):
+        if event.type() == QEvent.Type.ToolTip:
+            index = self.parent().view().indexAt(event.pos())
+            text = str(index.data(Qt.ItemDataRole.DisplayRole) or '') if index.isValid() else ''
+            detail = index.data(Qt.ItemDataRole.ToolTipRole) if index.isValid() else None
+            if detail and detail != text:
+                text += '\n\n' + str(detail)
+            if text:
+                QToolTip.showText(event.globalPos(), text, view)
+            else:
+                QToolTip.hideText()
+            return True
+        return False
+
+
+def combo_content_tips(combo):
+    if not hasattr(combo, '_content_tip_filter'):
+        combo._content_tip_filter = ComboContentTips(combo)
+        combo.view().viewport().installEventFilter(combo._content_tip_filter)
 
 
 def input_value_tip(widget):
@@ -29,12 +51,8 @@ def set_help(widget, text):
             signal = widget.currentTextChanged if isinstance(widget, QComboBox) else widget.textChanged
             signal.connect(lambda *_args, field=widget: input_value_tip(field))
             widget.setProperty('contentTipConnected', True)
-        if isinstance(widget, QComboBox) and not widget.isEditable():
-            # Editable combos already have label help. Updating their item data can
-            # reset typed/restored text to the current item's text (e.g. speed 0.1).
-            # Only non-editable mode selectors need help on the popup option labels.
-            for index in range(widget.count()):
-                widget.setItemData(index, text, Qt.ItemDataRole.ToolTipRole)
+        if isinstance(widget, QComboBox):
+            combo_content_tips(widget)
     else:
         widget.setToolTip(text)
 
@@ -92,6 +110,8 @@ def bind_label_help(root):
             if item.layout():
                 visit(item.layout())
     for widget in [root, *root.findChildren(QWidget)]:
+        if isinstance(widget, QComboBox):
+            combo_content_tips(widget)
         if widget.layout():
             visit(widget.layout())
 
@@ -215,7 +235,7 @@ WINDOW_HELP = {
     'class_btn': 'Apply the selected class to annotations in the current Edit scope.',
     'choose_range_mode_combo': 'Choose how the selection rectangle tests annotation boxes, such as center inclusion.',
     'choose_range_add_check': 'Add newly selected IDs to the existing selection instead of replacing it.',
-    'choose_range_over_time_check': 'Test the selection rectangle over the requested frame range to find IDs that pass through this region.',
+    'choose_range_over_time_check': 'Search the frozen ID and frame scope captured when Select is pressed. With All IDs off, specified identities restrict the search. A true Range interval restricts frames unless All frames is on; a single-frame Range leaves time unrestricted. Accumulate retains this initial scope. Enable All IDs to find replacement identities at the same position.',
     'id_interpolate_between_check': 'Fill eligible missing frames between merged ID segments by interpolation. Inspect endpoints for identity and position continuity.',
     'id_source_clear_btn': 'Clear the source ID field while retaining the target ID.',
     'id_pair_select_btn': 'Select the target and source IDs to inspect their ranges and overlap.',
@@ -225,11 +245,11 @@ WINDOW_HELP = {
     'merge_btn': 'Merge source IDs into the target ID in the requested scope. This is an identity edit, not Match trajectory fusion.',
     'split_new_id_edit': 'Destination ID for changing identity. An empty field lets the operation allocate an available ID.',
     'change_id_btn': 'Change identity over the entire source trajectory rather than only the current interval.',
-    'use_a_btn': 'Store the selected annotation as interpolation endpoint A.',
-    'use_b_btn': 'Store the selected annotation as interpolation endpoint B.',
+    'use_a_btn': 'Store the current frame and any available identity/geometry as interpolation endpoint A. Missing information may be entered later. A is marked below the timeline.',
+    'use_b_btn': 'Store the current frame and any available identity/geometry as interpolation endpoint B. Missing information may be entered later. B is marked below the timeline.',
     'interpolate_btn': 'Interpolate between the chosen endpoints. Review the preview/confirmation and verify intervening motion; synthesized points are estimates.',
-    'use_swap_a_btn': 'Store the selected annotation as the beginning boundary for the swap interval.',
-    'use_swap_b_btn': 'Store the selected annotation as the ending boundary for the swap interval.',
+    'use_swap_a_btn': 'Store the current frame and any available IDs as the beginning boundary. Missing fields may be completed later; Swap validates the completed interval.',
+    'use_swap_b_btn': 'Store the current frame and any available IDs as the ending boundary. Missing fields may be completed later; Swap validates the completed interval.',
     'swap_btn': 'Exchange the two specified IDs over the selected interval.',
     'point_scale_edit': 'Spatial scale specification. Use a known physical distance to calibrate image pixels.',
     'add_scale_bar_btn': 'Draw a scale bar between two image points with a known physical separation.',
@@ -306,7 +326,7 @@ WINDOW_HELP = {
     'export_settings_btn': 'Configure output frame range, video encoding and annotation appearance for export.',
     'profiler_clear_btn': 'Clear accumulated runtime profiling samples.',
     'profiler_copy_btn': 'Copy the profiling report to the clipboard.',
-    'slider': 'Click or drag in the upper track to seek by decoded-picture number. Below it, click a visible band or point marker; blank space does not seek. Band clicks stay within the real frame range. Click within 12 logical pixels of an endpoint to snap to it. A lower marker click keeps its target until release. Hovering does not change the frame. Browse Back: Alt+Left or Backspace. Browse Forward: Alt+Right. Add Ctrl to restore object selections and their frame. Mouse Back/Forward buttons use the same rules.',
+    'slider': 'Click or drag in the upper track to seek by decoded-picture number. Below it, click a visible band or point marker; distant blank space does not seek. Band interiors stay within the real frame range. Endpoint/point snapping expands up to 48 logical pixels for isolated targets and shrinks toward 12 pixels near competing targets; bands allow 8 pixels vertically. Hover to see the snap frame. A lower marker click keeps its target until release. Browse Back: Alt+Left or Backspace. Browse Forward: Alt+Right. Add Ctrl to restore selections and their frame. Mouse Back/Forward buttons use the same rules.',
     'frame_spin': 'One-based decoded-picture number. Enter a value to seek to that picture.',
     'frame_goto_btn': 'Seek to the picture number in the frame field.',
     'close_bout_btn': 'Close the current bout/session, handling pending unsaved work through the normal close workflow.',
@@ -474,6 +494,38 @@ def install_dialog_help(dialog):
 
 # Static explanations and parameterized messages, grouped by page/control.
 TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z). Available in Edit mode. Annotation History is separate.',
+        'tracking.advanced.candidate_strategy': 'Combined uses the original average Luma/Gradient response to propose positions. Multi-channel lets enabled appearance channels propose additional positions, then removes nearby duplicates and evaluates all candidates with the same five weighted scores. It may recover targets missed by the combined response and may also admit additional distractors.',
+        'tracking.advanced.candidate_budget': 'Maximum spatial candidate positions per template and searched pose (1-128). The original budget is 12. A larger budget improves coverage but increases scoring cost; rotation/scale searches multiply this work. Consider 24 when comparing Multi-channel.',
+        'tracking.advanced.color_method': 'Mean compares mean BGR colors. HSV histogram compares coarse hue/saturation distributions with a Bhattacharyya-based similarity. Low-saturation pixels ignore hue. The Color weight is reused. Histogram comparison may distinguish similar mean colors, but small or changing targets can give noisy distributions. Changing this option pauses Auto and recalibrates weights when a confirmed current position is available.',
+        'tracking.advanced.guard_update': 'When enabled, accepting a position and learning its appearance are separate decisions. Evolution/Tether update only after the same template wins the required consecutive matches and both update thresholds pass. Accepted positions are still recorded. Poor matches, manual corrections and template changes reset the streak. Disabled preserves the original update-after-every-accepted-match behavior.',
+        'tracking.advanced.update_score': 'Minimum match Score required for learning template appearance, expressed as a percentage. The normal Track Motion Score threshold still controls whether a position is accepted.',
+        'tracking.advanced.update_margin': 'Minimum spatial runner-up score difference required for learning template appearance, expressed in percentage points. The normal Track Motion Margin threshold still controls position acceptance.',
+        'tracking.advanced.update_streak': 'Number of consecutive reliable matches won by the same template before allowing appearance updates. Values below the update thresholds reset the count. This does not delay recording accepted positions.',
+        'tracking.update.waiting': 'Waiting',
+        'tracking.update.updating': 'Update allowed',
+        'tracking.update.collecting': 'Collecting evidence',
+        'tracking.update.confidence': 'Update held',
+        'tracking.update.corrected': 'Manual correction',
+        'tracking.update.poor': 'No accepted match',
+        'stash.new': 'Create and select a new draft at the current frame, using the current Edit identities. The common Range does not determine this first point.',
+        'stash.connect': 'Connect the current frame to the last point recorded in the selected draft. The intervening frames become part of its range. The draft target stays unchanged; no annotations are edited.',
+        'stash.add_point': 'Append only the current frame to the selected draft, without filling the gap from its previous point. This frame becomes the starting point for the next Connect operation.',
+        'stash.store_selected': 'Store the selected source (Range, Endpoints or Segment) into the selected draft. If no draft is selected, create one. A custom name is retained. This replaces the draft inputs and never executes an annotation edit.',
+        'stash.locate': 'Click this arrow to select the draft and seek to its first frame. Start and End can also locate either boundary.',
+        'filter.find': 'Find text in the displayed table columns and select the matching row. Rows searches Current frame or the open Selected ID table; IDs searches the ID summary tables. Repeated searches advance and wrap within the current view. Enter in the search box also runs Find. Existing filter restrictions remain in effect.',
+        'filter.find_none': 'No displayed row contains: {text}',
+        'filter.find_hit': 'Found row {index} of {total}. Find again for the next match.',
+        'operations.edit.quick_delete': 'Delete the current Edit ID/Range selection, using exactly the same scope, confirmation and undo behavior as Edit > Box > Delete.',
+        'operations.interpolate.clear': 'Clear both Interpolate endpoint rows, cached anchor geometry and their timeline labels. Annotation data and the common ID/Range inputs are unchanged.',
+        'operations.interpolate.goto': 'Seek to the entered frame if it is valid, and select the existing ID or manual trajectory entered on this row. Missing or invalid entries are skipped independently without a warning.',
+        'operations.swap.clear': 'Clear both Swap endpoint rows, cached endpoint identities and their timeline labels. Annotation data and the common ID/Range inputs are unchanged.',
+        'operations.swap.goto': 'Seek to the entered frame if it is valid, and select the existing numeric ID A and ID B entered on this row. Missing or invalid entries are skipped independently without a warning.',
+        'operations.interpolate.delete_interval': 'Delete annotations for the target recorded in A/B, independently of the common Edit ID, Range and All frames controls. Endpoints are kept unless Include endpoints is selected. The whole operation can be undone.',
+        'operations.interpolate.delete_target': 'Select an endpoint target, or enter a numeric ID or an existing manual trajectory name. A/B must identify a target; the common Edit ID field is not used.',
+        'operations.interpolate.delete_frames': 'Both endpoint frames must lie within the current video.',
+        'operations.interpolate.delete_endpoints': 'Also delete the A and B frames. Leave unchecked to keep both anchors and delete only the frames strictly between them.',
+        'data.display.trail_frame_ranges': 'Show trail geometry only within these decoded-picture ranges, including their endpoints. Leave blank for no range restriction. Use comma-separated frames/ranges, for example 100-300, 500-800. Applies to automatic/manual trails, pinned IDs, preview, export and trail picking. It does not delete data. Save settings to retain it.',
+        'timeline.snap_hover': 'Seek to frame {v0}',
         'boutlist.fill_copy': 'Copy fill',
         'boutlist.fill_series': 'Fill series',
         'boutlist.fill_handle': 'In Edit mode, move to the lower-right corner of the current cell and drag along its row or column. On release, choose Copy fill or Fill series. Copy fill repeats the original text. Fill series increments numeric values by 1 down or right, decrements them by 1 up or left, and preserves leading zeros and decimal places; other text is copied. The entire fill is saved together and can be undone in one step.',
@@ -554,8 +606,8 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                               'disables reading and writing this item. Save settings (All or Boutlist fields) activates and saves the mapping; '
                               'annotation database field names stay unchanged.',
  'data.display.pick_trail_check': 'Hover a trail position within the picking range to identify its ID/frame; '
-                                  'click to seek. Hold Ctrl to suspend trail hover and picking temporarily; '
-                                  'release to restore the original setting. Alt+click remains Tracking manual takeover.',
+                                  'only visible connected trail points can be clicked to seek. Hidden points provide hover feedback only. Hold Ctrl to suspend trail hover and picking temporarily; '
+                                  'picking stays suspended for 3 seconds after release, then resumes according to the original setting. Alt+click remains Tracking manual takeover.',
  'data.display.pick_progress_check': 'Hover the progress bar to mark the nearest trajectory point within the '
                                      'picking range without seeking. Prefer the active ID when frame '
                                      'distances tie.',
@@ -704,10 +756,10 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                   'next unused ID.',
  'operations.edit.split_btn': 'Change the selected ID only inside the public Range.',
  'operations.edit.find_duplicate_id_btn': 'List IDs that occur more than once in the same frame.',
- 'operations.file.file_csv_combo': 'Select a source, then Select to replace it or Close to remove its rows. '
+ 'operations.file.file_csv_select_btn': 'Select a source, then Select to replace it or Close to remove its rows. '
                                    'Annotation changes can be undone. Closing a raw cache only detaches it. '
-                                   'Disk files remain unchanged. Save As exports annotations, not raw cache '
-                                   'rows.',
+                                   'Disk files remain unchanged. Saving a result preserves available raw '
+                                   'detections as well as reviewed annotations.',
  'operations.match.widget': 'Alignment is shared by all manual tracks. Reopen every finalized track before '
                             'changing it.',
  'operations.metadata.target_only': 'Exclude working annotations before Start and after End from the output SQLite '
@@ -750,7 +802,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                  'that template. Manual marks do not add templates.',
  'operations.tracking.mark_offset': 'On a recognized/keyframe image, click the final target point relative '
                                     'to the feature. Rotate/scale transform this offset with the template. '
-                                    'Numeric offsets are in Match weights.',
+                                    'Numeric offsets are in Weights.',
  'operations.tracking.rate_label': "Measured display rate. '(limit Nx)' appears only while inference is "
                                    "waiting for the bottom speed control's frame deadline.",
  'operations.tracking.reverse': 'Track toward frame 1. Changing direction pauses Auto and keeps pending '
@@ -791,9 +843,9 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                               'attempted match.',
  'operations.tracking._tracking_delete_edit': 'Frame ranges, e.g. 100-140, 200. Both endpoints are included. '
                                               'The video timeline remains usable while this window is open.',
- 'operations.trajectory.pick_trail': 'Hover visible ID trails to show a 10 px ID-colored ring, class / ID / '
-                                     'frame label and timeline marker. Click to seek. Hold Ctrl to suspend trail hover and picking temporarily; '
-                                     'release to restore the original setting. Alt+click remains '
+ 'operations.trajectory.pick_trail': 'Hover ID trails to show a 10 px ID-colored ring, class / ID / '
+                                     'frame label and timeline marker. Only visible connected points can be clicked to seek; hidden points provide feedback only. Hold Ctrl to suspend trail hover and picking temporarily; '
+                                     'picking resumes 3 seconds after release according to the original setting. Alt+click remains '
                                      'Tracking manual takeover.',
  'operations.trajectory.pick_segment': 'Pressed Set: endpoint buttons store the current frame. Released Set: '
                                        'endpoint buttons seek to the stored frame. Right-click selects the '
@@ -847,6 +899,107 @@ def help_message(key, **values):
     """One lookup boundary for a future translated text catalogue."""
     text = TEXT[key]
     return text.format(**values) if values else text
+
+
+TEXT.update({
+    'file.raw_unavailable': 'The associated raw detections cannot be used. Locate the matching raw cache or a result containing it, save reviewed annotations without raw, or cancel. Annotation rows and edit history are kept when raw is omitted.\n\n{error}',
+    'detection.embedded_raw': 'This result already contains upstream raw detections:\n{path}\n\nUse its embedded raw detections? Choose No to select an external file. Current annotations are kept.',
+    'filter.data_field': 'Actual data column: {column}. Conditions are evaluated on each record before ID aggregation.',
+    'weights.mode': 'Fixed uses the entered proportions. Calibrated estimates one shared set when a template is added or Recalculate is pressed, then holds it fixed. Adaptive begins with the same calibration and slowly updates from reliable matches. Candidate generation and feature score formulas remain unchanged.',
+    'weights.recalculate': 'Re-estimate shared weights at the current confirmed target position using existing feature scores. Set a template or correct this frame first if its position is unknown. This pauses Auto and preserves pending annotations.',
+    'weights.background': 'Draw a background/decoy region on the canvas. Keep the target outside it and choose a region at least as large as the template. Right-click this button to return to automatic surrounding-background evidence. Coordinates follow the original video through Camera/Expanded canvas transforms.',
+    'weights.fixed': 'Fixed input weights',
+    'weights.waiting': 'Awaiting template calibration',
+    'weights.calibrated': 'Shared weights calibrated',
+    'weights.insufficient': 'Limited evidence; previous weights retained',
+    'weights.manual': 'Adaptive frozen after correction',
+    'weights.poor': 'Adaptive frozen: poor match',
+    'weights.borderline': 'Adaptive frozen: uncertain match',
+    'weights.observing': 'Adaptive: collecting reliable evidence',
+    'weights.adapted': 'Adaptive weights updated',
+    'weights.effective': 'Effective Luma, Gradient, Color, Edge, Motion weights: {values}. Explicitly zero appearance inputs remain disabled. Motion remains a weak independent prior in calibrated modes.',
+    'weights.need_template': 'Add a template before calibrating weights.',
+    'weights.need_position': 'Set a template or correct the current frame before recalibrating weights.',
+    'weights.draw_background': 'Draw a background region without the target. Esc cancels region selection.',
+    'weights.overlap': 'Background must not overlap the current target. Draw another region.',
+    'weights.background_set': 'Background region set. Recalibration uses this region when it can contain the template.',
+    'weights.background_auto': 'Automatic surrounding-background evidence selected.',
+    'weights.recalculated': 'Weight calibration completed; review the effective percentages and evidence status.',
+    'stash.open': 'Open the compact operation stash. Drafts are kept separately for each video during this program session; storing or restoring a draft does not edit annotations.',
+    'stash.store_range': 'Store the current explicit ID/Range settings. The draft does not follow later selection changes.',
+    'stash.store_endpoints': 'Store the Interpolate A/B or Swap endpoints, including available IDs and source-image geometry. Both frame numbers are required; other incomplete fields remain drafts.',
+    'stash.store_segment': 'Store the continuous segment containing the current frame for the active automatic ID or manual trajectory.',
+    'stash.start': 'Seek to the first endpoint of the selected draft without applying an edit.',
+    'stash.end': 'Seek to the last endpoint of the selected draft without applying an edit.',
+    'stash.use_range': 'Restore the stored ID and Range inputs. This releases an exact Filter edit scope; it does not execute an edit.',
+    'stash.destination': 'Choose the Edit tool that receives this draft, including Delete, Merge ID, class/position/ID changes, range selection and endpoint tools.',
+    'stash.send': 'Restore the draft in the selected Edit tool without executing its action. Review IDs, ranges and any missing geometry, then press the tool’s action button.',
+    'stash.remove': 'Remove only the selected draft from this video’s in-memory stash. Delete does the same when the list has focus; while editing text, Delete only edits that text.',
+    'stash.edit_target': 'Double-click to edit automatic IDs or manual trajectory names. Changing targets clears cached endpoint geometry and the stored All IDs state.',
+    'stash.edit_range': 'Double-click to edit frame intervals, for example 100-140, 200-220. Changing the range clears cached endpoint geometry and the stored All frames state.',
+    'stash.invalid_range': 'Enter at least one valid frame or interval within this video.',
+    'stash.sent': '{operation} parameters restored. Review the target tool and press its action button to execute.',
+    'stash.need_endpoints': 'Specify both endpoint frame numbers before storing endpoints.',
+    'stash.need_segment': 'Select an identity and seek inside one of its continuous segments.',
+    'stash.target_unavailable': 'A stored target no longer exists in this document. Specify its identity again before restoring this draft.',
+    'stash.one_target': 'Send to Trajectory requires exactly one existing automatic ID or manual trajectory name.',
+    'filter.group': 'All requires every enabled child condition on the same record. Any accepts at least one enabled child. Nested groups combine these rules.',
+    'filter.condition': 'Add a condition inside the selected group, or beside the selected condition. Every actual data column is available.',
+    'filter.add_group': 'Add an All/Any condition group. Select the group before adding its child conditions.',
+    'filter.remove': 'Remove the selected condition or group from the query draft; press Apply to change the preview.',
+    'filter.rules': 'Conditions are query drafts until Apply. Rows are tested first; ID statistics are then calculated from the matched rows. Filtering does not delete data or create GAP rows.',
+    'filter.field': 'Choose an actual data column or a derived measurement. Missing fields are reported when the query is applied.',
+    'filter.operator': 'Choose a controlled comparison. Text matching is literal and case-sensitive. Direction intervals may cross 0 degrees.',
+    'filter.value': 'Enter a comparison value. For in/not in, enter comma-separated values; quote values containing commas.',
+    'filter.value2': 'Second numeric bound for between/outside. For direction, a first bound larger than the second selects an interval crossing 0 degrees.',
+    'filter.enable': 'Preview the accepted query in Current frame, IDs and Selected ID. Column titles turn green only in tables whose contents are reduced. Disable to show all records. This does not change annotation data or the edit scope by itself.',
+    'filter.source': 'Query automatic annotation rows, imported manual points, or both. Manual identities and automatic IDs remain distinct.',
+    'filter.scope': 'All records uses the complete query source. Current frame or Selected IDs captures the frame or selection when Apply is pressed; playback does not change this scope.',
+    'filter.kept': 'Exclude analysis_keep=0 annotation rows before testing conditions. Unchecked includes them in the query and statistics.',
+    'filter.apply': 'Apply these conditions in the background. Older results are rejected after data, alignment, scale or camera changes.',
+    'filter.clear': 'Disable the query and release the frozen matched-row edit scope. Annotation data is unchanged.',
+    'filter.use': 'Freeze the exact matched automatic row UIDs and manual point identities for Delete or Change class. Common ID/Range inputs do not broaden this scope. Press again to release it.',
+    'filter.select': 'Select the whole automatic IDs and manual trajectory identities represented by the result. This releases the exact matched-row edit scope.',
+    'filter.metrics': 'Configure measurement-only smoothing, units, coordinates and interpolation inclusion. Measure complete continuous source segments before row filtering; a frame condition does not redefine segment endpoints. These options do not change trajectory coordinates.',
+    'filter.window': 'Centered moving-average window, 1–1001 frames. One uses original coordinates. Smoothing is used only for measurements and never bridges missing segments.',
+    'filter.unit': 'Use pixels or centimeters. Centimeters require a valid Scale calibration in the selected coordinate space. Speed is distance/second, acceleration distance/second squared, curvature inverse distance.',
+    'filter.coordinates': 'Source uses original image coordinates. Camera uses the existing stabilization transforms before measuring. Directions use right=0 degrees and up=90 degrees.',
+    'filter.include': 'Include interpolated observations in measurements. When excluded, they and the resulting gaps have undefined local measurements.',
+    'filter.running': 'Filter running… Waiting for the current data version.',
+    'filter.failed': 'Filter error: {error}',
+    'filter.matches': 'Matches: {rows}/{total} rows, {ids} identities. Preview only.',
+    'filter.inactive': 'Filter disabled. All records are displayed.',
+    'filter.exact_scope': 'Filtered rows: {count} frozen records. Delete / Change class use only these records; release with Use matched rows or Select IDs.',
+    'filter.normal_scope': 'Exact Filter edit scope released. Edit uses the current ID / Range settings.',
+    'filter.unsupported': 'Release Use matched rows before using other Edit tools. Delete and Change class support this exact record scope.',
+    'filter.no_targets': 'No frozen target records remain. Apply the query again or release Use matched rows.',
+    'filter.confirm': 'Filter {operation}: {rows} annotation row(s), {manual} manual point(s). Only frozen, existing record identities are affected.',
+    'filter.camera_required': 'Enable Camera motion with usable anchor observations or loaded camera transforms before measuring in stabilized coordinates.',
+    'filter.scale_space': 'Scale calibration and measurement coordinate spaces must match. Choose the matching coordinates or recalibrate Scale.',
+    'filter.invalid_window': 'Enter a whole number from 1 to 1001.',
+})
+
+FILTER_FIELD_HELP = {
+    '@record_type': 'annotation means a formal working annotation row; manual means an imported manual sampling point.',
+    '@speed': 'Local speed magnitude, in px/s or cm/s. Missing samples and duplicate times do not provide reliable velocity.',
+    '@acceleration': 'Magnitude of the velocity derivative, in px/s squared or cm/s squared; at least three reliable samples are required.',
+    '@tangential_acceleration': 'Derivative of speed: positive accelerates, negative brakes. Units are distance/s squared.',
+    '@ax': 'Horizontal acceleration, positive to the right, in distance/s squared.',
+    '@ay': 'Vertical acceleration, positive upward, in distance/s squared. Stored image Y increases downward.',
+    '@direction': 'Local velocity direction: right=0 deg, up=90 deg. Stationary direction is undefined. A between interval may cross 0 deg.',
+    '@overall_direction': 'Direction of the complete continuous segment’s net displacement. Closed or nearly stationary segments have no defined net direction.',
+    '@displacement': 'Straight-line distance between the complete continuous segment’s endpoints, in px or cm.',
+    '@path_length': 'Sum of reliable step lengths within the complete continuous segment, in px or cm. Gaps are not bridged.',
+    '@tortuosity': 'Continuous-segment path length divided by net displacement. Undefined when displacement is nearly zero.',
+    '@turning_angle': 'Absolute change of direction between incoming and outgoing steps, from 0 to 180 deg. Undefined at endpoints and stationary steps.',
+    '@curvature': 'Local planar curvature in inverse px or inverse cm. Undefined at zero speed or with fewer than three samples.',
+    '@segment_mean_speed': 'Complete continuous-segment path length divided by its duration. Frame predicates do not redefine these segment endpoints.',
+    '@frames': 'Number of distinct matched picture numbers after Rows conditions. Duplicate rows at one frame count once.',
+    '@interpolated_frames': 'Distinct matched frames with at least one explicit interpolation/curve-fill source or interpolation flag. detected=0 alone is insufficient.',
+    '@interpolation_percent': 'Interpolated distinct matched frames divided by all distinct matched frames, multiplied by 100.',
+    '@max_speed': 'Maximum finite local speed among this identity’s matched rows, after Rows conditions.',
+    '@median_speed': 'Median finite local speed among this identity’s matched rows, after Rows conditions.',
+}
 
 
 VERIFICATION_HELP = {

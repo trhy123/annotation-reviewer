@@ -94,6 +94,8 @@ class OperationsManual_EditMixin:
         if self.manual_bundle is None:
             return
         self._annotation_revision += 1
+        if hasattr(self,'filter_controller'):
+            self.filter_controller.invalidate()
         self.manual_bundle.tracks = [track.reset_index(drop=True) for track in self.manual_bundle.tracks if not track.empty]
         self.manual_bundle.raw_df = pd.concat(self.manual_bundle.tracks, ignore_index=True) if self.manual_bundle.tracks else pd.DataFrame()
         self.manual_points_by_frame = manual_points_by_frame(self.manual_bundle.tracks, self.current_manual_alignment())
@@ -142,7 +144,7 @@ class OperationsManual_EditMixin:
         self.refresh_display()
         self.statusBar().showMessage(message)
 
-    def apply_manual_delete(self, ranges: list[tuple[int, int]]) -> int:
+    def apply_manual_delete(self, ranges: list[tuple[int, int]], *, names: set[str] | None = None) -> int:
         if self.manual_bundle is None:
             return 0
         changed = 0
@@ -151,7 +153,14 @@ class OperationsManual_EditMixin:
         affected_names: set[str] = set()
         affected_frames: set[int] = set()
         for track in self.manual_bundle.tracks:
-            mask = self.manual_track_edit_mask(track, ranges)
+            if names is None:
+                mask = self.manual_track_edit_mask(track, ranges)
+            else:
+                frames = self.manual_aligned_frames_for_track(track)
+                mask = pd.Series(False, index=track.index)
+                for start, end in ranges:
+                    mask |= frames.between(min(start, end), max(start, end))
+                mask &= track['manual_track_name'].astype(str).isin(names)
             if mask.any() and not snapshot_taken:
                 self.push_manual_undo()
                 snapshot_taken = True

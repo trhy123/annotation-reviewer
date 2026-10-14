@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication
 from ui.help_text import set_help
 from ui.widgets import QComboBox
 from ui.window import MainWindow
+from app.config import DEFAULT_COMMAND_PANEL_HEIGHT
 
 
 class SettingsRoundtripTests(unittest.TestCase):
@@ -46,7 +47,7 @@ class SettingsRoundtripTests(unittest.TestCase):
             self.assertEqual(combo.toolTip(), value)
             self.assertEqual(changes, [])
             if not editable:
-                self.assertEqual(combo.itemData(1, Qt.ItemDataRole.ToolTipRole), 'Playback speed multiplier.')
+                self.assertIsNone(combo.itemData(1, Qt.ItemDataRole.ToolTipRole))
 
     def test_missing_settings_start_at_one_and_existing_values_are_not_overwritten(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -93,6 +94,41 @@ class SettingsRoundtripTests(unittest.TestCase):
         for platform in ('windows', 'macos', 'linux'):
             settings = QSettings(str(root/f'settings.{platform}.ini'), QSettings.Format.IniFormat)
             self.assertEqual(str(settings.value('playback/default_speed')), '1')
+            self.assertEqual(int(settings.value('ui/command_panel_height')), DEFAULT_COMMAND_PANEL_HEIGHT)
+            self.assertFalse(settings.contains('ui/command_panel_max_height'))
+
+    def test_command_panel_has_one_fixed_height_setting_and_preserves_it_on_save(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'settings.ini'
+            settings = QSettings(str(path),QSettings.Format.IniFormat)
+            settings.setValue('ui/command_panel_max_height','999')
+            settings.setValue('ui/command_panel_height','340')
+            settings.sync()
+            with self.window(path) as window:
+                self.assertEqual(window.command_mode_tabs.minimumHeight(),340)
+                self.assertEqual(window.command_mode_tabs.maximumHeight(),340)
+                window.save_display_settings()
+            settings.sync()
+            self.assertFalse(settings.contains('ui/command_panel_max_height'))
+            self.assertEqual(int(settings.value('ui/command_panel_height')),340)
+            with self.window(path) as window:
+                self.assertEqual(window.command_mode_tabs.minimumHeight(),340)
+                self.assertEqual(window.command_mode_tabs.maximumHeight(),340)
+
+    def test_command_panel_missing_or_invalid_height_falls_back_to_250(self):
+        self.assertEqual(DEFAULT_COMMAND_PANEL_HEIGHT,250)
+        for value in (None, '', 'bad', 'NaN', 'inf', '250.5', '0', '-1', '99999999999999999999'):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder)/'settings.ini'
+                if value is not None:
+                    settings = QSettings(str(path),QSettings.Format.IniFormat)
+                    settings.setValue('ui/command_panel_height',value)
+                    settings.sync()
+                with self.window(path) as window:
+                    tabs = window.command_mode_tabs
+                    window.show()
+                    self.app.processEvents()
+                    self.assertEqual((tabs.height(),tabs.minimumHeight(),tabs.maximumHeight()),(250,250,250))
 
 
 if __name__ == '__main__':

@@ -1,6 +1,6 @@
 from __future__ import annotations
 from ui.file_picker import get_open_file_name
-from ui.help_text import help_message, set_help
+from ui.help_text import help_message, set_help, input_value_tip
 from app.constants import application_title
 from PySide6.QtCore import QThread
 from PySide6.QtCore import QTimer
@@ -80,6 +80,8 @@ class OperationsFileMixin:
             btn.clicked.connect(callback)
             layout.addWidget(QLabel(label), row, 0)
             if label == "Detection:":
+                self.file_csv_select_btn = btn
+                set_help(btn, help_message('operations.file.file_csv_select_btn'))
                 self.file_csv_combo = QComboBox()
                 self.file_csv_combo.setMinimumWidth(0)
                 self.file_csv_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -266,7 +268,7 @@ class OperationsFileMixin:
         self.file_csv_stack.setCurrentIndex(1 if len(sources) > 1 else 0)
         if len(sources) == 1:
             self.file_csv_edit.setText((sources[0][0] or "Unsaved annotations") + (" (Raw cache, read-only)" if sources[0][1] is None else " (Modified session)" if self.session.dirty else ""))
-        set_help(self.file_csv_combo, help_message('operations.file.file_csv_combo'))
+        input_value_tip(self.file_csv_combo)
         self.file_manual_edit.setText(manual_text)
         self.file_demo_edit.setText(demo_text)
         self.file_video_info_label.setText(self.file_video_info_text())
@@ -1171,8 +1173,10 @@ class OperationsFileMixin:
         self.update_match_binding_action_state()
         self.update_file_panel()
 
-    def prepare_for_annotation_edit(self) -> bool:
+    def prepare_for_annotation_edit(self, *, exact_filter: bool = False) -> bool:
         """Final rows are formal annotations and use the normal Edit pipeline."""
+        if not exact_filter and getattr(self,'filter_edit_rows',None) is not None and self.filter_edit_guard():
+            return False
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
             self.statusBar().showMessage('Lab preview is read-only. Disable lab or Load result to review.', 4000)
@@ -1203,6 +1207,8 @@ class OperationsFileMixin:
         return Path(choice) if ok and choice else None
 
     def clear_file_visual_state(self):
+        if hasattr(self,'filter_controller'):
+            self.filter_controller.reset_document()
         self.axis_origin_x_px = self.axis_origin_y_px = None
         self.setting_axis_origin = False
         self.anchor_a = self.anchor_b = None
@@ -1612,6 +1618,48 @@ class OperationsFileMixin:
     def save_current_annotations(self) -> None:
         OperationsFileMixin._save_annotations(self, save_as=False)
 
+    def prepare_save_raw_source(self, output_path):
+        from core.annotation_store import resolve_raw_source, check_raw_identity
+        from detection.raw_detection_cache import read_metadata
+        values = self.session.metadata
+        raw_path = values.get('raw_cache')
+        detection = getattr(self, 'detection_ui', None)
+        if (not raw_path and values.get('raw_storage') != 'omitted' and detection and
+                detection.raw_cache and self.session.video_path and
+                detection.raw_video == Path(self.session.video_path).resolve()):
+            raw_path = detection.raw_cache
+        try:
+            raw_path = resolve_raw_source(raw_path, self.session.csv_path or output_path,
+                                         project=self.session.last_saved_path or self.session.csv_path,
+                                         expected=values.get('raw_metadata'))
+            if raw_path:
+                return dict(raw_cache=str(raw_path), raw_metadata=read_metadata(raw_path), raw_storage='embedded')
+            return {}
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            problem = str(exc)
+        while True:
+            dialog = QMessageBox(QMessageBox.Icon.Warning, "Raw detections unavailable",
+                                 help_message('file.raw_unavailable', error=problem),
+                                 QMessageBox.StandardButton.Cancel, self)
+            locate = dialog.addButton("Locate raw...", QMessageBox.ButtonRole.ActionRole)
+            omit = dialog.addButton("Save without raw", QMessageBox.ButtonRole.AcceptRole)
+            dialog.setDefaultButton(locate)
+            dialog.exec()
+            if dialog.clickedButton() == omit:
+                return dict(raw_cache=None, raw_metadata=None, raw_source_id=None, raw_storage='omitted')
+            if dialog.clickedButton() != locate:
+                return None
+            path, _ = get_open_file_name(self, "Locate raw detections", str(raw_path or output_path),
+                                        "Raw detection cache or result (*.sqlite *.sqlite3 *.db)")
+            if not path:
+                return None
+            try:
+                raw_metadata = read_metadata(path)
+                check_raw_identity(raw_metadata, values.get('raw_metadata'))
+                return dict(raw_cache=str(Path(path).resolve()), raw_metadata=raw_metadata, raw_storage='embedded')
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                problem = str(exc)
+
     def _save_annotations(self, *, save_as: bool) -> None:
         if self.defer_until_picture_index("save_edited_csv" if save_as else "save_current_annotations"):
             return
@@ -1679,6 +1727,9 @@ class OperationsFileMixin:
         if target_only and any(path and Path(out_path).resolve() == Path(path).resolve() for path in protected_paths):
             QMessageBox.warning(self, "Separate segment output", "Choose a separate result database for a segment export. The loaded database contains the full review.")
             return
+        raw_choice = {} if csv_export else self.prepare_save_raw_source(out_path)
+        if raw_choice is None:
+            return
         self.remember_dir("paths/last_save_dir", out_path)
         # A recovery snapshot serializes the same large dataframe.  Do not let
         # its debounce timeout compete with the explicit CSV save.
@@ -1718,9 +1769,7 @@ class OperationsFileMixin:
                     ('manual_binding_manual_only_ranges', self.manual_binding_model.manual_only_frames),
                 )
             }
-            detection = getattr(self, 'detection_ui', None)
-            if not session_snapshot.metadata.get('raw_cache') and detection and detection.raw_cache and self.session.video_path and detection.raw_video == Path(self.session.video_path).resolve():
-                session_snapshot.metadata['raw_cache'] = str(detection.raw_cache)
+            session_snapshot.metadata.update(raw_choice)
             save_revision = int(self._annotation_revision)
         except Exception as exc:
             self.end_loading()
@@ -1864,6 +1913,9 @@ class OperationsFileMixin:
             if not target_only and not csv_export and self.session is saving_session and getattr(self.session, '_document_generation', 0) == saving_document:
                 self.last_annotation_save_path = Path(result[0])
                 saving_session.mark_saved(save_token, session_snapshot.saved_store_revision, Path(result[0]))
+                saving_session.metadata.update(raw_choice)
+                if raw_choice.get('raw_cache'):
+                    saving_session.metadata.update(raw_cache=str(Path(result[0]).resolve()), raw_storage='embedded')
                 if int(self._annotation_revision) != int(save_revision):
                     if not saving_session.dirty:
                         saving_session.invalidate_incremental_save()

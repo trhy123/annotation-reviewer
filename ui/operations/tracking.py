@@ -22,16 +22,19 @@ from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QTabWidget
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QScrollArea, QFrame
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import parse_frame_ranges
 from core.reviewer_core import safe_float
 from typing import Any
 import cv2
 import math
+import json
 from app.config import DEFAULT_MODEL_PATH, resolve_config_path
 from ui.timeline import TrajectoryTimelineMarker
 from ui.tracking_widgets import TemplatePreview, TrackingActionBar
 from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit
+from tracking.tracking_models import centered_box
 
 
 class OperationsTrackingMixin:
@@ -198,6 +201,36 @@ class OperationsTrackingMixin:
             setattr(panel, name+"_weight", edit)
             wg.addWidget(QLabel(label), index//4, (index%4)*2, alignment=Qt.AlignRight)
             wg.addWidget(edit, index//4, (index%4)*2+1)
+        panel.weight_mode = QComboBox()
+        panel.weight_mode.addItems(['Fixed','Calibrated','Adaptive'])
+        mode = str(self.settings.value('tracking/weight_mode','Calibrated'))
+        panel.weight_mode.setCurrentText(mode if mode in ('Fixed','Calibrated','Adaptive') else 'Calibrated')
+        panel.recalculate_weights = QPushButton('Recalculate')
+        panel.background = QPushButton('Background')
+        panel.background.setCheckable(True)
+        panel.background.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        panel.weight_status = QLabel('')
+        panel.weight_status.setMinimumWidth(0)
+        panel.weight_status.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        label = QLabel('Allocation:')
+        set_help(label,help_message('weights.mode'))
+        set_help(panel.weight_mode,help_message('weights.mode'))
+        set_help(panel.recalculate_weights,help_message('weights.recalculate'))
+        set_help(panel.background,help_message('weights.background'))
+        wg.addWidget(label, 1, 2, alignment=Qt.AlignRight)
+        wg.addWidget(panel.weight_mode, 1, 3, 1, 2)
+        wg.addWidget(panel.recalculate_weights, 1, 5)
+        wg.addWidget(panel.background, 1, 6, 1, 2)
+        wg.addWidget(panel.weight_status, 3, 4, 1, 4)
+        try:
+            priors = json.loads(str(self.settings.value('tracking/fixed_weights','[35,30,15,15,5]')))
+            if len(priors) != 5 or not all(math.isfinite(float(value)) and 0 <= float(value) <= 100 for value in priors):
+                raise ValueError
+        except (ValueError,TypeError):
+            priors = [35,30,15,15,5]
+        panel.fixed_weights = tuple(float(value)/100 for value in priors)
+        for edit,value in zip(panel.weights,priors):
+            edit.setValue(value)
         panel.rotation_search, panel.scale_search = QCheckBox("Rotate ±°:"), QCheckBox("Scale ±%:")
         panel.rotation_range, panel.scale_range = SimpleFloatEdit(), SimpleFloatEdit()
         panel.rotation_range.setRange(0, 180)
@@ -228,7 +261,55 @@ class OperationsTrackingMixin:
         wg.addWidget(panel.match_workers, 3, 3)
         panel.prefetch.toggled.connect(lambda value:self.settings.setValue('tracking/prefetch',int(value)))
         panel.match_workers.valueChanged.connect(lambda value:self.settings.setValue('tracking/match_workers',int(value)))
-        panel.subtabs.addTab(weights, "Match weights")
+        panel.subtabs.addTab(weights, "Weights")
+        panel.advanced_page = QScrollArea()
+        panel.advanced_page.setWidgetResizable(True)
+        panel.advanced_page.setFrameShape(QFrame.Shape.NoFrame)
+        panel.advanced_page.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        advanced = QWidget()
+        advanced_grid = QGridLayout(advanced)
+        advanced_grid.setContentsMargins(3,2,3,2)
+        advanced_grid.setSpacing(3)
+        advanced_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
+        panel.candidate_strategy,panel.color_method = QComboBox(),QComboBox()
+        for combo,name,choices in ((panel.candidate_strategy,'candidate_strategy',['Combined','Multi-channel']),
+                                   (panel.color_method,'color_method',['Mean','HSV histogram'])):
+            combo.addItems(choices)
+            value = str(self.settings.value('tracking/'+name,choices[0]))
+            combo.setCurrentText(value if value in choices else choices[0])
+            set_help(combo,help_message('tracking.advanced.'+name))
+        panel.candidate_budget,panel.update_streak = SimpleIntEdit(),SimpleIntEdit()
+        panel.update_score,panel.update_margin = SimpleFloatEdit(),SimpleFloatEdit()
+        for control,name,default,minimum,maximum in (
+                (panel.candidate_budget,'candidate_budget',12,1,128),(panel.update_streak,'update_streak',3,1,100),
+                (panel.update_score,'update_score',85,0,100),(panel.update_margin,'update_margin',10,0,100)):
+            control.setRange(minimum,maximum)
+            control.setValue(safe_float(self.settings.value('tracking/'+name,default),default))
+            set_help(control,help_message('tracking.advanced.'+name))
+        panel.guard_update = QCheckBox('Guard template updates')
+        panel.guard_update.setChecked(str(self.settings.value('tracking/guard_update','0')).lower() in ('1','true','yes'))
+        set_help(panel.guard_update,help_message('tracking.advanced.guard_update'))
+        panel.update_labels = []
+        for text,key,row,column,label_span,control,span in (
+                ('Candidates:','candidate_strategy',0,0,1,panel.candidate_strategy,2),
+                ('Budget:','candidate_budget',0,3,1,panel.candidate_budget,1),
+                ('Color:','color_method',0,5,1,panel.color_method,2),
+                ('Score ≥%:','update_score',2,0,1,panel.update_score,1),
+                ('Margin ≥%:','update_margin',2,2,1,panel.update_margin,1),
+                ('Reliable matches:','update_streak',2,4,2,panel.update_streak,2)):
+            label = QLabel(text)
+            set_help(label,help_message('tracking.advanced.'+key))
+            advanced_grid.addWidget(label,row,column,1,label_span,alignment=Qt.AlignmentFlag.AlignRight)
+            advanced_grid.addWidget(control,row,column+label_span,1,span)
+            if key.startswith('update_'):
+                panel.update_labels.append(label)
+        advanced_grid.addWidget(panel.guard_update,1,0,1,4)
+        panel.update_state = QLabel('')
+        panel.update_state.setMinimumWidth(0)
+        panel.update_state.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+        advanced_grid.addWidget(panel.update_state,1,4,1,4)
+        panel.advanced_page.setWidget(advanced)
+        panel.subtabs.addTab(panel.advanced_page,'Advanced')
         for edit, value in ((panel.threshold, 72), (panel.margin, 6), (panel.evolution, 5), (panel.tether, 10)):
             edit.setRange(0, 100)
             edit.setValue(value)
@@ -269,6 +350,18 @@ class OperationsTrackingMixin:
         panel.remove_template.clicked.connect(self.remove_tracking_templates)
         panel.only_templates.clicked.connect(lambda: self.enable_tracking_templates(selected_only=True))
         panel.enable_templates.clicked.connect(lambda: self.enable_tracking_templates(selected_only=False))
+        panel.weight_mode.currentTextChanged.connect(self.tracking_weight_mode_changed)
+        panel.recalculate_weights.clicked.connect(self.recalculate_tracking_weights)
+        panel.background.toggled.connect(self.tracking_background_toggled)
+        panel.background.customContextMenuRequested.connect(self.clear_tracking_background)
+        for edit in panel.weights:
+            edit.valueChanged.connect(self.tracking_fixed_weights_changed)
+        for control in (panel.candidate_strategy,panel.color_method):
+            control.currentTextChanged.connect(lambda _value:self.tracking_advanced_changed(features=True))
+        panel.candidate_budget.valueChanged.connect(lambda _value:self.tracking_advanced_changed(features=True))
+        panel.guard_update.toggled.connect(lambda _value:self.tracking_advanced_changed())
+        for control in (panel.update_score,panel.update_margin,panel.update_streak):
+            control.valueChanged.connect(lambda _value:self.tracking_advanced_changed())
         panel.pick_trail.toggled.connect(lambda: self.tracking_input.set_hover(None))
         tp = self.trajectory_panel
         tp.tool.currentIndexChanged.connect(self.trajectory_tool_changed)
@@ -337,6 +430,139 @@ class OperationsTrackingMixin:
         self._tracking_overlay_refresh.timeout.connect(lambda: self.show_frame(self.current_frame, update_panels=False) if self.canvas._image is not None else self.canvas.update())
         self.update_tracking_controls()
 
+    def tracking_weight_mode_changed(self, mode):
+        ctrl,panel = self.tracking_controller,self.tracking_controller.panel
+        ctrl.pause()
+        self.settings.setValue('tracking/weight_mode',mode)
+        if ctrl.engine:
+            ctrl.engine.settings = ctrl.settings()
+            ctrl.engine.rebuild_weights()
+        if mode == 'Fixed':
+            for edit,value in zip(panel.weights,panel.fixed_weights):
+                edit.blockSignals(True)
+                edit.setValue(value*100)
+                edit.blockSignals(False)
+        self.show_tracking_weights()
+        if mode != 'Fixed' and ctrl.engine and ctrl.engine.predictor.frame == self.current_frame:
+            self.recalculate_tracking_weights()
+
+    def tracking_advanced_changed(self, *, features=False):
+        ctrl,panel = self.tracking_controller,self.tracking_controller.panel
+        for name in ('candidate_strategy','color_method','candidate_budget','guard_update',
+                     'update_score','update_margin','update_streak'):
+            control = getattr(panel,name)
+            value = control.currentText() if isinstance(control,QComboBox) else int(control.isChecked()) if isinstance(control,QCheckBox) else control.value()
+            self.settings.setValue('tracking/'+name,value)
+        ctrl.pause()
+        if ctrl.engine is not None:
+            ctrl.engine.settings = ctrl.settings()
+            ctrl.engine.update_trusted = 0
+            ctrl.engine.template_update_reason = 'waiting'
+            if features:
+                ctrl.engine.rebuild_weights()
+            if features and panel.weight_mode.currentText() != 'Fixed' and ctrl.engine.predictor.frame == self.current_frame:
+                self.recalculate_tracking_weights()
+        self.update_tracking_controls()
+
+    def tracking_fixed_weights_changed(self, _value):
+        ctrl,panel = self.tracking_controller,self.tracking_controller.panel
+        if panel.weight_mode.currentText() != 'Fixed':
+            return
+        panel.fixed_weights = tuple(edit.value()/100 for edit in panel.weights)
+        self.settings.setValue('tracking/fixed_weights',json.dumps([value*100 for value in panel.fixed_weights]))
+        ctrl.pause()
+        if ctrl.engine:
+            ctrl.engine.settings = ctrl.settings()
+            ctrl.engine.rebuild_weights()
+        self.show_tracking_weights()
+
+    def show_tracking_weights(self):
+        ctrl,panel = self.tracking_controller,self.tracking_controller.panel
+        fixed = panel.weight_mode.currentText() == 'Fixed'
+        state = ctrl.engine.weight_state if ctrl.engine else None
+        values = (panel.fixed_weights if fixed else state.effective if state else
+                  tuple(value/max(sum(panel.fixed_weights),1e-9) for value in panel.fixed_weights))
+        for edit,value in zip(panel.weights,values):
+            edit.setReadOnly(not fixed)
+            if not fixed and abs(edit.value()-value*100) >= .005:
+                edit.blockSignals(True)
+                edit.setValue(value*100)
+                edit.blockSignals(False)
+        reason = 'fixed' if fixed else state.reason if state else 'waiting'
+        text = help_message('weights.'+reason)
+        if panel.weight_status.text() != text:
+            panel.weight_status.setText(text)
+        tip = text+'\n'+help_message('weights.effective',values=', '.join(f'{value*100:.1f}%' for value in values))
+        if panel.weight_status.toolTip() != tip:
+            panel.weight_status.setToolTip(tip)
+        panel.recalculate_weights.setEnabled(not fixed and ctrl.engine is not None and not ctrl.busy)
+
+    def recalculate_tracking_weights(self):
+        ctrl = self.tracking_controller
+        if ctrl.engine is None:
+            ctrl.status(help_message('weights.need_template'))
+            return
+        ctrl.pause()
+        if ctrl.engine.predictor.frame != self.current_frame:
+            ctrl.status(help_message('weights.need_position'))
+            return
+        ctrl.request('weights',self.current_frame)
+
+    def tracking_background_toggled(self, checked):
+        ctrl = self.tracking_controller
+        if checked:
+            if self.canvas._image is None:
+                ctrl.panel.background.setChecked(False)
+                return
+            ctrl.pause()
+            ctrl.armed = ctrl.manual_active = False
+            self.set_change_edit_active(False)
+            self.add_draw_check.setChecked(False)
+            self.exit_box_range_select()
+            self.reset_tracking_canvas_tools(keep_background=True)
+            self.clear_pending_draw()
+            self.pending_draw_context = 'tracking_background'
+            self.canvas.set_draw_mode(True)
+            self.canvas.setCursor(Qt.CursorShape.CrossCursor)
+            ctrl.status(help_message('weights.draw_background'))
+        elif self.pending_draw_context == 'tracking_background':
+            self.clear_pending_draw()
+            self.canvas.set_draw_mode(False)
+            self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
+        self.canvas.update()
+
+    def set_tracking_background(self, box):
+        ctrl = self.tracking_controller
+        box = centered_box(box['x'],box['y'],box['w'],box['h'],self.session.width,self.session.height)
+        if ctrl.template_box and ctrl.engine and ctrl.engine.predictor.frame == self.current_frame:
+            target = ctrl.template_box
+            if (abs(target['x']-box['x']) < (target['w']+box['w'])/2 and
+                    abs(target['y']-box['y']) < (target['h']+box['h'])/2):
+                ctrl.status(help_message('weights.overlap'))
+                return
+        ctrl.background_box = box
+        if ctrl.engine:
+            for sample in ctrl.engine.templates:
+                sample.pop('weight_contrast',None)
+        ctrl.panel.background.setChecked(False)
+        if ctrl.engine:
+            self.recalculate_tracking_weights()
+        ctrl.status(help_message('weights.background_set'))
+        self.canvas.update()
+
+    def clear_tracking_background(self, _position=None):
+        ctrl = self.tracking_controller
+        ctrl.pause()
+        ctrl.background_box = None
+        if ctrl.engine:
+            for sample in ctrl.engine.templates:
+                sample.pop('weight_contrast',None)
+        ctrl.panel.background.setChecked(False)
+        if ctrl.engine:
+            self.recalculate_tracking_weights()
+        ctrl.status(help_message('weights.background_auto'))
+        self.canvas.update()
+
     def select_tracking_template(self):
         ctrl = self.tracking_controller
         if ctrl.curve_preview is not None:
@@ -397,6 +623,7 @@ class OperationsTrackingMixin:
         index, enabled = item.data(Qt.ItemDataRole.UserRole), item.checkState() == Qt.CheckState.Checked
         ctrl.pause()
         ctrl.engine.templates[index]['enabled'] = enabled
+        ctrl.engine.rebuild_weights()
         self.update_tracking_controls()
 
     def enable_tracking_templates(self, selected_only=False):
@@ -407,6 +634,7 @@ class OperationsTrackingMixin:
         ctrl.pause()
         for index, sample in enumerate(ctrl.engine.templates):
             sample['enabled'] = not selected_only or index in selected
+        ctrl.engine.rebuild_weights()
         self.update_tracking_controls()
 
     def remove_tracking_templates(self):
@@ -428,6 +656,7 @@ class OperationsTrackingMixin:
             ctrl.engine.active_template = next((i for i, sample in enumerate(ctrl.engine.templates) if sample is active), min(ctrl.engine.active_template, len(ctrl.engine.templates)-1))
             ctrl.engine.correct_position(marked['x'], marked['y'], ctrl.engine.predictor.frame)
             ctrl.template_box = dict(ctrl.engine.box)
+            ctrl.engine.rebuild_weights()
         ctrl.status('Selected templates removed; annotation points retained.')
 
     def show_tracking_match(self, match):
@@ -486,17 +715,30 @@ class OperationsTrackingMixin:
         panel = self.tracking_controller.panel
         return TrackingSettings(search_mode=panel.search_mode.currentText(), threshold=panel.threshold.value()/100,
             margin=panel.margin.value()/100, evolution=panel.evolution.value()/100, tether=panel.tether.value()/100,
-            stop=panel.stop_mode.currentText(), weights=tuple(edit.value()/100 for edit in panel.weights),
+            stop=panel.stop_mode.currentText(), weights=panel.fixed_weights,
+            weight_mode=panel.weight_mode.currentText(),
+            background_box=tuple(self.tracking_controller.background_box[key] for key in ('x','y','w','h')) if self.tracking_controller.background_box else None,
             rotation_range=panel.rotation_range.value() if panel.rotation_search.isChecked() else 0.,
             scale_range=panel.scale_range.value()/100 if panel.scale_search.isChecked() else 0.,
             mark_offset=(panel.offset_x.value(), panel.offset_y.value()),
-            prefetch=panel.prefetch.isChecked(),match_workers=panel.match_workers.value())
+            prefetch=panel.prefetch.isChecked(),match_workers=panel.match_workers.value(),
+            candidate_strategy=panel.candidate_strategy.currentText(),candidate_budget=panel.candidate_budget.value(),
+            color_method=panel.color_method.currentText(),guard_update=panel.guard_update.isChecked(),
+            update_score=panel.update_score.value()/100,update_margin=panel.update_margin.value()/100,
+            update_streak=panel.update_streak.value())
 
     def update_tracking_controls(self) -> None:
         if not hasattr(self, "tracking_controller"):
             return
         ctrl = self.tracking_controller
         panel = ctrl.panel
+        self.show_tracking_weights()
+        for control in (*panel.update_labels,panel.update_score,panel.update_margin,panel.update_streak):
+            control.setEnabled(panel.guard_update.isChecked())
+        reason = getattr(ctrl.engine,'template_update_reason','waiting') if ctrl.engine else 'waiting'
+        text = help_message('tracking.update.'+reason)
+        panel.update_state.setText(text)
+        panel.update_state.setToolTip(text+'\n'+help_message('tracking.advanced.guard_update'))
         if ctrl.buffer is None and hasattr(self,'_tracking_delete_dialog') and self._tracking_delete_dialog.isVisible():
             self._tracking_delete_dialog.reject()
         panel.keyframe.setChecked(ctrl.armed)
@@ -607,10 +849,12 @@ class OperationsTrackingMixin:
         self.tracking_input.cancel_drag()
         self.canvas.update()
 
-    def reset_tracking_canvas_tools(self):
+    def reset_tracking_canvas_tools(self, *, keep_background=False):
         panel = self.tracking_controller.panel
         for widget in (panel.mark_offset, panel.edit_template, panel.edit_search):
             widget.setChecked(False)
+        if not keep_background:
+            panel.background.setChecked(False)
 
     def tracking_point_tool_changed(self, selected, checked):
         if checked:
@@ -672,6 +916,9 @@ class OperationsTrackingMixin:
             if row and math.isfinite(safe_float(row.get("x"))) and math.isfinite(safe_float(row.get("y"))):
                 points.append((f, float(row["x"]), float(row["y"])))
         groups, smoothed, _frames = self.smoothed_trail_group_cache(points)
+        ranges = self.trail_allowed_frame_ranges('before') or None
+        groups = [part for group in groups for part in self.trail_group_slices_for_ranges(group, ranges)]
+        smoothed = [part for group in smoothed for part in self.trail_group_slices_for_ranges(group, ranges)]
         style = self.before_style_edit.currentText() if isinstance(self.before_style_edit, QComboBox) else self.before_style_edit.text()
         if simple:
             color = self.color_tuple(self.before_start_color) if self.before_apply_color_all_check.isChecked() else self.id_rgb(buffer.track_id)
@@ -757,5 +1004,17 @@ class OperationsTrackingMixin:
             if ctrl.curve_preview is not None or self.active_track_id is not None:
                 bounds = self.trajectory_range()
                 bands=[([bounds],(70,140,255),10)] if bounds else []
+        elif (self.command_mode_tabs.currentWidget() is self.edit_tab_widget
+              and (self.edit_tabs.tabText(self.edit_tabs.currentIndex()) == 'Box'
+                   or self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked())):
+            steps = getattr(self, '_continuous_steps', [])
+            continuous = self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked()
+            added = ({frame for step in steps for frame in step.get('added_frames', [])} if continuous else
+                     getattr(self, '_change_added_frames', set()) if
+                     getattr(self, '_change_added_revision', None) == self._annotation_revision else set())
+            bands = [(contiguous_ranges(added), (40,210,80), 10)] if added else []
+        self.refresh_operation_stash_video()
+        if getattr(self,'_stash_preview_ranges',[]):
+            bands.append((list(self._stash_preview_ranges),(165,85,210),20))
         self.slider.set_extra_bands(bands)
         marker.raise_();marker.update();self.slider.update()

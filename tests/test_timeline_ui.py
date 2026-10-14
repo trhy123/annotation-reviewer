@@ -61,6 +61,18 @@ class TimelineGuiTests(unittest.TestCase):
         self.assertEqual(w.tracking_controller.buffer.undo(), 41)
         self.assertEqual(w.tracking_controller.buffer.rows[41]['x'], 10)
 
+    def test_endpoint_drafts_follow_the_verified_picture_index(self):
+        w = self.window
+        for fields in (w.anchor_field_edits['a'], w.swap_field_edits['begin']):
+            fields['frame'].setText('60')
+        w.anchor_a = {'frame':60, 'track_id':1}
+        w.swap_a = {'frame':60, 'id_a':1, 'id_b':2}
+        w.reconcile_picture_timeline(self.book, self.index)
+        self.assertEqual(w.anchor_field_edits['a']['frame'].text(), '41')
+        self.assertEqual(w.swap_field_edits['begin']['frame'].text(), '41')
+        self.assertEqual(w.anchor_a['frame'], 41)
+        self.assertEqual(w.swap_a['frame'], 41)
+
     def test_unresolved_staged_state_does_not_partially_publish_history(self):
         from media.video_timeline import UnresolvedPicture
         w = self.window

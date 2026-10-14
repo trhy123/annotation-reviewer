@@ -1046,6 +1046,14 @@ def _append_dynamic_trails_from_segment_table(
     if left >= right:
         return
     idxs = np.arange(left, right, dtype=np.intp)
+    ranges = mode_options.get('frame_ranges', ())
+    if ranges:
+        visible = np.zeros(len(idxs), dtype=bool)
+        for a,b in ranges:
+            visible |= (np.minimum(f1[idxs], f2[idxs]) >= a) & (np.maximum(f1[idxs], f2[idxs]) <= b)
+        idxs = idxs[visible]
+        if not len(idxs):
+            return
     selected_near = seg_near[idxs]
     ratios = np.clip(
         (current - selected_near) / denom if mode == "before" else (selected_near - current) / denom,
@@ -1168,6 +1176,13 @@ def prepare_configured_trail_options(df: pd.DataFrame, options: dict[str, Any] |
     return prepared
 
 
+def _filter_trail_groups(groups, ranges):
+    if not ranges:
+        return groups
+    return [[point for point in group if a <= float(point[0]) <= b]
+            for group in groups for a,b in ranges]
+
+
 def prepare_simple_trail_overlays(options: dict[str, Any] | None, width: int, height: int) -> dict[str, Any] | None:
     if not options:
         return options
@@ -1207,6 +1222,7 @@ def prepare_simple_trail_overlays(options: dict[str, Any] | None, width: int, he
             if not source_groups:
                 continue
             color = _configured_trail_rgb(tid, 0.0, total_ids, mode_options, id_colors)
+            source_groups = _filter_trail_groups(source_groups, mode_options.get('frame_ranges', ()))
             for source_points in source_groups:
                 if len(source_points) < 2:
                     continue
@@ -1222,6 +1238,7 @@ def prepare_simple_trail_overlays(options: dict[str, Any] | None, width: int, he
                 )
         for name in sorted(manual_names):
             source_groups = cache.get("manual_smoothed_points", {}).get(str(name), [])
+            source_groups = _filter_trail_groups(source_groups, mode_options.get('frame_ranges', ()))
             if not source_groups:
                 continue
             if bool(mode_options.get("uniform_colors", False)):

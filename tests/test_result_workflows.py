@@ -64,7 +64,7 @@ class ResultWorkflowTests(unittest.TestCase):
             defer_until_picture_index=lambda name: False, finish_tracking=lambda: True,
             show_review_verification_dialog=lambda: True,
             settings=SimpleNamespace(value=lambda key, default=None: 'true' if key=='save_csv/target_only' else default),
-            clean_detection_save_stem=lambda: 'source')
+            clean_detection_save_stem=lambda: 'source', prepare_save_raw_source=lambda path: {})
         class SaveReached(Exception): pass
         def reached(*args): raise SaveReached()
         fake.remember_dir = reached

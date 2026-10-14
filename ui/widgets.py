@@ -46,6 +46,8 @@ class QLineEdit(_QtQLineEdit):
 class QComboBox(_QtQComboBox):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        from ui.help_text import combo_content_tips
+        combo_content_tips(self)
         self.currentTextChanged.connect(self._sync_content_tooltip)
         self._sync_content_tooltip(self.currentText())
 

@@ -31,6 +31,7 @@ class TrackingController(QObject):
         self.generation = 0
         self.engine_token = ""
         self.engine = None
+        self.background_box = None
         self.template_ready = False
         self.armed = self.running = self.held = self.busy = False
         self.cursor = None
@@ -437,7 +438,8 @@ class TrackingController(QObject):
         self.buffer.touch(result["frame"])
         self.buffer.amend(result["frame"])
         if self.engine and self.engine.predictor.frame == result["frame"]:
-            self.engine.correct_position(row["x"], row["y"], result["frame"])
+            self.engine.correct_position(row["x"], row["y"], result["frame"],
+                human=row.get('position_source') in {'manual_point','manual_box'})
             self.fixed_search_center = (self.engine.box["x"], self.engine.box["y"])
             self.template_box = dict(self.engine.box)
         self.window.schedule_recovery_snapshot("tracking-refined")
@@ -478,6 +480,11 @@ class TrackingController(QObject):
             if self.alt_release_pending:self.end_alt(resume=False)
             return
         action, frame = result["action"], result["frame"]
+        if action == 'weights':
+            self.engine = result['engine']
+            self.window.show_tracking_weights()
+            self.status(help_message('weights.recalculated'))
+            return
         if self.camera_anchor is not None and result.get('box') is not None and action in ('keyframe','match'):
             engine=result['engine']
             dx,dy=engine.offset_vector()
@@ -994,6 +1001,8 @@ class TrackingController(QObject):
         self.window.canvas.update()
 
     def apply_curve(self):
+        if getattr(self.window,'filter_edit_rows',None) is not None and self.window.filter_edit_guard():
+            return False
         preview=self.curve_preview
         if preview is None:
             return
@@ -1083,6 +1092,7 @@ class TrackingController(QObject):
         self.engine_token = ""
         self.engine = None
         self.auto_paused = False
+        self.background_box = None
         for widget in self.panel.identity:
             widget.setEnabled(True)
         self.window.schedule_tracking_overlay_refresh()

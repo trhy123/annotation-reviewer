@@ -309,6 +309,21 @@ class DetectionUIController(QObject):
         self.dialog.show()
 
     def choose_cache(self):
+        from core.annotation_store import has_embedded_raw
+        session = self.main.session
+        project = session.last_saved_path or session.csv_path
+        if has_embedded_raw(project):
+            answer = QMessageBox.question(
+                self.main, "Embedded raw detections", help_message('detection.embedded_raw', path=project),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Yes)
+            if answer == QMessageBox.StandardButton.Yes:
+                self.mount_cache(project)
+                self.cache_btn.setChecked(self.raw_cache is not None)
+                return
+            if answer == QMessageBox.StandardButton.Cancel:
+                self.cache_btn.setChecked(self.raw_cache is not None)
+                return
         path, _ = get_open_file_name(self.main, "Choose upstream raw detection cache", str(self.raw_cache or ""), CACHE_FILTER)
         if path:
             self.mount_cache(path)

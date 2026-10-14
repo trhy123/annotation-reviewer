@@ -15,6 +15,7 @@ from typing import Iterable
 import pandas as pd
 import re
 from ui.tables import apply_table_item_alignment, configure_table_headers
+from core.annotation_filter import interpolation_mask
 
 
 class DataIdsMixin:
@@ -56,7 +57,11 @@ class DataIdsMixin:
         for r, row in enumerate(rows):
             tid = safe_int(row.get("_track_id"), None)
             for c, col in enumerate(columns):
-                item = QTableWidgetItem(str(row.get(col, "")))
+                item = QTableWidgetItem()
+                if col in ('Frames', 'Interpolated frames'):
+                    item.setData(Qt.ItemDataRole.DisplayRole, int(row.get(col, 0)))
+                else:
+                    item.setText(str(row.get(col,'')))
                 if tid is not None:
                     item.setData(Qt.ItemDataRole.UserRole, int(tid))
                 apply_table_item_alignment(item, col)
@@ -73,49 +78,75 @@ class DataIdsMixin:
     def update_ids_table(self) -> None:
         if not hasattr(self, "ids_tables"):
             return
-        key = (self.session.navigation_revision, frozenset(self.selected_track_ids))
+        key = (self.session.navigation_revision, frozenset(self.selected_track_ids), getattr(self,'_filter_revision',0))
         if getattr(self, "_ids_table_refresh_key", None) == key:
             return
         self._table_updating = True
         df = self.session.working_df
-        columns = ["class", "ID(track_id)", "frame", "manual_track_name", "raw_track_id"]
+        baseline_counts = {bucket:0 for bucket in self.ids_tables}
+        if self.filter_result_ready():
+            if getattr(self,'_ids_baseline_count_revision',None) != self.session.navigation_revision:
+                for _,group in df.groupby('track_id',sort=False):
+                    bucket = self.ids_class_bucket(self.compact_values_text(group['class'].tolist()))
+                    baseline_counts[bucket] += len(group)
+                self._ids_baseline_bucket_counts = baseline_counts
+                self._ids_baseline_count_revision = self.session.navigation_revision
+            else:
+                baseline_counts = self._ids_baseline_bucket_counts
+        if hasattr(self, 'filter_rows_for_view'):
+            df = self.filter_rows_for_view(df)
+        columns = ["class", "ID(track_id)", "frame", "Frames", "Interpolated frames", "manual_track_name", "raw_track_id"]
         if df.empty or "track_id" not in df.columns:
-            for table in self.ids_tables.values():
+            for bucket,table in self.ids_tables.items():
                 table.setRowCount(0)
                 table.setColumnCount(len(columns))
                 table.setHorizontalHeaderLabels(columns)
                 configure_table_headers(table)
+                self.update_filter_table_header(table,baseline_counts[bucket],0)
             if hasattr(self, "ids_other_group"):
                 self.ids_other_group.setVisible(False)
             self._table_updating = False
             self._ids_table_refresh_key = key
             return
-        work = df.copy()
-        work["_track_sort"] = pd.to_numeric(work.get("track_id"), errors="coerce")
-        work = work[work["_track_sort"].notna()].copy()
-        work["_track_sort"] = work["_track_sort"].astype(int)
-        groups = sorted(work.groupby("_track_sort", sort=True), key=lambda item: int(item[0]))
-        bucket_rows: dict[str, list[dict[str, Any]]] = {"hornet": [], "bee": [], "other": []}
-        for tid, group in groups:
-            frames = pd.to_numeric(group.get("frame"), errors="coerce").dropna().astype(int).tolist()
-            class_text = self.compact_values_text(group.get("class", pd.Series(dtype=str)).tolist())
-            manual_values: list[Any] = []
-            for manual_col in ["manual_track_name", "manual_identity"]:
-                if manual_col in group.columns:
-                    manual_values.extend(group.get(manual_col, pd.Series(dtype=str)).tolist())
-            manual_text = self.compact_values_text(manual_values)
-            raw_text = self.compact_values_text(group.get("raw_track_id", pd.Series(dtype=str)).tolist(), numeric_ranges=True) if "raw_track_id" in group.columns else ""
-            row = {
-                "_track_id": int(tid),
-                "class": class_text,
-                "ID(track_id)": display_track_id(int(tid)),
-                "frame": ranges_to_text(contiguous_ranges(frames)),
-                "manual_track_name": manual_text,
-                "raw_track_id": raw_text,
-            }
-            bucket_rows[self.ids_class_bucket(class_text)].append(row)
+        summary_key = (self.session.navigation_revision,getattr(self,'_filter_revision',0))
+        if getattr(self,'_ids_summary_key',None) != summary_key:
+            work = df.copy()
+            work["_track_sort"] = pd.to_numeric(work.get("track_id"), errors="coerce")
+            work = work[work["_track_sort"].notna()].copy()
+            work["_track_sort"] = work["_track_sort"].astype(int)
+            groups = sorted(work.groupby("_track_sort", sort=True), key=lambda item: int(item[0]))
+            bucket_rows: dict[str, list[dict[str, Any]]] = {"hornet": [], "bee": [], "other": []}
+            bucket_counts = {bucket:0 for bucket in self.ids_tables}
+            for tid, group in groups:
+                frames = pd.to_numeric(group.get("frame"), errors="coerce").dropna().astype(int).tolist()
+                class_text = self.compact_values_text(group.get("class", pd.Series(dtype=str)).tolist())
+                manual_values: list[Any] = []
+                for manual_col in ["manual_track_name", "manual_identity"]:
+                    if manual_col in group.columns:
+                        manual_values.extend(group.get(manual_col, pd.Series(dtype=str)).tolist())
+                manual_text = self.compact_values_text(manual_values)
+                raw_text = self.compact_values_text(group.get("raw_track_id", pd.Series(dtype=str)).tolist(), numeric_ranges=True) if "raw_track_id" in group.columns else ""
+                row = {
+                    "_track_id": int(tid),
+                    "class": class_text,
+                    "ID(track_id)": display_track_id(int(tid)),
+                    "frame": ranges_to_text(contiguous_ranges(frames)),
+                    "Frames": len(set(frames)),
+                    "Interpolated frames": int(pd.to_numeric(group.loc[interpolation_mask(group),'frame'], errors='coerce').nunique()),
+                    "manual_track_name": manual_text,
+                    "raw_track_id": raw_text,
+                }
+                bucket = self.ids_class_bucket(class_text)
+                bucket_rows[bucket].append(row)
+                bucket_counts[bucket] += len(group)
+            self._ids_summary_rows = bucket_rows
+            self._ids_summary_bucket_counts = bucket_counts
+            self._ids_summary_key = summary_key
+        else:
+            bucket_rows = self._ids_summary_rows
         for bucket, table in self.ids_tables.items():
             self.populate_ids_section(table, bucket_rows.get(bucket, []), columns)
+            self.update_filter_table_header(table,baseline_counts[bucket],self._ids_summary_bucket_counts[bucket])
         if hasattr(self, "ids_other_group"):
             self.ids_other_group.setVisible(bool(bucket_rows["other"]))
         self._table_updating = False

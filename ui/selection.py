@@ -41,6 +41,7 @@ class SelectionMixin:
     def id_text_edited(self) -> None:
         if getattr(self, "_id_text_guard", False):
             return
+        self.clear_filter_edit_scope()
         self.release_binding_table_field_source()
         raw_text = self.id_edit.text()
         self._id_input_user_owned = True
@@ -1328,11 +1329,12 @@ class SelectionMixin:
             self.update_change_preview()
             self.statusBar().showMessage("Box x/y captured. Press Apply to update the selected range.")
             return
-        hx = safe_float(self.session.working_hive_x_px, math.nan)
-        hy = safe_float(self.session.working_hive_y_px, math.nan)
-        if math.isfinite(hx) and math.isfinite(hy) and math.hypot(float(x) - hx, float(y) - hy) <= 18:
-            self.handle_hive_button()
-            return
+        if self.set_point_check.isChecked():
+            hx = safe_float(self.session.working_hive_x_px, math.nan)
+            hy = safe_float(self.session.working_hive_y_px, math.nan)
+            if math.isfinite(hx) and math.isfinite(hy) and math.hypot(float(x)-hx, float(y)-hy) <= 18:
+                self.handle_hive_button()
+                return
         manual_hit = self.hit_manual_point(x, y)
         if manual_hit is not None:
             self.select_manual_point(manual_hit, ctrl=ctrl)
@@ -1540,6 +1542,7 @@ class SelectionMixin:
     def range_text_edited(self) -> None:
         if self._range_guard:
             return
+        self.clear_filter_edit_scope()
         # The checkbox is authoritative.  Users may leave or paste any text in
         # Range while All frames is enabled; every Edit command still receives
         # the full session range until the checkbox is explicitly cleared.

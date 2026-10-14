@@ -51,6 +51,15 @@ class TrackingSettings:
     mark_offset: tuple = (0., 0.)
     prefetch: bool = True
     match_workers: int = 4
+    weight_mode: str = 'Calibrated'
+    background_box: tuple | None = None
+    candidate_strategy: str = 'Combined'
+    candidate_budget: int = 12
+    color_method: str = 'Mean'
+    guard_update: bool = False
+    update_score: float = .85
+    update_margin: float = .10
+    update_streak: int = 3
 
 
 class TrackingBuffer:

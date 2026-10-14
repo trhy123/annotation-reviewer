@@ -171,6 +171,8 @@ class DataManualMixin:
             rows = self.manual_track_rows()
             if not rows.empty:
                 rows = rows[pd.to_numeric(rows.get("manual_frame_aligned"), errors="coerce").round().astype("Int64").eq(int(self.current_frame)).fillna(False)]
+            original_count = len(rows)
+            rows = self.filter_rows_for_view(rows,manual=True)
             cols = ["manual_track_name", "class", "manual_frame_aligned", "x", "y", "point_order", "interpolated", "match_status", "matched_auto_id", "matched_auto_id_class", "distance_px"]
             decorated: list[dict[str, Any]] = []
             if not rows.empty:
@@ -207,6 +209,7 @@ class DataManualMixin:
             self.manual_frame_table.setRowCount(len(decorated))
             self.manual_frame_table.setColumnCount(len(cols))
             self.manual_frame_table.setHorizontalHeaderLabels(cols)
+            self.update_filter_table_header(self.manual_frame_table,original_count,len(rows))
             configure_table_headers(self.manual_frame_table)
             selected_rows: list[int] = []
             current_item: QTableWidgetItem | None = None

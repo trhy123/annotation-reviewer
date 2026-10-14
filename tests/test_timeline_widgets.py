@@ -132,10 +132,38 @@ class SeekSliderPickingTests(unittest.TestCase):
         self.marks(target_ranges=[(100, 200)])
         for frame in (100, 103, 150, 197, 200):
             self.assertEqual(self.slider.mark_frame_at(self.point(frame, 36)), frame)
-        self.assertEqual(self.slider.mark_frame_at(self.point(100, 36)-QPointF(12, 0)), 100)
-        self.assertIsNone(self.slider.mark_frame_at(self.point(100, 36)-QPointF(12.1, 0)))
+        self.assertEqual(self.slider.mark_frame_at(self.point(100, 36)-QPointF(48, 0)), 100)
+        self.assertIsNone(self.slider.mark_frame_at(self.point(100, 36)-QPointF(48.1, 0)))
         self.assertEqual(self.slider.mark_frame_at(self.point(200, 40)+QPointF(10, 0)), 200)
-        self.assertIsNone(self.slider.mark_frame_at(self.point(150, 41)))
+        self.assertEqual(self.slider.mark_frame_at(self.point(150, 44)), 150)
+        self.assertIsNone(self.slider.mark_frame_at(self.point(150, 45)))
+
+    def test_snap_radius_shrinks_with_nearby_target_spacing(self):
+        for span in (20, 48, 200):
+            with self.subTest(span=span):
+                self.marks(target_ranges=[(200, 200+span)])
+                width = self.slider.x_for_frame(200+span)-self.slider.x_for_frame(200)
+                radius = min(48., max(12., width/2))
+                self.assertEqual(self.slider.mark_frame_at(self.point(200,36)-QPointF(radius-.01,0)), 200)
+                self.assertIsNone(self.slider.mark_frame_at(self.point(200,36)-QPointF(radius+.01,0)))
+
+    def test_interpolation_square_uses_lower_row_and_exact_press_target(self):
+        self.marks(interpolation_anchors=[('A',100),('B',300)], id_ranges=[(50,350)])
+        for symbol in self.slider.symbol_layout():
+            self.click(QPointF(symbol.bounds.center().x(), self.slider.height()//2), self.point(800,5))
+            self.assertEqual(self.committed[-1], symbol.frame)
+        self.marks()
+        self.assertEqual(self.slider.symbol_layout(), [])
+
+    def test_snap_candidate_density_is_cached_across_horizontal_hover(self):
+        self.marks(target_ranges=[(100,300)])
+        self.assertEqual(self.slider.mark_frame_at(self.point(100,36)-QPointF(40,0)),100)
+        candidates = self.slider._snap_rows[36]
+        self.assertEqual(self.slider.mark_frame_at(self.point(300,36)+QPointF(40,0)),300)
+        self.assertIs(self.slider._snap_rows[36], candidates)
+        self.marks(target_ranges=[(400,500)])
+        self.slider.mark_frame_at(self.point(400,36)-QPointF(40,0))
+        self.assertIsNot(self.slider._snap_rows[36], candidates)
 
     def test_short_gap_ties_prefer_current_frame_then_earlier(self):
         self.marks(target_ranges=[(100, 200), (220, 300)])
@@ -201,7 +229,7 @@ class SeekSliderPickingTests(unittest.TestCase):
         self.assertEqual(self.slider.mark_frame_at(self.point(700, snap_y)+
                                                    QPointF(12, 0)), 700)
         self.assertIsNone(self.slider.mark_frame_at(self.point(700, snap_y)+
-                                                    QPointF(13, 0)))
+                                                    QPointF(49, 0)))
 
     def test_start_end_can_be_clicked_in_the_lower_marker_row(self):
         self.marks(analysis_start=100, analysis_end=300, capture_frame=500)
@@ -217,8 +245,8 @@ class SeekSliderPickingTests(unittest.TestCase):
         self.marks(analysis_start=100, analysis_end=300)
         lower_y = self.slider.track_rect().bottom()+1
         for frame, direction in ((100, 1), (300, -1)):
-            self.assertEqual(self.slider.mark_frame_at(self.point(frame, lower_y)+QPointF(direction*12, 0)), frame)
-            self.assertIsNone(self.slider.mark_frame_at(self.point(frame, lower_y)+QPointF(direction*12.1, 0)))
+            self.assertEqual(self.slider.mark_frame_at(self.point(frame, lower_y)+QPointF(direction*48, 0)), frame)
+            self.assertIsNone(self.slider.mark_frame_at(self.point(frame, lower_y)+QPointF(direction*48.1, 0)))
         upper = self.point(100, self.slider.track_rect().bottom()-1)+QPointF(8, 0)
         self.assertIsNone(self.slider.mark_frame_at(upper))
         self.click(upper)

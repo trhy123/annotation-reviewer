@@ -4,6 +4,7 @@ from PySide6.QtCore import QObject
 from PySide6.QtCore import QPoint
 from PySide6.QtCore import QPointF
 from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QCursor
 from PySide6.QtGui import QPainterPath
@@ -35,6 +36,10 @@ class TrackingCanvasInteraction(QObject):
         self.geometry_key = self.paths_key = None
         self.segment_start = None
         self.draw_stroke = None
+        self.pick_resume_timer = QTimer(self)
+        self.pick_resume_timer.setSingleShot(True)
+        self.pick_resume_timer.setInterval(3000)
+        self.pick_resume_timer.timeout.connect(self.resume_trail_pick)
         QApplication.instance().installEventFilter(self)
         window.canvas.tracking_overlay = self.paint
 
@@ -98,7 +103,7 @@ class TrackingCanvasInteraction(QObject):
         track_id,frame,_,_=self.hover_point
         window=self.window
         track_id,frame=int(track_id),int(frame)
-        before=track_id in self.pick_ids('before') and window.trail_before_check.isChecked() and (window.before_trail_simple_check.isChecked() or frame<=window.current_frame)
+        before=track_id in self.pick_ids('before') and (window.before_trail_simple_check.isChecked() or frame<=window.current_frame)
         mode='before' if before else 'after'
         rgb=window.id_rgb(track_id)
         simple=getattr(window,mode+'_trail_simple_check').isChecked()
@@ -159,11 +164,11 @@ class TrackingCanvasInteraction(QObject):
             ids.add(ctrl.buffer.track_id)
         return ids
 
-    def pickable_trail_points(self):
+    def pickable_trail_points(self, *, visible_only=True):
         window, ctrl = self.window, self.window.tracking_controller
         before_ids, after_ids = self.pick_ids('before'), self.pick_ids('after')
         ids = before_ids | after_ids
-        key = (window._annotation_revision, tuple(sorted(ids)),
+        key = (window._annotation_revision, window.session.navigation_revision, tuple(sorted(ids)),
                (ctrl.buffer.token, ctrl.buffer.version) if ctrl.buffer else None)
         if key != self.pick_key:
             batches = []
@@ -177,12 +182,18 @@ class TrackingCanvasInteraction(QObject):
                 if len(values):
                     batches.append(np.column_stack((np.full(len(values), track_id), values)))
             self.pick_points = np.concatenate(batches) if batches else np.empty((0, 4))
+            order = np.lexsort((self.pick_points[:,1], self.pick_points[:,0]))
+            sorted_points = self.pick_points[order]
+            connected = ((np.diff(sorted_points[:,0]) == 0) & (np.diff(sorted_points[:,1]) == 1))
+            self.pick_connections = np.column_stack((order[:-1][connected], order[1:][connected]))
             self.pick_key = key
-        visible_key = (key, tuple(sorted(before_ids)), tuple(sorted(after_ids)),
+        visible_key = (key, visible_only, tuple(sorted(before_ids)), tuple(sorted(after_ids)),
                        window.current_frame, window.trail_before_check.isChecked(),
                        window.trail_after_check.isChecked(), window.before_trail_simple_check.isChecked(),
                        window.after_trail_simple_check.isChecked(), window.pick_all_check.isChecked(),
-                       window.pick_before_edit.value(), window.pick_after_edit.value())
+                       window.pick_before_edit.value(), window.pick_after_edit.value(),
+                       window.trail_frame_limit('before'),window.trail_frame_limit('after'),
+                       window.trail_allowed_frame_ranges('before'), window.trail_allowed_frame_ranges('after'))
         if visible_key == self.pick_visible_key:
             return self.pick_visible_points
         points = self.pick_points
@@ -193,11 +204,27 @@ class TrackingCanvasInteraction(QObject):
         visible = np.zeros(len(points), dtype=bool)
         finite = np.all(np.isfinite(points[:, 1:]), axis=1)
         for mode, mode_ids in (('before', before_ids), ('after', after_ids)):
-            if not getattr(window, 'trail_'+mode+'_check').isChecked():
+            if visible_only and not getattr(window, 'trail_'+mode+'_check').isChecked():
                 continue
             part = finite & np.isin(points[:,0], list(mode_ids))
-            if not getattr(window, mode+'_trail_simple_check').isChecked():
+            ranges = window.trail_allowed_frame_ranges(mode) if visible_only else ()
+            if ranges:
+                allowed = np.zeros(len(points), dtype=bool)
+                for first, last in ranges:
+                    allowed |= (points[:,1] >= first) & (points[:,1] <= last)
+                part &= allowed
+            if visible_only and not getattr(window, mode+'_trail_simple_check').isChecked():
                 part &= points[:,1] <= window.current_frame if mode == 'before' else points[:,1] >= window.current_frame
+                limit = window.trail_frame_limit(mode)
+                if limit is not None:
+                    part &= (points[:,1] >= window.current_frame-limit if mode == 'before'
+                             else points[:,1] <= window.current_frame+limit)
+            if visible_only:
+                links = self.pick_connections
+                connected = part[links[:,0]] & part[links[:,1]]
+                drawable = np.zeros(len(points), dtype=bool)
+                drawable[links[connected].ravel()] = True
+                part &= drawable
             visible |= part
         if not window.pick_all_check.isChecked():
             visible &= points[:, 1] >= window.current_frame-window.pick_before_edit.value()
@@ -206,13 +233,13 @@ class TrackingCanvasInteraction(QObject):
         self.pick_visible_points = points[visible]
         return self.pick_visible_points
 
-    def nearest_trail_point(self, pos, *, modifiers=None):
+    def nearest_trail_point(self, pos, *, modifiers=None, visible_only=False):
         window = self.window
         modifiers = QApplication.keyboardModifiers() if modifiers is None else modifiers
         if (not window.pick_trail_check.isChecked() or window.canvas._image is None
-                or modifiers & Qt.KeyboardModifier.ControlModifier):
+                or modifiers & Qt.KeyboardModifier.ControlModifier or self.pick_resume_timer.isActive()):
             return None
-        points = self.pickable_trail_points()
+        points = self.pickable_trail_points(visible_only=visible_only)
         if not len(points):
             return None
         matrix = self.source_transform()
@@ -230,6 +257,14 @@ class TrackingCanvasInteraction(QObject):
         ties = np.flatnonzero(np.isclose(distance, best, atol=.01))
         index = ties[np.argmin(np.abs(points[ties, 1] - window.current_frame))]
         return tuple(points[index])
+
+    def resume_trail_pick(self):
+        canvas = self.window.canvas
+        pos = canvas.mapFromGlobal(QCursor.pos())
+        if (getattr(self, 'hover_source', 'trail') == 'trail' and self.drag is None
+                and self.curve_drag is None and self.draw_stroke is None
+                and canvas.isVisible() and canvas.rect().contains(pos)):
+            self.set_hover(self.nearest_trail_point(pos))
 
     def progress_hover(self, frame):
         window = self.window
@@ -249,8 +284,9 @@ class TrackingCanvasInteraction(QObject):
             self.set_hover(None)
 
     def pick_trail(self, pos, *, modifiers=None):
-        point = self.nearest_trail_point(pos, modifiers=modifiers)
-        if point is None:
+        hovered = self.nearest_trail_point(pos, modifiers=modifiers)
+        point = self.nearest_trail_point(pos, modifiers=modifiers, visible_only=True)
+        if point is None or hovered is None or point[:2] != hovered[:2]:
             return False
         track_id, frame, _, _ = point
         history = self.window.browse_history
@@ -281,6 +317,12 @@ class TrackingCanvasInteraction(QObject):
             self.paths = []
             self.gl_trail_parts = []
             segments = self.segments
+            ranges = window.trail_allowed_frame_ranges('before')
+            if ranges:
+                visible = np.zeros(len(segments), dtype=bool)
+                for first, last in ranges:
+                    visible |= (segments[:,0] >= first) & (segments[:,3] <= last)
+                segments = segments[visible]
             simple = window.before_trail_simple_check.isChecked()
             track_id = window.tracking_controller.buffer.track_id
             if simple:
@@ -485,18 +527,19 @@ class TrackingCanvasInteraction(QObject):
         ctrl = getattr(self.window, 'tracking_controller', None)
         if ctrl is None:
             return False
+        if (kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape and ctrl.panel.background.isChecked()
+                and isinstance(watched,QWidget) and watched.window() is self.window):
+            ctrl.panel.background.setChecked(False)
+            return True
         if (kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and event.key() == Qt.Key.Key_Control
                 and not event.isAutoRepeat() and isinstance(watched, QWidget)
                 and watched.window() in (self.window, self.window.canvas)):
-            if getattr(self, 'hover_source', 'trail') == 'trail':
-                if kind == QEvent.Type.KeyPress:
+            if kind == QEvent.Type.KeyPress:
+                self.pick_resume_timer.stop()
+                if getattr(self, 'hover_source', 'trail') == 'trail':
                     self.set_hover(None)
-                elif self.drag is None and self.curve_drag is None and self.draw_stroke is None:
-                    canvas = self.window.canvas
-                    pos = canvas.mapFromGlobal(QCursor.pos())
-                    if canvas.isVisible() and canvas.rect().contains(pos):
-                        self.set_hover(self.nearest_trail_point(pos,
-                            modifiers=event.modifiers() & ~Qt.KeyboardModifier.ControlModifier))
+            else:
+                self.pick_resume_timer.start()
             return False
         if ctrl.alt_state is not None:
             if kind == QEvent.Type.KeyRelease and event.key() == Qt.Key.Key_Alt and not event.isAutoRepeat():
@@ -508,6 +551,11 @@ class TrackingCanvasInteraction(QObject):
             if kind == QEvent.Type.WindowDeactivate and watched is self.window:
                 ctrl.end_alt(resume=False)
         if watched is not self.window.canvas:
+            return False
+        if ctrl.panel.background.isChecked() and self.window.canvas.draw_mode:
+            if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.RightButton:
+                ctrl.panel.background.setChecked(False)
+                return True
             return False
         ctrl = self.window.tracking_controller
         track_page = self.window.command_mode_tabs.currentWidget() is ctrl.panel
@@ -561,6 +609,9 @@ class TrackingCanvasInteraction(QObject):
             if ctrl.armed or ctrl.held:
                 self.window.canvas.update()
             return bool(ctrl.held)
+        if (event.button() == Qt.MouseButton.RightButton and self.window.change_continuous_check.isChecked()
+                and self.window.apply_change_btn.isChecked()):
+            return False  # The canvas confirm signal submits Continuous, regardless of visible page.
         if event.button() == Qt.MouseButton.RightButton and ctrl.buffer is not None:
             if kind == QEvent.Type.MouseButtonPress:
                 ctrl.finish()
@@ -717,6 +768,10 @@ class TrackingCanvasInteraction(QObject):
         painter.save()
         try:
             painter.setBrush(Qt.BrushStyle.NoBrush)
+            if (ctrl.background_box and self.window.command_mode_tabs.currentWidget() is ctrl.panel
+                    and ctrl.panel.subtabs.currentIndex() == 2):
+                painter.setPen(QPen(QColor(190,110,245),1,Qt.PenStyle.DashLine))
+                self.paint_box(painter,ctrl.background_box)
             if ctrl.buffer is None:
                 return
             canvas = self.window.canvas
@@ -751,7 +806,7 @@ class TrackingCanvasInteraction(QObject):
                     painter.setPen(QPen(QColor(255, 215, 0), 1, Qt.PenStyle.DashLine))
                     self.paint_box(painter, search, handles=ctrl.panel.edit_search.isChecked() and not ctrl.running)
         finally:
-            if self.hover_point is not None and (self.window.pick_progress_check.isChecked() if getattr(self, 'hover_source', 'trail') == 'progress' else ctrl.panel.pick_trail.isChecked()) and (self.window.trail_before_check.isChecked() or self.window.trail_after_check.isChecked()):
+            if self.hover_point is not None and (self.window.pick_progress_check.isChecked() if getattr(self, 'hover_source', 'trail') == 'progress' else ctrl.panel.pick_trail.isChecked()):
                 track_id, frame, x, y = self.hover_point
                 ring, text_color = self.hover_colors()
                 painter.setBrush(Qt.BrushStyle.NoBrush)

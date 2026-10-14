@@ -139,6 +139,16 @@ class TimelineMixin:
             failure['frame'] = mapper(book.reference(failure['frame']))
         curve_bounds = [mapper(book.reference(field.value())) if field.text().strip() else None
             for field in (self.trajectory_panel.curve_start, self.trajectory_panel.curve_end)]
+        endpoint_frames = []
+        for fields in [*self.anchor_field_edits.values(), *self.swap_field_edits.values()]:
+            field = fields['frame']
+            value = safe_int(field.text(), None)
+            if value is not None and 1 <= value <= self.session.max_frame:
+                try:
+                    value = mapper(book.reference(value))
+                except UnresolvedPicture:
+                    value = None
+                endpoint_frames.append((field, value))
         self.session.__dict__.update(prepared.__dict__)
         self.manual_bundle = manual_bundle
         if manual_bundle is not None:
@@ -183,6 +193,25 @@ class TimelineMixin:
         book.activate()
         self.video_pts_index = index
         self.session.total_frames = index.frame_count
+        if hasattr(self,'filter_controller'):
+            self.filter_controller.invalidate()
+        if hasattr(self,'operation_stash'):
+            self.operation_stash.reconcile(self.session.video_path,mapper,index.frame_count)
+            dialog = getattr(self,'operation_stash_dialog',None)
+            if dialog is not None:
+                dialog.refresh()
+        for field, value in endpoint_frames:
+            field.blockSignals(True)
+            field.setText(str(value)) if value is not None else field.clear()
+            field.blockSignals(False)
+        for which, attr in (('a', 'anchor_a'), ('b', 'anchor_b')):
+            anchor = getattr(self, attr, None)
+            if anchor is not None:
+                anchor['frame'] = safe_int(self.anchor_field_edits[which]['frame'].text(), None)
+        for which, attr in (('begin', 'swap_a'), ('end', 'swap_b')):
+            anchor = getattr(self, attr, None)
+            if anchor is not None:
+                anchor['frame'] = safe_int(self.swap_field_edits[which]['frame'].text(), None)
         self.session.video_frame_count_verified = True
         self.session.video_duration_seconds = index.frame_to_pts(index.frame_count) + (1. / max(self.session.fps, 1.))
         self.frame_cache = cached
@@ -425,6 +454,20 @@ class TimelineMixin:
             match_manual_ranges=match_manual_ranges,
             match_overlap_ranges=match_overlap_ranges,
             event_ranges=event_ranges,
+            interpolation_anchors=[
+                (which.upper(), frame)
+                for which, fields in getattr(self, 'anchor_field_edits', {}).items()
+                if hasattr(self, 'interpolate_tab_widget') and self.command_mode_tabs.currentWidget() is self.edit_tab_widget
+                and self.edit_tabs.currentWidget() is self.interpolate_tab_widget
+                and (frame := safe_int(fields['frame'].text(), None)) is not None
+            ],
+            swap_anchors=[
+                (frame, fields['a'].text().strip(), fields['b'].text().strip())
+                for fields in getattr(self, 'swap_field_edits', {}).values()
+                if hasattr(self, 'swap_tab_widget') and self.command_mode_tabs.currentWidget() is self.edit_tab_widget
+                and self.edit_tabs.currentWidget() is self.swap_tab_widget
+                and (frame := safe_int(fields['frame'].text(), None)) is not None
+            ],
         )
         self.update_tracking_timeline()
 

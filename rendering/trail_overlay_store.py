@@ -210,6 +210,7 @@ class TrailModeSpec:
     far_width: float = 1.0
     line_style: str = "solid"
     allowed_ranges: tuple[tuple[int, int], ...] = ()
+    frame_ranges: tuple[tuple[int, int], ...] = ()
     range_automatic_ids: tuple[int, ...] = ()
     range_manual_names: tuple[str, ...] = ()
 
@@ -238,6 +239,7 @@ class TrailModeSpec:
             round(float(self.far_width), 3),
             str(self.line_style),
             tuple(self.allowed_ranges),
+            tuple(self.frame_ranges),
             tuple(self.range_automatic_ids),
             tuple(self.range_manual_names),
         )
@@ -592,9 +594,11 @@ class TrailOverlayStore:
                     continue
                 segments = entity.raw_segments if spec.simple else entity.smooth_segments
                 frames = entity.raw_segment_frames if spec.simple else entity.smooth_segment_frames
-                if limited and spec.allowed_ranges:
+                for ranges in ((spec.allowed_ranges if limited else ()), spec.frame_ranges):
+                    if not ranges:
+                        continue
                     mask = np.zeros(len(frames),bool)
-                    for a,b in spec.allowed_ranges:
+                    for a,b in ranges:
                         mask |= (frames.min(axis=1)>=min(a,b)) & (frames.max(axis=1)<=max(a,b))
                     segments,frames = segments[mask],frames[mask]
                 if len(segments):
@@ -680,6 +684,11 @@ class TrailOverlayStore:
         segment_min = np.minimum(segment_frames[:, 0], segment_frames[:, 1])
         segment_max = np.maximum(segment_frames[:, 0], segment_frames[:, 1])
         mask = np.ones(len(segments), dtype=bool)
+        if spec.frame_ranges:
+            frame_mask = np.zeros(len(segments), dtype=bool)
+            for a,b in spec.frame_ranges:
+                frame_mask |= (segment_min >= a) & (segment_max <= b)
+            mask &= frame_mask
         current = float(frame_id)
         if not spec.simple:
             if mode == "before":

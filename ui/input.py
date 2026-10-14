@@ -357,6 +357,9 @@ class InputMixin:
         self.statusBar().showMessage("Operation canceled.")
 
     def apply_current_pending_operation(self) -> None:
+        if self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked():
+            self.submit_change_edit("right")
+            return
         if self.selected_camera_anchor_index is not None:
             self.add_camera_motion_keyframe()
             return
@@ -373,6 +376,9 @@ class InputMixin:
 
     def handle_canvas_confirm_requested(self) -> None:
         """Handle canvas right-click without conflating it with Enter."""
+        if self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked():
+            self.submit_change_edit("right")
+            return
         on_camera_panel = (
             hasattr(self, "camera_tab_widget")
             and hasattr(self, "command_mode_tabs")

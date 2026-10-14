@@ -52,4 +52,4 @@ class AnnotationSaveWorker(CsvSaveWorker):
                 result = snapshot.save_edited_as(self.output_path, history_entries=self.history_entries, copy_working=False)
             self.finished.emit(result)
         except Exception as exc:
-            self.failed.emit(str(exc))
+            self.failed.emit(str(self.output_path)+'\n\n'+str(exc))

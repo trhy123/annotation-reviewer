@@ -1,5 +1,7 @@
 from __future__ import annotations
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QMessageBox
+from ui.widgets import QComboBox
+from ui.help_text import help_message, set_help
 from core.reviewer_core import EditCommand
 from core.reviewer_core import display_track_id
 from core.reviewer_core import ranges_to_text
@@ -8,12 +10,78 @@ from core.reviewer_core import safe_int
 from typing import Any
 from media.video_timeline import get_video_timeline
 from media.video_timeline import stamp_manual_rows
+from PySide6.QtCore import QSignalBlocker
+from ui.browse_history import browse_selection
 import math
 import numpy as np
 import pandas as pd
 
 
 class OperationsInterpolateMixin:
+    def clear_interpolation_fields(self) -> None:
+        self.anchor_a = self.anchor_b = None
+        for fields in self.anchor_field_edits.values():
+            for edit in fields.values():
+                with QSignalBlocker(edit):
+                    edit.setText('')
+        self.update_slider_marks()
+
+    def clear_swap_fields(self) -> None:
+        self.swap_a = self.swap_b = None
+        for fields in self.swap_field_edits.values():
+            for edit in fields.values():
+                with QSignalBlocker(edit):
+                    edit.setText('')
+        self.update_slider_marks()
+
+    @browse_selection
+    def navigate_edit_endpoint(self, page: str, which: str) -> None:
+        fields = self.anchor_field_edits[which] if page == 'interpolate' else self.swap_field_edits[which]
+        try:
+            frame = int(fields['frame'].text().strip())
+        except ValueError:
+            frame = None
+        if frame is not None and not 1 <= frame <= self.session.total_frames:
+            frame = None
+        identities = [fields[key].text().strip() for key in (('id',) if page == 'interpolate' else ('a','b'))]
+        available = self.all_track_ids()
+        ids,names = [],set()
+        for text in identities:
+            try:
+                tid = int(text)
+            except ValueError:
+                tid = None
+            if tid in available and tid not in ids:
+                ids.append(tid)
+            elif page == 'interpolate' and text in self.manual_track_names():
+                names.add(text)
+        target = frame if frame is not None else self.current_frame
+        if ids or names:
+            self.release_binding_table_field_source()
+            self.release_id_input_user_ownership()
+            self.selected_track_ids = set(ids)
+            self.active_track_id = ids[0] if ids else None
+            self.selected_uids = self.selected_uids_for_frame(target)
+            rows = self.session.frame_rows(target,drawable_only=False)
+            if not rows.empty:
+                rows = rows[rows['track_id'].eq(self.active_track_id)]
+            self.active_uid = str(rows.iloc[0]['_review_uid']) if not rows.empty else None
+            self.selected_manual_whole_track_names = names
+            self.selected_manual_keys = self.manual_keys_for_names(names) if names else set()
+            self.active_manual_track_name = next(iter(names),None)
+            self.active_manual_frame = target if names else None
+            self.selection_indicator_prefer_manual = bool(names and not ids)
+            self.hive_selected = False
+            self.hive_btn.setChecked(False)
+            self.set_selection_id_edit_text(force=True)
+            self.sync_range_after_id_selection()
+            self.request_selection_indicator(target)
+        if frame is not None:
+            self.seek_frame(frame)
+        elif ids or names:
+            self.update_sidebars()
+            self.refresh_display()
+
     def set_anchor(self, which: str) -> None:
         row = self.current_active_row()
         if row is None:
@@ -21,7 +89,21 @@ class OperationsInterpolateMixin:
             if point is not None:
                 self.set_anchor_from_manual_point(which, point)
                 return
-            QMessageBox.warning(self, "No selected row", "Select one box/manual point frame first.")
+            fields = self.anchor_field_edits[which]
+            old_frame = safe_int(fields['frame'].text(), None)
+            fields['frame'].setText(str(int(self.current_frame)))
+            ids = self.selected_track_ids or self.selected_or_field_ids()
+            identity = display_track_id(next(iter(ids))) if len(ids) == 1 else ''
+            if not identity and self.active_manual_track_name and self.selected_manual_keys:
+                identity = str(self.active_manual_track_name)
+            if identity:
+                changed = fields['id'].text().strip() != identity
+                fields['id'].setText(identity)
+            else:
+                changed = False
+            if changed or old_frame != int(self.current_frame):
+                for key in ('x', 'y', 'w', 'h'):
+                    fields[key].clear()
             return
         self.set_anchor_from_row(which, row)
 
@@ -228,31 +310,82 @@ class OperationsInterpolateMixin:
 
     def set_swap_anchor(self, which: str) -> None:
         rows = self.current_swap_selection_rows()
-        if len(rows) != 2:
-            QMessageBox.warning(self, "Need two boxes", "Select exactly two boxes in the current frame before setting a Swap Begin/End anchor.")
-            return
-        id_a = safe_int(rows[0].get("track_id"), None)
-        id_b = safe_int(rows[1].get("track_id"), None)
-        if id_a is None or id_b is None or id_a == id_b:
-            QMessageBox.warning(self, "Invalid swap IDs", "Swap needs two different IDs.")
-            return
-        anchor = {
-            "id_a": int(id_a),
-            "id_b": int(id_b),
-            "frame": int(self.current_frame),
-        }
+        fields = self.swap_field_edits[which]
+        anchor = {'frame': int(self.current_frame),
+                  'id_a': safe_int(fields['a'].text(), None),
+                  'id_b': safe_int(fields['b'].text(), None)}
+        ids = list(dict.fromkeys(safe_int(row.get('track_id'), None) for row in rows))
+        if not ids:
+            ids = sorted(self.selected_track_ids or self.selected_or_field_ids())
+        ids = [tid for tid in ids if tid is not None]
+        if len(ids) == 2:
+            anchor.update(id_a=ids[0], id_b=ids[1])
+        elif len(ids) == 1 and ids[0] not in (anchor['id_a'], anchor['id_b']):
+            anchor['id_a' if anchor['id_a'] is None else 'id_b'] = ids[0]
         if which == "begin":
             self.swap_a = anchor
         else:
             self.swap_b = anchor
         self.write_swap_anchor_fields(which, anchor)
-        if self.swap_a and self.swap_b:
-            start = min(int(self.swap_a["frame"]), int(self.swap_b["frame"]))
-            end = max(int(self.swap_a["frame"]), int(self.swap_b["frame"]))
+        if (self.swap_a and self.swap_b and all(
+                item.get(key) is not None for item in (self.swap_a, self.swap_b)
+                for key in ('frame', 'id_a', 'id_b'))):
+            start, end = sorted((int(self.swap_a['frame']), int(self.swap_b['frame'])))
             self._range_guard = True
             self.all_frames_check.setChecked(False)
-            self.range_edit.setText(f"{start}-{end}")
+            self.range_edit.setText(f'{start}-{end}')
             self._range_guard = False
+
+    def command_delete_interpolation_interval(self) -> None:
+        """Delete using the endpoint draft only, independently of common Edit scope."""
+        anchors = [self.read_interpolation_anchor_fields(which) for which in ('a', 'b')]
+        if any(anchor is None for anchor in anchors):
+            return
+        start, end = sorted(int(anchor['frame']) for anchor in anchors)
+        if start < 1 or end > self.session.max_frame:
+            QMessageBox.warning(self, 'Invalid endpoint frames', help_message('operations.interpolate.delete_frames'))
+            return
+        targets = list(dict.fromkeys(
+            display_track_id(anchor['track_id']) if anchor.get('track_id') is not None
+            else str(anchor.get('manual_track_name', '')).strip() for anchor in anchors))
+        targets = [target for target in targets if target]
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Delete interval')
+        layout = QFormLayout(dialog)
+        layout.addRow(QLabel(f'A–B: {start}–{end}'))
+        target_edit = QComboBox()
+        target_edit.setEditable(True)
+        target_edit.addItems(targets)
+        if len(targets) != 1:
+            target_edit.setCurrentIndex(-1)
+            target_edit.setEditText('')
+        set_help(target_edit, help_message('operations.interpolate.delete_target'))
+        layout.addRow('Target:', target_edit)
+        include = QCheckBox('Include endpoints')
+        set_help(include, help_message('operations.interpolate.delete_endpoints'))
+        layout.addRow(include)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText('Delete')
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        target = target_edit.currentText().strip()
+        first, last = (start, end) if include.isChecked() else (start+1, end-1)
+        if last < first:
+            self.statusBar().showMessage('No interior frames between A and B.', 5000)
+            return
+        tid = safe_int(target, None)
+        ranges = [(first, last)]
+        if tid is not None and tid in self.all_track_ids():
+            self.confirm_and_apply(EditCommand('delete', {'track_id': tid, 'ranges': ranges},
+                note=f'delete A–B interval {first}-{last}'), confirm=False)
+        elif target and target in self.manual_track_name_set():
+            if self.prepare_for_annotation_edit():
+                self.apply_manual_delete(ranges, names={target})
+        else:
+            QMessageBox.warning(self, 'Missing target', help_message('operations.interpolate.delete_target'))
 
     def write_swap_anchor_fields(self, which: str, anchor: dict[str, Any] | None) -> None:
         fields = self.swap_field_edits.get(which, {}) if hasattr(self, "swap_field_edits") else {}

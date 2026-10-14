@@ -5,8 +5,9 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sqlite3
+import tempfile
 import time
 import uuid
 import numpy as np
@@ -161,6 +162,10 @@ def load_annotations(path):
     with reader(path) as db:
         meta = {k: json.loads(v) for k, v in db.execute('SELECT key,value FROM metadata')}
         cols = meta.get('columns', [])
+        available = {row[1] for row in db.execute('PRAGMA table_info(reviewed_detections)')}
+        if (not {'_review_uid','_row_hash','_row_order'} <= available or
+                not isinstance(cols, list) or not cols or any(not isinstance(col, str) or col not in available for col in cols)):
+            raise ValueError('This database contains no committed annotation table, or its column metadata is incomplete. Open a successfully saved result or a recovery snapshot. Raw-only projects must be opened with Choose raw.')
         df = pd.read_sql_query('SELECT '+','.join(map(quote, cols))+' FROM reviewed_detections ORDER BY '+('frame,' if 'frame' in cols else '')+'_row_order', db)
         for col in meta.get('json_columns', []):
             if col in df:
@@ -185,16 +190,107 @@ def load_annotations(path):
         return df, meta
 
 
+def empty_result_shell(path):
+    """Only an initialized, never-committed result with no stored data is replaceable."""
+    try:
+        with reader(path) as db:
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            expected = {'metadata', 'reviewed_detections', 'raw_sources', 'events', 'history',
+                        'history_commands', 'save_transactions', 'manual_edits'}
+            return bool(tables) and tables <= expected and all(
+                db.execute('SELECT 1 FROM '+quote(table)+' LIMIT 1').fetchone() is None for table in tables)
+    except (OSError, ValueError, sqlite3.Error):
+        return False
+
+
+def check_raw_identity(actual, expected):
+    for key in ('created_at', 'video_fingerprint', 'provenance'):
+        if key in (expected or {}) and actual.get(key) != expected[key]:
+            raise ValueError('The raw detection source does not match this annotation project ('+key+').')
+
+
+def has_embedded_raw(path):
+    if not path or not is_result_database(path):
+        return False
+    with reader(path) as db:
+        return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='raw_detections'").fetchone())
+
+
+def resolve_raw_source(raw_path, annotation_path=None, *, project=None, expected=None):
+    """Prefer embedded input; relocated caches must match stored provenance."""
+    from detection.raw_detection_cache import read_metadata
+    if has_embedded_raw(project):
+        check_raw_identity(read_metadata(project), expected)
+        return Path(project).resolve()
+    if not raw_path:
+        return None
+    original = Path(os.path.expandvars(str(raw_path))).expanduser()
+    base = Path(annotation_path).resolve().parent if annotation_path else Path.cwd()
+    if not original.is_absolute():
+        original = base/original
+    candidates = list(dict.fromkeys((original, base/PureWindowsPath(str(raw_path)).name)))
+    for candidate in candidates:
+        if candidate.is_file():
+            check_raw_identity(read_metadata(candidate), expected)
+            return candidate.resolve()
+    raise FileNotFoundError('The raw detection cache was moved or is unavailable. Locate it or choose Save without raw in the annotation save dialog. Checked: '+', '.join(map(str, candidates)))
+
+
+@contextlib.contextmanager
+def annotation_writer(path, *, source=None):
+    """Stage new projects before publishing; existing projects use SQLite transactions."""
+    target = Path(path).resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    replace_shell = target.exists() and empty_result_shell(target)
+    if target.exists() and not replace_shell:
+        with ResultStore(target, source=source, finalize=True) as store:
+            yield store
+        return
+    previous = target.stat() if replace_shell else None
+    descriptor, name = tempfile.mkstemp(prefix='.ar-save-', suffix='.sqlite', dir=target.parent)
+    os.close(descriptor)
+    temporary = Path(name)
+    reservation = None
+    try:
+        with ResultStore(temporary, source=source, finalize=True) as store:
+            yield store
+        if replace_shell:
+            now = target.stat()
+            if (now.st_ino, now.st_mtime_ns, now.st_size) != (previous.st_ino, previous.st_mtime_ns, previous.st_size) or not empty_result_shell(target):
+                raise SaveRevisionConflict('The destination changed during saving. Choose a new filename.')
+        else:
+            descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            reservation = os.fstat(descriptor)
+            os.close(descriptor)
+        os.replace(temporary, target)
+        reservation = None
+    finally:
+        if reservation is not None and target.exists():
+            current = target.stat()
+            if current.st_ino == reservation.st_ino and current.st_size == 0:
+                target.unlink()
+        for leftover in (temporary, Path(str(temporary)+'-wal'), Path(str(temporary)+'-shm')):
+            leftover.unlink(missing_ok=True)
+
+
 class ResultStore:
     """Single writer; commits rows, metadata and audit records in one transaction."""
-    def __init__(self, path, *, exclusive=False, source=None):
+    def __init__(self, path, *, exclusive=False, source=None, finalize=False):
         self.path = Path(path).resolve()
+        self.finalize = finalize
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if exclusive:
             descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.close(descriptor)
         existing = self.path.is_file() and self.path.stat().st_size > 0
         self.db = sqlite3.connect(str(self.path), timeout=30)
+        try:
+            self._initialize(existing, source)
+        except BaseException:
+            self.db.close()
+            raise
+
+    def _initialize(self, existing, source):
         if not existing and source and Path(source).resolve() != self.path and is_result_database(source):
             with reader(source) as original: original.backup(self.db)
             existing = True
@@ -205,6 +301,9 @@ class ResultStore:
             if self.db.execute('PRAGMA user_version').fetchone()[0] != SCHEMA_VERSION:
                 self.db.close()
                 raise ValueError('Unsupported annotation database schema.')
+            columns = {row[1] for row in self.db.execute('PRAGMA table_info(reviewed_detections)')}
+            if not {'_review_uid','_row_hash','_row_order'} <= columns:
+                raise ValueError('The annotation table schema is incomplete. Open a valid result or recovery snapshot.')
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=FULL')
         self.db.executescript('''
@@ -239,6 +338,7 @@ class ResultStore:
                 with contextlib.closing(_connect_read(path)) as source:
                     source.execute('BEGIN')
                     values = _metadata(source)
+                    check_raw_identity(values, source_metadata)
                     create_raw_tables(self.db)
                     for table in ('frames', 'raw_detections'):
                         cursor = source.execute(f'SELECT * FROM {table}')
@@ -247,10 +347,10 @@ class ResultStore:
                     self.db.executemany('INSERT INTO raw_metadata VALUES (?,?)', [(k, packed(v)) for k, v in values.items()])
             else:
                 values = {k: json.loads(v) for k, v in self.db.execute('SELECT key,value FROM raw_metadata')}
-                if source_metadata and values.get('created_at') != source_metadata.get('created_at'):
-                    raise ValueError('Refusing to replace the raw input of an existing annotation project.')
+                check_raw_identity(values, source_metadata)
         else:
             values = {k: json.loads(v) for k, v in self.db.execute('SELECT key,value FROM raw_metadata')}
+            check_raw_identity(values, source_metadata)
         source_id = hashlib.sha256(packed([values.get('video_fingerprint'), values.get('provenance'), values.get('created_at')]).encode()).hexdigest()
         source_path = str(path)
         self.db.execute('INSERT INTO raw_sources VALUES (?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET path=excluded.path, absolute_path=excluded.absolute_path, source_json=excluded.source_json WHERE path<>excluded.path OR absolute_path<>excluded.absolute_path OR source_json<>excluded.source_json',
@@ -261,6 +361,14 @@ class ResultStore:
     def revision(self):
         row = self.db.execute("SELECT value FROM metadata WHERE key='save_revision'").fetchone()
         return int(json.loads(row[0])) if row else 0
+
+    def _save_raw(self, path, raw_metadata, values):
+        if path:
+            self.raw_source(path, raw_metadata)
+        elif (values or {}).get('raw_storage') == 'omitted':
+            for table in ('raw_detections', 'frames', 'raw_metadata'):
+                self.db.execute('DROP TABLE IF EXISTS '+table)
+            self.set_metadata(dict(raw_cache=None, raw_source_id=None, raw_metadata=None))
 
     def _check_revision(self, expected_revision):
         current = self.revision
@@ -381,7 +489,7 @@ class ResultStore:
                 if col in cols: self.db.execute('CREATE INDEX IF NOT EXISTS reviewed_'+col+' ON reviewed_detections('+quote(col)+')')
             meta.update({k: v for k, v in (metadata_values or {}).items() if k not in STORAGE_METADATA})
             self.set_metadata(meta)
-            if raw_cache: self.raw_source(raw_cache, raw_metadata)
+            self._save_raw(raw_cache, raw_metadata, metadata_values)
             if 'info_events' in meta:
                 self._list_table('events', 'event_json', meta['info_events'])
             if history is not None: self._list_table('history', 'entry_json', history)
@@ -471,7 +579,7 @@ class ResultStore:
             meta.update({k: v for k, v in (metadata_values or {}).items() if k not in STORAGE_METADATA | {'import_sources'}})
             if source_counts is not None: meta['import_sources'] = source_counts
             self.set_metadata(meta)
-            if raw_cache: self.raw_source(raw_cache, raw_metadata)
+            self._save_raw(raw_cache, raw_metadata, metadata_values)
             if 'info_events' in meta: self._list_table('events', 'event_json', meta['info_events'])
             if history is not None: self._list_table('history', 'entry_json', history)
             if commands is not None: self._list_table('history_commands', 'command_json', [command_value(c) for c in commands])
@@ -487,8 +595,18 @@ class ResultStore:
         self.db.execute(f'DELETE FROM {table} WHERE position>=?', (len(entries),))
 
     def close(self):
-        try: self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
-        finally: self.db.close()
+        try:
+            if self.finalize:
+                self.db.execute('PRAGMA busy_timeout=0')
+            self.db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+            if self.finalize:
+                try:
+                    self.db.execute('PRAGMA journal_mode=DELETE')
+                except sqlite3.OperationalError as exc:
+                    if exc.sqlite_errorcode not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                        raise
+        finally:
+            self.db.close()
 
     def __enter__(self): return self
     def __exit__(self, *args): self.close()

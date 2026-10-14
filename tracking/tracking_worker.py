@@ -116,6 +116,11 @@ class TrackingWorker(QObject):
                     elif action == "refine":
                         provider = self.providers.get(request["assist"])
                         result["box"] = provider.refine(image, request["box"]) if provider else None
+                    elif action == 'weights':
+                        engine = copy.deepcopy(request['engine'])
+                        engine.settings = request['settings']
+                        engine.calibrate_weights(image,frame)
+                        result['engine'] = engine
                     result['compute_ms'] = (time.perf_counter()-started)*1000
                 except Exception as exc:
                     result["error"] = str(exc)

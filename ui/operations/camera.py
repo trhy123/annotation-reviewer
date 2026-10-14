@@ -202,6 +202,9 @@ class OperationsCameraMixin:
             )
         self._camera_enable_committed_state = enabled
         self.camera_settings_changed(recompute=False)
+        controller = getattr(self,'filter_controller',None)
+        if controller and controller.query is not None and controller.query.get('coordinates') == 'Camera':
+            controller.invalidate()
 
     def apply_loaded_camera_enable_state(
         self,
@@ -459,6 +462,9 @@ class OperationsCameraMixin:
             self.camera_motion_by_frame = {}
         if invalidate_canvas:
             self._camera_canvas_cache = None
+        controller = getattr(self,'filter_controller',None)
+        if controller and controller.query is not None and controller.query.get('coordinates') == 'Camera':
+            controller.invalidate()
 
     def compile_camera_motion_interpolator(self) -> None:
         signature = self.camera_interpolator_signature()

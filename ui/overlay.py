@@ -286,11 +286,15 @@ class OverlayMixin:
                 try:
                     snapshot = done.result()
                 except Exception as exc:
+                    if self._closing or generation_id != self.overlay_snapshot_generation:
+                        return
                     self.overlaySnapshotLayerFailed.emit(
                         layer_name,
                         generation_id,
                         f"{build_reason}: {exc}",
                     )
+                    return
+                if self._closing or generation_id != self.overlay_snapshot_generation:
                     return
                 self.overlaySnapshotLayerReady.emit(
                     layer_name,
@@ -517,6 +521,7 @@ class OverlayMixin:
                     self.before_style_edit if before else self.after_style_edit
                 ).strip().lower(),
                 allowed_ranges=allowed_ranges,
+                frame_ranges=self.trail_allowed_frame_ranges(mode),
                 range_automatic_ids=tuple(
                     sorted(binding_scope.get("auto_ids", ()))
                     if binding_scope

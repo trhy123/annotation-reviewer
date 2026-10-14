@@ -204,6 +204,10 @@ class TrajectoryGuiTests(unittest.TestCase):
         release=QKeyEvent(QEvent.Type.KeyRelease,Qt.Key.Key_Control,Qt.KeyboardModifier.NoModifier)
         with patch('ui.tracking_interaction.QCursor.pos',return_value=screen):
             self.assertFalse(interaction.eventFilter(self.window.canvas,release))
+            self.assertIsNone(interaction.hover_point)
+            self.assertTrue(interaction.pick_resume_timer.isActive())
+            interaction.pick_resume_timer.stop()
+            interaction.resume_trail_pick()
         self.assertEqual(interaction.hover_point[1],4)
         self.assertTrue(self.panel.pick_trail.isChecked())
         self.panel.pick_trail.setChecked(False)
@@ -332,9 +336,13 @@ class TrajectoryGuiTests(unittest.TestCase):
         self.window.trail_before_check.setChecked(True);self.window.trail_after_check.setChecked(True)
         self.window.before_trail_simple_check.setChecked(True);self.window.after_trail_simple_check.setChecked(False)
         pos=self.window.tracking_input.point(60,60)
-        self.assertIsNone(self.window.tracking_input.nearest_trail_point(pos))
-        self.window.after_trail_simple_check.setChecked(True)
         self.assertIsNotNone(self.window.tracking_input.nearest_trail_point(pos))
+        self.assertIsNone(self.window.tracking_input.nearest_trail_point(pos,visible_only=True))
+        with patch.object(self.window,'seek_frame') as seek:
+            self.assertFalse(self.window.tracking_input.pick_trail(pos))
+        seek.assert_not_called()
+        self.window.after_trail_simple_check.setChecked(True)
+        self.assertIsNotNone(self.window.tracking_input.nearest_trail_point(pos,visible_only=True))
 
     def test_curve_paint_cache_and_edge_clipping_match_written_centers(self):
         curve=self.setup_curve();curve.move(1,'point',(-30,-40))

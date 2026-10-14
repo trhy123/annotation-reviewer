@@ -362,6 +362,9 @@ class DataSelected_IdMixin:
         if hasattr(self, "track_current_id_label"):
             self.track_current_id_label.setText(f"Manual: {name or '-'}")
         rows = self.manual_track_rows(name) if name else pd.DataFrame()
+        original_count = len(rows)
+        rows = self.filter_rows_for_view(rows,manual=True)
+        self.update_filter_table_header(self.track_table,original_count,len(rows))
         cols = ["manual_track_name", "class", "manual_frame_aligned", "x", "y", "point_order", "interpolated", "match_status", "matched_auto_id", "matched_auto_id_class", "distance_px"]
         decorated: list[tuple[str, dict[str, Any] | None, dict[str, Any] | None]] = []
         match_df = self.manual_match_df.copy() if not self.manual_match_df.empty else pd.DataFrame()
@@ -522,7 +525,7 @@ class DataSelected_IdMixin:
         self._table_updating = True
         key = (self.session.navigation_revision, self.active_track_id,
                self.session.min_frame, self.session.max_frame,
-               len(self._continuous_steps), len(self._continuous_redo_steps))
+               len(self._continuous_steps), len(self._continuous_redo_steps),getattr(self,'_filter_revision',0))
         if self.active_track_id is not None and getattr(self, "_track_table_refresh_key", None) == key:
             self.update_track_table_focus()
             self._table_updating = False
@@ -541,6 +544,7 @@ class DataSelected_IdMixin:
                 return
             if hasattr(self, "track_current_id_label"):
                 self.track_current_id_label.setText("ID: -")
+            self.update_filter_table_header(self.track_table,0,0)
             self.update_segment_position_label([], None)
             self.update_gap_navigation_button()
             self.track_table.setRowCount(0)
@@ -549,6 +553,7 @@ class DataSelected_IdMixin:
             return
         rows = self.session.track_rows(self.active_track_id, kept_only=False)
         if rows.empty:
+            self.update_filter_table_header(self.track_table,0,0)
             if hasattr(self, "track_current_id_label"):
                 self.track_current_id_label.setText(f"ID: {display_track_id(self.active_track_id)}")
             self.update_segment_position_label([], None)
@@ -557,6 +562,9 @@ class DataSelected_IdMixin:
             self.track_table.setColumnCount(0)
             self._table_updating = False
             return
+        original_count = len(rows)
+        rows = self.filter_rows_for_view(rows)
+        self.update_filter_table_header(self.track_table,original_count,len(rows))
         if hasattr(self, "track_current_id_label"):
             self.track_current_id_label.setText(f"ID: {display_track_id(self.active_track_id)}")
         columns = [col for col in rows.columns if not str(col).startswith("_")]

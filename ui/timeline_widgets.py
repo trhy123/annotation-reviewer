@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QSlider, QStyle, QStyleOptionSlider, QWidget
 
 from core.reviewer_core import safe_int
+from ui.help_text import help_message
 
 
 @dataclass
@@ -58,13 +59,18 @@ class SeekSlider(QSlider):
         self.analysis_end: int | None = None
         self.capture_frame: int | None = None
         self.camera_keyframes: list[int] = []
+        self.interpolation_anchors = []
+        self.swap_anchors = []
         self._dragging = False
         self._mark_target = None
+        self._hover_snap_frame = None
         self._axis = None
         self._axis_size = None
         self._band_key = self._symbol_key = self._marks_key = None
         self._bands = []
         self._symbols = []
+        self._snap_layout_refs = None
+        self._snap_rows = {}
         self._marks_pixmap = None
         self._painted_layout = None
         self.rangeChanged.connect(self.invalidate_axis)
@@ -87,6 +93,8 @@ class SeekSlider(QSlider):
         match_manual_ranges: list[tuple[int, int]] | None = None,
         match_overlap_ranges: list[tuple[int, int]] | None = None,
         event_ranges: list[tuple[int, int, str]] | None = None,
+        interpolation_anchors: list[tuple[str, int]] | None = None,
+        swap_anchors: list[tuple[int, str, str]] | None = None,
     ) -> None:
         self.id_ranges = list(id_ranges)
         self.target_ranges = list(target_ranges or [])
@@ -98,6 +106,8 @@ class SeekSlider(QSlider):
         self.match_manual_ranges = list(match_manual_ranges or [])
         self.match_overlap_ranges = list(match_overlap_ranges or [])
         self.event_ranges = list(event_ranges or [])
+        self.interpolation_anchors = list(interpolation_anchors or [])
+        self.swap_anchors = list(swap_anchors or [])
         self.analysis_start = analysis_start
         self.analysis_end = analysis_end
         self.capture_frame = capture_frame
@@ -207,20 +217,21 @@ class SeekSlider(QSlider):
 
     def symbol_layout(self) -> list[_Symbol]:
         key = (self.axis_bounds(), self.minimum(), self.maximum(), self.height(), self.font().toString(),
-               self.analysis_start, self.analysis_end, self.capture_frame, tuple(self.camera_keyframes))
+               self.analysis_start, self.analysis_end, self.capture_frame, tuple(self.camera_keyframes),
+               tuple(self.interpolation_anchors), tuple(self.swap_anchors))
         if key == self._symbol_key:
             return self._symbols
         symbols = []
         center = self.height() // 2
         base_font = self.font()
 
-        def add(frame, text, offsets, y, rgb, font=base_font, lower=False):
+        def add(frame, text, offsets, y, rgb, font=base_font, lower=False, tight=False):
             if frame is None or not self.minimum() <= frame <= self.maximum():
                 return
             x = self.x_for_frame(frame)
             origins = [QPointF(x+offset, y) for offset in offsets]
             metrics = QFontMetrics(font)
-            glyph = QRectF(metrics.boundingRect(text))
+            glyph = QRectF(metrics.tightBoundingRect(text) if tight else metrics.boundingRect(text))
             bounds = glyph.translated(origins[0])
             for origin in origins[1:]:
                 bounds = bounds.united(glyph.translated(origin))
@@ -240,6 +251,16 @@ class SeekSlider(QSlider):
         camera_font.setPointSize(max(10, base_font.pointSize()+2))
         for frame in self.camera_keyframes:
             add(frame, '+', (-5,), center, (30, 130, 255), camera_font)
+        for label, frame in self.interpolation_anchors:
+            add(frame, label, (-QFontMetrics(base_font).horizontalAdvance(label)/2,), center, (70, 110, 210), tight=True)
+        swap_font = QFont(base_font)
+        swap_font.setPointSize(max(8, base_font.pointSize()-1))
+        metrics = QFontMetrics(swap_font)
+        line = max(10, metrics.height())
+        for frame, first, second in self.swap_anchors:
+            for index, label in enumerate((first or '—', second or '—')):
+                add(frame, label, (-metrics.horizontalAdvance(label)/2,), center+(index*line),
+                    (150, 75, 190), font=swap_font, tight=True)
         self._symbol_key, self._symbols = key, symbols
         return symbols
 
@@ -253,7 +274,7 @@ class SeekSlider(QSlider):
                 return symbol.frame
         bands = self.band_layout()
         nearby = [(abs(pos.y()-band.y), i, band) for i, band in enumerate(bands)
-                  if abs(pos.y()-band.y) <= 4]
+                  if abs(pos.y()-band.y) <= 8]
         if nearby:
             distance = min(row[0] for row in nearby)
             nearby = [row for row in nearby if row[0] == distance]
@@ -262,28 +283,40 @@ class SeekSlider(QSlider):
                     return max(band.first, min(band.last, self.frame_for_x(pos.x())))
         if self.track_rect().contains(pos.toPoint()):
             return None  # Empty upper track positions are free seeks, never snaps.
+        candidates = self.snap_candidates_at(pos.y(), bands, symbols, nearby)
+        hits = [(round(abs(pos.x()-x), 6), abs(frame-self.value()), frame, layer)
+                for frame, x, radius, layer in candidates if abs(pos.x()-x) <= radius]
+        return min(hits)[2] if hits else None
+
+    def snap_candidates_at(self, y, bands, symbols, nearby):
+        refs = self._snap_layout_refs
+        if refs is None or refs[0] is not bands or refs[1] is not symbols:
+            self._snap_layout_refs = (bands, symbols)
+            self._snap_rows = {}
+        if y in self._snap_rows:
+            return self._snap_rows[y]
         snaps = []
         for _, i, band in nearby:
             for frame in (band.first, band.last):
-                snaps.append((round(abs(pos.x()-self.x_for_frame(frame)), 6), abs(frame-self.value()), frame, -i))
-        if not nearby:
-            for i, symbol in enumerate(symbols):
-                if symbol.bounds.top()-2 <= pos.y() <= symbol.bounds.bottom()+2:
-                    snaps.append((round(abs(pos.x()-self.x_for_frame(symbol.frame)), 6),
-                                  abs(symbol.frame-self.value()), symbol.frame, -i))
-        if snaps:
-            best = min(snaps)
-            if best[0] <= 12:
-                return best[2]
-        lower_snaps = [(round(abs(pos.x()-self.x_for_frame(symbol.frame)), 6),
-                        abs(symbol.frame-self.value()), symbol.frame, -i)
-                       for i, symbol in enumerate(symbols) if symbol.lower_bounds is not None
-                       and symbol.lower_bounds.top()-2 <= pos.y() <= symbol.lower_bounds.bottom()+2]
-        if lower_snaps:
-            best = min(lower_snaps)
-            if best[0] <= 12:
-                return best[2]
-        return None
+                snaps.append((frame, band.y, -i))
+        for i, symbol in enumerate(symbols):
+            rect = symbol.lower_bounds if symbol.lower_bounds is not None else symbol.bounds
+            if rect.top()-6 <= y <= rect.bottom()+6:
+                snaps.append((symbol.frame, rect.center().y(), -len(bands)-i))
+        candidates = []
+        ordered = sorted({frame for frame, _, _ in snaps})
+        xs = [self.x_for_frame(frame) for frame in ordered]
+        radii = {}
+        for index, frame in enumerate(ordered):
+            adjacent = ([xs[index]-xs[index-1]] if index else [])
+            if index+1 < len(xs):
+                adjacent.append(xs[index+1]-xs[index])
+            radii[frame] = min(48., max(12., min(adjacent)/2)) if adjacent else 48.
+        for frame, _row, layer in snaps:
+            x = self.x_for_frame(frame)
+            candidates.append((frame, x, radii[frame], layer))
+        self._snap_rows[y] = candidates
+        return candidates
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() != Qt.MouseButton.LeftButton:
@@ -307,10 +340,18 @@ class SeekSlider(QSlider):
                 self.seekRequested.emit(frame)
             event.accept()
             return
-        self.frameHovered.emit(self.frame_for_x(event.position().x()))
+        snapped = self.mark_frame_at(event.position()) if not self.track_rect().contains(event.position().toPoint()) else None
+        if snapped != self._hover_snap_frame:
+            self._hover_snap_frame = snapped
+            self.setToolTip(help_message('timeline.snap_hover', v0=snapped) if snapped is not None
+                            else str(self.property('helpText') or ''))
+        self.frameHovered.emit(snapped if snapped is not None else self.frame_for_x(event.position().x()))
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
+        if self._hover_snap_frame is not None:
+            self._hover_snap_frame = None
+            self.setToolTip(str(self.property('helpText') or ''))
         self.hoverLeft.emit()
         super().leaveEvent(event)
 

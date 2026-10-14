@@ -286,6 +286,8 @@ class DataHistoryMixin:
     def history_entries_for_log(self) -> list[dict[str, Any]]:
         entries = [dict(entry) for entry in self.prior_history_entries]
         for command in self.session.commands:
+            if command.params.get('_manual_history_owner'):
+                continue
             if str(command.op) == "binding_delta":
                 if not command.params.get("import_source_csv"):
                     continue
@@ -328,7 +330,7 @@ class DataHistoryMixin:
             # user-facing manual_bind/unbind/reject event.  Their descriptions
             # can contain thousands of serialized rows and must not become a
             # second visible/undoable-looking History entry.
-            if str(command.op) == "binding_delta":
+            if str(command.op) == "binding_delta" or command.params.get('_manual_history_owner'):
                 continue
             rows.append(
                 {
@@ -356,7 +358,7 @@ class DataHistoryMixin:
                 }
             )
         for command in reversed(self.session.redo_commands):
-            if str(command.op) == "binding_delta":
+            if str(command.op) == "binding_delta" or command.params.get('_manual_history_owner'):
                 continue
             rows.append(
                 {
@@ -539,6 +541,8 @@ class DataHistoryMixin:
         return snapshot
 
     def restore_manual_state(self, snapshot: dict[str, Any]) -> None:
+        if hasattr(self,'filter_controller'):
+            self.filter_controller.invalidate()
         active_history_seqs = {int(value) for value in snapshot.get("active_history_seqs", set())}
         for entry in self.manual_history_entries:
             if str(entry.get("kind", "manual")) == "manual":

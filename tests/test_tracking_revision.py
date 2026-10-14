@@ -220,7 +220,7 @@ class TrackingRevisionTests(unittest.TestCase):
         self.assertFalse(self.panel.show_trail.isChecked())
 
     def test_ui_uses_three_tabs_no_group_frames_or_spin_arrows(self):
-        self.assertEqual([self.panel.subtabs.tabText(i) for i in range(3)], ["Track Motion", "Templates", "Match weights"])
+        self.assertEqual([self.panel.subtabs.tabText(i) for i in range(4)], ["Track Motion", "Templates", "Weights", "Advanced"])
         self.assertEqual(self.panel.findChildren(QGroupBox), [])
         self.assertEqual(self.panel.findChildren(QSpinBox), [])
         self.assertEqual(self.panel.findChildren(QDoubleSpinBox), [])

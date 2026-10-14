@@ -33,7 +33,7 @@ class OperationsProfilerMixin:
         layout.addWidget(self.profiler_enable_check, 0, 0)
         layout.addWidget(self.profiler_clear_btn, 0, 1)
         layout.addWidget(self.profiler_copy_btn, 0, 2)
-        layout.addWidget(QLabel("Offline batch parameter tests (via profile_overlay)."), 0, 3, 1, 3)
+        layout.addWidget(QLabel("Offline batch parameter tests."), 0, 3, 1, 3)
         layout.addWidget(self.profiler_output, 1, 0, 1, 6)
         layout.setColumnStretch(5, 1)
         return panel

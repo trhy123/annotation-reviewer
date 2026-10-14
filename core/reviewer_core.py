@@ -455,6 +455,10 @@ class EditCommand:
     note: str = ""
 
     def describe(self) -> str:
+        if 'filter_query' in self.params:
+            query = json.dumps(self.params['filter_query'],ensure_ascii=False,default=str)
+            summary = self.note or f"{len(self.params.get('target_uids',[]))} annotation row(s)"
+            return f"{self.created_at} filter_{self.op}: {summary} Query: {query}"
         if self.op == "binding_delta" and self.params.get("import_source_csv"):
             return f"{self.created_at} {self.note}: {len(self.params.get('add_rows', []))} row(s)"
         if self.op == "tracking_session":
@@ -1252,6 +1256,8 @@ class AnnotationSession:
             uid = params.get("uid")
             if uid:
                 mask &= df.get("_review_uid", pd.Series("", index=df.index)).astype(str).eq(str(uid))
+            if 'target_uids' in params:
+                mask &= df.get('_review_uid', pd.Series('',index=df.index)).astype(str).isin(params['target_uids'])
             return mask
         return None
 
@@ -1999,14 +2005,14 @@ class AnnotationSession:
         history_entries: list[dict[str, Any]] | None = None,
         copy_working: bool = True,
     ) -> tuple[Path, Path | None, Path | None]:
-        from core.annotation_store import SQLITE_SUFFIXES
+        from core.annotation_store import SQLITE_SUFFIXES, empty_result_shell
         csv_out = Path(csv_out)
         if csv_out.suffix.lower() not in SQLITE_SUFFIXES:
             csv_out = csv_out.with_suffix(".sqlite")
         current_path = self.last_saved_path
         if current_path is None and self.csv_path and self.csv_path.suffix.lower() in SQLITE_SUFFIXES:
             current_path = self.csv_path
-        if csv_out.exists() and (current_path is None or current_path.resolve() != csv_out.resolve()):
+        if csv_out.exists() and (current_path is None or current_path.resolve() != csv_out.resolve()) and not empty_result_shell(csv_out):
             raise ValueError("The target already exists and is not the current annotation project. Choose a new filename.")
         if not getattr(self, "_prepared_save", False):
             if copy_working:
@@ -2037,7 +2043,7 @@ class AnnotationSession:
         csv_out = Path(csv_out)
         out_dir = csv_out.parent
         out_dir.mkdir(parents=True, exist_ok=True)
-        from core.annotation_store import SQLITE_SUFFIXES, ResultStore
+        from core.annotation_store import SQLITE_SUFFIXES, annotation_writer, resolve_raw_source
         if csv_out.suffix.lower() not in SQLITE_SUFFIXES: csv_out = csv_out.with_suffix('.sqlite')
         export = self.working_df
         if 'import_source_csv' in export:
@@ -2077,10 +2083,11 @@ class AnnotationSession:
             commands = list(getattr(self, 'persisted_commands', [])) + [
                 dict(op=c.op, params=c.params, created_at=c.created_at, note=c.note, undone=undone)
                 for undone, records in ((False, self.commands), (True, self.redo_commands)) for c in records]
-        raw_cache = values.get('raw_cache')
-        if raw_cache and not Path(raw_cache).is_absolute():
-            raw_cache = (self.csv_path.parent if self.csv_path else csv_out.parent) / raw_cache
-        with ResultStore(csv_out, source=getattr(self, 'last_saved_path', None) or self.csv_path) as store:
+        source = getattr(self, 'last_saved_path', None) or self.csv_path
+        raw_cache = None if values.get('raw_storage') == 'omitted' else resolve_raw_source(
+            values.get('raw_cache'), self.csv_path or csv_out,
+            project=source, expected=values.get('raw_metadata'))
+        with annotation_writer(csv_out, source=source) as store:
             if self.save_mode == 'delta':
                 store.save_delta(export, deleted_uids=self.deleted_save_uids,
                                  metadata_values=values, history=entries, commands=commands,
@@ -2272,6 +2279,18 @@ class IndexedAnnotationSession(AnnotationSession):
         params = command.params
         if op not in {"delete", "class", "merge", "split", "set_id", "update_box", "swap_range"}:
             return pd.Index([], dtype="int64")
+        if 'target_uids' in params and op in {'delete','class','set_id','update_box'}:
+            indexes = [self.uid_index[uid] for uid in params['target_uids'] if uid in self.uid_index]
+            out = pd.Index(indexes).unique()
+            if out.empty:
+                return out
+            subset = self.working_df.loc[out]
+            mask = mask_for_ranges(subset['frame'],params.get('ranges') or [(self.min_frame,self.max_frame)])
+            if safe_int(params.get('track_id'),None) is not None:
+                mask &= pd.to_numeric(subset['track_id'],errors='coerce').eq(int(params['track_id']))
+            if params.get('uid'):
+                mask &= subset['_review_uid'].astype(str).eq(str(params['uid']))
+            return out[mask.to_numpy()]
         frame_idx = self._index_for_ranges(params.get("ranges") or [(self.min_frame, self.max_frame)])
         if frame_idx.empty:
             return frame_idx

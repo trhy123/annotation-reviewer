@@ -65,6 +65,7 @@ class IncrementalSaveUiTests(unittest.TestCase):
             show_review_verification_dialog=lambda: True,
             settings=SimpleNamespace(value=lambda key, default=None: 'true' if key == 'save_csv/target_only' else default),
             clean_detection_save_stem=lambda: 'result')
+        fake.prepare_save_raw_source = lambda path: {}
         def remember(key, value):
             fake.chosen = value
             raise RuntimeError('destination chosen')

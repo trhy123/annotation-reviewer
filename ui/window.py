@@ -57,7 +57,7 @@ import queue
 import subprocess
 import threading
 import weakref
-from app.config import DEFAULT_DETECTION_OUTPUT_CONFIG, DETECTION_RESULTS_DIR, SETTINGS_INI_PATH, collapse_portable_path, ensure_settings_ini, resolve_config_path
+from app.config import DEFAULT_COMMAND_PANEL_HEIGHT, DEFAULT_DETECTION_OUTPUT_CONFIG, DETECTION_RESULTS_DIR, SETTINGS_INI_PATH, collapse_portable_path, ensure_settings_ini, resolve_config_path
 from media.mpv import LibMpvOpenGLRenderer, PlaybackState
 from ui.data.binding import DataBindingMixin
 from ui.data.current_frame import DataCurrent_FrameMixin
@@ -86,6 +86,8 @@ from ui.operations.profiler import OperationsProfilerMixin
 from ui.operations.scale import OperationsScaleMixin
 from ui.operations.tracking import OperationsTrackingMixin
 from ui.operations.trajectory import OperationsTrajectoryMixin
+from ui.operations.stash import OperationStashMixin
+from ui.operations.filter import OperationsFilterMixin
 from ui.overlay import OverlayMixin
 from ui.playback import PlaybackMixin
 from ui.playback_seek import Playback_SeekMixin
@@ -97,7 +99,7 @@ from ui.tracking_interaction import TrackingCanvasInteraction
 from ui.trails import TrailsMixin
 from ui.transport import TransportMixin
 from ui.video_canvas import ZoomVideoCanvas
-from ui.widgets import ContentSizedTabs, QLineEdit
+from ui.widgets import QLineEdit
 from ui.worker_relays import CsvSaveGuiRelay, VideoExportGuiRelay
 from workers.annotation_save import AnnotationSaveWorker
 from workers.decoding import ExactPausedFrameDecoder
@@ -112,6 +114,8 @@ from ui.data.boutlist_fields import BoutlistFieldsMixin
 
 
 class MainWindow(
+    OperationsFilterMixin,
+    OperationStashMixin,
     BoutlistFieldsMixin,
     VideoAreaMixin,
     DataBindingMixin,
@@ -737,18 +741,19 @@ class MainWindow(
         return panel
 
     def _build_command_panel(self) -> QWidget:
-        tabs = ContentSizedTabs()
+        tabs = QTabWidget()
         tabs.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.command_mode_tabs = tabs
         tabs.currentChanged.connect(self.command_mode_changed)
         self.edit_tab_widget = self._build_edit_panel()
         tabs.addTab(self.edit_tab_widget, "Edit")
+        self.filter_tab_widget = self._build_filter_panel()
+        tabs.addTab(self.filter_tab_widget, "Filter")
         from ui.tracking_controller import TrackingController
         self.tracking_controller = TrackingController(self, self._build_tracking_panel())
         self.tracking_input = TrackingCanvasInteraction(self)
         self.connect_tracking_controls()
         tabs.addTab(self.tracking_controller.panel, "Tracking")
-        tabs.optional_page = self.tracking_controller.panel
         tabs.addTab(self._build_detection_panel(), "Detection")
         self.match_tab_widget = self._build_match_panel()
         tabs.addTab(self.match_tab_widget, "Match")
@@ -762,7 +767,15 @@ class MainWindow(
             control.toggled.connect(lambda _checked=False: self.update_file_panel())
         tabs.addTab(self._build_file_panel(), "File")
         tabs.addTab(self._build_profiler_panel(), "Profiler")
-        tabs.setMaximumHeight(safe_int(self.settings.value("ui/command_panel_max_height", "300"), 300) or 300)
+        from ui.filter_controller import FilterController
+        self.filter_controller = FilterController(self)
+        try:
+            height = int(str(self.settings.value("ui/command_panel_height",DEFAULT_COMMAND_PANEL_HEIGHT)).strip())
+        except (TypeError,ValueError):
+            height = DEFAULT_COMMAND_PANEL_HEIGHT
+        if not 0 < height <= tabs.maximumHeight():
+            height = DEFAULT_COMMAND_PANEL_HEIGHT
+        tabs.setFixedHeight(height)
         return tabs
 
     def _build_actions(self) -> None:
@@ -819,13 +832,15 @@ class MainWindow(
         if hasattr(self, "tracking_controller"):
             if self.command_mode_tabs.currentWidget() is self.tracking_controller.panel:
                 self.tracking_controller.refresh_choices()
-            elif self.command_mode_tabs.currentWidget() is self.edit_tab_widget or (
+            elif self.command_mode_tabs.currentWidget() in (self.edit_tab_widget, self.filter_tab_widget) or (
                 self.tracking_controller.camera_anchor is not None and self.command_mode_tabs.currentWidget() is self.camera_tab_widget):
                 self.tracking_controller.pause()
             elif not self.tracking_controller.finish():
                 self.command_mode_tabs.setCurrentWidget(self.tracking_controller.panel)
                 return
         self._match_binding_pair_locked = False
+        if hasattr(self,'filter_tab_widget') and self.command_mode_tabs.currentWidget() is self.filter_tab_widget:
+            self.refresh_filter_fields()
         if self.match_page_active():
             self._match_linked_auto_ids.clear()
             self._match_linked_manual_names.clear()
@@ -897,6 +912,7 @@ class MainWindow(
             self.boutlist_dialog = None
         QApplication.instance().removeEventFilter(self.browse_history)
         self._closing = True
+        self.filter_controller.close()
         self.detection_ui.close()
         self._trajectory_smooth_timer.stop()
         QApplication.instance().removeEventFilter(self.tracking_input)

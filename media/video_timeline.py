@@ -316,6 +316,10 @@ def reconcile_staged_steps(session, steps, timeline, mapper):
         step['after'] = dict(old['after'], rows=touched())
         step['commands'] = commands
         step['frame'] = mapper(timeline.reference(old['frame']))
+        if 'added_frames' in step:
+            step['added_frames'] = [frame for command in commands if command.op == 'add'
+                                    for start,end in command.params.get('ranges', [])
+                                    for frame in range(min(start,end), max(start,end)+1)]
         result.append(step)
     return result
 

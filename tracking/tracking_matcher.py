@@ -1,7 +1,9 @@
 from dataclasses import dataclass
+from itertools import islice
 
 import cv2
 import numpy as np
+from .tracking_candidates import candidate_positions, color_descriptor, color_similarity
 
 
 def features(image):
@@ -38,6 +40,10 @@ class Match:
     width: int | None = None
     height: int | None = None
     template_frame: int | None = None
+    components: tuple | None = None
+    competitor_components: tuple | None = None
+    evidence: tuple = ()
+    support_size: tuple | None = None
 
 
 def match_template(image, template, center, settings):
@@ -58,33 +64,28 @@ def match_template(image, template, center, settings):
     gradients = correlation(gradient, tm)
     # SIMD/thread scheduling can perturb flat response ties by a few ULPs.
     # Keep candidate suppression stable across serial and parallel templates.
-    fast = np.round((luminance + gradients) / 2, 5)
     candidates = []
     weights = np.asarray(settings.weights, dtype=float)
     weights /= max(float(weights.sum()), 1e-9)
-    target_color = template.mean((0, 1))
+    target_color = color_descriptor(template,settings.color_method)
     target_edge = te > 0
-    for _ in range(12):
-        _, peak, _, location = cv2.minMaxLoc(fast)
-        if peak < 0:
-            break
-        x, y = location
+    for x,y in candidate_positions(luminance,gradients,roi,template,edge,te,settings):
         patch = roi[y:y + th, x:x + tw]
-        color = 1 - float(np.abs(patch.astype(float).mean((0, 1)) - target_color).mean()) / 255
+        color = color_similarity(patch,target_color,settings.color_method)
         pe = edge[y:y + th, x:x + tw] > 0
         union = np.count_nonzero(pe | target_edge)
         edge_score = np.count_nonzero(pe & target_edge) / union if union else 0.
         px, py = left + x + tw / 2, top + y + th / 2
         motion = np.exp(-2 * (((px - center[0]) / sw) ** 2 + ((py - center[1]) / sh) ** 2))
         score = float(weights @ [luminance[y, x], gradients[y, x], color, edge_score, motion])
-        candidates.append((score, px, py))
-        # Exclude neighboring pixels of the same peak from runner-up evidence.
-        rx, ry = max(2, tw // 2), max(2, th // 2)
-        fast[max(0, y - ry):y + ry + 1, max(0, x - rx):x + rx + 1] = -1
-    candidates.sort(reverse=True)
-    best, x, y = candidates[0]
+        components = (float(luminance[y, x]), float(gradients[y, x]), color, edge_score, float(motion))
+        candidates.append((score, px, py, components))
+    candidates.sort(key=lambda item: item[:3], reverse=True)
+    best, x, y, components = candidates[0]
     second = candidates[1][0] if len(candidates) > 1 else 0.
-    return Match(x, y, best, second, best - second)
+    return Match(x, y, best, second, best - second, components=components,
+                 competitor_components=candidates[1][3] if len(candidates)>1 else None,
+                 evidence=tuple((px,py,values) for _,px,py,values in candidates),support_size=(tw,th))
 
 
 def pose_matrix(shape, angle, scale, center):
@@ -150,25 +151,19 @@ def match_pose(image, template, center, settings):
             return
         luminance = masked_correlation(gray, tg, mask)
         gradients = masked_correlation(gradient, tm, mask)
-        fast = np.round((luminance + gradients) / 2, 5)
-        target_color = target[valid].astype(float).mean(0)
+        target_color = color_descriptor(target,settings.color_method,mask)
         target_edge = (te > 0) & valid
-        for _ in range(12):
-            _, peak, _, location = cv2.minMaxLoc(fast)
-            if peak < 0:
-                break
-            x, y = location
+        for x,y in candidate_positions(luminance,gradients,roi,target,edge,te,settings,mask):
             patch = roi[y:y+h, x:x+w]
-            color = 1-float(np.abs(patch[valid].astype(float).mean(0)-target_color).mean())/255
+            color = color_similarity(patch,target_color,settings.color_method,mask)
             pe = (edge[y:y+h, x:x+w] > 0) & valid
             union = np.count_nonzero(pe | target_edge)
             edge_score = np.count_nonzero(pe & target_edge)/union if union else 0.
             px, py = left+x+w/2, top+y+h/2
             motion = np.exp(-2*(((px-center[0])/sw)**2+((py-center[1])/sh)**2))
             score = float(weights @ [luminance[y, x], gradients[y, x], color, edge_score, motion])
-            candidates.append(Match(px, py, score, 0., 0., float(angle), float(scale), w, h))
-            rx, ry = max(2, w//2), max(2, h//2)
-            fast[max(0, y-ry):y+ry+1, max(0, x-rx):x+rx+1] = -1
+            components = (float(luminance[y,x]), float(gradients[y,x]), color, edge_score, float(motion))
+            candidates.append(Match(px, py, score, 0., 0., float(angle), float(scale), w, h, components=components))
 
     for angle in angles:
         for scale in scales:
@@ -183,8 +178,14 @@ def match_pose(image, template, center, settings):
             evaluate(np.clip(angle, -angle_range, angle_range), np.clip(scale, 1-scale_range, 1+scale_range))
     candidates.sort(key=lambda candidate: candidate.best_score, reverse=True)
     best = candidates[0]
-    second = next((candidate.best_score for candidate in candidates[1:]
+    competitor = next((candidate for candidate in candidates[1:]
                    if abs(candidate.x-best.x) > max(2, min(candidate.width, best.width)/2)
-                   or abs(candidate.y-best.y) > max(2, min(candidate.height, best.height)/2)), 0.)
+                   or abs(candidate.y-best.y) > max(2, min(candidate.height, best.height)/2)), None)
+    second = competitor.best_score if competitor else 0.
     return Match(best.x, best.y, best.best_score, second, best.best_score-second,
-                 best.rotation, best.scale, best.width, best.height)
+                 best.rotation, best.scale, best.width, best.height, components=best.components,
+                 competitor_components=competitor.components if competitor else None,
+                 evidence=tuple(islice(((item.x,item.y,item.components) for item in candidates
+                     if abs(item.x-best.x)>max(2,min(item.width,best.width)/2)
+                     or abs(item.y-best.y)>max(2,min(item.height,best.height)/2)),24)),
+                 support_size=(best.width,best.height))

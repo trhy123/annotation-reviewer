@@ -105,7 +105,8 @@ class TrackingMotionTests(unittest.TestCase):
         self.assertIsNotNone(interaction.hit_handle(box, interaction.point(box["x"]-box["w"]/2, box["y"]-box["h"]/2), None))
 
     def test_layout_contract_keeps_global_height_and_user_tab_names(self):
-        self.assertEqual(self.window.command_mode_tabs.maximumHeight(), 300)
+        from app.config import DEFAULT_COMMAND_PANEL_HEIGHT
+        self.assertEqual(self.window.command_mode_tabs.maximumHeight(), DEFAULT_COMMAND_PANEL_HEIGHT)
         self.assertEqual(self.window.edit_tabs.maximumHeight(), 160)
         self.assertEqual(self.window.match_subtabs.maximumHeight(), 160)
         self.assertEqual(self.window.command_mode_tabs.tabText(self.window.command_mode_tabs.indexOf(self.panel)), "Tracking")

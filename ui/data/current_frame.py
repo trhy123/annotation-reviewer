@@ -62,7 +62,10 @@ class DataCurrent_FrameMixin:
 
     def update_frame_table(self) -> None:
         rows = self.session.frame_rows(self.current_frame, drawable_only=False)
+        original_count = len(rows)
+        rows = self.filter_rows_for_view(rows)
         self.populate_table(self.frame_table, rows, selected_by_track=True)
+        self.update_filter_table_header(self.frame_table,original_count,len(rows))
         self.update_manual_frame_table()
 
     def _build_current_frame_tab(self):

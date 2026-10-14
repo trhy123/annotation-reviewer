@@ -382,6 +382,9 @@ SCRIPT_DIR = PROJECT_DIR
 SETTINGS_INI_PATH = PROJECT_DIR / "settings.ini"
 
 
+DEFAULT_COMMAND_PANEL_HEIGHT = 250
+
+
 DEFAULT_BOUTLIST_CONFIG = "boutlist.csv"
 
 
@@ -610,7 +613,7 @@ def ensure_settings_ini() -> None:
         "export/render_workers": str(max(1, min(16, (os.cpu_count() or 4) - 1))),
         "export/ffmpeg_path": "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg",
         "export/container": "mp4",
-        "ui/command_panel_max_height": "300",
+        "ui/command_panel_height": str(DEFAULT_COMMAND_PANEL_HEIGHT),
         "ui/edit_tab_min_height": "0",
         "ui/button_min_width": "0",
         "ui/window_width": "1660",
@@ -618,6 +621,7 @@ def ensure_settings_ini() -> None:
         "ui/right_panel_width": "550",
         "ui/info_panel_height": "240",
     }
+    settings.remove("ui/command_panel_max_height")
     for key, value in defaults.items():
         if settings.value(key, None) is None:
             settings.setValue(key, value)
