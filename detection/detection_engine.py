@@ -738,6 +738,8 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
             parallel_predict = pipeline_mode in {"predict", "predict_integrator", "pure_predict"} and predict_workers > 1
             process_predict = pipeline_mode in {"process_integrator", "process_predict"} and predict_workers > 1
 
+            decoder_end = {'verified_eof': False, 'frames': 0}
+
             def ffmpeg_frame_iter():
                 if not ffmpeg_exe or not os.path.exists(ffmpeg_exe):
                     raise RuntimeError(f"ffmpeg executable not found: {ffmpeg_path}")
@@ -765,6 +767,19 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                     active_ffmpeg_process[0] = process
                     emitted_frames = 0
                     ffmpeg_error_text = ""
+                    error_tail = bytearray()
+                    def drain_stderr():
+                        while True:
+                            chunk = process.stderr.read(4096)
+                            if not chunk:
+                                return
+                            error_tail.extend(chunk)
+                            if len(error_tail) > 8192:
+                                del error_tail[:-8192]
+                    error_reader = threading.Thread(target=drain_stderr, daemon=True)
+                    error_reader.start()
+                    reached_eof = False
+                    truncated = False
                     try:
                         if process.stdout is None:
                             raise RuntimeError("ffmpeg stdout pipe was not created.")
@@ -775,6 +790,8 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                                 break
                             raw = process.stdout.read(frame_bytes)
                             if len(raw) != frame_bytes:
+                                reached_eof = not raw
+                                truncated = bool(raw)
                                 break
                             fid += 1
                             if fid < max(1, DEBUG_FRAME_START):
@@ -788,20 +805,31 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                     finally:
                         if active_ffmpeg_process[0] is process:
                             active_ffmpeg_process[0] = None
-                        if process.poll() is None:
+                        if process.poll() is None and not reached_eof:
                             try:
                                 process.terminate()
                             except Exception:
                                 pass
                         try:
-                            _stdout, stderr_bytes = process.communicate(timeout=1.0)
-                            ffmpeg_error_text = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
+                            process.wait(timeout=10.0)
                         except Exception:
                             try:
                                 if process.poll() is None:
                                     process.kill()
+                                    process.wait(timeout=2.0)
                             except Exception:
                                 pass
+                        error_reader.join(timeout=2.0)
+                        ffmpeg_error_text = bytes(error_tail).decode('utf-8', errors='replace').strip()
+                        if process.stdout is not None:
+                            process.stdout.close()
+                        if not error_reader.is_alive() and process.stderr is not None:
+                            process.stderr.close()
+                    if not should_stop_processing() and (truncated or (reached_eof and process.returncode != 0)):
+                        raise RuntimeError(f'FFmpeg decode failed after {emitted_frames} frames '
+                                           f'(exit={process.returncode}, truncated={truncated}): {ffmpeg_error_text[-700:]}')
+                    if reached_eof and process.returncode == 0:
+                        decoder_end.update(verified_eof=True, frames=fid)
                     if emitted_frames > 0:
                         return
                     cmd_text = " ".join(str(part) for part in cmd)
@@ -1295,6 +1323,14 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                 profile_mark("progress_done", frame_id)
             raise_if_stopped()
             if raw_cache_writer is not None:
+                if decoder_end['verified_eof'] and decoder_end['frames'] == processed_frame_count:
+                    raw_cache_writer.update_metadata({
+                        'estimated_total_frames': total_frames,
+                        'total_frames': processed_frame_count,
+                        'decoder_verified_eof': True,
+                        'decoded_frame_count': processed_frame_count,
+                    })
+                    total_frames = processed_frame_count
                 raw_cache_writer.finish("complete")
         finally:
             if "frame_stream" in locals():
