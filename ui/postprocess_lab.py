@@ -161,12 +161,17 @@ class PostprocessLabController(QObject):
         self.after_seconds = float(settings.value('detection/lab/after_seconds', 30))
         self.anchor_frame = int(self.main.current_frame)
         self.focus_anchor = None
+        self.isolate_focus = False
+        self._selection_ranges_key = None
+        self._selection_ranges = []
         self.request_id = 0
         self.active_id = None
         self.request_video = None
         self.request_key = None
         self._preview_widgets = None
         self.hud = None
+        self.processed_through = None
+        self.compute_range = None
         self.stale = False
         self.status = 'Select a raw cache. Local = approximate; Full = exact within cached scope.'
         self.client = LabClient(self.main)
@@ -185,10 +190,14 @@ class PostprocessLabController(QObject):
 
     def cache_changed(self):
         self.cancel()
+        self._selection_ranges_key = None
         self.a = self.b = None
         self.history.clear()
         self.trials.clear()
         self.focus_anchor = None
+        self.isolate_focus = False
+        self.processed_through = None
+        self.compute_range = None
         self.metadata = {}
         self.start = self.end = self.last = 1
         if self.detection.raw_cache:
@@ -235,6 +244,9 @@ class PostprocessLabController(QObject):
         self.changed.emit()
 
     def select_view(self, value):
+        if value != self.view:
+            self.focus_anchor = None
+            self.isolate_focus = False
         self.view = value
         if value == 'Off':
             self.enabled = False
@@ -352,6 +364,8 @@ class PostprocessLabController(QObject):
             self.request_id += 1
             self.active_id = self.request_id
             self.request_video = str(self.main.session.video_path)
+            self.compute_range = (1, self.last) if mode == 'full' else (self.start, self.end)
+            self.processed_through = None
             self.stale = True
             self.status = f'{"Full exact" if mode == "full" else "Local approximate"} running; previous layer is stale.'
             self.refresh()
@@ -408,6 +422,7 @@ class PostprocessLabController(QObject):
             if hasattr(self.detection, 'set_status'):
                 self.detection.set_status(self.status)
         elif event == 'progress':
+            self.processed_through = int(payload.get('frame', 0))
             first = int(payload.get('compute_start', 1))
             percent = max(0, min(100, 100*(int(payload.get('frame', 0))-first+1)//max(1, int(payload.get('total', 1))-first+1)))
             self.loading_notice(f'Updating preview… {percent}%')
@@ -443,7 +458,7 @@ class PostprocessLabController(QObject):
             else:
                 reader = self.selected_reader()
                 rows = reader.rows(frame) if reader and self.same_video(reader.result['video']) else []
-            if self.focus_anchor is not None:
+            if self.isolate_focus and self.focus_anchor is not None:
                 track = self.focused_id()
                 rows = [row for row in rows if row['track_id'] == track]
             return rows
@@ -463,8 +478,68 @@ class PostprocessLabController(QObject):
 
     def clear_focus(self):
         self.focus_anchor = None
+        self.isolate_focus = False
         self.refresh()
         self.changed.emit()
+
+    def isolate(self, row):
+        if row is None:
+            self.clear_focus()
+        else:
+            self.isolate_focus = True
+            self.focus(row)
+
+    def selected_ranges(self):
+        track = self.focused_id()
+        if track is None:
+            return []
+        reader = self.selected_reader() if self.view != 'Raw' else None
+        path = Path(self.detection.raw_cache) if self.view == 'Raw' else reader.path
+        key = (str(path), self.view, track)
+        if key != self._selection_ranges_key:
+            db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
+            try:
+                table, column = ('raw_detections', 'raw_track_id') if self.view == 'Raw' else ('preview_rows', 'track_id')
+                frames = [int(row[0]) for row in db.execute(
+                    f'SELECT DISTINCT frame FROM {table} WHERE {column}=? ORDER BY frame', (int(track),))]
+            finally:
+                db.close()
+            ranges = []
+            for frame in frames:
+                if ranges and frame == ranges[-1][1] + 1:
+                    ranges[-1][1] = frame
+                else:
+                    ranges.append([frame, frame])
+            self._selection_ranges_key, self._selection_ranges = key, ranges
+        return self._selection_ranges
+
+    def loop_bounds(self, frame):
+        """Raw is unrestricted; manual navigation outside a trial escapes its loop."""
+        if not self.active() or not self.loop or self.view in ('Raw', 'Off'):
+            return None
+        reader = self.selected_reader()
+        if reader is None:
+            return None
+        start, end = int(reader.result['start']), int(reader.result['end'])
+        return (start, end) if start <= int(frame) <= end else None
+
+    def timeline_bands(self):
+        if not self.active():
+            return []
+        bands = []
+        reader = self.selected_reader() if self.view != 'Raw' else self.b
+        if reader is not None and self.same_video(reader.result['video']):
+            bands.append((reader.result['start'], reader.result['end'], (40, 190, 80), 9))
+        if self.active_id is not None and self.compute_range and self.processed_through is not None:
+            start, end = self.compute_range
+            end = min(end, self.processed_through)
+            if end >= start:
+                bands.append((start, end, (120, 220, 140), 16))
+        try:
+            bands.extend((start, end, (255, 225, 0), 3) for start, end in self.selected_ranges())
+        except (OSError, ValueError, sqlite3.Error):
+            pass
+        return bands
 
     def focused_id(self):
         if self.focus_anchor is None:
@@ -541,34 +616,31 @@ class PostprocessLabController(QObject):
         refresh = getattr(self.main, 'refresh_display', None)
         if refresh is not None:
             refresh()
+            if hasattr(self.main, 'update_sidebars'):
+                self.main.update_sidebars()
             return
         self.main.show_frame(self.main.current_frame, update_panels=True)
 
     def sync_preview_ui(self):
-        """Hide review-only UI without altering annotations or selection state."""
+        """Label preview versus review tables without altering the annotation store."""
         active = self.active()
+        if hasattr(self.main, 'canvas'):
+            self.main.canvas.setProperty('labPreview', active)
         tabs = getattr(self.main, 'tabs', None)
         if tabs is not None and active and self._preview_widgets is None:
-            indices = [i for i in range(tabs.count()) if tabs.tabText(i) != 'Display']
-            split = getattr(self.main, 'right_vertical_splitter', None)
-            info = split.widget(0) if split is not None else None
-            self._preview_widgets = (tabs.currentIndex(), [(i, tabs.isTabVisible(i)) for i in indices],
-                                     info, info.isHidden() if info is not None else True)
-            for i in indices:
-                tabs.setTabVisible(i, False)
-            if info is not None:
-                info.hide()
+            self._preview_widgets = [tabs.tabText(i) for i in range(tabs.count())]
+        if active and self._preview_widgets is not None:
+            for i, text in enumerate(self._preview_widgets):
+                suffix = (' (Raw)' if self.view == 'Raw' else ' (Preview)') if text == 'Current frame' else ' (Review)'
+                tabs.setTabText(i, text if text == 'Display' else text + suffix)
         elif not active and self._preview_widgets is not None:
-            selected, visible, info, hidden = self._preview_widgets
+            for i, text in enumerate(self._preview_widgets):
+                tabs.setTabText(i, text)
             self._preview_widgets = None
-            for i, state in visible:
-                tabs.setTabVisible(i, state)
-            tabs.setCurrentIndex(selected)
-            if info is not None:
-                info.setVisible(not hidden)
         slider = getattr(self.main, 'slider', None)
         if slider is not None:
             slider.setProperty('labPreview', active)
+            slider.setProperty('labBands', self.timeline_bands())
             slider.update()
         if self.hud is None and hasattr(self.main, 'loading_label'):
             self.hud = QLabel(self.main.loading_label.parentWidget())
@@ -591,6 +663,9 @@ class PostprocessLabController(QObject):
                     label += ' · Outside preview range'
                 elif self.view != 'Raw' and self.stale:
                     label += ' · Previous result (stale)'
+                if self.focus_anchor is not None:
+                    label += f' · Selected ID {self.focused_id()}'
+                label += ' · SINGLE ONLY — double-click empty space to exit' if self.isolate_focus else ' · All boxes'
                 self.hud.setText(label)
                 self.hud.adjustSize()
                 self.hud.show()

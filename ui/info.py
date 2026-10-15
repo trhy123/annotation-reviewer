@@ -32,6 +32,14 @@ class InfoMixin:
         return "; ".join(parts)
 
     def update_selected_info(self) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            track = lab.focused_id()
+            row = next((r for r in lab.rows(self.current_frame) if r['track_id'] == track), None)
+            set_info_text(self.id_info, f'{lab.view if lab.view == "Raw" else "Postprocess"} preview (read-only)\n'
+                          + (f'Selected ID: {track}' if track is not None else 'Click a box to inspect; all boxes remain visible.'))
+            set_info_text(self.row_detail, lab.summary(row) if row is not None else '')
+            return
         if self.hive_selected:
             self.update_id_color_button()
             hx = self.session.working_hive_x_px

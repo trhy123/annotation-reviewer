@@ -44,6 +44,7 @@ from rendering.frame_state import CompositeFrameState
 class ZoomVideoCanvas(QOpenGLWidget):
     mouseVideoMoved = Signal(int, int)
     mouseVideoClicked = Signal(int, int, bool, bool)
+    mouseVideoDoubleClicked = Signal(int, int)
     mouseVideoRightClicked = Signal(int, int, bool, bool)
     confirmRequested = Signal()
     wheelFrame = Signal(int)
@@ -2720,6 +2721,15 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
                 self.mouseVideoClicked.emit(coord[0], coord[1], ctrl, shift)
         super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if self.property('labPreview') and event.button() == Qt.MouseButton.LeftButton:
+            coord = self.widget_to_video(event.position().toPoint(), allow_outside=True)
+            if coord is not None:
+                self.mouseVideoDoubleClicked.emit(int(coord[0]), int(coord[1]))
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.MiddleButton:

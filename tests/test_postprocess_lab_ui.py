@@ -219,10 +219,36 @@ class LabUITests(unittest.TestCase):
         db.close()
         self.lab.trials = [other]
         self.lab.select_view('T0')
+        self.lab.focus(next(row for row in self.lab.rows(10) if row['track_id'] == 42))
         self.assertEqual(self.lab.focused_id(), 42)
-        self.assertEqual([row['track_id'] for row in self.lab.rows(10)], [42])
-        self.lab.clear_focus()
         self.assertEqual(len(self.lab.rows(10)), 2)
+        self.lab.isolate(next(row for row in self.lab.rows(10) if row['track_id'] == 42))
+        self.assertEqual([row['track_id'] for row in self.lab.rows(10)], [42])
+        self.lab.isolate(None)
+        self.assertEqual(len(self.lab.rows(10)), 2)
+
+    def test_raw_never_loops_and_seeking_outside_preview_escapes_loop(self):
+        self.lab.loop = True
+        self.lab.b = ResultReader(self.result)
+        self.lab.start, self.lab.end = 1700, 2200
+        self.lab.view = 'Raw'
+        self.assertIsNone(self.lab.loop_bounds(1800))
+        self.lab.view = 'B'
+        self.assertEqual(self.lab.loop_bounds(10), (1, 20))
+        self.assertIsNone(self.lab.loop_bounds(100))
+
+    def test_selected_yellow_range_and_running_green_range(self):
+        self.lab.b = ResultReader(self.result)
+        self.lab.focus(self.lab.rows(10)[0])
+        self.assertIn((10, 10, (255, 225, 0), 3), self.lab.timeline_bands())
+        self.assertIn((1, 20, (40, 190, 80), 9), self.lab.timeline_bands())
+        self.lab.active_id = 1
+        self.lab.request_video = str(self.video)
+        self.lab.compute_range = (5, 18)
+        self.lab.handle_event({'event': 'progress', 'request_id': 1, 'frame': 12, 'total': 20})
+        self.assertIn((5, 12, (120, 220, 140), 16), self.lab.timeline_bands())
+        self.lab.cancel()
+        self.assertNotIn((5, 12, (120, 220, 140), 16), self.lab.timeline_bands())
 
     def test_recovery_and_estimated_markers(self):
         with sqlite3.connect(self.result['result_path']) as db:

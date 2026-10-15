@@ -376,7 +376,14 @@ class SeekSlider(QSlider):
         painter.setClipRect(option.rect)
         self.style().drawComplexControl(QStyle.ComplexControl.CC_Slider, option, painter, self)
         painter.restore()
-        if self.maximum() <= self.minimum() or self.property('labPreview'):
+        if self.maximum() <= self.minimum():
+            return
+        if self.property('labPreview'):
+            self.paint_marks(painter, [], [])
+            for first, last, color, offset in self.property('labBands') or []:
+                painter.setPen(QPen(QColor(*color), 5))
+                painter.drawLine(QPointF(self.x_for_frame(first), self.height()//2+offset),
+                                 QPointF(self.x_for_frame(last), self.height()//2+offset))
             return
         bands, symbols = self.band_layout(), self.symbol_layout()
         dpr = self.devicePixelRatioF()

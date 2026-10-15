@@ -61,6 +61,16 @@ class DataCurrent_FrameMixin:
         )
 
     def update_frame_table(self) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            import pandas as pd
+            rows = pd.DataFrame(lab.rows(self.current_frame), columns=[
+                'frame', 'track_id', 'raw_track_id', 'class', 'confidence', 'x', 'y', 'w', 'h', 'detected', 'source', '_review_uid'])
+            self.populate_table(self.frame_table, rows, selected_by_track=False)
+            self.frame_table.clearSelection()
+            self.update_manual_frame_table()
+            self.update_filter_table_header(self.frame_table, len(rows), len(rows))
+            return
         rows = self.session.frame_rows(self.current_frame, drawable_only=False)
         original_count = len(rows)
         rows = self.filter_rows_for_view(rows)

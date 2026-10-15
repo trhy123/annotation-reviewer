@@ -526,8 +526,9 @@ class DetectionUITests(unittest.TestCase):
                 self.assertFalse(window.detection_ui.lab.debounce.isActive())
                 self.assertIn('RAW', window.detection_ui.lab.hud.text())
                 self.assertTrue(window.slider.property('labPreview'))
-                self.assertFalse(window.tabs.isTabVisible(0))
-                self.assertTrue(window.right_vertical_splitter.widget(0).isHidden())
+                self.assertTrue(window.tabs.isTabVisible(0))
+                self.assertIn('(Raw)', window.tabs.tabText(0))
+                self.assertFalse(window.right_vertical_splitter.widget(0).isHidden())
                 pd.testing.assert_frame_equal(window.session.working_df, reviewed)
                 base, raw_rows = window.packet_gl_dynamic_items(5, include_base=True)
                 self.assertEqual(base, [])
@@ -540,6 +541,12 @@ class DetectionUITests(unittest.TestCase):
                 with patch.object(window, 'opengl_overlay_requested', return_value=False):
                     window.show_frame(5, frame_override=np.zeros((480, 640, 3), dtype=np.uint8))
                 self.assertEqual([r['track_id'] for r in window.canvas.overlay_items], [99])
+                self.assertEqual(window.frame_table.rowCount(), 1)
+                window.canvas.mouseVideoDoubleClicked.emit(50, 60)
+                self.assertTrue(window.detection_ui.lab.isolate_focus)
+                self.assertIn('SINGLE ONLY', window.detection_ui.lab.hud.text())
+                window.canvas.mouseVideoDoubleClicked.emit(500, 400)
+                self.assertFalse(window.detection_ui.lab.isolate_focus)
                 lab = window.detection_ui.lab
                 interval = (lab.start, lab.end, lab.anchor_frame)
                 with patch.object(lab.client, 'send') as send:

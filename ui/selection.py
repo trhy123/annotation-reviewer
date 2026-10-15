@@ -945,6 +945,9 @@ class SelectionMixin:
 
     @browse_selection
     def frame_table_selection_changed(self) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return
         if self._table_updating:
             return
         if self.frame_table.hasFocus():
@@ -1257,6 +1260,11 @@ class SelectionMixin:
         self.selection_indicator_prefer_manual = False
         return True
 
+    def handle_preview_double_click(self, x: int, y: int) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            lab.isolate(lab.inspect(x, y))
+
     @browse_selection
     def handle_canvas_click(self, x: int, y: int, ctrl: bool, shift: bool) -> None:
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
@@ -1408,6 +1416,14 @@ class SelectionMixin:
 
     @browse_selection
     def frame_table_clicked(self, row_idx: int, col_idx: int) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            item = self.frame_table.item(row_idx, 0)
+            uid = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+            row = next((r for r in lab.rows(self.current_frame) if r.get('_review_uid') == uid), None)
+            if row is not None:
+                lab.focus(row)
+            return
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()
         modifiers = QApplication.keyboardModifiers()

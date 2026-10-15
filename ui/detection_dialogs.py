@@ -669,7 +669,7 @@ class DetectionSettingsDialog(QDialog):
         self._finished = False
         self.opening = {name: copy.deepcopy(getattr(self.lab, name)) for name in
             ('enabled', 'view', 'start', 'end', 'anchor_frame', 'before_seconds', 'after_seconds',
-             'stale', 'status', 'trials', 'history', 'focus_anchor', 'loop')}
+             'stale', 'status', 'trials', 'history', 'focus_anchor', 'isolate_focus', 'loop')}
         self.opening_readers = (self.lab.a, self.lab.b)
         self.opening_raw = getattr(controller.main, '_raw_preview_cache', None)
         self.opening_binding = (controller.raw_cache, controller.raw_video)

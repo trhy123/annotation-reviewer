@@ -1412,12 +1412,14 @@ class PlaybackMixin:
                     reverse and target < 1
                 )
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
-        lab_loop = lab is not None and lab.active() and lab.loop
+        lab_bounds = lab.loop_bounds(self.current_frame) if lab is not None else None
+        lab_loop = lab_bounds is not None
         if lab_loop:
-            edge_reached = target < lab.start or target > lab.end or (reverse and self.current_frame <= lab.start) or (not reverse and self.current_frame >= lab.end)
+            lab_start, lab_end = lab_bounds
+            edge_reached = target < lab_start or target > lab_end or (reverse and self.current_frame <= lab_start) or (not reverse and self.current_frame >= lab_end)
         if edge_reached:
             if lab_loop or self.loop_check.isChecked():
-                loop_frame = (lab.end if reverse else lab.start) if lab_loop else (self.session.max_frame if reverse else 1)
+                loop_frame = (lab_end if reverse else lab_start) if lab_loop else (self.session.max_frame if reverse else 1)
                 if self.cap is not None:
                     self.cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, int(loop_frame) - 1))
                 self.last_cap_frame = max(0, int(loop_frame) - 1)
