@@ -1,0 +1,167 @@
+"""Shared screen-space HUD used by preview and video export."""
+from __future__ import annotations
+
+import math
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QPainterPath, QPen
+
+
+HUD_TYPES = ('frame', 'scale', 'counts', 'events', 'camera')
+HUD_DEFAULTS = {
+    'frame': dict(font_size=25, position='L, B, 2', weight=700),
+    'scale': dict(font_size=25, position='L, B, 1', weight=700),
+    'counts': dict(font_size=25, position='R, B, 1', weight=700),
+    'events': dict(font_size=17, position='L, B, 3', weight=600),
+    'camera': dict(font_size=25, position='R, B, 2', weight=700),
+}
+
+
+def parse_hud_position(value):
+    parts = str(value).upper().replace(',', ' ').split()
+    if len(parts) != 3 or parts[0] not in ('L', 'C', 'R') or parts[1] not in ('T', 'M', 'B'):
+        raise ValueError('Use horizontal L/C/R, vertical T/M/B, and an integer priority.')
+    return parts[0], parts[1], int(parts[2])
+
+
+def draw_text(painter, x, y, text, *, size=25, color=(255, 255, 255),
+              outline=(0, 0, 0), outline_width=2, weight=700, italic=False):
+    font = QFont()
+    font.setPointSizeF(float(size))
+    font.setWeight(QFont.Weight(int(weight)))
+    font.setItalic(bool(italic))
+    path = QPainterPath()
+    path.addText(QPointF(float(x), float(y)), font, str(text))
+    if outline_width > 0:
+        painter.setPen(QPen(QColor(*outline), float(outline_width), Qt.PenStyle.SolidLine,
+                            Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(path)
+    painter.fillPath(path, QColor(*color))
+    return path.boundingRect().width()
+
+
+def hud_layout(width, height, frame, total, video_info, counts, camera=None,
+               *, settings=None, display_scale=1.0):
+    from rendering.reviewer_render import frame_marker_labels
+    options = dict(settings or {})
+    blocks = []
+    for name in HUD_TYPES:
+        style = dict(HUD_DEFAULTS[name], color=(255, 255, 255), outline_color=(0, 0, 0), outline_width=2, enabled=True)
+        setting = options.get(name, {})
+        style.update(setting if isinstance(setting, dict) else {'enabled': bool(setting)})
+        if style['enabled']:
+            blocks.append(dict(name=name, style=style, texts=[], width=0, height=0))
+
+    def add_text(block, value, x=0, top=0, *, factor=1, weight=None):
+        style = block['style']
+        size, stroke = style['font_size']*factor, style['outline_width']*(.25 if factor != 1 else 1)
+        weight = weight or style['weight']
+        font = QFont()
+        font.setPointSizeF(size)
+        font.setWeight(QFont.Weight(weight))
+        path = QPainterPath()
+        path.addText(QPointF(0, 0), font, str(value))
+        rect = path.boundingRect()
+        baseline = top - rect.top() + stroke
+        block['texts'].append((x - rect.left() + stroke, baseline, value, size, weight, stroke))
+        block['width'] = max(block['width'], x + rect.width() + 2*stroke)
+        block['height'] = max(block['height'], top + rect.height() + 2*stroke)
+        return baseline
+
+    labels = frame_marker_labels(frame, video_info)
+    for event in video_info.get('info_events', []) or []:
+        lo, hi = sorted((int(event['start']), int(event['end'])))
+        label = str(event.get('type', '')).replace('_', ' ')
+        if lo <= frame <= hi and label and label not in labels:
+            labels.append(label)
+    for label in video_info.get('active_events', []) or []:
+        if label and label not in labels:
+            labels.append(label)
+    scale = video_info.get('scale') or video_info.get('scale_px_per_cm')
+    try:
+        scale = float(scale) * display_scale
+    except (TypeError, ValueError):
+        scale = math.nan
+    for block in blocks:
+        name = block['name']
+        if name == 'frame':
+            add_text(block, f'Frame {frame}/{total}')
+        elif name == 'counts':
+            add_text(block, f'Bee: {counts[0]}    Hornet: {counts[1]}')
+        elif name == 'events' and labels:
+            add_text(block, ', '.join(labels))
+        elif name == 'scale' and math.isfinite(scale) and scale > 0:
+            cm = min((.5, 1, 2, 5, 10, 20, 50, 100), key=lambda v: abs(v*scale-100))
+            length = max(8, round(cm*scale))
+            baseline = add_text(block, f'{cm:g} cm', x=length+8)
+            block['bar'] = (QPointF(2, baseline-5), QPointF(length+2, baseline-5))
+        elif name == 'camera':
+            motion = camera or {}
+            label = str(motion.get('keyframe_label', '') or '')
+            if label:
+                add_text(block, label)
+            dx, dy = float(motion.get('dx', 0)), float(motion.get('dy', 0))
+            magnitude = math.hypot(dx, dy)
+            if motion.get('active') and math.isfinite(magnitude) and magnitude > 0:
+                add_text(block, 'Cam', top=block['height']+4, factor=.4, weight=500)
+                length = max(24, min(max(36, width/10), 18+float(motion.get('scale', 3))*magnitude))
+                block['width'] = max(block['width'], length+24)
+                center = QPointF(block['width']/2, block['height']+12+length/2)
+                start = center-QPointF(dx/magnitude, dy/magnitude)*length*.45
+                end = center+QPointF(dx/magnitude, dy/magnitude)*length*.55
+                angle = math.atan2(dy, dx)
+                heads = [end-QPointF(math.cos(angle+delta), math.sin(angle+delta))*11
+                         for delta in (-math.radians(28), math.radians(28))]
+                block['arrow'] = (start, end, heads)
+                block['height'] += length+24
+
+    groups = {}
+    for block in blocks:
+        if block['height']:
+            horizontal, vertical, priority = parse_hud_position(block['style']['position'])
+            block['priority'] = priority
+            groups.setdefault((horizontal, vertical), []).append(block)
+    result = []
+    for (horizontal, vertical), group in groups.items():
+        offset, upper, lower = 0, height/2, height/2
+        for index, block in enumerate(sorted(group, key=lambda b: b['priority'])):
+            w, h = block['width'], block['height']
+            x = {'L': 12, 'C': (width-w)/2, 'R': width-12-w}[horizontal]
+            if vertical == 'M':
+                if index == 0:
+                    y = height/2-h/2
+                elif lower-height/2 <= height/2-upper:
+                    y = lower+6
+                else:
+                    y = upper-6-h
+                upper, lower = min(upper, y), max(lower, y+h)
+            else:
+                y = 12+offset if vertical == 'T' else height-12-offset-h
+            block['rect'] = QRectF(x, y, w, h)
+            offset += h+6
+            result.append(block)
+    return result
+
+
+def draw_hud(painter, width, height, frame, total, video_info, counts, camera=None,
+             *, settings=None, display_scale=1.0):
+    for block in hud_layout(width, height, frame, total, video_info, counts, camera,
+                            settings=settings, display_scale=display_scale):
+        style, rect = block['style'], block['rect']
+        color, outline, stroke = style['color'], style['outline_color'], style['outline_width']
+        for x, y, value, size, weight, text_stroke in block['texts']:
+            draw_text(painter, rect.x()+x, rect.y()+y, value, size=size, weight=weight,
+                      color=color, outline=outline, outline_width=text_stroke)
+        origin = rect.topLeft()
+        for layer, (rgb, pen_width) in enumerate(((outline, 2+2*stroke), (color, 2))):
+            if layer == 0 and stroke <= 0:
+                continue
+            painter.setPen(QPen(QColor(*rgb), pen_width, Qt.PenStyle.SolidLine,
+                                Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            if 'bar' in block:
+                painter.drawLine(block['bar'][0]+origin, block['bar'][1]+origin)
+            if 'arrow' in block:
+                start, end, heads = block['arrow']
+                painter.drawLine(start+origin, end+origin)
+                for head in heads:
+                    painter.drawLine(end+origin, head+origin)

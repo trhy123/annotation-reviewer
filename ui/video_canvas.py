@@ -24,7 +24,6 @@ from core.reviewer_core import display_track_id
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from rendering.reviewer_render import track_color
-from rendering.reviewer_render import frame_marker_labels
 from core.scale_calibration import axis_offset_cm
 from core.scale_calibration import axis_pixel_for_offset_cm
 from core.scale_calibration import calibration_local_scale
@@ -1406,6 +1405,10 @@ class ZoomVideoCanvas(QOpenGLWidget):
         return QRectF(p1, p2).normalized()
 
     def class_qcolor(self, item: dict[str, Any]) -> QColor:
+        if item.get('_preview_discarded'):
+            return QColor(0, 0, 0)
+        if item.get('_preview_key') and not item.get('detected', 1):
+            return QColor(70, 130, 255)
         cls = str(item.get("class", "")).strip().lower()
         manual_status = str(item.get("manual_match_status", "")).strip().lower()
         binding_state = str(item.get("manual_binding_state", "")).strip().lower()
@@ -1430,9 +1433,10 @@ class ZoomVideoCanvas(QOpenGLWidget):
             return QColor(60, 130, 255)
         return QColor(35, 210, 80)
 
-    def draw_outlined_text(self, painter: QPainter, pos: QPoint, text: str, fill: QColor, *, size: float, weight: int, outline: QColor | None = None, outline_width: float = 2) -> None:
+    def draw_outlined_text(self, painter: QPainter, pos: QPoint, text: str, fill: QColor, *, size: float, weight: int, outline: QColor | None = None, outline_width: float = 2, italic: bool = False) -> None:
         font = QFont()
         font.setPointSizeF(max(1.0, float(size)))
+        font.setItalic(italic)
         weight_i = max(100, min(900, int(weight)))
         try:
             font.setWeight(QFont.Weight(weight_i))
@@ -1775,47 +1779,6 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 best_dist = dist
         return best_idx
 
-    def draw_camera_motion_indicator(self, painter: QPainter) -> None:
-        motion = self.overlay_camera_motion or {}
-        if not bool(motion.get("active", False)):
-            return
-        dx = safe_float(motion.get("dx"), 0.0)
-        dy = safe_float(motion.get("dy"), 0.0)
-        if not math.isfinite(dx) or not math.isfinite(dy):
-            return
-        mag = math.hypot(dx, dy)
-        if mag <= 0:
-            return
-        scale = safe_float(motion.get("scale"), 3.0)
-        if not math.isfinite(scale) or scale <= 0:
-            scale = 3.0
-        ux = dx / mag
-        uy = dy / mag
-        arrow_len = max(24.0, min(max(36.0, self.width() / 10.0), 18.0 + scale * mag))
-        center = QPointF(max(40, self.width() - 76), max(45, self.height() - 126))
-        start = QPointF(center.x() - ux * arrow_len * 0.45, center.y() - uy * arrow_len * 0.45)
-        end = QPointF(center.x() + ux * arrow_len * 0.55, center.y() + uy * arrow_len * 0.55)
-        self.draw_outlined_text(
-            painter,
-            QPoint(int(center.x()) - 32, int(center.y()) - 19),
-            "Cam",
-            QColor(255, 255, 255),
-            size=10,
-            weight=500,
-            outline=QColor(0, 0, 0),
-            outline_width=0.5,
-        )
-        angle = math.atan2(float(end.y() - center.y()), float(end.x() - center.x()))
-        head_len = 11.0
-        head_angle = math.radians(28)
-        p_left = QPointF(end.x() - head_len * math.cos(angle - head_angle), end.y() - head_len * math.sin(angle - head_angle))
-        p_right = QPointF(end.x() - head_len * math.cos(angle + head_angle), end.y() - head_len * math.sin(angle + head_angle))
-        for color, width in [(QColor(0, 0, 0, 230), 5), (QColor(255, 255, 255, 245), 2)]:
-            painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            painter.drawLine(start, end)
-            painter.drawLine(end, p_left)
-            painter.drawLine(end, p_right)
-
     def draw_vector_annotations(self, painter: QPainter) -> None:
         self.draw_vector_trails(painter)
         self.draw_manual_points(painter)
@@ -1826,6 +1789,11 @@ class ZoomVideoCanvas(QOpenGLWidget):
             uid = str(item.get("_review_uid") or item.get("row_uid") or "")
             selected = bool(uid and uid in self.overlay_selected_uids)
             color = self.class_qcolor(item)
+            if item.get('_preview_discarded'):
+                color = QColor(0,0,0)
+            elif item.get('Source') and not item.get('detected',1):
+                color = QColor(70,130,255)
+            painter.setOpacity(0.3 if item.get('_preview_dim') else 1.0)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             if self.overlay_marker_mode == "point":
                 if selected or not self.overlay_geometry_rasterized:
@@ -1841,10 +1809,11 @@ class ZoomVideoCanvas(QOpenGLWidget):
                             weight=self.overlay_id_font_weight,
                             outline=QColor(255, 255, 255, 220),
                             outline_width=max(0.5, self.overlay_id_outline_width),
+                            italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
                         )
                     continue
                 if self.overlay_show_ids:
-                    id_color = self.track_qcolor(item.get("track_id"))
+                    id_color = QColor(0,0,0) if item.get('_preview_discarded') else self.track_qcolor(item.get("track_id"))
                     text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
                     self.draw_outlined_text(
                         painter,
@@ -1855,6 +1824,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                         weight=self.overlay_id_font_weight,
                         outline=self.overlay_id_outline_color,
                         outline_width=self.overlay_id_outline_width,
+                        italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
                     )
                 continue
             if self.overlay_marker_mode == "none":
@@ -1865,7 +1835,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     painter.setPen(QPen(color, 3))
                     painter.drawRect(rect)
                 if self.overlay_show_ids:
-                    id_color = self.track_qcolor(item.get("track_id"))
+                    id_color = QColor(0,0,0) if item.get('_preview_discarded') else self.track_qcolor(item.get("track_id"))
                     text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
                     self.draw_outlined_text(
                         painter,
@@ -1876,6 +1846,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                         weight=self.overlay_id_font_weight,
                         outline=self.overlay_id_outline_color,
                         outline_width=self.overlay_id_outline_width,
+                        italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
                     )
                 continue
             merge_original = bool(item.get("merge_original_preview", False))
@@ -1900,6 +1871,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                             weight=self.overlay_id_font_weight,
                             outline=QColor(255, 255, 255, 220),
                             outline_width=max(0.5, self.overlay_id_outline_width),
+                            italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
                         )
                 continue
             if selected:
@@ -1916,7 +1888,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                         painter.setPen(color)
                         painter.drawText(rect.topLeft() + QPoint(0, -3), f"{conf:.2f}%")
                 if self.overlay_show_ids:
-                    id_color = self.track_qcolor(item.get("track_id"))
+                    id_color = QColor(0,0,0) if item.get('_preview_discarded') else self.track_qcolor(item.get("track_id"))
                     text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
                     self.draw_outlined_text(
                         painter,
@@ -1927,6 +1899,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                         weight=self.overlay_id_font_weight,
                         outline=self.overlay_id_outline_color,
                         outline_width=self.overlay_id_outline_width,
+                        italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
                     )
                 continue
             painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -1963,7 +1936,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     painter.setPen(color)
                     painter.drawText(rect.topLeft() + QPoint(0, -3), f"{conf:.2f}%")
             if self.overlay_show_ids:
-                id_color = self.track_qcolor(item.get("track_id"))
+                id_color = QColor(0,0,0) if item.get('_preview_discarded') else self.track_qcolor(item.get("track_id"))
                 text = display_track_id(item.get("track_id")) + str(item.get("_lab_marker", ""))
                 self.draw_outlined_text(
                     painter,
@@ -1974,7 +1947,9 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     weight=self.overlay_id_font_weight,
                     outline=self.overlay_id_outline_color,
                     outline_width=self.overlay_id_outline_width,
+                    italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
                 )
+        painter.setOpacity(1.0)
         self.draw_selection_arrow(painter)
 
     def display_scale(self) -> float:
@@ -2316,68 +2291,16 @@ class ZoomVideoCanvas(QOpenGLWidget):
     def draw_fixed_hud(self, painter: QPainter) -> None:
         if self._image is None:
             return
-        margin = 12
-        frame_text = f"Frame {self.overlay_frame_id}/{self.overlay_total_frames}"
-        left_base = QPoint(margin, self.height() - 46)
-        active_events = frame_marker_labels(self.overlay_frame_id, self.overlay_video_info)
-        active_events += [
-            str(value).strip()
-            for value in self.overlay_video_info.get("active_events", []) or []
-            if str(value).strip() and str(value).strip() not in active_events
-        ]
-        if active_events:
-            self.draw_outlined_text(
-                painter,
-                left_base + QPoint(0, -32),
-                ", ".join(active_events),
-                QColor(255, 255, 255),
-                size=17,
-                weight=600,
-                outline=QColor(0, 0, 0),
-                outline_width=2,
-            )
-        self.draw_outlined_text(painter, left_base, frame_text, QColor(255, 255, 255), size=25, weight=700, outline=QColor(0, 0, 0), outline_width=2)
-        scale_px_per_cm = safe_float(self.overlay_video_info.get("scale") or self.overlay_video_info.get("scale_px_per_cm"), math.nan)
-        if math.isfinite(scale_px_per_cm) and scale_px_per_cm > 0:
-            screen_px_per_cm = scale_px_per_cm * self.display_scale()
-            if screen_px_per_cm > 0:
-                target_px = 100.0
-                cm_options = [0.5, 1, 2, 5, 10, 20, 50, 100]
-                cm = min(cm_options, key=lambda value: abs(value * screen_px_per_cm - target_px))
-                bar_px = max(8, int(round(cm * screen_px_per_cm)))
-                y = self.height() - 20
-                x = margin
-                painter.setPen(QPen(QColor(0, 0, 0, 220), 4))
-                painter.drawLine(QPoint(x, y), QPoint(x + bar_px, y))
-                painter.setPen(QPen(QColor(255, 255, 255), 2))
-                painter.drawLine(QPoint(x, y), QPoint(x + bar_px, y))
-                self.draw_outlined_text(painter, QPoint(x + bar_px + 8, y + 5), f"{cm:g} cm", QColor(255, 255, 255), size=25, weight=700, outline=QColor(0, 0, 0), outline_width=2)
-        if self.overlay_class_counts is not None:
-            bee_count, hornet_count = self.overlay_class_counts
-        else:
-            bee_count = 0
-            hornet_count = 0
-            for item in self.overlay_items:
-                cls = str(item.get("class", "")).strip().lower()
-                if cls == "bee":
-                    bee_count += 1
-                elif cls == "hornet":
-                    hornet_count += 1
-        count_text = f"Bee: {bee_count}    Hornet: {hornet_count}"
-        font = QFont()
-        font.setPointSize(25)
-        font.setWeight(QFont.Weight.Bold)
-        painter.setFont(font)
-        metrics = painter.fontMetrics()
-        text_w = metrics.horizontalAdvance(count_text)
-        pos = QPoint(max(margin, self.width() - margin - text_w), self.height() - 22)
-        key_label = str((self.overlay_camera_motion or {}).get("keyframe_label", "") or "").strip()
-        if key_label:
-            key_w = metrics.horizontalAdvance(key_label)
-            key_pos = QPoint(max(margin, self.width() - margin - key_w), self.height() - 58)
-            self.draw_outlined_text(painter, key_pos, key_label, QColor(255, 255, 255), size=25, weight=700, outline=QColor(0, 0, 0), outline_width=2)
-        self.draw_outlined_text(painter, pos, count_text, QColor(255, 255, 255), size=25, weight=700, outline=QColor(0, 0, 0), outline_width=2)
-        self.draw_camera_motion_indicator(painter)
+        from rendering.hud_renderer import draw_hud
+        counts = self.overlay_class_counts
+        if counts is None:
+            counts = tuple(sum(str(item.get('class', '')).lower() == name for item in self.overlay_items)
+                           for name in ('bee', 'hornet'))
+        painter.save()
+        draw_hud(painter, self.width(), self.height(), self.overlay_frame_id, self.overlay_total_frames,
+                 self.overlay_video_info, counts, self.overlay_camera_motion,
+                 settings=self.overlay_video_info.get('hud'), display_scale=self.display_scale())
+        painter.restore()
 
     def reset_view(self) -> None:
         self.zoom = 1.0
@@ -2581,6 +2504,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
             self.draw_fixed_hud(painter)
             if hasattr(self, "tracking_overlay"):
                 self.tracking_overlay(painter)
+            if hasattr(self, 'export_crop_controller'):
+                self.export_crop_controller.paint(painter)
         finally:
             painter.end()
 
@@ -2784,9 +2709,13 @@ class ZoomVideoCanvas(QOpenGLWidget):
         super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
+        if not event.angleDelta().y():
+            event.accept()
+            return
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             factor = 1.18 if event.angleDelta().y() > 0 else 1 / 1.18
             self.zoom_at(factor, event.position().toPoint())
         else:
-            self.wheelFrame.emit(-1 if event.angleDelta().y() > 0 else 1)
+            step = 5 if event.modifiers() & Qt.KeyboardModifier.AltModifier else 1
+            self.wheelFrame.emit(-step if event.angleDelta().y() > 0 else step)
         event.accept()

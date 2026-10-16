@@ -662,14 +662,16 @@ class ModelTrainingInfoDialog(QDialog):
 class DetectionSettingsDialog(QDialog):
     """Draft-only edits; the player previews drafts, never the reviewed store."""
     def __init__(self, controller):
-        super().__init__(controller.main)
+        # An unowned top-level window gets its own Windows taskbar entry.
+        super().__init__(None)
+        controller.main.destroyed.connect(self.close)
         from detection.detection_config import list_presets
         self.controller = controller
         self.lab = controller.lab
         self._finished = False
         self.opening = {name: copy.deepcopy(getattr(self.lab, name)) for name in
             ('enabled', 'view', 'start', 'end', 'anchor_frame', 'before_seconds', 'after_seconds',
-             'stale', 'status', 'trials', 'history', 'focus_anchor', 'isolate_focus', 'loop')}
+             'stale', 'status', 'trials', 'history', 'focus_anchor', 'focus_key', 'isolate_focus')}
         self.opening_readers = (self.lab.a, self.lab.b)
         self.opening_raw = getattr(controller.main, '_raw_preview_cache', None)
         self.opening_binding = (controller.raw_cache, controller.raw_video)
@@ -681,9 +683,9 @@ class DetectionSettingsDialog(QDialog):
         self.opening_conf_value = controller.main.detect_yolo_conf.value()
         controller.draft_config = controller.effective_config()
         self.setWindowTitle("Postprocess settings")
-        self.resize(880, 650)
+        self.resize(840, 810)
         layout = QVBoxLayout(self)
-        info = QLabel("Edits preview automatically. Apply saves settings; Cancel / × discards edits.\n"
+        info = QLabel("Click Center here / Update to preview. Apply saves settings; Cancel / × discards parameter edits.\n"
                       "Local replay includes extra context; full replay is needed for final output.")
         info.setWordWrap(True)
         layout.addWidget(info)
@@ -706,6 +708,10 @@ class DetectionSettingsDialog(QDialog):
         set_help(self.anchor_btn, help_message('detection_dialogs.anchor_btn'))
         self.anchor_btn.clicked.connect(self.center_here)
         scope.addWidget(self.anchor_btn)
+        self.stop_preview_btn = QPushButton("Stop")
+        self.stop_preview_btn.setToolTip("Stop preview calculation; keep completed results.")
+        self.stop_preview_btn.clicked.connect(self.lab.cancel)
+        scope.addWidget(self.stop_preview_btn)
         scope.addWidget(input_label('Before (s):', self.before_spin), alignment=Qt.AlignRight)
         scope.addWidget(self.before_spin)
         scope.addWidget(input_label('After (s):', self.after_spin), alignment=Qt.AlignRight)
@@ -759,10 +765,32 @@ class DetectionSettingsDialog(QDialog):
         self.info = QLabel()
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
+        edits = QHBoxLayout()
+        self.raw_btn = QPushButton('Raw / Mixed')
+        set_help(self.raw_btn, help_message('detection.preview.raw_mixed'))
+        self.raw_btn.clicked.connect(lambda: self.lab.select_view('Mixed' if self.lab.view == 'Raw' else 'Raw'))
+        edits.addWidget(self.raw_btn)
+        self.changes_btn = QPushButton('Changes')
+        set_help(self.changes_btn, help_message('detection.preview.changes'))
+        self.changes_btn.clicked.connect(lambda: self.lab.select_view('Changes'))
+        edits.addWidget(self.changes_btn)
+        from ui.preview_editing import PreviewEditing
+        self.save_preview_btn = QPushButton('Save preview')
+        set_help(self.save_preview_btn, help_message('detection.preview.save'))
+        self.save_preview_btn.clicked.connect(lambda: PreviewEditing(self.lab).save())
+        edits.addWidget(self.save_preview_btn)
+        self.apply_raw_btn = QPushButton('Apply to Raw')
+        set_help(self.apply_raw_btn, help_message('detection.preview.apply_raw'))
+        self.apply_raw_btn.clicked.connect(lambda: PreviewEditing(self.lab).apply_to_raw())
+        edits.addWidget(self.apply_raw_btn)
+        self.reprocess_btn = QPushButton('Reprocess range')
+        set_help(self.reprocess_btn, help_message('detection.preview.reprocess'))
+        self.reprocess_btn.clicked.connect(self.lab.reprocess_ranges)
+        edits.addWidget(self.reprocess_btn)
+        layout.addLayout(edits)
         actions = QHBoxLayout()
         for text, tip, callback in (
             ("Full replay", help_message('detection_dialogs.action'), lambda: self.run_lab('full')),
-            ("Stop", help_message('detection_dialogs.action_2'), self.lab.cancel),
             ("Previous event", help_message('detection_dialogs.action_3'), lambda: self.lab.jump_event(-1)),
             ("Next event", help_message('detection_dialogs.action_4'), lambda: self.lab.jump_event(1)),
             ("Clear focus", help_message('detection_dialogs.action_5'), self.lab.clear_focus)):
@@ -882,8 +910,6 @@ class DetectionSettingsDialog(QDialog):
         try:
             self.controller.draft_config = self.effective_config()
             self.controller.sync_confidence_controls(self.controller.draft_config)
-            self.lab.set_option('enabled', True, persist=False)
-            self.lab.view = 'B'
             self.lab.config_changed()
             self.render_scheme()
         except (ValueError, TypeError, KeyError) as exc:
@@ -892,7 +918,8 @@ class DetectionSettingsDialog(QDialog):
             self.info.setText("Invalid draft: " + str(exc))
 
     def render_scheme(self):
-        reader = self.lab.selected_reader() if self.lab.enabled and self.lab.view not in ('Raw', 'Off') else None
+        part = self.lab.source.segment(self.controller.main.current_frame) if self.lab.active() else None
+        reader = self.lab.source.readers.get(part[2]) if part else None
         showing = reader.result.get('config', {}) if reader else {}
         for (group, key), (_editor, _original, row) in self.editors.items():
             value = self.scheme.get(group, {}).get(key)
@@ -977,14 +1004,14 @@ class DetectionSettingsDialog(QDialog):
 
     def interval_changed(self, *_):
         self.lab.before_seconds, self.lab.after_seconds = self.before_spin.value(), self.after_spin.value()
-        self.lab.update_interval()
-        self.lab.set_option('enabled', True, persist=False)
-        self.lab.view = 'B'
-        self.lab.config_changed()
 
     def center_here(self):
         self.lab.anchor_frame = int(self.controller.main.current_frame)
         self.interval_changed()
+        self.lab.update_interval()
+        self.lab.set_option('enabled', True, persist=False)
+        self.lab.view = 'Mixed'
+        self.run_lab('local')
 
     def select_view(self, index):
         value = self.view_combo.itemData(index)
@@ -1000,15 +1027,18 @@ class DetectionSettingsDialog(QDialog):
             QMessageBox.warning(self, "Invalid settings", str(exc))
             return
         self.lab.set_option('enabled', True, persist=False)
-        self.lab.view = 'B'
+        self.lab.view = 'Mixed'
         self.lab.update(mode)
 
     def refresh_state(self):
         if self._finished:
             return
+        self.loop_check.blockSignals(True)
+        self.loop_check.setChecked(self.lab.loop)
+        self.loop_check.blockSignals(False)
         self.view_combo.blockSignals(True)
         self.view_combo.clear()
-        for label, value in [('Current', 'B'), *[(f'Trial {i+1}', f'T{i}') for i in range(len(self.lab.trials))],
+        for label, value in [('Mixed', 'Mixed'), ('Changes','Changes'), *[(f'Trial {i+1}', f'T{i}') for i in range(len(self.lab.trials))],
                              ('Raw', 'Raw'), ('Off', 'Off')]:
             self.view_combo.addItem(label, value)
         self.view_combo.setCurrentIndex(max(0, self.view_combo.findData(self.lab.view if self.lab.enabled else 'Off')))
@@ -1017,6 +1047,11 @@ class DetectionSettingsDialog(QDialog):
             self.rebuild_schemes()
         self.keep_btn.setEnabled(self.lab.b is not None and not self.lab.stale and self.lab.active_id is None)
         self.update_btn.setEnabled(bool(self.controller.raw_cache))
+        for button in (self.raw_btn,self.changes_btn):
+            button.setEnabled(self.lab.active())
+        self.save_preview_btn.setEnabled(self.lab.active() and self.lab.active_id is None)
+        self.apply_raw_btn.setEnabled(self.lab.active() and self.lab.active_id is None)
+        self.reprocess_btn.setEnabled(self.lab.active() and bool(self.lab.source.edits.dirty_frames) and self.lab.active_id is None)
         self.load_btn.setEnabled(self.controller.result_path is not None)
         self.info.setText(f"Anchor {self.lab.anchor_frame} · Frames {self.lab.start}–{self.lab.end} · " + self.lab.status)
         self.info.setToolTip(self.info.text())
@@ -1032,10 +1067,10 @@ class DetectionSettingsDialog(QDialog):
         self.controller.draft_config = None
         self.controller.set_config(config)
         settings = self.controller.main.settings
-        for name in ('before_seconds', 'after_seconds', 'loop', 'enabled'):
+        for name in ('before_seconds', 'after_seconds', 'enabled'):
             settings.setValue('detection/lab/' + name, getattr(self.lab, name))
-        settings.setValue('detection/lab/view', self.lab.view if self.lab.view in ('Raw', 'B') else 'B')
-        self.lab.save_interval()
+        settings.setValue('detection/lab/view', self.lab.view if self.lab.view in ('Raw', 'Mixed', 'Changes') else 'Mixed')
+        settings.remove('detection/lab/loop')
         settings.sync()
         self.accept()
 
@@ -1051,9 +1086,17 @@ class DetectionSettingsDialog(QDialog):
             self.controller.draft_config = None
             same_binding = self.opening_binding == (self.controller.raw_cache, self.controller.raw_video)
             if same_binding:
-                for name, value in self.opening.items():
-                    setattr(self.lab, name, value)
-                self.lab.a, self.lab.b = self.opening_readers
+                completed = self.lab.b
+                completed_view = self.lab.view
+                for name in ('start','end','anchor_frame','before_seconds','after_seconds'):
+                    setattr(self.lab, name, self.opening[name])
+                if completed is not None and completed is not self.opening_readers[1]:
+                    # Parameter cancellation never restores obsolete source identities.
+                    self.lab.b = completed
+                    self.lab.enabled = True
+                    self.lab.view = completed_view if completed_view in ('Raw', 'Mixed', 'Changes') else 'Mixed'
+                    self.lab.stale = True
+                    self.lab.status = 'Completed preview retained; parameter edits discarded.'
                 self.controller.main._raw_preview_cache = self.opening_raw
             else:
                 self.lab.cache_changed()
@@ -1068,7 +1111,6 @@ class DetectionSettingsDialog(QDialog):
             else:
                 settings.setValue('detection/yolo_conf', self.opening_conf_floor)
             if same_binding:
-                self.controller.result_path, self.controller.result_video = self.opening_result
                 settings.remove('detection/lab')
                 for key, value in self.opening_lab_settings.items():
                     settings.setValue(key, value)

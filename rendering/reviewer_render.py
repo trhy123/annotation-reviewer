@@ -2723,11 +2723,12 @@ def _augment_gl_export_packet(
         line_width: float,
         *,
         screen: bool = False,
+        style: int = 0,
     ) -> None:
         segments.append((float(start[0]), float(start[1]), float(end[0]), float(end[1])))
         colors.append(tuple(max(0, min(255, int(value))) for value in rgba))
         widths.append(max(0.5, float(line_width)))
-        styles.append(0)
+        styles.append(int(style))
         screen_space.append(1 if screen else 0)
 
     def add_text(
@@ -2756,6 +2757,21 @@ def _augment_gl_export_packet(
             )
         )
 
+    grid = display_options.get('metric_grid') or {}
+    if grid.get('lines'):
+        grid_style = grid['style']
+        inverse = (np.linalg.inv(grid.get('matrices', {}).get(int(frame_id), np.eye(3)))
+                   if grid.get('space') == 'camera_canvas' else np.eye(3))
+        code = {'dash': 1, 'dot': 2, 'dash-dot': 3}.get(grid_style['style'], 0)
+        rgba = (*grid_style['color'], grid_style['alpha'])
+        for line in grid['lines']:
+            points = np.column_stack((np.asarray(line, dtype=float), np.ones(len(line)))) @ inverse.T
+            points = points[:, :2] / points[:, 2:3]
+            for a, b in zip(points[:-1], points[1:]):
+                if grid_style['outline_width']:
+                    add_segment(a, b, (0, 0, 0, rgba[3]),
+                                grid_style['width']+2*grid_style['outline_width'], style=code)
+                add_segment(a, b, rgba, grid_style['width'], style=code)
     if bool(display_options.get("show_axes", False)):
         origin = display_options.get("axis_origin")
         if origin and len(origin) >= 2:
@@ -3207,6 +3223,9 @@ def _camera_motion_matrix(motion: dict[str, Any] | None) -> np.ndarray:
 def prepare_expanded_camera_canvas(display_options: dict[str, Any] | None, width: int, height: int, total_frames: int) -> dict[str, Any] | None:
     if not display_options or not bool(display_options.get("expanded_camera_canvas", False)):
         return None
+    geometry = display_options.get('expanded_canvas_geometry')
+    if geometry is not None:
+        return {**geometry, 'use_gpu': bool(display_options.get('gpu_canvas_warp', False))}
     camera_by_frame = display_options.get("camera_motion_by_frame", {}) or {}
     if not camera_by_frame:
         return None
@@ -3422,7 +3441,14 @@ def export_annotated_video(
     export_backend = str(
         (display_options or {}).get("overlay_export_backend", "Auto")
     ).strip().lower()
-    retained_gl_export = export_backend in {"auto", "opengl"}
+    qt_raster = export_backend == 'qt raster'
+    retained_gl_export = export_backend in {"auto", "opengl", "qt raster"}
+    final_options = dict(display_options or {})
+    display_options = dict(final_options, show_hud=False, show_camera_hud=False)
+    from PySide6.QtGui import QGuiApplication
+    export_qt_app = QGuiApplication.instance() or QGuiApplication([])
+    from rendering.export_annotations import crop_bounds, finish_export_frame
+    from rendering.qt_export_renderer import OffscreenQtCompositor
     prepared_trail_options = None
     if not retained_gl_export:
         if warning_callback and getattr((display_options or {}).get('_retained_trail_config'), 'shader', False):
@@ -3444,6 +3470,11 @@ def export_annotated_video(
     expanded_canvas = prepare_expanded_camera_canvas(display_options, width, height, total_frames)
     output_width = int(expanded_canvas.get("width", width)) if expanded_canvas else int(width)
     output_height = int(expanded_canvas.get("height", height)) if expanded_canvas else int(height)
+    try:
+        bounds = crop_bounds(final_options.get('frame_rect'), output_width, output_height)
+    except ValueError:
+        cap.release()
+        raise
     retained_overlay_store: OverlayDataStore | None = None
     retained_trail_store: TrailOverlayStore | None = None
     retained_overlay_style: OverlayStyle | None = None
@@ -3479,6 +3510,11 @@ def export_annotated_video(
             retained_trail_config = options.get("_retained_trail_config")
             if not isinstance(retained_trail_config, TrailRenderConfig):
                 retained_trail_config = TrailRenderConfig()
+            if qt_raster and retained_trail_config.shader:
+                from dataclasses import replace
+                retained_trail_config = replace(retained_trail_config, shader=False)
+                if warning_callback and retained_trail_config.enabled:
+                    warning_callback('Trail shader unavailable in Qt raster export; using raster trails.')
             if retained_trail_config.shader and warning_callback and any(spec.enabled and 'wav' in spec.line_style.lower()
                     for spec in (retained_trail_config.before,retained_trail_config.after)):
                 warning_callback('Export shader fallback: wavy trails use the existing renderer.')
@@ -3519,7 +3555,9 @@ def export_annotated_video(
                     revision=revision,
                 )
             )
-            gl_compositor = OffscreenGlCompositor((output_width, output_height))
+            compositor_type = OffscreenQtCompositor if qt_raster else OffscreenGlCompositor
+            gl_compositor = compositor_type((output_width, output_height))
+            final_options.pop('metric_grid', None)
         except Exception as exc:
             if gl_compositor is not None:
                 try:
@@ -3529,7 +3567,7 @@ def export_annotated_video(
                 gl_compositor = None
             cap.release()
             raise RuntimeError(
-                "OpenGL export initialization failed. No fallback was applied. "
+                f"{'Qt raster' if qt_raster else 'OpenGL'} export initialization failed. No fallback was applied. "
                 "Choose Export backend CPU to retry. "
                 f"Details: {exc}"
             ) from exc
@@ -3550,7 +3588,7 @@ def export_annotated_video(
         "-pix_fmt",
         "bgr24",
         "-s",
-        f"{output_width}x{output_height}",
+        f"{bounds[2]}x{bounds[3]}",
         "-r",
         str(fps),
         "-i",
@@ -3561,6 +3599,7 @@ def export_annotated_video(
         "-threads",
         "0",
         *encoder_args,
+        *(['-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2'] if bounds[2]%2 or bounds[3]%2 else []),
         "-pix_fmt",
         "yuv420p",
         str(output_path),
@@ -3755,7 +3794,7 @@ def export_annotated_video(
                     )
                 )
             rendered = gl_compositor.render_batch(requests)
-            error = gl_compositor.overlay_renderer.temporal_error
+            error = '' if qt_raster else gl_compositor.overlay_renderer.temporal_error
             if error and warning_callback and not getattr(gl_compositor,'_shader_warned',False):
                 warning_callback('Export shader fallback: '+error)
                 gl_compositor._shader_warned=True
@@ -3855,6 +3894,9 @@ def export_annotated_video(
         nonlocal written_frames
         if proc.stdin is None:
             raise RuntimeError("ffmpeg stdin is not writable.")
+        matrix = expanded_canvas.get('matrices', {}).get(int(fid)) if expanded_canvas else None
+        annotated_frame = finish_export_frame(annotated_frame, fid, video_info, export_details(fid),
+                                               final_options, bounds, matrix)
         try:
             proc.stdin.write(annotated_frame.tobytes())
         except BrokenPipeError as exc:
@@ -3899,7 +3941,7 @@ def export_annotated_video(
             16,
         )
         export_batch_size = max(1, min(256, int(export_batch_size or 16)))
-        if gpu_export_path and export_batch_size > 1:
+        if gpu_export_path and (export_batch_size > 1 or gl_compositor is not None):
             decode_queue_size = safe_int(
                 (display_options or {}).get("overlay_export_decode_queue")
                 or os.environ.get("ANNOTATION_REVIEWER_EXPORT_DECODE_BATCH_QUEUE"),

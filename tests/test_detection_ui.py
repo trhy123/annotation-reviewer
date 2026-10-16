@@ -43,6 +43,7 @@ class DetectionHarness(QWidget):
     detection_finished = MainWindow.detection_finished
     toggle_detection_pause = MainWindow.toggle_detection_pause
     stop_detection_process = MainWindow.stop_detection_process
+    toggle_performance_monitor = MainWindow.toggle_performance_monitor
 
     def __init__(self, directory):
         super().__init__()
@@ -100,6 +101,40 @@ class DetectionUITests(unittest.TestCase):
         values = proc.arguments()
         return {values[i]: values[i + 1] for i in range(len(values) - 1) if values[i].startswith("--")}
 
+    def test_choose_raw_again_detaches_without_opening_picker(self):
+        self.main.preview_raw_cache = Mock()
+        self.assertTrue(self.ui.mount_cache(self.cache))
+        self.ui.choose_cache()
+        self.assertIsNone(self.ui.raw_cache)
+        self.assertFalse(self.ui.lab.active())
+        self.assertTrue(self.cache.is_file())
+
+    def test_load_result_can_discard_or_cancel_review_edits(self):
+        self.ui.result_path = self.directory / 'result.csv'
+        self.ui.result_path.touch()
+        self.main.session.dirty = True
+        self.result_question.return_value = QMessageBox.StandardButton.Cancel
+        self.ui.load_result(confirm=False)
+        self.main.load_detection_result_csv.assert_not_called()
+        self.assertTrue(self.main.session.dirty)
+        self.result_question.return_value = QMessageBox.StandardButton.Discard
+        self.ui.load_result(confirm=False)
+        self.main.load_detection_result_csv.assert_called_once_with(self.ui.result_path)
+
+    def test_load_result_save_targets_review_not_preview(self):
+        self.ui.result_path = self.directory / 'result.csv'
+        self.ui.result_path.touch()
+        self.main.session.dirty = True
+        self.ui.lab.enabled = True
+        def save_review():
+            self.assertFalse(self.ui.lab.enabled)
+            self.main.session.dirty = False
+        self.main.save_current_annotations = Mock(side_effect=save_review)
+        self.result_question.return_value = QMessageBox.StandardButton.Save
+        self.ui.load_result(confirm=False)
+        self.main.save_current_annotations.assert_called_once()
+        self.main.load_detection_result_csv.assert_called_once_with(self.ui.result_path)
+
     def test_cancel_settings_after_new_cache_keeps_binding_and_raw_range(self):
         dialog = DetectionSettingsDialog(self.ui)
         self.main.preview_raw_cache = Mock()
@@ -121,6 +156,21 @@ class DetectionUITests(unittest.TestCase):
         self.assertEqual(self.ui.lab.view, 'Raw')
         self.assertFalse(self.ui.lab.debounce.isActive())
         self.ui.lab.client.send.assert_not_called()
+
+    def test_parameter_edits_wait_for_button_and_scope_stop_cancels(self):
+        self.main.preview_raw_cache = Mock()
+        self.ui.lab.client.send = Mock()
+        self.assertTrue(self.ui.mount_cache(self.cache))
+        dialog = DetectionSettingsDialog(self.ui)
+        self.addCleanup(dialog.close)
+        dialog.editors[("parameters", "MAX_INTERP_SECONDS")][0].setValue(.37)
+        self.assertFalse(self.ui.lab.debounce.isActive())
+        self.assertEqual(self.ui.lab.view, 'Raw')
+        self.ui.lab.client.send.assert_not_called()
+        self.ui.lab.active_id = 42
+        dialog.stop_preview_btn.click()
+        self.ui.lab.client.send.assert_called_once_with({'op': 'cancel', 'request_id': 42})
+        self.assertIsNone(self.ui.lab.active_id)
 
     def test_preview_timeline_disables_old_marker_picking_without_deleting_marks(self):
         from ui.timeline_widgets import SeekSlider
@@ -542,8 +592,18 @@ class DetectionUITests(unittest.TestCase):
                     window.show_frame(5, frame_override=np.zeros((480, 640, 3), dtype=np.uint8))
                 self.assertEqual([r['track_id'] for r in window.canvas.overlay_items], [99])
                 self.assertEqual(window.frame_table.rowCount(), 1)
+                window.update_ids_table()
+                preview_ids = [table.item(i, 0).data(Qt.ItemDataRole.UserRole)
+                               for table in window.ids_tables.values() for i in range(table.rowCount())]
+                self.assertEqual(preview_ids, [99])
                 window.canvas.mouseVideoDoubleClicked.emit(50, 60)
                 self.assertTrue(window.detection_ui.lab.isolate_focus)
+                window.update_track_table()
+                self.assertEqual(window.track_table.rowCount(), 1)
+                self.assertEqual(window.track_table.item(0, 0).data(Qt.ItemDataRole.UserRole + 1), 99)
+                points = window.tracking_input.pickable_trail_points(visible_only=False)
+                self.assertEqual(set(points[:, 0]), {99})
+                pd.testing.assert_frame_equal(window.session.working_df, reviewed)
                 self.assertIn('SINGLE ONLY', window.detection_ui.lab.hud.text())
                 window.canvas.mouseVideoDoubleClicked.emit(500, 400)
                 self.assertFalse(window.detection_ui.lab.isolate_focus)
@@ -555,7 +615,26 @@ class DetectionUITests(unittest.TestCase):
                     self.assertEqual((lab.start, lab.end, lab.anchor_frame), interval)
                     self.assertFalse(lab.debounce.isActive())
                     send.assert_not_called()
+                    from ui.postprocess_lab import ResultReader
+                    preview_path = self.directory / 'closed-dialog-preview.sqlite'
+                    with sqlite3.connect(preview_path) as db:
+                        db.executescript('CREATE TABLE preview_rows(frame,track_id,det_index,data); CREATE TABLE postprocess_events(frame,track_id,det_index,data);')
+                        db.execute('INSERT INTO preview_rows VALUES (5,77,0,?)', (json.dumps(dict(
+                            frame=5, x=50, y=60, w=10, h=12, detected=1, **{'class': 'bee'})),))
+                    db.close()
+                    lab.b = ResultReader(dict(result_path=str(preview_path), video=str(self.video),
+                        request_id=123, start=4, end=7, mode='local', config={}))
+                    lab.source.install(lab.b)
+                    lab.view = 'Mixed'
+                    lab.refresh()
                     dialog.reject()
+                self.assertEqual(lab.view, 'Mixed')
+                self.assertIn((4, 7, (40, 190, 80), 10), window.slider.property('labBands'))
+                self.assertEqual([r['track_id'] for r in lab.rows(5)], [77])
+                window.update_ids_table()
+                self.assertEqual([table.item(i, 0).data(Qt.ItemDataRole.UserRole)
+                                  for table in window.ids_tables.values() for i in range(table.rowCount())], [77])
+                pd.testing.assert_frame_equal(window.session.working_df, reviewed)
                 self.assertEqual(window.file_csv_combo.count(), 2)
                 window.file_csv_combo.setCurrentIndex(window.file_csv_combo.findData(str(self.cache.resolve())))
                 with patch.object(window, "show_frame"):

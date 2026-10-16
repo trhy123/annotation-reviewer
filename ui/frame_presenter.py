@@ -158,7 +158,7 @@ class Frame_PresenterMixin:
             hidden_track_ids = self.tracking_hidden_ids(frame_id)
             if lab_active:
                 hidden_track_ids = set()
-                current_uids = set()
+                current_uids = {r['_review_uid'] for r in lab.rows(frame_id) if r.get('_preview_key') in lab.selected_keys}
             if hidden_track_ids:
                 overlay_items = [item for item in overlay_items if safe_int(item.get('track_id'), -1) not in hidden_track_ids]
                 dynamic_items = [item for item in dynamic_items if safe_int(item.get('track_id'), -1) not in hidden_track_ids]
@@ -186,6 +186,12 @@ class Frame_PresenterMixin:
                 else None
             )
             trails = [] if gl_path or lab_active else self.build_vector_trails(frame_id)
+            if lab_active:
+                from ui.preview_tables import trails as preview_trails
+                trails = preview_trails(self, lab, frame_id)
+                self._vector_trails_frame_cache_key = (
+                    'preview', lab.source.signature(), frozenset(lab.selected_keys),
+                    frame_id, self.vector_trail_style_signature())
             profile_mark("build_overlay")
             hx = safe_int(self.session.working_hive_x_px, None)
             hy = safe_int(self.session.working_hive_y_px, None)
@@ -212,6 +218,7 @@ class Frame_PresenterMixin:
                 axis_origin_label,
             )
             video_info = self.session.video_info()
+            video_info['hud'] = self.hud_settings()
             video_info["active_events"] = self.active_info_event_labels(frame_id)
             video_info["info_events"] = self.compact_session_events()
             manual_points = self.manual_points_by_frame.get(int(frame_id), [])
@@ -390,6 +397,10 @@ class Frame_PresenterMixin:
                 packet_selected = set(self.selected_uids_for_frame(frame_id))
                 packet_selected_tracks = set(int(value) for value in self.selected_track_ids)
                 packet_match_colors = self.packet_match_colors(frame_id)
+                if lab_active:
+                    packet_selected = current_uids
+                    packet_selected_tracks = set()  # Source-scoped UID selection, never numeric-ID aliases.
+                    packet_match_colors = {}
                 packet_image_size = (
                     max(1, int(self.session.width or 1)),
                     max(1, int(self.session.height or 1)),
@@ -404,7 +415,7 @@ class Frame_PresenterMixin:
                         frame_id,
                         generation=packet_generation,
                         style=style,
-                        trails=None,
+                        trails=trails if lab_active else None,
                         trail_config=packet_trail_config,
                         manual_points=packet_manual,
                         dynamic_items=packet_dynamic,
@@ -430,14 +441,18 @@ class Frame_PresenterMixin:
                 )
             else:
                 self.canvas.clear_gl_overlay()
-            arrow_enabled = not lab_active and hasattr(self, "selection_arrow_check") and self.selection_arrow_check.isChecked()
+            arrow_enabled = hasattr(self, "selection_arrow_check") and self.selection_arrow_check.isChecked()
             arrow_always = bool(
                 arrow_enabled
                 and hasattr(self, "selection_arrow_always_check")
                 and self.selection_arrow_always_check.isChecked()
             )
             if arrow_enabled and (arrow_always or not playing):
-                target = self.selection_indicator_target_for_frame(frame_id)
+                if lab_active:
+                    selected = next((r for r in lab.rows(frame_id) if r['_preview_key'] == lab.focus_key), None)
+                    target = (selected['x'],selected['y']) if selected else None
+                else:
+                    target = self.selection_indicator_target_for_frame(frame_id)
                 if target is None:
                     self.selection_indicator_target = None
                     self._selection_indicator_frame = None

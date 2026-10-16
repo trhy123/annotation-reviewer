@@ -37,9 +37,10 @@ class PipelineUiTests(unittest.TestCase):
         self.assertEqual(self.ctrl.buffer.rows[1]['x'],60)
         self.assertIs(self.window.command_mode_tabs.currentWidget(),self.window.edit_tab_widget)
         self.release_alt()
-        self.assertIsNone(self.ctrl.buffer)
-        self.assertEqual(len(self.window.session.commands),count+1)
-        self.assertAlmostEqual(self.window.session.frame_rows(1).iloc[0].x,60)
+        self.assertIsNotNone(self.ctrl.buffer)
+        self.assertTrue(self.ctrl.manual_active)
+        self.assertEqual(len(self.window.session.commands),count)
+        self.assertAlmostEqual(self.ctrl.buffer.rows[1]['x'],60)
 
     def test_existing_paused_alt_session_retains_template_and_pending_rows(self):
         count=len(self.ctrl.engine.templates)
@@ -86,7 +87,7 @@ class PipelineUiTests(unittest.TestCase):
         with patch.object(self.window,'current_trail_render_config',side_effect=AssertionError('disabled trail work')):
             packet=self.window.tracking_input.track_packet()
         self.assertFalse(packet.shader_trails)
-        self.assertEqual(len(packet.trail_segments),2)
+        self.assertEqual(len(packet.trail_segments),6)
 
     def test_mode_order_and_performance_settings(self):
         tp=self.window.trajectory_panel

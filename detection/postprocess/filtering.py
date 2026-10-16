@@ -24,13 +24,13 @@ class FilteringMixin:
         return self.parameters["CUSTOM_NMS_IOU"]
 
 
-    def custom_nms(self, boxes, track_ids, classes, confidences, nms_iou):
+    def custom_nms(self, boxes, track_ids, classes, confidences, nms_iou, det_indices=None):
         detections = []
         for det_index, (box, tid, cls, conf) in enumerate(zip(boxes, track_ids, classes, confidences)):
             detections.append({
                 "box": np.array(box, dtype=float),
                 "observed_box": np.array(box, dtype=float),
-                "det_index": det_index,
+                "det_index": int(det_indices[det_index]) if det_indices is not None else det_index,
                 "raw_track_id": int(tid),
                 "cls": int(cls),
                 "conf": float(conf),
@@ -222,7 +222,8 @@ class FilteringMixin:
                 track_ids = np.arange(len(boxes), dtype=int) + int(ctx.frame_id) * 10000
             classes = ctx.yolo_result.boxes.cls.cpu().numpy().astype(int)
             confidences = ctx.yolo_result.boxes.conf.cpu().numpy()
-            detections_all = self.custom_nms(boxes, track_ids, classes, confidences, nms_iou)
+            detections_all = self.custom_nms(boxes, track_ids, classes, confidences, nms_iou,
+                                             getattr(ctx.yolo_result.boxes, 'det_index', None))
         ctx.detections, ctx.low_conf_detections = self._split_main_and_low_conf_detections(detections_all)
         self._association_reservations = {}
         ctx.profile_mark(f"detections_ready n={len(ctx.detections)} low={len(ctx.low_conf_detections)}", ctx.frame_id)

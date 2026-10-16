@@ -1,6 +1,7 @@
 from __future__ import annotations
 from ui.file_picker import get_open_file_name
-from PySide6.QtCore import QSettings
+from ui.help_text import set_help, help_message
+from PySide6.QtCore import QSettings, Signal, Qt
 from PySide6.QtWidgets import QCheckBox
 from PySide6.QtWidgets import QDialog
 from PySide6.QtWidgets import QDialogButtonBox
@@ -115,6 +116,8 @@ class ManualTrackMetadataDialog(QDialog):
 
 
 class ExportSettingsDialog(QDialog):
+    previewChanged = Signal()
+    pickRequested = Signal(bool)
     PRESETS = {
         "libx264": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"],
         "libx265": ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"],
@@ -134,9 +137,15 @@ class ExportSettingsDialog(QDialog):
         max_frame: int = 1,
         analysis_start: int | None = None,
         analysis_end: int | None = None,
+        selection: dict | None = None,
+        canvas_size: tuple[int, int] = (1, 1),
     ):
         super().__init__(parent)
         self.settings = settings
+        self.setWindowModality(Qt.WindowModality.NonModal)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.canvas_size = canvas_size
+        selection = selection or {}
         self.min_frame = max(1, int(min_frame))
         self.max_frame = max(self.min_frame, int(max_frame))
         self.analysis_start = max(
@@ -147,7 +156,7 @@ class ExportSettingsDialog(QDialog):
             self.analysis_start,
             min(self.max_frame, int(analysis_end or self.max_frame)),
         )
-        self._custom_range_text = str(settings.value("export/range_text", "") or "").strip()
+        self._custom_range_text = str(selection.get("range_text", "") or "").strip()
         self.setWindowTitle("Export settings")
         self.resize(520, 220)
         layout = QVBoxLayout(self)
@@ -156,7 +165,7 @@ class ExportSettingsDialog(QDialog):
         self.range_edit.setPlaceholderText("e.g. 1-2990, -2990, or 1-")
         self.range_start_end_check = QCheckBox("From Start to End")
         self.range_start_end_check.setChecked(
-            str(settings.value("export/range_start_end", "0")).strip().lower()
+            str(selection.get("range_start_end", "0")).strip().lower()
             in {"1", "true", "yes"}
         )
         range_widget = QWidget()
@@ -165,6 +174,27 @@ class ExportSettingsDialog(QDialog):
         range_row.addWidget(self.range_edit, 1)
         range_row.addWidget(self.range_start_end_check)
         self.range_start_end_check.toggled.connect(self.range_start_end_changed)
+        crop_widget = QWidget()
+        crop_row = QHBoxLayout(crop_widget)
+        crop_row.setContentsMargins(0, 0, 0, 0)
+        self.crop_fields = []
+        for name, value in zip(('X', 'Y', 'W', 'H'), selection.get('frame_rect') or (0, 0, *canvas_size)):
+            field = SimpleIntEdit()
+            field.setRange(0 if name in ('X', 'Y') else 1, 1000000)
+            field.setValue(int(value))
+            field.setAutoMinimumWidth(False)
+            field.setPreferredWidth(65)
+            label = QLabel({'X': 'Left X', 'Y': 'Top Y'}.get(name, name)+':')
+            set_help(label, help_message('export.crop_'+name.lower()))
+            crop_row.addWidget(label)
+            crop_row.addWidget(field)
+            field.valueChanged.connect(self.previewChanged)
+            self.crop_fields.append(field)
+        self.crop_pick_btn = QPushButton('Select area')
+        self.crop_pick_btn.setCheckable(True)
+        set_help(self.crop_pick_btn, help_message('export.crop_pick'))
+        self.crop_pick_btn.toggled.connect(self.pickRequested)
+        crop_row.addWidget(self.crop_pick_btn)
         self.ffmpeg_edit = QLineEdit(str(settings.value("export/ffmpeg_path", "ffmpeg")))
         browse = QPushButton("Browse")
         browse.clicked.connect(self.choose_ffmpeg)
@@ -187,18 +217,23 @@ class ExportSettingsDialog(QDialog):
         self.workers_spin.setValue(load_overlay_worker_settings(settings).export_workers)
         self.encoder_combo.currentTextChanged.connect(self.encoder_changed)
         form.addRow("Export Range:", range_widget)
+        picture_label = QLabel("Picture range:")
+        set_help(picture_label, help_message('export.picture_range'))
+        form.addRow(picture_label, crop_widget)
         form.addRow("FFmpeg:", ffmpeg_widget)
         form.addRow("Encoder:", self.encoder_combo)
         form.addRow("Preset:", self.preset_combo)
         form.addRow("Quality:", self.quality_spin)
         form.addRow("Render workers:", self.workers_spin)
         layout.addLayout(form)
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
         self.encoder_changed(self.encoder_combo.currentText())
         self.range_start_end_changed(self.range_start_end_check.isChecked())
+        self.range_edit.textChanged.connect(self.previewChanged)
+        self.range_start_end_check.toggled.connect(self.previewChanged)
         from ui.help_text import install_dialog_help
         install_dialog_help(self)
 
@@ -237,4 +272,35 @@ class ExportSettingsDialog(QDialog):
             "render_workers": int(self.workers_spin.value()),
             "range_text": self._custom_range_text if self.range_start_end_check.isChecked() else self.range_edit.text().strip(),
             "range_start_end": int(self.range_start_end_check.isChecked()),
+            "frame_rect": tuple(field.value() for field in self.crop_fields),
         }
+
+    def set_crop_rect(self, rect):
+        for field, value in zip(self.crop_fields, rect):
+            field.blockSignals(True)
+            field.setValue(int(value))
+            field.blockSignals(False)
+        self.previewChanged.emit()
+
+    def accept(self):
+        from rendering.export_annotations import crop_bounds
+        from core.reviewer_core import parse_frame_ranges
+        owner = self.parent()
+        if owner is not None and hasattr(owner, 'export_canvas_size'):
+            old_size, size = self.canvas_size, owner.export_canvas_size()
+            self.canvas_size = size
+            if self.values()['frame_rect'] == (0, 0, *old_size):
+                self.set_crop_rect((0, 0, *size))
+            self.max_frame = max(1, int(owner.session.max_frame))
+            if self.range_start_end_check.isChecked():
+                self.analysis_start = int(owner.session.working_analysis_start_frame or 1)
+                self.analysis_end = int(owner.session.effective_analysis_end() or self.max_frame)
+                self.range_edit.setText(f'{self.analysis_start}-{self.analysis_end}')
+        try:
+            crop_bounds(self.values()['frame_rect'], *self.canvas_size)
+            parse_frame_ranges(self.range_edit.text(), min_frame=self.min_frame, max_frame=self.max_frame)
+        except ValueError as exc:
+            QMessageBox.warning(self, 'Invalid export range', str(exc))
+            return
+        self.crop_pick_btn.setChecked(False)
+        super().accept()

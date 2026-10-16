@@ -336,6 +336,8 @@ class PlaybackMixin:
             return
         checked = bool(self.reverse_play_check.isChecked())
         current_mode = self.render_mode()
+        if checked and current_mode == 'cpu_frames':
+            self._reverse_previous_renderer = None
         if checked and current_mode != "cpu_frames":
             answer = QMessageBox.question(
                 self,
@@ -350,6 +352,7 @@ class PlaybackMixin:
                 self.reverse_play_check.setChecked(False)
                 self.reverse_play_check.blockSignals(False)
                 return
+            self._reverse_previous_renderer = current_mode
             self.render_mode_combo.blockSignals(True)
             self.render_mode_combo.setCurrentText("cpu_frames")
             self.render_mode_combo.blockSignals(False)
@@ -357,6 +360,7 @@ class PlaybackMixin:
         elif (
             not checked
             and current_mode == "cpu_frames"
+            and getattr(self, '_reverse_previous_renderer', None) is not None
             and self.session.video_path is not None
             and not (
                 hasattr(self, "camera_canvas_expand_check")
@@ -376,6 +380,10 @@ class PlaybackMixin:
                 self.render_mode_combo.setCurrentText("mpv_gl")
                 self.render_mode_combo.blockSignals(False)
                 self.apply_render_mode(restart=True)
+            else:
+                self._expanded_previous_renderer = None
+        if not checked:
+            self._reverse_previous_renderer = None
         if self.playback_is_running() and not self.native_playback_enabled():
             self.play_start_time = time.perf_counter()
             self.play_start_frame = int(self.current_frame)
@@ -1043,8 +1051,8 @@ class PlaybackMixin:
         self.native_seek_frame(int(self.current_frame))
 
     def toggle_play(self) -> None:
-        if not self.finish_tracking():
-            return
+        if hasattr(self, "tracking_controller"):
+            self.tracking_controller.navigation()
         if self.playback_is_running():
             self.timer.stop()
             if hasattr(self, "mpv_gl_correct_speed_warmup_timer"):
@@ -1231,6 +1239,9 @@ class PlaybackMixin:
         preserve_playback: bool | None = None,
         browse: bool = True,
     ) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None:
+            lab.navigated(frame)
         if hasattr(self, "tracking_controller"):
             self.tracking_controller.navigation()
         self.pending_seek_frame = None
@@ -1277,6 +1288,9 @@ class PlaybackMixin:
 
     @browse_navigation(step=False)
     def sync_video_to_frame(self, frame: int, *, update_panels: bool = True, browse: bool = True) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None:
+            lab.navigated(frame)
         if hasattr(self, "tracking_controller"):
             self.tracking_controller.navigation()
         target = self.navigation_frame(frame)
@@ -1418,7 +1432,7 @@ class PlaybackMixin:
             lab_start, lab_end = lab_bounds
             edge_reached = target < lab_start or target > lab_end or (reverse and self.current_frame <= lab_start) or (not reverse and self.current_frame >= lab_end)
         if edge_reached:
-            if lab_loop or self.loop_check.isChecked():
+            if lab_loop or (self.loop_check.isChecked() and not (lab is not None and lab.active())):
                 loop_frame = (lab_end if reverse else lab_start) if lab_loop else (self.session.max_frame if reverse else 1)
                 if self.cap is not None:
                     self.cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, int(loop_frame) - 1))

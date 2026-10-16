@@ -389,7 +389,7 @@ class IdentityMixin:
         margin = float(self.parameters['ASSIGNMENT_AMBIGUITY_MARGIN'])
         recent = self._association_recent if getattr(self, '_association_cost_frame', None) == frame_id else self.track_memory.items()
         alternatives = [cost(other, det) for other_sid, other in recent
-            if other_sid != sid and other_sid not in used and other.get('state') != 'dead'
+            if other_sid != sid and (self.modules['conservative_assignment'] or other_sid not in used) and other.get('state') != 'dead'
             and self._memory_ref_cls(other) == self._memory_ref_cls(mem)
             and (self.modules['gap_recovery'] or frame_id-int(other['last_frame']) == 1)
             and 0 < frame_id-int(other['last_frame']) <= self.max_lost_frames]

@@ -53,7 +53,7 @@ from media.decoding import open_video_capture, probe_ffmpeg_encoders, resolve_ff
 from media.mpv import PlaybackState
 from ui.boutlist_dialog import BoutSelectDialog
 from ui.file_dialogs import ExportSettingsDialog, ManualTrackMetadataDialog
-from core.boutlist_edit import BoutlistEditor
+from core.boutlist_edit import BoutlistEditor, BoutlistConflict
 from ui.widgets import QComboBox, QLineEdit
 from ui.worker_relays import CsvSaveGuiRelay, VideoExportGuiRelay
 from workers.annotation_save import AnnotationSaveWorker
@@ -260,14 +260,16 @@ class OperationsFileMixin:
         self.file_csv_combo.blockSignals(True)
         self.file_csv_combo.clear()
         for source, count in sources:
-            label = f"{source} (Raw cache, read-only)" if count is None else f"{source or 'Unsaved annotations'} ({count} rows)"
+            label = f"{source} (Raw cache)" if count is None else f"{source or 'Unsaved annotations'} ({count} rows)"
             self.file_csv_combo.addItem(label, source)
             self.file_csv_combo.setItemData(self.file_csv_combo.count()-1, count is None, Qt.ItemDataRole.UserRole+1)
         self.file_csv_combo.setCurrentIndex(max(0, self.file_csv_combo.findData(selected)))
         self.file_csv_combo.blockSignals(False)
         self.file_csv_stack.setCurrentIndex(1 if len(sources) > 1 else 0)
         if len(sources) == 1:
-            self.file_csv_edit.setText((sources[0][0] or "Unsaved annotations") + (" (Raw cache, read-only)" if sources[0][1] is None else " (Modified session)" if self.session.dirty else ""))
+            self.file_csv_edit.setText(
+                (str(sources[0][0]) + " (Raw cache)") if sources[0][1] is None else
+                csv_text or sources[0][0] or "Unsaved annotations")
         input_value_tip(self.file_csv_combo)
         self.file_manual_edit.setText(manual_text)
         self.file_demo_edit.setText(demo_text)
@@ -587,16 +589,16 @@ class OperationsFileMixin:
             table = canonical_columns(dialog.boutlist, self._boutlist_field_mapping)
             self.selected_boutlist_row_snapshot = table.iloc[row_index].to_dict()
 
-    def refresh_boutlist_editor(self, path):
+    def refresh_boutlist_editor(self, path, *, trusted=True):
         """Notify the text editor of a successful in-application metadata sync."""
         path = Path(path).resolve()
         editor = self._boutlist_editors.get(path)
         if editor is not None:
             dialog = getattr(self, 'boutlist_dialog', None)
             if dialog is not None and dialog.editor is editor:
-                dialog.refresh(trusted=True)
+                dialog.refresh(trusted=trusted)
             else:
-                editor.reload(trusted=True)
+                editor.reload(trusted=trusted)
 
     def open_selected_bout(self, dialog):
         if dialog.selected_index is None:
@@ -831,6 +833,13 @@ class OperationsFileMixin:
         if path is None or not fields:
             return
         try:
+            editor = getattr(self, '_boutlist_editors', {}).get(Path(path).resolve())
+            if editor is not None:
+                try:
+                    editor.check_version()
+                except BoutlistConflict:
+                    self.refresh_boutlist_editor(path, trusted=False)
+                    self.statusBar().showMessage(help_message('boutlist.external_reload'), 8000)
             table = self.read_mapped_boutlist(path)
         except Exception:
             return
@@ -870,7 +879,19 @@ class OperationsFileMixin:
         try:
             editor = getattr(self, '_boutlist_editors', {}).get(Path(path).resolve())
             if editor is not None:
-                editor.check_version()
+                try:
+                    editor.check_version()
+                except BoutlistConflict:
+                    self.refresh_boutlist_editor(path, trusted=False)
+                    table = self.read_mapped_boutlist(path)
+                    row_idx = self.locate_or_choose_current_boutlist_row(table)
+                    if row_idx is None:
+                        raise ValueError('The current bout row cannot be identified in the updated file.')
+                    self.statusBar().showMessage(help_message('boutlist.external_reload'), 8000)
+            table = self.read_mapped_boutlist(path)
+            row_idx = self.locate_or_choose_current_boutlist_row(table)
+            if row_idx is None:
+                raise ValueError('The current bout row cannot be identified in the updated file.')
             update_boutlist_cells_preserve_text(path, int(row_idx), updates, field_mapping=self._boutlist_field_mapping)
             self.refresh_boutlist_editor(path)
         except Exception as exc:
@@ -972,7 +993,7 @@ class OperationsFileMixin:
         # Binding and rendering are committed together by mount_cache. Do not
         # draw an independent raw layer over the current review in between.
         self.temporary_detection_rows_by_frame.clear()
-        self.detection_ui.set_status(f"Raw preview (read-only): {path}\nRaw IDs are not postprocessed stable IDs. Load a result database to return to reviewed results.")
+        self.detection_ui.set_status(f"Raw preview: {path}\nExplicit Raw edits modify this cache. Raw IDs are not postprocessed stable IDs.")
 
     def detection_preview_rows(self, frame: int) -> list[dict]:
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
@@ -1179,7 +1200,7 @@ class OperationsFileMixin:
             return False
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
-            self.statusBar().showMessage('Lab preview is read-only. Disable lab or Load result to review.', 4000)
+            self.statusBar().showMessage('This operation requires the review layer. Load result first; preview Box/ID edits use their selected source.', 4000)
             return False
         if not self.finish_tracking():
             return False
@@ -1236,6 +1257,7 @@ class OperationsFileMixin:
         """Clear every Bout-owned state without changing application settings."""
         if not self.finish_tracking():
             return
+        self.reset_export_selection()
         self.detection_ui.clear_cache()
         self.stop_decode_worker()
         self.stop_mpv_gl_player()
@@ -1361,6 +1383,8 @@ class OperationsFileMixin:
                            and Path(self.session.video_path).resolve() == Path(path).resolve())
         if replace_bout:
             self.reset_loaded_bout_state(refresh_ui=False, preserve_browse=preserve_browse)
+        if not preserve_browse:
+            self.reset_export_selection()
         self.cancel_exact_paused_request(clear_visible=True)
         self.set_playback_state(PlaybackState.LOADING)
         self.begin_loading("Loading video...")
@@ -1498,6 +1522,7 @@ class OperationsFileMixin:
         self.statusBar().showMessage("Closed annotation; video remains open")
 
     def close_current_video(self) -> None:
+        self.reset_export_selection()
         self.cancel_exact_paused_request(clear_visible=True)
         self.video_pts_generation += 1
         self.video_pts_index = None
@@ -1590,27 +1615,89 @@ class OperationsFileMixin:
                 return match.group(1)
         return None
 
-    def open_export_settings_dialog(self) -> None:
+    def export_canvas_size(self):
+        geometry = self.camera_canvas_geometry() if self.camera_expanded_canvas_enabled() else None
+        return (max(1, int((geometry or {}).get('width', self.session.width or 1))),
+                max(1, int((geometry or {}).get('height', self.session.height or 1))))
+
+    def reset_export_selection(self):
+        if self.export_settings_dialog is not None:
+            self.export_settings_dialog.reject()
+        self.export_selection = {'range_text': '', 'range_start_end': 0, 'frame_rect': None}
+        self.save_target_only = False
+        self.update_tracking_timeline()
+        self.canvas.update()
+
+    def export_range_text(self):
+        if self.export_selection.get('range_start_end'):
+            return f"{self.session.working_analysis_start_frame or 1}-{self.session.effective_analysis_end() or self.session.max_frame}"
+        return self.export_selection.get('range_text', '')
+
+    def open_export_settings_dialog(self, *, for_export=False) -> None:
+        from PySide6.QtWidgets import QDialogButtonBox
+        if self.export_settings_dialog is not None:
+            self._export_after_settings = bool(for_export or self._export_after_settings)
+            if for_export:
+                self.export_settings_dialog.buttons.button(QDialogButtonBox.StandardButton.Ok).setText('Export')
+            self.export_settings_dialog.show()
+            return
+        self._export_after_settings = bool(for_export)
         dialog = ExportSettingsDialog(
-            self.settings,
-            self,
-            min_frame=1,
-            max_frame=max(1, int(self.session.max_frame)),
+            self.settings, self, min_frame=1, max_frame=max(1, int(self.session.max_frame)),
             analysis_start=self.session.working_analysis_start_frame,
             analysis_end=self.session.effective_analysis_end(),
-        )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+            selection=self.export_selection, canvas_size=self.export_canvas_size())
+        self.export_settings_dialog = dialog
+        dialog.crop_pick_btn.setEnabled(self.session.video_path is not None)
+        if for_export:
+            dialog.buttons.button(QDialogButtonBox.StandardButton.Ok).setText('Export')
+        dialog.previewChanged.connect(self.preview_export_selection)
+        dialog.pickRequested.connect(self.export_crop_controller.start)
+        dialog.accepted.connect(self.accept_export_settings)
+        dialog.rejected.connect(self.reject_export_settings)
+        dialog.show()
+
+    def preview_export_selection(self):
+        dialog = self.export_settings_dialog
+        if dialog is None:
             return
+        from rendering.export_annotations import crop_bounds
         values = dialog.values()
-        for key, value in values.items():
-            self.settings.setValue(f"export/{key}", value)
-        export_workers = int(values.get("render_workers", self.overlay_export_workers_spin.value()))
+        self.export_selection.update({key: values[key] for key in ('range_text', 'range_start_end')})
+        try:
+            size = self.export_canvas_size()
+            bounds = crop_bounds(values['frame_rect'], *size)
+            self.export_selection['frame_rect'] = None if bounds == (0, 0, *size) else bounds
+        except ValueError:
+            pass
+        self.update_tracking_timeline()
+        self.canvas.update()
+
+    def accept_export_settings(self):
+        dialog = self.export_settings_dialog
+        self.preview_export_selection()
+        values = dialog.values()
+        for key in ('ffmpeg_path', 'encoder', 'preset', 'quality', 'render_workers'):
+            self.settings.setValue('export/'+key, values[key])
+        export_workers = int(values['render_workers'])
         save_overlay_worker_settings(self.settings, self.overlay_preview_workers_spin.value(), export_workers)
-        if hasattr(self, "overlay_export_workers_spin"):
-            self.set_widget_value_quietly(self.overlay_export_workers_spin, export_workers)
+        self.set_widget_value_quietly(self.overlay_export_workers_spin, export_workers)
         self.settings.sync()
+        self.export_crop_controller.start(False)
+        self.export_settings_dialog = None
+        dialog.deleteLater()
         self.update_file_panel()
-        self.statusBar().showMessage("Export settings saved.", 4000)
+        if self._export_after_settings:
+            QTimer.singleShot(0, self._start_video_export)
+
+    def reject_export_settings(self):
+        self.preview_export_selection()
+        self.export_crop_controller.start(False)
+        dialog, self.export_settings_dialog = self.export_settings_dialog, None
+        if dialog is not None:
+            dialog.deleteLater()
+        self.update_tracking_timeline()
+        self.canvas.update()
 
     def save_edited_csv(self) -> None:
         OperationsFileMixin._save_annotations(self, save_as=True)
@@ -1661,6 +1748,9 @@ class OperationsFileMixin:
                 problem = str(exc)
 
     def _save_annotations(self, *, save_as: bool) -> None:
+        from ui.preview_editing import editor
+        if (preview := editor(self)) is not None:
+            return preview.save()
         if self.defer_until_picture_index("save_edited_csv" if save_as else "save_current_annotations"):
             return
         if not self.finish_tracking():
@@ -1691,7 +1781,7 @@ class OperationsFileMixin:
                 "The review verification was not confirmed. No file was saved.",
             )
             return
-        target_only = save_as and str(self.settings.value("save_csv/target_only", "false")).lower() in {"true", "1"}
+        target_only = bool(getattr(self, 'save_target_only', False))
         frame_range = (int(self.session.working_analysis_start_frame or 1),
                        int(self.session.effective_analysis_end() or self.session.max_frame)) if target_only else None
         stem = self.clean_detection_save_stem()
@@ -1724,7 +1814,7 @@ class OperationsFileMixin:
             out_path += '.sqlite'
         protected_paths = (self.session.csv_path, getattr(self, 'last_annotation_save_path', None),
                            getattr(self.session, 'last_saved_path', None))
-        if target_only and any(path and Path(out_path).resolve() == Path(path).resolve() for path in protected_paths):
+        if save_as and target_only and any(path and Path(out_path).resolve() == Path(path).resolve() for path in protected_paths):
             QMessageBox.warning(self, "Separate segment output", "Choose a separate result database for a segment export. The loaded database contains the full review.")
             return
         raw_choice = {} if csv_export else self.prepare_save_raw_source(out_path)
@@ -1789,6 +1879,7 @@ class OperationsFileMixin:
             scale_calibration_text,
             camera_payload,
             frame_range=frame_range,
+            allow_segment_overwrite=not save_as,
         )
         worker.moveToThread(thread)
         relay = CsvSaveGuiRelay(self)
@@ -1910,10 +2001,11 @@ class OperationsFileMixin:
 
         def on_finished(result: object) -> None:
             post_save["result"] = result
-            if not target_only and not csv_export and self.session is saving_session and getattr(self.session, '_document_generation', 0) == saving_document:
+            if (not target_only or not save_as) and not csv_export and self.session is saving_session and getattr(self.session, '_document_generation', 0) == saving_document:
                 self.last_annotation_save_path = Path(result[0])
                 saving_session.mark_saved(save_token, session_snapshot.saved_store_revision, Path(result[0]))
                 saving_session.metadata.update(raw_choice)
+                saving_session.metadata['export_frame_range'] = list(frame_range) if frame_range else None
                 if raw_choice.get('raw_cache'):
                     saving_session.metadata.update(raw_cache=str(Path(result[0]).resolve()), raw_storage='embedded')
                 if int(self._annotation_revision) != int(save_revision):
@@ -1960,6 +2052,17 @@ class OperationsFileMixin:
 
     def export_video(self) -> None:
         if self.defer_until_picture_index("export_video"):
+            return
+        if self.session.video_path is None or self.session.working_df.empty:
+            QMessageBox.warning(self, 'Cannot export', 'Open both video and annotation database first.')
+            return
+        if self.export_thread is not None and self.export_thread.isRunning():
+            QMessageBox.information(self, 'Export running', 'An export is already running.')
+            return
+        self.open_export_settings_dialog(for_export=True)
+
+    def _start_video_export(self) -> None:
+        if self.defer_until_picture_index("_start_video_export"):
             return
         if not self.finish_tracking():
             return
@@ -2042,17 +2145,7 @@ class OperationsFileMixin:
                 f"Preset '{preset}' is not valid for encoder '{encoder}'. Open File > Export Settings and choose one of: {', '.join(p or '(blank)' for p in allowed_presets)}",
             )
             return
-        use_start_end = str(self.settings.value("export/range_start_end", "0")).strip().lower() in {
-            "1",
-            "true",
-            "yes",
-        }
-        if use_start_end:
-            range_start = int(self.session.working_analysis_start_frame or 1)
-            range_end = int(self.session.effective_analysis_end() or self.session.max_frame)
-            export_range_text = f"{range_start}-{range_end}"
-        else:
-            export_range_text = str(self.settings.value("export/range_text", "") or "").strip()
+        export_range_text = self.export_range_text()
         try:
             frame_ranges = self.session.make_ranges(
                 export_range_text,
@@ -2141,17 +2234,17 @@ class OperationsFileMixin:
                 ) and hasattr(self, "overlay_export_backend_combo"):
                     answer = QMessageBox.question(
                         self,
-                        "Use CPU export backend?",
+                        "Use Qt raster renderer?",
                         "The OpenGL export backend failed.\n\n"
-                        "Switch the Export backend to CPU for the next export attempt?\n"
+                        "Switch Overlay renderer to Qt raster for preview and the next export?\n"
                         "The failed export is not restarted automatically.",
                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                         QMessageBox.StandardButton.Yes,
                     )
                     if answer == QMessageBox.StandardButton.Yes:
-                        self.set_widget_value_quietly(self.overlay_export_backend_combo, "CPU")
+                        self.overlay_preview_backend_combo.setCurrentText("Qt raster")
                         self.statusBar().showMessage(
-                            "Export backend changed to CPU. Start Export again when ready.",
+                            "Overlay renderer changed to Qt raster. Start Export again when ready.",
                             8000,
                         )
                 elif (
@@ -2161,17 +2254,17 @@ class OperationsFileMixin:
                 ) and hasattr(self, "overlay_export_backend_combo"):
                     answer = QMessageBox.question(
                         self,
-                        "Use CPU export backend?",
+                        "Use Qt raster renderer?",
                         "The CUDA export backend failed.\n\n"
-                        "Switch the Export backend to CPU for the next export attempt?\n"
+                        "Switch Overlay renderer to Qt raster for preview and the next export?\n"
                         "The failed export is not restarted automatically.",
                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                         QMessageBox.StandardButton.Yes,
                     )
                     if answer == QMessageBox.StandardButton.Yes:
-                        self.set_widget_value_quietly(self.overlay_export_backend_combo, "CPU")
+                        self.overlay_preview_backend_combo.setCurrentText("Qt raster")
                         self.statusBar().showMessage(
-                            "Export backend changed to CPU. Start Export again when ready.",
+                            "Overlay renderer changed to Qt raster. Start Export again when ready.",
                             8000,
                         )
 

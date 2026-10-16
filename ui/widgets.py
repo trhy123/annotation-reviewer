@@ -51,6 +51,18 @@ class QComboBox(_QtQComboBox):
         self.currentTextChanged.connect(self._sync_content_tooltip)
         self._sync_content_tooltip(self.currentText())
 
+    def setCurrentText(self, text: str) -> None:  # noqa: N802
+        super().setCurrentText(text)
+        self._sync_content_tooltip(self.currentText())
+
+    def setCurrentIndex(self, index: int) -> None:  # noqa: N802
+        super().setCurrentIndex(index)
+        self._sync_content_tooltip(self.currentText())
+
+    def setEditText(self, text: str) -> None:  # noqa: N802
+        super().setEditText(text)
+        self._sync_content_tooltip(self.currentText())
+
     def setToolTip(self, text: str) -> None:
         self.setProperty("helpText", str(text))
         self._sync_content_tooltip(self.currentText() if hasattr(self, "currentText") else self.text())

@@ -112,8 +112,8 @@ class SqliteProvenanceTests(unittest.TestCase):
         with ResultStore(path) as store: store.save(frame)
         session = AnnotationSession(); session.load_csv(path)
         tag_loaded_sources(session, path)
-        self.assertEqual(source_entries(session.working_df),
-                         [('original-a.csv', 1), ('original-b.csv', 1), (str(path.resolve()), 1)])
+        self.assertEqual(source_entries(session.working_df), [(str(path.resolve()), 3)])
+        self.assertEqual(session.working_df.source_annotation_path.tolist(), ['original-a.csv', 'original-b.csv', ''])
         self.assertEqual(session.base_df['import_source_csv'].tolist(),
                          session.working_df['import_source_csv'].tolist())
 

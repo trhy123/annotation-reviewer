@@ -14,7 +14,7 @@ from typing import Any
 from typing import Iterable
 import pandas as pd
 import re
-from ui.tables import apply_table_item_alignment, configure_table_headers
+from ui.tables import apply_table_item_alignment, configure_table_headers, apply_configured_table_sort
 from core.annotation_filter import interpolation_mask
 
 
@@ -53,7 +53,6 @@ class DataIdsMixin:
         table.setColumnCount(len(columns))
         table.setHorizontalHeaderLabels(columns)
         configure_table_headers(table)
-        selected_rows: list[int] = []
         for r, row in enumerate(rows):
             tid = safe_int(row.get("_track_id"), None)
             for c, col in enumerate(columns):
@@ -66,10 +65,11 @@ class DataIdsMixin:
                     item.setData(Qt.ItemDataRole.UserRole, int(tid))
                 apply_table_item_alignment(item, col)
                 table.setItem(r, c, item)
-            if tid is not None and int(tid) in self.selected_track_ids:
-                selected_rows.append(r)
+        apply_configured_table_sort(table)
+        selected_rows = [r for r in range(table.rowCount())
+                         if safe_int(table.item(r, 0).data(Qt.ItemDataRole.UserRole), None) in self.selected_track_ids]
         self.select_table_rows(table, selected_rows)
-        if selected_rows:
+        if len(selected_rows) == 1 and len(self.selected_track_ids) == 1:
             item = table.item(selected_rows[0], 0)
             if item is not None:
                 table.scrollToItem(item, QTableWidget.ScrollHint.PositionAtCenter)
@@ -78,6 +78,12 @@ class DataIdsMixin:
     def update_ids_table(self) -> None:
         if not hasattr(self, "ids_tables"):
             return
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            from ui.preview_tables import update_ids
+            update_ids(self, lab)
+            return
+        self._preview_ids_key = None
         key = (self.session.navigation_revision, frozenset(self.selected_track_ids), getattr(self,'_filter_revision',0))
         if getattr(self, "_ids_table_refresh_key", None) == key:
             return
@@ -165,24 +171,17 @@ class DataIdsMixin:
         tid = safe_int(item.data(Qt.ItemDataRole.UserRole), None)
         if tid is None:
             return
-        ctrl = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
-        added_selection = True
-        self.selected_manual_keys = set()
-        self.selected_manual_whole_track_names = set()
-        if ctrl:
-            if int(tid) in self.selected_track_ids:
-                self.selected_track_ids.remove(int(tid))
-                added_selection = False
-            else:
-                self.selected_track_ids.add(int(tid))
-                added_selection = True
-            if not self.selected_track_ids:
-                self.clear_selection()
-                return
-            self.active_track_id = int(tid) if added_selection else sorted(self.selected_track_ids)[0]
-        else:
-            self.selected_track_ids = {int(tid)}
-            self.active_track_id = int(tid)
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            from ui.preview_tables import focus_track
+            identity = item.data(Qt.ItemDataRole.UserRole + 8)
+            if identity is not None:
+                focus_track(lab, tuple(identity))
+            return
+        self.ids_table_selection_changed(source)
+        if len(self.selected_track_ids) != 1:
+            return
+        self.active_track_id = int(tid)
         self.active_uid = None
         self.selected_uids = self.selected_uids_for_frame(self.current_frame)
         self.selection_indicator_prefer_manual = False
@@ -193,11 +192,48 @@ class DataIdsMixin:
         target_tid = int(self.active_track_id if self.active_track_id is not None else tid)
         frames = self.session.track_frames(target_tid, kept_only=False)
         target = self.current_frame if self.current_frame in frames else (self.nearest_frame_value(frames, self.current_frame) or self.current_frame)
-        if added_selection:
-            self.request_selection_indicator(int(target))
-        else:
-            self.clear_selection_indicator()
+        self.request_selection_indicator(int(target))
         self.sync_video_to_frame(int(target), update_panels=True)
+
+    @browse_selection
+    def ids_table_selection_changed(self, source):
+        if self._table_updating or getattr(source, '_review_sorting', False):
+            return
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return
+        ids = {safe_int(source.item(index.row(), 0).data(Qt.ItemDataRole.UserRole), None)
+               for index in source.selectionModel().selectedRows() if source.item(index.row(), 0) is not None}
+        ids.discard(None)
+        mods = QApplication.keyboardModifiers()
+        if mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
+            for table in self.ids_tables.values():
+                if table is not source:
+                    ids.update(safe_int(table.item(i.row(), 0).data(Qt.ItemDataRole.UserRole), None)
+                               for i in table.selectionModel().selectedRows())
+            ids.discard(None)
+        else:
+            for table in self.ids_tables.values():
+                if table is not source:
+                    blocked = table.blockSignals(True)
+                    table.clearSelection()
+                    table.blockSignals(blocked)
+        self.release_binding_table_field_source()
+        self.release_id_input_user_ownership()
+        self.selected_manual_keys = set()
+        self.selected_manual_whole_track_names = set()
+        self.selected_track_ids = ids
+        current = source.currentItem()
+        tid = safe_int(current.data(Qt.ItemDataRole.UserRole), None) if current else None
+        self.active_track_id = tid if tid in ids else next(iter(sorted(ids)), None)
+        self.active_uid = None
+        self.selected_uids = self.selected_uids_for_frame(self.current_frame)
+        self.selection_indicator_prefer_manual = False
+        self.hive_selected = False
+        self.sync_range_after_id_selection()
+        self.show_frame(self.current_frame, update_panels=False)
+        self.update_selected_info()
+        self.update_slider_marks()
 
     def _build_ids_tab(self):
         self.ids_table_widget = QWidget()

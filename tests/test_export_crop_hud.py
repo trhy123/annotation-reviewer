@@ -1,0 +1,194 @@
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import cv2
+import numpy as np
+import pandas as pd
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QImage, QPainter
+from PySide6.QtWidgets import QApplication
+from media.decoding import resolve_ffmpeg_executable
+from rendering.hud_renderer import draw_hud
+from rendering.export_annotations import crop_bounds
+from rendering.reviewer_render import export_annotated_video
+import test_edit_interaction_followup as fixtures
+
+
+class ExportCropHudTests(unittest.TestCase):
+    setUpClass = fixtures.EditInteractionFollowupTests.__dict__['setUpClass']
+    setUp = fixtures.EditInteractionFollowupTests.setUp
+
+    def test_settings_are_nonmodal_reused_and_close_retains_preview(self):
+        w = self.w
+        w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
+        with patch.object(w, '_start_video_export') as launch:
+            w.open_export_settings_dialog(for_export=True)
+            dialog = w.export_settings_dialog
+            self.assertEqual(dialog.windowModality(), Qt.WindowModality.NonModal)
+            self.assertTrue(dialog.testAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating))
+            w.open_export_settings_dialog()
+            self.assertIs(w.export_settings_dialog, dialog)
+            dialog.range_edit.setText('3-9')
+            dialog.set_crop_rect((10, 10, 100, 60))
+            self.assertEqual(w.export_selection['frame_rect'], (10, 10, 100, 60))
+            self.assertIn(([(3, 9)], (255, 40, 40), 20), w.slider.extra_bands)
+            dialog.reject()
+            self.assertEqual(w.export_selection['frame_rect'], (10, 10, 100, 60))
+            self.assertEqual(w.export_selection['range_text'], '3-9')
+            self.assertTrue(w.export_crop_controller.visible())
+            self.assertIn(([(3, 9)], (255, 40, 40), 20), w.slider.extra_bands)
+            w.open_export_settings_dialog()
+            self.assertEqual(w.export_settings_dialog.range_edit.text(), '3-9')
+            self.assertEqual(w.export_settings_dialog.values()['frame_rect'], (10, 10, 100, 60))
+            w.export_settings_dialog.reject()
+            launch.assert_not_called()
+
+    def test_accept_keeps_video_ranges_in_memory_only(self):
+        w = self.w
+        w.open_export_settings_dialog()
+        dialog = w.export_settings_dialog
+        dialog.range_edit.setText('2-7')
+        dialog.set_crop_rect((10, 10, 99, 59))
+        dialog.accept()
+        self.assertIsNone(w.export_settings_dialog)
+        self.assertEqual(w.export_selection['frame_rect'], (10, 10, 99, 59))
+        self.assertFalse(w.settings.contains('export/range_text'))
+        self.assertFalse(w.settings.contains('export/frame_rect'))
+        w.reset_export_selection()
+        self.assertEqual(w.export_selection['range_text'], '')
+        self.assertFalse(any(color == (255, 40, 40) for _, color, _ in w.slider.extra_bands))
+
+    def test_gui_export_renderer_follows_global_renderer(self):
+        w = self.w
+        with patch.object(w, 'export_metric_grid', return_value=None):
+            for text, expected in (('Qt raster', 'Qt raster'), ('OpenGL', 'OpenGL'), ('Auto', 'Auto')):
+                w.set_widget_value_quietly(w.overlay_preview_backend_combo, text)
+                self.assertEqual(w.export_display_options()['overlay_export_backend'], expected)
+
+    def test_full_picture_remains_automatic_when_canvas_dimensions_change(self):
+        w = self.w
+        w.open_export_settings_dialog()
+        w.session.width, w.session.height = 400, 200
+        w.export_settings_dialog.accept()
+        self.assertIsNone(w.export_selection['frame_rect'])
+        self.assertEqual(w.export_canvas_size(), (400, 200))
+        self.assertIsNone(w.export_selection['frame_rect'])
+
+    def test_file_buttons_open_confirmation_without_starting_export(self):
+        w = self.w
+        with patch.object(w, '_start_video_export') as launch, patch.object(w, 'defer_until_picture_index', return_value=False):
+            w.export_settings_btn.click()
+            dialog = w.export_settings_dialog
+            self.assertIsNotNone(dialog)
+            w.export_btn.click()
+            self.assertIs(w.export_settings_dialog, dialog)
+            self.assertTrue(w._export_after_settings)
+            launch.assert_not_called()
+            dialog.reject()
+
+    def test_hud_types_colors_and_outlines_are_shared(self):
+        image = QImage(400, 240, QImage.Format.Format_RGB32)
+        painter = QPainter(image)
+        try:
+            with patch('rendering.hud_renderer.draw_text') as text:
+                draw_hud(painter, 400, 240, 5, 20, {'capture_frame': 5}, (2, 1),
+                    settings=dict(frame=False, counts=False, scale=False, camera=False,
+                                  events=dict(font_size=13, color=(10, 200, 30), outline_width=0)))
+            self.assertEqual(text.call_count, 1)
+            self.assertEqual(text.call_args.args[3], 'Capture')
+            self.assertEqual(text.call_args.kwargs['color'], (10, 200, 30))
+            self.assertEqual(text.call_args.kwargs['outline_width'], 0)
+        finally:
+            painter.end()
+
+    def test_real_qt_export_avoids_gl_and_exports_grid_crop_and_geometry_with_batch_one(self):
+        ffmpeg = resolve_ffmpeg_executable('ffmpeg')
+        if not ffmpeg:
+            self.skipTest('FFmpeg unavailable')
+        with tempfile.TemporaryDirectory() as folder:
+            source, target = Path(folder)/'source.avi', Path(folder)/'output.mp4'
+            writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*'FFV1'), 25, (160, 120))
+            if not writer.isOpened():
+                self.skipTest('FFV1 unavailable')
+            for _ in range(2):
+                writer.write(np.zeros((120, 160, 3), np.uint8))
+            writer.release()
+            df = pd.DataFrame([dict(frame=f, track_id=1, x=40, y=40, w=20, h=20,
+                                    detected=1, confidence=1, **{'class': 'bee'}) for f in (1, 2)])
+            options = dict(overlay_export_backend='Qt raster', overlay_export_batch=1,
+                           show_ids=False, show_hud=False, frame_rect=(20, 20, 100, 80),
+                           metric_grid=dict(lines=[[(20, 70), (120, 70)]], space='source', matrices={},
+                               style=dict(color=(255, 255, 255), alpha=255, width=2,
+                                          outline_width=0, style='solid')))
+            with patch('rendering.reviewer_render.OffscreenGlCompositor', side_effect=AssertionError('GL was used')):
+                export_annotated_video(source, df, dict(width=160, height=120, fps=25, total_frames=2),
+                                       target, ffmpeg_path=ffmpeg, encoder='libx264', preset='ultrafast',
+                                       quality=0, display_options=options)
+            capture = cv2.VideoCapture(str(target))
+            ok, frame = capture.read()
+            capture.release()
+            self.assertTrue(ok)
+            self.assertEqual(frame.shape, (80, 100, 3))
+            self.assertGreater(frame[50, 50].min(), 200, 'Metric grid missing')
+            self.assertGreater(frame[10, 20].max(), 100, 'Annotation box missing')
+            self.assertLess(frame[30, 70].max(), 20)
+
+    def test_crop_rejects_outside_or_empty_regions(self):
+        for rect in ((-1, 0, 20, 20), (0, 0, 201, 10), (0, 0, 0, 10)):
+            with self.assertRaises(ValueError):
+                crop_bounds(rect, 200, 100)
+        self.assertEqual(crop_bounds(None, 200, 100), (0, 0, 200, 100))
+
+    def test_custom_hud_position_and_font_export_with_odd_crop(self):
+        ffmpeg = resolve_ffmpeg_executable('ffmpeg')
+        if not ffmpeg:
+            self.skipTest('FFmpeg unavailable')
+        with tempfile.TemporaryDirectory() as folder:
+            source, target = Path(folder)/'source.avi', Path(folder)/'hud.mp4'
+            writer = cv2.VideoWriter(str(source), cv2.VideoWriter_fourcc(*'FFV1'), 25, (160, 120))
+            if not writer.isOpened():
+                self.skipTest('FFV1 unavailable')
+            for _ in range(2):
+                writer.write(np.zeros((120, 160, 3), np.uint8))
+            writer.release()
+            df = pd.DataFrame([dict(frame=f, track_id=1, x=50, y=90, w=10, h=10,
+                                    detected=1, confidence=1, **{'class': 'bee'}) for f in (1, 2)])
+            options = dict(overlay_export_backend='Qt raster', overlay_export_batch=1,
+                           show_ids=False, frame_rect=(20, 20, 99, 59), hud=dict(
+                               frame=dict(font_size=10, color=(255, 0, 0), outline_width=0, position='L, T, 1'),
+                               scale=False, counts=False, events=False, camera=False))
+            export_annotated_video(source, df, dict(width=160, height=120, fps=25, total_frames=2),
+                                   target, ffmpeg_path=ffmpeg, encoder='libx264', preset='ultrafast',
+                                   quality=0, display_options=options)
+            capture = cv2.VideoCapture(str(target))
+            ok, frame = capture.read()
+            capture.release()
+            self.assertTrue(ok)
+            self.assertEqual(frame.shape, (60, 100, 3))
+            red = (frame[:, :, 2] > 100) & (frame[:, :, 2] > frame[:, :, 1].astype(float)*2)
+            rows, columns = np.where(red)
+            self.assertGreater(len(rows), 10)
+            self.assertLess(rows.max(), 32)
+            self.assertGreaterEqual(rows.min(), 10)
+            self.assertGreaterEqual(columns.min(), 10)
+            self.assertLess(frame[-1, -1].max(), 10)
+
+    def test_qt_manual_markers_keep_plus_cross_and_triangle_shapes(self):
+        from dataclasses import replace
+        from rendering.overlay_data_store import OverlayDataStore, OverlayStyle
+        from rendering.gl_export_renderer import OffscreenFrameRequest
+        from rendering.qt_export_renderer import OffscreenQtCompositor
+        packet = OverlayDataStore().build_packet(1, generation=1, image_size=(100, 60),
+            style=OverlayStyle(), dynamic_items=[], use_snapshot=False, cache_token=(0,))
+        packet = replace(packet, manual_points=np.array([[20, 30], [50, 30], [80, 30]], np.float32),
+            manual_sizes=np.full(3, 16, np.float32), manual_colors=np.array([[255, 0, 0, 255]]*3, np.uint8),
+            manual_shapes=np.array([0, 1, 2], np.uint8), manual_flags=np.zeros(3, np.uint16), text=())
+        compositor = OffscreenQtCompositor((100, 60))
+        _, frame = compositor.render_batch([OffscreenFrameRequest(1, np.full((60, 100, 3), 80, np.uint8), packet)])[0]
+        self.assertGreater(frame[30, 25, 2], 150)
+        self.assertTrue(np.all(frame[35, 25] == 80))
+        self.assertGreater(frame[35, 55, 2], 150)
+        self.assertTrue(np.all(frame[30, 55] == 80))
+        self.assertGreater(frame[29, 80, 2], 150)
+        self.assertTrue(np.all(frame[22, 72] == 80))

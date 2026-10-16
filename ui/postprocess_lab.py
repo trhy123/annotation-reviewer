@@ -1,4 +1,4 @@
-"""Interactive postprocess controller; result databases are always read-only."""
+"""Interactive postprocess controller with source-scoped preview editing."""
 from __future__ import annotations
 
 import copy
@@ -8,6 +8,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Qt
 from PySide6.QtWidgets import QLabel
+from detection.preview_source import PreviewSource
 
 
 def output_root(value):
@@ -16,7 +17,7 @@ def output_root(value):
         path = path.parent
     if path.name.lower() == 'csv':
         path = path.parent
-    return path if path.name.lower() == 'detection.postprocess_lab' else path / 'detection.postprocess_lab'
+    return path if path.name.lower() in ('postprocess_lab','detection.postprocess_lab') else path / 'postprocess_lab'
 
 
 def centered_interval(frame, fps, last):
@@ -148,10 +149,12 @@ class PostprocessLabController(QObject):
         self.main = detection.main
         settings = self.main.settings
         self.enabled = str(settings.value('detection/lab/enabled', 'false')).lower() in ('true', '1')
-        self.loop = str(settings.value('detection/lab/loop', 'false')).lower() in ('true', '1')
+        self._loop = str(settings.value('playback/loop', 'false')).lower() in ('true', '1')
+        self._loop_connected = False
+        self._last_loop = None
         self.view = str(settings.value('detection/lab/view', 'B'))
-        if self.view not in ('Raw', 'A', 'B'):
-            self.view = 'B'
+        if self.view not in ('Raw', 'A', 'B', 'Mixed', 'Changes'):
+            self.view = 'Mixed'
         self.start, self.end, self.last = 1, 1, 1
         self.metadata = {}
         self.a = self.b = None
@@ -161,6 +164,11 @@ class PostprocessLabController(QObject):
         self.after_seconds = float(settings.value('detection/lab/after_seconds', 30))
         self.anchor_frame = int(self.main.current_frame)
         self.focus_anchor = None
+        self.focus_key = None
+        self.source = PreviewSource(self)
+        self._reprocess_queue = []
+        self._reprocess_current = None
+        self._pending_parts = None
         self.isolate_focus = False
         self._selection_ranges_key = None
         self._selection_ranges = []
@@ -190,6 +198,9 @@ class PostprocessLabController(QObject):
 
     def cache_changed(self):
         self.cancel()
+        self.source = PreviewSource(self)
+        self.focus_key = None
+        self._last_loop = None
         self._selection_ranges_key = None
         self.a = self.b = None
         self.history.clear()
@@ -206,15 +217,10 @@ class PostprocessLabController(QObject):
             self.last = int(self.metadata['last_frame'])
             self.anchor_frame = int(self.main.current_frame)
             self.update_interval()
-            settings = self.main.settings
-            if settings.value('detection/lab/interval_cache', '') == str(self.detection.raw_cache):
-                self.start = max(1, min(int(settings.value('detection/lab/start', self.start)), self.last))
-                self.end = max(self.start, min(int(settings.value('detection/lab/end', self.end)), self.last))
-            self.save_interval()
             self.view = 'Raw'
             self.enabled = True
             self.stale = False
-            self.status = f'Raw preview (read-only) · cached frames 1–{self.last}'
+            self.status = f'Raw preview · cached frames 1–{self.last}'
         else:
             self.enabled = False
             self.status = 'Select a raw cache for this video.'
@@ -224,8 +230,7 @@ class PostprocessLabController(QObject):
     def center(self):
         self.anchor_frame = int(self.main.current_frame)
         self.update_interval()
-        self.save_interval()
-        self.config_changed()
+        self.update()
         self.changed.emit()
 
     def update_interval(self):
@@ -235,6 +240,28 @@ class PostprocessLabController(QObject):
 
     def preview_config(self):
         return copy.deepcopy(getattr(self.detection, 'draft_config', None) or self.detection.effective_config())
+
+    def reprocess_ranges(self):
+        from PySide6.QtWidgets import QMessageBox
+        jobs = [(a,b,t) for a,b,t in self.source.parts if any(a <= f <= b for f in self.source.edits.dirty_frames)]
+        if not jobs:
+            self.status = 'No directly edited Raw frames in loaded postprocess ranges.'
+            self.changed.emit()
+            return
+        if any(self.source.readers[t].result.get('editable_copy') for _,_,t in jobs):
+            if QMessageBox.question(self.main, 'Reprocess edited results',
+                    'Reprocessing replaces manual result edits in these ranges. Save preview or Apply to Raw first if needed. Continue?') != QMessageBox.StandardButton.Yes:
+                return
+        self.cancel()
+        self._reprocess_queue = jobs
+        self._next_reprocess()
+
+    def _next_reprocess(self):
+        if not self._reprocess_queue:
+            return
+        a,b,token = self._reprocess_queue.pop(0)
+        self.start,self.end = a,b
+        self.update('local', reprocess=(a,b,token))
 
     def keep_trial(self):
         if self.b is None or self.stale or self.active_id is not None:
@@ -246,6 +273,7 @@ class PostprocessLabController(QObject):
     def select_view(self, value):
         if value != self.view:
             self.focus_anchor = None
+            self.focus_key = None
             self.isolate_focus = False
         self.view = value
         if value == 'Off':
@@ -274,21 +302,15 @@ class PostprocessLabController(QObject):
         elif label.text().startswith('Updating preview'):
             label.hide()
 
-    def save_interval(self):
-        settings = self.main.settings
-        settings.setValue('detection/lab/interval_cache', str(self.detection.raw_cache or ''))
-        settings.setValue('detection/lab/start', self.start)
-        settings.setValue('detection/lab/end', self.end)
-
     def set_option(self, name, value, persist=True):
         tracking = getattr(self.main, 'tracking_controller', None)
         if name == 'enabled' and value and (getattr(tracking, 'buffer', None) is not None
                                             or getattr(tracking, 'curve_preview', None) is not None):
-            self.status = 'Finish or cancel the active manual track edit before enabling the read-only lab.'
+            self.status = 'Finish or cancel the active manual track edit before enabling the lab.'
             self.changed.emit()
             return
         setattr(self, name, value)
-        if persist:
+        if persist and name != 'loop':
             self.main.settings.setValue('detection/lab/' + name, value)
         if name == 'enabled' and not value:
             self.cancel()
@@ -304,12 +326,15 @@ class PostprocessLabController(QObject):
                 return
             self.stale = True
             self.cancel()
-            self.status = 'Settings changed; previous layer is stale.'
-            self.debounce.start()
+            self.status = 'Settings changed. Click Center here / Update to calculate.'
             self.refresh()
             self.changed.emit()
 
-    def cancel(self):
+    def cancel(self, *, keep_reprocess=False):
+        self.restore_pending()
+        if not keep_reprocess:
+            self._reprocess_queue = []
+            self._reprocess_current = None
         self.debounce.stop()
         self.loading_notice()
         if self.active_id is not None:
@@ -319,7 +344,16 @@ class PostprocessLabController(QObject):
             self.status = 'Cancelled; previous layer is stale.'
         self.changed.emit()
 
-    def update(self, mode='local'):
+    def restore_pending(self):
+        if self._pending_parts is not None:
+            self.source.parts = self._pending_parts
+            self._pending_parts = None
+            if self.focus_key and self.focus_key[0] == 'post' and self.source.readers[self.focus_key[1]].result.get('provisional'):
+                self.focus_key = self.focus_anchor = None
+            self.source.invalidate()
+            self.refresh()
+
+    def update(self, mode='local', *, reprocess=None):
         if not self.active():
             self.status = 'Enable the lab and select a raw cache for the current video.'
             self.changed.emit()
@@ -333,23 +367,28 @@ class PostprocessLabController(QObject):
             value = self.main.detect_output_edit.text().strip()
             if not value:
                 raise ValueError('Choose an output directory first.')
-            config = self.preview_config()
+            config = copy.deepcopy(self.source.readers[reprocess[2]].result['config']) if reprocess else self.preview_config()
             cache = Path(self.detection.raw_cache)
             stamps = []
             for path in (cache, Path(str(cache) + '-wal'), Path(self.main.session.video_path)):
                 stat = path.stat() if path.exists() else None
                 stamps.append((stat.st_size, stat.st_mtime_ns) if stat else None)
-            key = json.dumps([str(cache.resolve()), stamps, self.last,
+            key = json.dumps([str(cache.resolve()), stamps, self.metadata.get('edit_revision',0), self.last,
                 str(self.main.session.video_path), config, mode,
                 1 if mode == 'full' else self.start, self.last if mode == 'full' else self.end,
                 str(output_root(value))], sort_keys=True)
             if self.active_id is not None and self.request_key == key:
                 self.debounce.stop()
                 return
-            self.cancel()
-            for result in self.history:
+            self.cancel(keep_reprocess=bool(reprocess))
+            self._reprocess_current = reprocess
+            for result in ([] if reprocess else self.history):
                 if result.get('_request_key') == key and Path(result['result_path']).is_file():
                     self.b = ResultReader(result)
+                    self.source.install(self.b)
+                    self.view = 'Mixed'
+                    self.focus_key = self.focus_anchor = None
+                    self.isolate_focus = False
                     if result.get('result') or result.get('csv'):
                         self.detection.result_path = Path(result.get('result') or result['csv'])
                         self.detection.result_video = result['video']
@@ -366,6 +405,7 @@ class PostprocessLabController(QObject):
             self.request_video = str(self.main.session.video_path)
             self.compute_range = (1, self.last) if mode == 'full' else (self.start, self.end)
             self.processed_through = None
+            self.view = 'Changes' if self.view == 'Changes' else 'Mixed'
             self.stale = True
             self.status = f'{"Full exact" if mode == "full" else "Local approximate"} running; previous layer is stale.'
             self.refresh()
@@ -393,6 +433,7 @@ class PostprocessLabController(QObject):
         event = payload.get('event')
         if event in ('result', 'error', 'cancelled'):
             self.loading_notice()
+            self.restore_pending()
         if event == 'result':
             if not self.same_video(payload.get('video')):
                 self.status = 'Result belongs to another video; previous layer is stale.'
@@ -403,6 +444,16 @@ class PostprocessLabController(QObject):
                     reader = ResultReader(payload)
                     reader.rows(self.main.current_frame)  # Validate before replacing the prior layer.
                     self.b = reader
+                    self.source.install(reader)
+                    a,b = int(payload['start']),int(payload['end'])
+                    self.source.edits.dirty_frames.difference_update(range(a,b+1))
+                    for f in list(self.source.edits.baseline):
+                        if a <= f <= b:
+                            del self.source.edits.baseline[f]
+                    self._reprocess_current = None
+                    self.view = 'Mixed'
+                    self.focus_key = self.focus_anchor = None
+                    self.isolate_focus = False
                     self.history = [copy.deepcopy(payload), *self.history][:5]
                     self.active_id = None
                     self.stale = False
@@ -412,10 +463,14 @@ class PostprocessLabController(QObject):
                         self.detection.result_path = Path(payload.get('result') or payload['csv'])
                         self.detection.result_video = payload['video']
                     self.refresh()
+                    if self._reprocess_queue:
+                        QTimer.singleShot(0, self._next_reprocess)
                 except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
                     self.active_id = None
                     self.status = f'Invalid result: {exc}; previous layer is stale.'
         elif event in ('error', 'cancelled'):
+            self._reprocess_queue = []
+            self._reprocess_current = None
             self.active_id = None
             self.stale = True
             self.status = f"{payload.get('error', event)}; previous layer is stale."
@@ -427,6 +482,12 @@ class PostprocessLabController(QObject):
             percent = max(0, min(100, 100*(int(payload.get('frame', 0))-first+1)//max(1, int(payload.get('total', 1))-first+1)))
             self.loading_notice(f'Updating preview… {percent}%')
             self.status = f"Processing {payload.get('frame', '')}/{payload.get('total', '')}; previous layer is stale."
+            if payload.get('preview_path') and payload.get('end',0) >= payload.get('start',1):
+                if self._pending_parts is None:
+                    self._pending_parts = list(self.source.parts)
+                provisional = dict(payload,result_path=payload['preview_path'])
+                self.source.install(ResultReader(provisional))
+                self.refresh()
         self.sync_preview_ui()
         self.changed.emit()
 
@@ -442,7 +503,10 @@ class PostprocessLabController(QObject):
                 self.detection.set_config(result['config'])
                 self.cancel()
                 self.b = ResultReader(result)
-                self.view = 'B'
+                self.source.install(self.b)
+                self.view = 'Mixed'
+                self.focus_key = self.focus_anchor = None
+                self.isolate_focus = False
                 self.stale = False
                 self.status = f"Recalled {result['mode']} frames {result['start']}–{result['end']}"
                 self.refresh()
@@ -452,15 +516,9 @@ class PostprocessLabController(QObject):
         if not self.active():
             return []
         try:
-            if self.view == 'Raw':
-                from detection.raw_detection_cache import preview_frame
-                rows = preview_frame(self.detection.raw_cache, frame)
-            else:
-                reader = self.selected_reader()
-                rows = reader.rows(frame) if reader and self.same_video(reader.result['video']) else []
+            rows = self.source.rows(frame)
             if self.isolate_focus and self.focus_anchor is not None:
-                track = self.focused_id()
-                rows = [row for row in rows if row['track_id'] == track]
+                rows = [row for row in rows if row['_preview_key'] == self.focus_key]
             return rows
         except (OSError, ValueError, sqlite3.Error) as exc:
             self.status = f'Cannot read preview: {exc}'
@@ -469,15 +527,40 @@ class PostprocessLabController(QObject):
             self.changed.emit()
             return []
 
-    def focus(self, row):
+    @property
+    def selected_keys(self):
+        if self.focus_key is None:
+            return set()
+        keys = getattr(self, '_selected_keys', set())
+        return keys if self.focus_key in keys else {self.focus_key}
+
+    def focus(self, row, *, accumulate=False):
+        keys = self.selected_keys if accumulate else set()
         det = row.get('raw_det_index', row.get('_lab_det_index', -1))
-        self.focus_anchor = (int(self.main.current_frame), int(det)) if det is not None and int(det) >= 0 else None
+        self.focus_anchor = (int(row.get('frame', self.main.current_frame)), det)
+        self.focus_key = tuple(row['_preview_key']) if row.get('_preview_key') else None
+        self._selected_keys = keys | {self.focus_key} if self.focus_key else set()
         self.status = self.summary(row).replace('\n', ' · ')
+        if not hasattr(self.main, 'id_edit'):
+            self.refresh()
+            self.changed.emit()
+            return
+        from PySide6.QtCore import QSignalBlocker
+        from core.reviewer_core import ranges_to_text
+        widgets = [self.main.id_edit,self.main.range_edit,self.main.x_edit,self.main.y_edit,self.main.w_edit,self.main.h_edit]
+        blockers = [QSignalBlocker(w) for w in widgets]
+        self.main.id_edit.setText(', '.join(str(i) for i in sorted({k[-1] for k in self.selected_keys if k[0] != 'untracked'})) or str(row['track_id']))
+        self.main.range_edit.setText(ranges_to_text(self.selected_ranges()))
+        for key,widget in zip(('x','y','w','h'),widgets[2:]):
+            widget.setText(format(float(row[key]),'.12g'))
+        self.main.set_class_combo_value(str(row.get('class','')))
+        del blockers
         self.refresh()
         self.changed.emit()
 
     def clear_focus(self):
         self.focus_anchor = None
+        self.focus_key = None
         self.isolate_focus = False
         self.refresh()
         self.changed.emit()
@@ -490,20 +573,9 @@ class PostprocessLabController(QObject):
             self.focus(row)
 
     def selected_ranges(self):
-        track = self.focused_id()
-        if track is None:
-            return []
-        reader = self.selected_reader() if self.view != 'Raw' else None
-        path = Path(self.detection.raw_cache) if self.view == 'Raw' else reader.path
-        key = (str(path), self.view, track)
+        key = (self.source.signature(), frozenset(self.selected_keys))
         if key != self._selection_ranges_key:
-            db = sqlite3.connect(path.resolve().as_uri() + '?mode=ro', uri=True)
-            try:
-                table, column = ('raw_detections', 'raw_track_id') if self.view == 'Raw' else ('preview_rows', 'track_id')
-                frames = [int(row[0]) for row in db.execute(
-                    f'SELECT DISTINCT frame FROM {table} WHERE {column}=? ORDER BY frame', (int(track),))]
-            finally:
-                db.close()
+            frames = sorted({int(r['frame']) for identity in self.selected_keys for r in self.source.track_rows(identity)})
             ranges = []
             for frame in frames:
                 if ranges and frame == ranges[-1][1] + 1:
@@ -514,27 +586,64 @@ class PostprocessLabController(QObject):
         return self._selection_ranges
 
     def loop_bounds(self, frame):
-        """Raw is unrestricted; manual navigation outside a trial escapes its loop."""
-        if not self.active() or not self.loop or self.view in ('Raw', 'Off'):
+        if not self.active() or not self.loop:
             return None
-        reader = self.selected_reader()
-        if reader is None:
+        part = self.source.segment(frame)
+        if part is None or (self.view != 'Raw' and part[2] is None):
             return None
-        start, end = int(reader.result['start']), int(reader.result['end'])
-        return (start, end) if start <= int(frame) <= end else None
+        self._last_loop = part[:2]
+        return part[:2]
+
+    @property
+    def loop(self):
+        widget = getattr(self.main, 'loop_check', None)
+        return widget.isChecked() if widget is not None else self._loop
+
+    @loop.setter
+    def loop(self, value):
+        widget = getattr(self.main, 'loop_check', None)
+        self._loop = bool(value)
+        if widget is not None:
+            if not self._loop_connected:
+                widget.toggled.connect(self.loop_changed)
+                self._loop_connected = True
+            widget.setChecked(bool(value))
+        else:
+            self.main.settings.setValue('playback/loop', int(value))
+            self.changed.emit()
+
+    def loop_changed(self, checked):
+        self.main.settings.setValue('playback/loop', int(checked))
+        if checked and self.active() and self.loop_bounds(self.main.current_frame) is None:
+            parts = [p[:2] for p in self.source.segments() if p[2] is not None]
+            if parts:
+                target = self._last_loop if self._last_loop in parts else min(parts, key=lambda p: min(abs(self.main.current_frame-p[0]), abs(self.main.current_frame-p[1])))
+                self.main.sync_video_to_frame(target[0], update_panels=True)
+            else:
+                self.loop = False
+        self.changed.emit()
+
+    def navigated(self, frame):
+        if self.active() and self.loop and self.loop_bounds(frame) is None:
+            self.loop = False
+            self.changed.emit()
 
     def timeline_bands(self):
-        if not self.active():
+        if not self.same_video(self.detection.raw_video):
             return []
         bands = []
-        reader = self.selected_reader() if self.view != 'Raw' else self.b
-        if reader is not None and self.same_video(reader.result['video']):
-            bands.append((reader.result['start'], reader.result['end'], (40, 190, 80), 9))
+        if self.active():
+            bands.extend((a, b, (65, 135, 215), 9) for a, b, token in self.source.segments() if token is None)
+        bands.extend((a, b, (40, 190, 80), 10) for a, b, _ in (self._pending_parts if self._pending_parts is not None else self.source.parts))
+        from core.reviewer_core import contiguous_ranges
+        bands.extend((a,b,(155,75,55),15) for a,b in contiguous_ranges(sorted(self.source.edits.dirty_frames)))
+        if not self.active():
+            return bands
         if self.active_id is not None and self.compute_range and self.processed_through is not None:
             start, end = self.compute_range
             end = min(end, self.processed_through)
             if end >= start:
-                bands.append((start, end, (120, 220, 140), 16))
+                bands.append((start, end, (120, 220, 140), 21))
         try:
             bands.extend((start, end, (255, 225, 0), 3) for start, end in self.selected_ranges())
         except (OSError, ValueError, sqlite3.Error):
@@ -542,27 +651,21 @@ class PostprocessLabController(QObject):
         return bands
 
     def focused_id(self):
-        if self.focus_anchor is None:
+        if self.focus_key is None:
             return None
-        frame, det = self.focus_anchor
-        reader = self.selected_reader()
-        if self.view == 'Raw':
-            from detection.raw_detection_cache import preview_frame
-            rows = preview_frame(self.detection.raw_cache, frame)
-        else:
-            rows = reader.rows(frame) if reader else []
-        return next((row['track_id'] for row in rows if row.get('raw_det_index', row.get('_lab_det_index')) == det), None)
+        return self.focus_key[2] if self.focus_key[0] != 'untracked' else -(self.focus_key[3]+1)
 
     def jump_event(self, direction):
-        reader = self.selected_reader()
+        reader = self.source.readers.get(self.focus_key[1]) if self.focus_key and self.focus_key[0] == 'post' else None
         track = self.focused_id()
         if reader is None or track is None or self.view == 'Raw':
             self.status = 'Click an observed postprocessed box to focus a track first.'
         else:
             operator, order = ('>', 'ASC') if direction > 0 else ('<', 'DESC')
             frames = reader._query(
-                f'SELECT frame FROM postprocess_events WHERE track_id=? AND frame{operator}? ORDER BY frame {order} LIMIT 1',
+                f'SELECT frame FROM postprocess_events WHERE track_id=? AND frame{operator}? ORDER BY frame {order}',
                 (int(track), int(self.main.current_frame)))
+            frames = [r for r in frames if (part := self.source.segment(int(r[0]))) and part[2] == str(reader.path)]
             if frames:
                 self.main.sync_video_to_frame(int(frames[0][0]))
             else:
@@ -572,8 +675,9 @@ class PostprocessLabController(QObject):
     @staticmethod
     def summary(row):
         lines = [f"ID {row.get('track_id', '?')} · Raw {row.get('raw_track_id', '?')}",
-                 'Observed' if row.get('detected', 1) else 'Estimated position (not an observation)',
+                 'Observed' if row.get('detected', 1) else 'Added / estimated position',
                  f"Source: {row.get('source', 'raw')} · detection {row.get('raw_det_index', row.get('_lab_det_index', '?'))}"]
+        lines.insert(0, f"{row.get('Source', 'Preview')} · Run {row.get('Run', '-')} · {row.get('_preview_mode', '')} {row.get('_preview_config', '')}")
         if row.get('events_layer'):
             lines.append('Candidate diagnostics: ' + row['events_layer'].replace('B', 'Current'))
         for event in row.get('events', [])[:2]:
@@ -589,7 +693,8 @@ class PostprocessLabController(QObject):
                 bounds = [cx-w/2, cy-h/2, cx+w/2, cy+h/2]
             if bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]:
                 result = dict(row)
-                reader = self.selected_reader()
+                identity = row.get('_preview_key')
+                reader = self.source.readers.get(identity[1]) if identity and identity[0] == 'post' else None
                 if reader and self.same_video(reader.result['video']):
                     try:
                         det = row.get('_lab_det_index', row.get('raw_det_index', -1))
@@ -624,6 +729,24 @@ class PostprocessLabController(QObject):
     def sync_preview_ui(self):
         """Label preview versus review tables without altering the annotation store."""
         active = self.active()
+        loop_widget = getattr(self.main, 'loop_check', None)
+        if loop_widget is not None and not self._loop_connected:
+            loop_widget.toggled.connect(self.loop_changed)
+            self._loop_connected = True
+        reader = self.selected_reader() if self.view != 'Raw' else None
+        selection_source = (active, self.source.signature() if active else None, self.focus_key)
+        if getattr(self, '_hover_source', None) != selection_source:
+            self._hover_source = selection_source
+            if active and self.focus_key is None and hasattr(self.main,'id_edit'):
+                from PySide6.QtCore import QSignalBlocker
+                for name in ('id_edit','range_edit','x_edit','y_edit','w_edit','h_edit'):
+                    widget = getattr(self.main,name)
+                    blocker = QSignalBlocker(widget)
+                    widget.clear()
+                    del blocker
+            interaction = getattr(self.main, 'tracking_input', None)
+            if interaction is not None:
+                interaction.set_hover(None)
         if hasattr(self.main, 'canvas'):
             self.main.canvas.setProperty('labPreview', active)
         tabs = getattr(self.main, 'tabs', None)
@@ -631,11 +754,18 @@ class PostprocessLabController(QObject):
             self._preview_widgets = [tabs.tabText(i) for i in range(tabs.count())]
         if active and self._preview_widgets is not None:
             for i, text in enumerate(self._preview_widgets):
-                suffix = (' (Raw)' if self.view == 'Raw' else ' (Preview)') if text == 'Current frame' else ' (Review)'
+                part = self.source.segment(self.main.current_frame)
+                suffix = (' (Raw)' if part and part[2] is None else ' (Preview)') if text in ('Current frame', 'IDs', 'Selected ID', 'History') else ' (Review)'
                 tabs.setTabText(i, text if text == 'Display' else text + suffix)
+                if text == 'Manual traj':
+                    tabs.setTabEnabled(i, False)
+                    tabs.setTabToolTip(i, 'Manual trajectories belong to the review layer. Preview uses Raw/postprocessed detections.')
         elif not active and self._preview_widgets is not None:
             for i, text in enumerate(self._preview_widgets):
                 tabs.setTabText(i, text)
+                if text in ('Manual traj', 'History'):
+                    tabs.setTabEnabled(i, True)
+                    tabs.setTabToolTip(i, '')
             self._preview_widgets = None
         slider = getattr(self.main, 'slider', None)
         if slider is not None:
@@ -650,13 +780,19 @@ class PostprocessLabController(QObject):
         if self.hud is not None:
             if active:
                 frame = self.main.current_frame
-                reader = self.selected_reader() if self.view != 'Raw' else None
-                label = 'RAW · tracker IDs · read-only' if self.view == 'Raw' else 'POSTPROCESS · read-only'
+                part = self.source.segment(frame)
+                reader = self.source.readers.get(part[2]) if part else None
+                label = (self.view.upper() + ' · ' if self.view in ('Mixed','Changes') else '') + ('POSTPROCESS' if reader else 'RAW · tracker IDs')
+                if reader:
+                    result = reader.result
+                    if result.get('provisional'):
+                        label += ' · Updating (before final cleanup)'
+                    label += f" · Run {result.get('request_id', '?')} · {result.get('mode', '')} · {str(result.get('config_hash', ''))[:10]}"
                 if self.status.startswith('Cannot read preview:'):
                     label += ' · Read error — see Detection status'
                 elif self.view == 'Raw' and not 1 <= frame <= self.last:
                     label += ' · Outside cached range'
-                elif self.view != 'Raw' and reader is None:
+                elif self.view not in ('Raw', 'Mixed', 'Changes') and reader is None:
                     label += ' · ' + (self.status if 'error' in self.status.lower() or 'exited' in self.status.lower()
                                       else 'No result — click Center here / Update')
                 elif reader and not reader.result['start'] <= frame <= reader.result['end']:

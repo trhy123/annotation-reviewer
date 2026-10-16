@@ -335,6 +335,8 @@ class TrackingInteractiveTests(unittest.TestCase):
 
     def test_trail_pick_and_curve_drag_under_expanded_transform(self):
         self.populate()
+        self.ctrl.manual_active = False
+        self.window.command_mode_tabs.setCurrentWidget(self.window.edit_tab_widget)
         self.panel.pick_trail.setChecked(True)
         canvas = self.window.canvas
         matrix = np.array([[0., -1., 160.], [1., 0., 20.], [0., 0., 1.]])

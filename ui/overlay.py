@@ -719,9 +719,13 @@ class OverlayMixin:
         preview = lab is not None and lab.active()
         if preview:
             use_snapshot = False
-            selected_uids, selected_track_ids = set(), set()
+            selected_uids = {str(row['_review_uid']) for row in dynamic_items if row.get('_preview_key') in lab.selected_keys}
+            selected_track_ids = set()
             matched_uid_colors = {}
-            manual_points, trails, trail_config = [], [], None
+            manual_points, trail_config = [], None
+            if trails is None:
+                from ui.preview_tables import trails as preview_trails
+                trails = preview_trails(self, lab, frame_id)
         width, height = image_size or (
             max(1, int(self.session.width or 1)),
             max(1, int(self.session.height or 1)),
@@ -758,6 +762,10 @@ class OverlayMixin:
         style: OverlayStyle,
         trail_config: TrailRenderConfig | None,
     ) -> tuple[Any, ...]:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return ('preview', lab.source.signature(), frozenset(lab.selected_keys), lab.isolate_focus,
+                    style.cache_key(), self.vector_trail_style_signature())
         manual_keys = tuple(
             sorted(
                 (
@@ -881,18 +889,31 @@ class OverlayMixin:
                 for target_frame in frames
             }
 
+        preview_trails_by_frame = {}
+        preview_selected_by_frame = {}
+        if lab is not None and lab.active():
+            from ui.preview_tables import trails as preview_trails
+            manual_points_by_frame = {int(frame): [] for frame in frames}
+            for target_frame in frames:
+                preview_trails_by_frame[target_frame] = preview_trails(self, lab, target_frame)
+                preview_selected_by_frame[target_frame] = tuple(
+                    int(uid_hash(row['_review_uid']))
+                    for row in dynamic_items_by_frame.get(target_frame, ())
+                    if row.get('_preview_key') in lab.selected_keys)
+
         def factory(target_frame: int, packet_generation: int) -> Callable[[], FrameOverlayPacket]:
             return lambda: store.build_packet(
                 target_frame,
                 generation=packet_generation,
                 image_size=image_size,
                 style=style,
-                selected_uid_hashes=selected_uids,
+                selected_uid_hashes=preview_selected_by_frame.get(target_frame, selected_uids),
                 selected_track_ids=selected_tracks,
                 dynamic_items=dynamic_items_by_frame.get(int(target_frame), ()),
                 manual_points=manual_points_by_frame.get(int(target_frame)),
                 selected_manual_keys=selected_manual,
                 manual_id_colors=manual_colors,
+                trails=preview_trails_by_frame.get(target_frame, ()),
                 trail_geometry=(
                     self.trail_overlay_store.build_geometry(
                         int(target_frame),

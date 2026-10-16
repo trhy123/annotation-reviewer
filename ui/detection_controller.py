@@ -9,8 +9,9 @@ import sqlite3
 import tempfile
 from detection.detection_artifacts import create_run_directory
 from pathlib import Path
+from shiboken6 import isValid
 
-from PySide6.QtCore import QObject, QProcess, QEvent, Qt, QTimer
+from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QEvent, Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QScrollArea,
@@ -31,6 +32,7 @@ MAIN_PARAMETERS = ("MAIN_DET_CONF_THRESHOLD", "LOW_DET_CONF_THRESHOLD", "LOW_CON
                    "STATIC_MAX_DISPLACEMENT_FACTOR", "HORNET_IDENTITY_MEMORY_SECONDS",
                    "HORNET_POSITION_HOLD_SECONDS", "ASSIGNMENT_AMBIGUITY_MARGIN", "ADJACENT_RESIDUAL_FACTOR")
 CACHE_FILTER = "Raw detection cache (*.sqlite *.sqlite3 *.db);;All files (*)"
+MODEL_INFO_TIMEOUT_MS = 45000
 
 
 class NoWheelInputs(QObject):
@@ -154,11 +156,13 @@ class DetectionUIController(QObject):
 
     def restore_config(self):
         from detection.detection_config import load_config
+        from app.settings import read_postprocess_settings, write_postprocess_settings
         try:
-            saved = self.main.settings.value("detection/postprocess_config", "")
-            values = json.loads(str(saved)) if saved else None
+            values = read_postprocess_settings(self.main.settings)
             preset = values["preset"] if values else str(self.main.settings.value("detection/preset", default_preset()))
             self.config = load_config(preset, overrides=values)
+            if self.main.settings.contains('detection/postprocess_config'):
+                write_postprocess_settings(self.main.settings, self.config)
         except (ValueError, TypeError, KeyError):
             self.config = load_config()
             self.set_config(self.config)
@@ -174,7 +178,8 @@ class DetectionUIController(QObject):
         changed = self.config != config
         self.config = copy.deepcopy(config)
         self.main.settings.setValue("detection/preset", config["preset"])
-        self.main.settings.setValue("detection/postprocess_config", json.dumps(config, ensure_ascii=False))
+        from app.settings import write_postprocess_settings
+        write_postprocess_settings(self.main.settings, config)
         if config.get('confidence_policy') == 'dual_stream_v1':
             self.main.settings.setValue('detection/yolo_conf', config['parameters']['LOW_DET_CONF_THRESHOLD'])
         self.main.settings.sync()
@@ -226,19 +231,35 @@ class DetectionUIController(QObject):
 
     def read_model_info(self):
         if self.model_info_process is not None:
-            self.model_info_process.kill()
-        path = Path(self.main.detect_model_edit.text().strip())
-        if not path.is_file():
+            previous = self.model_info_process
+            self.model_info_process = None
+            previous.kill()
+        from app.config import resolve_config_path, DEFAULT_MODEL_PATH, PROJECT_DIR
+        def selected_path():
+            text = self.main.detect_model_edit.text().strip()
+            return resolve_config_path(text, DEFAULT_MODEL_PATH).resolve() if text else None
+        path = selected_path()
+        if path is None or not path.is_file():
+            self.main.detect_model_info_label.setText("Model info unavailable")
+            set_help(self.main.detect_model_info_label, help_message('model.none') if path is None else
+                     help_message('model.missing', path=path))
             return
         request_path = str(path)
         self.main.detect_model_info_label.setText("Reading model metadata…")
         process = QProcess(self)
         self.model_info_process = process
-        def done(*_):
+        watchdog = QTimer(process)
+        watchdog.setSingleShot(True)
+        def done(*_, failure=''):
+            if not isValid(process):
+                return
             if process is not self.model_info_process:
                 process.deleteLater()
                 return
             self.model_info_process = None
+            watchdog.stop()
+            if failure and process.state() != QProcess.ProcessState.NotRunning:
+                process.kill()
             payload = {}
             for line in bytes(process.readAllStandardOutput()).decode('utf-8', errors='replace').splitlines():
                 try:
@@ -247,9 +268,11 @@ class DetectionUIController(QObject):
                         payload = item
                 except (ValueError, AttributeError):
                     pass
-            if self.main.detect_model_edit.text().strip() == request_path:
+            if selected_path() == path:
                 self.model_info = payload
-                error = payload.get('error')
+                error = failure or payload.get('error')
+                if not payload and not error:
+                    error = bytes(process.readAllStandardError()).decode('utf-8', errors='replace').strip() or help_message('model.no_metadata')
                 self.main.detect_model_info_label.setText(
                     "Model info unavailable" if error or not payload else
                     f"Model family: {payload.get('family', 'Unknown')} · Training imgsz: {payload.get('training_imgsz') or 'Unknown'}")
@@ -259,11 +282,22 @@ class DetectionUIController(QObject):
             process.deleteLater()
         process.finished.connect(done)
         def failed(_):
-            if process is self.model_info_process and self.main.detect_model_edit.text().strip() == request_path:
-                self.main.detect_model_info_label.setText("Model info unavailable")
+            if process is self.model_info_process:
+                done(failure=process.errorString())
         process.errorOccurred.connect(failed)
-        program, prefix = self.main.detection_worker_command()
+        watchdog.timeout.connect(lambda: done(failure=help_message('model.timeout')))
+        environment = QProcessEnvironment.systemEnvironment()
+        environment.insert('CUDA_VISIBLE_DEVICES', '-1')
+        environment.insert('PYTHONUNBUFFERED', '1')
+        process.setProcessEnvironment(environment)
+        process.setWorkingDirectory(str(PROJECT_DIR))
+        try:
+            program, prefix = self.main.detection_worker_command()
+        except (OSError, RuntimeError) as exc:
+            done(failure=str(exc))
+            return
         process.start(program, [*prefix, '--model-info', '--model', request_path])
+        watchdog.start(MODEL_INFO_TIMEOUT_MS)
 
     def bind_settings(self):
         fields = {
@@ -310,6 +344,9 @@ class DetectionUIController(QObject):
         self.dialog.show()
 
     def choose_cache(self):
+        if self.raw_cache is not None:
+            self.clear_cache()
+            return
         from core.annotation_store import has_embedded_raw
         session = self.main.session
         project = session.last_saved_path or session.csv_path
@@ -521,6 +558,11 @@ class DetectionUIController(QObject):
             self.set_status("Stopping replay…")
 
     def close(self):
+        if self.dialog is not None:
+            self.dialog.close()
+        monitor = getattr(self.main, 'performance_monitor', None)
+        if monitor is not None:
+            monitor.shutdown()
         self.model_info_timer.stop()
         if self.model_info_process is not None:
             self.model_info_process.kill()
@@ -622,12 +664,26 @@ class DetectionUIController(QObject):
             return
         if not self.main.finish_tracking():
             return
-        if self.main.session.dirty:
-            QMessageBox.information(self.main, "Unsaved reviewed edits", "Save your reviewed edits before loading a detection result.")
-            return
         if not self.result_path.is_file():
             QMessageBox.warning(self.main, "Result missing", str(self.result_path))
             return
+        if self.main.session.dirty:
+            answer = QMessageBox.question(self.main, "Unsaved reviewed edits",
+                "The review layer has unsaved changes. Save preview does not save the review layer.\nSave it, discard and load the new result, or cancel?",
+                QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel)
+            if answer == QMessageBox.StandardButton.Cancel:
+                return
+            if answer == QMessageBox.StandardButton.Save:
+                enabled = self.lab.enabled
+                self.lab.enabled = False
+                try:
+                    self.main.save_current_annotations()
+                finally:
+                    self.lab.enabled = enabled
+                if self.main.session.dirty:
+                    self.set_status("Review save pending or cancelled. After saving finishes, click Load result again.")
+                    return
         if confirm and QMessageBox.question(self.main, "Load detection result", f"Replace the currently displayed annotations with:\n{self.result_path}\n\nExisting saved result files will remain unchanged.",
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:

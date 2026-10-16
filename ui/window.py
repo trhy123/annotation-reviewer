@@ -1,5 +1,6 @@
 from __future__ import annotations
 from app.constants import application_title
+from ui.help_text import help_message
 from PySide6.QtCore import QEvent
 from PySide6.QtCore import QObject
 from PySide6.QtCore import QPoint
@@ -188,6 +189,11 @@ class MainWindow(
         self.selected_boutlist_row_snapshot: dict[str, str] | None = None
         ensure_settings_ini()
         self.settings = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+        from app.settings import remove_transient_settings
+        remove_transient_settings(self.settings)
+        self.save_target_only = False
+        self.export_selection = {'range_text': '', 'range_start_end': 0, 'frame_rect': None}
+        self.export_settings_dialog = None
         # Migrate runtime-directory settings back to their portable textual form.
         # Older builds could persist the fully expanded TEMP/project path, which
         # made settings.ini machine-specific and replaced existing relative paths.
@@ -582,6 +588,11 @@ class MainWindow(
         self._scale_drag_finalize_timer.timeout.connect(self.refresh_scale_drag_full)
         self.initialize_table_features()
         self.browse_history = BrowseHistory(self)
+        from ui.point_picking import PointPickingFilter
+        self.point_picking_filter = PointPickingFilter(self)
+        from ui.export_crop import ExportCropController
+        self.export_crop_controller = ExportCropController(self)
+        self.canvas.export_crop_controller = self.export_crop_controller
         self._build_actions()
         self.install_button_focus_fix()
         self.trail_prefetch_timer = QTimer(self)
@@ -765,7 +776,8 @@ class MainWindow(
             self.camera_motion_hud_check,
         ]:
             control.toggled.connect(lambda _checked=False: self.update_file_panel())
-        tabs.addTab(self._build_file_panel(), "File")
+        self.file_tab_widget = self._build_file_panel()
+        tabs.addTab(self.file_tab_widget, "File")
         tabs.addTab(self._build_profiler_panel(), "Profiler")
         from ui.filter_controller import FilterController
         self.filter_controller = FilterController(self)
@@ -821,6 +833,7 @@ class MainWindow(
             self.update_info_events_table()
 
     def edit_page_changed(self, _index: int) -> None:
+        self.canvas.update()
         self.update_slider_marks()
         self.update_point_buttons()
         self.refresh_scale_bar_overlay()
@@ -872,10 +885,15 @@ class MainWindow(
             )
             event.ignore()
             return
+        saved_path = getattr(self.session, 'last_saved_path', None)
+        missing_saved_file = bool(saved_path and not Path(saved_path).is_file())
+        if missing_saved_file and not self.session.dirty:
+            self.session.invalidate_incremental_save()
         if self.session.dirty:
             answer = QMessageBox.question(
                 self,
                 "Unsaved edits",
+                help_message('file.missing_before_close', path=saved_path) if missing_saved_file else
                 "There are unsaved annotation edits. Save before exiting?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Yes,
@@ -911,9 +929,20 @@ class MainWindow(
             self.boutlist_dialog.deleteLater()
             self.boutlist_dialog = None
         QApplication.instance().removeEventFilter(self.browse_history)
+        if self.export_settings_dialog is not None:
+            self.export_settings_dialog.reject()
+        QApplication.instance().removeEventFilter(self.point_picking_filter)
+        QApplication.instance().removeEventFilter(self.export_crop_controller)
         self._closing = True
         self.filter_controller.close()
         self.detection_ui.close()
+        from core.annotation_store import finalize_result
+        opened_results = {self.session.csv_path, getattr(self.session, 'last_saved_path', None),
+                          self.detection_ui.raw_cache}
+        opened_results.update(self.file_csv_combo.itemData(i) for i in range(self.file_csv_combo.count()))
+        for path in opened_results:
+            if path:
+                finalize_result(path)
         self._trajectory_smooth_timer.stop()
         QApplication.instance().removeEventFilter(self.tracking_input)
         self._tracking_overlay_refresh.stop()

@@ -101,7 +101,7 @@ class OperationsTrackingMixin:
         set_help(panel.finish, help_message('operations.tracking.finish'))
         set_help(panel.auto_start, help_message('operations.tracking.auto_start'))
         for button in (panel.cancel, panel.finish, panel.auto_start):
-            original_width = max(button.sizeHint().width(), button.fontMetrics().horizontalAdvance("Resume Auto" if button is panel.auto_start else button.text()) + 18)
+            original_width = max(button.sizeHint().width(), button.fontMetrics().horizontalAdvance("Resume" if button is panel.auto_start else button.text()) + 18)
             button.setProperty("compactWidth", round(original_width * 2 / 3))
             button.setFixedHeight(button.sizeHint().height())
             button.setStyleSheet("QPushButton { padding-left: 3px; padding-right: 3px; }")
@@ -743,7 +743,7 @@ class OperationsTrackingMixin:
             self._tracking_delete_dialog.reject()
         panel.keyframe.setChecked(ctrl.armed)
         panel.auto_start.setChecked(ctrl.running or (ctrl.engine is None and ctrl.manual_active))
-        panel.auto_start.setText('Pause' if ctrl.running or (ctrl.engine is None and ctrl.manual_active) else 'Resume Auto' if ctrl.engine and ctrl.auto_paused else 'Run Auto' if ctrl.engine else 'Start')
+        panel.auto_start.setText('Pause' if ctrl.running or ctrl.rapid_manual or (ctrl.engine is None and ctrl.manual_active) else 'Resume' if ctrl.buffer is not None and not ctrl.armed else 'Run Auto' if ctrl.engine else 'Start')
         corner = panel.subtabs.cornerWidget()
         margins = corner.layout().contentsMargins()
         for button in (panel.cancel, panel.finish, panel.auto_start):
@@ -891,7 +891,6 @@ class OperationsTrackingMixin:
         ctrl = self.tracking_controller
         ctrl.pause()
         ctrl.armed = False
-        ctrl.manual_active = False
         self.tracking_input.cancel_drag()
         self.update_tracking_controls()
 
@@ -1013,6 +1012,15 @@ class OperationsTrackingMixin:
                      getattr(self, '_change_added_frames', set()) if
                      getattr(self, '_change_added_revision', None) == self._annotation_revision else set())
             bands = [(contiguous_ranges(added), (40,210,80), 10)] if added else []
+        if self.command_mode_tabs.currentWidget() is getattr(self, 'file_tab_widget', None):
+            text = self.export_range_text()
+            if text.strip():
+                try:
+                    ranges = self.session.make_ranges(text, default_all=True)
+                except ValueError:
+                    ranges = []
+                if ranges:
+                    bands.append((ranges, (255, 40, 40), 20))
         self.refresh_operation_stash_video()
         if getattr(self,'_stash_preview_ranges',[]):
             bands.append((list(self._stash_preview_ranges),(165,85,210),20))

@@ -627,6 +627,7 @@ class AnnotationSession:
             same_store and self._store_revision is not None
             and not self._full_save_generation and not force_full
             and not getattr(self, '_source_provenance_needs_upgrade', False)
+            and not self.metadata.get('export_frame_range')
             and hasattr(self, "uid_index")
         )
         snapshot = copy.copy(self)
@@ -948,7 +949,9 @@ class AnnotationSession:
         if command.params.get("_all_frames_scope") and frame_text != "none":
             frame_text = f"All frame ({frame_text})"
         if command.op == "set_window":
-            return f"Set analysis window to start={command.params.get('start_frame')} end={command.params.get('end_frame')}."
+            changes = [f"{name}={command.params[key]}" if command.params[key] is not None else f"clear {name}"
+                       for key, name in (("start_frame", "Start"), ("end_frame", "End")) if key in command.params]
+            return "Analysis window: " + "; ".join(changes) + "."
         if command.op == "set_capture":
             return f"Set capture frame to {command.params.get('capture_frame')}."
         if command.op == "set_hive":
@@ -1403,8 +1406,10 @@ class AnnotationSession:
         if op == "interpolate":
             return self._apply_interpolate(out, command)
         if op == "set_window":
-            self.working_analysis_start_frame = safe_int(params.get("start_frame"), None)
-            self.working_analysis_end_frame = safe_int(params.get("end_frame"), None)
+            if "start_frame" in params:
+                self.working_analysis_start_frame = safe_int(params["start_frame"], None)
+            if "end_frame" in params:
+                self.working_analysis_end_frame = safe_int(params["end_frame"], None)
             if self.working_analysis_end_frame is not None and self.working_analysis_end_frame <= 0:
                 self.working_analysis_end_frame = None
             return out
@@ -1930,7 +1935,8 @@ class AnnotationSession:
         }
         export = self.working_df.drop(columns=[c for c in excluded if c in self.working_df])
         if 'import_source_csv' in self.working_df:
-            export['source_annotation_path'] = self.working_df['import_source_csv'].fillna('').astype(str)
+            origins = self.working_df.get('source_annotation_path', pd.Series('', index=self.working_df.index)).fillna('').astype(str)
+            export['source_annotation_path'] = origins.mask(origins.eq(''), self.working_df['import_source_csv'].fillna('').astype(str))
         # CSV is an interchange table, not an embedded raw database.
         values = {k: v for k, v in self.metadata.items() if k not in STORAGE_METADATA | COMPACT_COLUMNS | {
             'raw_cache', 'raw_storage', 'raw_source_id', 'raw_metadata',
@@ -2047,7 +2053,8 @@ class AnnotationSession:
         if csv_out.suffix.lower() not in SQLITE_SUFFIXES: csv_out = csv_out.with_suffix('.sqlite')
         export = self.working_df
         if 'import_source_csv' in export:
-            export = export.assign(source_annotation_path=export['import_source_csv'].fillna('').astype(str))
+            origins = export.get('source_annotation_path', pd.Series('', index=export.index)).fillna('').astype(str)
+            export = export.assign(source_annotation_path=origins.mask(origins.eq(''), export['import_source_csv'].fillna('').astype(str)))
         excluded = set(INTERNAL_COLUMNS) - {'_review_uid'}
         excluded |= OBSOLETE_BIND_SOURCE_COLUMNS | {'camera_motion_active', 'import_source_csv', 'annotation_reviewer_metadata'}
         export = export.drop(columns=[c for c in excluded if c in export])
@@ -2580,8 +2587,10 @@ class IndexedAnnotationSession(AnnotationSession):
             return True
         if op == "set_window":
             self.mark_metadata_dirty()
-            self.working_analysis_start_frame = safe_int(params.get("start_frame"), None)
-            self.working_analysis_end_frame = safe_int(params.get("end_frame"), None)
+            if "start_frame" in params:
+                self.working_analysis_start_frame = safe_int(params["start_frame"], None)
+            if "end_frame" in params:
+                self.working_analysis_end_frame = safe_int(params["end_frame"], None)
             if self.working_analysis_end_frame is not None and self.working_analysis_end_frame <= 0:
                 self.working_analysis_end_frame = None
             return True

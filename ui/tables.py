@@ -219,6 +219,8 @@ def sort_table_rows(table: QTableWidget, section: int, order: Qt.SortOrder) -> N
         return
     selected_rows = {index.row() for index in table.selectionModel().selectedRows()}
     current_item = table.currentItem()
+    previous_blocked = table.blockSignals(True)
+    selection_blocked = table.selectionModel().blockSignals(True)
     bundles: list[dict[str, Any]] = []
     for row in range(table.rowCount()):
         spans: list[tuple[int, int, int]] = []
@@ -238,7 +240,6 @@ def sort_table_rows(table: QTableWidget, section: int, order: Qt.SortOrder) -> N
         )
     reverse = order == Qt.SortOrder.DescendingOrder
     bundles.sort(key=lambda bundle: table_item_sort_key(bundle["items"][section]), reverse=reverse)
-    previous_blocked = table.blockSignals(True)
     table.setUpdatesEnabled(False)
     try:
         table.clearSpans()
@@ -263,6 +264,7 @@ def sort_table_rows(table: QTableWidget, section: int, order: Qt.SortOrder) -> N
     finally:
         table.setUpdatesEnabled(True)
         table.blockSignals(previous_blocked)
+        table.selectionModel().blockSignals(selection_blocked)
     table.horizontalHeader().setSortIndicator(section, order)
     table.horizontalHeader().setSortIndicatorShown(True)
     table.viewport().update()
@@ -272,6 +274,8 @@ def sort_table_columns(table: QTableWidget, order: Qt.SortOrder) -> None:
     if table.columnCount() <= 1:
         return
     current_item = table.currentItem()
+    previous_blocked = table.blockSignals(True)
+    selection_blocked = table.selectionModel().blockSignals(True)
     bundles: list[dict[str, Any]] = []
     for column in range(table.columnCount()):
         bundles.append(
@@ -283,7 +287,6 @@ def sort_table_columns(table: QTableWidget, order: Qt.SortOrder) -> None:
         )
     reverse = order == Qt.SortOrder.DescendingOrder
     bundles.sort(key=lambda bundle: table_item_sort_key(bundle["items"][0] if bundle["items"] else None), reverse=reverse)
-    previous_blocked = table.blockSignals(True)
     table.setUpdatesEnabled(False)
     try:
         table.setColumnCount(0)
@@ -300,6 +303,7 @@ def sort_table_columns(table: QTableWidget, order: Qt.SortOrder) -> None:
     finally:
         table.setUpdatesEnabled(True)
         table.blockSignals(previous_blocked)
+        table.selectionModel().blockSignals(selection_blocked)
     table.horizontalHeader().setSortIndicator(0, order)
     table.horizontalHeader().setSortIndicatorShown(True)
     table.viewport().update()
@@ -415,6 +419,7 @@ class TablesMixin:
             return
         table._review_table_name = stable_name
         table._review_sort_mode = str(sort_mode or "rows")
+        table.installEventFilter(self)
         self._registered_table_widgets[stable_name] = weakref.ref(table)
         owner_ref = weakref.ref(self)
         table_ref = weakref.ref(table)
@@ -508,6 +513,7 @@ class TablesMixin:
                 table.setItem(r, c, item)
         if table is self.frame_table and self.frame_sort_section is not None and self.frame_sort_section < table.columnCount():
             table.sortItems(self.frame_sort_section, self.frame_sort_order)
+        apply_configured_table_sort(table)
         selected_uids = set(self.selected_uids)
         selected_after_sort: list[int] = []
         for r in range(table.rowCount()):
@@ -521,7 +527,7 @@ class TablesMixin:
                 if uid == self.active_uid:
                     active_item = item
         self.select_table_rows(table, selected_after_sort)
-        if active_item is not None:
+        if active_item is not None and len(selected_after_sort) == 1:
             table.scrollToItem(active_item, QTableWidget.ScrollHint.PositionAtCenter)
         self._table_updating = False
 

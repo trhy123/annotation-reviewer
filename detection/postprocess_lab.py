@@ -195,6 +195,10 @@ class ReplayInputs:
         self.metadata['video_path'] = str(target)
         self.metadata['video_fingerprint'] = dict(size=stat.st_size, mtime_ns=stat.st_mtime_ns)
         self.payloads = {}
+        self.edit_attributes = {}
+        if reader.connection.execute("SELECT 1 FROM sqlite_master WHERE name='raw_edit_attributes'").fetchone():
+            self.edit_attributes = {(int(f),int(d)):json.loads(data) for f,d,data in
+                reader.connection.execute('SELECT frame,det_index,data FROM raw_edit_attributes')}
         try:
             for frame, payload in reader.frames():
                 self.payloads[frame] = {
@@ -270,6 +274,7 @@ class ReplayService:
         self.inputs = None
         self.input_key = None
         self.provenance = None
+        self.progress_path = None
 
     def run(self, request, cancelled=lambda: False, progress=lambda _: None):
         from detection.detection_engine import BeeBehaviorAnalyzer, _csv_dataframe
@@ -284,7 +289,7 @@ class ReplayService:
         metadata = read_metadata(cache)
         if int(metadata['last_frame']) < 1:
             raise ValueError('No committed frames are available in this raw cache.')
-        key = (str(cache), cache.stat().st_mtime_ns, metadata['last_frame'], request.get('video'), str(root))
+        key = (str(cache), cache.stat().st_mtime_ns, metadata.get('edit_revision', 0), metadata['last_frame'], request.get('video'), str(root))
         if self.input_key != key:
             self.close()
             self.inputs = ReplayInputs(cache, root / 'cache', video=request.get('video'))
@@ -305,20 +310,51 @@ class ReplayService:
             'DORMANT_STATIC_SECONDS', 'HORNET_IDENTITY_MEMORY_SECONDS', 'RETRIEVAL_WINDOW_SECONDS')))
         first = 1 if mode == 'full' else max(1, start-math.ceil(memory*fps))
         final = last if mode == 'full' else min(last, end+math.ceil(2*fps))
+        run_dir = root / ('run-' + time.strftime('%Y%m%d-%H%M%S') + '-' + uuid4().hex[:10])
+        if self.progress_path is not None:
+            try:
+                self.progress_path.unlink(missing_ok=True)
+            except OSError:
+                pass  # A reader may still be completing the preceding request.
+        progress_path = root / 'cache' / ('progress-' + uuid4().hex + '.sqlite')
+        progress_path.parent.mkdir(exist_ok=True)
+        self.progress_path = progress_path
+        progress_db = None
+        last_progress = time.perf_counter()
         events = []
         def emit_progress(frame, total, rows, motion):
-            progress(dict(frame=frame, total=final, compute_start=first))
+            nonlocal last_progress
+            if start <= frame <= end:
+                rows = [dict(r) for r in rows]
+                for r in rows:
+                    attrs = inputs.edit_attributes.get((int(frame),int(r.get('raw_det_index',-1))))
+                    if attrs and not attrs.get('detected',1):
+                        r.update(detected=0,source='manual_edit')
+                progress_db.executemany('INSERT INTO preview_rows VALUES (?,?,?,?)',
+                    [(int(frame),int(r['track_id']),r.get('raw_det_index',-1),packed(r)) for r in rows])
+            if time.perf_counter()-last_progress >= 0.3 or frame == final:
+                progress_db.commit()
+                last_progress = time.perf_counter()
+                progress(dict(frame=frame,total=final,compute_start=first,preview_path=str(progress_path),
+                    start=start,end=min(frame,end),config=config,config_hash=signature(config),mode=mode,
+                    video=str(inputs.video),provisional=True))
         # Existing opt-in upstream feature settings belong to the cache.
         old_reid = os.environ.get('DETECTION_REID')
         os.environ['DETECTION_REID'] = str(inputs.metadata.get('reid', '0'))
         analyzer = BeeBehaviorAnalyzer('', {}, load_model=False, postprocess_config=config,
             bee_class_id=int(inputs.metadata.get('bee_class_id', 0)), hornet_class_id=int(inputs.metadata.get('hornet_class_id', 1)))
         try:
+            progress_db = sqlite3.connect(progress_path)
+            progress_db.executescript('CREATE TABLE preview_rows(frame INTEGER,track_id INTEGER,det_index INTEGER,data TEXT);'
+                'CREATE INDEX preview_frame ON preview_rows(frame);'
+                'CREATE TABLE postprocess_events(frame INTEGER,track_id INTEGER,det_index INTEGER,data TEXT);')
             with contextlib.redirect_stdout(io.StringIO()):
                 rows, details, info = analyzer.process_video(str(inputs.video), show_progress=False,
                     replay_source=inputs, replay_start=first, preview_end=final,
                     diagnostic_callback=events.append, stop_callback=cancelled, progress_callback=emit_progress)
         finally:
+            if progress_db is not None:
+                progress_db.close()
             if old_reid is None:
                 os.environ.pop('DETECTION_REID', None)
             else:
@@ -331,8 +367,13 @@ class ReplayService:
         canonical = _csv_dataframe(rows, include_diagnostics=True)
         if 'raw_det_index' in canonical:
             canonical['raw_det_index'] = canonical['raw_det_index'].fillna(-1).astype(np.int64)
+            if inputs.edit_attributes:
+                for i,f,d in zip(canonical.index,canonical['frame'],canonical['raw_det_index']):
+                    attrs = inputs.edit_attributes.get((int(f),int(d)))
+                    if attrs and not attrs.get('detected',1):
+                        canonical.at[i,'detected'] = 0
+                        canonical.at[i,'source'] = 'manual_edit'
         selected = canonical.loc[canonical['frame'].between(start, end)].to_dict('records')
-        run_dir = root / ('run-' + time.strftime('%Y%m%d-%H%M%S') + '-' + uuid4().hex[:10])
         run_dir.mkdir()
         path = run_dir / (inputs.video.stem + '.sqlite' if mode == 'full' else 'preview.sqlite')
         partial = path.with_name(path.stem + '.building.sqlite')

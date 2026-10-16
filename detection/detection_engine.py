@@ -214,6 +214,7 @@ class _ArrayProxy:
 
 class _BoxesProxy:
     def __init__(self, payload):
+        self.det_index = payload.get('det_index')
         self.xywh = _ArrayProxy(payload.get("xywh", np.zeros((0, 4), dtype=np.float32)))
         ids = payload.get("id", None)
         self.id = None if ids is None else _ArrayProxy(ids)

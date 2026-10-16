@@ -12,6 +12,41 @@ from core.session_recovery import RECOVERY_FORMAT, SessionRecoveryStore
 
 
 class SessionRecoveryStoreTests(unittest.TestCase):
+    def test_deleting_manual_snapshot_keeps_adjacent_results_and_directory(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            result = root / "review.sqlite"
+            result.write_bytes(b"saved result")
+            snapshot = root / "manual.pkl"
+            snapshot.write_bytes(b"snapshot")
+            store = SessionRecoveryStore(root / "recovery")
+            store.delete_snapshot(snapshot)
+            self.assertFalse(snapshot.exists())
+            self.assertEqual(result.read_bytes(), b"saved result")
+            with self.assertRaisesRegex(ValueError, "Only recovery"):
+                store.delete_snapshot(result)
+            store.discard_selected_session(result)
+            self.assertEqual(result.read_bytes(), b"saved result")
+            store.complete_clean_shutdown()
+
+    def test_all_session_cleanup_paths_preserve_unexpected_result_files(self) -> None:
+        with TemporaryDirectory() as directory:
+            store = SessionRecoveryStore(Path(directory))
+            store.begin_session()
+            result = store.session_directory / "review.sqlite"
+            result.write_bytes(b"saved result")
+            stale = store.sessions_directory / "stale"
+            stale.mkdir()
+            other = stale / "review.sqlite-wal"
+            other.write_bytes(b"committed transactions")
+            store.list_restore_snapshots()
+            snapshot = stale / "last_session.pkl"
+            snapshot.write_bytes(b"snapshot")
+            store.discard_selected_session(snapshot)
+            store.complete_clean_shutdown()
+            self.assertEqual(result.read_bytes(), b"saved result")
+            self.assertEqual(other.read_bytes(), b"committed transactions")
+
     def test_incremental_round_trip_preserves_binding_state(self) -> None:
         with TemporaryDirectory() as directory:
             store = SessionRecoveryStore(Path(directory))

@@ -108,7 +108,7 @@ class TrackingRevisionTests(unittest.TestCase):
         self.panel.auto_start.click()
         self.assertFalse(self.ctrl.running)
         self.assertFalse(self.panel.auto_start.isChecked())
-        self.assertEqual(self.panel.auto_start.text(), "Resume Auto")
+        self.assertEqual(self.panel.auto_start.text(), "Resume")
 
     def test_timeline_press_immediately_pauses_and_rejects_late_result(self):
         self.ctrl.arm_keyframe()

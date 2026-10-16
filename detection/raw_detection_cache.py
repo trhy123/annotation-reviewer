@@ -51,7 +51,8 @@ def _connect_read(path):
             if connection is None:
                 probe.close()
     if connection is None:
-        connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)
+        from core.annotation_store import read_connection
+        connection = read_connection(path, timeout=10)
     try:
         if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
             raise ValueError("Not a supported upstream raw detection cache (CSV cannot be replayed).")
@@ -93,6 +94,11 @@ def preview_frame(path, frame):
                            "x1": x - w / 2, "y1": y - h / 2, "x2": x + w / 2, "y2": y + h / 2,
                            "detected": 1, "source": "raw", "raw_det_index": int(index),
                            "_review_uid": f"raw:{frame}:{index}"})
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE name='raw_edit_attributes'").fetchone():
+            attrs = {i: json.loads(data) for i,data in connection.execute(
+                'SELECT det_index,data FROM raw_edit_attributes WHERE frame=?', (int(frame),))}
+            for row in result:
+                row.update(attrs.get(row['raw_det_index'], {}))
         return result
     finally:
         connection.close()
@@ -206,13 +212,16 @@ class RawCacheReader:
             if frame != expected:
                 raise ValueError(f"Raw cache is missing frame {expected}; cannot replay through a hole.")
             rows = self.connection.execute(
-                "SELECT raw_track_id,class_id,confidence,x,y,w,h FROM raw_detections WHERE frame=? ORDER BY det_index",
+                "SELECT raw_track_id,class_id,confidence,x,y,w,h,det_index FROM raw_detections WHERE frame=? ORDER BY det_index",
                 (frame,)).fetchall()
             if len(rows) != count:
                 raise ValueError(f"Raw cache detection count mismatch at frame {frame}.")
-            yield frame, {"id": [r[0] for r in rows] if has_ids else None,
+            payload = {"id": [r[0] for r in rows] if has_ids else None,
                           "cls": [r[1] for r in rows], "conf": [r[2] for r in rows],
-                          "xywh": [list(r[3:]) for r in rows]}
+                       "xywh": [list(r[3:7]) for r in rows]}
+            if [r[7] for r in rows] != list(range(len(rows))):
+                payload['det_index'] = [r[7] for r in rows]
+            yield frame, payload
             expected += 1
         if expected != end + 1:
             raise ValueError("Raw cache ends before its recorded last frame.")

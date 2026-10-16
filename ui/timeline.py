@@ -408,10 +408,16 @@ class TimelineMixin:
             target_frames = (set(self.session.track_frames(int(target_id), kept_only=False))
                              if target_id is not None else set())
             source_frames = set()
+            seen, overlaps = set(target_frames), set()
             for source_id in source_ids:
-                source_frames.update(self.session.track_frames(int(source_id), kept_only=False))
+                if source_id == target_id:
+                    continue
+                frames = set(self.session.track_frames(int(source_id), kept_only=False))
+                overlaps.update(seen & frames)
+                seen.update(frames)
+                source_frames.update(frames)
             data = (tuple(self.ranges_for_track_id(target_id)), tuple(contiguous_ranges(source_frames)),
-                    tuple(contiguous_ranges(target_frames & source_frames)))
+                    tuple(contiguous_ranges(overlaps)))
             entry = (key, data)
             self._merge_slider_ranges_cache = entry
         return tuple(list(ranges) for ranges in entry[1])

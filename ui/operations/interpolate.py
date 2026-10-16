@@ -85,6 +85,10 @@ class OperationsInterpolateMixin:
     def set_anchor(self, which: str) -> None:
         row = self.current_active_row()
         if row is None:
+            from ui.preview_editing import editor
+            if editor(self) is not None:
+                self.statusBar().showMessage('Select a Raw or preview box at this endpoint first.',4000)
+                return
             point = self.current_active_manual_point()
             if point is not None:
                 self.set_anchor_from_manual_point(which, point)
@@ -155,6 +159,8 @@ class OperationsInterpolateMixin:
         if track_id is None and id_text:
             anchor["manual_track_name"] = id_text
             anchor["point_order"] = old.get("point_order")
+        if old.get('_preview_key'):
+            anchor['_preview_key'] = old['_preview_key']
         return anchor
 
     def sync_interpolation_anchors_from_fields(self) -> bool:
@@ -200,6 +206,8 @@ class OperationsInterpolateMixin:
             "w": safe_float(row.get("w"), math.nan),
             "h": safe_float(row.get("h"), math.nan),
         }
+        if row.get('_preview_key'):
+            anchor['_preview_key'] = row['_preview_key']
         if which == "a":
             self.anchor_a = anchor
         else:
@@ -296,6 +304,13 @@ class OperationsInterpolateMixin:
         self.apply_segment_selection(segments[target_index])
 
     def current_swap_selection_rows(self) -> list[pd.Series]:
+        from ui.preview_editing import editor
+        preview = editor(self)
+        if preview is not None:
+            token = preview.token()
+            ids = self.parse_id_text(self.id_edit.text())
+            return [pd.Series(r) for r in preview.source.rows(self.current_frame)
+                    if r['track_id'] in ids and (r['_preview_key'][1] if r['_preview_key'][0]=='post' else None) == token]
         rows = self.session.frame_rows(self.current_frame, drawable_only=True)
         if rows.empty:
             return []
@@ -314,6 +329,8 @@ class OperationsInterpolateMixin:
         anchor = {'frame': int(self.current_frame),
                   'id_a': safe_int(fields['a'].text(), None),
                   'id_b': safe_int(fields['b'].text(), None)}
+        if rows and rows[0].get('_preview_key'):
+            anchor['_preview_key'] = rows[0]['_preview_key']
         ids = list(dict.fromkeys(safe_int(row.get('track_id'), None) for row in rows))
         if not ids:
             ids = sorted(self.selected_track_ids or self.selected_or_field_ids())
@@ -337,6 +354,9 @@ class OperationsInterpolateMixin:
             self._range_guard = False
 
     def command_delete_interpolation_interval(self) -> None:
+        from ui.preview_editing import editor
+        if (preview := editor(self)) is not None:
+            return preview.native_command('command_delete_interpolation_interval')
         """Delete using the endpoint draft only, independently of common Edit scope."""
         anchors = [self.read_interpolation_anchor_fields(which) for which in ('a', 'b')]
         if any(anchor is None for anchor in anchors):
@@ -412,6 +432,9 @@ class OperationsInterpolateMixin:
         return {"frame": int(frame), "id_a": int(id_a), "id_b": int(id_b)}
 
     def command_swap_rows(self) -> None:
+        from ui.preview_editing import editor
+        if (preview := editor(self)) is not None:
+            return preview.native_command('command_swap_rows')
         swap_a = self.read_swap_anchor_fields("begin")
         if swap_a is None:
             return
@@ -612,6 +635,9 @@ class OperationsInterpolateMixin:
         )
 
     def command_interpolate(self) -> None:
+        from ui.preview_editing import editor
+        if (preview := editor(self)) is not None:
+            return preview.native_command('command_interpolate')
         if not self.sync_interpolation_anchors_from_fields():
             return
         if self.anchor_a.get("manual_track_name") or self.anchor_b.get("manual_track_name"):

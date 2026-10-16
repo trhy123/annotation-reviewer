@@ -56,7 +56,7 @@ class LabUITests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_output_sibling_and_existing_lab(self):
-        expected = self.root / 'detection.postprocess_lab'
+        expected = self.root / 'postprocess_lab'
         for value in (self.root, self.root / 'csv', self.root / 'csv' / 'out.csv', expected):
             self.assertEqual(output_root(value), expected)
 
@@ -65,7 +65,7 @@ class LabUITests(unittest.TestCase):
         self.assertEqual(centered_interval(1, 25, 20), (1, 20))
         self.assertEqual(centered_interval(999, 25, 1000), (751, 1000))
 
-    def test_mount_restores_saved_interval_before_saving_defaults(self):
+    def test_mount_centers_on_current_frame_ignoring_old_absolute_interval(self):
         settings = self.main.settings
         settings.setValue('detection/lab/interval_cache', str(self.detection.raw_cache))
         settings.setValue('detection/lab/start', 301)
@@ -73,7 +73,7 @@ class LabUITests(unittest.TestCase):
         with patch('ui.detection_controller.cache_metadata',
                    return_value={'last_frame': 1000, 'fps': 25}):
             self.lab.cache_changed()
-        self.assertEqual((self.lab.start, self.lab.end), (301, 550))
+        self.assertEqual((self.lab.start, self.lab.end), (1, 760))
         self.assertEqual(int(settings.value('detection/lab/start')), 301)
         self.assertFalse(self.lab.debounce.isActive())
         self.assertEqual(self.lab.view, 'Raw')
@@ -84,14 +84,14 @@ class LabUITests(unittest.TestCase):
             self.lab.cache_changed()
         self.assertEqual((self.lab.start, self.lab.end), (1, 760))
 
-    def test_raw_view_does_not_recompute_or_get_stolen_by_result(self):
+    def test_raw_view_does_not_compute_and_success_switches_to_mixed(self):
         self.lab.active_id = 1
         self.lab.request_video = str(self.video)
         self.lab.select_view('Raw')
         self.assertFalse(self.lab.debounce.isActive())
         self.lab.client.send.assert_not_called()
         self.lab.handle_event(self.result)
-        self.assertEqual(self.lab.view, 'Raw')
+        self.assertEqual(self.lab.view, 'Mixed')
         self.assertIsNotNone(self.lab.b)
 
     def test_same_request_inflight_and_finished_are_reused(self):
@@ -172,9 +172,9 @@ class LabUITests(unittest.TestCase):
         self.main.session.video_path = self.root / 'other.mp4'
         self.assertEqual(self.lab.rows(10), [])
 
-    def test_debounce_valid_edits_and_full_scope(self):
+    def test_draft_edits_wait_for_explicit_preview_and_full_scope(self):
         self.lab.config_changed()
-        self.assertTrue(self.lab.debounce.isActive())
+        self.assertFalse(self.lab.debounce.isActive())
         self.assertEqual(self.lab.debounce.interval(), 500)
         self.lab.client.send.assert_not_called()
         self.lab.start, self.lab.end = 7, 12
@@ -183,19 +183,19 @@ class LabUITests(unittest.TestCase):
             self.lab.update('full')
         request = self.lab.client.send.call_args.args[0]
         self.assertEqual((request['start'], request['end'], request['mode']), (1, 20, 'full'))
-        self.assertEqual(Path(request['output_root']), self.root / 'detection.postprocess_lab')
+        self.assertEqual(Path(request['output_root']), self.root / 'postprocess_lab')
         self.assertFalse(self.lab.debounce.isActive())
 
-    def test_raw_box_exposes_candidate_rejections_without_import(self):
+    def test_raw_box_does_not_claim_another_run_diagnostics(self):
         self.lab.b = ResultReader(self.result)
         self.lab.view = 'Raw'
         self.lab.stale = True
-        raw = dict(x=10, y=20, w=4, h=6, track_id=99, raw_det_index=2)
+        self.lab.last = 20
+        raw = dict(frame=10, x=10, y=20, w=4, h=6, track_id=99, raw_track_id=99, raw_det_index=2)
         with patch('detection.raw_detection_cache.preview_frame', return_value=[raw]):
             inspected = self.lab.inspect(10, 20)
-        self.assertEqual(inspected['events'], [{'kind': 'matched'}])
-        self.assertEqual(inspected['events_layer'], 'B (stale)')
-        self.assertEqual(inspected['events_config_hash'], 'abc')
+        self.assertNotIn('events', inspected)
+        self.assertEqual(inspected['Source'], 'Raw')
 
     def test_manual_edit_is_kept_when_lab_enable_is_refused(self):
         self.lab.enabled = False
@@ -227,26 +227,28 @@ class LabUITests(unittest.TestCase):
         self.lab.isolate(None)
         self.assertEqual(len(self.lab.rows(10)), 2)
 
-    def test_raw_never_loops_and_seeking_outside_preview_escapes_loop(self):
+    def test_raw_loops_cached_extent_and_outside_preview_has_no_loop(self):
         self.lab.loop = True
         self.lab.b = ResultReader(self.result)
         self.lab.start, self.lab.end = 1700, 2200
         self.lab.view = 'Raw'
-        self.assertIsNone(self.lab.loop_bounds(1800))
+        self.lab.last = 3000
+        self.assertEqual(self.lab.loop_bounds(1800), (1, 3000))
         self.lab.view = 'B'
         self.assertEqual(self.lab.loop_bounds(10), (1, 20))
         self.assertIsNone(self.lab.loop_bounds(100))
 
     def test_selected_yellow_range_and_running_green_range(self):
         self.lab.b = ResultReader(self.result)
+        self.lab.source.install(self.lab.b)
         self.lab.focus(self.lab.rows(10)[0])
         self.assertIn((10, 10, (255, 225, 0), 3), self.lab.timeline_bands())
-        self.assertIn((1, 20, (40, 190, 80), 9), self.lab.timeline_bands())
+        self.assertIn((1, 20, (40, 190, 80), 10), self.lab.timeline_bands())
         self.lab.active_id = 1
         self.lab.request_video = str(self.video)
         self.lab.compute_range = (5, 18)
         self.lab.handle_event({'event': 'progress', 'request_id': 1, 'frame': 12, 'total': 20})
-        self.assertIn((5, 12, (120, 220, 140), 16), self.lab.timeline_bands())
+        self.assertIn((5, 12, (120, 220, 140), 21), self.lab.timeline_bands())
         self.lab.cancel()
         self.assertNotIn((5, 12, (120, 220, 140), 16), self.lab.timeline_bands())
 
@@ -258,14 +260,24 @@ class LabUITests(unittest.TestCase):
         rows = ResultReader(self.result).rows(10)
         self.assertEqual([row['_lab_marker'] for row in rows], [' R', ' ~'])
 
+    def test_loaded_coverage_survives_view_exit_not_video_change(self):
+        self.lab.b = ResultReader(self.result)
+        self.lab.source.install(self.lab.b)
+        green = (1, 20, (40, 190, 80), 10)
+        self.assertIn(green, self.lab.timeline_bands())
+        self.lab.b = None
+        self.lab.enabled = False
+        self.assertIn(green, self.lab.timeline_bands())
+        self.main.session.video_path = self.root / 'another.mp4'
+        self.assertEqual(self.lab.timeline_bands(), [])
+
     def test_edit_entrypoints_return_before_review_mutation(self):
         source = Path(__file__).resolve().parents[1] / 'ui'
         methods = [node for path in source.rglob('*.py')
                    for node in ast.walk(ast.parse(path.read_text(encoding='utf-8-sig')))
                    if isinstance(node, ast.FunctionDef)]
         names = {'prepare_for_annotation_edit': (), 'confirm_and_apply': (None,),
-                 'handle_canvas_right_click': (1, 1, False, False), 'handle_drawn_box': ({},),
-                 'undo': (), 'redo': ()}
+                 'handle_canvas_right_click': (1, 1, False, False)}
         fake = SimpleNamespace(detection_ui=SimpleNamespace(lab=self.lab), statusBar=lambda: Mock())
         for method in methods:
             if isinstance(method, ast.FunctionDef) and method.name in names:

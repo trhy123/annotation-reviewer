@@ -62,7 +62,7 @@ class ResultWorkflowTests(unittest.TestCase):
         self.session.save_edited_as(output)
         fake = SimpleNamespace(session=self.session, last_annotation_save_path=output, csv_save_thread=None,
             defer_until_picture_index=lambda name: False, finish_tracking=lambda: True,
-            show_review_verification_dialog=lambda: True,
+            show_review_verification_dialog=lambda: True, save_target_only=True,
             settings=SimpleNamespace(value=lambda key, default=None: 'true' if key=='save_csv/target_only' else default),
             clean_detection_save_stem=lambda: 'source', prepare_save_raw_source=lambda path: {})
         class SaveReached(Exception): pass
@@ -104,8 +104,11 @@ class ResultWorkflowTests(unittest.TestCase):
         reopened = V5AnnotationSession()
         reopened.load_csv(output)
         tag_loaded_sources(reopened, output)
-        self.assertEqual(dict(source_entries(reopened.working_df)), {str(self.csv.resolve()): 3, str(second.resolve()): 3})
-        reopened.add_command(remove_source_command(reopened.working_df, str(self.csv.resolve())))
+        self.assertEqual(dict(source_entries(reopened.working_df)), {str(output.resolve()): 6})
+        self.assertEqual(set(reopened.working_df.source_annotation_path), {str(self.csv.resolve()), str(second.resolve())})
+        command, _ = csv_append_command(second, reopened.working_df)
+        reopened.add_command(command)
+        reopened.add_command(remove_source_command(reopened.working_df, str(output.resolve())))
         snapshot, token = reopened.prepare_save(output)
         self.assertEqual(snapshot.save_mode, 'delta')
         snapshot.save_edited_as(output, copy_working=False)

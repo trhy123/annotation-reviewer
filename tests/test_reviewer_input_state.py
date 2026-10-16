@@ -53,6 +53,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         # Unit tests intentionally mutate session data. Never let the normal
         # save/recovery prompts turn headless teardown into a modal wait.
         self.window.session.dirty = False
+        self.window.session.last_saved_path = None
         self.window._recovery_enabled = False
         self.window.recovery_timer.stop()
         self.window.recovery_debounce_timer.stop()
@@ -914,14 +915,13 @@ class ReviewerInputStateTests(unittest.TestCase):
                 str(Path(temp_dir) / "export-test.ini"),
                 QSettings.Format.IniFormat,
             )
-            settings.setValue("export/range_text", "10-20")
-            settings.setValue("export/range_start_end", 0)
             dialog = ExportSettingsDialog(
                 settings,
                 min_frame=1,
                 max_frame=100,
                 analysis_start=5,
                 analysis_end=90,
+                selection={"range_text": "10-20", "range_start_end": 0},
             )
             try:
                 self.assertEqual(dialog.range_edit.text(), "10-20")

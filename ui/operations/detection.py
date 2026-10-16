@@ -38,6 +38,18 @@ from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit
 
 
 class OperationsDetectionMixin:
+    def toggle_performance_monitor(self, checked):
+        monitor = getattr(self, 'performance_monitor', None)
+        if checked:
+            if monitor is None:
+                from ui.performance_monitor import PerformanceMonitor
+                monitor = self.performance_monitor = PerformanceMonitor(self,
+                    device_provider=lambda: self.detect_device_combo.currentText())
+                monitor.closed.connect(lambda: self.detect_monitor_btn.setChecked(False))
+            monitor.show()
+        elif monitor is not None:
+            monitor.close()
+
     def _build_detection_panel(self) -> QWidget:
         panel = QWidget()
         outer = QVBoxLayout(panel)
@@ -47,6 +59,11 @@ class OperationsDetectionMixin:
         controls, inference = QWidget(), QWidget()
         self.detect_tabs.addTab(controls, "Control")
         self.detect_tabs.addTab(inference, "Inference")
+        self.detect_monitor_btn = QPushButton("Monitor")
+        self.detect_monitor_btn.setCheckable(True)
+        set_help(self.detect_monitor_btn, help_message('monitor.open'))
+        self.detect_monitor_btn.toggled.connect(self.toggle_performance_monitor)
+        self.detect_tabs.setCornerWidget(self.detect_monitor_btn, Qt.Corner.TopRightCorner)
         dl = QGridLayout(controls)
         il = QGridLayout(inference)
         il.setContentsMargins(4, 1, 2, 0)

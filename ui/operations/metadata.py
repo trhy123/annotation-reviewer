@@ -218,10 +218,9 @@ class OperationsMetadataMixin:
 
     def boutlist_fields_for_command(self, command: EditCommand) -> dict[str, Any]:
         if command.op == "set_window":
-            return {
-                "analysis_start_frame": command.params.get("start_frame"),
-                "analysis_end_frame": command.params.get("end_frame"),
-            }
+            return {target: command.params[source] for source, target in
+                    (("start_frame", "analysis_start_frame"), ("end_frame", "analysis_end_frame"))
+                    if source in command.params}
         if command.op == "set_capture":
             return {"capture_frame": command.params.get("capture_frame")}
         if command.op == "set_hive":
@@ -752,6 +751,12 @@ class OperationsMetadataMixin:
             return
         if not self.goto_point_check.isChecked() and not self.set_point_check.isChecked():
             self.goto_point_check.setChecked(True)
+        if not self.set_point_check.isChecked():
+            self.setting_hive = False
+            self.setting_identity_point = None
+            self.canvas.allow_outside_click = False
+            for button in (self.hive_btn, self.captor_point_btn, self.victim_point_btn):
+                button.setChecked(False)
         if hasattr(self, "point_scale_edit"):
             self.point_scale_edit.setReadOnly(not self.scale_edit_active)
             if not self.scale_edit_active and not self.point_scale_edit.hasFocus():
@@ -769,8 +774,12 @@ class OperationsMetadataMixin:
             return str(frame) if frame is not None and frame > 0 else "-"
 
         def hive_text() -> str:
-            hx = safe_float(self.session.working_hive_x_px, math.nan)
-            hy = safe_float(self.session.working_hive_y_px, math.nan)
+            draft = getattr(self, '_hive_point_draft', None) if self.setting_hive else (
+                self.session.working_hive_x_px, self.session.working_hive_y_px)
+            if draft is None:
+                return '-, -'
+            hx = safe_float(draft[0], math.nan)
+            hy = safe_float(draft[1], math.nan)
             if not (math.isfinite(hx) and math.isfinite(hy)):
                 return "-, -"
             if (
@@ -784,9 +793,12 @@ class OperationsMetadataMixin:
             return f"{int(round(hx))}, {int(round(hy))}"
 
         self.set_start_btn.setText(f"Start【: {frame_text(self.session.working_analysis_start_frame)}")
-        self.set_end_btn.setText(f"End 】: {frame_text(self.session.effective_analysis_end())}")
+        self.set_end_btn.setText(f"End 】: {frame_text(self.session.working_analysis_end_frame)}")
         self.capture_btn.setText(f"Capture ↑: {frame_text(self.session.working_capture_frame)}")
         points = dict(getattr(self.session, "working_info_points", {}) or {})
+        identity_key = getattr(self, 'setting_identity_point', None)
+        if identity_key:
+            points[identity_key] = getattr(self, '_identity_point_draft', None)
         self.captor_point_btn.setText(
             f"Captor: {display_track_id(points.get('captor_id_at_capture')) if safe_int(points.get('captor_id_at_capture'), None) is not None else '-'}"
         )
@@ -795,7 +807,6 @@ class OperationsMetadataMixin:
         )
         if hasattr(self, "review_notes_edit") and not self.review_notes_edit.hasFocus():
             self.review_notes_edit.setText(str(points.get("review_notes", "") or ""))
-        self.maybe_capture_identity_point()
         self.hive_btn.setText(f"Hive▲: {hive_text()}")
 
     def commit_info_points(self, values: dict[str, Any], *, note: str) -> bool:
@@ -810,6 +821,7 @@ class OperationsMetadataMixin:
         command = EditCommand("set_info_points", {"values": changed}, note=note)
         self.session.add_command(command)
         self.after_model_changed(note, command=command)
+        self.prompt_update_boutlist_fields(self.boutlist_fields_for_command(command), reason=note, include_empty=True)
         return True
 
     def commit_review_notes(self) -> None:
@@ -823,16 +835,26 @@ class OperationsMetadataMixin:
         button = self.captor_point_btn if key == "captor_id_at_capture" else self.victim_point_btn
         other = self.victim_point_btn if button is self.captor_point_btn else self.captor_point_btn
         if self.set_point_check.isChecked():
+            if getattr(self, 'setting_identity_point', None) == key:
+                value = getattr(self, '_identity_point_draft', None)
+                self.setting_identity_point = None
+                self.commit_info_points({key: value}, note=f"{'Clear' if value is None else 'Set'} {key}")
+                self.update_point_buttons()
+                return
             if not button.isChecked():
-                if getattr(self, "setting_identity_point", None) == key:
-                    self.setting_identity_point = None
                 return
             other.blockSignals(True)
             other.setChecked(False)
             other.blockSignals(False)
+            self.setting_hive = False
+            self.hive_btn.setChecked(False)
+            self.canvas.allow_outside_click = False
             self.setting_identity_point = key
-            if not self.maybe_capture_identity_point():
-                self.statusBar().showMessage("Select one automatic ID to set this identity point.", 5000)
+            selected = set(int(value) for value in self.selected_track_ids)
+            self._identity_point_draft = next(iter(selected)) if len(selected) == 1 else safe_int(
+                self.session.working_info_points.get(key), None)
+            self.update_point_buttons()
+            self.statusBar().showMessage(help_message('points.identity_pick'), 5000)
             return
         button.blockSignals(True)
         button.setChecked(False)
@@ -844,21 +866,20 @@ class OperationsMetadataMixin:
         self.id_edit.setText(display_track_id(track_id))
         self.jump_select_id()
 
-    def maybe_capture_identity_point(self) -> bool:
-        key = getattr(self, "setting_identity_point", None)
-        if key not in {"captor_id_at_capture", "victim_id_at_capture"}:
+    def confirm_point_edit(self, command, clear_command) -> bool:
+        box = QMessageBox(self)
+        box.setWindowTitle('Confirm edit')
+        box.setText(self.session.preview_command(command)+'\n\nApply this command?')
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        clear = box.addButton('Clear', QMessageBox.ButtonRole.DestructiveRole)
+        set_help(clear, help_message('points.clear'))
+        box.setDefaultButton(QMessageBox.StandardButton.Yes)
+        box.exec()
+        if box.clickedButton() is clear:
+            command = clear_command
+        elif box.clickedButton() is None or box.standardButton(box.clickedButton()) != QMessageBox.StandardButton.Yes:
             return False
-        selected = set(int(value) for value in self.selected_track_ids)
-        if len(selected) != 1:
-            return False
-        track_id = next(iter(selected))
-        self.setting_identity_point = None
-        for button in (self.captor_point_btn, self.victim_point_btn):
-            button.blockSignals(True)
-            button.setChecked(False)
-            button.blockSignals(False)
-        self.commit_info_points({key: track_id}, note=f"Set {key} to {display_track_id(track_id)}")
-        return True
+        return self.confirm_and_apply(command, confirm=False)
 
     def normalized_info_events(self) -> list[dict[str, Any]]:
         return self.compact_session_events()
@@ -1119,9 +1140,9 @@ class OperationsMetadataMixin:
             check.setChecked(bool(current.get(key, False)))
             checks[key] = check
             layout.addWidget(check)
-        target_only = QCheckBox("Save as: export only the target segment (Start–End, inclusive)")
+        target_only = QCheckBox("Save / Save as: only the target segment (Start–End, inclusive)")
         target_only.setObjectName("csv_export_target_only")
-        target_only.setChecked(str(self.settings.value("save_csv/target_only", "false")).lower() in {"true", "1"})
+        target_only.setChecked(bool(getattr(self, 'save_target_only', False)))
         set_help(target_only, help_message('operations.metadata.target_only'))
         layout.addWidget(target_only)
         buttons = QDialogButtonBox()
@@ -1130,8 +1151,7 @@ class OperationsMetadataMixin:
         layout.addWidget(buttons)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
-        self.settings.setValue("save_csv/target_only", target_only.isChecked())
-        self.settings.sync()
+        self.save_target_only = target_only.isChecked()
         self.commit_info_points(
             {key: check.isChecked() for key, check in checks.items()},
             note="Verify review status",

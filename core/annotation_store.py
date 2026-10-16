@@ -60,9 +60,24 @@ def legacy_json_cell(value):
     return value
 
 
+def read_connection(path, *, timeout=30):
+    """Read without changing rows; a writable last connection cleans idle WALs."""
+    uri = Path(path).resolve().as_uri()
+    try:
+        db = sqlite3.connect(uri + '?mode=rw', uri=True, timeout=timeout)
+    except sqlite3.OperationalError:
+        db = sqlite3.connect(uri + '?mode=ro', uri=True, timeout=timeout)
+    try:
+        db.execute('PRAGMA query_only=ON')
+    except Exception:
+        db.close()
+        raise
+    return db
+
+
 @contextlib.contextmanager
 def reader(path):
-    db = sqlite3.connect(Path(path).resolve().as_uri() + '?mode=ro', uri=True, timeout=30)
+    db = read_connection(path)
     try:
         db.execute('BEGIN')
         if db.execute('PRAGMA application_id').fetchone()[0] != APPLICATION_ID:
@@ -250,7 +265,6 @@ def annotation_writer(path, *, source=None):
     descriptor, name = tempfile.mkstemp(prefix='.ar-save-', suffix='.sqlite', dir=target.parent)
     os.close(descriptor)
     temporary = Path(name)
-    reservation = None
     try:
         with ResultStore(temporary, source=source, finalize=True) as store:
             yield store
@@ -259,18 +273,33 @@ def annotation_writer(path, *, source=None):
             if (now.st_ino, now.st_mtime_ns, now.st_size) != (previous.st_ino, previous.st_mtime_ns, previous.st_size) or not empty_result_shell(target):
                 raise SaveRevisionConflict('The destination changed during saving. Choose a new filename.')
         else:
-            descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            reservation = os.fstat(descriptor)
-            os.close(descriptor)
+            # Publish without an empty destination or any destination deletion.
+            # Windows rename refuses an existing target; POSIX link is exclusive.
+            if os.name == 'nt':
+                os.rename(temporary, target)
+            else:
+                os.link(temporary, target)
+            return
         os.replace(temporary, target)
-        reservation = None
     finally:
-        if reservation is not None and target.exists():
-            current = target.stat()
-            if current.st_ino == reservation.st_ino and current.st_size == 0:
-                target.unlink()
         for leftover in (temporary, Path(str(temporary)+'-wal'), Path(str(temporary)+'-shm')):
             leftover.unlink(missing_ok=True)
+
+
+def finalize_result(path):
+    """Let SQLite remove idle journals; never unlink database or sidecar files."""
+    path = Path(path).resolve()
+    if path.suffix.lower() not in SQLITE_SUFFIXES or not path.is_file():
+        return False
+    try:
+        with contextlib.closing(sqlite3.connect(path.as_uri()+'?mode=rw', uri=True, timeout=0)) as db:
+            if db.execute('PRAGMA application_id').fetchone()[0] != APPLICATION_ID:
+                return False
+            if db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
+                return False
+            return db.execute('PRAGMA journal_mode=DELETE').fetchone()[0] == 'delete'
+    except (OSError, sqlite3.Error):
+        return False
 
 
 class ResultStore:

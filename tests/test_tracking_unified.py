@@ -102,11 +102,11 @@ class UnifiedGuiTests(unittest.TestCase):
         self.window.show_tracking_match(Match(90,70,.7,.6,.1))
         self.assertIn('#18843b',self.panel.margin_value.styleSheet())
 
-    def test_ctrl_click_preserves_existing_selection_signal(self):
+    def test_ctrl_click_does_not_select_boxes_during_tracking(self):
         canvas=self.window.canvas
         spy=QSignalSpy(canvas.mouseVideoClicked)
         QTest.mouseClick(canvas,Qt.MouseButton.LeftButton,Qt.KeyboardModifier.ControlModifier,self.window.tracking_input.point(50,60))
-        self.assertEqual(spy.count(),1)
+        self.assertEqual(spy.count(),0)
         self.assertFalse(self.ctrl.buffer.rows)
 
     def test_alt_takeover_then_normal_click_share_manual_flow_and_prior_size(self):
@@ -116,7 +116,7 @@ class UnifiedGuiTests(unittest.TestCase):
         self.mouse(QEvent.Type.MouseButtonPress,50,60,Qt.KeyboardModifier.AltModifier)
         self.assertFalse(self.ctrl.running)
         self.assertTrue(self.ctrl.manual_active)
-        self.assertEqual(self.panel.auto_start.text(),'Resume Auto')
+        self.assertEqual(self.panel.auto_start.text(),'Resume')
         self.assertEqual((self.panel.manual_width.value(),self.panel.manual_height.value()),(13,17))
         self.window.current_frame=3
         self.mouse(QEvent.Type.MouseButtonPress,55,65)

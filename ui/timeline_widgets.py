@@ -266,6 +266,9 @@ class SeekSlider(QSlider):
 
     def mark_frame_at(self, pos) -> int | None:
         if self.property('labPreview'):
+            for first,last,color,offset in reversed(self.property('labBands') or []):
+                if abs(pos.y()-(self.height()//2+offset)) <= 4 and self.x_for_frame(first)-3 <= pos.x() <= self.x_for_frame(last)+3:
+                    return max(first,min(last,self.frame_for_x(pos.x())))
             return None
         symbols = self.symbol_layout()
         for symbol in reversed(symbols):
@@ -382,8 +385,10 @@ class SeekSlider(QSlider):
             self.paint_marks(painter, [], [])
             for first, last, color, offset in self.property('labBands') or []:
                 painter.setPen(QPen(QColor(*color), 5))
-                painter.drawLine(QPointF(self.x_for_frame(first), self.height()//2+offset),
-                                 QPointF(self.x_for_frame(last), self.height()//2+offset))
+                x1,x2 = self.x_for_frame(first),self.x_for_frame(last)
+                if x2-x1 < 2:
+                    x1,x2 = x1-1,x2+1
+                painter.drawLine(QPointF(x1, self.height()//2+offset), QPointF(x2, self.height()//2+offset))
             return
         bands, symbols = self.band_layout(), self.symbol_layout()
         dpr = self.devicePixelRatioF()
@@ -400,6 +405,10 @@ class SeekSlider(QSlider):
             self._marks_pixmap, self._marks_key = layer, key
             self._painted_layout = (bands, symbols)  # Keep identities valid until the next layer is built.
         painter.drawPixmap(0, 0, self._marks_pixmap)
+        for first, last, color, offset in self.property('labBands') or []:
+            painter.setPen(QPen(QColor(*color), 5))
+            painter.drawLine(QPointF(self.x_for_frame(first), self.height()//2+offset),
+                             QPointF(self.x_for_frame(last), self.height()//2+offset))
 
     def paint_marks(self, painter, bands, symbols) -> None:
         span = max(1, self.maximum()-self.minimum())

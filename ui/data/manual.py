@@ -23,7 +23,7 @@ from typing import Any
 from typing import Iterable
 import math
 import pandas as pd
-from ui.tables import TABLE_ROW_PAYLOAD_ROLE, apply_table_item_alignment, configure_table_headers
+from ui.tables import TABLE_ROW_PAYLOAD_ROLE, apply_table_item_alignment, configure_table_headers, apply_configured_table_sort
 
 
 class DataManualMixin:
@@ -36,7 +36,7 @@ class DataManualMixin:
 
         self.manual_summary_table = QTableWidget()
         self.manual_summary_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.manual_summary_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.manual_summary_table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         self.manual_summary_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.manual_summary_table.cellClicked.connect(self.manual_summary_clicked)
         self.manual_summary_table.setMinimumHeight(90)
@@ -141,19 +141,20 @@ class DataManualMixin:
             self.manual_summary_table.setColumnCount(len(summary_cols))
             self.manual_summary_table.setHorizontalHeaderLabels(summary_cols)
             configure_table_headers(self.manual_summary_table)
-            selected_summary_row = 0
             for r, row in enumerate(summaries):
                 if self.active_manual_track_name is None:
                     self.active_manual_track_name = str(row["manual_track_name"])
-                if str(row["manual_track_name"]) == str(self.active_manual_track_name):
-                    selected_summary_row = r
                 for c, col in enumerate(summary_cols):
                     item = QTableWidgetItem(str(row.get(col, "")))
                     item.setData(Qt.ItemDataRole.UserRole, str(row.get("manual_track_name", "")))
                     apply_table_item_alignment(item, col)
                     self.manual_summary_table.setItem(r, c, item)
+            apply_configured_table_sort(self.manual_summary_table)
             if summaries:
-                self.select_table_rows(self.manual_summary_table, [selected_summary_row])
+                names = set(self.selected_manual_names()) or {str(self.active_manual_track_name)}
+                selected_rows = [r for r in range(self.manual_summary_table.rowCount())
+                                 if str(self.manual_summary_table.item(r, 0).data(Qt.UserRole)) in names]
+                self.select_table_rows(self.manual_summary_table, selected_rows)
         finally:
             self.manual_summary_table.setUpdatesEnabled(True)
         self.update_manual_frame_table()
@@ -227,11 +228,15 @@ class DataManualMixin:
                     selected_rows.append(r)
                 if safe_int(row.get("manual_frame_aligned"), None) == int(self.current_frame) and current_item is None:
                     current_item = self.manual_frame_table.item(r, 0)
+            selected_items = [self.manual_frame_table.item(r, 0) for r in selected_rows]
+            apply_configured_table_sort(self.manual_frame_table)
+            selected_rows = [item.row() for item in selected_items if item is not None]
             self.manual_frame_table.clearSelection()
             if selected_rows:
                 self.select_table_rows(self.manual_frame_table, selected_rows)
-                item = self.manual_frame_table.item(selected_rows[0], 0)
-                if item is not None:
+                items = self.manual_frame_table.selectedItems()
+                item = items[0] if items else None
+                if item is not None and len(selected_rows) == 1:
                     self.manual_frame_table.scrollToItem(item, QTableWidget.ScrollHint.PositionAtCenter)
             elif current_item is not None:
                 self.manual_frame_table.scrollToItem(current_item, QTableWidget.ScrollHint.PositionAtCenter)
@@ -566,13 +571,17 @@ class DataManualMixin:
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()
         self.active_manual_track_name = str(item.data(Qt.ItemDataRole.UserRole) or item.text())
+        names = {str(self.manual_summary_table.item(index.row(), 0).data(Qt.UserRole) or '')
+                 for index in self.manual_summary_table.selectionModel().selectedRows()}
+        names.discard('')
+        names = names or {self.active_manual_track_name}
         self.sync_finalize_track_combo(self.active_manual_track_name)
         self.selected_track_ids = set()
         self.selected_uids = set()
         self.active_track_id = None
         self.active_uid = None
-        self.selected_manual_keys = self.manual_keys_for_names({self.active_manual_track_name})
-        self.selected_manual_whole_track_names = {self.active_manual_track_name}
+        self.selected_manual_keys = self.manual_keys_for_names(names)
+        self.selected_manual_whole_track_names = names
         frames = self.selected_manual_frames()
         if hasattr(self, "match_bind_range_edit") and frames:
             self.match_bind_range_edit.setText(ranges_to_text(contiguous_ranges(frames)))

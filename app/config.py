@@ -573,7 +573,11 @@ def ensure_settings_ini() -> None:
         "display/trail_after_all_ids": "0",
         "display/overlay_render_mode": "cpu",
         "display/overlay_preview_backend": "Qt raster" if sys.platform == "darwin" else "OpenGL",
-        "display/overlay_export_backend": "CPU" if sys.platform == "darwin" else "Auto",
+        "display/hud_frame": "1",
+        "display/hud_scale": "1",
+        "display/hud_counts": "1",
+        "display/hud_events": "1",
+        "display/hud_camera": "1",
         "display/overlay_packet_workers": "0",
         "display/overlay_packet_prefetch_frames": "12",
         "display/overlay_packet_cache_mib": "256",
@@ -621,7 +625,13 @@ def ensure_settings_ini() -> None:
         "ui/right_panel_width": "550",
         "ui/info_panel_height": "240",
     }
+    from rendering.hud_renderer import HUD_DEFAULTS
+    for name, style in HUD_DEFAULTS.items():
+        for field, value in dict(font_size=style['font_size'], position=style['position'],
+                                 color='255,255,255', outline_width=2, outline_color='0,0,0').items():
+            defaults['display/hud_'+name+'_'+field] = str(value)
     settings.remove("ui/command_panel_max_height")
+    settings.remove("display/overlay_export_backend")
     for key, value in defaults.items():
         if settings.value(key, None) is None:
             settings.setValue(key, value)

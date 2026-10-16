@@ -16,6 +16,8 @@ class AnnotationSaveWorker(CsvSaveWorker):
     def run(self) -> None:
         try:
             snapshot = self.session_snapshot
+            if self.frame_range is not None and getattr(snapshot, 'save_mode', 'full') == 'delta':
+                raise ValueError('A segment save requires a full snapshot.')
             prepared = hasattr(snapshot, 'save_mode')
             if not prepared:
                 snapshot.working_df = snapshot.working_df.copy(deep=True)

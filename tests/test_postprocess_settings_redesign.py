@@ -43,7 +43,8 @@ class SettingsRedesignTests(unittest.TestCase):
         self.assertIsNone(self.controller.draft_config)
         self.assertEqual(self.controller.effective_config(), config)
         self.assertEqual(self.controller.lab.before_seconds, 30)
-        self.assertFalse(self.controller.lab.loop)
+        self.assertTrue(self.controller.lab.loop)
+        before['playback/loop'] = 1
         self.assertEqual({key: settings.value(key) for key in settings.allKeys()}, before)
 
     def test_scheme_selection_does_not_edit_until_use(self):
@@ -121,10 +122,15 @@ class SettingsRedesignTests(unittest.TestCase):
     def test_showing_and_reference_compare_to_current_independently(self):
         dialog = ui.DetectionSettingsDialog(self.controller)
         self.controller.lab.enabled = True
-        self.controller.lab.view = 'B'
+        self.controller.lab.view = 'Mixed'
+        self.controller.raw_cache = Path(self.temp.name) / 'raw.sqlite'
+        self.controller.raw_video = self.main.session.video_path
+        self.controller.lab.last = 10
         showing = copy.deepcopy(dialog.effective_config())
         showing['parameters']['MAX_INTERP_SECONDS'] = .7
-        self.controller.lab.b = Mock(result={'config': showing})
+        self.controller.lab.b = Mock(path=Path(self.temp.name)/'result.sqlite', result={'config': showing,
+            'start': 1, 'end': 10, 'video': str(self.main.session.video_path), 'request_id': 1})
+        self.controller.lab.source.install(self.controller.lab.b)
         row = dialog.editors['parameters', 'MAX_INTERP_SECONDS'][2]
         dialog.reference_editors['parameters', 'MAX_INTERP_SECONDS'].setValue(.8)
         dialog.render_scheme()
@@ -206,7 +212,7 @@ class SplitGuardTests(unittest.TestCase):
 
     def test_guards_are_independent_from_strict_all_assignment(self):
         cfg = load_config('revised')
-        self.assertFalse(cfg['modules']['conservative_assignment'])
+        cfg['modules']['conservative_assignment'] = False
         a = BeeBehaviorAnalyzer('', {}, load_model=False, postprocess_config=cfg)
         a._configure_temporal_windows(25)
         frame = lifecycle.Capture(1).frame

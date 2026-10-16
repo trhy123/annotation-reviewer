@@ -6,7 +6,9 @@ from collections import deque
 from uuid import uuid4
 from dataclasses import replace
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, Qt
+from PySide6.QtGui import QCursor
+from PySide6.QtWidgets import QApplication
 
 from tracking.tracking_models import TrackingBuffer, centered_box
 from tracking.tracking_worker import TrackingWorker
@@ -59,6 +61,13 @@ class TrackingController(QObject):
         self.curve_busy = False
         self.alt_state = None
         self.alt_release_pending = False
+        self.guided_keyboard = False
+        self.rapid_manual = False
+        self.rapid_last_frame = None
+        self.rapid_next_due = 0.
+        self.rapid_timer = QTimer(self)
+        self.rapid_timer.setInterval(5)
+        self.rapid_timer.timeout.connect(self.rapid_tick)
         from tracking.trajectory_worker import TrajectoryWorker
         self.curve_worker = TrajectoryWorker(self)
         self.curve_worker.completed.connect(self.accept_curve)
@@ -135,7 +144,7 @@ class TrackingController(QObject):
         if self.buffer and self.buffer.mode == "Manual" and self.manual_active:
             self.manual_active = False
             self.pause()
-            self.status("Manual paused. Start resumes adding points.")
+            self.status("Manual paused. Resume continues adding points.")
             return
         if self.curve_preview is not None:
             self.status("Apply or discard the curve preview first.")
@@ -193,10 +202,15 @@ class TrackingController(QObject):
         self.status("Reverse selected: track toward frame 1." if self.direction < 0 else "Forward selected: track toward the end.")
         self.window.canvas.update()
 
-    def start_auto(self):
+    def start_auto(self, *, from_keyboard=False):
+        if self.window.playback_is_running():
+            self.window.toggle_play()
+        if self.rapid_manual:
+            self.stop_rapid_manual()
+            return
         if self.running:
             self.pause()
-            self.status("Auto paused. Run Auto resumes from the current frame.")
+            self.status("Auto paused. Resume continues from the current frame.")
             return
         if self.curve_preview is not None:
             self.status("Apply or discard the curve preview before running Auto.")
@@ -210,6 +224,7 @@ class TrackingController(QObject):
         if not self.buffer:
             self.status("Set a template first.")
             return
+        self.confirm_candidate()
         self.template_ready = True
         self.window.reset_tracking_canvas_tools()
         current = self.window.current_frame
@@ -237,6 +252,8 @@ class TrackingController(QObject):
         self.buffer.mode = "Auto"
         self.manual_active = False
         self.armed = False
+        if from_keyboard and self.panel.guided.isChecked() and self.cursor is not None:
+            self.held = self.guided_keyboard = True
         if self.panel.guided.isChecked() and not self.held:
             self.status("Hold left mouse button near target inside video.")
             return
@@ -250,6 +267,9 @@ class TrackingController(QObject):
         self.tick()
 
     def pause(self):
+        self.rapid_manual = False
+        self.rapid_timer.stop()
+        self.guided_keyboard = False
         if self.running:
             self.auto_paused = True
         if self.busy and not self.template_ready and self.engine is not None:
@@ -356,7 +376,9 @@ class TrackingController(QObject):
     def box(self, x, y, width, height):
         return centered_box(x, y, width, height, self.session.width, self.session.height)
 
-    def manual_point(self, x, y):
+    def manual_point(self, x, y, *, advance=None, recover=True):
+        if self.window.playback_is_running():
+            self.window.toggle_play()
         frame = self.window.current_frame
         self.blocked_frame = None
         width, height = self.panel.manual_width.value(), self.panel.manual_height.value()
@@ -379,18 +401,93 @@ class TrackingController(QObject):
         self.auto_paused = self.engine is not None
         self.window.schedule_recovery_snapshot("tracking-pending")
         self.window.schedule_tracking_overlay_refresh()
-        self.status(f"Marked frame {frame}. Run Auto resumes; right-click/Enter finishes.")
+        self.status(f"Marked frame {frame}. Space toggles tracking; right-click/Enter finishes.")
         next_frame = frame + self.direction
-        if self.failure is not None and self.engine is not None:
+        auto_next = self.panel.auto_next.isChecked() if advance is None else advance
+        if recover and self.failure is not None and self.engine is not None:
             self.failure['frame']=frame
             self.failure['template']=dict(self.template_box)
             self.failure['search']=dict(x=self.template_box['x'],y=self.template_box['y'],w=self.search_size[0],h=self.search_size[1])
-            advance=next_frame if self.panel.auto_next.isChecked() and 1<=next_frame<=self.session.total_frames else None
-            self.request('match',frame,recovery=dict(box),advance_after=advance)
+            advance_frame=next_frame if auto_next and 1<=next_frame<=self.session.total_frames else None
+            self.request('match',frame,recovery=dict(box),advance_after=advance_frame)
             self.status('Manual correction recorded; retrying near the clicked position...')
-        elif self.panel.auto_next.isChecked() and 1 <= next_frame <= self.session.total_frames:
+        elif auto_next and 1 <= next_frame <= self.session.total_frames:
             self.request("decode", next_frame)
         self.submit_assist(frame, row, anchor=(x, y))
+
+    def start_rapid_manual(self):
+        if self.rapid_manual:
+            return True
+        if not self.manual_active or self.buffer is None or self.armed or self.curve_preview is not None:
+            return False
+        self.pause()
+        self.failure = None
+        if self.alt_state is not None:
+            self.alt_state.update(new=False, running=False, manual=True)
+        self.rapid_manual = True
+        self.rapid_last_frame = None
+        self.rapid_next_due = 0.
+        self.rapid_timer.start()
+        self.rapid_tick()
+        return True
+
+    def stop_rapid_manual(self):
+        if self.rapid_manual:
+            self.rapid_manual = False
+            self.rapid_timer.stop()
+            self.status('Continuous manual input paused; pending points retained.')
+
+    def rapid_tick(self):
+        if not self.rapid_manual:
+            return
+        required = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+        if QApplication.keyboardModifiers() & required != required:
+            self.stop_rapid_manual()
+            return
+        if self.busy or time.perf_counter() < self.rapid_next_due:
+            return
+        if self.buffer is None or not self.manual_active or self.closed:
+            self.stop_rapid_manual()
+            return
+        if self.rapid_last_frame == self.window.current_frame:
+            if not 1 <= self.window.current_frame+self.direction <= self.session.total_frames:
+                self.stop_rapid_manual()
+            return
+        canvas = self.window.canvas
+        point = self.window.tracking_input.source_point(canvas.mapFromGlobal(QCursor.pos()))
+        if point is None:
+            self.stop_rapid_manual()
+            return
+        self.rapid_last_frame = self.window.current_frame
+        self.rapid_next_due = time.perf_counter()+self.match_interval()
+        self.manual_point(*point, advance=True, recover=False)
+
+    def confirm_candidate(self):
+        failure = self.failure
+        match = failure.get('match') if failure and failure['frame'] == self.window.current_frame else None
+        if match is None or self.engine is None or self.buffer is None:
+            return False
+        if not all(math.isfinite(value) for value in (match.x, match.y, match.best_score)):
+            return False
+        self.pause()
+        engine = self.engine
+        engine.active_template = next((i for i, sample in enumerate(engine.templates)
+                                       if sample['frame'] == match.template_frame), engine.active_template)
+        engine.last_rotation, engine.last_scale = match.rotation, match.scale
+        engine.box = self.box(match.x, match.y, match.width or failure['template']['w'], match.height or failure['template']['h'])
+        box = engine.marked_box(self.session.width, self.session.height)
+        engine.correct_position(box['x'], box['y'], self.window.current_frame)
+        self.template_box = dict(engine.box)
+        self.fixed_search_center = (engine.box['x'], engine.box['y'])
+        self.search_offset = (0., 0.)
+        row = self.buffer.put(self.window.current_frame, box, 'manual_box', best_score=match.best_score,
+                              second_score=match.second_score, margin=match.margin, template_frame=match.template_frame,
+                              match_rotation_deg=match.rotation, match_scale=match.scale, recognition_x=match.x, recognition_y=match.y)
+        self.failure = None
+        self.submit_assist(self.window.current_frame, row)
+        self.window.schedule_recovery_snapshot('tracking-pending')
+        self.window.schedule_tracking_overlay_refresh()
+        return True
 
     def submit_assist(self, frame, row, anchor=None):
         self.refresh_camera_preview()
@@ -540,10 +637,12 @@ class TrackingController(QObject):
                 candidate=dict(self.template_box)
                 if match:
                     candidate.update(x=match.x,y=match.y,w=match.width or candidate['w'],h=match.height or candidate['h'])
-                self.failure=dict(frame=frame,template=candidate,search=result.get('search_box') or self.search_box())
+                self.failure=dict(frame=frame,template=candidate,search=result.get('search_box') or self.search_box(),
+                                  match=match if near else None)
                 self.template_box=dict(candidate)
                 reason='Candidate is outside the manual box.' if not near else scores
-                self.status(f"Paused at {frame}: {reason} Alt+click to correct and retry; Add Template updates appearance.")
+                confirm = ' Resume confirms this candidate.' if match is not None and near else ''
+                self.status(f"Paused at {frame}: {reason}.{confirm} Alt+click to correct; Add Template updates appearance.")
             else:
                 self.status(f"Frame {frame}: {scores}" + (" · rejected, no row" if not result["box"] else ""))
         self.window.schedule_recovery_snapshot("tracking-pending")
@@ -606,6 +705,8 @@ class TrackingController(QObject):
             return
         if self.buffer is None and not self.begin("Manual"):
             return
+        if self.window.playback_is_running():
+            self.window.toggle_play()
         previous_mode_auto = self.engine is not None
         self.pause()
         self.window.reset_tracking_canvas_tools()
@@ -626,7 +727,7 @@ class TrackingController(QObject):
             return
         if self.alt_state is None:
             self.alt_state = dict(new=self.buffer is None, running=self.running,
-                manual=self.manual_active, steps=len(self.buffer.undo_steps) if self.buffer else 0,
+                manual=self.manual_active, guided=self.guided_keyboard, steps=len(self.buffer.undo_steps) if self.buffer else 0,
                 engine=copy.deepcopy(self.engine), overwrite=self.overwrite_run)
         self.alt_release_pending = False
         self.quick_correct(x, y)
@@ -659,14 +760,15 @@ class TrackingController(QObject):
             self.window.schedule_tracking_overlay_refresh()
             self.status('Temporary corrections canceled; earlier pending points retained.')
         elif state['new']:
-            self.finish()
+            self.manual_active = True
+            self.status('Manual marking active; Finish commits the pending session.')
         else:
             self.manual_active = state['manual'] or state['running']
             self.overwrite_run = state['overwrite']
             if resume and state['running'] and self.failure is None:
-                self.start_auto()
+                self.start_auto(from_keyboard=state.get('guided', False))
             else:
-                self.manual_active = state['manual']
+                self.manual_active = True
                 self.status('Manual takeover ended; pending points retained.')
 
     def undo_point(self, redo=False):
@@ -796,7 +898,7 @@ class TrackingController(QObject):
         self.window.reset_tracking_canvas_tools()
         self.armed = False
         self.manual_active = True
-        self.status(f"Click to correct Camera Anchor {self.camera_anchor+1}; Resume Auto continues.")
+        self.status(f"Click to correct Camera Anchor {self.camera_anchor+1}; Resume continues.")
 
     def refresh_camera_preview(self):
         if self.camera_anchor is None or self.buffer is None:
@@ -1042,6 +1144,8 @@ class TrackingController(QObject):
 
     def navigation(self):
         if self.buffer and not self.internal_display:
+            if self.alt_state is not None:
+                self.alt_state['running'] = False
             self.window.tracking_input.set_hover(None)
             self.pause()
             self.armed = False

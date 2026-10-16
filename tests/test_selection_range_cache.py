@@ -169,7 +169,7 @@ class SelectionRangeCacheTests(unittest.TestCase):
 
     def test_merge_fields_change_even_with_the_same_number_of_source_ids(self):
         self.assertEqual(self.ui._merge_slider_ranges(1, [2]), ([(1, 3), (8, 8)], [(2, 4)], [(2, 3)]))
-        self.assertEqual(self.ui._merge_slider_ranges(1, [1]), ([(1, 3), (8, 8)], [(1, 3), (8, 8)], [(1, 3), (8, 8)]))
+        self.assertEqual(self.ui._merge_slider_ranges(1, [1]), ([(1, 3), (8, 8)], [], []))
         self.assertEqual(self.ui._merge_slider_ranges(2, [1]), ([(2, 4)], [(1, 3), (8, 8)], [(2, 3)]))
         self.assertEqual(self.ui._merge_slider_ranges(None, [1]), ([], [(1, 3), (8, 8)], []))
 

@@ -105,6 +105,7 @@ class CsvSaveWorker(QObject):
         scale_calibration_text: str,
         camera_payload: dict[str, Any],
         frame_range: tuple[int, int] | None = None,
+        allow_segment_overwrite: bool = False,
     ):
         super().__init__()
         self.session_snapshot = session_snapshot
@@ -115,6 +116,7 @@ class CsvSaveWorker(QObject):
         self.scale_calibration_text = str(scale_calibration_text)
         self.camera_payload = dict(camera_payload)
         self.frame_range = frame_range
+        self.allow_segment_overwrite = allow_segment_overwrite
 
     def apply_export_only_columns(self) -> None:
         """Build large CSV-only columns on the save thread."""
@@ -124,7 +126,7 @@ class CsvSaveWorker(QObject):
         if self.frame_range is not None:
             protected_paths = (self.session_snapshot.csv_path,
                                getattr(self.session_snapshot, 'last_saved_path', None))
-            if any(path and self.output_path.resolve() == Path(path).resolve() for path in protected_paths):
+            if not self.allow_segment_overwrite and any(path and self.output_path.resolve() == Path(path).resolve() for path in protected_paths):
                 raise ValueError("Choose a separate result database for a segment export; full review files cannot be overwritten.")
             start, end = self.frame_range
             if start > end:
@@ -230,6 +232,7 @@ class CsvSaveWorker(QObject):
         self.session_snapshot.working_df = out
         import json
         self.session_snapshot.store_metadata = dict(
+            export_frame_range=list(self.frame_range) if self.frame_range is not None else None,
             info_points=json.loads(self.compact_metadata_text or '{}'),
             info_events=json.loads(self.info_events_text or '[]'),
             scale_calibration=json.loads(self.scale_calibration_text) if self.scale_calibration_text else None,

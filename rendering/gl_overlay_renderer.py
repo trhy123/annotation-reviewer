@@ -33,6 +33,7 @@ from rendering.overlay_data_store import (
     FLAG_MATCHED,
     FLAG_MERGE_FINAL,
     FLAG_MERGE_ORIGINAL,
+    FLAG_PREVIEW_DIM,
     FrameOverlayPacket,
     TextInstance,
 )
@@ -306,6 +307,9 @@ void main() {
     if (output_color.a <= 0.0) {
         discard;
     }
+    if (flag(flags, 2048.0) > 0.5) {
+        output_color.a *= 0.3;
+    }
     gl_FragColor = output_color;
 }
 """
@@ -509,8 +513,8 @@ class GlyphAtlas:
     def __init__(self, size: int = 2048):
         self.size = max(512, int(size))
         self.texture: QOpenGLTexture | None = None
-        self.glyphs: dict[tuple[str, int, int], Glyph] = {}
-        self._requested: set[tuple[str, int, int]] = set()
+        self.glyphs: dict[tuple[str, int, int, bool], Glyph] = {}
+        self._requested: set[tuple[str, int, int, bool]] = set()
         self._dirty = True
 
     def ensure(self, text: Iterable[TextInstance]) -> None:
@@ -518,18 +522,19 @@ class GlyphAtlas:
             pixel_size = max(6, int(round(float(instance.size) * 1.333333)))
             weight = max(100, min(900, int(instance.weight)))
             for char in instance.text:
-                key = (char, pixel_size, weight)
+                key = (char, pixel_size, weight, instance.italic)
                 if key not in self._requested:
                     self._requested.add(key)
                     self._dirty = True
         if self._dirty:
             self._rebuild()
 
-    def glyph(self, char: str, size: float, weight: int) -> Glyph | None:
+    def glyph(self, char: str, size: float, weight: int, italic: bool = False) -> Glyph | None:
         key = (
             char,
             max(6, int(round(float(size) * 1.333333))),
             max(100, min(900, int(weight))),
+            italic,
         )
         return self.glyphs.get(key)
 
@@ -558,14 +563,15 @@ class GlyphAtlas:
         x = 4
         y = 4
         row_height = 0
-        glyphs: dict[tuple[str, int, int], Glyph] = {}
+        glyphs: dict[tuple[str, int, int, bool], Glyph] = {}
         try:
-            for char, pixel_size, weight in sorted(
+            for char, pixel_size, weight, italic in sorted(
                 self._requested,
                 key=lambda item: (item[1], item[2], item[0]),
             ):
                 font = QFont()
                 font.setPixelSize(pixel_size)
+                font.setItalic(italic)
                 try:
                     font.setWeight(QFont.Weight(weight))
                 except Exception:
@@ -588,7 +594,7 @@ class GlyphAtlas:
                 painter.setPen(QColor(255, 255, 255, 255))
                 baseline = y + padding + metrics.ascent()
                 painter.drawText(QPointF(float(x + padding), float(baseline)), char)
-                glyphs[(char, pixel_size, weight)] = Glyph(
+                glyphs[(char, pixel_size, weight, italic)] = Glyph(
                     uv=(
                         float(x) / self.size,
                         float(y) / self.size,
@@ -1253,6 +1259,9 @@ def build_geometry_instances(packet: FrameOverlayPacket) -> np.ndarray:
             rects[:, 0:2] = centers - radius
             rects[:, 2:4] = centers + radius
         colors = np.ascontiguousarray(packet.colors, dtype=np.float32) / 255.0
+        # The geometry shader dims the entire symbol (fill, selection, border),
+        # so undo the packet's border-only alpha before that single application.
+        colors[(packet_flags & np.uint16(FLAG_PREVIEW_DIM)) != 0, 3] = 1.0
         original = (
             np.ascontiguousarray(packet.flags, dtype=np.uint16)
             & np.uint16(FLAG_MERGE_ORIGINAL)
@@ -1320,6 +1329,7 @@ def build_geometry_instances(packet: FrameOverlayPacket) -> np.ndarray:
         target[:, 0:2] = source[:, 0:2] - 2.0
         target[:, 2:4] = source[:, 2:4] + 2.0
         target[:, 4:8] = np.asarray((0.0, 0.94, 0.94, 1.0), dtype=np.float32)
+        target[:, 7] *= np.asarray(packet.colors[first_indices,3],dtype=np.float32)/255
         target[:, 8:12] = target[:, 4:8]
         target[:, 16] = np.maximum(
             2.0,
@@ -1334,6 +1344,7 @@ def build_geometry_instances(packet: FrameOverlayPacket) -> np.ndarray:
         target[:, 0:2] = source[:, 0:2] + 2.0
         target[:, 2:4] = np.maximum(source[:, 0:2] + 2.001, source[:, 2:4] - 2.0)
         target[:, 4:8] = np.asarray((0.0, 0.0, 0.0, 1.0), dtype=np.float32)
+        target[:, 7] *= np.asarray(packet.colors[last_indices,3],dtype=np.float32)/255
         target[:, 8:12] = target[:, 4:8]
         target[:, 16] = np.maximum(
             3.0,
@@ -1377,7 +1388,7 @@ def build_text_instances(
         rgba = np.asarray(instance.rgba, dtype=np.float32) / 255.0
         outline_rgba = np.asarray(instance.outline_rgba, dtype=np.float32) / 255.0
         for char in instance.text:
-            glyph = atlas.glyph(char, instance.size, instance.weight)
+            glyph = atlas.glyph(char, instance.size, instance.weight, instance.italic)
             if glyph is None:
                 continue
             left = cursor + glyph.bearing_x

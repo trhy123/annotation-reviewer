@@ -71,11 +71,11 @@ class FrameMarkerHudTests(unittest.TestCase):
         target = QImage(400, 240, QImage.Format.Format_RGB32)
         painter = QPainter(target)
         try:
-            with patch.object(canvas, 'draw_outlined_text') as draw:
+            with patch('rendering.hud_renderer.draw_text') as draw:
                 canvas.draw_fixed_hud(painter)
-            label = draw.call_args_list[0]
-            self.assertEqual(label.args[2], 'Start, End, Capture, bee slip')
-            self.assertEqual((label.kwargs['size'], label.kwargs['weight']), (17, 600))
+            label = next(call for call in draw.call_args_list if call.args[3] == 'Start, End, Capture, bee slip')
+            self.assertEqual(label.args[3], 'Start, End, Capture, bee slip')
+            self.assertEqual(label.kwargs['size'], 17)
         finally:
             painter.end()
             canvas.close()

@@ -1,6 +1,6 @@
 from __future__ import annotations
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QSizePolicy, QTableWidget, QHeaderView, QAbstractScrollArea
-from PySide6.QtCore import QItemSelectionModel
+from PySide6.QtCore import QItemSelection, QItemSelectionModel
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QTableWidget
@@ -15,7 +15,7 @@ from typing import Any
 import math
 import numpy as np
 import pandas as pd
-from ui.tables import TABLE_DUPLICATE_FRAME_ROLE, apply_table_item_alignment, configure_table_headers
+from ui.tables import TABLE_DUPLICATE_FRAME_ROLE, apply_table_item_alignment, configure_table_headers, apply_configured_table_sort
 
 
 class DataSelected_IdMixin:
@@ -348,14 +348,16 @@ class DataSelected_IdMixin:
             item.setFont(font)
 
     def select_table_rows(self, table: QTableWidget, row_indices: list[int]) -> None:
-        table.clearSelection()
         model = table.model()
         selection = table.selectionModel()
-        for row_idx in sorted(set(int(idx) for idx in row_indices if 0 <= int(idx) < table.rowCount())):
-            selection.select(
-                model.index(row_idx, 0),
-                QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
-            )
+        rows = sorted(set(int(idx) for idx in row_indices if 0 <= int(idx) < table.rowCount()))
+        ranges = QItemSelection()
+        for start, end in contiguous_ranges(rows):
+            ranges.select(model.index(start, 0), model.index(end, max(0, table.columnCount()-1)))
+        selection.select(ranges, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows)
+        current = table.currentItem()
+        if rows and (current is None or current.row() not in rows):
+            table.setCurrentItem(table.item(rows[0], 0), QItemSelectionModel.SelectionFlag.NoUpdate)
 
     def update_track_table_manual(self) -> None:
         name = str(self.active_manual_track_name or "").strip()
@@ -481,7 +483,9 @@ class DataSelected_IdMixin:
         self.update_gap_navigation_button()
         self.bold_table_row(self.track_table, focus_row)
         self.select_table_rows(self.track_table, selected_rows)
-        if current_item is not None:
+        apply_configured_table_sort(self.track_table)
+        if current_item is not None and len(selected_rows) <= 1:
+            self.track_table.setCurrentItem(current_item, QItemSelectionModel.SelectionFlag.NoUpdate)
             self.track_table.scrollToItem(current_item, QTableWidget.ScrollHint.PositionAtCenter)
 
     def update_track_table_focus(self) -> None:
@@ -506,7 +510,13 @@ class DataSelected_IdMixin:
                     self._track_table_focused_gap = (item, segment)
                     current_item = item
                     break
-        self.select_table_rows(self.track_table, [item.row() for item in selected])
+        if len(self.selected_uids) > 1:
+            selection_rows = [r for r in range(self.track_table.rowCount())
+                              if self.track_table.item(r, 0) is not None
+                              and str(self.track_table.item(r, 0).data(Qt.ItemDataRole.UserRole) or '') in self.selected_uids]
+        else:
+            selection_rows = [item.row() for item in selected]
+        self.select_table_rows(self.track_table, selection_rows)
         segments = self._track_table_segments
         self.update_segment_position_label(segments, self.segment_index_for_segments(segments, self.current_frame))
         if hasattr(self, "next_gap_btn"):
@@ -518,9 +528,17 @@ class DataSelected_IdMixin:
                 item for col in range(self.track_table.columnCount())
                 if (item := self.track_table.item(current_item.row(), col)) is not None
             ]
-            self.track_table.scrollToItem(current_item, QTableWidget.ScrollHint.PositionAtCenter)
+            if len(selection_rows) <= 1 and len(self.selected_track_ids) <= 1:
+                self.track_table.setCurrentItem(current_item, QItemSelectionModel.SelectionFlag.NoUpdate)
+                self.track_table.scrollToItem(current_item, QTableWidget.ScrollHint.PositionAtCenter)
 
     def update_track_table(self) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            from ui.preview_tables import update_track
+            update_track(self, lab)
+            return
+        self._preview_track_key = None
         self.track_table_dirty = False
         self._table_updating = True
         key = (self.session.navigation_revision, self.active_track_id,
@@ -634,6 +652,7 @@ class DataSelected_IdMixin:
             if frame is not None and columns:
                 self._track_table_frame_items.setdefault(frame, []).append(self.track_table.item(r, 0))
         self._track_table_refresh_key = key
+        apply_configured_table_sort(self.track_table)
         self.update_track_table_focus()
         self._table_updating = False
 

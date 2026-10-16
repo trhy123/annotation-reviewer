@@ -1,5 +1,6 @@
 import contextlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -78,7 +79,8 @@ class SavePathSafetyTests(unittest.TestCase):
         self.assertEqual(len(load_annotations(self.path)[0]),3)
 
     def test_failed_publish_does_not_leave_reservation_or_lose_existing_project(self):
-        with patch('core.annotation_store.os.replace',side_effect=PermissionError('sharing violation')):
+        publisher = 'os.rename' if os.name == 'nt' else 'os.link'
+        with patch('core.annotation_store.'+publisher,side_effect=PermissionError('sharing violation')):
             with self.assertRaises(PermissionError):
                 with annotation_writer(self.path) as store:
                     store.save(fixtures.rows())

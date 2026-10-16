@@ -11,11 +11,16 @@ import math
 
 class Edit_CommandsMixin:
     def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True, preview_override: str | None = None) -> bool:
+        if getattr(self,'_preview_native_edit',False):
+            if confirm and QMessageBox.question(self,'Edit preview',command.describe()+'\nApply to this preview source only?') != QMessageBox.StandardButton.Yes:
+                return False
+            self.session.working_df = self.session._apply_command(self.session.working_df,command)
+            return True
         if getattr(self,'filter_edit_rows',None) is not None and self.filter_edit_guard():
             return False
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
-            self.statusBar().showMessage('Lab preview is read-only. Disable lab or Load result to review.', 4000)
+            self.statusBar().showMessage('This review-only operation requires Load result. Box and ID edits can use the preview layer.', 4000)
             return False
         self.mark_command_scope(command)
         try:
@@ -47,7 +52,8 @@ class Edit_CommandsMixin:
         if applied:
             boutlist_fields = self.boutlist_fields_for_command(command)
             if boutlist_fields:
-                self.prompt_update_boutlist_fields(boutlist_fields, reason=command.describe())
+                self.prompt_update_boutlist_fields(boutlist_fields, reason=command.describe(),
+                    include_empty=command.op in ('set_window', 'set_capture', 'set_hive', 'set_info_points'))
         return applied
 
     def begin_processing(self) -> None:

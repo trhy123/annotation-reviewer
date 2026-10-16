@@ -59,11 +59,32 @@ class PrecisionTests(unittest.TestCase):
         self.seed(x=220, raw=20)
         self.assertFalse(self.a._association_allowed(first, detection(x=210), 5))
 
+    def test_conservative_competition_does_not_relax_after_neighbour_claim(self):
+        first = self.seed()
+        other = self.seed(x=220,raw=20)
+        self.assertFalse(self.a._association_allowed(first,detection(x=210),5))
+        self.assertFalse(self.a._association_allowed(first,detection(x=210),5,{other}))
+
     def test_one_stable_id_cannot_receive_two_detections(self):
         sid = self.seed()
         self.assertFalse(self.a._association_allowed(sid, detection(), 5, {sid}))
         self.a._update_track(sid, detection(), self.frame, 5)
         self.assertFalse(self.a._association_allowed(sid, detection(raw=20), 5))
+
+    def test_alternating_upstream_ids_do_not_exchange_stationary_neighbours(self):
+        frames = []
+        for frame in range(1, 25):
+            swapped = frame > 4 and frame % 2
+            frames.append([detection(x=200, raw=20 if swapped else 10),
+                           detection(x=280, raw=10 if swapped else 20)])
+        _, rows, _ = run_frames(frames, precision_config())
+        self.assertTrue(rows)
+        positions = {}
+        for row in rows:
+            positions.setdefault(row['track_id'], set()).add(row['x'])
+        # Refusing an uncertain match may fragment IDs; it must not move an
+        # existing identity between the two stationary animals.
+        self.assertTrue(all(len(xs) == 1 for xs in positions.values()))
 
     def test_reserved_global_claim_cannot_be_stolen(self):
         sid = self.seed()

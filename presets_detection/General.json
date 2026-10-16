@@ -23,7 +23,7 @@
     "position_hold": false,
     "gap_interpolation": false,
     "preserve_observed_boxes": true,
-    "conservative_assignment": false,
+    "conservative_assignment": true,
     "overlap_id_reuse": false,
     "clear_raw_aliases": true,
     "guard_missing_owners": true,

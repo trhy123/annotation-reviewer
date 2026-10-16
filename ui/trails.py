@@ -896,7 +896,8 @@ class TrailsMixin:
             and abs(float(origin[0]) - float(hive_x)) < 1e-6
             and abs(float(origin[1]) - float(hive_y)) < 1e-6
         )
-        gpu_overlay = bool(hasattr(self, "gpu_overlay_check") and self.gpu_overlay_check.isChecked())
+        backend = self.preview_overlay_backend()
+        gpu_overlay = bool(backend != 'cpu' and hasattr(self, 'gpu_overlay_check') and self.gpu_overlay_check.isChecked())
         gpu_primitives = bool(
             gpu_overlay
             and hasattr(self, "gpu_geometry_check")
@@ -949,11 +950,11 @@ class TrailsMixin:
             "show_camera_hud": bool(hasattr(self, "camera_motion_enable_check") and self.camera_motion_enable_check.isChecked() and self.camera_motion_hud_check.isChecked()),
             "show_camera_markers": bool(hasattr(self, "camera_motion_enable_check") and self.camera_motion_enable_check.isChecked() and self.camera_motion_marker_check.isChecked()),
             "expanded_camera_canvas": self.camera_expanded_canvas_enabled(),
-            "overlay_export_backend": (
-                self.overlay_export_backend_combo.currentText()
-                if hasattr(self, "overlay_export_backend_combo")
-                else "Auto"
-            ),
+            "expanded_canvas_geometry": self.camera_canvas_geometry() if self.camera_expanded_canvas_enabled() else None,
+            "overlay_export_backend": {'cpu': 'Qt raster', 'opengl': 'OpenGL'}.get(backend, 'Auto'),
+            "hud": self.hud_settings(),
+            "metric_grid": self.export_metric_grid(),
+            "frame_rect": self.export_selection.get('frame_rect'),
             "_retained_overlay_style": self.current_overlay_style(playing=False),
             "_retained_trail_config": self.current_trail_render_config(),
             "_retained_match_colors": self.packet_match_colors(),
@@ -967,3 +968,25 @@ class TrailsMixin:
             "info_events": self.compact_session_events(),
             "show_hud": True,
         }
+
+    def export_metric_grid(self):
+        if not self.metric_grid_check.isChecked():
+            return None
+        from core.scale_calibration import grid_polylines
+        calibration = self.current_committed_scale_calibration()
+        if not calibration:
+            return None
+        canvas = self.camera_canvas_geometry() or {}
+        space = calibration.get('space', 'source')
+        if space == 'camera_canvas' and not canvas:
+            return None
+        width, height = ((canvas.get('width', self.session.width), canvas.get('height', self.session.height))
+                         if space == 'camera_canvas' else (self.session.width, self.session.height))
+        return {'lines': grid_polylines(calibration, width, height,
+                    origin_px=self.metric_grid_origin_in_scale_space(calibration),
+                    grid_cm=self.metric_grid_size_spin.value(), samples=33),
+                'space': space, 'matrices': canvas.get('matrices', {}),
+                'style': {'color': self.color_tuple(self.metric_grid_color),
+                          'alpha': self.metric_grid_alpha_spin.value(), 'width': self.metric_grid_width_spin.value(),
+                          'style': self.metric_grid_style_combo.currentText(),
+                          'outline_width': self.metric_grid_outline_spin.value()}}

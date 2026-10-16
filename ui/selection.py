@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWidgets import QToolTip
+from shiboken6 import isValid
 from ui.match_helpers import binding_color
 from ui.match_helpers import intersection_of_frame_sets
 from core.reviewer_core import EditCommand
@@ -83,8 +84,18 @@ class SelectionMixin:
         self._id_input_user_manual_names = set(manual_names)
 
     @browse_selection
-    def all_ids_changed(self) -> None:
+    def all_ids_changed(self, _state=None) -> None:
         if getattr(self, "_id_text_guard", False):
+            return
+        lab = getattr(getattr(self,'detection_ui',None),'lab',None)
+        if lab is not None and lab.active():
+            if not self.all_ids_check.isChecked():
+                return
+            rows = lab.source.rows(self.current_frame)
+            if rows:
+                lab._selected_keys = {r['key'] for r in lab.source.summaries()}
+                lab.focus_key = rows[0]['_preview_key']
+                lab.focus(rows[0],accumulate=True)
             return
         self.release_binding_table_field_source()
         if not hasattr(self, "all_ids_check") or not self.all_ids_check.isChecked():
@@ -221,7 +232,8 @@ class SelectionMixin:
         generation = self._selection_indicator_generation
 
         def apply_indicator() -> None:
-            if generation != self._selection_indicator_generation:
+            if (not isValid(self) or not isValid(self.canvas) or
+                    generation != self._selection_indicator_generation):
                 return
             self.request_selection_indicator(frame_id, target=target)
 
@@ -720,9 +732,6 @@ class SelectionMixin:
         if not hasattr(self, "id_edit"):
             return
         self.sync_match_counterpart_selection()
-        # Captor/Victim set mode must observe the same authoritative selection
-        # path as the Edit ID field, including table and canvas selections.
-        self.maybe_capture_identity_point()
         names = self.selected_manual_names()
         if self._id_input_user_owned and not force:
             self.update_match_binding_fields_from_selection()
@@ -984,6 +993,9 @@ class SelectionMixin:
 
     @browse_selection
     def track_table_selection_changed(self) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            return
         if self._table_updating:
             return
         if self.track_table.hasFocus():
@@ -1093,6 +1105,10 @@ class SelectionMixin:
             self.clear_selection_indicator()
 
     def current_active_row(self) -> pd.Series | None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            rows = lab.source.rows(self.current_frame)
+            return next((pd.Series(r) for r in rows if r['_preview_key'] == lab.focus_key), None)
         if self.active_track_id is not None:
             current = self.row_for_track_frame(self.active_track_id, self.current_frame)
             if current is not None:
@@ -1272,7 +1288,7 @@ class SelectionMixin:
             row = lab.inspect(x, y)
             if row is not None:
                 from PySide6.QtGui import QCursor
-                lab.focus(row)
+                lab.focus(row, accumulate=bool(ctrl or shift))
                 QToolTip.showText(QCursor.pos(), lab.summary(row), self.canvas)
             return
         if self.picking_avoid_color:
@@ -1300,24 +1316,14 @@ class SelectionMixin:
             self.refresh_display()
             return
         if self.setting_hive:
-            self.setting_hive = False
-            self.canvas.allow_outside_click = False
-            self.hive_btn.setChecked(False)
-            save_x = float(x)
-            save_y = float(y)
-            if self.camera_hive_uses_canvas_coordinates():
-                mapped = self.source_point_to_camera_canvas(float(x), float(y), int(self.current_frame))
-                if mapped is not None:
-                    save_x, save_y = mapped
-            answer = QMessageBox.question(self, "Set hive point", f"Set hive point to x={int(round(save_x))}, y={int(round(save_y))}?")
-            if answer == QMessageBox.StandardButton.Yes:
-                self.confirm_and_apply(EditCommand("set_hive", {"x": int(round(save_x)), "y": int(round(save_y))}), confirm=False)
-                self.axis_origin_x_px = float(save_x)
-                self.axis_origin_y_px = float(save_y)
-                self.update_axis_origin_label()
-                self.update_point_buttons()
-                self.canvas.invalidate_gl_static_overlay()
-                self.refresh_display()
+            if not (0 <= x < self.session.width and 0 <= y < self.session.height):
+                self._hive_point_draft = None
+            else:
+                point = (float(x), float(y))
+                if self.camera_hive_uses_canvas_coordinates():
+                    point = self.source_point_to_camera_canvas(float(x), float(y), int(self.current_frame)) or point
+                self._hive_point_draft = tuple(round(value) for value in point)
+            self.update_point_buttons()
             return
         if self.setting_camera_motion_anchor:
             self.set_camera_motion_anchor_at(float(x), float(y))
@@ -1336,6 +1342,24 @@ class SelectionMixin:
             self.y_edit.setText(str(int(y)))
             self.update_change_preview()
             self.statusBar().showMessage("Box x/y captured. Press Apply to update the selected range.")
+            return
+        if (self.tracking_input.tracking_input_active() or
+                self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked()):
+            return
+        identity_key = getattr(self, 'setting_identity_point', None)
+        if identity_key:
+            hits = self.session.hit_test(self.current_frame, x, y)
+            if hits:
+                hit = hits[0]
+                tid = safe_int(hit.get('track_id'), None)
+                if tid is not None:
+                    self._identity_point_draft = tid
+                    self.selected_track_ids = {tid}
+                    self.active_track_id = tid
+                    self.selected_uids = {str(hit.get('uid'))}
+                    self.active_uid = str(hit.get('uid'))
+                    self.show_frame(self.current_frame, update_panels=True)
+                    self.update_point_buttons()
             return
         if self.set_point_check.isChecked():
             hx = safe_float(self.session.working_hive_x_px, math.nan)
@@ -1422,7 +1446,7 @@ class SelectionMixin:
             uid = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
             row = next((r for r in lab.rows(self.current_frame) if r.get('_review_uid') == uid), None)
             if row is not None:
-                lab.focus(row)
+                lab.focus(row,accumulate=bool(QApplication.keyboardModifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)))
             return
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()
@@ -1451,6 +1475,17 @@ class SelectionMixin:
 
     @browse_selection
     def track_table_clicked(self, row_idx: int, col_idx: int) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            item = self.track_table.item(row_idx, 0)
+            if item is not None:
+                frame = item.data(Qt.ItemDataRole.UserRole + 2)
+                if frame is not None:
+                    self.sync_video_to_frame(int(frame), update_panels=True)
+                    selected = next((r for r in lab.source.rows(int(frame)) if r['_preview_key'] == lab.focus_key), None)
+                    if selected is not None:
+                        lab.focus(selected)
+            return
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()
         modifiers = QApplication.keyboardModifiers()

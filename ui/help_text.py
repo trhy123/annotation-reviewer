@@ -182,7 +182,7 @@ WINDOW_HELP = {
     'mpv_path_browse_btn': 'Select the mpv executable.',
     'libmpv_path_edit': 'Path to the libmpv shared library used by mpv_gl playback.',
     'libmpv_path_browse_btn': 'Select the libmpv shared library.',
-    'overlay_export_backend_combo': 'Choose the annotation renderer for exported video. Auto selects an available backend; export may use a different backend from live playback.',
+    'overlay_export_backend_combo': 'Read-only export renderer status. Export follows Preview backend; Qt raster uses QPainter without an OpenGL context.',
     'overlay_gpu_geometry_check': 'Allow the GPU overlay backend to draw box and point geometry.',
     'overlay_gpu_text_check': 'Allow the GPU overlay backend to use cached text sprites for labels.',
     'overlay_gpu_trail_check': 'Allow the GPU overlay backend to draw trajectory trails.',
@@ -258,12 +258,12 @@ WINDOW_HELP = {
     'set_point_check': 'Point buttons assign the current frame or a clicked image location.',
     'sync_points_from_boutlist_btn': 'Read point and bout metadata from the linked bout-list record.',
     'sync_points_to_boutlist_btn': 'Write the current point and bout metadata to the linked bout-list record.',
-    'set_start_btn': 'Set or seek to the bout start frame according to the point mode.',
-    'set_end_btn': 'Set or seek to the bout end frame according to the point mode.',
-    'capture_btn': 'Set or seek to the capture frame used for bout timing and manual-track alignment.',
-    'hive_btn': 'Set or show the hive reference point in image coordinates.',
-    'captor_point_btn': 'Set or inspect the captor reference point.',
-    'victim_point_btn': 'Set or inspect the victim reference point.',
+    'set_start_btn': 'In set point mode, confirm the current frame or choose Clear to remove Start. In goto point mode, seek to Start.',
+    'set_end_btn': 'In set point mode, confirm the current frame or choose Clear to remove the explicit End. In goto point mode, seek to End; an unset End uses Capture as the fallback when available.',
+    'capture_btn': 'In set point mode, confirm the current frame or choose Clear to remove Capture. In goto point mode, seek to the capture reference used for timing and manual-track alignment.',
+    'hive_btn': 'In set point mode, click Hive, choose a position inside the video, then click Hive again to commit. Click elsewhere outside the video to clear the candidate; Escape cancels. In goto point mode, center the existing Hive.',
+    'captor_point_btn': 'In set point mode, click Captor, choose a box, then click Captor again to commit its ID. Click elsewhere outside the video to clear the candidate; Escape cancels. In goto point mode, select the stored ID.',
+    'victim_point_btn': 'In set point mode, click Victim, choose a box, then click Victim again to commit its ID. Click elsewhere outside the video to clear the candidate; Escape cancels. In goto point mode, select the stored ID.',
     'review_notes_edit': 'Free-form review notes saved as session metadata.',
     'info_event_type_combo': 'Type of information event to record; the selected type applies to a new event.',
     'info_event_start_btn': 'Set the selected information event start to the current frame.',
@@ -322,8 +322,8 @@ WINDOW_HELP = {
     'file_csv_edit': 'Current annotation database path. Legacy CSV can also be imported. Saving to a new file does not change the video source.',
     'file_manual_edit': 'Imported manual trajectory source path.',
     'file_demo_edit': 'Preview/demo video source path when configured.',
-    'export_btn': 'Export an annotated video using the current export settings.',
-    'export_settings_btn': 'Configure output frame range, video encoding and annotation appearance for export.',
+    'export_btn': 'Confirm time range, picture range and encoding in a non-modal Export settings window, then select the output video file.',
+    'export_settings_btn': 'Configure export time range, picture crop and encoding without starting export. The window leaves the main canvas available for interactive area selection.',
     'profiler_clear_btn': 'Clear accumulated runtime profiling samples.',
     'profiler_copy_btn': 'Copy the profiling report to the clipboard.',
     'slider': 'Click or drag in the upper track to seek by decoded-picture number. Below it, click a visible band or point marker; distant blank space does not seek. Band interiors stay within the real frame range. Endpoint/point snapping expands up to 48 logical pixels for isolated targets and shrinks toward 12 pixels near competing targets; bands allow 8 pixels vertically. Hover to see the snap frame. A lower marker click keeps its target until release. Browse Back: Alt+Left or Backspace. Browse Forward: Alt+Right. Add Ctrl to restore selections and their frame. Mouse Back/Forward buttons use the same rules.',
@@ -342,7 +342,7 @@ WINDOW_HELP = {
     'zoom_in_btn': 'Zoom the video view in without changing annotation coordinates.',
     'zoom_reset_btn': 'Reset video zoom and pan.',
     'open_files_btn': 'Choose an input action: bout list, video, annotations or manual trajectory.',
-    'save_current_btn': 'Save changes to the current SQLite file (Ctrl+S). Imported CSV annotations first need a SQLite destination.',
+    'save_current_btn': 'Save changes to the current SQLite file (Ctrl+S). When target-segment output is checked, reviewed annotations are limited to Start–End inclusively. Imported CSV annotations first need a SQLite destination.',
     'save_btn': 'Save as a new SQLite project or export legacy CSV (Ctrl+Shift+S). The default name includes date and time. CSV export keeps the current working file. Segment export uses a separate file.',
 }
 
@@ -548,9 +548,8 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                  'Replay reads embedded raw without running YOLO and creates a self-contained result.',
  'detection_controller.cache_btn': '{v0}\n'
                                    '{v1}; committed through frame {v2}\n'
-                                   'Choose another raw cache; File > Detection > Close detaches it.',
- 'detection_controller.cache_btn_2': 'Choose an upstream SQLite cache for this video. Raw preview is '
-                                     'read-only; Replay does not run YOLO.',
+                                   'Click Choose raw again to exit the preview; no files are deleted.',
+ 'detection_controller.cache_btn_2': 'Choose an upstream SQLite cache for this video. Explicit Raw edits modify the cache; Replay does not run YOLO.',
  'detection_controller.main_detect_model_info_label': 'Read from the selected checkpoint, not the renamed '
                                                       'file.',
  'detection_dialogs.action': 'Run all committed raw frames with final cleanup and create one self-contained SQLite project.',
@@ -573,7 +572,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                     'computed automatically; full replay is needed for final results.',
  'detection_dialogs.before_spin': 'Visible seconds before the anchor frame.',
  'detection_dialogs.after_spin': 'Visible seconds after the anchor frame.',
- 'detection_dialogs.anchor_btn': 'Move the preview anchor to the current player frame.',
+ 'detection_dialogs.anchor_btn': 'Apply Before / After around the current player frame and calculate the preview.',
  'detection_dialogs.loop_check': 'Loop the selected preview range in the existing player.',
  'detection_dialogs.view_combo': 'Current draft, a kept trial, raw detections, or reviewed annotations '
                                  '(Off).',
@@ -717,8 +716,8 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                                   'supported end-to-end heads this instead controls '
                                                   'class-agnostic output selection; it does not enable IoU '
                                                   'NMS.',
- 'operations.detection.detect_settings_btn': 'Postprocess settings: edit parameters for automatic local '
-                                             'preview, keep trials, or run full exact replay.',
+ 'operations.detection.detect_settings_btn': 'Postprocess settings: edit parameters, then click Center here / Update '
+                                             'to preview, keep trials, or run full exact replay.',
  'operations.detection.controller_load_btn': 'Load the generated result database for editing and saving. Existing '
                                              'annotations require confirmation.',
  'operations.detection.detect_model_edit': 'Upstream model: changing this requires a new raw inference run.',
@@ -733,7 +732,9 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
  'operations.detection.detect_half_check': 'Use half precision when supported. Changing this requires a new '
                                            'inference run.',
  'operations.detection.detect_batch_size_spin_2': 'Maximum upstream inference batch size. Larger batches may '
-                                                  'require more memory and startup time.',
+                                                  'require substantially more VRAM. This is a frame count, not a memory size. '
+                                                  'Actual batch size also depends on Batch wait and decoded frames; later batches '
+                                                  'can be larger than the first warm-up batch. Start small when changing model or image size.',
  'operations.detection.detect_batch_wait_spin_2': 'Maximum batch formation wait in seconds. Applies to the '
                                                   'next inference run, not postprocessing.',
  'operations.detection.detect_predict_workers_spin_2': 'Workers are not used by track_batch; Ultralytics '
@@ -762,8 +763,10 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                    'detections as well as reviewed annotations.',
  'operations.match.widget': 'Alignment is shared by all manual tracks. Reopen every finalized track before '
                             'changing it.',
- 'operations.metadata.target_only': 'Exclude working annotations before Start and after End from the output SQLite '
-                                    'only. Keep original frame numbers and all in-memory annotations.',
+ 'operations.metadata.target_only': 'Apply Start–End inclusively to reviewed annotations for both Save and Save as. '
+                                    'Save updates the current result; Save as exports a separate segment. Keep original '
+                                    'frame numbers and all in-memory annotations. Embedded raw detections and audit '
+                                    'history retain their source coverage. Clear this option to save all working annotations.',
  'operations.profiler.profiler_enable_check': 'When enabled, records show_frame phase timings. When '
                                               'disabled, it does not collect samples.',
  'operations.scale.diagnostic': 'Selected model: {v0}',
@@ -786,16 +789,19 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                'specified point, remain nearby and have width/height no more than twice the '
                                'seed size (minimum allowance 8 px). Otherwise the original box is retained.',
  'operations.tracking.auto_next': 'Advance one frame after a manual mark. Alt+click enters manual takeover '
-                                  'without adding a template.',
+                                  'without adding a template. Releasing Alt keeps the session and Track ID. '
+                                  'Navigation and playback pause tracking without discarding templates or pending points.',
  'operations.tracking.overwrite': 'Allow Auto to replace occupied frames without prompting. Otherwise Auto '
-                                  'pauses before an existing point; Resume Auto asks for permission for this '
+                                  'pauses before an existing point; Resume asks for permission for this '
                                   'run.',
  'operations.tracking.cancel': 'Discard this uncommitted session. Canvas Escape does the same.',
  'operations.tracking.finish': 'Commit pending edits as one History entry. Canvas right-click or Enter does '
                                'the same.',
  'operations.tracking.auto_start': 'Without a template, start/pause manual adding. With a template, '
-                                   'run/pause Auto. Alt+click takes over manually; Resume Auto continues '
-                                   'from the correction.',
+                                   'run/pause Auto. Space performs the same action while tracking; in mouse-guided mode, keep the pointer over the video. '
+                                   'Alt+click takes over manually; Resume continues from the correction. '
+                                   'If paused with a candidate below the score/margin threshold, Resume confirms that candidate and continues. '
+                                   'After entering manual adding, hold Ctrl+Alt to mark the pointer position continuously at the Speed limit; release either key to pause. Reverse controls the direction.',
  'operations.tracking.keyframe': 'Click this button, then choose the feature; or use Alt+Shift+left click '
                                  'directly on the video. Modifier keys alone do nothing. Click Run Auto to '
                                  'start. Different frames add templates; recapturing the same frame replaces '
@@ -902,6 +908,46 @@ def help_message(key, **values):
 
 
 TEXT.update({
+    'detection.preview.raw_mixed': 'Compare Raw with loaded postprocess results. Completed ranges remain loaded.',
+    'detection.preview.changes': 'Ignore ID renumbering. Unchanged overlays fade to 30%; discarded Raw boxes are black.',
+    'detection.preview.save': 'Save the displayed Raw/Mixed/Trial source as a normal annotation database; review data stays unchanged.',
+    'detection.preview.apply_raw': 'Copy manual box/class edits, additions and deletions to Raw. Stable ID renumbering is not copied.',
+    'detection.preview.reprocess': 'Recompute loaded ranges containing directly edited Raw frames, using each range\'s config and preceding context.',
+    'points.identity_pick': 'Select an ID in the video. Click outside the video image to clear the candidate, then click the same Captor/Victim button again to apply. Escape cancels the draft.',
+    'points.hive_pick': 'Click inside the video image to choose Hive, or elsewhere in the main window to clear it. Click Hive again to apply. Escape cancels the draft.',
+    'points.clear': 'Clear this point value. The change is recorded in History and can be undone.',
+    'display.hud.frame': 'Show the current decoded frame number and total frame count in the fixed HUD. Video export uses the same setting.',
+    'display.hud.scale': 'Show a scale bar using the current calibration. Preview accounts for display zoom; export uses output pixels.',
+    'display.hud.counts': 'Show Bee and Hornet counts for the current frame. Video export uses the same setting.',
+    'display.hud.events': 'Show Start, End and Capture on their frames, together with active Events. Video export uses the same setting.',
+    'display.hud.camera': 'Show the camera keyframe label and camera-motion displacement when enabled in Camera settings. Size controls the keyframe label; Cam uses 40% of that size.',
+    'display.hud.position': 'Position is horizontal L/C/R (Left/Center/Right), vertical T/M/B (Top/Middle/Bottom), then an integer priority, for example L, B, 2. At the same position, smaller priorities are placed closer to the top/bottom edge, or closer to the middle for M. Equal priorities follow the order of these HUD rows. Invalid input restores the last valid position when editing finishes.',
+    'display.hud.font_size': 'Font size in points for this HUD type only. Preview and exported video use the same setting. Annotation ID fonts have separate settings.',
+    'display.hud.color': 'Font color for this HUD type in preview and exported video; the Scale row also colors its scale bar.',
+    'display.hud.outline_color': 'Outline color for this HUD type in preview and exported video.',
+    'display.hud.outline_width': 'Outline thickness in pixels. Zero disables the outline.',
+    'export.crop_x': 'X coordinate of the left edge of the exported picture region, measured in output-canvas pixels before cropping. Zero is the left edge of the full canvas.',
+    'export.picture_range': 'Output-canvas region included in the exported video. The default covers the full picture, including Expanded motion canvas when enabled. Coordinates are measured before cropping. This selection belongs to the current video and is not saved in settings.ini.',
+    'export.crop_y': 'Y coordinate of the top edge of the exported picture region, measured in output-canvas pixels before cropping. Zero is the top edge of the full canvas.',
+    'export.crop_w': 'Width of the exported picture region in pixels. Odd output sizes receive one padding pixel for YUV 4:2:0 encoding.',
+    'export.crop_h': 'Height of the exported picture region in pixels. Odd output sizes receive one padding pixel for YUV 4:2:0 encoding.',
+    'export.crop_pick': 'Select the output picture region in the main video canvas. Drag to draw, drag handles to resize, or drag inside a smaller region to move. Click this button again to finish. The shaded area is excluded. Closing Export settings retains the current video\'s range and picture selection; the File page continues to preview them.',
+    'export.renderer_follows': 'Video export follows Overlay renderer > Preview backend. Qt raster uses QPainter without creating an OpenGL context; OpenGL uses the retained OpenGL renderer.',
+    'model.none': 'No model file is selected.',
+    'monitor.open': 'Show a non-activating performance monitor with separate System and Reviewer columns. Reviewer includes this GUI and its child workers. Select CPU/GPU devices or display all. Closing the monitor pauses sampling.',
+    'monitor.cpu_devices': 'Show the total, all processor packages, one package, or packages allowed by Reviewer process affinity. CPU threads may migrate; In use means eligible processors, not a fixed processor. This selector changes the System CPU column. Reviewer CPU remains normalized to total machine capacity.',
+    'monitor.gpu_devices': 'Show all GPU adapters, one adapter, or adapters used by Reviewer processes. When idle, In use falls back to the selected inference device. Adapter identities come from DXGI/WDDM on Windows; these numbers need not match CUDA device ordinals.',
+    'monitor.reviewer': 'This GUI process plus its current child workers, including inference and decoding. Other reviewer instances and unrelated applications are excluded. RAM is summed process resident memory and may count shared pages more than once. CPU is normalized to total logical CPU capacity.',
+    'monitor.cpu': 'System CPU utilization, sampled about once per second. Reviewer CPU covers the GUI and child workers and uses total machine capacity as 100%. Per-package selection only changes the System column.',
+    'monitor.memory': 'Physical memory in use / total physical memory. Values include all running applications.',
+    'monitor.commit': 'Windows committed memory / system commit limit, read through GetPerformanceInfo. This is separate from physical RAM and dedicated GPU memory. Unavailable on unsupported platforms.',
+    'monitor.gpu': 'GPU utilization is separate from VRAM. NVIDIA system values use nvidia-smi when the adapter can be identified uniquely. Windows process values use WDDM counters and the busiest engine after aggregating Reviewer PIDs. Unsupported metrics show N/A. RDP adapter aliases are filtered using native device identities.',
+    'monitor.vram': 'Dedicated GPU memory used / physical capacity for the system, and dedicated memory attributed to Reviewer processes. Shared system memory is not additional physical VRAM. Process sums can include shared allocations and need not add up to the system total.',
+    'monitor.gpu_commit': 'Windows WDDM Total Committed GPU memory. This is virtual GPU allocation, which can be backed by dedicated or shared memory; it is not physical VRAM usage or a separate fixed VRAM commit limit. Reviewer shows the sum for its PIDs. Unavailable where the OS or driver does not expose this counter.',
+    'file.missing_before_close': 'The saved result file is missing on disk:\n{path}\n\nCurrent annotations are still in memory. Save them before exiting?',
+    'model.missing': 'The selected model file does not exist: {path}',
+    'model.no_metadata': 'The model metadata worker returned no metadata. Check the worker runtime and model format.',
+    'model.timeout': 'Reading model metadata timed out. The metadata worker was stopped; select the model again to retry.',
     'file.raw_unavailable': 'The associated raw detections cannot be used. Locate the matching raw cache or a result containing it, save reviewed annotations without raw, or cancel. Annotation rows and edit history are kept when raw is omitted.\n\n{error}',
     'detection.embedded_raw': 'This result already contains upstream raw detections:\n{path}\n\nUse its embedded raw detections? Choose No to select an external file. Current annotations are kept.',
     'filter.data_field': 'Actual data column: {column}. Conditions are evaluated on each record before ID aggregation.',
@@ -1014,6 +1060,13 @@ TEXT.update({
     'scale.angle_branch': 'Choose which supplementary angle is constrained; verify the displayed arc before entering the known real angle.',
 })
 
+
+TEXT.update({
+    'boutlist.external_reload': 'Boutlist changed outside this editor. Reloaded the latest file; requested field updates will continue. Other fields are preserved.',
+    'operations.merge.swap_fields': 'Exchange the Target and Source input contents. Target must contain one ID when Merge is applied.',
+    'operations.merge.overlap': 'IDs {first} and {second} overlap on frames {frames}.\n\nYes: keep ID {first}.\nNo: keep ID {second}.\nCancel: cancel this merge.\n\nThe main timeline remains available for preview.',
+    'operations.merge.changed': 'Annotations changed while choosing overlap rows. Merge was canceled; inspect the updated annotations and try again.',
+})
 
 INTERPOLATE_HELP = {
     'frame': 'Endpoint frame in the video, inclusive. A and B can be entered in either temporal order.',

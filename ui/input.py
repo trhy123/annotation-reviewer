@@ -77,6 +77,16 @@ class InputMixin:
         return host
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if (isinstance(obj, QTableWidget) and event.type() == QEvent.Type.KeyPress
+                and event.key() == Qt.Key.Key_A and event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self.select_all_table(obj)
+            return True
+        if (isinstance(obj, QTableWidget) and event.type() == QEvent.Type.KeyPress
+                and event.key() == Qt.Key.Key_C and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                and obj in [self.frame_table, self.track_table, self.manual_frame_table, self.manual_summary_table,
+                            *self.ids_tables.values()]):
+            self.keyPressEvent(event)
+            return True
         if obj in (getattr(self, '_transport_panel', None), getattr(self, 'video_container', None)) and event.type() in {
             QEvent.Type.Resize, QEvent.Type.LayoutRequest, QEvent.Type.Show,
         }:
@@ -205,7 +215,8 @@ class InputMixin:
                 self.canvas.zoom = math.pow(2.0, float(self.native_video_zoom_value))
                 self.canvas.update()
             else:
-                self.step_frame(1 if delta < 0 else -1)
+                step = 5 if event.modifiers() & Qt.KeyboardModifier.AltModifier else 1
+                self.step_frame(step if delta < 0 else -step)
             return True
         if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.MiddleButton:
             self._native_middle_drag = True
@@ -305,6 +316,7 @@ class InputMixin:
         table.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)
         table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         table.cellClicked.connect(lambda row, col, source=table: self.ids_table_clicked(row, col, source))
+        table.itemSelectionChanged.connect(lambda source=table: self.ids_table_selection_changed(source))
         table.setStyleSheet("QTableWidget::item:selected { background: rgb(255, 230, 0); color: black; }")
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         table.horizontalHeader().setDefaultSectionSize(96)
@@ -320,6 +332,7 @@ class InputMixin:
         self.id_pick_mode = False
         self.id_pick_first = None
         self.setting_hive = False
+        self.setting_identity_point = None
         self.setting_axis_origin = False
         self.setting_camera_motion_anchor = False
         self.clear_camera_anchor_selection(refresh=False)
@@ -411,6 +424,36 @@ class InputMixin:
                     self.active_uid = uid
                     self.set_range_to_selected_all()
                     self.show_frame(self.current_frame, update_panels=True)
+
+    @browse_selection
+    def select_all_table(self, table) -> None:
+        if table not in getattr(self, 'ids_tables', {}).values():
+            table.selectAll()
+            if table is self.manual_summary_table and table.rowCount():
+                self.manual_summary_clicked(max(0, table.currentRow()), 0)
+            return
+        ids = set()
+        self._table_updating = True
+        try:
+            for source in self.ids_tables.values():
+                source.selectAll()
+                ids.update(safe_int(source.item(i, 0).data(Qt.ItemDataRole.UserRole), None)
+                           for i in range(source.rowCount()))
+        finally:
+            self._table_updating = False
+        ids.discard(None)
+        self.release_id_input_user_ownership()
+        self.selected_track_ids = ids
+        self.selected_manual_keys = set()
+        self.selected_manual_whole_track_names = set()
+        self.active_track_id = next(iter(sorted(ids)), None)
+        self.active_uid = None
+        self.selected_uids = self.selected_uids_for_frame(self.current_frame)
+        self.sync_range_after_id_selection()
+        self.set_range_to_selected_all()
+        self.show_frame(self.current_frame, update_panels=False)
+        self.update_selected_info()
+        self.update_slider_marks()
 
     @browse_selection
     def select_all_current_frame(self) -> None:
@@ -509,15 +552,18 @@ class InputMixin:
             self.select_all_current_frame()
             return
         if key == Qt.Key.Key_Space:
-            self.toggle_play()
+            if ctrl.buffer is not None or self.command_mode_tabs.currentWidget() is ctrl.panel:
+                ctrl.start_auto(from_keyboard=True)
+            else:
+                self.toggle_play()
             return
-        if key in {Qt.Key.Key_Left, Qt.Key.Key_D}:
+        if key == Qt.Key.Key_Left or (key == Qt.Key.Key_D and not mods & Qt.KeyboardModifier.ControlModifier):
             if mods & Qt.KeyboardModifier.ControlModifier:
                 self.move_selection("left")
             else:
                 self.step_frame(-1 if not (mods & Qt.KeyboardModifier.ShiftModifier) else -int(round(self.session.fps)))
             return
-        if key in {Qt.Key.Key_Right, Qt.Key.Key_F}:
+        if key == Qt.Key.Key_Right or (key == Qt.Key.Key_F and not mods & Qt.KeyboardModifier.ControlModifier):
             if mods & Qt.KeyboardModifier.ControlModifier:
                 self.move_selection("right")
             else:
@@ -532,12 +578,13 @@ class InputMixin:
         if key == Qt.Key.Key_Delete and (self.active_track_id is not None or self.id_edit.text().strip()):
             self.command_delete()
             return
-        if key == Qt.Key.Key_H and self.active_track_id is not None:
-            self.class_combo.setCurrentText("hornet")
-            self.command_class()
-            return
-        if key == Qt.Key.Key_B and self.active_track_id is not None:
-            self.class_combo.setCurrentText("bee")
+        if key == Qt.Key.Key_C and not mods and (self.active_track_id is not None or self.id_edit.text().strip()):
+            choices = [self.class_combo.itemText(index) for index in range(self.class_combo.count())
+                       if self.class_combo.itemText(index).strip().lower() != 'multiple']
+            if not choices:
+                return
+            current = self.class_combo.currentText()
+            self.class_combo.setCurrentText(choices[(choices.index(current)+1) % len(choices)] if current in choices else choices[0])
             self.command_class()
             return
         if key == Qt.Key.Key_M and self.active_track_id is not None and self.id_edit_page_active():

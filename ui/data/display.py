@@ -28,6 +28,7 @@ from core.reviewer_core import safe_int
 from rendering.reviewer_render import set_gpu_layer_tensor_cache_limit
 from rendering.reviewer_render import set_trail_alpha_bucket_step
 from rendering.reviewer_render import track_color
+from rendering.hud_renderer import HUD_TYPES, HUD_DEFAULTS, parse_hud_position
 from core.session_recovery import DEFAULT_LAYER_CACHE_DIR
 from core.session_recovery import DEFAULT_RECOVERY_DIR
 from typing import Any
@@ -44,7 +45,7 @@ from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit, con
 
 
 DISPLAY_SETTINGS_GROUPS = ['Box', 'Axis', 'Metric grid', 'Trail before', 'Trail after',
-                           'Trajectory picking', 'Decoder', 'Camera canvas', 'Overlay renderer',
+                           'Trajectory picking', 'HUD', 'Decoder', 'Camera canvas', 'Overlay renderer',
                            'Playback', 'Boutlist fields', 'Others']
 
 
@@ -54,6 +55,7 @@ def display_settings_group(key):
     if key.startswith('display/trail_before_'): return 'Trail before'
     if key.startswith('display/trail_after_'): return 'Trail after'
     if key.startswith('display/pick_'): return 'Trajectory picking'
+    if key.startswith('display/hud_'): return 'HUD'
     if key.startswith('display/axis_'): return 'Axis'
     if key.startswith('display/metric_grid_'): return 'Metric grid'
     if key.startswith('camera/') or key == 'display/camera_expanded_canvas': return 'Camera canvas'
@@ -292,6 +294,49 @@ class DataDisplayMixin:
         for field in (self.pick_before_edit, self.pick_after_edit):
             self.pick_all_check.toggled.connect(lambda value, field=field: field.setEnabled(not value))
             field.setEnabled(not self.pick_all_check.isChecked())
+        self.hud_group = QGroupBox("HUD")
+        hud = QGridLayout(self.hud_group)
+        hud.setContentsMargins(6, 5, 6, 5)
+        hud.setHorizontalSpacing(5)
+        hud.setVerticalSpacing(4)
+        self.hud_checks, self.hud_controls = {}, {}
+        self.hud_positions, self.hud_colors, self.hud_outline_colors = {}, {}, {}
+        for index, name in enumerate(HUD_TYPES):
+            check = QCheckBox(name.title())
+            check.setChecked(True)
+            check.toggled.connect(self.refresh_display)
+            set_help(check, help_message('display.hud.'+name)+'\n\n'+help_message('display.hud.position'))
+            self.hud_checks[name] = check
+            position = QLineEdit(HUD_DEFAULTS[name]['position'])
+            position.setMinimumWidth(60)
+            position.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            self.hud_positions[name] = position.text()
+            position.textChanged.connect(lambda _text, name=name: self.hud_position_changed(name))
+            position.editingFinished.connect(lambda name=name: self.hud_position_changed(name, finish=True))
+            font_size = dspin(HUD_DEFAULTS[name]['font_size'], 1, 150)
+            outline_width = dspin(2, 0, 20)
+            for field in (font_size, outline_width):
+                field.setAutoMinimumWidth(False)
+                field.setPreferredWidth(45)
+            color_btn, outline_color_btn = QPushButton('Font'), QPushButton('Outline')
+            color_btn.clicked.connect(lambda _checked=False, name=name: self.pick_hud_color(name))
+            outline_color_btn.clicked.connect(lambda _checked=False, name=name: self.pick_hud_color(name, outline=True))
+            for button, key in ((color_btn, 'color'), (outline_color_btn, 'outline_color')):
+                button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+                set_help(button, help_message('display.hud.'+key))
+            size_label, outline_label = QLabel('Size:'), QLabel('Outline:')
+            set_help(size_label, help_message('display.hud.font_size'))
+            set_help(outline_label, help_message('display.hud.outline_width'))
+            self.hud_controls[name] = dict(position=position, font=font_size, outline=outline_width,
+                                           color_btn=color_btn, outline_color_btn=outline_color_btn)
+            self.hud_colors[name], self.hud_outline_colors[name] = QColor(255, 255, 255), QColor(0, 0, 0)
+            for column, widget in enumerate((check, position, color_btn, size_label, font_size,
+                                             outline_color_btn, outline_label, outline_width)):
+                hud.addWidget(widget, index, column)
+        hud.setColumnStretch(1, 1)
+        hud.setColumnStretch(4, 1)
+        hud.setColumnStretch(7, 1)
+        outer.addWidget(self.hud_group)
         decoder_group = QGroupBox("Decoder")
         decoder = QGridLayout(decoder_group)
         decoder.setContentsMargins(6, 5, 6, 5)
@@ -428,22 +473,9 @@ class DataDisplayMixin:
             self.overlay_preview_backend_changed
         )
         self.overlay_export_backend_combo = QComboBox()
-        self.overlay_export_backend_combo.addItems(["Auto", "OpenGL", "CPU"])
-        export_backend = str(
-            self.settings.value("display/overlay_export_backend", "Auto")
-        ).strip()
-        if export_backend.lower() not in {"auto", "opengl", "cpu"}:
-            export_backend = "Auto"
-        self.overlay_export_backend_combo.setCurrentText(
-            {
-                "auto": "Auto",
-                "opengl": "OpenGL",
-                "cpu": "CPU",
-            }[export_backend.lower()]
-        )
-        self.overlay_export_backend_combo.currentTextChanged.connect(
-            lambda _value: self.sync_display_control_states()
-        )
+        self.overlay_export_backend_combo.addItems(['Auto', 'OpenGL', 'Qt raster'])
+        self.overlay_export_backend_combo.setEnabled(False)
+        set_help(self.overlay_export_backend_combo, help_message('export.renderer_follows'))
         self.overlay_packet_workers_spin = SimpleIntEdit()
         self.overlay_packet_workers_spin.setRange(0, max(1, os.cpu_count() or 1))
         self.overlay_packet_workers_spin.setValue(
@@ -1230,6 +1262,7 @@ class DataDisplayMixin:
                 (self.trail_shader_check, "display/trail_shader", True),
                 (self.recovery_enabled_check, "recovery/enabled", True),
             ]
+            bool_items += [(widget, 'display/hud_'+name, True) for name, widget in self.hud_checks.items()]
             for widget, key, default in bool_items:
                 self.set_widget_value_quietly(widget, self.setting_bool(key, default))
 
@@ -1286,6 +1319,9 @@ class DataDisplayMixin:
                 (self.overlay_packet_prefetch_frames_spin, "display/overlay_packet_prefetch_frames", 12),
                 (self.overlay_packet_cache_mib_spin, "display/overlay_packet_cache_mib", 256),
             ]
+            for name, controls in self.hud_controls.items():
+                numeric_items += [(controls['font'], 'display/hud_'+name+'_font_size', HUD_DEFAULTS[name]['font_size']),
+                                  (controls['outline'], 'display/hud_'+name+'_outline_width', 2)]
             for widget, key, default in numeric_items:
                 self.set_widget_value_quietly(widget, safe_float(s.value(key, str(default)), float(default)))
             worker_settings = load_overlay_worker_settings(s)
@@ -1324,7 +1360,6 @@ class DataDisplayMixin:
                 (self.render_mode_combo, "playback/render_mode", "cpu_frames"),
                 (self.overlay_render_mode_combo, "display/overlay_render_mode", "cpu"),
                 (self.overlay_preview_backend_combo, "display/overlay_preview_backend", "OpenGL"),
-                (self.overlay_export_backend_combo, "display/overlay_export_backend", "Auto"),
                 (self.metric_grid_style_combo, "display/metric_grid_style", "solid"),
             ]
             for widget, key, default in combo_items:
@@ -1361,6 +1396,19 @@ class DataDisplayMixin:
                 widget.setEnabled(self.gpu_overlay_check.isChecked())
             self.apply_gpu_runtime_settings()
 
+            for name, controls in self.hud_controls.items():
+                position = str(s.value('display/hud_'+name+'_position', HUD_DEFAULTS[name]['position']))
+                try:
+                    horizontal, vertical, priority = parse_hud_position(position)
+                    position = f'{horizontal}, {vertical}, {priority}'
+                except ValueError:
+                    position = HUD_DEFAULTS[name]['position']
+                self.hud_positions[name] = position
+                self.set_widget_value_quietly(controls['position'], position)
+                self.hud_colors[name] = self.setting_color('display/hud_'+name+'_color', QColor(255, 255, 255))
+                self.hud_outline_colors[name] = self.setting_color('display/hud_'+name+'_outline_color', QColor(0, 0, 0))
+                self.update_color_button(controls['color_btn'], self.hud_colors[name])
+                self.update_color_button(controls['outline_color_btn'], self.hud_outline_colors[name])
             self.point_fill_color = self.setting_color("display/point_fill_color", QColor(255, 255, 0))
             self.id_outline_color = self.setting_color("display/id_outline_color", QColor(0, 0, 0))
             self.axis_color = self.setting_color("display/axis_color", QColor(255, 255, 255))
@@ -1397,6 +1445,25 @@ class DataDisplayMixin:
         finally:
             self._loading_display_settings = False
         self.sync_display_control_states()
+
+    def hud_settings(self) -> dict:
+        return {name: dict(enabled=self.hud_checks[name].isChecked(), position=self.hud_positions[name],
+                           font_size=controls['font'].value(), outline_width=controls['outline'].value(),
+                           color=self.color_tuple(self.hud_colors[name]), outline_color=self.color_tuple(self.hud_outline_colors[name]))
+                for name, controls in self.hud_controls.items()}
+
+    def hud_position_changed(self, name, *, finish=False):
+        field = self.hud_controls[name]['position']
+        try:
+            horizontal, vertical, priority = parse_hud_position(field.text())
+        except ValueError:
+            if finish:
+                self.set_widget_value_quietly(field, self.hud_positions[name])
+            return
+        self.hud_positions[name] = f'{horizontal}, {vertical}, {priority}'
+        if finish:
+            self.set_widget_value_quietly(field, self.hud_positions[name])
+        self.refresh_display()
 
     def display_settings_values(self) -> dict:
         values = {
@@ -1517,7 +1584,6 @@ class DataDisplayMixin:
             "display/overlay_export_decode_queue": int(self.overlay_export_decode_queue_spin.value()),
             "display/overlay_prefetch_frames": int(self.overlay_prefetch_frames_spin.value()),
             "display/overlay_preview_backend": self.preview_overlay_backend(),
-            "display/overlay_export_backend": self.overlay_export_backend_combo.currentText(),
             "display/overlay_packet_workers": int(self.overlay_packet_workers_spin.value()),
             "display/overlay_packet_prefetch_frames": int(self.overlay_packet_prefetch_frames_spin.value()),
             "display/overlay_packet_cache_mib": int(self.overlay_packet_cache_mib_spin.value()),
@@ -1551,6 +1617,15 @@ class DataDisplayMixin:
             'display/pick_before_frames': self.pick_before_edit.value(),
             'display/pick_after_frames': self.pick_after_edit.value(),
         })
+        values.update({'display/hud_'+name: int(check.isChecked()) for name, check in self.hud_checks.items()})
+        for name, controls in self.hud_controls.items():
+            values.update({
+                'display/hud_'+name+'_font_size': float(controls['font'].value()),
+                'display/hud_'+name+'_outline_width': float(controls['outline'].value()),
+                'display/hud_'+name+'_position': self.hud_positions[name],
+                'display/hud_'+name+'_color': self.color_setting(self.hud_colors[name]),
+                'display/hud_'+name+'_outline_color': self.color_setting(self.hud_outline_colors[name]),
+            })
         values.update({'boutlist_fields/'+key: edit.text().strip() for key, edit in self.boutlist_field_edits.items()})
         return values
 
@@ -1597,9 +1672,14 @@ class DataDisplayMixin:
                 QMessageBox.warning(self, 'Invalid boutlist fields', str(exc))
                 return
         for key, value in values.items():
+            if key.startswith('boutlist_fields/') and value == self._saved_display_values.get(key):
+                continue
             self.settings.setValue(key, value)
         if scope in ('All', 'Camera canvas'):
             self.settings.remove('camera/active_anchor')
+        if scope in ('All', 'HUD'):
+            for key in ('hud_font_size', 'hud_outline_width', 'hud_color', 'hud_outline_color'):
+                self.settings.remove('display/'+key)
         if scope in ('All', 'Others'):
             self.save_registered_table_column_widths()
         self.settings.sync()
@@ -1745,13 +1825,9 @@ class DataDisplayMixin:
         if not hasattr(self, "ids_check"):
             return
         preview_legacy = self.preview_overlay_backend() == "cpu"
-        export_backend = (
-            self.overlay_export_backend_combo.currentText().strip().lower()
-            if hasattr(self, "overlay_export_backend_combo")
-            else "auto"
-        )
-        legacy_export = export_backend in {"cuda", "cpu"}
-        legacy_controls_enabled = preview_legacy or legacy_export
+        self.set_widget_value_quietly(self.overlay_export_backend_combo,
+            {'cpu': 'Qt raster', 'opengl': 'OpenGL'}.get(self.preview_overlay_backend(), 'Auto'))
+        legacy_controls_enabled = preview_legacy
         overlay_gpu_enabled = bool(
             legacy_controls_enabled
             and hasattr(self, "gpu_overlay_check")
@@ -1905,6 +1981,7 @@ class DataDisplayMixin:
         )
         loading = bool(getattr(self, "_loading_display_settings", False))
         if expanded:
+            self._expanded_previous_renderer = None
             if current_mode != "cpu_frames" and not loading:
                 answer = QMessageBox.question(
                     self,
@@ -1920,6 +1997,7 @@ class DataDisplayMixin:
                     self.camera_canvas_expand_check.blockSignals(False)
                     self.sync_display_control_states()
                     return
+                self._expanded_previous_renderer = current_mode
             self.stop_mpv_gl_player()
             self.stop_native_player()
             if hasattr(self, "render_mode_combo"):
@@ -1930,7 +2008,9 @@ class DataDisplayMixin:
             self.show_canvas_surface()
         else:
             switch_to_mpv = False
-            if current_mode == "cpu_frames" and not loading and self.session.video_path is not None:
+            if (current_mode == "cpu_frames" and not loading and self.session.video_path is not None
+                    and getattr(self, '_expanded_previous_renderer', None) is not None
+                    and not self.reverse_play_check.isChecked()):
                 answer = QMessageBox.question(
                     self,
                     "Keep cpu_frames renderer?",
@@ -1940,6 +2020,9 @@ class DataDisplayMixin:
                     QMessageBox.StandardButton.Yes,
                 )
                 switch_to_mpv = answer == QMessageBox.StandardButton.No
+                if not switch_to_mpv:
+                    self._reverse_previous_renderer = None
+            self._expanded_previous_renderer = None
             if switch_to_mpv and hasattr(self, "render_mode_combo"):
                 self.render_mode_combo.blockSignals(True)
                 self.render_mode_combo.setCurrentText("mpv_gl")
@@ -1970,6 +2053,10 @@ class DataDisplayMixin:
 
     def update_color_button(self, button: QPushButton, color: QColor) -> None:
         style = f"background-color: rgb({color.red()}, {color.green()}, {color.blue()});"
+        if any(button is controls[key] for controls in getattr(self, 'hud_controls', {}).values()
+               for key in ('color_btn', 'outline_color_btn')):
+            style += 'color: white;' if color.lightness() < 128 else 'color: black;'
+            style += 'padding: 2px 4px;'
         if button.styleSheet() != style:
             button.setStyleSheet(style)
 
@@ -2001,6 +2088,14 @@ class DataDisplayMixin:
             self.point_fill_use_id_check.setChecked(False)
             self.update_color_button(self.point_fill_color_btn, self.point_fill_color)
         self.refresh_display()
+
+    def pick_hud_color(self, name, *, outline=False):
+        colors = self.hud_outline_colors if outline else self.hud_colors
+        color = QColorDialog.getColor(colors[name], self, 'Pick '+name+(' outline' if outline else ' font')+' color')
+        if color.isValid():
+            colors[name] = QColor(color)
+            self.update_color_button(self.hud_controls[name]['outline_color_btn' if outline else 'color_btn'], color)
+            self.refresh_display()
 
     def pick_trail_color(self, which: str, *, end: bool = False) -> None:
         attr = f"{which}_{'end' if end else 'start'}_color"
@@ -2171,6 +2266,9 @@ class DataDisplayMixin:
         self.refresh_display()
 
     def all_track_ids(self) -> set[int]:
+        lab = getattr(getattr(self,'detection_ui',None),'lab',None)
+        if lab is not None and lab.active() and not getattr(self,'_preview_native_edit',False):
+            return {int(r['track']) for r in lab.source.summaries()}
         revision = self.session.navigation_revision
         if getattr(self, "_all_track_ids_revision", None) == revision:
             return set(self._all_track_ids_cache)

@@ -397,6 +397,8 @@ class SessionRecoveryStore:
     def delete_snapshot(self, path: Path) -> None:
         """Delete one selected recovery snapshot without closing a dialog."""
         target = self._resolve_load_target(Path(path))
+        if not self._is_snapshot_file(target):
+            raise ValueError("Only recovery snapshot files can be deleted here.")
         if not target.exists():
             self.restore_snapshot_path = self._newest_stale_snapshot()
             return
@@ -409,8 +411,24 @@ class SessionRecoveryStore:
         if legacy_snapshot.exists():
             remaining.append(legacy_snapshot)
         if not remaining:
-            shutil.rmtree(parent, ignore_errors=True)
+            self._remove_session_directory(parent)
         self.restore_snapshot_path = self._newest_stale_snapshot()
+
+    @staticmethod
+    def _is_snapshot_file(path: Path) -> bool:
+        return path.suffix.lower() in {".pkl", ".pickle"} or path.name.lower().endswith(".manifest.json")
+
+    def _remove_session_directory(self, directory: Path) -> None:
+        # Manual snapshots may be beside videos/results. Never remove their
+        # parent, or unexpected files placed inside a managed session.
+        if directory.resolve().parent != self.sessions_directory.resolve():
+            return
+        for item in directory.rglob("*"):
+            if item.is_symlink() or (item.is_file() and not (
+                self._is_snapshot_file(item) or item.name == "running.lock" or item.suffix == ".tmp"
+            )):
+                return
+        shutil.rmtree(directory, ignore_errors=True)
 
     def discard_selected_session(self, path: Path | None = None) -> None:
         """Discard only the recovered session that owns ``path``.
@@ -423,13 +441,13 @@ class SessionRecoveryStore:
         target = self._resolve_load_target(
             Path(path) if path is not None else self.restore_snapshot_path
         ) if (path is not None or self.restore_snapshot_path is not None) else None
-        if target is None:
+        if target is None or not self._is_snapshot_file(target):
             return
         try:
             session_dir = target.parent.resolve()
             sessions_root = self.sessions_directory.resolve()
             if session_dir.parent == sessions_root and session_dir != self.session_directory.resolve():
-                shutil.rmtree(session_dir, ignore_errors=True)
+                self._remove_session_directory(session_dir)
             else:
                 # A manual/legacy path outside ``sessions/<session-id>`` must
                 # never cause broad directory removal. Delete only that file.
@@ -471,7 +489,7 @@ class SessionRecoveryStore:
             # The executor is already shut down during normal application exit.
             pass
         if self._started:
-            shutil.rmtree(self.session_directory, ignore_errors=True)
+            self._remove_session_directory(self.session_directory)
         self._started = False
 
     def complete_clean_shutdown(self) -> None:
@@ -500,7 +518,7 @@ class SessionRecoveryStore:
             if snapshots:
                 candidates.extend(snapshots)
             else:
-                shutil.rmtree(session_dir, ignore_errors=True)
+                self._remove_session_directory(session_dir)
         return sorted(
             set(candidates),
             key=lambda path: path.stat().st_mtime if path.exists() else 0.0,

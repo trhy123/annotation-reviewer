@@ -65,6 +65,8 @@ UI 页面通过普通 mixin 方法使用同一个 MainWindow 状态，不是彼�
 
 Tracking 的四个子页为 Track Motion、Templates、Weights、Advanced。空间不够时使用可滚动区域而不扩大主操作区。`tracking/tracking_candidates.py` 为普通及姿态模板共用候选生成和颜色描述，`tracking_engine.py` 区分位置接受与可选的模板更新门槛。候选／颜色设置改变后需使旧请求与权重标定证据失效，不能继续使用旧特征下的标定结果。
 
+Detection 的 Monitor 入口在 Control/Inference 标签栏右侧。`ui/performance_monitor.py` 只负责非激活窗口与显示，`workers/performance_monitor.py` 在独立 QThread 采样 psutil、Windows GetPerformanceInfo 和有超时限制的 nvidia-smi；workers/windows_telemetry.py 用 DXGI 标识适配器，并经 PDH/WDDM 提供 GPU 分配与所属进程指标。硬件名称和数量运行时枚举；同型号多卡不能靠名称猜测映射。System/Reviewer 两列分开，Reviewer 只统计主进程与当前子进程；CPU 选择按系统拓扑和进程亲和性，GPU 支持全体、单卡和实际使用设备。关闭窗口暂停采样，Controller.close 终止线程；不得在 GUI 定时器内同步查询 GPU，不可把不支持的指标显示为零。模型元数据 QProcess 与正式 Detection 分开，按归一化 Path 校验选择、限制读取时长，且仅元数据进程禁用 CUDA。
+
 ## 4. 依赖与线程边界
 
 ### 4.1 依赖方向
@@ -121,6 +123,8 @@ Operation Stash 按视频在内存中保存草稿，不持久化、不入编辑 
 
 `info_points`、`info_events`、`scale_calibration`、Camera 数据、手工绑定数据和位置来源是文件契约，不是 Python 模块名称。事件使用统一起止帧结构；点事件 start=end。
 
+`set_window` 允许只提供 start_frame 或 end_frame；缺失表示保留原值，显式 None 表示清空。增量执行、完整回放、确认预览和 Boutlist 字段映射必须保持同一含义。点字段清空时，Boutlist 同步必须包含空值，不能因过滤 None 而跳过用户明确的清空。
+
 完整 Scale JSON 写入结果数据库 metadata；Boutlist 可按映射保存简短尺度摘要和完整 JSON，两者独立启用，只更新用户确认的当前行。`core/boutlist_fields.py` 负责规范字段到实际列名的映射；读取和写入必须使用同一映射，空映射停用，重复目标列拒绝。
 
 ### 5.5 Boutlist 编辑
@@ -141,6 +145,8 @@ BoutSelect 显示 `BoutlistEditor` 读取的原始列名、顺序和单元格文
 
 `annotation_writer()` 对新文件及经验证无数据的失败空壳先在同目录暂存，提交并 checkpoint 后发布；已有正常库保持增量事务写入。发布不得覆盖保存过程中由其他实例新建的文件。`resolve_raw_source()` 优先使用项目内嵌 raw，再按记录路径及源标注同目录的同名文件查找，并核验来源身份。`OperationsFileMixin.prepare_save_raw_source()` 在 GUI 线程提供指定来源／不带 raw 保存／取消，决定只进入冻结快照，成功后再更新当前会话；Worker 不弹窗。没有 raw 的标注工程合法，明确舍弃状态使用 metadata.raw_storage=omitted，raw 表与引用清理属于同一保存事务，不能在 GUI 预检查时直接删库内数据。缺少列元数据的未提交空库应明确报错，不能生成空 SELECT 或当作有效空标注载入。
 
+新目标发布不得创建或清理结果名的零字节占位：Windows 使用拒绝覆盖的 rename，POSIX 使用同目录排他 hard link，清理仅限本次 .ar-save 临时文件。正常关闭由 `finalize_result()` 尝试 checkpoint/DELETE 日志模式，忙或不可写时跳过；绝不手工 unlink 结果或活跃 WAL/SHM。关闭窗口前若已保存项目缺失，须保留内存数据并进入保存确认，不能因为 dirty 原先为 false 而直接退出。SessionRecoveryStore 删除入口只接受快照文件；目录清理仅限 sessions 的直接会话子目录，且遇到 SQLite 等非恢复文件必须保留，不得递归删除外部手动快照的父目录。
+
 `core/annotation_store.py` 定义带 application_id 与 schema version 的结果库；不要仅凭 `.sqlite` 后缀把结果库当作 raw 缓存。`AnnotationSession.load_csv()` 保留内部入口名称，按格式读取旧 CSV 或 reviewed_detections 到同一 DataFrame。该名称及 session.csv_path 不作为磁盘格式判断依据；恢复 pickle 和编辑算法沿用原契约。
 
 每视频一个结果库，内含 frames/raw_detections、raw_metadata、reviewed_detections、raw_sources、metadata、events、history、history_commands、manual_edits 和 save_transactions。raw_sources 只记录来源，不承担外部依赖。metadata 的 raw_storage=embedded 时，载入器将 raw_cache 解析为当前库路径，不能持久化对自身文件名的依赖。稳定 `_review_uid` 必须持久化，不能在每次载入时重建。首行 compact JSON 在磁盘提升到 metadata，载入时重构同名内存列以复用现有控件与算法；空工作表也必须保存元数据。
@@ -149,7 +155,7 @@ ResultStore 使用单写者 WAL/FULL 事务。普通 Save 通过 Session 的 UID
 
 首次导入、另存新文件、Undo/Redo 重建、Camera 全表变化和未跟踪的外部物化修改使用完整比较回退。未变化的命令归档不重复复制或编码；变化的 History payload 仍可能较大，不能宣称整个保存过程严格只与脏行数有关。重开后的 history_commands 保持只读。现有内容寻址 pickle 恢复机制保留，恢复后首次保存使用完整比较。
 
-Save/Ctrl+S 写回当前 SQLite；CSV 输入首次保存需要选择 SQLite。Save as/Ctrl+Shift+S 默认名带日期时间，可选择新 SQLite 或 Legacy CSV；Save 默认名不追加时间。CSV 仅作兼容导出，不切换当前工作库、不清除脏状态、不回写 boutlist detection_file。CSV 输出公开字段、首行 compact JSON、metadata.json 与只读 edit_log，不带 raw/命令归档/行审计。区间导出设置只在 Save as 生效，不能覆盖当前完整库或其他已有项目文件。source_annotation_path 保留每行来源，旧库首次保存允许全量升级该字段。人工新增/插值行不继承模板 raw 行引用；绑定对齐改变结果帧时用 raw_frame 保留原始观测帧。不同 raw_source_id 的项目不允许追加，防止外来 raw ordinal 误指当前 raw；没有可验证 raw 身份的旧 CSV 追加保留 legacy_raw_det_index/legacy_raw_frame 诊断，但不建立当前 raw 行关联。额外列名不能仅大小写不同，保存会明确拒绝并保持原库。
+Save/Ctrl+S 写回当前 SQLite；CSV 输入首次保存需要选择 SQLite。Save as/Ctrl+Shift+S 默认名带日期时间，可选择新 SQLite 或 Legacy CSV；Save 默认名不追加时间。CSV 仅作兼容导出，不切换当前工作库、不清除脏状态、不回写 boutlist detection_file。CSV 输出公开字段、首行 compact JSON、metadata.json 与只读 edit_log，不带 raw/命令归档/行审计。范围设置同时作用于 Save 和 Save as：Save 按范围同步当前最终工作表，Save as 输出独立片段并禁止覆盖当前库。片段内帧号保持不变，raw 与历史保留来源覆盖。export_frame_range 记录已保存范围，后续取消范围设置须完整物化，不能沿用裁剪前的增量基线。source_annotation_path 保留每行来源，旧库首次保存允许全量升级该字段。人工新增/插值行不继承模板 raw 行引用；绑定对齐改变结果帧时用 raw_frame 保留原始观测帧。不同 raw_source_id 的项目不允许追加，防止外来 raw ordinal 误指当前 raw；没有可验证 raw 身份的旧 CSV 追加保留 legacy_raw_det_index/legacy_raw_frame 诊断，但不建立当前 raw 行关联。额外列名不能仅大小写不同，保存会明确拒绝并保持原库。
 
 DetectionWorker 与批量入口使用同一个数据库连接写 raw 与 reviewed；raw_metadata 的 state 描述推理缓存，metadata 的 state 描述处理结果。先提交 raw 批次，再提交引用该批次的工作行；允许中断时 raw 比 reviewed 超前，不允许 reviewed 引用未提交 raw。Raw only 使用同样的工程格式，has_reviewed=false 时走只读 raw 预览；正常打开 reviewed 不可切换为 raw 预览。暂停/中断先提交 pending rows 再发布事件，最终清理以一个结果事务替换被修正行。raw_det_index 与 frame 对应 raw 中的 det_index；插值/人工新增不伪造 raw 来源索引。GUI 通过 prepare_save 冻结所需行，AnnotationSaveWorker 在后台线程写出，维持当前 snapshotReady 协议。命令参数含 DataFrame、数组、整数键和元组时使用 JSON 类型编码，禁止将 pickle 作为 SQLite 的载入协议。history_commands 归档参数及撤销状态，不重新注入当前撤销栈。另存新文件通过 SQLite backup 继承 raw 和审计记录后同步工作表；旧独立 raw 导入只复制一次，事务失败不得留下半份 raw。CSV 保留为兼容输入/导出，Boutlist 和外部人工轨迹格式不在结果格式迁移范围。检测启动配置及控制文件位于系统临时目录，结果配置存储于库内 metadata。
 
@@ -220,7 +226,9 @@ Raw 缓存是已完成上游筛选的观测，不是原始网络张量。Conf fl
 
 ## 10. Overlay 与性能
 
-`rendering/overlay_data_store.py`、`overlay_scheduler.py`、`trail_overlay_store.py` 管理绘制数据与缓存；Qt raster、保留式 OpenGL 和可选 trail shader 是不同路径。导出有独立组合/编码任务。
+`rendering/overlay_data_store.py`、`overlay_scheduler.py`、`trail_overlay_store.py` 管理绘制数据与缓存；Qt raster、保留式 OpenGL 和可选 trail shader 是不同路径。导出有独立组合/编码任务。GUI 导出始终跟随全局 Overlay renderer；rendering/qt_export_renderer.py 消费同一 FrameOverlayPacket，使用 QPainter 且不创建 OpenGL 上下文；rendering/hud_renderer.py 共享预览与导出的 HUD 外观，rendering/export_annotations.py 处理最终裁切与 HUD。ui/export_crop.py 管理独立画面选区，ui/file_dialogs.py 的 ExportSettingsDialog 为非模态确认窗口。视频范围与裁切只存于 MainWindow.export_selection，不持久化到 INI。
+
+HUD 各类型的默认字号和位置集中在 rendering/hud_renderer.py::HUD_DEFAULTS，hud_layout 按水平／垂直锚点和优先级排布有内容的项目。UI 为每类提供独立颜色、字号、描边和位置，使用 display/hud_<type>_<field> 设置，主开关仍为 display/hud_<type>；不得恢复成全局统一字号。Export settings 的关闭和 Cancel 保留当前视频的范围输入与 File 页预览，仅切换视频时重置。
 
 shader 以图片年龄计算渐变样式；不适用时说明回退，不偷偷改变轨迹。少量 Tracking 交互框仍由 Qt 绘制。避免逐帧扫描全部累积缓冲、重建全量 DataFrame 或无界缓存。
 

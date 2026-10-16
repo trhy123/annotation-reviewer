@@ -39,7 +39,7 @@ class IncrementalSaveUiTests(unittest.TestCase):
         self.assertEqual(loaded.loc[loaded._review_uid.eq(uid), 'x'].iloc[0], 70)
         self.assertEqual(meta['info_points']['review_notes'], 'saved')
 
-    def test_current_save_skips_chooser_and_segment_setting(self):
+    def test_current_save_skips_chooser_even_with_segment_setting(self):
         from ui.operations.file import OperationsFileMixin
         fake = self.dialog_fake()
         with patch('ui.operations.file.QFileDialog.getSaveFileName') as choose:
@@ -62,7 +62,7 @@ class IncrementalSaveUiTests(unittest.TestCase):
     def dialog_fake(self):
         fake = SimpleNamespace(session=self.session, csv_save_thread=None,
             defer_until_picture_index=lambda name: False, finish_tracking=lambda: True,
-            show_review_verification_dialog=lambda: True,
+            show_review_verification_dialog=lambda: True, save_target_only=True,
             settings=SimpleNamespace(value=lambda key, default=None: 'true' if key == 'save_csv/target_only' else default),
             clean_detection_save_stem=lambda: 'result')
         fake.prepare_save_raw_source = lambda path: {}

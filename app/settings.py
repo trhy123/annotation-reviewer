@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,6 +11,46 @@ from PySide6.QtCore import QSettings
 
 
 _MEDIA_RUNTIME_DLL_HANDLES: list[object] = []
+
+
+def read_postprocess_settings(settings: QSettings) -> dict[str, Any] | None:
+    """Also accept a last legacy write from an older, still-running GUI."""
+    legacy = settings.value('detection/postprocess_config', '')
+    if legacy:
+        return json.loads(str(legacy))
+    prefix = 'detection/postprocess/'
+    keys = [key for key in settings.allKeys() if key.startswith(prefix)]
+    if not keys:
+        return None
+    result = {}
+    for key in keys:
+        parts = key[len(prefix):].split('/')
+        target = result
+        for part in parts[:-1]:
+            target = target.setdefault(part, {})
+            if not isinstance(target, dict):
+                raise ValueError('Conflicting postprocess setting: '+key)
+        target[parts[-1]] = json.loads(str(settings.value(key)))
+    return result
+
+
+def write_postprocess_settings(settings: QSettings, config: dict[str, Any]) -> None:
+    settings.remove('detection/postprocess')
+    def write(prefix, value):
+        if isinstance(value, dict) and value:
+            for key, item in value.items():
+                write(prefix+'/'+key, item)
+        else:
+            settings.setValue(prefix, json.dumps(value, ensure_ascii=False, separators=(',', ':')))
+    write('detection/postprocess', config)
+    settings.remove('detection/postprocess_config')
+
+
+def remove_transient_settings(settings: QSettings) -> None:
+    for key in ('detection/lab/interval_cache', 'detection/lab/start', 'detection/lab/end',
+                'export/range_text', 'export/range_start_end', 'save_csv/target_only',
+                'detection/raw_cache', 'camera/active_anchor'):
+        settings.remove(key)
 
 
 def configure_media_runtime_dll_search() -> None:

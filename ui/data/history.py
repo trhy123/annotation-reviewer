@@ -315,6 +315,20 @@ class DataHistoryMixin:
         return entries
 
     def update_history_table(self) -> None:
+        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        if lab is not None and lab.active():
+            entries = lab.source.edits.undo_stack
+            self.history_table.setRowCount(len(entries))
+            for i,(token,before,after,label) in enumerate(entries):
+                ids = sorted({int(r['track_id']) for rows in after.values() for r in rows})
+                values = [str(i+1),'',label,','.join(map(str,ids)),
+                          ranges_to_text(contiguous_ranges(sorted(after))),
+                          'Raw cache' if token is None else 'Postprocess result only']
+                for j,value in enumerate(values):
+                    self.history_table.setItem(i,j,QTableWidgetItem(value))
+            self.history_undo_btn.setEnabled(bool(entries))
+            self.history_redo_btn.setEnabled(bool(lab.source.edits.redo_stack))
+            return
         if not hasattr(self, "history_table"):
             return
         rows: list[dict[str, Any]] = []
@@ -924,7 +938,8 @@ class DataHistoryMixin:
     def undo(self) -> None:
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
-            return
+            from ui.preview_editing import PreviewEditing
+            return PreviewEditing(lab).undo()
         if self.tracking_controller.undo_point():
             return
         if self.undo_continuous_step():
@@ -947,7 +962,8 @@ class DataHistoryMixin:
     def redo(self) -> None:
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
-            return
+            from ui.preview_editing import PreviewEditing
+            return PreviewEditing(lab).undo(redo=True)
         if self.tracking_controller.undo_point(redo=True):
             return
         if self.undo_continuous_step(redo=True):

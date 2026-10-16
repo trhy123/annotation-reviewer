@@ -25,6 +25,11 @@ FLAG_MERGE_FINAL = np.uint16(1 << 6)
 FLAG_SELECTED = np.uint16(1 << 7)
 FLAG_MANUAL = np.uint16(1 << 8)
 FLAG_BIND_DERIVED = np.uint16(1 << 9)
+FLAG_RAW_ID = np.uint16(1 << 10)
+FLAG_PREVIEW_DIM = np.uint16(1 << 11)
+FLAG_RAW_DISCARDED = np.uint16(1 << 12)
+FLAG_PREVIEW_ESTIMATE = np.uint16(1 << 13)
+FLAG_PREVIEW_RECOVERED = np.uint16(1 << 14)
 
 
 def uid_hash(value: Any) -> np.uint64:
@@ -135,6 +140,7 @@ class TextInstance:
     screen_offset_x: float = 0.0
     screen_offset_y: float = 0.0
     screen_space: bool = False
+    italic: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -824,6 +830,8 @@ class OverlayDataStore:
 
         if dynamic_items:
             dyn = records_to_arrays(dynamic_items)
+            if selected:
+                dyn['flags'][np.isin(dyn['uid_hashes'], np.fromiter(selected, dtype=np.uint64))] |= FLAG_SELECTED
             base_xywh = np.concatenate((base_xywh, dyn["xywh"]), axis=0)
             track_ids = np.concatenate((track_ids, dyn["track_ids"]))
             classes = np.concatenate((classes, dyn["class_codes"]))
@@ -1036,7 +1044,11 @@ def build_auto_text_instances(
     if style.show_ids and len(track_ids):
         labels = _display_track_ids(track_ids)
         for index, label in enumerate(labels):
-            if int(flags[index]) & int(FLAG_MERGE_ORIGINAL):
+            if flags[index] & FLAG_PREVIEW_ESTIMATE:
+                label += ' ~'
+            elif flags[index] & FLAG_PREVIEW_RECOVERED:
+                label += ' R'
+            if int(flags[index]) & int(FLAG_MERGE_ORIGINAL | FLAG_RAW_DISCARDED):
                 text.append(
                     TextInstance(
                         x=float(rects[index, 2]) + 2.0,
@@ -1048,6 +1060,7 @@ def build_auto_text_instances(
                         outline_rgba=(255, 255, 255, 220),
                         outline_width=max(0.5, float(style.id_outline_width)),
                         screen_offset_y=16.0,
+                        italic=bool(flags[index] & FLAG_RAW_ID),
                     )
                 )
                 continue
@@ -1060,12 +1073,13 @@ def build_auto_text_instances(
                     x=float(rects[index, 0]),
                     y=float(rects[index, 3]),
                     text=label,
-                    rgba=(int(rgb[0]), int(rgb[1]), int(rgb[2]), 255),
+                    rgba=(int(rgb[0]), int(rgb[1]), int(rgb[2]), 76 if flags[index] & FLAG_PREVIEW_DIM else 255),
                     size=float(style.id_font_size),
                     weight=int(style.id_font_weight),
-                    outline_rgba=tuple(int(value) for value in style.id_outline_rgba),
+                    outline_rgba=tuple(int(value) for value in style.id_outline_rgba[:3]) + (int(style.id_outline_rgba[3] * (0.3 if flags[index] & FLAG_PREVIEW_DIM else 1)),),
                     outline_width=float(style.id_outline_width),
                     screen_offset_y=16.0,
+                    italic=bool(flags[index] & FLAG_RAW_ID),
                 )
             )
     if style.show_confidence and len(track_ids):
@@ -1085,7 +1099,7 @@ def build_auto_text_instances(
                     rgba=tuple(int(value) for value in color),
                     size=max(8.0, float(style.id_font_size) * 0.82),
                     weight=400,
-                    outline_rgba=tuple(int(value) for value in style.id_outline_rgba),
+                    outline_rgba=tuple(int(value) for value in style.id_outline_rgba[:3]) + (int(style.id_outline_rgba[3] * (0.3 if flags[index] & FLAG_PREVIEW_DIM else 1)),),
                     outline_width=max(0.0, float(style.id_outline_width) * 0.75),
                     screen_offset_y=-3.0,
                 )
@@ -1189,6 +1203,9 @@ def colors_for_annotations(classes: np.ndarray, flags: np.ndarray, style: Overla
     colors[merge_final & (classes == CLASS_HORNET)] = _rgba(style.hornet_rgba, (255, 220, 0, 255))
     original = (flags & FLAG_MERGE_ORIGINAL) != 0
     colors[original] = np.asarray((0, 0, 0, 255), dtype=np.uint8)
+    colors[(flags & FLAG_RAW_DISCARDED) != 0] = np.asarray((0,0,0,255),dtype=np.uint8)
+    colors[(flags & FLAG_PREVIEW_ESTIMATE) != 0] = _rgba(style.interpolated_rgba, (70,130,255,255))
+    colors[(flags & FLAG_PREVIEW_DIM) != 0,3] = (colors[(flags & FLAG_PREVIEW_DIM) != 0,3] * 0.3).astype(np.uint8)
     return np.ascontiguousarray(colors, dtype=np.uint8)
 
 
@@ -1218,6 +1235,16 @@ def records_to_arrays(items: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarra
             confidences[index] = math.nan
         if bool(item.get("detected", False)):
             flags[index] |= FLAG_DETECTED
+        if item.get('Source') == 'Raw' or item.get('_raw_id_label', False):
+            flags[index] |= FLAG_RAW_ID
+        if item.get('_preview_dim'):
+            flags[index] |= FLAG_PREVIEW_DIM
+        if item.get('_preview_discarded'):
+            flags[index] |= FLAG_RAW_DISCARDED
+        if str(item.get('_lab_marker','')).strip() == 'R':
+            flags[index] |= FLAG_PREVIEW_RECOVERED
+        if item.get('Source') and not item.get('detected', 1):
+            flags[index] |= FLAG_INTERPOLATED | FLAG_PREVIEW_ESTIMATE
         source = f"{item.get('source', '')} {item.get('position_source', '')}".lower()
         if "interp" in source:
             flags[index] |= FLAG_INTERPOLATED

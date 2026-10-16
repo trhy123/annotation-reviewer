@@ -35,9 +35,11 @@ class InfoMixin:
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
             track = lab.focused_id()
-            row = next((r for r in lab.rows(self.current_frame) if r['track_id'] == track), None)
-            set_info_text(self.id_info, f'{lab.view if lab.view == "Raw" else "Postprocess"} preview (read-only)\n'
-                          + (f'Selected ID: {track}' if track is not None else 'Click a box to inspect; all boxes remain visible.'))
+            row = next((r for r in lab.rows(self.current_frame) if r.get('_preview_key') == lab.focus_key), None)
+            owner = lab.source.readers.get(lab.focus_key[1]) if lab.focus_key and lab.focus_key[0] == 'post' else None
+            identity = f"Postprocess ID {track} · Run {owner.result.get('request_id', '?')}" if owner else f'Raw ID {track}'
+            set_info_text(self.id_info, f'{lab.view} preview · edits target the selected source\n'
+                          + (f'Selected: {identity}' if track is not None else 'Click a box to inspect; all boxes remain visible.'))
             set_info_text(self.row_detail, lab.summary(row) if row is not None else '')
             return
         if self.hive_selected:

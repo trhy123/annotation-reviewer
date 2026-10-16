@@ -8,13 +8,14 @@ from core.reviewer_core import AnnotationSession, EditCommand
 
 
 def tag_loaded_sources(session, path):
-    """Retain exported provenance; untagged loaded rows belong to this file."""
+    """File controls refer to this open file, independently of saved provenance."""
     session._source_provenance_needs_upgrade = 'source_annotation_path' not in session.working_df
     for data in (session.base_df, session.working_df):
         sources = data.get("import_source_csv", pd.Series("", index=data.index, dtype=str)).fillna("").astype(str)
         origins = data.get("source_annotation_path", pd.Series("", index=data.index, dtype=str)).fillna("").astype(str)
         sources = sources.mask(sources.eq(""), origins)
-        data["import_source_csv"] = sources.mask(sources.eq(""), str(Path(path).resolve()))
+        data["source_annotation_path"] = origins.mask(origins.eq(""), sources)
+        data["import_source_csv"] = str(Path(path).resolve())
 
 
 def source_mask(data, source):

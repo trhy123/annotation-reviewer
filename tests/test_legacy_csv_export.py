@@ -146,6 +146,7 @@ class SaveFormatDialogTests(unittest.TestCase):
     def test_save_first_conversion_default_has_no_timestamp(self):
         from ui.operations.file import OperationsFileMixin
         fake = self.dialog_fake()
+        fake.settings.value = lambda key, default=None: default
         fake.session.last_saved_path = None
         fake.session.csv_path = self.path.with_suffix('.csv')
         with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(self.path), '')) as choose:

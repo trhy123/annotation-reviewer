@@ -280,6 +280,7 @@ class BrowseWindowTests(unittest.TestCase):
         path = Path(self.temp.name)/'video.avi'
         cap = Mock()
         cap.isOpened.return_value = True
+        cap.read.return_value = (False, None)
         cap.get.side_effect = lambda prop: {5: 25, 7: 100, 3: 640, 4: 480}.get(prop, 0)
         window.session.video_path = path
         window.seek_frame(10)

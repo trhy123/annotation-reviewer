@@ -65,10 +65,17 @@ class DataCurrent_FrameMixin:
         if lab is not None and lab.active():
             import pandas as pd
             rows = pd.DataFrame(lab.rows(self.current_frame), columns=[
-                'frame', 'track_id', 'raw_track_id', 'class', 'confidence', 'x', 'y', 'w', 'h', 'detected', 'source', '_review_uid'])
+                'Source', 'Run', 'frame', 'track_id', 'raw_track_id', 'class', 'confidence', 'x', 'y', 'w', 'h', 'detected', 'source', '_review_uid', '_preview_key'])
             self.populate_table(self.frame_table, rows, selected_by_track=False)
-            self.frame_table.clearSelection()
-            self.update_manual_frame_table()
+            from ui.preview_tables import style_rows
+            # populate_table may sort rows; match stable row UIDs after sorting.
+            records = {r['_review_uid']: r for r in rows.to_dict('records')}
+            displayed = [records[self.frame_table.item(i, 0).data(Qt.ItemDataRole.UserRole)] for i in range(self.frame_table.rowCount())]
+            style_rows(self.frame_table, displayed)
+            self.select_table_rows(self.frame_table, [i for i, r in enumerate(displayed) if r['_preview_key'] in lab.selected_keys])
+            blocked = self.manual_frame_table.blockSignals(True)
+            self.manual_frame_table.setRowCount(0)
+            self.manual_frame_table.blockSignals(blocked)
             self.update_filter_table_header(self.frame_table, len(rows), len(rows))
             return
         rows = self.session.frame_rows(self.current_frame, drawable_only=False)
