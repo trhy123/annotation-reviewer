@@ -293,6 +293,10 @@ class RefinementTests(unittest.TestCase):
 
 
 class OverwriteVideoTests(unittest.TestCase):
+    def setUp(self):
+        from tracking_test_support import accept_tracking_setup
+        accept_tracking_setup(self)
+
     setUpClass=classmethod(lambda cls:setattr(cls,'app',QApplication.instance() or QApplication([])))
     def test_real_video_overwrite_passes_old_wrong_frame_in_both_directions(self):
         with tempfile.TemporaryDirectory() as folder:

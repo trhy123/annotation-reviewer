@@ -2,6 +2,9 @@
   "version": 1,
   "confidence_policy": "legacy",
   "modules": {
+    "retain_unconfirmed_observations": false,
+    "fixed_postprocess_nms": false,
+    "low_conf_geometry_fallback": false,
     "dual_confidence": false,
     "species_rules": true,
     "drop_relink": true,

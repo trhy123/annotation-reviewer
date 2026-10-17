@@ -5,6 +5,14 @@ from .geometry import compute_iou
 
 
 class FilteringMixin:
+    def _record_nms_removal(self, det):
+        callback = getattr(self, '_diagnostic_callback', None)
+        if callback is not None:
+            callback(dict(frame=int(getattr(self, '_processing_frame', 0)),
+                track_id=-1, det_index=det.get('det_index', -1),
+                raw_track_id=int(det['raw_track_id']), route='suppressed_observation',
+                rejection_reason='custom_nms'))
+
     def estimate_blur(self, frame):
         cache = getattr(self, '_frame_features', None)
         if cache is not None:
@@ -14,6 +22,8 @@ class FilteringMixin:
 
 
     def adaptive_nms_iou(self, frame):
+        if self.modules['fixed_postprocess_nms']:
+            return float(self.parameters['CUSTOM_NMS_IOU'])
         blur = self.estimate_blur(frame)
         if blur < 20:
             return max(0.45, self.parameters["CUSTOM_NMS_IOU"] - 0.12)
@@ -59,6 +69,7 @@ class FilteringMixin:
                         and (det["conf"] - k["conf"]) >= float(self.parameters["HORNET_OVERRIDE_CONF_MARGIN"])
                     )
                     if allow_override:
+                        self._record_nms_removal(k)
                         keep[i] = det
                         replaced = True
                     else:
@@ -69,11 +80,14 @@ class FilteringMixin:
                     pri_keep = self._overlap_det_priority(k)
                     pri_new = self._overlap_det_priority(det)
                     if pri_new > pri_keep:
+                        self._record_nms_removal(k)
                         keep[i] = det
                         replaced = True
                     else:
                         dropped = True
                 break
+            if dropped:
+                self._record_nms_removal(det)
             if not dropped and not replaced:
                 keep.append(det)
         return keep

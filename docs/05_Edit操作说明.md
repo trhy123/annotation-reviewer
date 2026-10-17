@@ -62,9 +62,11 @@ Continuous 编辑保持开启时，在画布右键仍提交当前帧的位置指
 
 ### 5.3.3 Confirm 与类别修改
 
-Confirm 为三态控件，控制 Change position 与 Delete 执行前是否弹出确认窗口：勾选时两种操作均需确认，中间态仅删除需要确认，未勾选时两种操作均不弹出确认窗口。它不设置标注行的人工确认状态。
+Confirm 为三态控件，控制 Change position、Change class 与 Delete 执行前是否弹出确认窗口：勾选时三种操作均需确认；中间态仅 Change class 和 Delete 需要确认；未勾选时三种操作均不弹出确认窗口。它不设置标注行的人工确认状态。
 
 选择 Change class 的类别后点击相邻 Change，将类别应用于目标范围。Delete 删除作用范围内的标注；它不删除视频和磁盘原始文件，也不负责删除 Tracking 尚未提交的整个区间。
+
+Change class 的展开列表只包含 INI 配置的类别。控件本体汇总所选身份在工作表中的类别：全部为同一类别时显示该类别，包含两种及以上类别时显示 multiple；该提示不作为可选类别加入列表。统计按身份与数据修订缓存，不随播放或每次展开列表重新扫描操作 Range。实际修改仍遵循所选 ID、Range 及 All frames。
 
 启用相应 Confirm 策略且未勾选 All frames 时，Change class 和 Delete 的确认窗口显示 `Current Range is not All frames.`。Apply 仅执行当前 Range；Apply on all 对当前身份执行全部帧范围，不改写公共 Range 或 All frames 的显示状态；Cancel 不修改数据。关闭 Confirm 时直接按原范围执行，不额外拦截。按 C 可在类别列表中循环切换已选目标的类别，遵循同一范围与确认规则。
 
@@ -85,6 +87,8 @@ Interpolate between 用于补齐相应身份段之间的空档。插值根据边
 ### 5.4.2 Change entire 与 Change range
 
 在 Change ID 输入目标编号。Change entire 用于整条所选身份改号；Change range 只对指定范围改号，可把一段从原身份拆出。目标编号已存在时应处理重叠冲突，不把“输入成功”等同于“每帧唯一”。
+
+允许将多个所选自动 ID 一次改为同一编号；未选择的身份不受影响，整次改号可作为一步撤销。执行前检查目标编号与各来源、以及不同来源之间的同帧重复。目标编号仅在其他不重叠帧出现时不产生重复警告；确实会产生同帧多框时列出冲突帧并询问是否继续，取消则不执行任何部分。
 
 Duplicate ID 的 Find 用于检查同帧同 ID 的重复行。先定位重复帧，再根据图像判断保留哪一个。相同 ID 在不同帧出现是正常轨迹，不属于重复冲突。
 

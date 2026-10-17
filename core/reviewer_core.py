@@ -243,7 +243,8 @@ def ensure_required_columns(df: pd.DataFrame) -> None:
 
 
 def normalize_core_columns(df: pd.DataFrame) -> pd.DataFrame:
-    out = df.copy()
+    from core.annotation_store import row_video_columns
+    out = df.drop(columns=row_video_columns(df.columns)).copy()
     for col in ["frame", "track_id", "raw_track_id", "detected", "confidence", "x", "y", "w", "h", "x1", "y1", "x2", "y2", "area"]:
         if col in out.columns:
             out[col] = pd.to_numeric(out[col], errors="coerce")
@@ -313,7 +314,7 @@ def ranges_to_text(ranges: Iterable[tuple[int, int]]) -> str:
 
 
 def contiguous_ranges(values: Iterable[Any]) -> list[tuple[int, int]]:
-    frames = sorted({int(v) for v in values if safe_int(v, None) is not None})
+    frames = sorted({int(v) for v in values if isinstance(v, (int, np.integer)) or safe_int(v, None) is not None})
     if not frames:
         return []
     ranges: list[tuple[int, int]] = []
@@ -616,15 +617,16 @@ class AnnotationSession:
         history_entries: list[dict[str, Any]] | None = None,
         force_full: bool = False,
     ) -> tuple[AnnotationSession, int]:
-        """Freeze only changed rows when saving the trusted current database."""
+        """Freeze changed rows for the current database or a new clone of it."""
         from core.annotation_store import SQLITE_SUFFIXES
         path = Path(output_path)
         if path.suffix.lower() not in SQLITE_SUFFIXES:
             path = path.with_suffix(".sqlite")
         current = self.last_saved_path
         same_store = bool(current and current.resolve() == path.resolve() and path.is_file())
+        clone_store = bool(current and current.is_file() and current.resolve() != path.resolve() and not path.exists())
         delta = bool(
-            same_store and self._store_revision is not None
+            (same_store or clone_store) and self._store_revision is not None
             and not self._full_save_generation and not force_full
             and not getattr(self, '_source_provenance_needs_upgrade', False)
             and not self.metadata.get('export_frame_range')
@@ -633,7 +635,8 @@ class AnnotationSession:
         snapshot = copy.copy(self)
         snapshot.save_mode = "delta" if delta else "full"
         snapshot._prepared_save = True
-        snapshot.expected_store_revision = self._store_revision if same_store else None
+        snapshot._save_clone_source = current if delta and clone_store else None
+        snapshot.expected_store_revision = self._store_revision if same_store or (delta and clone_store) else None
         snapshot.deleted_save_uids = tuple(self._deleted_uids) if delta else ()
         command_signature = self._command_signature()
         self._save_command_signatures[self._save_generation] = command_signature
@@ -939,7 +942,7 @@ class AnnotationSession:
         self.dirty = bool(self.commands) or self._save_generation > self._saved_generation
 
     def preview_command(self, command: EditCommand) -> str:
-        df = self.working_df.copy()
+        df = self.working_df
         affected = self._affected_mask(df, command)
         count = int(affected.sum()) if affected is not None else 0
         frames = []
@@ -1256,6 +1259,8 @@ class AnnotationSession:
             track_id = safe_int(params.get("track_id"), None)
             if track_id is not None:
                 mask &= pd.to_numeric(df["track_id"], errors="coerce").eq(track_id)
+            if 'track_ids' in params:
+                mask &= pd.to_numeric(df["track_id"], errors="coerce").isin(params['track_ids'])
             uid = params.get("uid")
             if uid:
                 mask &= df.get("_review_uid", pd.Series("", index=df.index)).astype(str).eq(str(uid))
@@ -1874,7 +1879,7 @@ class AnnotationSession:
             if "y_cm" in out.columns:
                 out["y_cm"] = metric[:, 1]
         keep = bool_keep_mask(out)
-        kept = out[keep].copy()
+        kept = out.loc[keep, ["frame", "track_id", "class"]]
         bee_counts = kept[kept["class"].eq("bee")].groupby("frame").size()
         hornet_counts = kept[kept["class"].eq("hornet")].groupby("frame").size()
         if "bee_count" in out.columns:
@@ -1915,7 +1920,7 @@ class AnnotationSession:
         """Export a frozen full table without changing the current working store."""
         import os
         import tempfile
-        from core.annotation_store import COMPACT_COLUMNS, STORAGE_METADATA, packed
+        from core.annotation_store import COMPACT_COLUMNS, STORAGE_METADATA, packed, row_video_columns
         from media.video_timeline import has_picture_refs
 
         if getattr(self, 'save_mode', 'full') == 'delta':
@@ -1933,7 +1938,7 @@ class AnnotationSession:
         excluded = set(INTERNAL_COLUMNS) | OBSOLETE_BIND_SOURCE_COLUMNS | {
             'camera_motion_active', 'import_source_csv', 'annotation_reviewer_metadata',
         }
-        export = self.working_df.drop(columns=[c for c in excluded if c in self.working_df])
+        export = self.working_df.drop(columns=[c for c in excluded if c in self.working_df] + row_video_columns(self.working_df.columns))
         if 'import_source_csv' in self.working_df:
             origins = self.working_df.get('source_annotation_path', pd.Series('', index=self.working_df.index)).fillna('').astype(str)
             export['source_annotation_path'] = origins.mask(origins.eq(''), self.working_df['import_source_csv'].fillna('').astype(str))
@@ -2095,6 +2100,10 @@ class AnnotationSession:
             values.get('raw_cache'), self.csv_path or csv_out,
             project=source, expected=values.get('raw_metadata'))
         with annotation_writer(csv_out, source=source) as store:
+            clone_source = getattr(self, '_save_clone_source', None)
+            if clone_source is not None and store.copied_source != Path(clone_source).resolve():
+                from core.annotation_store import SaveRevisionConflict
+                raise SaveRevisionConflict('The Save As destination appeared or the source could not be cloned. Choose a new filename and retry.')
             if self.save_mode == 'delta':
                 store.save_delta(export, deleted_uids=self.deleted_save_uids,
                                  metadata_values=values, history=entries, commands=commands,
@@ -2214,10 +2223,6 @@ class IndexedAnnotationSession(AnnotationSession):
             candidates.append(int(self.working_capture_frame))
         return max(1, *(int(value) for value in candidates if value))
 
-    def load_csv(self, csv_path: str) -> None:
-        super().load_csv(csv_path)
-        self.rebuild_indexes()
-
     def rebuild(self) -> None:
         super().rebuild()
         self.rebuild_indexes()
@@ -2236,22 +2241,23 @@ class IndexedAnnotationSession(AnnotationSession):
             frames = pd.to_numeric(df["frame"], errors="coerce")
             valid = frames.notna()
             if valid.any():
-                grouped = df.loc[valid].groupby(frames.loc[valid].round().astype(int), sort=False).groups
-                self.frame_index = {int(key): pd.Index(value) for key, value in grouped.items()}
+                rounded = frames.loc[valid].round().astype(int)
+                labels = rounded.index.to_numpy()
+                grouped = rounded.groupby(rounded, sort=False).indices
+                self.frame_index = {int(key): pd.Index(labels[value]) for key, value in grouped.items()}
         if "track_id" in df.columns:
             tracks = pd.to_numeric(df["track_id"], errors="coerce")
             valid = tracks.notna()
             if valid.any():
                 rounded = tracks.loc[valid].round().astype(int)
-                grouped = df.loc[valid].groupby(rounded, sort=False).groups
-                self.track_index = {int(key): pd.Index(value) for key, value in grouped.items()}
+                labels = rounded.index.to_numpy()
+                grouped = rounded.groupby(rounded, sort=False).indices
+                self.track_index = {int(key): pd.Index(labels[value]) for key, value in grouped.items()}
                 self.max_numeric_track_id = int(rounded.max()) if not rounded.empty else 0
         if "_review_uid" in df.columns:
-            self.uid_index = {
-                str(uid): idx
-                for idx, uid in df["_review_uid"].dropna().astype(str).items()
-                if str(uid)
-            }
+            uids = df["_review_uid"].dropna().astype(str)
+            uids = uids[uids.ne("")]
+            self.uid_index = dict(zip(uids.to_numpy(), uids.index.to_numpy()))
 
     def _index_for_frames(self, frames: Iterable[int]) -> pd.Index:
         chunks = [self.frame_index[int(frame)] for frame in frames if int(frame) in self.frame_index]
@@ -2295,6 +2301,8 @@ class IndexedAnnotationSession(AnnotationSession):
             mask = mask_for_ranges(subset['frame'],params.get('ranges') or [(self.min_frame,self.max_frame)])
             if safe_int(params.get('track_id'),None) is not None:
                 mask &= pd.to_numeric(subset['track_id'],errors='coerce').eq(int(params['track_id']))
+            if 'track_ids' in params:
+                mask &= pd.to_numeric(subset['track_id'],errors='coerce').isin(params['track_ids'])
             if params.get('uid'):
                 mask &= subset['_review_uid'].astype(str).eq(str(params['uid']))
             return out[mask.to_numpy()]
@@ -2309,6 +2317,9 @@ class IndexedAnnotationSession(AnnotationSession):
             track_idx = self._index_for_track(id_a).union(self._index_for_track(id_b))
         elif op == "merge":
             track_idx = self._index_for_track(params.get("source_id"))
+        elif 'track_ids' in params:
+            tracks = pd.to_numeric(self.working_df.loc[frame_idx,'track_id'],errors='coerce')
+            track_idx = frame_idx[tracks.isin(params['track_ids']).to_numpy()]
         else:
             track_idx = self._index_for_track(params.get("track_id"))
         out = frame_idx.intersection(track_idx)

@@ -886,14 +886,13 @@ class OperationsCameraMixin:
                 break
         # Compact keyframes are the authoritative representation. Per-frame
         # columns are only loaded for legacy CSVs that have no keyframes.
-        motion_source = (
-            df.assign(_frame_num=frame_col).dropna(subset=["_frame_num"])
-            if has_motion_columns and not self.camera_motion_keyframes
-            else df.iloc[0:0].assign(_frame_num=pd.Series(dtype=float))
-        )
-        for frame, block in motion_source.groupby("_frame_num", dropna=False):
-            row = block.iloc[0]
-            fid = int(round(float(frame)))
+        motion_columns = ['camera_motion_dx', 'camera_motion_dy', 'camera_motion_model'] + (h_cols if has_h else [])
+        motion_source = pd.DataFrame()
+        if has_motion_columns and not self.camera_motion_keyframes:
+            motion_source = df.loc[:, [col for col in motion_columns if col in df]].assign(_frame_num=frame_col)
+            motion_source = motion_source.dropna(subset=['_frame_num']).drop_duplicates('_frame_num').sort_values('_frame_num')
+        for row in motion_source.to_dict('records'):
+            fid = int(round(float(row['_frame_num'])))
             dx = int(round(safe_float(row.get("camera_motion_dx"), 0.0)))
             dy = int(round(safe_float(row.get("camera_motion_dy"), 0.0)))
             motion = {
@@ -917,8 +916,12 @@ class OperationsCameraMixin:
                     [0.0, 0.0, 1.0],
                 ]
             self.camera_motion_by_frame[fid] = motion
-            if keyframe_col in block.columns and any(bool(safe_int(v, 0) or 0) for v in block[keyframe_col].tolist()):
-                krow = block.loc[pd.to_numeric(block[keyframe_col], errors="coerce").fillna(0).astype(float) > 0].iloc[0]
+        if not motion_source.empty and keyframe_col in df:
+            selected = pd.to_numeric(df[keyframe_col], errors='coerce').fillna(0).gt(0)
+            keyframes = df.loc[selected, [col for col in anchor_cols if col in df]].assign(_frame_num=frame_col.loc[selected])
+            keyframes = keyframes.dropna(subset=['_frame_num']).drop_duplicates('_frame_num').sort_values('_frame_num')
+            for krow in keyframes.to_dict('records'):
+                fid = int(round(float(krow['_frame_num'])))
                 points = []
                 for idx in range(8):
                     x = safe_float(krow.get(f"camera_anchor{idx + 1}_x"), math.nan)

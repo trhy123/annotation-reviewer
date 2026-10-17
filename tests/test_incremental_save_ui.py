@@ -63,6 +63,7 @@ class IncrementalSaveUiTests(unittest.TestCase):
         fake = SimpleNamespace(session=self.session, csv_save_thread=None,
             defer_until_picture_index=lambda name: False, finish_tracking=lambda: True,
             show_review_verification_dialog=lambda: True, save_target_only=True,
+            verify_before_save_check=SimpleNamespace(isChecked=lambda: True),
             settings=SimpleNamespace(value=lambda key, default=None: 'true' if key == 'save_csv/target_only' else default),
             clean_detection_save_stem=lambda: 'result')
         fake.prepare_save_raw_source = lambda path: {}
@@ -71,6 +72,21 @@ class IncrementalSaveUiTests(unittest.TestCase):
             raise RuntimeError('destination chosen')
         fake.remember_dir = remember
         return fake
+
+    def test_disabled_verification_skips_dialog_and_keeps_project_flags(self):
+        from ui.operations.file import OperationsFileMixin
+        for save_as in (False, True):
+            with self.subTest(save_as=save_as):
+                fake = self.dialog_fake()
+                fake.verify_before_save_check = SimpleNamespace(isChecked=lambda: False)
+                fake.show_review_verification_dialog = lambda: self.fail('verification disabled')
+                before = dict(self.session.working_info_points)
+                output = str(self.root/'segment.sqlite') if hasattr(self, 'root') else str(self.path.with_name('segment.sqlite'))
+                with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(output, 'SQLite result (*.sqlite)')):
+                    with self.assertRaisesRegex(RuntimeError, 'destination chosen'):
+                        OperationsFileMixin._save_annotations(fake, save_as=save_as)
+                self.assertEqual(self.session.working_info_points, before)
+                self.assertTrue(fake.save_target_only)
 
 
 class SaveButtonsTests(unittest.TestCase):

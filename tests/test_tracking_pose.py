@@ -180,6 +180,8 @@ class PoseGuiTests(unittest.TestCase):
 
     def setUp(self):
         self.window = MainWindow()
+        from tracking_test_support import accept_tracking_setup
+        accept_tracking_setup(self)
         self.window._recovery_enabled = False
         self.ctrl = self.window.tracking_controller
         self.panel = self.ctrl.panel

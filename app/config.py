@@ -445,9 +445,21 @@ def ensure_settings_ini() -> None:
         if template.is_file():
             shutil.copy2(template, SETTINGS_INI_PATH)
     settings = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+    if 'classes' not in settings.childGroups():
+        template = QSettings(str(platform_settings_template_path()), QSettings.Format.IniFormat)
+        for group in ('classes', 'id_groups'):
+            template.beginGroup(group)
+            for key in template.childKeys():
+                settings.setValue(group+'/'+key, template.value(key))
+            template.endGroup()
     defaults = {
         "paths/default_boutlist": DEFAULT_BOUTLIST_CONFIG,
         "paths/auto_open_video": "0",
+        "review/verify_before_save": "1",
+        "review/ask_left_censored": "1",
+        "review/ask_verified_capture_pair": "1",
+        "review/ask_verified_exposed_bees": "1",
+        "review/ask_verified_other_hornets": "1",
         "paths/last_video_dir": ".",
         "paths/last_csv_dir": "detection_results",
         "paths/last_trk_dir": "detection_results",

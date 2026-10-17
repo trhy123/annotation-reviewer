@@ -162,7 +162,13 @@ General 和 bee_hornet_revised 预设均默认开启 **Conservative Assignment**
 
 **例：静止蜜蜂短时遮挡。** 固定 raw，先比较 Gap recovery 开关。恢复身份与生成占位框分开：需要保留身份但不猜测位置时，可保留恢复及身份记忆而关闭 Position hold 和 Gap interpolation。查看恢复处 R 标记和源观测，确认没有接到邻近蜜蜂。
 
-**例：低置信度尾部。** 开启 Dual confidence 后，高阈值检测建立身份，处于两阈值之间的观测仅在类别、raw ID、几何及竞争条件允许时支撑已有身份；不会凭低置信点创建无限持续的新轨迹。超过 Low Conf Max Seconds 时停止这种延续，主检测出现后重新计时。
+**例：低置信度尾部。** 开启 Dual confidence 后，高阈值检测建立身份，处于两阈值之间的观测仅支撑已确认身份。开启 Low conf geometry fallback 后，不要求 raw ID 相同，但仍要求类别、尺寸、预测残差、双向竞争和唯一归属检查通过；不确定时拒绝，不创建新轨迹。关闭该选项保留旧的同 raw ID 限制。超过 Low Conf Max Seconds 时停止这种延续，主检测出现后重新计时。此机制借鉴 ByteTrack 的第二轮关联，不会增加位置插值；上游未保存的检测无法通过回放找回。
+
+**例：有框但身份反复断开。** Retain unconfirmed observations 将身份确认与检测保留分开：新身份没有达到确认次数就再次失配时，保留已经输出的真实观测，不再仅因此回删。允许换 ID，但不会制造不存在的空段，也不会填充真正缺失的帧。置信度过滤、明确重复抑制及 Ghost rollback 仍可删除候选，保留短观测也可能增加可见误检，需要复核。General 和 bee_hornet_revised 默认开启此项，同时关闭 Position hold 和 Gap interpolation。
+
+**例：模糊、密集相邻蜜蜂。** Fixed postprocess NMS 使用固定 Custom NMS IoU，不再因为全帧模糊而加强抑制，也不计算用于此规则的全帧模糊度。它不更改上游 YOLO NMS。Custom NMS IoU 越小，重叠框抑制越强；不要为减少漏框反而降低它。被此步骤删除的框会记录 custom_nms 诊断原因。关闭该开关可复现旧模糊自适应规则。
+
+新选项由预设文件提供；旧的完整配置快照缺少新选项时使用兼容行为，不静默改变旧结果的复现方式。导入旧快照后，若希望使用新机制，需要显式打开上述选项。保存、回放和 sidecar 都记录有效开关。当前 Windows 设置已启用这三项并关闭 Position hold；正在运行的旧进程需重新加载配置，避免退出时以旧内存设置覆盖文件。
 
 局部窗口中的 ID 编号不作为全片身份编号依据。最终参数必须 Full replay 后核对全片结果，再正式 Load result、审阅和保存。
 
@@ -171,6 +177,9 @@ General 和 bee_hornet_revised 预设均默认开启 **Conservative Assignment**
 | 开关 | 作用及解释 |
 | --- | --- |
 | Dual confidence | 主、低置信观测分流；低置信观测不独立建立新身份 |
+| Low conf geometry fallback | 双流开启时允许 raw ID 改变，严格几何与双向竞争通过后支撑已确认身份 |
+| Retain unconfirmed observations | 身份未确认后失配时保留实测行，不填补缺失帧 |
+| Fixed postprocess NMS | 后处理 NMS 阈值不随全帧模糊度变化 |
 | Species rules | 使用蜜蜂/胡蜂等场景规则；通用场景应核对类别含义 |
 | Drop relink | 针对跌落运动线索的恢复路径 |
 | General relink | 普通重现关联路径；关闭不等于关闭其他恢复路径 |

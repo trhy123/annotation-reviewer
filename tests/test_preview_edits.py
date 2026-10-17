@@ -2,11 +2,14 @@ import json
 import sqlite3
 import unittest
 from unittest.mock import patch
-from test_mixed_preview import MixedSourceTests, MixedWindowTests
+import test_mixed_preview as fixtures
 from detection.raw_detection_cache import RawCacheReader, read_metadata, preview_frame
 
 
-class EditStoreTests(MixedSourceTests):
+class EditStoreTests(unittest.TestCase):
+    setUp = fixtures.MixedSourceTests.setUp
+    result = fixtures.MixedSourceTests.result
+
     def test_deleted_ordinal_is_not_reused_after_restart(self):
         from detection.preview_edits import PreviewEdits
         row = preview_frame(self.raw,5)[0]
@@ -95,7 +98,10 @@ class EditStoreTests(MixedSourceTests):
         self.assertEqual(self.source.rows(9)[0]['Source'],'Raw')
 
 
-class EditWindowTests(MixedWindowTests):
+class EditWindowTests(unittest.TestCase):
+    setUp = fixtures.MixedWindowTests.setUp
+    close_window = fixtures.MixedWindowTests.close_window
+
     def test_close_settings_preserves_edited_result_and_source_selection(self):
         from ui.detection_dialogs import DetectionSettingsDialog
         from ui.preview_editing import PreviewEditing

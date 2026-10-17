@@ -63,6 +63,7 @@ class ResultWorkflowTests(unittest.TestCase):
         fake = SimpleNamespace(session=self.session, last_annotation_save_path=output, csv_save_thread=None,
             defer_until_picture_index=lambda name: False, finish_tracking=lambda: True,
             show_review_verification_dialog=lambda: True, save_target_only=True,
+            verify_before_save_check=SimpleNamespace(isChecked=lambda: True),
             settings=SimpleNamespace(value=lambda key, default=None: 'true' if key=='save_csv/target_only' else default),
             clean_detection_save_stem=lambda: 'source', prepare_save_raw_source=lambda path: {})
         class SaveReached(Exception): pass

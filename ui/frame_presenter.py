@@ -290,6 +290,7 @@ class Frame_PresenterMixin:
                     axis_origin_label,
                 )
             self.canvas.set_coordinate_transform(camera_canvas_matrix)
+            self.refresh_hive_axis_preview()
             profile_mark("camera_canvas")
             rasterized_trails = False
             if not gl_path and frame is not None and trails:

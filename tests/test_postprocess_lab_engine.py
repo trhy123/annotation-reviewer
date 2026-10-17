@@ -1,5 +1,6 @@
 """Compatibility checks for the replay engine's indexed history path."""
 import subprocess
+import json
 import types
 import unittest
 from pathlib import Path
@@ -8,7 +9,8 @@ import pandas as pd
 
 import detection.detection_engine as engine
 from detection.detection_config import load_config
-from test_detection_lifecycle import detection, run_frames, LifecycleTests
+from test_detection_lifecycle import detection, run_frames
+import test_detection_lifecycle as lifecycle_fixtures
 
 
 class HistoryCompatibilityTests(unittest.TestCase):
@@ -21,7 +23,11 @@ class HistoryCompatibilityTests(unittest.TestCase):
         old = types.ModuleType('before_lab')
         old.__file__ = str(root / 'detection_engine.py')
         exec(compile(source, '559dc2b:detection_engine.py', 'exec'), old.__dict__)
-        config = load_config('revised')
+        # Compare historical algorithms with their frozen settings, not the
+        # intentionally evolving experiment preset.
+        snapshot = subprocess.check_output(
+            ['git', 'show', '45915a1:presets_detection/bee_hornet_revised.json'], cwd=root)
+        config = load_config(overrides=json.loads(snapshot.decode('utf-8-sig')))
         for gap, y in ((2, 120), (2, 160), (80, 120), (80, 240)):
             frames = [[detection()] for _ in range(4)] + [[] for _ in range(gap)]
             frames += [[detection(y=y, raw=20)] for _ in range(4)]
@@ -30,7 +36,7 @@ class HistoryCompatibilityTests(unittest.TestCase):
             pd.testing.assert_frame_equal(pd.DataFrame(expected), pd.DataFrame(actual))
 
     def test_missing_cleanup_does_not_repeat_old_ranges(self):
-        fixture = LifecycleTests()
+        fixture = lifecycle_fixtures.LifecycleTests()
         fixture.setUp()
         sid = fixture.seed()
         spans = []

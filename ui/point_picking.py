@@ -26,6 +26,7 @@ class PointPickingFilter(QObject):
             return False
         if w.setting_hive:
             w._hive_point_draft = None
+            w._hive_preview_fixed = True
         else:
             w._identity_point_draft = None
         w.update_point_buttons()

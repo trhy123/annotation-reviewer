@@ -25,6 +25,8 @@ class TrackingGuiTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        from tracking_test_support import accept_tracking_setup
+        accept_tracking_setup(self)
         self.window = MainWindow()
         self.window._recovery_enabled = False
         self.window.session.set_video_info("synthetic.avi", fps=25, total_frames=600, width=180, height=140)

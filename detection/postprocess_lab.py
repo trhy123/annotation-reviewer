@@ -342,7 +342,8 @@ class ReplayService:
         old_reid = os.environ.get('DETECTION_REID')
         os.environ['DETECTION_REID'] = str(inputs.metadata.get('reid', '0'))
         analyzer = BeeBehaviorAnalyzer('', {}, load_model=False, postprocess_config=config,
-            bee_class_id=int(inputs.metadata.get('bee_class_id', 0)), hornet_class_id=int(inputs.metadata.get('hornet_class_id', 1)))
+            class_names=inputs.metadata.get('class_names'),
+            bee_class_id=inputs.metadata.get('bee_class_id'), hornet_class_id=inputs.metadata.get('hornet_class_id'))
         try:
             progress_db = sqlite3.connect(progress_path)
             progress_db.executescript('CREATE TABLE preview_rows(frame INTEGER,track_id INTEGER,det_index INTEGER,data TEXT);'

@@ -63,11 +63,38 @@ class TimelineMixin:
         controller = self.tracking_controller
         buffer = controller.buffer.remapped(book, mapper) if controller.buffer is not None else None
         curve = controller.curve_preview.remapped(mapper) if controller.curve_preview is not None else None
-        engine = copy.deepcopy(controller.engine)
-        if engine is not None:
-            engine.predictor.frame = mapper(book.reference(engine.predictor.frame))
-            for sample in engine.templates:
-                sample['frame'] = mapper(sample.pop('_picture_ref', book.reference(sample['frame'])))
+        engines = {}
+
+        def remap_engine(original):
+            if original is None:
+                return None
+            if id(original) not in engines:
+                mapped = copy.deepcopy(original)
+                reference = mapped.__dict__.pop('_predictor_picture_ref', None)
+                if reference is not None and reference[0] == mapped.predictor.frame:
+                    predictor_ref = reference[1]
+                else:
+                    predictor_ref = next((sample['_picture_ref'] for sample in mapped.templates
+                        if sample['frame'] == mapped.predictor.frame and '_picture_ref' in sample), book.reference(mapped.predictor.frame))
+                mapped.predictor.frame = mapper(predictor_ref)
+                for sample in mapped.templates:
+                    sample['frame'] = mapper(sample.pop('_picture_ref', book.reference(sample['frame'])))
+                engines[id(original)] = mapped
+            return engines[id(original)]
+
+        if buffer is not None:
+            engine = remap_engine(controller.engine)
+        else:
+            try:
+                engine = remap_engine(controller.engine)
+            except UnresolvedPicture:
+                engine = None  # An idle template cache must not block annotation output.
+        template_bank = {}
+        for key, saved in controller.template_bank.items():
+            try:
+                template_bank[key] = (remap_engine(saved[0]), *saved[1:])
+            except UnresolvedPicture:
+                pass
         cached = OrderedDict()
         for old, image in self.frame_cache.items():
             try:
@@ -175,6 +202,10 @@ class TimelineMixin:
         controller.busy = controller.curve_busy = False
         controller.pending_result = None
         controller.buffer, controller.engine, controller.curve_preview = buffer, engine, curve
+        controller.template_bank = template_bank
+        if engine is None:
+            controller.template_ready = False
+            controller.template_box = None
         if buffer is not None and controller.camera_anchor is None:
             buffer.original = {}
             for row in self.session.track_rows(buffer.track_id).to_dict('records'):

@@ -224,6 +224,10 @@ class TrackingMotionTests(unittest.TestCase):
 
 
 class ReverseVideoTests(unittest.TestCase):
+    def setUp(self):
+        from tracking_test_support import accept_tracking_setup
+        accept_tracking_setup(self)
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

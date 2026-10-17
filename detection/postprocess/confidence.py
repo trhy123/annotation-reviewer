@@ -4,6 +4,18 @@ from .geometry import bbox_distance
 
 
 class ConfidenceMixin:
+    def _low_conf_candidates(self, low):
+        # ByteTrack-style second association: raw IDs are hints, not identities.
+        # Only established tracks are eligible; gates and two-sided competition
+        # below must still pass before a weak observation can continue one.
+        for det in low:
+            if self.modules['low_conf_geometry_fallback']:
+                for sid, mem in self.track_memory.items():
+                    if mem.get('confirmed') and mem.get('state') != 'dead':
+                        yield sid, det
+            else:
+                yield self.raw_to_stable.get(det['raw_track_id']), det
+
     def _continue_low_confidence(self, low, main, frame, frame_id, active, all_data, frame_details, video_name, scale):
         """Second pass: weak observations may support, but never create, identities."""
         if not self.modules['dual_confidence']:
@@ -11,12 +23,11 @@ class ConfidenceMixin:
         margin = float(self.parameters['ASSIGNMENT_AMBIGUITY_MARGIN'])
         limit = float(self.parameters['LOW_CONF_MAX_SECONDS']) * self.current_fps
         proposals = []
-        for det in low:
-            sid = self.raw_to_stable.get(det['raw_track_id'])
+        for sid, det in self._low_conf_candidates(low):
             mem = self.track_memory.get(sid)
             if not mem or not mem.get('confirmed') or mem.get('state') == 'dead' or sid in active:
                 continue
-            if mem.get('raw_track_id') != det['raw_track_id']:
+            if not self.modules['low_conf_geometry_fallback'] and mem.get('raw_track_id') != det['raw_track_id']:
                 continue
             gap = frame_id - int(mem['last_frame'])
             if gap < 1 or gap > self.max_lost_frames or (gap > 1 and not self.modules['gap_recovery']):
@@ -52,6 +63,8 @@ class ConfidenceMixin:
         # Reject duplicate ownership rather than choosing whichever detection came first.
         for sid, det in proposals:
             if sum(owner == sid for owner, _ in proposals) != 1:
+                continue
+            if sum(candidate is det for _, candidate in proposals) != 1:
                 continue
             if not self._association_allowed(sid, det, frame_id, active):
                 continue

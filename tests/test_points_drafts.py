@@ -14,6 +14,40 @@ class PointsDraftTests(unittest.TestCase):
     setUpClass = fixtures.EditInteractionFollowupTests.__dict__['setUpClass']
     setUp = fixtures.EditInteractionFollowupTests.setUp
 
+    def test_points_values_have_content_tips_and_segment_option_is_in_points(self):
+        w = self.w
+        w.session.working_analysis_start_frame = 1438
+        w.session.working_analysis_end_frame = 16438
+        w.session.working_capture_frame = 12000
+        w.session.working_hive_x_px, w.session.working_hive_y_px = 1348, 1119
+        w.session.working_info_points.update(captor_id_at_capture=123, victim_id_at_capture=456)
+        w.update_point_buttons()
+        expected = dict(set_start_btn='1438', set_end_btn='16438', capture_btn='12000',
+                        hive_btn='1348, 1119', captor_point_btn='123', victim_point_btn='456')
+        for name, value in expected.items():
+            button = getattr(w, name)
+            self.assertEqual(button.text(), value)
+            self.assertEqual(button.toolTip(), value)
+            self.assertTrue(w.point_value_labels[name].toolTip())
+            self.assertFalse(button.maximumWidth() == button.minimumWidth())
+        layout = w.points_tab_widget.layout()
+        self.assertEqual(layout.getItemPosition(layout.indexOf(w.save_target_only_check)), (2, 0, 1, 2))
+        w.save_target_only_check.setChecked(True)
+        self.assertTrue(w.save_target_only)
+        self.assertNotIn('save_csv/target_only', w.display_settings_values())
+        w.reset_export_selection()
+        self.assertFalse(w.save_target_only_check.isChecked())
+
+    def test_hive_symbol_click_does_not_enter_editing_in_either_point_mode(self):
+        w = self.w
+        w.session.working_hive_x_px, w.session.working_hive_y_px = 70, 50
+        for mode in (w.goto_point_check, w.set_point_check):
+            mode.setChecked(True)
+            with patch.object(w, 'handle_hive_button') as edit, patch.object(w, 'show_frame'):
+                w.handle_canvas_click(70, 50, False, False)
+            edit.assert_not_called()
+            self.assertFalse(w.setting_hive)
+
     def mode(self):
         w = self.w
         w.set_point_check.setChecked(True)

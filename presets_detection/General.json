@@ -6,6 +6,9 @@
   ],
   "version": 1,
   "modules": {
+    "retain_unconfirmed_observations": true,
+    "fixed_postprocess_nms": true,
+    "low_conf_geometry_fallback": true,
     "species_rules": false,
     "drop_relink": false,
     "general_relink": false,
@@ -138,6 +141,9 @@
   },
   "confidence_policy": "dual_stream_v1",
   "tips": {
+    "retain_unconfirmed_observations": "Keep measured boxes when an unconfirmed identity ends. Does not invent missing positions or disable confidence/duplicate filters.",
+    "fixed_postprocess_nms": "Use Custom NMS IoU without blur-dependent changes. Does not change upstream YOLO NMS; lower IoU suppresses more overlaps.",
+    "low_conf_geometry_fallback": "With Dual Confidence enabled, allow weak observations to continue confirmed tracks despite changed raw IDs, only after geometry and two-sided competition checks. Never starts tracks.",
     "MAIN_DET_CONF_THRESHOLD": "Main confidence: detections at or above this threshold enter normal association. Lower retained detections may only support confirmed identities when Dual confidence is enabled.",
     "LOW_DET_CONF_THRESHOLD": "Confidence floor for replay. New inference must retain observations at least this low; replay cannot recover discarded upstream detections.",
     "STABLE_MATCH_DIST_FACTOR": "Maximum ordinary match distance in box-size units. Smaller values can reduce wrong matches but break tracks.",

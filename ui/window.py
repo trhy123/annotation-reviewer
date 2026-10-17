@@ -189,6 +189,9 @@ class MainWindow(
         self.selected_boutlist_row_snapshot: dict[str, str] | None = None
         ensure_settings_ini()
         self.settings = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+        from core.class_catalog import load_class_catalog
+        self.model_class_names, self.id_class_groups = load_class_catalog(self.settings.fileName())
+        self.class_names = tuple(self.model_class_names.values())
         from app.settings import remove_transient_settings
         remove_transient_settings(self.settings)
         self.save_target_only = False
@@ -861,6 +864,8 @@ class MainWindow(
             self.update_manual_binding_table()
         if self.camera_page_active():
             self.sync_camera_motion_table_current_key(center=True)
+        if getattr(self, 'file_tab_widget', None) is not None and self.command_mode_tabs.currentWidget() is self.file_tab_widget:
+            self.update_file_panel()
         self.update_slider_marks()
         self.update_point_buttons()
         self.refresh_scale_bar_overlay()

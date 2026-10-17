@@ -11,6 +11,7 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QAbstractItemView
 from PySide6.QtWidgets import QCheckBox
 from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QDialogButtonBox
 from PySide6.QtWidgets import QGridLayout
 from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QLabel
@@ -54,7 +55,7 @@ class OperationsTrackingMixin:
             button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text()) + 14)
         panel.class_name = QComboBox()
         panel.class_name.setEditable(True)
-        panel.class_name.addItems(["bee", "hornet"])
+        panel.class_name.addItems(self.class_names)
         panel.assist = QComboBox()
         panel.assist.addItems(["None", "Edge", "YOLO"])
         set_help(panel.assist, help_message('operations.tracking.assist'))
@@ -343,6 +344,7 @@ class OperationsTrackingMixin:
         panel.delete_range.clicked.connect(self.show_tracking_delete_range)
         panel.confirm_id.clicked.connect(lambda: ctrl.correct_camera() if ctrl.camera_anchor is not None else self.confirm_tracking_id())
         panel.track_id.returnPressed.connect(self.confirm_tracking_id)
+        panel.track_id.textChanged.connect(self.update_tracking_controls)
         panel.assist.currentTextChanged.connect(ctrl.assist_changed)
         panel.template_list.itemSelectionChanged.connect(self.preview_tracking_template)
         panel.template_list.itemChanged.connect(self.tracking_template_checked)
@@ -443,7 +445,7 @@ class OperationsTrackingMixin:
                 edit.setValue(value*100)
                 edit.blockSignals(False)
         self.show_tracking_weights()
-        if mode != 'Fixed' and ctrl.engine and ctrl.engine.predictor.frame == self.current_frame:
+        if mode != 'Fixed' and ctrl.buffer is not None and ctrl.engine and ctrl.engine.predictor.frame == self.current_frame:
             self.recalculate_tracking_weights()
 
     def tracking_advanced_changed(self, *, features=False):
@@ -460,7 +462,7 @@ class OperationsTrackingMixin:
             ctrl.engine.template_update_reason = 'waiting'
             if features:
                 ctrl.engine.rebuild_weights()
-            if features and panel.weight_mode.currentText() != 'Fixed' and ctrl.engine.predictor.frame == self.current_frame:
+            if features and ctrl.buffer is not None and panel.weight_mode.currentText() != 'Fixed' and ctrl.engine.predictor.frame == self.current_frame:
                 self.recalculate_tracking_weights()
         self.update_tracking_controls()
 
@@ -495,10 +497,13 @@ class OperationsTrackingMixin:
         tip = text+'\n'+help_message('weights.effective',values=', '.join(f'{value*100:.1f}%' for value in values))
         if panel.weight_status.toolTip() != tip:
             panel.weight_status.setToolTip(tip)
-        panel.recalculate_weights.setEnabled(not fixed and ctrl.engine is not None and not ctrl.busy)
+        panel.recalculate_weights.setEnabled(not fixed and ctrl.buffer is not None and ctrl.engine is not None and not ctrl.busy)
 
     def recalculate_tracking_weights(self):
         ctrl = self.tracking_controller
+        if ctrl.buffer is None:
+            ctrl.status(help_message('weights.need_session'))
+            return
         if ctrl.engine is None:
             ctrl.status(help_message('weights.need_template'))
             return
@@ -652,6 +657,7 @@ class OperationsTrackingMixin:
             ctrl.engine = None
             ctrl.template_ready = False
             ctrl.template_box = None
+            ctrl.retain_templates()
         else:
             ctrl.engine.active_template = next((i for i, sample in enumerate(ctrl.engine.templates) if sample is active), min(ctrl.engine.active_template, len(ctrl.engine.templates)-1))
             ctrl.engine.correct_position(marked['x'], marked['y'], ctrl.engine.predictor.frame)
@@ -682,11 +688,76 @@ class OperationsTrackingMixin:
             self.tracking_controller.status(f"YOLO assist unavailable: {exc}")
             return None
         args = [*prefix, "--roi-server", "--model", str(model), "--device", self.detect_device_combo.currentText()]
+        args += ["--class-names",json.dumps(self.model_class_names,ensure_ascii=True,separators=(',',':'))]
         if self.detect_half_check.isChecked():
             args.append("--half")
         return program, tuple(args), "1" if self.gpu_tf32_check.isChecked() else "0"
 
-    def confirm_tracking_id(self) -> int | None:
+    def prompt_tracking_setup(self) -> bool:
+        panel = self.tracking_controller.panel
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Start tracking')
+        grid = QGridLayout(dialog)
+        hint = QLabel(help_message('tracking.setup_hint'))
+        hint.setWordWrap(True)
+        grid.addWidget(hint, 0, 0, 1, 3)
+        track_id = QLineEdit(panel.track_id.text())
+        class_name = QComboBox()
+        class_name.setEditable(True)
+        class_name.addItems([panel.class_name.itemText(i) for i in range(panel.class_name.count())])
+        class_name.setCurrentText(panel.class_name.currentText())
+        width, height = SimpleIntEdit(), SimpleIntEdit()
+        for edit, source in ((width, panel.manual_width), (height, panel.manual_height)):
+            edit.setRange(1, 65535)
+            edit.setValue(source.value())
+        assist = QComboBox()
+        assist.addItems([panel.assist.itemText(i) for i in range(panel.assist.count())])
+        assist.setCurrentText(panel.assist.currentText())
+        for row, (text, edit, source) in enumerate((('Track ID:', track_id, panel.track_id),
+                                                   ('Class:', class_name, panel.class_name),
+                                                   ('Box W/H:', width, panel.manual_width),
+                                                   ('Assist:', assist, panel.assist)), 1):
+            label = QLabel(text)
+            set_help(label, str(source.property('helpText') or ''))
+            grid.addWidget(label, row, 0)
+            grid.addWidget(edit, row, 1, 1, 1 if edit is width else 2)
+        grid.addWidget(height, 3, 2)
+        note = QLabel()
+        note.setWordWrap(True)
+        grid.addWidget(note, 5, 0, 1, 3)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText('Start')
+        set_help(buttons.button(QDialogButtonBox.StandardButton.Ok), help_message('tracking.setup_start'))
+        set_help(buttons.button(QDialogButtonBox.StandardButton.Cancel), help_message('tracking.setup_cancel'))
+        grid.addWidget(buttons, 6, 0, 1, 3)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+
+        def validate():
+            text = track_id.text().strip()
+            valid = text.isdecimal() and int(text) <= 9007199254740991 and bool(class_name.currentText().strip())
+            buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(valid)
+            exists = valid and int(text) in self.session.track_index
+            note.setText(help_message('tracking.setup_existing') if exists else '')
+
+        track_id.textChanged.connect(validate)
+        class_name.currentTextChanged.connect(validate)
+        validate()
+        track_id.selectAll()
+        track_id.setFocus()
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        panel.track_id.setText(track_id.text().strip())
+        panel.class_name.setCurrentText(class_name.currentText().strip())
+        panel.manual_width.setValue(width.value())
+        panel.manual_height.setValue(height.value())
+        panel.assist.setCurrentText(assist.currentText())
+        self._tracking_approved_id = (id(self.session), int(self._annotation_revision), int(panel.track_id.text()))
+        return True
+
+    def confirm_tracking_id(self, *, setup=False) -> int | None:
+        if setup and not self.prompt_tracking_setup():
+            return None
         panel = self.tracking_controller.panel
         text = panel.track_id.text().strip()
         if not text.isdecimal():
@@ -732,6 +803,7 @@ class OperationsTrackingMixin:
             return
         ctrl = self.tracking_controller
         panel = ctrl.panel
+        ctrl.sync_idle_templates()
         self.show_tracking_weights()
         for control in (*panel.update_labels,panel.update_score,panel.update_margin,panel.update_streak):
             control.setEnabled(panel.guard_update.isChecked())
@@ -765,9 +837,9 @@ class OperationsTrackingMixin:
                 widget.setEnabled(not camera)
         panel.cancel.setEnabled(ctrl.buffer is not None)
         panel.finish.setEnabled(ctrl.buffer is not None)
-        panel.edit_template.setEnabled(bool(ctrl.template_box) and not ctrl.running)
-        panel.edit_search.setEnabled(bool(ctrl.template_box) and not ctrl.running)
-        panel.mark_offset.setEnabled(bool(ctrl.engine) and not ctrl.running)
+        panel.edit_template.setEnabled(ctrl.buffer is not None and bool(ctrl.template_box) and not ctrl.running)
+        panel.edit_search.setEnabled(ctrl.buffer is not None and bool(ctrl.template_box) and not ctrl.running)
+        panel.mark_offset.setEnabled(ctrl.buffer is not None and bool(ctrl.engine) and not ctrl.running)
         samples = ctrl.engine.templates if ctrl.engine else []
         signature = (ctrl.engine_token, tuple((sample['frame'], sample['original'].shape, sample.get('enabled', True)) for sample in samples))
         if signature != getattr(panel, '_template_signature', None):

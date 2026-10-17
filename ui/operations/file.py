@@ -102,6 +102,7 @@ class OperationsFileMixin:
 
         self.file_video_edit, self.file_video_info_label = add_file_row(0, "Video:", self.open_video_dialog, self.close_current_video)
         self.file_csv_edit, self.file_csv_info_label = add_file_row(2, "Detection:", self.select_csv_source, self.close_selected_csv_source)
+        self.file_csv_combo.currentIndexChanged.connect(lambda _index: self.update_file_panel())
         self.file_manual_edit, self.file_manual_info_label = add_file_row(4, "Manual:", self.open_trk_dialog, self.close_current_manual_track)
         self.file_demo_edit = QLineEdit()
         self.file_demo_edit.setReadOnly(True)
@@ -169,17 +170,29 @@ class OperationsFileMixin:
         )
 
     def file_csv_info_text(self) -> str:
-        df = self.session.working_df
-        if df.empty:
+        if self.file_csv_combo.currentData(Qt.ItemDataRole.UserRole+1):
             return ""
-        frames = int(pd.to_numeric(df.get("frame"), errors="coerce").dropna().nunique())
-        rows = int(len(df))
-        track_ids = pd.to_numeric(df.get("track_id"), errors="coerce")
-        id_count = int(track_ids.dropna().nunique())
-        class_series = df.get("class", pd.Series("", index=df.index)).astype(str).str.lower()
-        bee_ids = int(track_ids[class_series.eq("bee")].dropna().nunique())
-        hornet_ids = int(track_ids[class_series.eq("hornet")].dropna().nunique())
-        return f" {frames} frames,  {rows} rows,  {id_count} IDs  (bee {bee_ids}, hornet {hornet_ids})"
+        source = self.file_csv_combo.currentData() or self.session.csv_path
+        if not source:
+            return ""
+        path = Path(source)
+        try:
+            signatures = []
+            for candidate in (path, Path(str(path)+'-wal')):
+                stat = candidate.stat() if candidate.is_file() else None
+                signatures.append((stat.st_mtime_ns, stat.st_size) if stat else None)
+            key = (str(path.resolve()), *signatures)
+            if getattr(self, '_file_csv_info_key', None) == key:
+                return self._file_csv_info_cache
+            from core.annotation_store import annotation_file_summary
+            counts = annotation_file_summary(path)
+        except (OSError, ValueError, sqlite3.Error):
+            return ""
+        text = (f" {counts['frames']} frames,  {counts['rows']} rows,  {counts['ids']} IDs"
+                f"  (bee {counts['bee_ids']}, hornet {counts['hornet_ids']})")
+        self._file_csv_info_cache = text
+        self._file_csv_info_key = key
+        return text
 
     def file_manual_info_text(self) -> str:
         rows = self.manual_track_rows()
@@ -239,6 +252,8 @@ class OperationsFileMixin:
     def update_file_panel(self) -> None:
         if not hasattr(self, "file_video_edit"):
             return
+        if not hasattr(self, 'file_tab_widget') or self.command_mode_tabs.currentWidget() is not self.file_tab_widget:
+            return
         video_text = str(self.session.video_path) if self.session.video_path is not None else ""
         csv_text = str(self.session.csv_path) if self.session.csv_path is not None else ""
         if self.session.dirty:
@@ -252,7 +267,11 @@ class OperationsFileMixin:
         self.file_video_edit.setText(video_text)
         self.file_csv_edit.setText(csv_text)
         from core.annotation_import import source_entries
-        sources = source_entries(self.session.working_df)
+        revision = self.session.navigation_revision
+        if getattr(self, '_file_sources_revision', None) != revision:
+            self._file_sources_cache = source_entries(self.session.working_df)
+            self._file_sources_revision = revision
+        sources = list(self._file_sources_cache)
         cache = getattr(getattr(self, "detection_ui", None), "raw_cache", None)
         if cache is not None and not any(source and Path(source).resolve() == Path(cache).resolve() for source, count in sources):
             sources.append((str(cache), None))
@@ -260,7 +279,7 @@ class OperationsFileMixin:
         self.file_csv_combo.blockSignals(True)
         self.file_csv_combo.clear()
         for source, count in sources:
-            label = f"{source} (Raw cache)" if count is None else f"{source or 'Unsaved annotations'} ({count} rows)"
+            label = f"{source} (Raw cache)" if count is None else source or 'Unsaved annotations'
             self.file_csv_combo.addItem(label, source)
             self.file_csv_combo.setItemData(self.file_csv_combo.count()-1, count is None, Qt.ItemDataRole.UserRole+1)
         self.file_csv_combo.setCurrentIndex(max(0, self.file_csv_combo.findData(selected)))
@@ -1625,6 +1644,7 @@ class OperationsFileMixin:
             self.export_settings_dialog.reject()
         self.export_selection = {'range_text': '', 'range_start_end': 0, 'frame_rect': None}
         self.save_target_only = False
+        self.save_target_only_check.setChecked(False)
         self.update_tracking_timeline()
         self.canvas.update()
 
@@ -1773,7 +1793,7 @@ class OperationsFileMixin:
         if self.csv_save_thread is not None and self.csv_save_thread.isRunning():
             QMessageBox.information(self, "Save running", "The annotation database is already being saved.")
             return
-        if not self.show_review_verification_dialog():
+        if self.verify_before_save_check.isChecked() and not self.show_review_verification_dialog():
             self.statusBar().showMessage("Save canceled: review verification was not confirmed.", 5000)
             QMessageBox.information(
                 self,

@@ -156,6 +156,8 @@ class OverlayMixin:
         layers: Iterable[str] | None = None,
     ) -> None:
         """Compile independent retained layers without blocking current-frame display."""
+        if not self.opengl_overlay_requested():
+            return
         revision = int(self._annotation_revision)
         required_layers = ["auto", "manual"]
         if self.trail_overlay_requested():

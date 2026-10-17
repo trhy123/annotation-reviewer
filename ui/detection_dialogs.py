@@ -709,7 +709,7 @@ class DetectionSettingsDialog(QDialog):
         self.anchor_btn.clicked.connect(self.center_here)
         scope.addWidget(self.anchor_btn)
         self.stop_preview_btn = QPushButton("Stop")
-        self.stop_preview_btn.setToolTip("Stop preview calculation; keep completed results.")
+        set_help(self.stop_preview_btn, help_message('detection_dialogs.stop_preview_btn'))
         self.stop_preview_btn.clicked.connect(self.lab.cancel)
         scope.addWidget(self.stop_preview_btn)
         scope.addWidget(input_label('Before (s):', self.before_spin), alignment=Qt.AlignRight)

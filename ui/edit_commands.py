@@ -265,5 +265,5 @@ class Edit_CommandsMixin:
         if state == Qt.CheckState.Checked:
             return True
         if state == Qt.CheckState.PartiallyChecked:
-            return str(operation).strip().lower() == "delete"
+            return str(operation).strip().lower() in {"class", "delete"}
         return False

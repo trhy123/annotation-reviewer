@@ -6,7 +6,7 @@ from media.video_frame_reader import OrdinalVideoCapture
 import numpy as np
 
 
-def refine_roi(model, image, box, class_name, *, device, half=False):
+def refine_roi(model, image, box, class_name, *, device, half=False, class_names=None):
     """Return a nearby same-class box, or None to retain the manual point."""
     height, width = image.shape[:2]
     x, y, w, h = (float(box[key]) for key in ("x", "y", "w", "h"))
@@ -14,7 +14,7 @@ def refine_roi(model, image, box, class_name, *, device, half=False):
         raise ValueError("Invalid ROI seed box")
     if not (0 <= x < width and 0 <= y < height):
         raise ValueError("ROI seed is outside the source video")
-    names = model.names
+    names = model.names if class_names is None else class_names
     names = names.items() if isinstance(names, dict) else enumerate(names)
     classes = [int(key) for key, value in names if str(value).casefold() == str(class_name).strip().casefold()]
     if not classes:
@@ -50,13 +50,13 @@ def refine_roi(model, image, box, class_name, *, device, half=False):
     return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
-def serve_roi(model, requests, emit, *, device, half=False):
+def serve_roi(model, requests, emit, *, device, half=False, class_names=None):
     """One serial request at a time; the GUI owns the single latest waiting slot."""
     import json
 
     capture, path, capture_mode = None, None, None
     try:
-        names = model.names
+        names = model.names if class_names is None else class_names
         emit("roi_ready", protocol=1, device=str(device), half=half,
              classes=list(names.values()) if isinstance(names, dict) else list(names))
         for line in requests:
@@ -96,7 +96,7 @@ def serve_roi(model, requests, emit, *, device, half=False):
                         raise RuntimeError('ROI decoder could not verify the selected preview picture')
                 if not ok:
                     raise RuntimeError(f"Cannot decode frame {frame}")
-                box = refine_roi(model, image, request["box"], request["class_name"], device=device, half=half)
+                box = refine_roi(model, image, request["box"], request["class_name"], device=device, half=half, class_names=class_names)
                 emit("roi_result", request_id=request["request_id"], box=box,
                      device=str(getattr(model, "device", device)))
             except Exception as exc:

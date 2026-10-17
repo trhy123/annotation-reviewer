@@ -296,8 +296,8 @@ class OperationsInterpolateMixin:
         if self.active_track_id is None and self.active_manual_track_name:
             self.select_adjacent_manual_segment(delta)
             return
-        index = self.segment_index_for_frame()
         segments = self.active_track_segments()
+        index = self.segment_index_for_segments(segments)
         if index is None or not segments:
             return
         target_index = max(0, min(len(segments) - 1, index + int(delta)))

@@ -405,14 +405,12 @@ CSV_COLUMN_ORDER = [
 
 class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, OcclusionMixin, MotionMixin, IdentityMixin, RelinkMixin, InterpolationMixin, CleanupMixin):
     def _class_label(self, cls):
-        if self.modules['species_rules']:
-            return 'bee' if int(cls) == self.bee_class_id else 'hornet'
         names = getattr(self, 'class_names', {})
         if isinstance(names, (list, tuple)):
             return str(names[int(cls)]) if 0 <= int(cls) < len(names) else str(int(cls))
         return str(names.get(int(cls), names.get(str(int(cls)), str(int(cls)))))
 
-    def __init__(self, model_path, scale_dict, bee_class_id=0, hornet_class_id=1, load_model=True, postprocess_config=None):
+    def __init__(self, model_path, scale_dict, bee_class_id=None, hornet_class_id=None, load_model=True, postprocess_config=None, class_names=None):
         config = postprocess_config
         self.postprocess_config = load_config() if config is None else load_config(
             config.get('preset'), overrides=config
@@ -424,10 +422,14 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         if load_model:
             print(f"Loading model from {model_path}...")
             self.model = YOLO(model_path)
-        self.class_names = getattr(self.model, 'names', {})
+        if class_names is None:
+            from core.class_catalog import load_class_catalog
+            class_names = load_class_catalog()[0]
+        self.class_names = {int(key):str(value) for key,value in (class_names.items() if isinstance(class_names,dict) else enumerate(class_names))}
+        self.configured_class_names = dict(self.class_names)
         self.scale_dict = scale_dict
-        self.bee_class_id = bee_class_id
-        self.hornet_class_id = hornet_class_id
+        self.bee_class_id = bee_class_id if bee_class_id is not None else next((key for key,name in self.class_names.items() if name.casefold() == 'bee'),-1)
+        self.hornet_class_id = hornet_class_id if hornet_class_id is not None else next((key for key,name in self.class_names.items() if name.casefold() == 'hornet'),-2)
         self.track_colors = {}
         self.enable_relink_debug = bool(self.parameters["ENABLE_RELINK_DEBUG"])
         self.reset_video_state()
@@ -579,12 +581,15 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         replay_reader = None
-        self.class_names = getattr(self.model, 'names', {})
+        self.class_names = dict(self.configured_class_names)
         if replay_cache is not None or replay_source is not None:
             try:
                 replay_reader = replay_source if replay_source is not None else RawCacheReader(replay_cache)
                 recorded = replay_reader.metadata
-                self.class_names = recorded.get('class_names', {})
+                names = recorded.get('class_names') or self.configured_class_names
+                self.class_names = {int(key):str(value) for key,value in (names.items() if isinstance(names,dict) else enumerate(names))}
+                self.bee_class_id = recorded.get('bee_class_id',next((key for key,name in self.class_names.items() if name.casefold() == 'bee'),-1))
+                self.hornet_class_id = recorded.get('hornet_class_id',next((key for key,name in self.class_names.items() if name.casefold() == 'hornet'),-2))
                 for key, value in (("width", width), ("height", height), ("total_frames", total_frames)):
                     if key in recorded and int(recorded[key]) != value:
                         raise ValueError(f"Replay source video {key} differs from the cached source.")
@@ -1295,7 +1300,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                             if value is None or isinstance(value, (str, int, float, bool, list, tuple)):
                                 effective_upstream[key] = value
                         raw_cache_writer.update_metadata({"effective_upstream": effective_upstream,
-                                                         "class_names": getattr(self.model, "names", {})})
+                                                         "class_names": self.class_names})
                     raw_cache_writer.add_frame(frame_id, _result_to_payload(yolo_result))
                 if raw_only:
                     if progress_callback is not None:
@@ -1438,6 +1443,8 @@ def _export_annotated_video(frame_details, video_info, output_dir, job_tag="", o
 
 def _csv_dataframe(all_data, include_diagnostics=False):
     df = pd.DataFrame(all_data)
+    from core.annotation_store import row_video_columns
+    df = df.drop(columns=row_video_columns(df.columns))
     for col in CSV_COLUMN_ORDER:
         if col not in df.columns:
             df[col] = np.nan

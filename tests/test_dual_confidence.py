@@ -44,9 +44,10 @@ class DualConfidenceTests(unittest.TestCase):
         self.assertFalse(main)
         self.assertEqual(len(low), 1)
 
-    def support(self, weak, *, gap=1, second=None, enabled=True, recovery=True):
+    def support(self, weak, *, gap=1, second=None, enabled=True, recovery=True, geometry=False):
         cfg = config(enabled)
         cfg['modules']['gap_recovery'] = recovery
+        cfg['modules']['low_conf_geometry_fallback'] = geometry
         a = BeeBehaviorAnalyzer('', {}, load_model=False, postprocess_config=cfg)
         a._configure_temporal_windows(25)
         frame = np.zeros((300,600,3), dtype=np.uint8)
@@ -64,6 +65,29 @@ class DualConfidenceTests(unittest.TestCase):
     def test_other_raw_cannot_claim_identity(self):
         _, _, active = self.support([detection(raw=99,conf=.15)])
         self.assertFalse(active)
+
+    def test_changed_raw_can_continue_unambiguous_confirmed_identity(self):
+        a, sid, active = self.support([detection(raw=99, conf=.15)], geometry=True)
+        self.assertEqual(active, {sid})
+        self.assertEqual(a.track_memory[sid]['raw_track_id'], 99)
+
+    def test_changed_raw_rejects_neighbour_competition(self):
+        _, _, active = self.support([detection(x=201, raw=99, conf=.15)],
+            second=detection(x=202, raw=20), geometry=True)
+        self.assertFalse(active)
+
+    def test_changed_raw_does_not_bypass_gap_switch(self):
+        _, _, active = self.support([detection(raw=99, conf=.15)],
+            gap=2, recovery=False, geometry=True)
+        self.assertFalse(active)
+
+    def test_changed_raw_high_low_high_has_no_gap_or_coordinate_adjustment(self):
+        frames = [[detection(x=200+i, raw=10 if i < 4 else 99,
+            conf=.15 if 4 <= i <= 7 else .9)] for i in range(12)]
+        _, rows, _ = run_frames(frames, config())
+        self.assertEqual([r['x'] for r in rows], list(range(200,212)))
+        self.assertEqual(len({r['track_id'] for r in rows}), 1)
+        self.assertTrue(all(r['detected'] == 1 for r in rows))
 
     def test_stale_raw_alias_cannot_support_identity(self):
         a, sid, _ = self.support([])

@@ -20,6 +20,8 @@ class WeightGuiTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        from tracking_test_support import accept_tracking_setup
+        accept_tracking_setup(self)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         scope = test_settings_roundtrip.SettingsRoundtripTests.window(self,Path(folder.name)/'settings.ini')
@@ -33,6 +35,7 @@ class WeightGuiTests(unittest.TestCase):
         self.panel = self.ctrl.panel
 
     def engine(self):
+        self.ctrl.begin('Auto')
         image = np.full((100,200,3),90,np.uint8)
         image[42:58,52:68] = np.random.default_rng(123).integers(0,250,(16,16,3),dtype=np.uint8)
         self.ctrl.engine = TrackingEngine(image,5,dict(x=60,y=50,w=16,h=16),self.w.tracking_settings())

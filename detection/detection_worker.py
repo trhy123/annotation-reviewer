@@ -433,8 +433,9 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
              worker=worker_runtime_info(), **artifacts())
         analyzer = BeeBehaviorAnalyzer(model_path="" if replay else str(args.model), scale_dict={},
                                        load_model=not replay, postprocess_config=effective_config,
-                                       bee_class_id=int(source_metadata.get("bee_class_id", 0)),
-                                       hornet_class_id=int(source_metadata.get("hornet_class_id", 1)))
+                                       class_names=source_metadata.get('class_names') if replay else json.loads(getattr(args,'class_names','') or 'null'),
+                                       bee_class_id=source_metadata.get("bee_class_id"),
+                                       hornet_class_id=source_metadata.get("hornet_class_id"))
         processing_started_at = time.perf_counter()
         all_data, _frame_details, video_info = analyzer.process_video(
             str(args.video),
@@ -527,6 +528,7 @@ def main() -> int:
     parser.add_argument("--yolo-iou", type=float, default=.45)
     parser.add_argument("--yolo-imgsz", type=int, default=640)
     parser.add_argument("--yolo-max-det", type=int, default=300)
+    parser.add_argument("--class-names", default="", help="JSON model-ID to annotation-class mapping.")
     parser.add_argument("--postprocess-config", type=Path, help="JSON postprocessing overrides.")
     parser.add_argument("--preview-end", type=int, default=0, help="Last frame to process (0 means all).")
     parser.add_argument("--scale", type=float, default=None)
@@ -575,7 +577,9 @@ def main() -> int:
             from tracking.yolo_roi import serve_roi
 
             model = YOLO(str(args.model))
-            serve_roi(model, sys.stdin, emit, device=device, half=bool(args.half and half_supported))
+            from core.class_catalog import load_class_catalog
+            names = json.loads(args.class_names) if args.class_names else load_class_catalog()[0]
+            serve_roi(model, sys.stdin, emit, device=device, half=bool(args.half and half_supported), class_names=names)
             return 0
         except Exception as exc:
             emit("error", error=str(exc))

@@ -79,6 +79,29 @@ class SavePictureIndexUiTests(unittest.TestCase):
         fake.finish_tracking.assert_called_once()
         self.assertEqual(fake.defer_until_picture_index.call_count, 2)
 
+    def test_inactive_target_templates_follow_picture_index_coordination(self):
+        from tracking.tracking_engine import TrackingEngine
+        from tracking.tracking_models import TrackingSettings
+        w, ctrl = self.window, self.window.tracking_controller
+        ctrl.panel.track_id.setText('1')
+        ctrl.sync_idle_templates()
+        ctrl.engine = TrackingEngine(np.zeros((100, 100, 3), dtype=np.uint8), 60,
+            dict(x=20, y=20, w=9, h=9), TrackingSettings())
+        ctrl.template_box = dict(ctrl.engine.box)
+        ctrl.engine.templates[0]['_picture_ref'] = self.book.reference(60)
+        ctrl.panel.track_id.setText('2')
+        self.assertIsNone(ctrl.engine)
+        self.add_pending_point()
+        self.future.set_result(self.index)
+        self.book.activate()
+        self.assertTrue(w.defer_until_picture_index('test_output'))
+        w.poll_video_pts_index()
+        self.app.processEvents()
+        ctrl.panel.track_id.setText('1')
+        self.assertIsNotNone(ctrl.engine)
+        self.assertEqual(ctrl.engine.templates[0]['frame'], 41)
+        self.assertEqual(ctrl.engine.predictor.frame, 41)
+
     def test_save_retries_failed_index_without_losing_preview_identities(self):
         self.add_pending_point()
         self.future.set_exception(RuntimeError('temporary probe failure'))
@@ -99,6 +122,27 @@ class SavePictureIndexUiTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(w.session.working_df.frame.tolist(), [41])
         w.test_output.assert_called_once()
+
+    def test_unverifiable_idle_template_does_not_block_verified_annotation_output(self):
+        from tracking.tracking_engine import TrackingEngine
+        from tracking.tracking_models import TrackingSettings
+        w, ctrl = self.window, self.window.tracking_controller
+        ctrl.panel.track_id.setText('1')
+        ctrl.sync_idle_templates()
+        ctrl.engine = TrackingEngine(np.zeros((100, 100, 3), dtype=np.uint8), 60,
+            dict(x=20, y=20, w=9, h=9), TrackingSettings())
+        ctrl.engine.templates[0]['_picture_ref'] = {'unresolved': 999}
+        ctrl.retain_templates()
+        self.add_pending_point()
+        self.future.set_result(self.index)
+        self.book.activate()
+        self.assertTrue(w.defer_until_picture_index('test_output'))
+        w.poll_video_pts_index()
+        self.app.processEvents()
+        self.assertEqual(w.session.working_df.frame.tolist(), [41])
+        w.test_output.assert_called_once()
+        self.assertIsNone(ctrl.engine)
+        self.assertFalse(ctrl.template_bank)
 
     def test_missing_ffprobe_resets_old_poll_and_explains_safe_backup(self):
         self.add_pending_point()

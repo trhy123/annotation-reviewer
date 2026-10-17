@@ -243,6 +243,15 @@ class DataSelected_IdMixin:
     def row_for_track_frame(self, track_id: int | None, frame_id: int | None) -> pd.Series | None:
         if track_id is None or frame_id is None:
             return None
+        indexes = self.session.frame_index.get(int(frame_id))
+        if indexes is None or indexes.empty:
+            return None
+        tracks = pd.to_numeric(self.session.working_df.loc[indexes, 'track_id'], errors='coerce')
+        matched_indexes = indexes[tracks.eq(int(track_id)).to_numpy()]
+        if len(matched_indexes) == 0:
+            return None
+        if len(matched_indexes) == 1:
+            return self.session.working_df.loc[matched_indexes[0]].copy()
         rows = self.session.frame_rows(int(frame_id), drawable_only=False)
         if rows.empty:
             return None
@@ -251,18 +260,39 @@ class DataSelected_IdMixin:
             return None
         return matched.iloc[0]
 
+    def row_for_selected_tracks_frame(self, frame_id: int) -> pd.Series | None:
+        if not self.selected_track_ids:
+            return None
+        indexes = self.session.frame_index.get(int(frame_id))
+        if indexes is None or indexes.empty:
+            return None
+        tracks = pd.to_numeric(self.session.working_df.loc[indexes, 'track_id'], errors='coerce')
+        selected = tracks[tracks.isin(self.selected_track_ids)]
+        if selected.empty:
+            return None
+        first = selected[selected.eq(selected.min())]
+        if len(first) == 1:
+            return self.session.working_df.loc[first.index[0]].copy()
+        return self.row_for_track_frame(int(first.iloc[0]), frame_id)
+
     def active_track_segments(self) -> list[dict[str, Any]]:
         if self.active_track_id is None:
             return []
-        frames = sorted(set(self.session.track_frames(self.active_track_id)))
         min_frame = max(1, int(self.session.min_frame))
         max_frame = max(min_frame, int(self.session.max_frame))
-        if not frames:
-            return [{"kind": "gap", "start": min_frame, "end": max_frame}]
+        key = (id(self.session), self.session.navigation_revision, self.active_track_id, min_frame, max_frame)
+        cached = getattr(self, '_active_track_segments_cache', None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        ranges = self.session.track_summary(self.active_track_id)['ranges']
+        if not ranges:
+            segments = [{"kind": "gap", "start": min_frame, "end": max_frame}]
+            self._active_track_segments_cache = (key, segments)
+            return segments
         segments: list[dict[str, Any]] = []
         cursor = min_frame
         seen_data = False
-        for start, end in contiguous_ranges(frames):
+        for start, end in ranges:
             start = max(min_frame, int(start))
             end = min(max_frame, int(end))
             if cursor < start:
@@ -273,7 +303,9 @@ class DataSelected_IdMixin:
             cursor = end + 1
         if cursor <= max_frame:
             segments.append({"kind": "after", "start": cursor, "end": max_frame})
-        return [seg for seg in segments if int(seg["start"]) <= int(seg["end"])]
+        segments = [seg for seg in segments if int(seg["start"]) <= int(seg["end"])]
+        self._active_track_segments_cache = (key, segments)
+        return segments
 
     def segment_index_for_frame(self, frame_id: int | None = None) -> int | None:
         segments = self.active_track_segments()
@@ -314,6 +346,9 @@ class DataSelected_IdMixin:
 
     def navigable_gap_segments(self) -> list[dict[str, Any]]:
         segments = self.manual_segments() if self.active_track_id is None and self.active_manual_track_name else self.active_track_segments()
+        cached = getattr(self, '_navigable_gaps_cache', None)
+        if cached is not None and cached[0] is segments:
+            return cached[1]
         gaps: list[dict[str, Any]] = []
         for segment in segments:
             kind = str(segment.get("kind", ""))
@@ -322,7 +357,9 @@ class DataSelected_IdMixin:
             if kind == "data":
                 for start, end in segment.get("resolution_gaps", []):
                     gaps.append({"kind": "resolution_gap", "start": int(start), "end": int(end)})
-        return sorted(gaps, key=lambda item: (int(item["start"]), int(item["end"])))
+        gaps = sorted(gaps, key=lambda item: (int(item["start"]), int(item["end"])))
+        self._navigable_gaps_cache = (segments, gaps)
+        return gaps
 
     def update_gap_navigation_button(self) -> None:
         if hasattr(self, "next_gap_btn"):
@@ -585,7 +622,9 @@ class DataSelected_IdMixin:
         self.update_filter_table_header(self.track_table,original_count,len(rows))
         if hasattr(self, "track_current_id_label"):
             self.track_current_id_label.setText(f"ID: {display_track_id(self.active_track_id)}")
-        columns = [col for col in rows.columns if not str(col).startswith("_")]
+        from core.annotation_store import row_video_columns
+        video_columns = set(row_video_columns(rows.columns))
+        columns = [col for col in rows.columns if not str(col).startswith("_") and col not in video_columns]
         rows = rows.copy()
         rows["_frame_sort"] = pd.to_numeric(rows.get("frame"), errors="coerce")
         rows = rows.sort_values(["_frame_sort", "track_id"], kind="mergesort")

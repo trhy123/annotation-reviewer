@@ -54,6 +54,8 @@ class MixedSourceTests(unittest.TestCase):
         self.assertEqual([r['frame'] for r in self.source.track_rows(identities[1])], [4,5])
         summary = self.source.summaries()
         self.assertEqual(sum(item['count'] for item in summary), 19)
+        ranges = {item['Run']:(item['x_min'],item['x_max'],item['y_min'],item['y_max']) for item in summary}
+        self.assertEqual(ranges, {'':(1,20,10,10),'1':(104,105,10,10),'2':(207,210,10,10)})
         with patch.object(self.source, 'query', side_effect=AssertionError('summary must be cached')):
             self.assertEqual(self.source.summaries(), summary)
 

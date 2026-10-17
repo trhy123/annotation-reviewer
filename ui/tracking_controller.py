@@ -33,6 +33,9 @@ class TrackingController(QObject):
         self.generation = 0
         self.engine_token = ""
         self.engine = None
+        self.template_bank = {}
+        self.template_namespace = None
+        self.template_identity = None
         self.background_box = None
         self.template_ready = False
         self.armed = self.running = self.held = self.busy = False
@@ -95,6 +98,43 @@ class TrackingController(QObject):
     def new_id(self):
         self.panel.track_id.setText(str(max(0, self.window.session.max_numeric_track_id) + 1))
 
+    def retain_templates(self):
+        if self.template_identity is not None:
+            if self.engine is not None and self.engine.templates:
+                from media.video_timeline import get_video_timeline
+                book = get_video_timeline(self.window.session.video_path)
+                if book is not None and not book.active:
+                    frame = self.engine.predictor.frame
+                    self.engine._predictor_picture_ref = (frame, book.reference(frame))
+                self.template_bank[self.template_identity] = (self.engine, self.template_box,
+                    self.fixed_search_center, self.search_offset, self.background_box)
+            else:
+                self.template_bank.pop(self.template_identity, None)
+
+    def sync_idle_templates(self):
+        if self.buffer is not None:
+            return
+        namespace = (self.window.session, str(self.window.session.video_path))
+        if namespace != self.template_namespace:
+            self.template_bank.clear()
+            self.template_namespace = namespace
+            self.template_identity = None
+            self.engine = None
+            self.template_box = self.fixed_search_center = self.background_box = None
+            self.search_offset = (0., 0.)
+            self.template_ready = False
+            self.engine_token = ''
+        text = self.panel.track_id.text().strip()
+        identity = ('camera', self.camera_anchor) if self.camera_anchor is not None else ('track', int(text)) if text.isdecimal() else None
+        if identity == self.template_identity:
+            return
+        self.retain_templates()
+        self.template_identity = identity
+        saved = self.template_bank.get(identity)
+        self.engine, self.template_box, self.fixed_search_center, self.search_offset, self.background_box = saved or (None, None, None, (0., 0.), None)
+        self.template_ready = self.engine is not None
+        self.engine_token = uuid4().hex if self.engine is not None else ''
+
     def begin(self, mode):
         if self.buffer:
             self.buffer.mode = mode
@@ -105,6 +145,12 @@ class TrackingController(QObject):
         if not window.session.video_path or window.session.width <= 0 or window.session.height <= 0:
             self.status("Open a video first.")
             return False
+        if not self.panel.track_id.text().strip():
+            self.new_id()
+        track_id = 0 if self.camera_anchor is not None else window.confirm_tracking_id(setup=mode in ('Manual', 'Auto'))
+        if track_id is None:
+            return False
+        self.sync_idle_templates()
         if not window.prepare_for_annotation_edit():
             return False
         window.finalize_continuous_change()
@@ -113,11 +159,6 @@ class TrackingController(QObject):
         window.cancel_exact_paused_request(clear_visible=False)
         window.clear_mpv_gl_pending_seek()
         try:
-            if not self.panel.track_id.text().strip():
-                self.new_id()
-            track_id = 0 if self.camera_anchor is not None else self.window.confirm_tracking_id()
-            if track_id is None:
-                return False
             if track_id < 0:
                 raise ValueError("Track ID must be non-negative")
             if self.camera_anchor is not None:
@@ -203,8 +244,6 @@ class TrackingController(QObject):
         self.window.canvas.update()
 
     def start_auto(self, *, from_keyboard=False):
-        if self.window.playback_is_running():
-            self.window.toggle_play()
         if self.rapid_manual:
             self.stop_rapid_manual()
             return
@@ -215,6 +254,10 @@ class TrackingController(QObject):
         if self.curve_preview is not None:
             self.status("Apply or discard the curve preview before running Auto.")
             return
+        if self.buffer is None and not self.begin('Auto'):
+            return
+        if self.window.playback_is_running():
+            self.window.toggle_play()
         if self.engine is None:
             self.start_manual()
             return
@@ -1177,6 +1220,7 @@ class TrackingController(QObject):
         return True
 
     def clear(self):
+        self.retain_templates()
         self.alt_state = None
         self.alt_release_pending = False
         self.window._trajectory_smooth_timer.stop()
@@ -1195,10 +1239,12 @@ class TrackingController(QObject):
         self.search_offset = (0., 0.)
         self.engine_token = ""
         self.engine = None
+        self.template_identity = None
         self.auto_paused = False
         self.background_box = None
         for widget in self.panel.identity:
             widget.setEnabled(True)
+        self.sync_idle_templates()
         self.window.schedule_tracking_overlay_refresh()
         self.status("Session finished.")
 

@@ -91,6 +91,7 @@ class ResultRoutingTests(unittest.TestCase):
             with ResultStore(result) as store:store.save(rows())
             w.session.load_csv(result);tag_loaded_sources(w.session,result)
             w.detection_ui.raw_cache=result
+            w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
             w.update_file_panel()
             self.assertEqual(w.file_csv_combo.count(),1)
             self.assertFalse(w.file_csv_combo.currentData(Qt.ItemDataRole.UserRole+1))

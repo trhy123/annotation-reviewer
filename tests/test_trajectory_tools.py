@@ -153,6 +153,7 @@ class TrajectoryGuiTests(unittest.TestCase):
 
     def test_hover_default_color_label_and_timeline_marker(self):
         self.populate()
+        self.window.command_mode_tabs.setCurrentWidget(self.window.edit_tab_widget)
         self.window.current_frame=9
         self.window.trail_before_check.setChecked(True)
         self.window.before_trail_simple_check.setChecked(True)
@@ -171,6 +172,7 @@ class TrajectoryGuiTests(unittest.TestCase):
 
     def test_gradient_label_interpolates_hover_frame(self):
         self.populate()
+        self.window.command_mode_tabs.setCurrentWidget(self.window.edit_tab_widget)
         self.window.current_frame=9
         self.window.trail_before_check.setChecked(True)
         self.window.before_trail_simple_check.setChecked(False)
@@ -182,6 +184,7 @@ class TrajectoryGuiTests(unittest.TestCase):
 
     def test_ctrl_temporarily_suspends_trail_hover_and_picking(self):
         self.populate()
+        self.window.command_mode_tabs.setCurrentWidget(self.window.edit_tab_widget)
         self.window.current_frame=9
         self.window.trail_before_check.setChecked(True)
         self.window.show()
@@ -476,6 +479,10 @@ class TrajectoryGuiTests(unittest.TestCase):
 
 
 class CameraVideoTests(unittest.TestCase):
+    def setUp(self):
+        from tracking_test_support import accept_tracking_setup
+        accept_tracking_setup(self)
+
     @classmethod
     def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
 

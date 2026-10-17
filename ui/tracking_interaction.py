@@ -302,7 +302,7 @@ class TrackingCanvasInteraction(QObject):
         window = self.window
         point = None
         if window.pick_progress_check.isChecked() and window.canvas._image is not None:
-            points = self.pickable_trail_points()
+            points = self.pickable_trail_points(visible_only=False)
             if len(points):
                 distance = abs(points[:, 1]-frame)
                 ties = np.flatnonzero(distance == distance.min())
@@ -560,6 +560,10 @@ class TrackingCanvasInteraction(QObject):
 
     def eventFilter(self, watched, event):
         kind = event.type()
+        if (kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape
+                and isinstance(watched,QWidget) and watched.window() is self.window
+                and self.window.cancel_ids_selection()):
+            return True
         lab = getattr(getattr(self.window, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
             if watched is self.window.canvas:
@@ -576,7 +580,7 @@ class TrackingCanvasInteraction(QObject):
         if kind == QEvent.Type.WindowDeactivate and watched is self.window:
             ctrl.stop_rapid_manual()
         if (kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and isinstance(watched, QWidget)
-                and (watched is self.window or self.window.isAncestorOf(watched))):
+                and watched.window() in (self.window,self.window.canvas)):
             editor_focused = isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox, QComboBox))
             if (event.key() == Qt.Key.Key_Space and not editor_focused and
                     (ctrl.buffer is not None or self.window.command_mode_tabs.currentWidget() is ctrl.panel)):

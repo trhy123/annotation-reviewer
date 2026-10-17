@@ -1,7 +1,8 @@
 from __future__ import annotations
 from ui.browse_history import browse_selection
 from PySide6.QtWidgets import QSplitter, QTextEdit, QTableWidget, QAbstractScrollArea, QHeaderView, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QPushButton, QSizePolicy, QStackedLayout
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QTableWidget
@@ -13,46 +14,56 @@ from core.reviewer_core import safe_int
 from typing import Any
 from typing import Iterable
 import pandas as pd
+import numpy as np
 import re
-from ui.tables import apply_table_item_alignment, configure_table_headers, apply_configured_table_sort
+from itertools import islice
+from ui.tables import table_column_is_fileish, value_looks_fileish, configure_table_headers, apply_configured_table_sort
 from core.annotation_filter import interpolation_mask
+from ui.help_text import help_message
 
 
 class DataIdsMixin:
+    def coordinate_range_text(self, values) -> str:
+        values = np.asarray(values, dtype=float)
+        values = values[np.isfinite(values)]
+        return f'{values.min():g}, {values.max():g}' if len(values) else ''
+
     def compact_values_text(self, values: Iterable[Any], *, numeric_ranges: bool = False) -> str:
-        clean: list[str] = []
-        nums: list[int] = []
-        for value in values:
-            if pd.isna(value):
-                continue
-            text = str(value).strip()
-            if not text or text.lower() in {"nan", "none"}:
-                continue
-            if numeric_ranges:
+        clean = {str(value).strip() for value in values if not pd.isna(value)}
+        clean = {text for text in clean if text and text.lower() not in {"nan", "none"}}
+        if numeric_ranges:
+            nums: set[int] = set()
+            extra: set[str] = set()
+            for text in clean:
                 number = safe_int(text, None)
                 if number is not None:
-                    nums.append(int(number))
-                    continue
-            clean.append(text)
-        if numeric_ranges and nums:
-            numeric_text = ranges_to_text(contiguous_ranges(nums))
-            extra = sorted(set(clean))
-            return ", ".join([part for part in [numeric_text, ", ".join(extra)] if part])
-        return ", ".join(sorted(set(clean), key=lambda x: (safe_int(x, 10**12), x)))
+                    nums.add(int(number))
+                else:
+                    extra.add(text)
+            if nums:
+                numeric_text = ranges_to_text(contiguous_ranges(nums))
+                return ", ".join(part for part in [numeric_text, ", ".join(sorted(extra))] if part)
+        return ", ".join(sorted(clean, key=lambda x: (safe_int(x, 10**12), x)))
 
     def ids_class_bucket(self, class_text: str) -> str:
-        parts = {part.strip().lower() for part in re.split(r"[,;/\s]+", str(class_text or "")) if part.strip()}
-        if "hornet" in parts and "bee" not in parts:
-            return "hornet"
-        if "bee" in parts and "hornet" not in parts:
-            return "bee"
+        parts = {part.strip().casefold() for part in re.split(r"[,;]+", str(class_text or "")) if part.strip()}
+        for bucket, names in self.id_class_groups:
+            if parts and parts <= {name.casefold() for name in names}:
+                return bucket
         return "other"
 
     def populate_ids_section(self, table: QTableWidget, rows: list[dict[str, Any]], columns: list[str]) -> list[int]:
         table.setRowCount(len(rows))
         table.setColumnCount(len(columns))
         table.setHorizontalHeaderLabels(columns)
+        for column, name in enumerate(columns):
+            if name in ('x', 'y'):
+                table.horizontalHeaderItem(column).setToolTip(help_message('ids.coordinate_range', axis=name))
         configure_table_headers(table)
+        fileish = [table_column_is_fileish(col) for col in columns]
+        left = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        table._ids_items_by_track = {}
         for r, row in enumerate(rows):
             tid = safe_int(row.get("_track_id"), None)
             for c, col in enumerate(columns):
@@ -63,12 +74,19 @@ class DataIdsMixin:
                     item.setText(str(row.get(col,'')))
                 if tid is not None:
                     item.setData(Qt.ItemDataRole.UserRole, int(tid))
-                apply_table_item_alignment(item, col)
+                item.setTextAlignment(right if fileish[c] or value_looks_fileish(item.text()) else left)
                 table.setItem(r, c, item)
+                if c == 0 and tid is not None:
+                    table._ids_items_by_track[int(tid)] = item
         apply_configured_table_sort(table)
-        selected_rows = [r for r in range(table.rowCount())
-                         if safe_int(table.item(r, 0).data(Qt.ItemDataRole.UserRole), None) in self.selected_track_ids]
-        self.select_table_rows(table, selected_rows)
+        return self.select_ids_section(table)
+
+    def select_ids_section(self, table):
+        items = getattr(table, '_ids_items_by_track', {})
+        selected_rows = sorted(items[tid].row() for tid in self.selected_track_ids if tid in items)
+        current_rows = sorted(index.row() for index in table.selectionModel().selectedRows())
+        if selected_rows != current_rows:
+            self.select_table_rows(table, selected_rows)
         if len(selected_rows) == 1 and len(self.selected_track_ids) == 1:
             item = table.item(selected_rows[0], 0)
             if item is not None:
@@ -80,30 +98,42 @@ class DataIdsMixin:
             return
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
+            self._ids_table_data_key = None
+            self._ids_table_refresh_key = None
             from ui.preview_tables import update_ids
             update_ids(self, lab)
             return
         self._preview_ids_key = None
-        key = (self.session.navigation_revision, frozenset(self.selected_track_ids), getattr(self,'_filter_revision',0))
+        data_key = (self.session.navigation_revision, getattr(self,'_filter_revision',0))
+        key = (data_key, frozenset(self.selected_track_ids))
         if getattr(self, "_ids_table_refresh_key", None) == key:
             return
         self._table_updating = True
+        if getattr(self, '_ids_table_data_key', None) == data_key:
+            for table in self.ids_tables.values():
+                self.select_ids_section(table)
+            self._ids_table_refresh_key = key
+            self._table_updating = False
+            return
         df = self.session.working_df
         baseline_counts = {bucket:0 for bucket in self.ids_tables}
         if self.filter_result_ready():
             if getattr(self,'_ids_baseline_count_revision',None) != self.session.navigation_revision:
-                for _,group in df.groupby('track_id',sort=False):
-                    bucket = self.ids_class_bucket(self.compact_values_text(group['class'].tolist()))
-                    baseline_counts[bucket] += len(group)
+                classes = df['class'].to_numpy()
+                tracks = df['track_id']
+                for indices in tracks.groupby(tracks, sort=False).indices.values():
+                    bucket = self.ids_class_bucket(self.compact_values_text(classes[indices]))
+                    baseline_counts[bucket] += len(indices)
                 self._ids_baseline_bucket_counts = baseline_counts
                 self._ids_baseline_count_revision = self.session.navigation_revision
             else:
                 baseline_counts = self._ids_baseline_bucket_counts
         if hasattr(self, 'filter_rows_for_view'):
             df = self.filter_rows_for_view(df)
-        columns = ["class", "ID(track_id)", "frame", "Frames", "Interpolated frames", "manual_track_name", "raw_track_id"]
+        columns = ["class", "ID(track_id)", "x", "y", "frame", "Frames", "Interpolated frames", "manual_track_name", "raw_track_id"]
         if df.empty or "track_id" not in df.columns:
             for bucket,table in self.ids_tables.items():
+                table._ids_items_by_track = {}
                 table.setRowCount(0)
                 table.setColumnCount(len(columns))
                 table.setHorizontalHeaderLabels(columns)
@@ -113,38 +143,47 @@ class DataIdsMixin:
                 self.ids_other_group.setVisible(False)
             self._table_updating = False
             self._ids_table_refresh_key = key
+            self._ids_table_data_key = data_key
             return
         summary_key = (self.session.navigation_revision,getattr(self,'_filter_revision',0))
         if getattr(self,'_ids_summary_key',None) != summary_key:
-            work = df.copy()
-            work["_track_sort"] = pd.to_numeric(work.get("track_id"), errors="coerce")
-            work = work[work["_track_sort"].notna()].copy()
-            work["_track_sort"] = work["_track_sort"].astype(int)
-            groups = sorted(work.groupby("_track_sort", sort=True), key=lambda item: int(item[0]))
-            bucket_rows: dict[str, list[dict[str, Any]]] = {"hornet": [], "bee": [], "other": []}
+            tracks = pd.to_numeric(df["track_id"], errors="coerce")
+            positions = np.flatnonzero(tracks.notna().to_numpy())
+            valid_tracks = tracks.iloc[positions].astype(int)
+            groups = valid_tracks.groupby(valid_tracks, sort=True).indices
+            frame_values = pd.to_numeric(df["frame"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+            coordinates = {axis: pd.to_numeric(df[axis], errors='coerce').to_numpy(dtype=float, na_value=np.nan)
+                           for axis in ('x', 'y') if axis in df}
+            values = {col: df[col].to_numpy() for col in ('class', 'manual_track_name', 'manual_identity', 'raw_track_id') if col in df}
+            interpolated = interpolation_mask(df).to_numpy(dtype=bool)
+            bucket_rows: dict[str, list[dict[str, Any]]] = {bucket: [] for bucket in self.ids_tables}
             bucket_counts = {bucket:0 for bucket in self.ids_tables}
-            for tid, group in groups:
-                frames = pd.to_numeric(group.get("frame"), errors="coerce").dropna().astype(int).tolist()
-                class_text = self.compact_values_text(group.get("class", pd.Series(dtype=str)).tolist())
+            for tid, indices in groups.items():
+                indices = positions[indices]
+                frames = frame_values[indices]
+                valid_frames = np.isfinite(frames)
+                frames = frames[valid_frames].astype(int).tolist()
+                class_text = self.compact_values_text(values['class'][indices].tolist()) if 'class' in values else ''
                 manual_values: list[Any] = []
                 for manual_col in ["manual_track_name", "manual_identity"]:
-                    if manual_col in group.columns:
-                        manual_values.extend(group.get(manual_col, pd.Series(dtype=str)).tolist())
+                    if manual_col in values:
+                        manual_values.extend(values[manual_col][indices].tolist())
                 manual_text = self.compact_values_text(manual_values)
-                raw_text = self.compact_values_text(group.get("raw_track_id", pd.Series(dtype=str)).tolist(), numeric_ranges=True) if "raw_track_id" in group.columns else ""
+                raw_text = self.compact_values_text(values["raw_track_id"][indices].tolist(), numeric_ranges=True) if "raw_track_id" in values else ""
                 row = {
                     "_track_id": int(tid),
                     "class": class_text,
                     "ID(track_id)": display_track_id(int(tid)),
                     "frame": ranges_to_text(contiguous_ranges(frames)),
                     "Frames": len(set(frames)),
-                    "Interpolated frames": int(pd.to_numeric(group.loc[interpolation_mask(group),'frame'], errors='coerce').nunique()),
+                    "Interpolated frames": int(len(np.unique(frame_values[indices][valid_frames & interpolated[indices]]))),
                     "manual_track_name": manual_text,
                     "raw_track_id": raw_text,
+                    **{axis: self.coordinate_range_text(values[indices]) for axis, values in coordinates.items()},
                 }
                 bucket = self.ids_class_bucket(class_text)
                 bucket_rows[bucket].append(row)
-                bucket_counts[bucket] += len(group)
+                bucket_counts[bucket] += len(indices)
             self._ids_summary_rows = bucket_rows
             self._ids_summary_bucket_counts = bucket_counts
             self._ids_summary_key = summary_key
@@ -157,6 +196,7 @@ class DataIdsMixin:
             self.ids_other_group.setVisible(bool(bucket_rows["other"]))
         self._table_updating = False
         self._ids_table_refresh_key = key
+        self._ids_table_data_key = data_key
 
     @browse_selection
     def ids_table_clicked(self, row_idx: int, _col_idx: int, table: QTableWidget | None = None) -> None:
@@ -178,9 +218,15 @@ class DataIdsMixin:
             if identity is not None:
                 focus_track(lab, tuple(identity))
             return
-        self.ids_table_selection_changed(source)
-        if len(self.selected_track_ids) != 1:
+        if not item.isSelected():
             return
+        task = getattr(self, '_ids_selection_task', None)
+        if task is not None:
+            task['clicked'] = int(tid)
+            return
+        self.jump_to_ids_row(int(tid))
+
+    def jump_to_ids_row(self, tid):
         self.active_track_id = int(tid)
         self.active_uid = None
         self.selected_uids = self.selected_uids_for_frame(self.current_frame)
@@ -188,7 +234,6 @@ class DataIdsMixin:
         self.hive_selected = False
         if hasattr(self, "hive_btn"):
             self.hive_btn.setChecked(False)
-        self.sync_range_after_id_selection()
         target_tid = int(self.active_track_id if self.active_track_id is not None else tid)
         frames = self.session.track_frames(target_tid, kept_only=False)
         target = self.current_frame if self.current_frame in frames else (self.nearest_frame_value(frames, self.current_frame) or self.current_frame)
@@ -196,28 +241,92 @@ class DataIdsMixin:
         self.sync_video_to_frame(int(target), update_panels=True)
 
     @browse_selection
-    def ids_table_selection_changed(self, source):
+    def ids_table_selection_changed(self, source, *, all_frames=False):
         if self._table_updating or getattr(source, '_review_sorting', False):
             return
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
             return
-        ids = {safe_int(source.item(index.row(), 0).data(Qt.ItemDataRole.UserRole), None)
-               for index in source.selectionModel().selectedRows() if source.item(index.row(), 0) is not None}
-        ids.discard(None)
+        self.cancel_ids_selection(restore=False)
         mods = QApplication.keyboardModifiers()
+        tables = [source]
         if mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier):
-            for table in self.ids_tables.values():
-                if table is not source:
-                    ids.update(safe_int(table.item(i.row(), 0).data(Qt.ItemDataRole.UserRole), None)
-                               for i in table.selectionModel().selectedRows())
-            ids.discard(None)
+            tables = list(self.ids_tables.values())
         else:
             for table in self.ids_tables.values():
                 if table is not source:
                     blocked = table.blockSignals(True)
                     table.clearSelection()
                     table.blockSignals(blocked)
+        spans = [(table, part.top(), part.bottom()) for table in tables
+                 for part in table.selectionModel().selection()]
+        count = sum(last-first+1 for _,first,last in spans)
+        rows = ((table,index) for table,first,last in spans for index in range(first,last+1))
+        if count > 512:
+            self._ids_selection_task = dict(source=source, rows=rows, ids=set(), total=count, done=0,
+                revision=self.session.navigation_revision, all_frames=all_frames,
+                views=self.ids_selection_view_signature(),
+                before=self.browse_history.capture(selection=True))
+            self._ids_cancel_shortcut.setEnabled(True)
+            self.statusBar().showMessage(help_message('ids.selecting',done=0,total=count))
+            self._ids_selection_timer.start()
+            return
+        ids = {safe_int(table.item(index,0).data(Qt.ItemDataRole.UserRole),None)
+               for table,index in rows if table.item(index,0) is not None}
+        ids.discard(None)
+        self.apply_ids_selection(source, ids, all_frames=all_frames)
+
+    def continue_ids_selection(self):
+        task = self._ids_selection_task
+        if task is None:
+            return
+        if task['revision'] != self.session.navigation_revision or task['views'] != self.ids_selection_view_signature():
+            self.cancel_ids_selection()
+            return
+        batch = list(islice(task['rows'],512))
+        for table,index in batch:
+            item = table.item(index,0)
+            tid = safe_int(item.data(Qt.ItemDataRole.UserRole),None) if item is not None else None
+            if tid is not None:
+                task['ids'].add(tid)
+        task['done'] += len(batch)
+        if len(batch) == 512:
+            self.statusBar().showMessage(help_message('ids.selecting',done=task['done'],total=task['total']))
+            self._ids_selection_timer.start()
+            return
+        self._ids_selection_task = None
+        self._ids_cancel_shortcut.setEnabled(False)
+        with self.browse_history.suspend():
+            self.apply_ids_selection(task['source'],task['ids'],all_frames=task['all_frames'])
+            if task.get('clicked') in task['ids']:
+                self.jump_to_ids_row(task['clicked'])
+        self.browse_history.selections.record(task['before'],self.browse_history.capture(selection=True))
+        self.statusBar().showMessage(help_message('ids.selected', count=len(task['ids'])),3000)
+
+    def ids_selection_view_signature(self):
+        return (getattr(self,'_filter_revision',0),
+                tuple((id(getattr(table,'_ids_items_by_track',None)),table.rowCount(),
+                       getattr(table,'_review_sort_section',None),getattr(table,'_review_sort_order',None))
+                      for table in self.ids_tables.values()))
+
+    def cancel_ids_selection(self, *, restore=True):
+        task = getattr(self,'_ids_selection_task',None)
+        if task is None:
+            return False
+        self._ids_selection_timer.stop()
+        self._ids_selection_task = None
+        self._ids_cancel_shortcut.setEnabled(False)
+        if restore:
+            self._table_updating = True
+            try:
+                for table in self.ids_tables.values():
+                    self.select_ids_section(table)
+            finally:
+                self._table_updating = False
+            self.statusBar().showMessage(help_message('ids.selection_cancelled'),3000)
+        return True
+
+    def apply_ids_selection(self, source, ids, *, all_frames=False):
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()
         self.selected_manual_keys = set()
@@ -231,28 +340,33 @@ class DataIdsMixin:
         self.selection_indicator_prefer_manual = False
         self.hive_selected = False
         self.sync_range_after_id_selection()
+        if all_frames:
+            self.set_range_to_selected_all()
         self.show_frame(self.current_frame, update_panels=False)
         self.update_selected_info()
         self.update_slider_marks()
 
     def _build_ids_tab(self):
+        self._ids_selection_task = None
+        self._ids_selection_timer = QTimer(self)
+        self._ids_selection_timer.setSingleShot(True)
+        self._ids_selection_timer.timeout.connect(self.continue_ids_selection)
+        self._ids_cancel_shortcut = QShortcut(QKeySequence('Esc'),self)
+        self._ids_cancel_shortcut.setEnabled(False)
+        self._ids_cancel_shortcut.activated.connect(self.cancel_ids_selection)
         self.ids_table_widget = QWidget()
         ids_layout = QVBoxLayout(self.ids_table_widget)
         ids_layout.setContentsMargins(4, 4, 4, 4)
         self.ids_splitter = QSplitter(Qt.Orientation.Vertical)
-        self.ids_hornet_group, self.ids_hornet_table = self.create_ids_section("Hornet IDs")
-        self.ids_bee_group, self.ids_bee_table = self.create_ids_section("Bee IDs")
-        self.ids_other_group, self.ids_other_table = self.create_ids_section("Other IDs")
-        self.ids_tables = {
-            "hornet": self.ids_hornet_table,
-            "bee": self.ids_bee_table,
-            "other": self.ids_other_table,
-        }
-        self.ids_table = self.ids_hornet_table
-        for group in [self.ids_hornet_group, self.ids_bee_group, self.ids_other_group]:
+        self.ids_tables = {}
+        for index,(bucket,names) in enumerate((*self.id_class_groups,('other',('Other',)))):
+            group,table = self.create_ids_section(', '.join(names)+' IDs')
+            self.ids_tables[bucket] = table
+            if bucket.isidentifier():
+                setattr(self,'ids_'+bucket+'_table',table)
+                setattr(self,'ids_'+bucket+'_group',group)
             self.ids_splitter.addWidget(group)
-        self.ids_splitter.setStretchFactor(0, 1)
-        self.ids_splitter.setStretchFactor(1, 2)
-        self.ids_splitter.setStretchFactor(2, 1)
+            self.ids_splitter.setStretchFactor(index,1)
+        self.ids_table = next(iter(self.ids_tables.values()))
         self.ids_other_group.setVisible(False)
         ids_layout.addWidget(self.ids_splitter)

@@ -86,29 +86,39 @@ class InfoMixin:
             set_info_text(self.row_detail, "")
             return
         self.set_selection_id_edit_text()
-        current_rows = self.session.frame_rows(self.current_frame, drawable_only=False)
-        current_selected = current_rows[pd.to_numeric(current_rows.get("track_id"), errors="coerce").isin(self.selected_track_ids)] if not current_rows.empty else pd.DataFrame()
-        box_count_text = f"Selected boxes: {len(current_selected)}"
-        summary_chunks = []
+        count_key = (self.session.navigation_revision, frozenset(self.selected_track_ids))
+        if getattr(self, '_selected_box_count_key', None) != count_key:
+            self._selected_box_count = sum(len(self.session.track_index.get(tid, ())) for tid in self.selected_track_ids)
+            self._selected_box_count_key = count_key
+        box_count_text = f"Selected boxes: {self._selected_box_count}"
         total_frames = max(1, int(self.session.max_frame))
-        for tid in sorted(self.selected_track_ids):
-            summary = self.session.track_summary(tid)
-            pct = float(summary["frame_count"]) / float(total_frames) * 100.0
-            summary_chunks.append(
-                "\n".join(
-                    [
-                        f"ID: {summary['display_id']}    class: {summary['classes']}",
-                        f"frames count: {summary['frame_count']}/{total_frames} ({pct:.1f}%)",
-                        f"outside analysis window: {summary['crosses_analysis_window']}",
-                        f"has gap: {summary['has_gap']}",
-                        f"ranges: {summary['ranges_text']}",
-                    ]
+        summary_key = (self.session.navigation_revision, frozenset(self.selected_track_ids), total_frames,
+                       self.session.working_analysis_start_frame, self.session.effective_analysis_end())
+        if len(self.selected_track_ids) > 24:
+            self._selected_info_summary_text = f"Selected IDs: {len(self.selected_track_ids)}"
+            self._selected_info_summary_key = None
+        elif getattr(self, '_selected_info_summary_key', None) != summary_key:
+            summary_chunks = []
+            for tid in sorted(self.selected_track_ids):
+                summary = self.session.track_summary(tid)
+                pct = float(summary["frame_count"]) / float(total_frames) * 100.0
+                summary_chunks.append(
+                    "\n".join(
+                        [
+                            f"ID: {summary['display_id']}    class: {summary['classes']}",
+                            f"frames count: {summary['frame_count']}/{total_frames} ({pct:.1f}%)",
+                            f"outside analysis window: {summary['crosses_analysis_window']}",
+                            f"has gap: {summary['has_gap']}",
+                            f"ranges: {summary['ranges_text']}",
+                        ]
+                    )
                 )
-            )
+            self._selected_info_summary_text = "\n\n".join(summary_chunks)
+            self._selected_info_summary_key = summary_key
         manual_text = ""
         if self.selected_manual_keys:
             manual_text = f"\n\nSelected manual points: {len(self.selected_manual_keys)}\n" + ", ".join(self.selected_manual_names()[:16])
-        set_info_text(self.id_info, box_count_text + ("\n\n" + "\n\n".join(summary_chunks) if summary_chunks else "") + manual_text)
+        set_info_text(self.id_info, box_count_text + ("\n\n" + self._selected_info_summary_text if self._selected_info_summary_text else "") + manual_text)
         row = self.current_active_row()
         if row is not None:
             set_info_text(self.row_detail, "\n".join(f"{col}: {row.get(col)}" for col in row.index if not str(col).startswith("_")))

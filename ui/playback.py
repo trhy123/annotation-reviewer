@@ -1003,7 +1003,7 @@ class PlaybackMixin:
         if self.active_track_id is None:
             return
         segments = self.active_track_segments()
-        index = self.segment_index_for_frame()
+        index = self.segment_index_for_segments(segments)
         if index is None or not segments:
             return
         segment = segments[index]

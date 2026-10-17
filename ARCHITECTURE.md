@@ -63,6 +63,12 @@ UI 页面通过普通 mixin 方法使用同一个 MainWindow 状态，不是彼�
 
 主操作区在 `ui/window.py::_build_command_panel` 使用原生 `QTabWidget` 和 `setFixedHeight`。高度唯一读取 `ui/command_panel_height`；默认值集中在 `app/config.py::DEFAULT_COMMAND_PANEL_HEIGHT`。不要恢复按页面 sizeHint 推算主操作区高度或另加 maximum-height 配置。
 
+类别目录由 core/class_catalog.py 读取 INI 的 classes（模型编号到类别名）与 id_groups（按数字排序的类别组合）。具体类别仅在平台配置模板中定义；UI 动态建立 ID 分表及类别选项，未知/跨组身份进入 Other。Detection 和 ROI Worker 接收同一映射；raw 重放使用来源记录的映射及物种角色，不用当前 INI 重释已保存 raw。物种专用后处理的适用范围仍由预设决定。
+
+ID 表 Ctrl+A 只作用于当前分表。超过 512 行的选择由 GUI 定时器分批收集，完成前不提交选择状态；Esc 恢复原选择，不取消 Tracking 或编辑。数据、筛选、排序、表格内容改变时废弃过期任务。ID 成员检查须一次取得已知 ID 集合，不得在每个 ID 的循环中复制全部集合。类别显示按数据修订缓存每个 ID 的单一/混合状态，展开列表只显示配置项，multiple 仅作本体提示。多来源 set_id 使用 track_ids 并在完整回放与增量索引中保持同一范围，避免为每个来源反复重建索引。
+
+Display 的 review/verify_before_save 与 review/ask_<字段名> 属于 Boutlist fields 的 INI 偏好，review_prompt_checks 仅控制是否询问，不能修改项目 info_points 或进入 History。Verify 窗口只提交启用项目的实际 bout 状态，禁用项目保留原值；全部禁用时仅保留 Confirm/Back。保存范围为 Points 的 save_target_only_check，绑定会话级 save_target_only，不写 INI，换文件时复位。Points 六类元数据使用语义 QLabel 与内容提示数值按钮；Hive 画面符号不启动编辑。Confirm 保持默认焦点，Tracking 空格过滤不得消费独立对话框按键。
+
 Tracking 的四个子页为 Track Motion、Templates、Weights、Advanced。空间不够时使用可滚动区域而不扩大主操作区。`tracking/tracking_candidates.py` 为普通及姿态模板共用候选生成和颜色描述，`tracking_engine.py` 区分位置接受与可选的模板更新门槛。候选／颜色设置改变后需使旧请求与权重标定证据失效，不能继续使用旧特征下的标定结果。
 
 Detection 的 Monitor 入口在 Control/Inference 标签栏右侧。`ui/performance_monitor.py` 只负责非激活窗口与显示，`workers/performance_monitor.py` 在独立 QThread 采样 psutil、Windows GetPerformanceInfo 和有超时限制的 nvidia-smi；workers/windows_telemetry.py 用 DXGI 标识适配器，并经 PDH/WDDM 提供 GPU 分配与所属进程指标。硬件名称和数量运行时枚举；同型号多卡不能靠名称猜测映射。System/Reviewer 两列分开，Reviewer 只统计主进程与当前子进程；CPU 选择按系统拓扑和进程亲和性，GPU 支持全体、单卡和实际使用设备。关闭窗口暂停采样，Controller.close 终止线程；不得在 GUI 定时器内同步查询 GPU，不可把不支持的指标显示为零。模型元数据 QProcess 与正式 Detection 分开，按归一化 Path 校验选择、限制读取时长，且仅元数据进程禁用 CUDA。
@@ -70,6 +76,10 @@ Detection 的 Monitor 入口在 Control/Inference 标签栏右侧。`ui/performa
 ## 4. 依赖与线程边界
 
 ### 4.1 依赖方向
+
+Tracking 新会话由 OperationsTrackingMixin.prompt_tracking_setup 先确认身份、类别与初始框参数，Cancel 必须在暂停播放、提交 Continuous、创建 buffer 之前返回。同会话接管/恢复不重复提示；Curve/Camera 保持独立流程。TrackingController 的 template_bank 仅保留当前 Session/视频中的各目标模板，不持久化；Finish/Cancel 不清除模板，显式移除全部模板须同步删除缓存，换视频/Session 清空。时间轴协调须原子映射活动 engine 和缓存 engine，避免切回目标后出现旧帧号。
+
+Selected ID 连续段缓存以 Session、navigation_revision、活动 ID、帧界限为键，跳转按钮复用段范围，不得每次重建全部帧集合。逐行 Video/video_path/video_name 不属于标注契约；载入、表格投影及输出均排除，项目级视频关联 metadata 保留。旧 SQLite 工作表的重复列在保存事务内移除并重建行摘要，不能把结构整理记录为逐行人工修改。
 
 UI 调用 core、matching、tracking、media、rendering 和 workers。后台算法不能导入 MainWindow、页面类或 QWidget。后台任务使用 QtCore 信号并不意味着它属于 UI。
 
@@ -153,7 +163,7 @@ BoutSelect 显示 `BoutlistEditor` 读取的原始列名、顺序和单元格文
 
 ResultStore 使用单写者 WAL/FULL 事务。普通 Save 通过 Session 的 UID 变更记录冻结新增/修改行与删除 UID，`save_delta()` 仅读取和更新这些行，同时提交 metadata/events/history 与增删改审计；成功仅清理该保存版本的变更，保留后台保存期间的新编辑。加载行与 save_revision 来自同一读事务，保存拒绝覆盖其他实例提交的新版本；文档加载世代保护旧保存任务不会改写新文档的路径。所有 schema/行/审计修改同一事务回滚，关闭写连接时 checkpoint；标注保存使用 finalize=True，非阻塞地尝试转回 DELETE 日志模式，被并发连接占用则保留 WAL。Detection 默认不切换模式；只读连接不得忽略活跃 WAL，也不得手动删除活跃辅助文件。
 
-首次导入、另存新文件、Undo/Redo 重建、Camera 全表变化和未跟踪的外部物化修改使用完整比较回退。未变化的命令归档不重复复制或编码；变化的 History payload 仍可能较大，不能宣称整个保存过程严格只与脏行数有关。重开后的 history_commands 保持只读。现有内容寻址 pickle 恢复机制保留，恢复后首次保存使用完整比较。
+另存不存在的新文件时，可信基线使用 SQLite backup 克隆，再应用脏行事务；prepare_save 记录 _save_clone_source 与预期版本，ResultStore.copied_source 确认实际复制来源。源版本改变或目标抢先出现时拒绝发布，不能把稀疏快照写到空库或其他库。raw、审计与命令归档随完整数据库复制。首次导入、来源字段升级、片段导出、Undo/Redo 重建、Camera 全表变化和未跟踪的外部物化修改使用完整比较回退。未变化的命令归档不重复复制或编码；变化的 History payload 仍可能较大，不能宣称整个保存过程严格只与脏行数有关。重开后的 history_commands 保持只读。现有内容寻址 pickle 恢复机制保留，恢复后首次保存使用完整比较。
 
 Save/Ctrl+S 写回当前 SQLite；CSV 输入首次保存需要选择 SQLite。Save as/Ctrl+Shift+S 默认名带日期时间，可选择新 SQLite 或 Legacy CSV；Save 默认名不追加时间。CSV 仅作兼容导出，不切换当前工作库、不清除脏状态、不回写 boutlist detection_file。CSV 输出公开字段、首行 compact JSON、metadata.json 与只读 edit_log，不带 raw/命令归档/行审计。范围设置同时作用于 Save 和 Save as：Save 按范围同步当前最终工作表，Save as 输出独立片段并禁止覆盖当前库。片段内帧号保持不变，raw 与历史保留来源覆盖。export_frame_range 记录已保存范围，后续取消范围设置须完整物化，不能沿用裁剪前的增量基线。source_annotation_path 保留每行来源，旧库首次保存允许全量升级该字段。人工新增/插值行不继承模板 raw 行引用；绑定对齐改变结果帧时用 raw_frame 保留原始观测帧。不同 raw_source_id 的项目不允许追加，防止外来 raw ordinal 误指当前 raw；没有可验证 raw 身份的旧 CSV 追加保留 legacy_raw_det_index/legacy_raw_frame 诊断，但不建立当前 raw 行关联。额外列名不能仅大小写不同，保存会明确拒绝并保持原库。
 
@@ -235,6 +245,16 @@ shader 以图片年龄计算渐变样式；不适用时说明回退，不偷偷�
 侧栏派生查询使用 `session.navigation_revision` 区分数据代次；它包含工作表身份、保存修改代次和索引重建代次。轨迹帧号、摘要与帧边界的有界缓存不进入 Session 的复制或恢复文件。当前行坐标仍即时读取；自动 Selected ID 表额外检查 Continuous 两个局部撤销栈的变化，切帧只更新焦点。未提升数据代次而原地更新展示列的通路，须像 Compact metadata/Camera 保存同步一样清除表格内容缓存。人工轨迹、Binding 与 Tracking 待提交内容分别遵循各自的更新来源，不能只用 Session 代次判断。轨迹点选缓存还必须区分前后轨迹归属、可见窗口及屏幕变换；画布矩形缓存依赖图片尺寸、控件尺寸、缩放和平移。
 
 验证性能时固定视频、帧区间、模板、显示内容和速度上限。分清初始化、解码、匹配、数据包准备、绘制、编码及写盘耗时。offscreen 测试不能证明真实 GPU/驱动路径可用。
+
+完整 SQLite metadata 由 Session 持有；DataFrame.attrs 仅携带导入核验需要的 raw_source_id。pandas 会在取列、切片和分组时深复制 attrs，不得把整份项目参数或 raw_metadata 放回其中。帧/ID 索引以数值列分组的位置数组建立，保留工作表的实际行标签；载入只建立一次索引。
+
+IDs 的统计内容与选择高亮分别缓存：选择变化只更新原生选区，排序后通过现有 item 的 row() 定位，不重填单元格。数据修订、筛选和离开 Detection 预览时重新核对内容缓存。少量多选的顶部摘要按选择和数据代次复用；超过 24 个 ID 只显示数量汇总。大量多选的帧并集/交集采用一次分组统计，当前对象与箭头只筛当前帧，不逐 ID 查询当前帧。颜色混合状态在发现第一种不同颜色时即可确定。
+
+Selected boxes 计数使用所选 ID 的 track_index 行数总和，并按 navigation_revision 与选择缓存；不能回退成当前帧计数。IDs 的 x/y 范围按当前可见行的源图像中心坐标计算，忽略非有限值，与其余统计使用同一内容缓存。
+
+Hive 的 axis_preview_point 属于画布瞬时状态，不写入 Session 或设置。首次点选前跟随源图像鼠标坐标，固定候选遵循既有 Hive/Camera 坐标空间；Qt 与 GL 静态 Overlay 使用同一预览原点。预览强制可见但不改变 Axis 开关，退出选择时清除。
+
+File 面板在激活时更新。Detection 信息计数来自所选磁盘文件的 reviewed_detections，不混入 raw 或待保存工作表；缓存依赖文件及活动 WAL 的修改时间和大小。未保存编辑不能使磁盘统计失效。Camera 载入筛出每帧第一条运动记录与第一条关键帧记录，避免逐帧构建完整小表。Qt raster 预览不启动未使用的 OpenGL 保留层编译；切回 OpenGL 时再准备相应快照。拖尾编译先按数组分组，Catmull-Rom 采样按固定大小批次计算，维持原采样数、断段与帧顺序。
 
 ## 11. 文案、提示与手册维护
 

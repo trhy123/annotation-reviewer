@@ -383,9 +383,7 @@ class TablesMixin:
         table_specs = [
             ("current_frame_auto", getattr(self, "frame_table", None), "rows"),
             ("current_frame_manual", getattr(self, "manual_frame_table", None), "rows"),
-            ("ids_hornet", getattr(self, "ids_hornet_table", None), "rows"),
-            ("ids_bee", getattr(self, "ids_bee_table", None), "rows"),
-            ("ids_other", getattr(self, "ids_other_table", None), "rows"),
+            *[("ids_"+name,table,"rows") for name,table in self.ids_tables.items()],
             ("selected_id", getattr(self, "track_table", None), "rows"),
             ("manual_summary", getattr(self, "manual_summary_table", None), "rows"),
             ("manual_binding", getattr(self, "manual_binding_table", None), "rows"),
@@ -489,7 +487,9 @@ class TablesMixin:
     def populate_table(self, table: QTableWidget, rows: pd.DataFrame, *, selected_by_track: bool = False) -> None:
         self._table_updating = True
         table.clearSelection()
-        columns = [col for col in rows.columns if not str(col).startswith("_")]
+        from core.annotation_store import row_video_columns
+        video_columns = set(row_video_columns(rows.columns))
+        columns = [col for col in rows.columns if not str(col).startswith("_") and col not in video_columns]
         table.setRowCount(len(rows))
         table.setColumnCount(len(columns))
         table.setHorizontalHeaderLabels(columns)

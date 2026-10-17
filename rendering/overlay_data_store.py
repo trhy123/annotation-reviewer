@@ -585,7 +585,10 @@ class OverlayDataStore:
         keep = np.ones(len(frame), dtype=bool)
         if "analysis_keep" in frame.columns:
             keep = pd.to_numeric(frame["analysis_keep"], errors="coerce").fillna(1).astype(int).eq(1).to_numpy()
-        data = frame.loc[keep].copy()
+        columns = ('frame', 'track_id', 'class', 'confidence', 'detected', 'x', 'y', 'w', 'h',
+                   'is_first_frame', 'is_last_frame', 'source', 'position_source', 'manual_match_status',
+                   'manual_binding_state', '_bind_derived', '_bind_manual_track', '_review_uid')
+        data = frame.loc[keep, [column for column in columns if column in frame]]
         frame_ids = _numeric_array(data, "frame", dtype=np.int32, default=1)
         order = np.lexsort(
             (

@@ -29,13 +29,14 @@ def update_ids(window, lab):
     key = (source(lab), frozenset(lab.selected_keys))
     if getattr(window, '_preview_ids_key', None) == key:
         return
-    columns = ['Source', 'Run', 'class', 'ID(track_id)', 'frame', 'Frames']
+    columns = ['Source', 'Run', 'class', 'ID(track_id)', 'x', 'y', 'frame', 'Frames']
     buckets = {name: [] for name in window.ids_tables}
     for item in lab.source.summaries():
         cls = ', '.join(sorted(item['classes']))
         buckets[window.ids_class_bucket(cls)].append({'_track_id': item['track'], '_preview_key': item['key'],
             'Source': item['Source'], 'Run': item['Run'], 'class': cls, 'ID(track_id)': str(item['track']),
-            'frame': f"{item['start']}–{item['end']}", 'Frames': item['count']})
+            'frame': f"{item['start']}–{item['end']}", 'Frames': item['count'],
+            **{axis: window.coordinate_range_text([item.get(axis+'_min'), item.get(axis+'_max')]) for axis in ('x', 'y')}})
     window._table_updating = True
     try:
         for bucket, table in window.ids_tables.items():

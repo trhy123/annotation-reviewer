@@ -97,29 +97,33 @@ def _catmull_rom(group: np.ndarray) -> np.ndarray:
     if len(group) < 3:
         return np.ascontiguousarray(group, dtype=np.float32)
     chunks: list[np.ndarray] = []
-    for index in range(len(group) - 1):
-        p0 = group[max(0, index - 1)]
-        p1 = group[index]
-        p2 = group[index + 1]
-        p3 = group[min(len(group) - 1, index + 2)]
-        steps = max(3, min(10, int(abs(float(p2[0] - p1[0])))))
-        t = np.arange(steps, dtype=np.float32) / float(steps)
+    # Batch segments while bounding temporary arrays for very long tracks.
+    for start in range(0, len(group) - 1, 16384):
+        indexes = np.arange(start, min(start + 16384, len(group) - 1))
+        p0 = group[np.maximum(0, indexes - 1)]
+        p1 = group[indexes]
+        p2 = group[indexes + 1]
+        p3 = group[np.minimum(len(group) - 1, indexes + 2)]
+        steps = np.clip(np.abs(p2[:, 0] - p1[:, 0]), 3, 10).astype(int)
+        sample = np.arange(int(steps.max()), dtype=np.float32)[None, :]
+        t = sample / steps[:, None].astype(np.float32)
         t2 = t * t
         t3 = t2 * t
-        frame = p1[0] + (p2[0] - p1[0]) * t
+        p0, p1, p2, p3 = (p[:, None, :] for p in (p0, p1, p2, p3))
+        frame = p1[:, :, 0] + (p2[:, :, 0] - p1[:, :, 0]) * t
         x = 0.5 * (
-            2.0 * p1[1]
-            + (-p0[1] + p2[1]) * t
-            + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * t2
-            + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3
+            2.0 * p1[:, :, 1]
+            + (-p0[:, :, 1] + p2[:, :, 1]) * t
+            + (2.0 * p0[:, :, 1] - 5.0 * p1[:, :, 1] + 4.0 * p2[:, :, 1] - p3[:, :, 1]) * t2
+            + (-p0[:, :, 1] + 3.0 * p1[:, :, 1] - 3.0 * p2[:, :, 1] + p3[:, :, 1]) * t3
         )
         y = 0.5 * (
-            2.0 * p1[2]
-            + (-p0[2] + p2[2]) * t
-            + (2.0 * p0[2] - 5.0 * p1[2] + 4.0 * p2[2] - p3[2]) * t2
-            + (-p0[2] + 3.0 * p1[2] - 3.0 * p2[2] + p3[2]) * t3
+            2.0 * p1[:, :, 2]
+            + (-p0[:, :, 2] + p2[:, :, 2]) * t
+            + (2.0 * p0[:, :, 2] - 5.0 * p1[:, :, 2] + 4.0 * p2[:, :, 2] - p3[:, :, 2]) * t2
+            + (-p0[:, :, 2] + 3.0 * p1[:, :, 2] - 3.0 * p2[:, :, 2] + p3[:, :, 2]) * t3
         )
-        chunks.append(np.column_stack((frame, x, y)).astype(np.float32, copy=False))
+        chunks.append(np.stack((frame, x, y), axis=2)[sample < steps[:, None]])
     chunks.append(np.asarray(group[-1:], dtype=np.float32))
     return np.ascontiguousarray(np.concatenate(chunks, axis=0), dtype=np.float32)
 
@@ -406,12 +410,13 @@ class TrailOverlayStore:
                 for column in ("track_id", "frame", "x", "y"):
                     data[column] = pd.to_numeric(data[column], errors="coerce")
                 data = data.dropna(subset=["track_id", "frame", "x", "y"])
-                for raw_key, rows in data.groupby("track_id", sort=False):
+                frames = data['frame'].to_numpy(dtype=np.float32)
+                xs = data['x'].to_numpy(dtype=np.float32)
+                ys = data['y'].to_numpy(dtype=np.float32)
+                tracks = data['track_id']
+                for raw_key, indexes in tracks.groupby(tracks, sort=False).indices.items():
                     key = int(round(float(raw_key)))
-                    frames = rows["frame"].to_numpy(dtype=np.float32, copy=True)
-                    xs = rows["x"].to_numpy(dtype=np.float32, copy=True)
-                    ys = rows["y"].to_numpy(dtype=np.float32, copy=True)
-                    entity = TrailOverlayStore._compile_entity(key, frames, xs, ys, max_gap_frames=1)
+                    entity = TrailOverlayStore._compile_entity(key, frames[indexes], xs[indexes], ys[indexes], max_gap_frames=1)
                     if entity is not None:
                         automatic[key] = entity
 

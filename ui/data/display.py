@@ -50,7 +50,7 @@ DISPLAY_SETTINGS_GROUPS = ['Box', 'Axis', 'Metric grid', 'Trail before', 'Trail 
 
 
 def display_settings_group(key):
-    if key.startswith('boutlist_fields/') or key in ('paths/default_boutlist', 'paths/auto_open_video'):
+    if key.startswith(('boutlist_fields/', 'review/')) or key in ('paths/default_boutlist', 'paths/auto_open_video'):
         return 'Boutlist fields'
     if key.startswith('display/trail_before_'): return 'Trail before'
     if key.startswith('display/trail_after_'): return 'Trail after'
@@ -1627,6 +1627,8 @@ class DataDisplayMixin:
                 'display/hud_'+name+'_outline_color': self.color_setting(self.hud_outline_colors[name]),
             })
         values.update({'boutlist_fields/'+key: edit.text().strip() for key, edit in self.boutlist_field_edits.items()})
+        values['review/verify_before_save'] = int(self.verify_before_save_check.isChecked())
+        values.update({'review/ask_'+key: int(check.isChecked()) for key,check in self.review_prompt_checks.items()})
         return values
 
     def initialize_settings_save_state(self):
@@ -2274,8 +2276,8 @@ class DataDisplayMixin:
             return set(self._all_track_ids_cache)
         if self.session.working_df.empty or "track_id" not in self.session.working_df.columns:
             return set()
-        ids = pd.to_numeric(self.session.working_df["track_id"], errors="coerce").dropna().astype(int)
-        result = set(int(tid) for tid in ids.tolist())
+        values = pd.to_numeric(pd.Series(self.session.working_df["track_id"].unique()), errors="coerce").dropna()
+        result = set(values.astype(int))
         self._all_track_ids_cache = frozenset(result)
         self._all_track_ids_revision = revision
         return result
@@ -2405,10 +2407,15 @@ class DataDisplayMixin:
                     bgr = track_color(tid)
                     rgb = (int(bgr[2]), int(bgr[1]), int(bgr[0]))
                 rgbs.append(rgb)
-            for name in sorted(manual_names):
-                rgbs.append(self.manual_name_rgb(name))
+                if rgb != rgbs[0]:
+                    break
+            if not rgbs or rgbs[-1] == rgbs[0]:
+                for name in sorted(manual_names):
+                    rgbs.append(self.manual_name_rgb(name))
+                    if rgbs[-1] != rgbs[0]:
+                        break
             first_rgb = rgbs[0]
-            uniform = all(rgb == first_rgb for rgb in rgbs)
+            uniform = rgbs[-1] == first_rgb
             total = len(ids) + len(manual_names)
             if total == 1 and ids:
                 label = f"ID {display_track_id(next(iter(sorted(ids))))} color"

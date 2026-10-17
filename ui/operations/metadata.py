@@ -1,5 +1,5 @@
 from __future__ import annotations
-from ui.help_text import help_message, set_help, VERIFICATION_HELP
+from ui.help_text import help_message, set_help, VERIFICATION_HELP, REVIEW_VERIFICATION_ITEMS
 from PySide6.QtCore import QItemSelectionModel
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -746,6 +746,19 @@ class OperationsMetadataMixin:
             resolved['scale_px_per_cm'] = calibration_mean_scale(calibration)
         return resolved
 
+    def refresh_hive_axis_preview(self) -> None:
+        point = None
+        if self.setting_hive:
+            cursor = getattr(self, '_hive_preview_cursor', None)
+            following = not getattr(self, '_hive_preview_fixed', False) and cursor is not None
+            point = cursor if following else getattr(self, '_hive_point_draft', None)
+            if point is not None and all(math.isfinite(safe_float(value, math.nan)) for value in point):
+                if following or not self.camera_hive_uses_canvas_coordinates():
+                    point = self.canvas.source_to_display_float(*point)
+            else:
+                point = None
+        self.canvas.set_axis_preview_point(point)
+
     def update_point_buttons(self) -> None:
         if not hasattr(self, "set_point_check"):
             return
@@ -757,6 +770,7 @@ class OperationsMetadataMixin:
             self.canvas.allow_outside_click = False
             for button in (self.hive_btn, self.captor_point_btn, self.victim_point_btn):
                 button.setChecked(False)
+        self.refresh_hive_axis_preview()
         if hasattr(self, "point_scale_edit"):
             self.point_scale_edit.setReadOnly(not self.scale_edit_active)
             if not self.scale_edit_active and not self.point_scale_edit.hasFocus():
@@ -792,22 +806,31 @@ class OperationsMetadataMixin:
                     return f"{int(round(source_point[0]))}, {int(round(source_point[1]))}"
             return f"{int(round(hx))}, {int(round(hy))}"
 
-        self.set_start_btn.setText(f"Start【: {frame_text(self.session.working_analysis_start_frame)}")
-        self.set_end_btn.setText(f"End 】: {frame_text(self.session.working_analysis_end_frame)}")
-        self.capture_btn.setText(f"Capture ↑: {frame_text(self.session.working_capture_frame)}")
+        self.set_start_btn.setText(frame_text(self.session.working_analysis_start_frame))
+        self.set_end_btn.setText(frame_text(self.session.working_analysis_end_frame))
+        self.capture_btn.setText(frame_text(self.session.working_capture_frame))
         points = dict(getattr(self.session, "working_info_points", {}) or {})
         identity_key = getattr(self, 'setting_identity_point', None)
         if identity_key:
             points[identity_key] = getattr(self, '_identity_point_draft', None)
         self.captor_point_btn.setText(
-            f"Captor: {display_track_id(points.get('captor_id_at_capture')) if safe_int(points.get('captor_id_at_capture'), None) is not None else '-'}"
+            display_track_id(points.get('captor_id_at_capture')) if safe_int(points.get('captor_id_at_capture'), None) is not None else '-'
         )
         self.victim_point_btn.setText(
-            f"Victim: {display_track_id(points.get('victim_id_at_capture')) if safe_int(points.get('victim_id_at_capture'), None) is not None else '-'}"
+            display_track_id(points.get('victim_id_at_capture')) if safe_int(points.get('victim_id_at_capture'), None) is not None else '-'
         )
         if hasattr(self, "review_notes_edit") and not self.review_notes_edit.hasFocus():
             self.review_notes_edit.setText(str(points.get("review_notes", "") or ""))
-        self.hive_btn.setText(f"Hive▲: {hive_text()}")
+        self.hive_btn.setText(hive_text())
+        for name in self.point_value_labels:
+            button = getattr(self, name)
+            button.setToolTip(button.text())
+            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text()) + 12)
+            label = self.point_value_labels[name]
+            button.parentWidget().setMinimumWidth(label.sizeHint().width() + 3 + button.minimumWidth())
+        blocked = self.save_target_only_check.blockSignals(True)
+        self.save_target_only_check.setChecked(bool(self.save_target_only))
+        self.save_target_only_check.blockSignals(blocked)
 
     def commit_info_points(self, values: dict[str, Any], *, note: str) -> bool:
         current = dict(getattr(self.session, "working_info_points", {}) or {})
@@ -1125,33 +1148,28 @@ class OperationsMetadataMixin:
         dialog = QDialog(self)
         dialog.setWindowTitle("Verify review status")
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel("Check whether the following items have been verified:"))
-        specs = [
-            ("left_censored", "Onset started before available analysis footage"),
-            ("verified_capture_pair", "Victim and Captor entire process"),
-            ("verified_exposed_bees", "Lowlying and outlying bees"),
-            ("verified_other_hornets", "All hornets and conspecific interference"),
-        ]
+        items = [(key, text) for key, text in REVIEW_VERIFICATION_ITEMS if self.review_prompt_checks[key].isChecked()]
+        if items:
+            layout.addWidget(QLabel("Check whether the following items have been verified:"))
         current = dict(getattr(self.session, "working_info_points", {}) or {})
         checks: dict[str, QCheckBox] = {}
-        for key, text in specs:
+        for key, text in items:
             check = QCheckBox(text)
             set_help(check, VERIFICATION_HELP[key])
             check.setChecked(bool(current.get(key, False)))
             checks[key] = check
             layout.addWidget(check)
-        target_only = QCheckBox("Save / Save as: only the target segment (Start–End, inclusive)")
-        target_only.setObjectName("csv_export_target_only")
-        target_only.setChecked(bool(getattr(self, 'save_target_only', False)))
-        set_help(target_only, help_message('operations.metadata.target_only'))
-        layout.addWidget(target_only)
         buttons = QDialogButtonBox()
-        buttons.addButton("Confirm", QDialogButtonBox.ButtonRole.AcceptRole).clicked.connect(dialog.accept)
+        confirm = buttons.addButton("Confirm", QDialogButtonBox.ButtonRole.AcceptRole)
+        confirm.clicked.connect(dialog.accept)
+        confirm.setDefault(True)
+        confirm.setFocus(Qt.FocusReason.OtherFocusReason)
         buttons.addButton("Back", QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(dialog.reject)
         layout.addWidget(buttons)
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0,confirm,lambda: confirm.setFocus(Qt.FocusReason.OtherFocusReason))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
-        self.save_target_only = target_only.isChecked()
         self.commit_info_points(
             {key: check.isChecked() for key, check in checks.items()},
             note="Verify review status",

@@ -45,6 +45,9 @@ def set_help(widget, text):
         return
     widget.setProperty('helpText', text)
     widget.setAccessibleDescription(text)
+    if widget.property('valueTooltip'):
+        input_value_tip(widget)
+        return
     if isinstance(widget, (QLineEdit, QComboBox, QAbstractSpinBox)):
         input_value_tip(widget)
         if not widget.property('contentTipConnected'):
@@ -261,7 +264,7 @@ WINDOW_HELP = {
     'set_start_btn': 'In set point mode, confirm the current frame or choose Clear to remove Start. In goto point mode, seek to Start.',
     'set_end_btn': 'In set point mode, confirm the current frame or choose Clear to remove the explicit End. In goto point mode, seek to End; an unset End uses Capture as the fallback when available.',
     'capture_btn': 'In set point mode, confirm the current frame or choose Clear to remove Capture. In goto point mode, seek to the capture reference used for timing and manual-track alignment.',
-    'hive_btn': 'In set point mode, click Hive, choose a position inside the video, then click Hive again to commit. Click elsewhere outside the video to clear the candidate; Escape cancels. In goto point mode, center the existing Hive.',
+    'hive_btn': 'In set point mode, click Hive: the Axis preview follows the pointer until you click inside the video, then stays at the chosen position. Click Hive again to commit. Click elsewhere outside the video to clear the candidate; Escape cancels. The preview does not change the Axis display setting. In goto point mode, center the existing Hive.',
     'captor_point_btn': 'In set point mode, click Captor, choose a box, then click Captor again to commit its ID. Click elsewhere outside the video to clear the candidate; Escape cancels. In goto point mode, select the stored ID.',
     'victim_point_btn': 'In set point mode, click Victim, choose a box, then click Victim again to commit its ID. Click elsewhere outside the video to clear the candidate; Escape cancels. In goto point mode, select the stored ID.',
     'review_notes_edit': 'Free-form review notes saved as session metadata.',
@@ -320,6 +323,7 @@ WINDOW_HELP = {
     'camera_motion_auto_btn': 'Estimate camera motion using the available frames and anchor configuration.',
     'file_video_edit': 'Current video source path.',
     'file_csv_edit': 'Current annotation database path. Legacy CSV can also be imported. Saving to a new file does not change the video source.',
+    'file_csv_info_label': 'Counts describe the selected saved annotation file. Pending edits and embedded raw detections are excluded. Statistics are read when the File page is shown and refreshed after the disk file changes.',
     'file_manual_edit': 'Imported manual trajectory source path.',
     'file_demo_edit': 'Preview/demo video source path when configured.',
     'export_btn': 'Confirm time range, picture range and encoding in a non-modal Export settings window, then select the output video file.',
@@ -573,6 +577,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
  'detection_dialogs.before_spin': 'Visible seconds before the anchor frame.',
  'detection_dialogs.after_spin': 'Visible seconds after the anchor frame.',
  'detection_dialogs.anchor_btn': 'Apply Before / After around the current player frame and calculate the preview.',
+ 'detection_dialogs.stop_preview_btn': 'Stop preview calculation; keep completed results.',
  'detection_dialogs.loop_check': 'Loop the selected preview range in the existing player.',
  'detection_dialogs.view_combo': 'Current draft, a kept trial, raw detections, or reviewed annotations '
                                  '(Off).',
@@ -608,7 +613,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                   'only visible connected trail points can be clicked to seek. Hidden points provide hover feedback only. Hold Ctrl to suspend trail hover and picking temporarily; '
                                   'picking stays suspended for 3 seconds after release, then resumes according to the original setting. Alt+click remains Tracking manual takeover.',
  'data.display.pick_progress_check': 'Hover the progress bar to mark the nearest trajectory point within the '
-                                     'picking range without seeking. Prefer the active ID when frame '
+                                     'picking range without seeking. Trail visibility, length and trail frame-range limits do not restrict this feedback. Prefer the active ID when frame '
                                      'distances tie.',
  'data.display.camera_canvas_expand_check': 'Place frames on a black canvas large enough for camera-motion '
                                             'offsets.',
@@ -745,8 +750,8 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                                        'its own YOLO model instance.',
  'operations.edit.clear_id_btn': 'Clear ID selection',
  'operations.edit.id_jump_btn': 'Select IDs from the ID field',
- 'operations.edit.change_confirm_check': 'Checked: confirm Change position and Delete; partial: confirm '
-                                         'Delete only; unchecked: do not confirm either command.',
+ 'operations.edit.change_confirm_check': 'Checked: confirm Change position, Change class and Delete; partial: confirm '
+                                         'Change class and Delete; unchecked: skip confirmation for these commands.',
  'operations.edit.add_class_combo': 'Class used when adding a missing box through Box Apply or changing an '
                                     'existing class.',
  'operations.edit.choose_range_btn': 'Draw a rectangle on the video and select annotations according to the '
@@ -914,7 +919,7 @@ TEXT.update({
     'detection.preview.apply_raw': 'Copy manual box/class edits, additions and deletions to Raw. Stable ID renumbering is not copied.',
     'detection.preview.reprocess': 'Recompute loaded ranges containing directly edited Raw frames, using each range\'s config and preceding context.',
     'points.identity_pick': 'Select an ID in the video. Click outside the video image to clear the candidate, then click the same Captor/Victim button again to apply. Escape cancels the draft.',
-    'points.hive_pick': 'Click inside the video image to choose Hive, or elsewhere in the main window to clear it. Click Hive again to apply. Escape cancels the draft.',
+    'points.hive_pick': 'Move the pointer to preview the Hive coordinate axes, then click inside the video to fix the candidate. Click Hive again to apply. Click elsewhere in the main window to clear the candidate. Escape cancels the draft. The Axis display setting is unchanged.',
     'points.clear': 'Clear this point value. The change is recorded in History and can be undone.',
     'display.hud.frame': 'Show the current decoded frame number and total frame count in the fixed HUD. Video export uses the same setting.',
     'display.hud.scale': 'Show a scale bar using the current calibration. Preview accounts for display zoom; export uses output pixels.',
@@ -945,6 +950,7 @@ TEXT.update({
     'monitor.vram': 'Dedicated GPU memory used / physical capacity for the system, and dedicated memory attributed to Reviewer processes. Shared system memory is not additional physical VRAM. Process sums can include shared allocations and need not add up to the system total.',
     'monitor.gpu_commit': 'Windows WDDM Total Committed GPU memory. This is virtual GPU allocation, which can be backed by dedicated or shared memory; it is not physical VRAM usage or a separate fixed VRAM commit limit. Reviewer shows the sum for its PIDs. Unavailable where the OS or driver does not expose this counter.',
     'file.missing_before_close': 'The saved result file is missing on disk:\n{path}\n\nCurrent annotations are still in memory. Save them before exiting?',
+    'ids.coordinate_range': 'Minimum and maximum source-image annotation center {axis} for this ID in the displayed records, in pixels. The two values are separated by a comma.',
     'model.missing': 'The selected model file does not exist: {path}',
     'model.no_metadata': 'The model metadata worker returned no metadata. Check the worker runtime and model format.',
     'model.timeout': 'Reading model metadata timed out. The metadata worker was stopped; select the model again to retry.',
@@ -1054,6 +1060,22 @@ VERIFICATION_HELP = {
     'verified_exposed_bees': 'Confirm that low and isolated bees were checked for missing, duplicate and displaced annotations.',
     'verified_other_hornets': 'Confirm that other hornets and intervals of conspecific interference were checked; ID continuity alone is not the criterion.',
 }
+
+TEXT.update({
+    'ids.selecting': 'Selecting IDs ({done}/{total})... Press Escape to cancel the pending selection.',
+    'ids.selected': 'Selected {count} ID(s).',
+    'ids.selection_cancelled': 'Selection canceled; the previous selection is retained.',
+    'review.before_save': 'Show the review verification dialog before Save or Save as. The four switches below select which questions to ask. Existing bout review flags are preserved until confirmed in that dialog. Save settings to retain these preferences.',
+    'review.ask_item': 'Include this question in the review verification dialog. This switch is a saved preference, not the current bout status. Disabling it preserves the existing bout value.',
+    'edit.id_overlap': 'Changing to ID {target} would leave multiple annotations with that ID on frames:\n{frames}\n\nContinue anyway?',
+})
+
+REVIEW_VERIFICATION_ITEMS = (
+    ('left_censored', 'Onset started before available analysis footage'),
+    ('verified_capture_pair', 'Victim and Captor entire process'),
+    ('verified_exposed_bees', 'Lowlying and outlying bees'),
+    ('verified_other_hornets', 'All hornets and conspecific interference'),
+)
 TEXT.update({
     'scale.segment_length': 'Measured length of this segment in centimeters. Confirm to use it as calibration evidence; blank clears its length constraint. A suggested value is an estimate from the existing calibration, not an independent measurement.',
     'scale.real_angle': 'Known real angle between these lines, in degrees (0 < angle < 180). Do not substitute the image angle without a physical basis. Blank removes the constraint.',
@@ -1066,6 +1088,14 @@ TEXT.update({
     'operations.merge.swap_fields': 'Exchange the Target and Source input contents. Target must contain one ID when Merge is applied.',
     'operations.merge.overlap': 'IDs {first} and {second} overlap on frames {frames}.\n\nYes: keep ID {first}.\nNo: keep ID {second}.\nCancel: cancel this merge.\n\nThe main timeline remains available for preview.',
     'operations.merge.changed': 'Annotations changed while choosing overlap rows. Merge was canceled; inspect the updated annotations and try again.',
+})
+
+TEXT.update({
+    'tracking.setup_hint': 'Choose the Track ID, class, box size and assist before starting a new tracking session. Finish commits pending annotations; Cancel discards them.',
+    'tracking.setup_cancel': 'Close this dialog without starting a tracking session.',
+    'tracking.setup_start': 'Use these settings and enter tracking. Existing annotations are changed only by accepted tracking points and Finish.',
+    'weights.need_session': 'Start a tracking session to recalibrate the retained templates.',
+    'tracking.setup_existing': 'This ID already exists. Starting permits manual corrections to replace its boxes on overlapping frames. Auto pauses before existing positions unless Overwrite is enabled.',
 })
 
 INTERPOLATE_HELP = {

@@ -22,6 +22,10 @@ COMPACT_COLUMNS = {'info_video', 'info_points', 'info_events', 'scale_calibratio
 STORAGE_METADATA = {'columns', 'json_columns', 'json_value_columns', 'save_revision'}
 
 
+def row_video_columns(columns):
+    return [col for col in columns if str(col).strip().casefold() in {'video', 'video_name', 'video_path'}]
+
+
 def json_value(value):
     if isinstance(value, dict): return {str(k): json_value(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)): return [json_value(v) for v in value]
@@ -36,6 +40,8 @@ def packed(value):
 
 
 def scalar(value, *, json_encoded=False):
+    if not json_encoded and (type(value) is int or type(value) is str):
+        return value
     if isinstance(value, np.generic): value = value.item()
     if value is None or value is pd.NA or value is pd.NaT: return None
     if isinstance(value, float):
@@ -46,6 +52,13 @@ def scalar(value, *, json_encoded=False):
     if isinstance(value, bool): return int(value)
     if isinstance(value, (dict, list, tuple)): return packed(value)
     return value
+
+
+def _row_digest(row):
+    """Hash already-normalized SQLite scalars with the existing canonical codec."""
+    text = json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(',', ':'),
+                      allow_nan=False, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
 def quote(name):
@@ -107,6 +120,24 @@ def read_save_revision(path):
     with reader(path) as db:
         row = db.execute("SELECT value FROM metadata WHERE key='save_revision'").fetchone()
         return int(json.loads(row[0])) if row else 0
+
+
+def annotation_file_summary(path):
+    """Count saved annotations without loading their geometry or raw detections."""
+    if Path(path).suffix.lower() in SQLITE_SUFFIXES:
+        with reader(path) as db:
+            row = db.execute('SELECT COUNT(DISTINCT frame),COUNT(*),COUNT(DISTINCT track_id),'
+                             'COUNT(DISTINCT CASE WHEN LOWER(class)=\'bee\' THEN track_id END),'
+                             'COUNT(DISTINCT CASE WHEN LOWER(class)=\'hornet\' THEN track_id END) '
+                             'FROM reviewed_detections').fetchone()
+        return dict(zip(('frames', 'rows', 'ids', 'bee_ids', 'hornet_ids'), row))
+    df = pd.read_csv(path, encoding='utf-8-sig', usecols=['frame', 'track_id', 'class'])
+    frames = pd.to_numeric(df['frame'], errors='coerce')
+    tracks = pd.to_numeric(df['track_id'], errors='coerce')
+    classes = df['class'].astype(str).str.lower()
+    return dict(frames=int(frames.nunique()), rows=len(df), ids=int(tracks.nunique()),
+                bee_ids=int(tracks[classes.eq('bee')].nunique()),
+                hornet_ids=int(tracks[classes.eq('hornet')].nunique()))
 
 
 class SaveRevisionConflict(ValueError):
@@ -181,6 +212,11 @@ def load_annotations(path):
         if (not {'_review_uid','_row_hash','_row_order'} <= available or
                 not isinstance(cols, list) or not cols or any(not isinstance(col, str) or col not in available for col in cols)):
             raise ValueError('This database contains no committed annotation table, or its column metadata is incomplete. Open a successfully saved result or a recovery snapshot. Raw-only projects must be opened with Choose raw.')
+        video_columns = set(row_video_columns(cols))
+        cols = [col for col in cols if col not in video_columns]
+        for key in ('columns', 'json_columns', 'json_value_columns'):
+            if key in meta:
+                meta[key] = [col for col in meta[key] if col not in video_columns]
         df = pd.read_sql_query('SELECT '+','.join(map(quote, cols))+' FROM reviewed_detections ORDER BY '+('frame,' if 'frame' in cols else '')+'_row_order', db)
         for col in meta.get('json_columns', []):
             if col in df:
@@ -196,12 +232,15 @@ def load_annotations(path):
         if 'info_events' not in meta:
             df['info_events'] = pd.Series('', index=df.index, dtype=object)
             if len(df): df.at[df.index[0], 'info_events'] = packed(events)
+            meta['info_events'] = events
         source_id = meta.get('raw_source_id')
         if source_id:
             row = db.execute('SELECT source_json FROM raw_sources WHERE source_id=?', (source_id,)).fetchone()
             if row: meta['raw_metadata'] = json.loads(row[0])
         if meta.get('raw_storage') == 'embedded': meta['raw_cache'] = str(Path(path).resolve())
-        df.attrs['annotation_metadata'] = meta
+        # pandas deep-copies attrs even for a column/small slice. Full project
+        # metadata belongs to the returned metadata/Session, not every view.
+        df.attrs['annotation_metadata'] = {'raw_source_id': source_id}
         return df, meta
 
 
@@ -307,6 +346,7 @@ class ResultStore:
     def __init__(self, path, *, exclusive=False, source=None, finalize=False):
         self.path = Path(path).resolve()
         self.finalize = finalize
+        self.copied_source = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if exclusive:
             descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -322,6 +362,7 @@ class ResultStore:
     def _initialize(self, existing, source):
         if not existing and source and Path(source).resolve() != self.path and is_result_database(source):
             with reader(source) as original: original.backup(self.db)
+            self.copied_source = Path(source).resolve()
             existing = True
         if existing:
             if self.db.execute('PRAGMA application_id').fetchone()[0] != APPLICATION_ID:
@@ -335,6 +376,7 @@ class ResultStore:
                 raise ValueError('The annotation table schema is incomplete. Open a valid result or recovery snapshot.')
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=FULL')
+        self.db.execute('PRAGMA cache_size=-65536')
         self.db.executescript('''
             CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS reviewed_detections(_review_uid TEXT PRIMARY KEY,
@@ -416,7 +458,7 @@ class ResultStore:
                     try: meta[col] = json.loads(str(v))
                     except ValueError: meta[col] = str(v)
                     break
-        data = data.drop(columns=list(COMPACT_COLUMNS & set(data.columns)))
+        data = data.drop(columns=list(COMPACT_COLUMNS & set(data.columns)) + row_video_columns(data.columns))
         if '_review_uid' not in data:
             if sparse and len(data): raise ValueError('Sparse result rows require review UIDs.')
             if 'frame' in data:
@@ -432,6 +474,9 @@ class ResultStore:
         if len(folded) != len(set(folded)) or {'_row_hash', '_row_order'} & set(folded):
             raise ValueError('SQLite result column names must be unique ignoring case and cannot use _row_hash or _row_order. Rename conflicting input columns first.')
         known = {r[1] for r in self.db.execute('PRAGMA table_info(reviewed_detections)')}
+        removed_columns = row_video_columns(known)
+        for col in removed_columns:
+            self.db.execute('ALTER TABLE reviewed_detections DROP COLUMN '+quote(col))
         for col in columns:
             if col not in known:
                 integer_columns = {'frame', 'track_id', 'raw_track_id', 'raw_det_index', 'raw_frame', 'detected',
@@ -443,7 +488,7 @@ class ResultStore:
                 self.db.execute('ALTER TABLE reviewed_detections ADD COLUMN '+quote(col)+' '+typ)
         previous = {key: json.loads(value) for key, value in self.db.execute(
             "SELECT key,value FROM metadata WHERE key IN ('columns','json_columns','json_value_columns')")}
-        stored_columns = [col for col in previous.get('columns', []) if col not in COMPACT_COLUMNS] if sparse else []
+        stored_columns = [col for col in previous.get('columns', []) if col not in COMPACT_COLUMNS and col not in removed_columns] if sparse else []
         meta['columns'] = stored_columns + [col for col in columns if col not in stored_columns]
         old_json = set(previous.get('json_columns', []))
         encoded = set(previous.get('json_value_columns', []))
@@ -459,14 +504,14 @@ class ResultStore:
                 updates.append((None if value is None else packed(value), uid))
             if updates:
                 self.db.executemany('UPDATE reviewed_detections SET '+quote(col)+"=?,_row_hash='' WHERE _review_uid=?", updates)
-        if sparse and new_encodings:
+        if (sparse and new_encodings) or removed_columns:
             # A one-time codec upgrade must not make unchanged rows appear as
             # manual edits during the next full Save As comparison.
             hash_columns = meta['columns']
             updates = []
             for values in self.db.execute('SELECT '+','.join(map(quote, hash_columns))+' FROM reviewed_detections'):
                 row = dict(zip(hash_columns, values))
-                digest = hashlib.sha256(packed(dict(sorted((col, scalar(value)) for col, value in row.items()))).encode()).hexdigest()
+                digest = _row_digest({col: scalar(value) for col, value in row.items()})
                 updates.append((digest, row['_review_uid']))
                 if len(updates) == 2000:
                     self.db.executemany('UPDATE reviewed_detections SET _row_hash=? WHERE _review_uid=?', updates);updates.clear()
@@ -489,7 +534,7 @@ class ResultStore:
             batch = []
             for i, row in enumerate(data.itertuples(index=False, name=None)):
                 row = tuple(scalar(v, json_encoded=col in meta['json_value_columns']) for col, v in zip(cols, row))
-                digest = hashlib.sha256(packed(dict(sorted(zip(cols, row)))).encode()).hexdigest()
+                digest = _row_digest(dict(zip(cols, row)))
                 batch.append(row + (digest, order_start+i))
                 if len(batch) == 2000:
                     self.db.executemany(sql, batch);batch.clear();time.sleep(0.001)
@@ -572,9 +617,9 @@ class ResultStore:
                 before = dict(zip(columns, old_values)) if old_values is not None else None
                 after = dict(before) if before is not None else dict.fromkeys(columns)
                 after.update(supplied)
-                digest = hashlib.sha256(packed(dict(sorted((col, scalar(value)) for col, value in after.items()))).encode()).hexdigest()
+                digest = _row_digest({col: scalar(value) for col, value in after.items()})
                 if before is not None:
-                    previous_digest = hashlib.sha256(packed(dict(sorted((col, scalar(value)) for col, value in before.items()))).encode()).hexdigest()
+                    previous_digest = _row_digest({col: scalar(value) for col, value in before.items()})
                     if previous_digest == digest: continue
                     assignments = ','.join(quote(col)+'=?' for col in columns if col != '_review_uid')
                     self.db.execute('UPDATE reviewed_detections SET '+assignments+',_row_hash=? WHERE _review_uid=?',

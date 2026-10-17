@@ -207,7 +207,7 @@ class InterpolationMixin:
             stable_id,
             int(first_frame),
             int(until_frame),
-            remove_detected=True,
+            remove_detected=not self.modules['retain_unconfirmed_observations'],
             remove_interp=True
         )
 

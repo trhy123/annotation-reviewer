@@ -66,13 +66,13 @@ class SelectionTrackingLifecycleTests(unittest.TestCase):
         self.assertEqual(w.selected_track_ids, {57, 55, 53, 51})
         self.assertEqual({i.row() for i in table.selectionModel().selectedRows()}, {1, 2, 3, 4})
 
-    def test_ids_ctrl_a_includes_all_visible_class_sections(self):
+    def test_ids_ctrl_a_selects_only_the_focused_class_section(self):
         w = self.w
         table = self.ids()
         table.setFocus()
         QTest.keyClick(table, Qt.Key_A, Qt.ControlModifier)
-        self.assertEqual(w.selected_track_ids, set(range(1, 61)))
-        self.assertEqual(sum(len(t.selectionModel().selectedRows()) for t in w.ids_tables.values()), 60)
+        self.assertEqual(w.selected_track_ids, set(range(1, 61, 2)))
+        self.assertEqual(sum(len(t.selectionModel().selectedRows()) for t in w.ids_tables.values()), 30)
         self.assertTrue(w.all_frames_check.isChecked())
         self.assertEqual(w.current_ranges(), [(5, 5)])
 
@@ -171,6 +171,7 @@ class SelectionTrackingLifecycleTests(unittest.TestCase):
 
     def test_current_open_project_replaces_historical_csv_labels_but_preserves_provenance(self):
         w = self.w
+        w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
         path = Path(w.settings.fileName()).parent/'current.sqlite'
         rows = w.session.working_df.copy()
         rows['detected'] = 1

@@ -198,19 +198,28 @@ class PreviewSource:
                 item['classes'].add(r['class'])
                 item['start'],item['end'] = min(item['start'],r['frame']),max(item['end'],r['frame'])
                 item['count'] += 1
+                for axis in ('x', 'y'):
+                    value = r.get(axis)
+                    if value is not None:
+                        item[axis+'_min'] = min(item.get(axis+'_min', value), value)
+                        item[axis+'_max'] = max(item.get(axis+'_max', value), value)
             self._summary = {signature:list(grouped.values())}
             return self._summary[signature]
         for start, end, token in self.segments():
             raw = token is None
-            sql = ('SELECT raw_track_id,class_id,MIN(frame),MAX(frame),COUNT(DISTINCT frame) FROM raw_detections WHERE frame BETWEEN ? AND ? AND raw_track_id IS NOT NULL GROUP BY raw_track_id,class_id' if raw else
-                   "SELECT track_id,json_extract(data,'$.class'),MIN(frame),MAX(frame),COUNT(DISTINCT frame) FROM preview_rows WHERE frame BETWEEN ? AND ? GROUP BY track_id,json_extract(data,'$.class')")
-            for track, cls, a, b, count in self.query(token, sql, (start, end)):
+            sql = ('SELECT raw_track_id,class_id,MIN(frame),MAX(frame),COUNT(DISTINCT frame),MIN(x),MAX(x),MIN(y),MAX(y) FROM raw_detections WHERE frame BETWEEN ? AND ? AND raw_track_id IS NOT NULL GROUP BY raw_track_id,class_id' if raw else
+                   "SELECT track_id,json_extract(data,'$.class'),MIN(frame),MAX(frame),COUNT(DISTINCT frame),MIN(json_extract(data,'$.x')),MAX(json_extract(data,'$.x')),MIN(json_extract(data,'$.y')),MAX(json_extract(data,'$.y')) FROM preview_rows WHERE frame BETWEEN ? AND ? GROUP BY track_id,json_extract(data,'$.class')")
+            for track, cls, a, b, count, x_min, x_max, y_min, y_max in self.query(token, sql, (start, end)):
                 key = ('raw' if raw else 'post', str(self.lab.detection.raw_cache) if raw else token, int(track))
                 item = grouped.setdefault(key, dict(key=key, track=int(track), classes=set(), start=a, end=b, count=0,
                     Source='Raw' if raw else 'Postprocess', Run='' if raw else str(self.readers[token].result.get('request_id', ''))))
                 item['classes'].add(str(self.class_name(cls) if raw else cls))
                 item['start'], item['end'] = min(a, item['start']), max(b, item['end'])
                 item['count'] += count
+                for field, value in zip(('x_min', 'x_max', 'y_min', 'y_max'), (x_min, x_max, y_min, y_max)):
+                    previous = item.get(field)
+                    if value is not None:
+                        item[field] = value if previous is None else (min(previous, value) if field.endswith('_min') else max(previous, value))
         self._summary = {signature: list(grouped.values())}
         return self._summary[signature]
 

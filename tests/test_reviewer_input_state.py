@@ -579,16 +579,19 @@ class ReviewerInputStateTests(unittest.TestCase):
         check.setCheckState(Qt.CheckState.Checked)
         self.assertTrue(self.window.edit_confirmation_required("change_position"))
         self.assertTrue(self.window.edit_confirmation_required("delete"))
+        self.assertTrue(self.window.edit_confirmation_required("class"))
 
         check.nextCheckState()
         self.assertEqual(check.checkState(), Qt.CheckState.PartiallyChecked)
         self.assertFalse(self.window.edit_confirmation_required("change_position"))
         self.assertTrue(self.window.edit_confirmation_required("delete"))
+        self.assertTrue(self.window.edit_confirmation_required("class"))
 
         check.nextCheckState()
         self.assertEqual(check.checkState(), Qt.CheckState.Unchecked)
         self.assertFalse(self.window.edit_confirmation_required("change_position"))
         self.assertFalse(self.window.edit_confirmation_required("delete"))
+        self.assertFalse(self.window.edit_confirmation_required("class"))
 
         check.nextCheckState()
         self.assertEqual(check.checkState(), Qt.CheckState.Checked)

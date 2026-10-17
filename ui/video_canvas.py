@@ -110,6 +110,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
         self.allow_outside_click = False
         self.hive_point: tuple[float, float] | None = None
         self.axis_origin_point: tuple[float, float] | None = None
+        self.axis_preview_point: tuple[float, float] | None = None
         self.axis_origin_label = "origin"
         self.overlay_items: list[dict[str, Any]] = []
         self.overlay_class_counts: tuple[int, int] | None = None
@@ -777,6 +778,14 @@ class ZoomVideoCanvas(QOpenGLWidget):
             self.axis_origin_label = normalized_label
             self.invalidate_gl_static_overlay()
 
+    def set_axis_preview_point(self, point: tuple[float, float] | None) -> None:
+        point = tuple(map(float, point)) if point is not None else None
+        if point != self.axis_preview_point:
+            self.axis_preview_point = point
+            self.invalidate_gl_static_overlay()
+            self.refresh_gl_static_overlay_packet()
+            self.update()
+
     def static_overlay_configuration_signature(self) -> tuple[Any, ...]:
         scale_px_per_cm = safe_float(
             self.overlay_video_info.get("scale")
@@ -850,6 +859,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
             image_size,
             tuple(self.hive_point) if self.hive_point is not None else None,
             tuple(self.axis_origin_point) if self.axis_origin_point is not None else None,
+            self.axis_preview_point,
             str(self.axis_origin_label),
             bool(self.overlay_show_axes),
             round(float(self.overlay_axis_width), 4),
@@ -890,8 +900,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
             manual_shapes.append(2)
             manual_flags.append(0)
 
-        origin = self.axis_origin_point or self.hive_point
-        if self.overlay_show_axes and origin is not None:
+        origin = self.axis_preview_point or self.axis_origin_point or self.hive_point
+        if (self.overlay_show_axes or self.axis_preview_point is not None) and origin is not None:
             hx, hy = float(origin[0]), float(origin[1])
             axis_color = QColor(self.overlay_axis_color)
             axis_color.setAlpha(self.overlay_axis_alpha)
@@ -926,7 +936,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 TextInstance(
                     hx,
                     hy,
-                    f"{self.axis_origin_label} (0,0)",
+                    f"{'hive' if self.axis_preview_point is not None else self.axis_origin_label} (0,0)",
                     self._qcolor_rgba(label_color),
                     self.overlay_axis_label_font_size,
                     500,
@@ -2232,8 +2242,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 )
 
     def draw_coordinate_axes(self, painter: QPainter) -> None:
-        origin_point = self.axis_origin_point or self.hive_point
-        if not self.overlay_show_axes or origin_point is None or self._image is None:
+        origin_point = self.axis_preview_point or self.axis_origin_point or self.hive_point
+        if (not self.overlay_show_axes and self.axis_preview_point is None) or origin_point is None or self._image is None:
             return
         hx, hy = float(origin_point[0]), float(origin_point[1])
         width = max(1, self._image.width())
@@ -2257,7 +2267,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
         self.draw_outlined_text(
             painter,
             self.video_to_widget_float(hx, hy) + QPoint(6, -6),
-            f"{self.axis_origin_label} (0,0)",
+            f"{'hive' if self.axis_preview_point is not None else self.axis_origin_label} (0,0)",
             label_color,
             size=self.overlay_axis_label_font_size,
             weight=500,

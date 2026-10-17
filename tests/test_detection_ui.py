@@ -48,6 +48,8 @@ class DetectionHarness(QWidget):
     def __init__(self, directory):
         super().__init__()
         self.settings = QSettings(str(directory / "test.ini"), QSettings.Format.IniFormat)
+        from core.class_catalog import load_class_catalog
+        self.model_class_names = load_class_catalog(self.settings.fileName())[0]
         self.detection_output_dir = directory / "output"
         self.session = SimpleNamespace(video_path=directory / "video.mp4", csv_path=None, dirty=False)
         self.current_frame = 5
@@ -549,6 +551,7 @@ class DetectionUITests(unittest.TestCase):
                     window.import_csv_dialog(replay_result)
                 critical.assert_not_called()
                 self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7, 9})
+                window.command_mode_tabs.setCurrentWidget(window.file_tab_widget)
                 self.assertEqual(window.file_csv_stack.currentIndex(), 1)
                 self.assertEqual(window.file_csv_combo.count(), 2)
                 window.file_csv_combo.setCurrentIndex(window.file_csv_combo.findData(str(replay_result.resolve())))

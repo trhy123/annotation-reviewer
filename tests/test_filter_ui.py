@@ -313,7 +313,8 @@ class FilterGuiTests(unittest.TestCase):
         ready,failed = QSignalSpy(w.overlaySnapshotLayerReady),QSignalSpy(w.overlaySnapshotLayerFailed)
         for fail in (False,True):
             future = Future()
-            with patch.object(w.overlay_snapshot_executor,'submit',return_value=future):
+            with patch.object(w,'opengl_overlay_requested',return_value=True), \
+                 patch.object(w.overlay_snapshot_executor,'submit',return_value=future):
                 w.schedule_overlay_snapshot_rebuild('close-test',force=True,layers=['auto'])
             w._closing = True
             try:

@@ -77,6 +77,8 @@ class InputMixin:
         return host
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape and self.cancel_ids_selection():
+            return True
         if (isinstance(obj, QTableWidget) and event.type() == QEvent.Type.KeyPress
                 and event.key() == Qt.Key.Key_A and event.modifiers() & Qt.KeyboardModifier.ControlModifier):
             self.select_all_table(obj)
@@ -332,6 +334,7 @@ class InputMixin:
         self.id_pick_mode = False
         self.id_pick_first = None
         self.setting_hive = False
+        self.canvas.set_axis_preview_point(None)
         self.setting_identity_point = None
         self.setting_axis_origin = False
         self.setting_camera_motion_anchor = False
@@ -432,28 +435,16 @@ class InputMixin:
             if table is self.manual_summary_table and table.rowCount():
                 self.manual_summary_clicked(max(0, table.currentRow()), 0)
             return
-        ids = set()
         self._table_updating = True
         try:
             for source in self.ids_tables.values():
-                source.selectAll()
-                ids.update(safe_int(source.item(i, 0).data(Qt.ItemDataRole.UserRole), None)
-                           for i in range(source.rowCount()))
+                if source is table:
+                    source.selectAll()
+                else:
+                    source.clearSelection()
         finally:
             self._table_updating = False
-        ids.discard(None)
-        self.release_id_input_user_ownership()
-        self.selected_track_ids = ids
-        self.selected_manual_keys = set()
-        self.selected_manual_whole_track_names = set()
-        self.active_track_id = next(iter(sorted(ids)), None)
-        self.active_uid = None
-        self.selected_uids = self.selected_uids_for_frame(self.current_frame)
-        self.sync_range_after_id_selection()
-        self.set_range_to_selected_all()
-        self.show_frame(self.current_frame, update_panels=False)
-        self.update_selected_info()
-        self.update_slider_marks()
+        self.ids_table_selection_changed(table, all_frames=True)
 
     @browse_selection
     def select_all_current_frame(self) -> None:
@@ -471,6 +462,8 @@ class InputMixin:
     def keyPressEvent(self, event) -> None:  # noqa: N802
         key = event.key()
         mods = event.modifiers()
+        if key == Qt.Key.Key_Escape and self.cancel_ids_selection():
+            return
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active() and key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             event.accept()

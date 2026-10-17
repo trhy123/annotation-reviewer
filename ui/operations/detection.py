@@ -454,6 +454,7 @@ class OperationsDetectionMixin:
             "--yolo-iou", str(self.detect_yolo_iou.value()),
             "--yolo-imgsz", str(self.detect_yolo_imgsz.value()),
             "--yolo-max-det", str(self.detect_yolo_max_det.value()),
+            "--class-names", json.dumps(self.model_class_names,ensure_ascii=True,separators=(',',':')),
             "--yolo-nms", str(self.detect_yolo_nms.currentData()),
             *(['--yolo-augment'] if self.detect_yolo_augment.isChecked() else []),
             *(['--yolo-agnostic-nms'] if self.detect_yolo_agnostic_nms.isChecked() else []),

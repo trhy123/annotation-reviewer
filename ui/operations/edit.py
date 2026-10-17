@@ -1,5 +1,5 @@
 from __future__ import annotations
-from ui.help_text import help_message, set_help
+from ui.help_text import help_message, set_help, WINDOW_HELP
 from PySide6.QtCore import QPoint, QEventLoop
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
@@ -191,7 +191,10 @@ class OperationsEditMixin:
         self.add_draw_check.stateChanged.connect(self.add_draw_mode_changed)
         self.add_apply_btn.clicked.connect(self.command_add)
         self.add_class_combo = QComboBox()
-        self.add_class_combo.addItems(["bee", "hornet"])
+        self.add_class_combo.setEditable(True)
+        self.add_class_combo.lineEdit().setReadOnly(True)
+        self.add_class_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.add_class_combo.addItems(self.class_names)
         set_help(self.add_class_combo, help_message('operations.edit.add_class_combo'))
         self.class_combo = self.add_class_combo
         self.delete_btn = QPushButton("Delete")
@@ -447,6 +450,8 @@ class OperationsEditMixin:
         self.set_point_check.toggled.connect(lambda _checked: self.update_point_buttons())
         self.sync_points_from_boutlist_btn = QPushButton("from")
         self.sync_points_to_boutlist_btn = QPushButton("to")
+        for button in (self.sync_points_from_boutlist_btn, self.sync_points_to_boutlist_btn):
+            button.setFixedWidth(button.fontMetrics().horizontalAdvance(button.text()) + 20)
         self.sync_points_from_boutlist_btn.clicked.connect(self.sync_points_from_boutlist)
         self.sync_points_to_boutlist_btn.clicked.connect(self.sync_points_to_boutlist)
         self.set_start_btn = QPushButton("Start【")
@@ -468,38 +473,56 @@ class OperationsEditMixin:
         self.victim_point_btn.clicked.connect(
             lambda: self.handle_identity_point("victim_id_at_capture")
         )
+        self.point_value_labels = {}
+
+        def point_field(name, text):
+            field = QWidget()
+            row = QHBoxLayout(field)
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(3)
+            button = getattr(self, name)
+            label = QLabel(text)
+            label.setBuddy(button)
+            set_help(label, WINDOW_HELP[name])
+            button.setProperty('valueTooltip', True)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            button.setMinimumWidth(0)
+            set_help(button, WINDOW_HELP[name])
+            row.addWidget(label)
+            row.addWidget(button, 1)
+            field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            self.point_value_labels[name] = label
+            return field
+
         pl.addWidget(self.goto_point_check, 0, 0)
         pl.addWidget(self.set_point_check, 0, 1)
-        pl.addWidget(QLabel("Sync Boutlist:"), 0, 2, alignment=Qt.AlignRight)
-        pl.addWidget(self.sync_points_from_boutlist_btn, 0, 3)
-        pl.addWidget(self.sync_points_to_boutlist_btn, 0, 4)
-        pl.addWidget(self.set_start_btn, 1, 0)
-        pl.addWidget(self.set_end_btn, 1, 1)
-        pl.addWidget(self.capture_btn, 1, 2)
-        pl.addWidget(self.hive_btn, 1, 3, 1, 2)
-        pl.addWidget(self.captor_point_btn, 2, 0)
-        pl.addWidget(self.victim_point_btn, 2, 1)
+        sync = QWidget()
+        sync_row = QHBoxLayout(sync)
+        sync_row.setContentsMargins(0, 0, 0, 0)
+        sync_row.setSpacing(3)
+        sync_row.addWidget(QLabel("Sync Boutlist:"))
+        sync_row.addWidget(self.sync_points_from_boutlist_btn)
+        sync_row.addWidget(self.sync_points_to_boutlist_btn)
+        pl.addWidget(sync, 0, 2, 1, 3, alignment=Qt.AlignLeft)
+        pl.addWidget(point_field('set_start_btn', 'Start【:'), 1, 0)
+        pl.addWidget(point_field('set_end_btn', 'End 】:'), 1, 1)
+        pl.addWidget(point_field('capture_btn', 'Capture ↑:'), 1, 2)
+        pl.addWidget(point_field('hive_btn', 'Hive▲:'), 1, 3, 1, 2)
+        pl.addWidget(point_field('captor_point_btn', 'Captor:'), 0, 5)
+        pl.addWidget(point_field('victim_point_btn', 'Victim:'), 1, 5)
+        self.save_target_only_check = QCheckBox('Save only the target segment')
+        self.save_target_only_check.setChecked(bool(self.save_target_only))
+        set_help(self.save_target_only_check, help_message('operations.metadata.target_only'))
+        self.save_target_only_check.toggled.connect(lambda checked: setattr(self, 'save_target_only', bool(checked)))
+        pl.addWidget(self.save_target_only_check, 2, 0, 1, 2)
         self.review_notes_edit = QLineEdit()
         self.review_notes_edit.setPlaceholderText("Optional review notes")
         self.review_notes_edit.editingFinished.connect(self.commit_review_notes)
         pl.addWidget(QLabel("Notes:"), 2, 2, alignment=Qt.AlignRight)
-        pl.addWidget(self.review_notes_edit, 2, 3, 1, 2)
-        pl.setColumnStretch(5, 1)
-        ordinary_width = max(
-            button.sizeHint().width()
-            for button in (
-                self.set_start_btn,
-                self.set_end_btn,
-                self.capture_btn,
-                self.captor_point_btn,
-                self.victim_point_btn,
-            )
-        )
-        sync_width = max(1, int(round(ordinary_width * 0.6)))
-        self.sync_points_from_boutlist_btn.setFixedWidth(sync_width)
-        self.sync_points_to_boutlist_btn.setFixedWidth(sync_width)
-        self.hive_btn.setFixedWidth(max(1, int(round(ordinary_width * 1.3))))
-        self.point_scale_edit.setMinimumWidth(max(95, ordinary_width))
+        pl.addWidget(self.review_notes_edit, 2, 3, 1, 3)
+        for column in range(6):
+            pl.setColumnStretch(column, 1)
+        self.point_scale_edit.setMinimumWidth(95)
         self.points_tab_widget = points
         self.update_point_buttons()
         self.edit_tabs.addTab(points, "Points")
@@ -815,8 +838,11 @@ class OperationsEditMixin:
         """Return the maximum useful edit span without rewriting Range text."""
         frames: set[int] = set()
         ids = set(int(value) for value in (track_ids or self.selected_or_field_ids()))
-        for track_id in ids:
-            frames.update(int(frame) for frame in self.session.track_frames(track_id, kept_only=True))
+        if ids == self.selected_track_ids:
+            frames.update(self._selected_auto_frame_data(kept_only=True)[0])
+        else:
+            for track_id in ids:
+                frames.update(int(frame) for frame in self.session.track_frames(track_id, kept_only=True))
         if track_ids is None:
             frames.update(int(frame) for frame in self.selected_selection_frames())
         if frames:
@@ -845,10 +871,11 @@ class OperationsEditMixin:
         if self.all_ids_check.isChecked():
             return set(self.all_track_ids())
         text = self.id_edit.text() if hasattr(self, "id_edit") else ""
+        known = self.all_track_ids()
         return {
             int(track_id)
             for track_id in self.parse_id_text(text)
-            if int(track_id) in self.all_track_ids()
+            if int(track_id) in known
         }
 
     def edit_selection_remap_for_command(self, command: EditCommand) -> dict[int, int]:
@@ -863,6 +890,8 @@ class OperationsEditMixin:
         if op == "set_id":
             source = safe_int(params.get("track_id"), None)
             target = safe_int(params.get("new_id"), None)
+            if 'track_ids' in params and target is not None:
+                return {int(tid):int(target) for tid in params['track_ids']}
             if source is not None and target is not None:
                 return {int(source): int(target)}
         if op == "merge":
@@ -1098,7 +1127,7 @@ class OperationsEditMixin:
             return preview.command('class')
         if getattr(self,'filter_edit_rows',None) is not None:
             new_class = self.class_combo.currentText()
-            if new_class.lower() == 'multiple':
+            if new_class not in self.class_names:
                 QMessageBox.warning(self,'Choose class','Choose a single class before applying.')
                 return
             self.apply_filter_edit('class',class_name=new_class)
@@ -1111,8 +1140,8 @@ class OperationsEditMixin:
             QMessageBox.warning(self, "Missing ID", "Select a box or enter an ID.")
             return
         new_class = self.class_combo.currentText()
-        if str(new_class).strip().lower() == "multiple":
-            QMessageBox.warning(self, "Choose class", "The selected range contains multiple classes. Choose bee or hornet before applying.")
+        if new_class not in self.class_names:
+            QMessageBox.warning(self, "Choose class", "Choose a configured class before applying.")
             return
         parts = []
         if ids:
@@ -1175,27 +1204,23 @@ class OperationsEditMixin:
 
     def confirm_new_id_reuse(
         self,
-        source_id: int,
+        source_id: int | set[int],
         new_id: int,
         ranges: list[tuple[int, int]],
     ) -> bool:
         """Warn before reusing an ID that already exists in the edit range."""
-        frame_set = set(self.frames_from_ranges(ranges))
-        existing_frames = set(self.session.track_frames(int(new_id), kept_only=False)) & frame_set
-        if not existing_frames:
+        sources = {source_id} if isinstance(source_id,int) else set(source_id)
+        sources.discard(int(new_id))
+        indexes = self.session._index_for_ranges(ranges)
+        tracks = pd.to_numeric(self.session.working_df.loc[indexes,'track_id'],errors='coerce')
+        frames = pd.to_numeric(self.session.working_df.loc[indexes,'frame'],errors='coerce')
+        source_frames = set(frames[tracks.isin(sources)].dropna().astype(int))
+        counts = frames[tracks.isin(sources | {int(new_id)})].value_counts()
+        overlap_frames = set(int(frame) for frame in counts.index[counts.gt(1)]) & source_frames
+        if not overlap_frames:
             return True
-        source_frames = set(self.session.track_frames(int(source_id), kept_only=False)) & frame_set
-        overlap_frames = existing_frames & source_frames
-        existing_text = ranges_to_text(contiguous_ranges(existing_frames))
-        overlap_text = ranges_to_text(contiguous_ranges(overlap_frames)) if overlap_frames else "none"
-        message = (
-            f"ID {display_track_id(new_id)} already exists inside the selected Range on frames:\n"
-            f"{existing_text}\n\n"
-            f"It coexists with the current ID {display_track_id(source_id)} on frames:\n"
-            f"{overlap_text}\n\n"
-            "Continuing can create more than one box with the same ID in a single frame, "
-            "which makes later selection, matching and merging ambiguous.\n\nContinue anyway?"
-        )
+        message = help_message('edit.id_overlap',target=display_track_id(new_id),
+                               frames=ranges_to_text(contiguous_ranges(overlap_frames)))
         answer = QMessageBox.question(
             self,
             "New ID already exists",
@@ -1415,13 +1440,14 @@ class OperationsEditMixin:
         from ui.preview_editing import editor
         if (preview := editor(self)) is not None:
             return preview.command('set_id', all_frames=all_frames)
-        tid = self.selected_or_field_id()
+        ids = self.selected_or_field_ids()
+        tid = next(iter(ids)) if len(ids) == 1 else None
         raw_new = self.split_new_id_edit.text().strip()
         new_id = safe_int(raw_new, None) if raw_new else None
         effective_all_frames = bool(all_frames or self.all_frames_check.isChecked())
         ranges = (
-            self.all_frame_edit_ranges({int(tid)})
-            if effective_all_frames and tid is not None
+            self.all_frame_edit_ranges(ids)
+            if effective_all_frames and ids
             else self.all_frame_edit_ranges()
             if effective_all_frames
             else (
@@ -1431,7 +1457,7 @@ class OperationsEditMixin:
             )
         )
         manual_count = self.manual_selected_row_count(ranges)
-        if manual_count and tid is None:
+        if manual_count and not ids:
             if not raw_new:
                 QMessageBox.warning(self, "Missing new ID", "Enter the target manual ID/name in the New ID box.")
                 return
@@ -1449,7 +1475,7 @@ class OperationsEditMixin:
             finally:
                 self.end_processing()
             return
-        if tid is None:
+        if not ids:
             QMessageBox.warning(self, "Missing ID", "Select the ID to change first.")
             return
         if new_id is None:
@@ -1458,14 +1484,15 @@ class OperationsEditMixin:
                 return
             new_id = self.session.next_available_track_id()
             raw_new = str(int(new_id))
-        if int(new_id) == int(tid):
+        if ids == {int(new_id)}:
             QMessageBox.information(self, "No ID change", "New ID is the same as the current ID.")
             return
-        if self.split_new_id_edit.text().strip() and not self.confirm_new_id_reuse(int(tid), int(new_id), ranges):
+        if not self.confirm_new_id_reuse(ids, int(new_id), ranges):
             return
+        scope = {'track_id':tid} if tid is not None else {'track_ids':sorted(ids)}
         if manual_count:
             preview = (
-                f"Change auto ID {display_track_id(tid)} to {display_track_id(new_id)} and rename "
+                f"Change auto IDs {self.format_id_set(ids)} to {display_track_id(new_id)} and rename "
                 f"{manual_count} manual point(s) to {raw_new}\nframes={self.edit_scope_text(ranges, all_frames=effective_all_frames)}"
             )
             answer = QMessageBox.question(self, "Confirm edit", preview + "\n\nApply this command?")
@@ -1478,14 +1505,14 @@ class OperationsEditMixin:
                 self.apply_manual_rename(raw_new, ranges)
                 set_id_command = EditCommand(
                     "set_id",
-                    {"track_id": tid, "ranges": ranges, "new_id": new_id},
+                    {**scope, "ranges": ranges, "new_id": new_id},
                 )
                 self.mark_command_scope(set_id_command, all_frames=effective_all_frames)
                 self.session.add_command(set_id_command)
                 self.after_model_changed(
                     f"set_id: {tid}->{new_id} frames={self.edit_scope_text(ranges, all_frames=effective_all_frames)}",
                     command=set_id_command,
-                    selection_remap={int(tid): int(new_id)},
+                    selection_remap={int(source): int(new_id) for source in ids},
                 )
             except Exception as exc:
                 QMessageBox.critical(self, "Edit failed", str(exc))
@@ -1495,7 +1522,7 @@ class OperationsEditMixin:
         command = EditCommand(
                 "set_id",
                 {
-                    "track_id": tid,
+                    **scope,
                     "ranges": ranges,
                     "new_id": new_id,
                 },
@@ -2666,8 +2693,11 @@ class OperationsEditMixin:
         self.captor_point_btn.setChecked(False)
         self.victim_point_btn.setChecked(False)
         self._hive_point_draft = (self.session.working_hive_x_px, self.session.working_hive_y_px)
+        self._hive_preview_cursor = None
+        self._hive_preview_fixed = False
         self.setting_hive = True
         self.canvas.allow_outside_click = True
+        self.refresh_hive_axis_preview()
         self.statusBar().showMessage(help_message('points.hive_pick'))
 
     def center_view_on_video_point(self, x: float, y: float) -> None:
@@ -2712,6 +2742,7 @@ class OperationsEditMixin:
             self.setting_hive = False
             self.canvas.allow_outside_click = False
             self.hive_btn.setChecked(False)
+            self.refresh_hive_axis_preview()
             draft = getattr(self, '_hive_point_draft', None)
             x, y = draft if draft is not None else (None, None)
             if (x, y) == (self.session.working_hive_x_px, self.session.working_hive_y_px):

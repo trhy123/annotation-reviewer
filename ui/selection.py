@@ -11,6 +11,7 @@ from ui.match_helpers import intersection_of_frame_sets
 from core.reviewer_core import EditCommand
 from core.reviewer_core import clean_id_text
 from core.reviewer_core import contiguous_ranges
+from core.reviewer_core import bool_keep_mask
 from core.reviewer_core import display_track_id
 from core.reviewer_core import ranges_to_text
 from core.reviewer_core import safe_float
@@ -19,6 +20,7 @@ from typing import Any
 from typing import Iterable
 import math
 import pandas as pd
+import numpy as np
 import time
 
 
@@ -169,10 +171,7 @@ class SelectionMixin:
             if row is None and self.active_track_id is not None:
                 row = self.row_for_track_frame(int(self.active_track_id), frame)
             if row is None:
-                for tid in sorted(self.selected_track_ids):
-                    row = self.row_for_track_frame(int(tid), frame)
-                    if row is not None:
-                        break
+                row = self.row_for_selected_tracks_frame(frame)
             if row is None:
                 return None
             x = safe_float(row.get("x"), math.nan)
@@ -332,14 +331,28 @@ class SelectionMixin:
         entry = cache.get(kept_only)
         if entry is not None and entry[0] == key:
             return entry[1]
-        frame_sets = [frozenset(self.session.track_frames(track_id, kept_only=kept_only))
-                      for track_id in key[1]]
-        if len(frame_sets) == 1:
-            data = (frame_sets[0], frame_sets[0])
-        elif frame_sets:
-            data = (frozenset().union(*frame_sets), frozenset(intersection_of_frame_sets(frame_sets)))
-        else:
+        if self.session.working_df.empty:
             data = (frozenset(), frozenset())
+        elif len(key[1]) > 24:
+            df = self.session.working_df
+            tracks = pd.to_numeric(df['track_id'], errors='coerce').round()
+            selected = tracks.isin(key[1])
+            if kept_only:
+                selected &= bool_keep_mask(df)
+            pairs = pd.DataFrame({'frame': pd.to_numeric(df.loc[selected, 'frame'], errors='coerce').round(),
+                                  'track_id': tracks.loc[selected]}).dropna().drop_duplicates()
+            counts = pairs.groupby('frame', sort=False).size()
+            data = (frozenset(int(frame) for frame in counts.index),
+                    frozenset(int(frame) for frame in counts.index[counts.eq(len(key[1]))]))
+        else:
+            frame_sets = [frozenset(self.session.track_frames(track_id, kept_only=kept_only))
+                          for track_id in key[1]]
+            if len(frame_sets) == 1:
+                data = (frame_sets[0], frame_sets[0])
+            elif frame_sets:
+                data = (frozenset().union(*frame_sets), frozenset(intersection_of_frame_sets(frame_sets)))
+            else:
+                data = (frozenset(), frozenset())
         cache[kept_only] = (key, data)
         self._selected_auto_frames_cache = cache
         return data
@@ -1114,12 +1127,11 @@ class SelectionMixin:
             if current is not None:
                 self.active_uid = str(current.get("_review_uid"))
                 return current
-        for tid in sorted(self.selected_track_ids):
-            current = self.row_for_track_frame(tid, self.current_frame)
-            if current is not None:
-                self.active_track_id = tid
-                self.active_uid = str(current.get("_review_uid"))
-                return current
+        current = self.row_for_selected_tracks_frame(self.current_frame)
+        if current is not None:
+            self.active_track_id = int(current['track_id'])
+            self.active_uid = str(current.get("_review_uid"))
+            return current
         if self.selected_track_ids:
             return None
         if self.active_uid:
@@ -1156,30 +1168,51 @@ class SelectionMixin:
         return sorted(set(classes))
 
     def class_combo_value_for_selection(self, fallback: str = "") -> str:
-        ranges = self.current_ranges_quiet(default_all=False) if hasattr(self, "range_edit") else [(self.current_frame, self.current_frame)]
-        classes: list[str] = []
+        classes: set[str] = set()
         if self.selected_track_ids and not self.session.working_df.empty:
-            key = (self.session.navigation_revision, tuple(sorted(self.selected_track_ids)), tuple(ranges))
+            key = self.session.navigation_revision
+            selection_key = (key,frozenset(self.selected_track_ids))
+            cached = getattr(self,'_selection_class_value_cache',None)
+            if not self.selected_manual_keys and cached is not None and cached[0] == selection_key:
+                return cached[1] or str(fallback or '').strip()
             entry = getattr(self, '_selection_auto_classes_cache', None)
             if entry is None or entry[0] != key:
                 df = self.session.working_df
-                if "frame" in df.columns and ranges and all(start == end for start, end in ranges):
-                    df = df.loc[self.session._index_for_frames(start for start, _end in ranges)]
-                mask = pd.to_numeric(df.get("track_id"), errors="coerce").isin(self.selected_track_ids)
-                if "frame" in df.columns:
-                    mask &= self._range_mask_for_series(df["frame"], ranges)
-                values = self._clean_class_values(df.loc[mask, "class"].tolist() if "class" in df.columns else [])
-                entry = (key, tuple(values))
+                values = {}
+                for tid, name in df[['track_id','class']].dropna().drop_duplicates().itertuples(index=False, name=None):
+                    if isinstance(tid,(float,np.floating)) and not float(tid).is_integer():
+                        continue
+                    tid = safe_int(tid, None)
+                    text = str(name).strip().casefold()
+                    if tid is not None and text and text.lower() not in {'nan','none'}:
+                        previous = values.get(tid)
+                        values[tid] = text if previous is None or previous == text else 'multiple'
+                entry = (key, values)
                 self._selection_auto_classes_cache = entry
-            classes.extend(entry[1])
+            for tid in self.selected_track_ids:
+                value = entry[1].get(tid)
+                if value == 'multiple':
+                    self._selection_class_value_cache = (selection_key,'multiple')
+                    return 'multiple'
+                if value:
+                    classes.add(value)
+                    if len(classes) > 1:
+                        self._selection_class_value_cache = (selection_key,'multiple')
+                        return 'multiple'
+            if not self.selected_manual_keys:
+                result = next(iter(classes),'')
+                self._selection_class_value_cache = (selection_key,result)
+                return result or str(fallback or '').strip()
         manual_names = set(self.selected_manual_names())
         if manual_names:
             rows = self.manual_track_rows()
             if not rows.empty:
                 mask = rows["manual_track_name"].astype(str).isin(manual_names)
-                if "manual_frame_aligned" in rows.columns:
-                    mask &= self._range_mask_for_series(rows["manual_frame_aligned"], ranges)
-                classes.extend(self._clean_class_values(rows.loc[mask, "class"].tolist() if "class" in rows.columns else []))
+                for value in rows.loc[mask, 'class'] if 'class' in rows else ():
+                    if pd.notna(value) and str(value).strip():
+                        classes.add(str(value).strip().casefold())
+                        if len(classes) > 1:
+                            return 'multiple'
         unique = sorted(set(classes))
         if len(unique) > 1:
             return "multiple"
@@ -1217,20 +1250,16 @@ class SelectionMixin:
     def set_class_combo_value(self, class_name: str) -> None:
         if not hasattr(self, "class_combo"):
             return
-        required = ["bee", "hornet"]
-        for value in required:
-            if self.class_combo.findText(value, Qt.MatchFlag.MatchFixedString) < 0:
-                self.class_combo.addItem(value)
         text = str(class_name or "").strip()
-        if not text:
-            self.class_combo.setCurrentIndex(-1)
-            return
-        if text and self.class_combo.findText(text, Qt.MatchFlag.MatchFixedString) < 0:
-            self.class_combo.insertItem(0, text)
-        self.class_combo.setCurrentText(text)
+        index = self.class_combo.findText(text, Qt.MatchFlag.MatchFixedString)
+        self.class_combo.setCurrentIndex(index)
+        self.class_combo.setEditText(self.class_combo.itemText(index) if index >= 0 else text)
 
     def update_mouse_coord(self, x: int, y: int) -> None:
         self.mouse_label.setText(f"x_px: {x}, y_px: {y}")
+        if self.setting_hive and not getattr(self, '_hive_preview_fixed', False):
+            self._hive_preview_cursor = (x, y)
+            self.refresh_hive_axis_preview()
 
     def active_change_keys(self) -> list[str]:
         if hasattr(self, "change_xywh_check") and self.change_xywh_check.isChecked():
@@ -1316,6 +1345,7 @@ class SelectionMixin:
             self.refresh_display()
             return
         if self.setting_hive:
+            self._hive_preview_fixed = True
             if not (0 <= x < self.session.width and 0 <= y < self.session.height):
                 self._hive_point_draft = None
             else:
@@ -1361,12 +1391,6 @@ class SelectionMixin:
                     self.show_frame(self.current_frame, update_panels=True)
                     self.update_point_buttons()
             return
-        if self.set_point_check.isChecked():
-            hx = safe_float(self.session.working_hive_x_px, math.nan)
-            hy = safe_float(self.session.working_hive_y_px, math.nan)
-            if math.isfinite(hx) and math.isfinite(hy) and math.hypot(float(x)-hx, float(y)-hy) <= 18:
-                self.handle_hive_button()
-                return
         manual_hit = self.hit_manual_point(x, y)
         if manual_hit is not None:
             self.select_manual_point(manual_hit, ctrl=ctrl)

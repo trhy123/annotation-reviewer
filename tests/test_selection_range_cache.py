@@ -217,31 +217,33 @@ class SelectionRangeCacheTests(unittest.TestCase):
             self.assertEqual(self.ui.match_bind_range_edit.text(), '')
             self.assertEqual(self.ui.update_match_binding_action_state.call_count, 4)
 
-    def test_class_selection_uses_index_and_reuses_only_the_same_scope(self):
+    def test_class_selection_summarizes_ids_without_rescanning_each_frame_or_range(self):
         self.session.working_df.loc[self.session.working_df.frame.eq(8), 'class'] = 'hornet'
         self.session.rebuild_indexes()
         with patch.object(self.session, '_index_for_frames', wraps=self.session._index_for_frames) as index:
-            self.assertEqual(self.ui.class_combo_value_for_selection(), 'bee')
-            self.assertEqual(self.ui.class_combo_value_for_selection(), 'bee')
-            self.assertEqual(index.call_count, 1)
+            self.assertEqual(self.ui.class_combo_value_for_selection(), 'multiple')
+            self.assertEqual(self.ui.class_combo_value_for_selection(), 'multiple')
+            self.assertEqual(index.call_count, 0)
             self.ui.current_frame = 8
-            self.assertEqual(self.ui.class_combo_value_for_selection(), 'hornet')
-            self.assertEqual(index.call_count, 2)
+            self.assertEqual(self.ui.class_combo_value_for_selection(), 'multiple')
+            self.assertEqual(index.call_count, 0)
         self.ui.range_edit = object()
         self.ui.current_ranges_quiet = Mock(return_value=[(1, 8)])
         self.assertEqual(self.ui.class_combo_value_for_selection(), 'multiple')
         self.ui.current_ranges_quiet.return_value = [(1, 3)]
-        self.assertEqual(self.ui.class_combo_value_for_selection(), 'bee')
+        self.assertEqual(self.ui.class_combo_value_for_selection(), 'multiple')
         self.ui.selected_track_ids.clear()
         self.ui.selected_track_ids.add(2)
         self.assertEqual(self.ui.class_combo_value_for_selection(), 'bee')
         self.ui.current_ranges_quiet.return_value = [(8, 8)]
+        self.assertEqual(self.ui.class_combo_value_for_selection('hornet'), 'bee')
+        self.ui.selected_track_ids = {999}
         self.assertEqual(self.ui.class_combo_value_for_selection('hornet'), 'hornet')
         self.assertEqual(self.ui.class_combo_value_for_selection('bee'), 'bee')
 
     def test_class_selection_edit_undo_and_manual_class_invalidate(self):
         self.assertEqual(self.ui.class_combo_value_for_selection(), 'bee')
-        self.session.add_command(EditCommand('class', dict(track_id=1, ranges=[(2, 2)], **{'class': 'hornet'})))
+        self.session.add_command(EditCommand('class', dict(track_id=1, ranges=[(1, 8)], **{'class': 'hornet'})))
         self.assertEqual(self.ui.class_combo_value_for_selection(), 'hornet')
         self.session.undo()
         self.assertEqual(self.ui.class_combo_value_for_selection(), 'bee')
@@ -253,11 +255,11 @@ class SelectionRangeCacheTests(unittest.TestCase):
         self.ui.manual_rows.loc[:, 'class'] = 'bee'
         self.assertEqual(self.ui.class_combo_value_for_selection(), 'multiple')
 
-    def test_indexed_class_selection_retains_exact_numeric_scope(self):
+    def test_class_selection_does_not_alias_fractional_identity_values(self):
         extra = self.session.working_df.iloc[:2].copy()
         extra.loc[:, 'class'] = 'hornet'
         extra['frame'] = [2.1, 2]
-        extra['track_id'] = [1, 1.1]
+        extra['track_id'] = [2.1, 1.1]
         self.session.working_df = pd.concat([self.session.working_df, extra], ignore_index=True)
         self.session.rebuild_indexes()
         self.assertEqual(self.ui.class_combo_value_for_selection(), 'bee')
