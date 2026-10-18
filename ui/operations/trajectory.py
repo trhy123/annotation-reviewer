@@ -33,12 +33,16 @@ class OperationsTrajectoryMixin:
             edit.setMinimumWidth(0)
         panel.curve_start.clear()
         panel.curve_end.clear()
-        panel.edit_curve = QPushButton("Preview")
+        panel.whole_curve = QPushButton("Whole")
+        panel.whole_curve.setCheckable(True)
+        set_help(panel.whole_curve, help_message('operations.trajectory.whole_curve'))
         panel.pick_segment = QPushButton("Set")
         panel.pick_segment.setCheckable(True)
         panel.pick_segment.setChecked(True)
         set_help(panel.pick_segment, help_message('operations.trajectory.pick_segment'))
-        panel.apply_curve, panel.discard_curve = QPushButton("Apply"), QPushButton("Discard")
+        panel.apply_curve, panel.edit_curve = QPushButton("Apply"), QPushButton("Preview")
+        panel.apply_curve.setCheckable(True)
+        panel.edit_curve.setCheckable(True)
         panel.curve_mode = QComboBox()
         panel.curve_mode.addItems(["Bezier", "Polyline"])
         panel.anchors = QComboBox()
@@ -112,7 +116,7 @@ class OperationsTrajectoryMixin:
         panel.draw_tolerance = SimpleFloatEdit();panel.draw_tolerance.setRange(0,100);panel.draw_tolerance.setValue(1)
         panel.draw_tolerance.setPreferredWidth(36);panel.draw_tolerance.setAutoMinimumWidth(False)
         dg.addWidget(panel.draw_endpoints,0,0,1,2)
-        dg.addWidget(QLabel('Tolerance px:'),0,2,1,2,alignment=Qt.AlignRight);dg.addWidget(panel.draw_tolerance,0,4)
+        dg.addWidget(QLabel('Controls px:'),0,2,1,2,alignment=Qt.AlignRight);dg.addWidget(panel.draw_tolerance,0,4)
         hint = QLabel('Preview, then drag on the video. Apply commits the stroke.')
         hint.setMinimumWidth(0);hint.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
         set_help(hint, help_message('operations.trajectory.hint'))
@@ -156,10 +160,10 @@ class OperationsTrajectoryMixin:
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(3)
         for widget in (panel.pick_segment, panel.curve_from_current, panel.curve_start, panel.curve_to_current,
-                       panel.curve_end, panel.edit_curve, panel.tool, panel.apply_curve, panel.discard_curve):
+                       panel.curve_end, panel.whole_curve, panel.tool, panel.apply_curve, panel.edit_curve):
             compact = widget in (panel.pick_segment, panel.curve_from_current, panel.curve_to_current)
-            action = widget in (panel.edit_curve, panel.apply_curve, panel.discard_curve)
-            widget.setMinimumWidth(widget.sizeHint().width() if widget in (panel.edit_curve, panel.apply_curve, panel.discard_curve) else 0)
+            action = widget in (panel.whole_curve, panel.edit_curve, panel.apply_curve)
+            widget.setMinimumWidth(widget.sizeHint().width() if action else 0)
             widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
             if compact:
                 widget.setMaximumWidth(widget.fontMetrics().horizontalAdvance(widget.text()) + 20)
@@ -170,10 +174,6 @@ class OperationsTrajectoryMixin:
             row.addWidget(widget, 0 if compact or action else (2 if widget is panel.tool else 1))
         grid.addLayout(row, 0, 0, 1, 8)
         grid.addWidget(area, 1, 0, 1, 8)
-        # Whole ID remains available without consuming a permanent control row.
-        panel.pick_segment.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        panel.pick_segment.customContextMenuRequested.connect(lambda _pos:self.trajectory_whole_id())
-        set_help(panel.pick_segment, panel.pick_segment.toolTip()+help_message('operations.trajectory.pick_segment_2'))
         panel.tool.currentIndexChanged.connect(panel.options.setCurrentIndex)
         for combo in panel.findChildren(QComboBox):
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -183,9 +183,16 @@ class OperationsTrajectoryMixin:
         for column in range(8): grid.setColumnStretch(column,1)
         return panel
 
+    def trajectory_target_id(self):
+        ids = self.parse_id_text(self.id_edit.text())
+        return next(iter(ids)) if len(ids) == 1 else self.active_track_id if self.active_track_id in ids else None
+
     def start_trajectory_edit(self):
         ctrl = self.tracking_controller
-        target=self.active_track_id
+        target = self.trajectory_target_id()
+        if target is None:
+            self.update_tracking_controls()
+            return
         if ctrl.camera_anchor is None and ctrl.curve_preview is None and target is not None:
             if ctrl.buffer is not None and ctrl.buffer.track_id!=int(target):
                 if not ctrl.finish():
@@ -194,6 +201,7 @@ class OperationsTrajectoryMixin:
                 self.selected_track_ids={int(target)}
             if ctrl.buffer is None:
                 ctrl.panel.track_id.setText(str(int(target)))
+        self.active_track_id=int(target)
         self.sync_tracking_selection()
         if self.active_track_id is not None and ctrl.buffer is None:
             self._tracking_approved_id = (id(self.session), int(self._annotation_revision), int(self.active_track_id))
@@ -208,6 +216,19 @@ class OperationsTrajectoryMixin:
         else:
             ctrl.status("Drag the preview, then Apply or Discard.")
 
+    def toggle_trajectory_preview(self):
+        if self.tracking_controller.curve_preview is not None:
+            self.tracking_controller.discard_curve()
+        else:
+            self.start_trajectory_edit()
+        self.update_tracking_controls()
+
+    def trajectory_id_changed(self):
+        ctrl = self.tracking_controller
+        if ctrl.curve_preview is not None and self.trajectory_target_id() != ctrl.buffer.track_id:
+            ctrl.discard_curve()
+        self.update_tracking_controls()
+
     def trajectory_endpoint(self, field):
         if not self.trajectory_panel.pick_segment.isChecked():
             if field.text().strip():
@@ -218,22 +239,17 @@ class OperationsTrajectoryMixin:
 
     def trajectory_range(self):
         panel = self.trajectory_panel
-        if self.all_frames_check.isChecked():
+        if panel.whole_curve.isChecked() or self.all_frames_check.isChecked():
             ctrl = self.tracking_controller
-            rows = ctrl.buffer.merged_rows() if ctrl.buffer is not None else {
-                int(row['frame']): row for row in self.session.track_rows(self.active_track_id).to_dict('records')}
-            return (min(rows), max(rows)) if rows else None
+            target = self.trajectory_target_id()
+            if target is None:
+                return None
+            ranges = (ctrl.buffer.visible_intervals.ranges if ctrl.buffer is not None and ctrl.buffer.track_id == target
+                      else self.session.track_summary(target)['ranges'])
+            return (ranges[0][0],ranges[-1][1]) if ranges else None
         if not panel.curve_start.text().strip() or not panel.curve_end.text().strip():
             return None
         return tuple(sorted((panel.curve_start.value(), panel.curve_end.value())))
-
-    def trajectory_whole_id(self):
-        ctrl=self.tracking_controller
-        rows=ctrl.buffer.merged_rows() if ctrl.buffer is not None and ctrl.camera_anchor is None else {
-            int(r['frame']):r for r in self.session.track_rows(self.active_track_id).to_dict('records')} if self.active_track_id is not None else {}
-        if rows:
-            self.trajectory_panel.curve_start.setValue(min(rows))
-            self.trajectory_panel.curve_end.setValue(max(rows))
 
     def trajectory_tool_changed(self, _index):
         self._trajectory_smooth_timer.stop()
@@ -247,8 +263,7 @@ class OperationsTrajectoryMixin:
         self.update_tracking_controls()
 
     def schedule_trajectory_fit(self, _value=None):
-        if self.trajectory_panel.tool.currentText() in ('Smooth','Redistribute','Transform') and (self.tracking_controller.curve_preview is not None or
-                (self.command_mode_tabs.currentWidget() is self.edit_tab_widget and self.edit_tabs.currentWidget() is self.trajectory_panel and self.active_track_id is not None)):
+        if self.trajectory_panel.tool.currentText() in ('Smooth','Redistribute','Transform') and self.tracking_controller.curve_preview is not None:
             self._trajectory_smooth_timer.start()
 
     def redistribute_preset_changed(self, _value=None):
@@ -263,14 +278,14 @@ class OperationsTrajectoryMixin:
         self.schedule_trajectory_fit()
 
     def preview_trajectory_parameters(self):
-        self.start_trajectory_edit()
+        if self.tracking_controller.curve_preview is not None:
+            self.start_trajectory_edit()
 
     def trajectory_scope_changed(self,_value=None):
         ctrl=self.tracking_controller
-        if ctrl.curve_preview is not None and self.trajectory_panel.tool.currentText()!='Edit':
-            ctrl.curve_worker.cancel();ctrl.curve_preview=None;ctrl.curve_busy=False
-        self.update_tracking_timeline()
-        self.schedule_trajectory_fit()
+        if ctrl.curve_preview is not None:
+            ctrl.discard_curve()
+        self.update_tracking_controls()
 
     def reset_trajectory_transform(self):
         tp=self.trajectory_panel

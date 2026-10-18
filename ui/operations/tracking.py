@@ -47,7 +47,7 @@ class OperationsTrackingMixin:
         common = QGridLayout()
         panel.track_id = QLineEdit()
         panel.target_label = QLabel("Track ID:")
-        panel.track_id.setPlaceholderText("ID")
+        panel.track_id.setPlaceholderText("Auto ID")
         panel.confirm_id = QPushButton("Use ID")
         panel.new_id = QPushButton("New")
         for button in (panel.confirm_id, panel.new_id):
@@ -235,7 +235,8 @@ class OperationsTrackingMixin:
         panel.rotation_search, panel.scale_search = QCheckBox("Rotate ±°:"), QCheckBox("Scale ±%:")
         panel.rotation_range, panel.scale_range = SimpleFloatEdit(), SimpleFloatEdit()
         panel.rotation_range.setRange(0, 180)
-        panel.rotation_range.setValue(30)
+        panel.rotation_range.setValue(90)
+        panel.rotation_search.setChecked(True)
         panel.scale_range.setRange(0, 75)
         panel.scale_range.setValue(20)
         wg.addWidget(panel.rotation_search, 2, 0, alignment=Qt.AlignRight)
@@ -331,7 +332,7 @@ class OperationsTrackingMixin:
             grid.setVerticalSpacing(2)
             for column in range(8):
                 grid.setColumnStretch(column, 1)
-        for name in ("pick_trail", "curve_start", "curve_end", "curve_mode", "edit_curve", "add_anchor", "remove_anchor", "apply_curve", "discard_curve", "anchors", "curve_from_current", "curve_to_current"):
+        for name in ("pick_trail", "curve_start", "curve_end", "curve_mode", "edit_curve", "add_anchor", "remove_anchor", "apply_curve", "anchors", "curve_from_current", "curve_to_current"):
             setattr(panel, name, getattr(self.trajectory_panel, name))
         self._tracking_approved_id = None
         panel.track_id.textChanged.connect(lambda _text: setattr(self, "_tracking_approved_id", None))
@@ -391,7 +392,8 @@ class OperationsTrackingMixin:
         tp.reset_transform.clicked.connect(self.reset_trajectory_transform)
         tp.curve_start.textChanged.connect(self.trajectory_scope_changed)
         tp.curve_end.textChanged.connect(self.trajectory_scope_changed)
-        tp.pick_center.toggled.connect(lambda checked:self.start_trajectory_edit() if checked and ctrl.curve_preview is None else None)
+        tp.whole_curve.toggled.connect(self.trajectory_scope_changed)
+        self.id_edit.textChanged.connect(self.trajectory_id_changed)
         for signal in (self.pick_trail_check.toggled, self.pick_progress_check.toggled,
                        self.pick_all_check.toggled, self.pick_before_edit.valueChanged, self.pick_after_edit.valueChanged):
             signal.connect(lambda _value: self.tracking_input.set_hover(None))
@@ -400,11 +402,10 @@ class OperationsTrackingMixin:
         panel.mark_offset.toggled.connect(lambda checked: self.tracking_point_tool_changed(panel.mark_offset, checked))
         panel.offset_x.valueChanged.connect(lambda _value: ctrl.offset_changed())
         panel.offset_y.valueChanged.connect(lambda _value: ctrl.offset_changed())
-        panel.edit_curve.clicked.connect(self.start_trajectory_edit)
+        panel.edit_curve.clicked.connect(self.toggle_trajectory_preview)
         panel.add_anchor.clicked.connect(lambda: ctrl.curve_anchor())
         panel.remove_anchor.clicked.connect(lambda: ctrl.curve_anchor(remove=True))
         panel.apply_curve.clicked.connect(ctrl.apply_curve)
-        panel.discard_curve.clicked.connect(ctrl.discard_curve)
         panel.curve_from_current.clicked.connect(lambda: self.trajectory_endpoint(self.trajectory_panel.curve_start))
         panel.curve_to_current.clicked.connect(lambda: self.trajectory_endpoint(self.trajectory_panel.curve_end))
         panel.anchors.currentIndexChanged.connect(self.tracking_anchor_selected)
@@ -702,6 +703,10 @@ class OperationsTrackingMixin:
         hint.setWordWrap(True)
         grid.addWidget(hint, 0, 0, 1, 3)
         track_id = QLineEdit(panel.track_id.text())
+        track_id.setPlaceholderText(panel.track_id.placeholderText())
+        new_id = QPushButton('New')
+        set_help(new_id, str(panel.new_id.property('helpText') or ''))
+        new_id.clicked.connect(lambda: track_id.setText(str(max(0, self.session.max_numeric_track_id) + 1)))
         class_name = QComboBox()
         class_name.setEditable(True)
         class_name.addItems([panel.class_name.itemText(i) for i in range(panel.class_name.count())])
@@ -720,7 +725,8 @@ class OperationsTrackingMixin:
             label = QLabel(text)
             set_help(label, str(source.property('helpText') or ''))
             grid.addWidget(label, row, 0)
-            grid.addWidget(edit, row, 1, 1, 1 if edit is width else 2)
+            grid.addWidget(edit, row, 1, 1, 1 if edit in (track_id, width) else 2)
+        grid.addWidget(new_id, 1, 2)
         grid.addWidget(height, 3, 2)
         note = QLabel()
         note.setWordWrap(True)
@@ -735,9 +741,9 @@ class OperationsTrackingMixin:
 
         def validate():
             text = track_id.text().strip()
-            valid = text.isdecimal() and int(text) <= 9007199254740991 and bool(class_name.currentText().strip())
+            valid = (not text or text.isdecimal() and int(text) <= 9007199254740991) and bool(class_name.currentText().strip())
             buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(valid)
-            exists = valid and int(text) in self.session.track_index
+            exists = valid and bool(text) and int(text) in self.session.track_index
             note.setText(help_message('tracking.setup_existing') if exists else '')
 
         track_id.textChanged.connect(validate)
@@ -748,6 +754,8 @@ class OperationsTrackingMixin:
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
         panel.track_id.setText(track_id.text().strip())
+        if not panel.track_id.text():
+            self.tracking_controller.new_id()
         panel.class_name.setCurrentText(class_name.currentText().strip())
         panel.manual_width.setValue(width.value())
         panel.manual_height.setValue(height.value())
@@ -755,11 +763,14 @@ class OperationsTrackingMixin:
         self._tracking_approved_id = (id(self.session), int(self._annotation_revision), int(panel.track_id.text()))
         return True
 
-    def confirm_tracking_id(self, *, setup=False) -> int | None:
+    def confirm_tracking_id(self, *, setup=False, confirm_existing=True) -> int | None:
         if setup and not self.prompt_tracking_setup():
             return None
         panel = self.tracking_controller.panel
         text = panel.track_id.text().strip()
+        if not text:
+            self.tracking_controller.new_id()
+            text = panel.track_id.text()
         if not text.isdecimal():
             self.tracking_controller.status("Enter a non-negative integer Track ID.")
             return None
@@ -768,7 +779,7 @@ class OperationsTrackingMixin:
             self.tracking_controller.status("Track ID exceeds the exact integer range supported by the annotation data.")
             return None
         signature = (id(self.session), int(self._annotation_revision), track_id)
-        if self._tracking_approved_id != signature and track_id in self.session.track_index:
+        if confirm_existing and self._tracking_approved_id != signature and track_id in self.session.track_index:
             answer = QMessageBox.question(self, "Existing Track ID",
                 f"Track ID {track_id} already exists.\n\nContinue tracking this ID? "
                 "Manual corrections replace its boxes on overlapping frames. Auto pauses before existing positions unless Overwrite is enabled. "
@@ -811,7 +822,7 @@ class OperationsTrackingMixin:
         text = help_message('tracking.update.'+reason)
         panel.update_state.setText(text)
         panel.update_state.setToolTip(text+'\n'+help_message('tracking.advanced.guard_update'))
-        if ctrl.buffer is None and hasattr(self,'_tracking_delete_dialog') and self._tracking_delete_dialog.isVisible():
+        if not self.session.video_path and hasattr(self,'_tracking_delete_dialog') and self._tracking_delete_dialog.isVisible():
             self._tracking_delete_dialog.reject()
         panel.keyframe.setChecked(ctrl.armed)
         panel.auto_start.setChecked(ctrl.running or (ctrl.engine is None and ctrl.manual_active))
@@ -837,8 +848,8 @@ class OperationsTrackingMixin:
                 widget.setEnabled(not camera)
         panel.cancel.setEnabled(ctrl.buffer is not None)
         panel.finish.setEnabled(ctrl.buffer is not None)
-        panel.edit_template.setEnabled(ctrl.buffer is not None and bool(ctrl.template_box) and not ctrl.running)
-        panel.edit_search.setEnabled(ctrl.buffer is not None and bool(ctrl.template_box) and not ctrl.running)
+        panel.edit_template.setEnabled(ctrl.buffer is not None and bool(ctrl.template_box))
+        panel.edit_search.setEnabled(ctrl.buffer is not None and bool(ctrl.template_box))
         panel.mark_offset.setEnabled(ctrl.buffer is not None and bool(ctrl.engine) and not ctrl.running)
         samples = ctrl.engine.templates if ctrl.engine else []
         signature = (ctrl.engine_token, tuple((sample['frame'], sample['original'].shape, sample.get('enabled', True)) for sample in samples))
@@ -870,15 +881,25 @@ class OperationsTrackingMixin:
                 edit.blockSignals(False)
         preview = ctrl.curve_preview
         tp = self.trajectory_panel
+        id_text = self.id_edit.text().strip()
+        has_id = bool(id_text) and (self.active_track_id is not None or id_text.isdecimal())
+        for button, checked in ((panel.edit_curve, preview is not None), (panel.apply_curve, preview is not None)):
+            button.blockSignals(True)
+            button.setChecked(checked)
+            button.blockSignals(False)
+        panel.edit_curve.setText('Discard' if preview is not None else 'Preview')
+        tp.whole_curve.setEnabled(has_id)
+        tp.pick_center.setEnabled(preview is not None)
         for widget in (panel.curve_mode, tp.fill_gaps):
             widget.setEnabled(preview is None)
         for widget in (panel.curve_start, panel.curve_end):
-            widget.setEnabled(preview is None or tp.tool.currentText()!='Edit')
+            widget.setEnabled(has_id and not tp.whole_curve.isChecked() and (preview is None or tp.tool.currentText()!='Edit'))
         for widget in (panel.curve_from_current, panel.curve_to_current):
             widget.setEnabled(preview is None or tp.tool.currentText()!='Edit' or not tp.pick_segment.isChecked())
-        panel.edit_curve.setEnabled(preview is None or tp.tool.currentText() != 'Edit')
+        scope_ready = tp.whole_curve.isChecked() or self.all_frames_check.isChecked() or bool(tp.curve_start.text().strip() and tp.curve_end.text().strip())
+        panel.edit_curve.setEnabled(preview is not None or has_id and scope_ready)
         set_help(panel.edit_curve, help_message('operations.tracking.edit_curve'))
-        for widget in (panel.add_anchor, panel.remove_anchor, panel.discard_curve, panel.anchors, tp.kind, tp.lock, tp.mapping):
+        for widget in (panel.add_anchor, panel.remove_anchor, panel.anchors, tp.kind, tp.lock, tp.mapping):
             widget.setEnabled(preview is not None)
         panel.apply_curve.setEnabled(preview is not None and not ctrl.curve_busy)
         panel.anchors.blockSignals(True)
@@ -915,6 +936,7 @@ class OperationsTrackingMixin:
         if checked:
             ctrl.pause()
             ctrl.armed = False
+            ctrl.manual_active = False
             ctrl.panel.mark_offset.setChecked(False)
             other = ctrl.panel.edit_search if kind == "template" else ctrl.panel.edit_template
             other.setChecked(False)
@@ -1024,7 +1046,9 @@ class OperationsTrackingMixin:
         ctrl=self.tracking_controller
         if ctrl.curve_preview is not None:return
         self.sync_tracking_selection()
-        if not ctrl.begin('Manual'):return
+        if not self.session.video_path:
+            ctrl.status('Open a video first.')
+            return
         ctrl.pause()
         if not hasattr(self,'_tracking_delete_dialog'):
             dialog=QDialog(self,Qt.WindowType.Tool)
@@ -1055,15 +1079,19 @@ class OperationsTrackingMixin:
         ctrl=self.tracking_controller
         if not hasattr(self,'_trajectory_marker'):self._trajectory_marker=TrajectoryTimelineMarker(self.slider)
         marker=self._trajectory_marker;bands=[]
-        if self.command_mode_tabs.currentWidget() is ctrl.panel and ctrl.buffer is not None:
+        if self.command_mode_tabs.currentWidget() is ctrl.panel and (ctrl.buffer is not None or self.tracking_delete_ranges()):
             buffer=ctrl.buffer
-            if hasattr(buffer, 'visible_intervals'):
+            if buffer is None:
+                text = ctrl.panel.track_id.text().strip()
+                visible_ranges = self.session.track_summary(int(text))['ranges'] if text.isdecimal() else []
+                pending_ranges = []
+            elif hasattr(buffer, 'visible_intervals'):
                 visible_ranges = buffer.visible_intervals.ranges
                 pending_ranges = buffer.pending_intervals.ranges
             else:
                 visible_ranges = contiguous_ranges(sorted((buffer.original.keys() | buffer.rows.keys())-buffer.deleted))
                 pending_ranges = contiguous_ranges(sorted(buffer.rows))
-            if ctrl.camera_anchor is None:
+            if buffer is not None and ctrl.camera_anchor is None:
                 self.selected_track_ids.add(buffer.track_id)
                 if self.active_track_id is None:self.active_track_id=buffer.track_id
             self.slider.id_ranges=list(visible_ranges)
@@ -1072,9 +1100,9 @@ class OperationsTrackingMixin:
             bands=[(list(pending_ranges),(40,210,80),10),(delete,(0,0,0),15),(overlap,(255,40,40),20)]
         elif self.command_mode_tabs.currentWidget() is self.edit_tab_widget and self.edit_tabs.currentWidget() is self.trajectory_panel:
             tp=self.trajectory_panel
-            if ctrl.curve_preview is not None or self.active_track_id is not None:
+            if ctrl.curve_preview is not None or self.active_track_id is not None and self.id_edit.text().strip():
                 bounds = self.trajectory_range()
-                bands=[([bounds],(70,140,255),10)] if bounds else []
+                bands=[([bounds],(255,130,40),10)] if bounds else []
         elif (self.command_mode_tabs.currentWidget() is self.edit_tab_widget
               and (self.edit_tabs.tabText(self.edit_tabs.currentIndex()) == 'Box'
                    or self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked())):

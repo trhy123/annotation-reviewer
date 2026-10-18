@@ -53,6 +53,7 @@ class TimelineGuiTests(unittest.TestCase):
         w.tracking_controller.previous_selection = (set(), None)
         w.tracking_controller.buffer = b
         w.tracking_controller.session = w.session
+        w.tracking_controller.manual_recovery_frame = 60
         self.future.set_result(self.index)
         w.reconcile_picture_timeline(self.book, self.index)
         self.assertTrue(self.book.active)
@@ -60,6 +61,7 @@ class TimelineGuiTests(unittest.TestCase):
         self.assertIn(41, w.frame_cache)
         self.assertEqual(w.tracking_controller.buffer.undo(), 41)
         self.assertEqual(w.tracking_controller.buffer.rows[41]['x'], 10)
+        self.assertIsNone(w.tracking_controller.manual_recovery_frame)
 
     def test_endpoint_drafts_follow_the_verified_picture_index(self):
         w = self.window

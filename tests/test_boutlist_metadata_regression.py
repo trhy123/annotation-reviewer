@@ -11,6 +11,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 from app.config import boutlist_values_equal, update_boutlist_cells_preserve_text
 from core.annotation_store import ResultStore
+from core.boutlist_edit import BoutlistEditor
 from core.boutlist_fields import canonical_columns, validate_mapping
 from core.reviewer_core import V5AnnotationSession, read_boutlist
 from core.scale_calibration import calibration_mean_scale, calibration_to_json_value, normalize_calibration
@@ -72,6 +73,7 @@ class BoutlistMetadataTests(unittest.TestCase):
         raw_headers = read_boutlist(path, raw_columns=True).columns.tolist()
         fake = SimpleNamespace(default_boutlist_edit=SimpleNamespace(text=lambda: str(path)),
             _boutlist_editors={}, boutlist_dialog=None,
+            isMinimized=lambda: False, raise_=lambda: None, activateWindow=lambda: None,
             _boutlist_field_mapping=validate_mapping({'camera_motion': 'camera_motion_enable'}),
             remember_dir=lambda *_args: None, confirm_save_if_dirty=lambda *_args: True,
             reset_loaded_bout_state=lambda **_kwargs: None, session=SimpleNamespace(video_path=None),
@@ -260,6 +262,63 @@ class BoutlistMetadataTests(unittest.TestCase):
             question.assert_called_once()
             self.assertEqual(window.session.scale_calibration['matrix_px_to_cm'], original['matrix_px_to_cm'])
             self.assertEqual(window.session.scale_px_per_cm, 15)
+
+    def test_open_row_stays_selected_after_external_reorder_and_main_window_sync(self):
+        path=self.root/'bouts.csv'
+        path.write_text('bout_id,trial_id,origin_video_file,detection_file,review_notes\n'
+                        '001,001,first.mp4,first.sqlite,old\n002,002,second.mp4,second.sqlite,other\n',encoding='utf-8-sig')
+        with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
+            window.selected_boutlist_path=path.resolve()
+            window.selected_boutlist_row_index=0
+            window.selected_boutlist_row_snapshot=window.read_mapped_boutlist(path).iloc[0].to_dict()
+            editor=BoutlistEditor(path)
+            window._boutlist_editors[path.resolve()]=editor
+            dialog=BoutSelectDialog(pd.DataFrame(editor.rows,columns=editor.columns),window,editor=editor)
+            window.boutlist_dialog=dialog
+            try:
+                dialog.show();dialog.center_open_bout()
+                path.write_text('bout_id,trial_id,origin_video_file,detection_file,review_notes\n'
+                                '002,002,second.mp4,second.sqlite,other\n001,001,first.mp4,first.sqlite,external\n',encoding='utf-8-sig')
+                dialog.check_external_changes()
+                self.assertEqual(window.selected_boutlist_row_index,1)
+                self.assertEqual(dialog.source_row(dialog.table.currentRow()),1)
+                row=dialog.table.currentRow()
+                self.assertTrue(dialog.table.selectionModel().isRowSelected(row))
+                self.assertEqual(dialog.table.item(row,4).foreground().color().getRgb()[:3],(165,70,45))
+                self.assertIsNone(dialog.table.item(row,0).data(Qt.ItemDataRole.ForegroundRole))
+                update_boutlist_cells_preserve_text(path,1,{'detection_file':'new.sqlite'})
+                window.refresh_boutlist_editor(path,trusted=True)
+                row=dialog.table.currentRow()
+                self.assertEqual(dialog.source_row(row),1)
+                self.assertEqual(dialog.table.item(row,3).text(),'new.sqlite')
+                self.assertEqual(editor.origins[(1,'detection_file')],'internal')
+                self.assertTrue(dialog.table.selectionModel().isRowSelected(row))
+            finally:
+                dialog.close();dialog.deleteLater()
+
+    def test_open_bout_brings_main_window_forward_including_current_row(self):
+        path=self.root/'bouts.csv'
+        path.write_text('bout_id,origin_video_file,detection_file\n001,,\n002,,\n',encoding='utf-8-sig')
+        with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
+            window.selected_boutlist_path=path.resolve()
+            window.selected_boutlist_row_index=0
+            window.selected_boutlist_row_snapshot=window.read_mapped_boutlist(path).iloc[0].to_dict()
+            editor=BoutlistEditor(path)
+            dialog=BoutSelectDialog(pd.DataFrame(editor.rows,columns=editor.columns),window,editor=editor)
+            dialog.openRequested.connect(lambda:window.open_selected_bout(dialog))
+            try:
+                dialog.show()
+                with patch.object(window,'raise_') as raised,patch.object(window,'activateWindow') as activated, \
+                        patch.object(window,'confirm_save_if_dirty',return_value=True) as confirm:
+                    dialog.accept_row(0)
+                    raised.assert_called_once();activated.assert_called_once();confirm.assert_not_called()
+                    raised.reset_mock();activated.reset_mock()
+                    dialog.accept_row(1)
+                    raised.assert_called_once();activated.assert_called_once();confirm.assert_called_once()
+                self.assertEqual(window.selected_boutlist_row_index,1)
+                self.assertTrue(dialog.isVisible())
+            finally:
+                dialog.close();dialog.deleteLater()
 
     def test_precision_only_sync_to_boutlist_does_not_write_user_csv(self):
         path = self.root / 'bouts.csv'

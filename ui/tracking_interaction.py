@@ -15,6 +15,7 @@ from PySide6.QtGui import QTransform
 from PySide6.QtWidgets import QApplication, QWidget, QLineEdit, QAbstractSpinBox, QComboBox
 from rendering.overlay_data_store import FrameOverlayPacket
 from rendering.trail_overlay_store import make_entity_style
+import copy
 import math
 import numpy as np
 from ui.timeline import TrajectoryTimelineMarker
@@ -29,6 +30,7 @@ class TrackingCanvasInteraction(QObject):
         self.drag = None
         self.curve_drag = None
         self.hover_point = None
+        self.preview_hover = None
         self.pick_key = None
         self.pick_visible_key = self.pick_screen_key = None
         self.pick_visible_points = np.empty((0, 4))
@@ -154,13 +156,25 @@ class TrackingCanvasInteraction(QObject):
         preview=self.window.tracking_controller.curve_preview
         if preview is None:
             return None
-        positions=preview.positions()
-        points=[(f,*positions[f]) for f in preview.frames]
-        matrix=self.source_transform()
-        # nearest_frame expects affine screen coordinates; premap perspective.
-        hom=np.column_stack((np.array(points)[:,1:],np.ones(len(points))))@matrix.T
-        screen=hom[:,:2]/hom[:,2,None]
-        return nearest_frame([(f,*xy) for f,xy in zip(preview.frames,screen)],(pos.x(),pos.y()),np.eye(3)[:2],self.window.current_frame)
+        self.update_curve_geometry()
+        return nearest_frame(self.curve_screen_points,(pos.x(),pos.y()),np.eye(3)[:2],self.window.current_frame,
+                             segments=self.curve_pick_segments)
+
+    def set_preview_hover(self, frame):
+        if self.preview_hover == frame:
+            if hasattr(self.window,'_preview_trajectory_marker'):
+                self.window._preview_trajectory_marker.raise_()
+            return
+        self.preview_hover = frame
+        window = self.window
+        if not hasattr(window, '_preview_trajectory_marker'):
+            window._preview_trajectory_marker = TrajectoryTimelineMarker(window.slider)
+            window._preview_trajectory_marker.color = QColor(255,130,40)
+        marker = window._preview_trajectory_marker
+        marker.frame = frame
+        marker.raise_()
+        marker.update()
+        window.canvas.update()
 
 
     def pick_ids(self, mode):
@@ -286,8 +300,9 @@ class TrackingCanvasInteraction(QObject):
         best = float(np.min(distance))
         if best > 12 ** 2:
             return None
-        ties = np.flatnonzero(np.isclose(distance, best, atol=.01))
-        index = ties[np.argmin(np.abs(points[ties, 1] - window.current_frame))]
+        ties = np.flatnonzero(distance <= 12**2)
+        order = np.lexsort((points[ties,0],distance[ties],np.abs(points[ties,1]-window.current_frame)))
+        index = ties[order[0]]
         return tuple(points[index])
 
     def resume_trail_pick(self):
@@ -310,18 +325,23 @@ class TrackingCanvasInteraction(QObject):
                 index = int(active[0] if len(active) else ties[0])
                 point = tuple(points[index])
         self.set_hover(point, source='progress')
+        preview = window.tracking_controller.curve_preview
+        self.set_preview_hover(int(frame) if preview is not None and int(frame) in preview.index else None)
 
     def progress_leave(self):
         if getattr(self, 'hover_source', 'trail') == 'progress':
             self.set_hover(None)
+        self.set_preview_hover(None)
 
     def pick_trail(self, pos, *, modifiers=None):
-        hovered = self.nearest_trail_point(pos, modifiers=modifiers)
-        point = self.nearest_trail_point(pos, modifiers=modifiers, visible_only=True)
-        if point is None or hovered is None or point[:2] != hovered[:2]:
+        lab = getattr(getattr(self.window, 'detection_ui', None), 'lab', None)
+        point = self.nearest_trail_point(pos, modifiers=modifiers, visible_only=lab is not None and lab.active())
+        if point is None:
+            return False
+        visible = self.pickable_trail_points(visible_only=True)
+        if not np.any((visible[:,0] == point[0]) & (visible[:,1] == point[1])):
             return False
         track_id, frame, _, _ = point
-        lab = getattr(getattr(self.window, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
             from ui.preview_tables import focus_track
             focus_track(lab, self.preview_pick_keys[int(track_id)], int(frame))
@@ -464,12 +484,11 @@ class TrackingCanvasInteraction(QObject):
         self.gl_packet_key = key
         return self.gl_packet
 
-    def paint_curve(self, painter):
+    def update_curve_geometry(self):
         preview=self.window.tracking_controller.curve_preview
         if preview is None:
             return
         from tracking.trajectory_edit import smooth_segments
-        painter.setBrush(Qt.BrushStyle.NoBrush)
         matrix=self.source_transform()
         key=(id(preview),preview.revision,preview.mapping,matrix.tobytes(),self.window.session.width,self.window.session.height)
         if getattr(self,'curve_paths_key',None)!=key:
@@ -483,21 +502,56 @@ class TrackingCanvasInteraction(QObject):
                 mapped=hom[:,:2]/hom[:,2,None]
                 return QPolygonF([QPointF(float(x),float(y)) for x,y in mapped])
             self.curve_paths=[]
+            pick_segments=[]
             cuts=np.flatnonzero(np.diff(preview.frames)!=1)+1
             for values in (preview.original,xy):
                 path=QPainterPath()
                 for group in np.split(np.column_stack((preview.frames,values)),cuts):
                     segments=smooth_segments(group)
                     points=np.vstack((segments[:,1:3],segments[-1,4:6])) if len(segments) else group[:,1:]
-                    path.addPolygon(screen_polygon(points))
+                    mapped=screen_polygon(points)
+                    path.addPolygon(mapped)
+                    if values is xy:
+                        if len(segments):
+                            screen=np.array([[p.x(),p.y()] for p in mapped])
+                            pick_segments.append(np.column_stack((segments[:,0],screen[:-1],segments[:,3],screen[1:])))
+                        else:
+                            point=mapped[0]
+                            pick_segments.append(np.array([[group[0,0],point.x(),point.y()]*2]))
                 self.curve_paths.append(path)
             self.curve_dots=screen_polygon(xy)
+            self.curve_pick_segments=np.concatenate(pick_segments)
+            screen=np.array([[p.x(),p.y()] for p in self.curve_dots])
+            self.curve_screen_points=np.column_stack((preview.frames,screen))
+            self.curve_arrows=QPainterPath()
+            for group in np.split(np.arange(len(screen)),cuts):
+                direction=np.diff(screen[group],axis=0,append=screen[group[-1:]])
+                valid=np.flatnonzero(np.linalg.norm(direction,axis=1)>1e-6)
+                if len(valid):
+                    indexes=np.minimum(np.searchsorted(valid,np.arange(len(group))),len(valid)-1)
+                    direction=direction[valid[indexes]]
+                else:
+                    direction[:]=(1.,0.)
+                direction/=np.linalg.norm(direction,axis=1)[:,None]
+                normal=np.column_stack((-direction[:,1],direction[:,0]))
+                for point,tangent,side in zip(screen[group],direction,normal):
+                    triangle=(point+tangent*5,point-tangent*3+side*3.5,point-tangent*3-side*3.5)
+                    self.curve_arrows.addPolygon(QPolygonF([QPointF(float(x),float(y)) for x,y in triangle]))
+                    self.curve_arrows.closeSubpath()
             self.curve_paths_key=key
+
+    def paint_curve(self, painter):
+        preview=self.window.tracking_controller.curve_preview
+        if preview is None:
+            return
+        self.update_curve_geometry()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         for path,color in zip(self.curve_paths,(QColor(145,145,145,150),QColor(255,130,40))):
             painter.setPen(QPen(color,2));painter.drawPath(path)
-        pen=QPen(QColor(255,130,40),4)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(pen);painter.drawPoints(self.curve_dots)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(255,130,40))
+        painter.drawPath(self.curve_arrows)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(QColor(255,130,40),2))
         if self.window.trajectory_panel.tool.currentText()=='Transform':
             tp=self.window.trajectory_panel
@@ -523,13 +577,32 @@ class TrackingCanvasInteraction(QObject):
             painter.drawRect(center.x()-4,center.y()-4,8,8)
         painter.setBrush(Qt.BrushStyle.NoBrush)
 
+    def paint_preview_markers(self, painter):
+        ctrl=self.window.tracking_controller
+        preview=ctrl.curve_preview
+        if preview is None:
+            return
+        self.update_curve_geometry()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(255,130,40),1.8))
+        for frame in {self.preview_hover,self.window.current_frame}:
+            if frame not in preview.index:
+                continue
+            point=self.curve_dots[preview.index[frame]]
+            painter.drawEllipse(point,6,6)
+            if frame == self.preview_hover:
+                label=f"{preview.rows[frame].get('class','')} {ctrl.buffer.track_id} ({frame})".strip()
+                x=min(point.x()+10,self.window.canvas.width()-painter.fontMetrics().horizontalAdvance(label)-4)
+                y=max(painter.fontMetrics().height(),point.y()-9)
+                painter.drawText(QPointF(max(2,x),y),label)
+
 
     def active_box(self):
         ctrl = self.window.tracking_controller
         if ctrl.panel.edit_search.isChecked():
             return "search", ctrl.search_box()
         if ctrl.panel.edit_template.isChecked():
-            return "template", ctrl.template_box
+            return "template", ctrl.template_area_box()
         return None, None
 
     def hit_handle(self, box, pos, source):
@@ -555,6 +628,7 @@ class TrackingCanvasInteraction(QObject):
             ctrl.template_box = self.drag["box"]
         else:
             ctrl.search_size, ctrl.search_offset, ctrl.fixed_search_center = self.drag["search_state"]
+            ctrl.engine, ctrl.template_box, ctrl.failure = self.drag['template_state']
         self.drag = None
         self.window.canvas.update()
 
@@ -582,10 +656,17 @@ class TrackingCanvasInteraction(QObject):
         if (kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and isinstance(watched, QWidget)
                 and watched.window() in (self.window,self.window.canvas)):
             editor_focused = isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox, QComboBox))
-            if (event.key() == Qt.Key.Key_Space and not editor_focused and
-                    (ctrl.buffer is not None or self.window.command_mode_tabs.currentWidget() is ctrl.panel)):
+            focus = QApplication.focusWidget()
+            text_focused = (isinstance(focus, (QLineEdit, QAbstractSpinBox))
+                and not isinstance(focus.parentWidget(), QComboBox))
+            if (event.key() == Qt.Key.Key_Space and not text_focused
+                    and self.window.command_mode_tabs.currentWidget() is ctrl.panel
+                    and ctrl.curve_preview is None):
                 if kind == QEvent.Type.KeyPress and not event.isAutoRepeat():
-                    ctrl.start_auto(from_keyboard=True)
+                    if ctrl.buffer is not None:
+                        ctrl.start_auto(from_keyboard=True)
+                    else:
+                        self.window.toggle_play()
                 return True
             if not event.isAutoRepeat() and event.key() in (Qt.Key.Key_Control, Qt.Key.Key_Alt):
                 if kind == QEvent.Type.KeyRelease:
@@ -631,12 +712,19 @@ class TrackingCanvasInteraction(QObject):
             ctrl.cursor = None
             self.draw_stroke = None
             self.set_hover(None)
+            self.set_preview_hover(None)
             self.window.canvas.update()
             self.cancel_drag()
             if ctrl.held:
                 ctrl.pause()
                 ctrl.status("Guided paused: pointer left the video.")
             return False
+        if kind == QEvent.Type.MouseButtonDblClick and ctrl.curve_preview is not None and event.button() == Qt.MouseButton.LeftButton:
+            if self.window.trajectory_panel.tool.currentText() != 'Draw':
+                frame=self.preview_hit(event.position().toPoint())
+                if frame is not None:
+                    self.window.seek_frame(frame)
+            return True
         if kind not in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
             return False
         pos = event.position().toPoint()
@@ -648,7 +736,7 @@ class TrackingCanvasInteraction(QObject):
             if self.draw_stroke is not None:
                 if self.draw_frame != self.window.current_frame:
                     self.draw_stroke = None
-                elif source is not None and math.hypot(pos.x()-self.draw_pos.x(),pos.y()-self.draw_pos.y()) >= 2:
+                elif source is not None and pos != self.draw_pos:
                     self.draw_stroke.append(source);self.draw_pos=pos
                 self.window.canvas.update()
                 return True
@@ -674,6 +762,7 @@ class TrackingCanvasInteraction(QObject):
                 ctrl.pause()
             hover = self.nearest_trail_point(pos, modifiers=event.modifiers())
             self.set_hover(hover)
+            self.set_preview_hover(self.preview_hit(pos))
             if ctrl.armed or ctrl.held or ctrl.manual_active:
                 self.window.canvas.update()
             return bool(ctrl.held)
@@ -773,8 +862,6 @@ class TrackingCanvasInteraction(QObject):
             if modifiers & Qt.KeyboardModifier.ShiftModifier:
                 self.window.select_tracking_template()
                 if ctrl.armed:
-                    ctrl.fixed_search_center = source
-                    ctrl.search_offset = (0., 0.)
                     ctrl.set_keyframe(ctrl.box(*source, *ctrl.template_size))
             else:
                 if ctrl.camera_anchor is not None:
@@ -798,11 +885,11 @@ class TrackingCanvasInteraction(QObject):
         if source is None or ctrl.busy:
             return True
         if ctrl.armed:
-            ctrl.fixed_search_center = source
-            ctrl.search_offset = (0., 0.)
             ctrl.set_keyframe(ctrl.box(*source, *ctrl.template_size))
         elif ctrl.manual_active:
             ctrl.manual_point(*source)
+        elif ctrl.failure is not None and not edit_active and not ctrl.running:
+            ctrl.quick_correct(*source)
         elif ctrl.panel.guided.isChecked() and ctrl.template_ready:
             # Explicit box-adjust mode takes precedence; turn it off to guide.
             if not ctrl.panel.edit_template.isChecked() and not ctrl.panel.edit_search.isChecked():
@@ -825,7 +912,10 @@ class TrackingCanvasInteraction(QObject):
             return
         ctrl.pause()
         self.drag = dict(kind=kind, box=dict(box), start=source, handle=handle,
-            search_state=(ctrl.search_size, ctrl.search_offset, ctrl.fixed_search_center))
+            search_state=(ctrl.search_size, ctrl.search_offset, ctrl.fixed_search_center),
+            template_state=(ctrl.engine, ctrl.template_box, copy.deepcopy(ctrl.failure)))
+        if kind == 'template':
+            ctrl.template_box = dict(box)
         self.window.schedule_tracking_overlay_refresh()
 
     def paint_box(self, painter, box, *, handles=False):
@@ -866,11 +956,11 @@ class TrackingCanvasInteraction(QObject):
                                  self.point(row['x']+row['w']/2, row['y']-row['h']/2))
             if ctrl.manual_active and ctrl.cursor and not editing_template:
                 painter.setPen(QPen(QColor(0, 200, 0), 2, Qt.PenStyle.DashLine))
-                self.paint_box(painter, ctrl.box(*ctrl.cursor, ctrl.panel.manual_width.value(), ctrl.panel.manual_height.value()))
+                self.paint_box(painter, ctrl.box(*ctrl.cursor, *ctrl.manual_box_size()))
             failed_pose = ctrl.failure is not None and ctrl.failure['frame']==self.window.current_frame
             current_pose = failed_pose or (ctrl.engine is not None and ctrl.engine.predictor.frame == self.window.current_frame)
-            if current_pose or ctrl.armed:
-                template = ctrl.template_box
+            if current_pose or ctrl.armed or ctrl.panel.edit_template.isChecked() or ctrl.panel.edit_search.isChecked():
+                template = ctrl.template_area_box()
                 if ctrl.armed and ctrl.cursor:
                     template = ctrl.box(*ctrl.cursor, *ctrl.template_size)
                 if template and (failed_pose or ctrl.armed or editing_template):
@@ -900,4 +990,5 @@ class TrackingCanvasInteraction(QObject):
                     if marker.color != text_color:
                         marker.color = text_color
                         marker.update()
+            self.paint_preview_markers(painter)
             painter.restore()

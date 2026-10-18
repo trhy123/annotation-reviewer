@@ -18,6 +18,10 @@ class TrackingEndToEndTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    def setUp(self):
+        from tracking_test_support import accept_tracking_setup
+        accept_tracking_setup(self)
+
     def pump(self, condition):
         deadline = time.monotonic() + 8
         while not condition() and time.monotonic() < deadline:

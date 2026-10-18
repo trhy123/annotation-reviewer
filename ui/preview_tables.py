@@ -46,6 +46,7 @@ def update_ids(window, lab):
             style_rows(table, buckets[bucket])
             window.select_table_rows(table, [i for i, row in enumerate(buckets[bucket]) if row['_preview_key'] in lab.selected_keys])
         window.ids_other_group.setVisible(bool(buckets['other']))
+        window.sync_ids_row_header_widths()
     finally:
         window._table_updating = False
     window._preview_ids_key = key

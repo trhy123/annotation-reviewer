@@ -583,7 +583,7 @@ class OperationsFileMixin:
                     return
                 dialog = BoutSelectDialog(source_table, self, editor=editor)
                 self.boutlist_dialog = dialog
-                dialog.accepted.connect(lambda source=dialog: self.open_selected_bout(source))
+                dialog.openRequested.connect(lambda source=dialog: self.open_selected_bout(source))
                 dialog.cellSaved.connect(lambda row, column, value, source=dialog: self.boutlist_cell_saved(source, row))
             try:
                 table = self.read_mapped_boutlist(path)
@@ -626,6 +626,10 @@ class OperationsFileMixin:
             path = dialog.editor.path
             table = self.read_mapped_boutlist(path)
             if self.locate_current_boutlist_row(table, allow_changed=True) == dialog.selected_index:
+                if self.isMinimized():
+                    self.showNormal()
+                self.raise_()
+                self.activateWindow()
                 return
             if not self.confirm_save_if_dirty("opening another bout"):
                 return
@@ -654,6 +658,10 @@ class OperationsFileMixin:
                     self.load_manual_track(trk_path, metadata_override=row.to_dict(), quiet=True)
             elif csv_name:
                 QMessageBox.warning(self, "Annotation file not found", f"Could not find annotation file: {csv_name}")
+            if self.isMinimized():
+                self.showNormal()
+            self.raise_()
+            self.activateWindow()
         except Exception as exc:
             QMessageBox.critical(self, "Boutlist failed", str(exc))
 
@@ -761,6 +769,15 @@ class OperationsFileMixin:
                             if key in columns and str(snapshot[key]).strip()]
                 if any(key != 'phase' for key in identity):
                     candidates = [index for index in table.index if matches(index, identity)]
+                if not candidates:
+                    for group in (('bout_id','trial_id','phase'), ('origin_video_file','detection_file','manual_track_file','trk_file')):
+                        keys = [key for key in group if key in identity]
+                        if not keys or keys == ['phase']:
+                            continue
+                        found = [index for index in table.index if matches(index,keys)]
+                        if len(found) == 1:
+                            candidates = found
+                            break
             if len(candidates) == 1:
                 self.selected_boutlist_row_index = int(candidates[0])
                 return self.selected_boutlist_row_index

@@ -41,6 +41,9 @@ class SelectionMixin:
             self.all_ids_check.blockSignals(False)
         self._id_text_guard = False
 
+        if getattr(getattr(self,'tracking_controller',None),'curve_preview',None) is not None:
+            self.trajectory_id_changed()
+
     def id_text_edited(self) -> None:
         if getattr(self, "_id_text_guard", False):
             return
@@ -766,6 +769,8 @@ class SelectionMixin:
         self._id_input_user_auto_ids = set(int(value) for value in self.selected_track_ids)
         self._id_input_user_manual_names = set(names)
         self.update_match_binding_fields_from_selection()
+        if getattr(getattr(self,'tracking_controller',None),'curve_preview',None) is not None:
+            self.trajectory_id_changed()
 
     def selected_selection_frames(self) -> list[int]:
         frames = set(self._selected_auto_frame_data(kept_only=True)[0])

@@ -73,6 +73,51 @@ class PickingContinuousTests(unittest.TestCase):
             self.assertEqual(w.tracking_input.hover_label,'bee 1 (8)')
             self.assertEqual(w.current_frame,5);seek.assert_not_called()
             w.slider.hoverLeft.emit();self.assertIsNone(w.tracking_input.hover_point)
+
+    def test_visible_trail_click_requires_hover_range_and_visible_trails(self):
+        w=self.w
+        w.pick_before_edit.setValue(0);w.pick_after_edit.setValue(0)
+        pos=w.tracking_input.point(90,30)
+        self.assertIsNone(w.tracking_input.nearest_trail_point(pos))
+        with patch.object(w,'seek_frame') as seek:
+            self.assertFalse(w.tracking_input.pick_trail(pos))
+        seek.assert_not_called()
+        w.pick_after_edit.setValue(4)
+        self.assertEqual(w.tracking_input.nearest_trail_point(pos)[:2],(1,9))
+        with patch.object(w,'seek_frame') as seek:
+            self.assertTrue(w.tracking_input.pick_trail(pos))
+        seek.assert_called_once_with(9)
+        w.trail_before_check.setChecked(False);w.trail_after_check.setChecked(False)
+        with patch.object(w,'seek_frame') as seek:
+            self.assertFalse(w.tracking_input.pick_trail(pos))
+        seek.assert_not_called()
+
+    def test_close_trail_click_prioritizes_nearest_time_over_nearest_pixel(self):
+        w=self.w
+        w.session.base_df=pd.DataFrame([
+            dict(frame=f,track_id=tid,x=50.,y=y,w=5,h=5,**{'class':'bee'})
+            for tid,frames,y in ((1,(1,2),30.),(2,(50,51),31.)) for f in frames])
+        w.session.rebuild();w._annotation_revision+=1
+        w.selected_track_ids={1,2};w.current_frame=50;w.pick_all_check.setChecked(True)
+        self.assertEqual(w.tracking_input.nearest_trail_point(w.tracking_input.point(50,30))[:2],(2,50))
+        with patch.object(w,'seek_frame') as seek:
+            self.assertTrue(w.tracking_input.pick_trail(w.tracking_input.point(50,30)))
+        seek.assert_called_once_with(50)
+        self.assertEqual(w.active_track_id,2)
+
+    def test_hidden_hover_does_not_click_a_different_visible_neighbour(self):
+        w=self.w
+        w.session.base_df=pd.DataFrame([
+            dict(frame=f,track_id=tid,x=50.,y=y,w=5,h=5,**{'class':'bee'})
+            for tid,frames,y in ((1,(6,7),30.),(2,(2,3),31.)) for f in frames])
+        w.session.rebuild();w._annotation_revision+=1
+        w.selected_track_ids={1,2};w.pick_all_check.setChecked(True)
+        w.before_trail_simple_check.setChecked(False);w.trail_after_check.setChecked(False)
+        pos=w.tracking_input.point(50,30)
+        self.assertEqual(w.tracking_input.nearest_trail_point(pos)[:2],(1,6))
+        with patch.object(w,'seek_frame') as seek:
+            self.assertFalse(w.tracking_input.pick_trail(pos))
+        seek.assert_not_called()
     def test_picking_after_is_not_capped_by_display_trail_length(self):
         w=self.w
         w.session.base_df=pd.DataFrame([dict(frame=f,track_id=1,x=10,y=30,w=5,h=5,**{'class':'bee'}) for f in range(1,2001)])

@@ -13,4 +13,5 @@ runtime/
 cache/
 detection_results/
 settings.ini
+annotation_reviewer_startup_error.log
 tests/.real-regression/

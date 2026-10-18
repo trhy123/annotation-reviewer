@@ -1,6 +1,8 @@
 """Text-preserving Boutlist cell transactions, independent of annotation History."""
 from dataclasses import dataclass
+from collections import Counter
 from decimal import Decimal, localcontext
+from difflib import SequenceMatcher
 import csv
 import hashlib
 import io
@@ -61,6 +63,7 @@ class BoutlistEditor:
         self.undo_stack = []
         self.redo_stack = []
         self.baseline = {}
+        self.origins = {}
         self.reload()
 
     def reload(self, *, trusted=False):
@@ -77,7 +80,39 @@ class BoutlistEditor:
         if hasattr(self, 'digest') and not trusted:
             self.undo_stack.clear()
             self.redo_stack.clear()
-            self.baseline.clear()
+        if hasattr(self, 'digest'):
+            common = [column for column in columns if column in self.columns]
+            old_columns = [self.columns.index(column) for column in common]
+            new_columns = [columns.index(column) for column in common]
+            old = [tuple(row[c] for c in old_columns) for row in self.rows]
+            new = [tuple(row[c] for c in new_columns) for row in data]
+            previous = {}
+            if common:
+                old_counts,new_counts = Counter(row[0] for row in old),Counter(row[0] for row in new)
+                identities = {row[0]:i for i,row in enumerate(old) if row[0] and old_counts[row[0]] == 1}
+                previous = {i:identities[row[0]] for i,row in enumerate(new)
+                            if row[0] in identities and new_counts[row[0]] == 1}
+            used = set(previous.values())
+            for tag, a, b, c, d in SequenceMatcher(a=old, b=new, autojunk=False).get_opcodes():
+                if tag == 'equal' or tag == 'replace' and b-a == d-c:
+                    for row,old_row in zip(range(c,d),range(a,b)):
+                        if row not in previous and old_row not in used:
+                            previous[row] = old_row
+                            used.add(old_row)
+            baseline, origins = {}, {}
+            for row, values in enumerate(data):
+                old_row = previous.get(row)
+                for index, column in enumerate(columns):
+                    key = (row,column)
+                    old_key = (old_row,column)
+                    before = self.value(old_row,column) if old_row is not None and column in self.columns else None
+                    if old_key in self.baseline:
+                        baseline[key] = self.baseline[old_key]
+                        origins[key] = self.origins.get(old_key, 'internal')
+                    if before != values[index]:
+                        baseline.setdefault(key,before)
+                        origins[key] = 'internal' if trusted else 'external'
+            self.baseline, self.origins = baseline, origins
         self.columns, self.rows, self.digest = columns, data, digest
         self.bom = content.startswith(b'\xef\xbb\xbf')
         self.newline = '\r\n' if b'\r\n' in content else '\n'
@@ -127,6 +162,7 @@ class BoutlistEditor:
         for row_index, cells in changes.items():
             for column_index, value in cells.items():
                 self.rows[row_index][column_index] = value
+                self.origins[(row_index,self.columns[column_index])] = 'internal'
         self.digest = hashlib.sha256(payload).digest()
 
     def commit(self, row, column, value):

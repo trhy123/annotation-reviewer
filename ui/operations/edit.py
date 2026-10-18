@@ -448,10 +448,8 @@ class OperationsEditMixin:
         self.goto_point_check.setChecked(True)
         self.goto_point_check.toggled.connect(lambda _checked: self.update_point_buttons())
         self.set_point_check.toggled.connect(lambda _checked: self.update_point_buttons())
-        self.sync_points_from_boutlist_btn = QPushButton("from")
-        self.sync_points_to_boutlist_btn = QPushButton("to")
-        for button in (self.sync_points_from_boutlist_btn, self.sync_points_to_boutlist_btn):
-            button.setFixedWidth(button.fontMetrics().horizontalAdvance(button.text()) + 20)
+        self.sync_points_to_boutlist_btn = QPushButton("Sync to Boutlist")
+        self.sync_points_from_boutlist_btn = QPushButton("Sync from Boutlist")
         self.sync_points_from_boutlist_btn.clicked.connect(self.sync_points_from_boutlist)
         self.sync_points_to_boutlist_btn.clicked.connect(self.sync_points_to_boutlist)
         self.set_start_btn = QPushButton("Start【")
@@ -475,11 +473,7 @@ class OperationsEditMixin:
         )
         self.point_value_labels = {}
 
-        def point_field(name, text):
-            field = QWidget()
-            row = QHBoxLayout(field)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(3)
+        def point_field(name, text, row, column):
             button = getattr(self, name)
             label = QLabel(text)
             label.setBuddy(button)
@@ -488,40 +482,32 @@ class OperationsEditMixin:
             button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             button.setMinimumWidth(0)
             set_help(button, WINDOW_HELP[name])
-            row.addWidget(label)
-            row.addWidget(button, 1)
-            field.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            pl.addWidget(label, row, column)
+            pl.addWidget(button, row, column + 1)
             self.point_value_labels[name] = label
-            return field
 
-        pl.addWidget(self.goto_point_check, 0, 0)
-        pl.addWidget(self.set_point_check, 0, 1)
-        sync = QWidget()
-        sync_row = QHBoxLayout(sync)
-        sync_row.setContentsMargins(0, 0, 0, 0)
-        sync_row.setSpacing(3)
-        sync_row.addWidget(QLabel("Sync Boutlist:"))
-        sync_row.addWidget(self.sync_points_from_boutlist_btn)
-        sync_row.addWidget(self.sync_points_to_boutlist_btn)
-        pl.addWidget(sync, 0, 2, 1, 3, alignment=Qt.AlignLeft)
-        pl.addWidget(point_field('set_start_btn', 'Start【:'), 1, 0)
-        pl.addWidget(point_field('set_end_btn', 'End 】:'), 1, 1)
-        pl.addWidget(point_field('capture_btn', 'Capture ↑:'), 1, 2)
-        pl.addWidget(point_field('hive_btn', 'Hive▲:'), 1, 3, 1, 2)
-        pl.addWidget(point_field('captor_point_btn', 'Captor:'), 0, 5)
-        pl.addWidget(point_field('victim_point_btn', 'Victim:'), 1, 5)
+        pl.addWidget(self.goto_point_check, 0, 0, 1, 2, alignment=Qt.AlignRight)
+        pl.addWidget(self.set_point_check, 0, 2, 1, 2, alignment=Qt.AlignRight)
+        pl.addWidget(self.sync_points_to_boutlist_btn, 0, 4, 1, 2)
+        pl.addWidget(self.sync_points_from_boutlist_btn, 0, 6, 1, 2)
+        point_field('set_start_btn', 'Start【:', 1, 0)
+        point_field('set_end_btn', 'End 】:', 1, 2)
+        point_field('capture_btn', 'Capture ↑:', 1, 4)
+        point_field('hive_btn', 'Hive▲:', 1, 6)
+        point_field('captor_point_btn', 'Captor:', 0, 8)
+        point_field('victim_point_btn', 'Victim:', 1, 8)
         self.save_target_only_check = QCheckBox('Save only the target segment')
         self.save_target_only_check.setChecked(bool(self.save_target_only))
         set_help(self.save_target_only_check, help_message('operations.metadata.target_only'))
         self.save_target_only_check.toggled.connect(lambda checked: setattr(self, 'save_target_only', bool(checked)))
-        pl.addWidget(self.save_target_only_check, 2, 0, 1, 2)
+        pl.addWidget(self.save_target_only_check, 2, 0, 1, 4)
         self.review_notes_edit = QLineEdit()
         self.review_notes_edit.setPlaceholderText("Optional review notes")
         self.review_notes_edit.editingFinished.connect(self.commit_review_notes)
-        pl.addWidget(QLabel("Notes:"), 2, 2, alignment=Qt.AlignRight)
-        pl.addWidget(self.review_notes_edit, 2, 3, 1, 3)
-        for column in range(6):
-            pl.setColumnStretch(column, 1)
+        pl.addWidget(QLabel("Notes:"), 2, 4, alignment=Qt.AlignRight)
+        pl.addWidget(self.review_notes_edit, 2, 5, 1, 5)
+        for column in (1, 3, 5, 7, 9):
+            pl.setColumnStretch(column, 2 if column == 7 else 1)
         self.point_scale_edit.setMinimumWidth(95)
         self.points_tab_widget = points
         self.update_point_buttons()
@@ -1973,6 +1959,7 @@ class OperationsEditMixin:
                     self._continuous_change_messages.append(
                         " | ".join(status_parts)
                     )
+                    self.update_continuous_trails(local_before,self._continuous_steps[-1]['after'],manual_frames=changed_manual_frames)
                     self.filter_controller.invalidate()
                     self.update_slider_marks()
                     if not (
@@ -2114,6 +2101,7 @@ class OperationsEditMixin:
 
     def refresh_continuous_change_preview(self) -> None:
         """Refresh staged geometry without compiling global snapshots."""
+        self.show_frame(self.current_frame,update_panels=False)
         self.update_change_preview()
         self.restore_continuous_draw_preview()
         self.update_slider_marks()
@@ -2205,7 +2193,7 @@ class OperationsEditMixin:
         self.filter_controller.invalidate()
         self._continuous_draw_preview_by_frame.pop(step['frame'], None)
         self._vector_trails_frame_cache_key = None
-        self.invalidate_manual_overlay_caches(refresh=False, schedule=False)
+        self.update_continuous_trails(replaced,saved,manual_frames=self._continuous_change_frames if saved['manual'] else ())
         # Rendering/navigation is deferred; the coordinate journal itself is tiny.
         self.update_slider_marks()
         QTimer.singleShot(0, lambda: self.seek_frame(step['frame'], browse=False))

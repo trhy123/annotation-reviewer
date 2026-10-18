@@ -826,8 +826,6 @@ class OperationsMetadataMixin:
             button = getattr(self, name)
             button.setToolTip(button.text())
             button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text()) + 12)
-            label = self.point_value_labels[name]
-            button.parentWidget().setMinimumWidth(label.sizeHint().width() + 3 + button.minimumWidth())
         blocked = self.save_target_only_check.blockSignals(True)
         self.save_target_only_check.setChecked(bool(self.save_target_only))
         self.save_target_only_check.blockSignals(blocked)

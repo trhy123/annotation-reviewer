@@ -10,10 +10,6 @@ Points 记录分析边界、捕获参考帧、主体身份、巢门口和审阅�
 
 ## 11.2 Points 的 Set 与 Goto
 
-`set point` 和 `goto point` 为互斥模式。同一个按钮在两种模式下作用不同，操作前先核对当前模式。
-
-Start、End、Capture、Hive、Captor、Victim 均由左侧类别标签和右侧数值按钮组成。标签悬停显示操作解释，数值按钮悬停显示完整帧号、坐标或 ID；点击右侧按钮执行下表中的操作。控件随面板宽度伸缩，Hive 使用较宽的坐标区域；Captor、Victim 位于右侧。Sync Boutlist 的 from/to 为紧凑按钮组。
-
 | 按钮 | set point | goto point |
 | --- | --- | --- |
 | Start | 将当前帧设为分析开始 | 定位已存开始帧 |
@@ -22,6 +18,8 @@ Start、End、Capture、Hive、Captor、Victim 均由左侧类别标签和右侧
 | Hive | 进入巢门口位置点选 | 查看已记录参考位置 |
 | Captor | 点选得手胡蜂框，记录其 ID | 选中该 ID，必要时定位其最近存在帧 |
 | Victim | 点选被捕蜜蜂框，记录其 ID | 选中该 ID，必要时定位其最近存在帧 |
+
+`set point` 和 `goto point` 为互斥模式。同一个按钮在两种模式下作用不同，操作前先核对当前模式。
 
 Start、End、Capture 的 Confirm edit 窗口中，Yes 设置当前帧，Clear 清除对应字段，No 放弃；修改与清除均可通过主 History 撤销。提交修改或清空 Start、End、Capture、Hive、Captor、Victim 时，检查已启用映射的 Boutlist 字段；存在差异时询问是否同步，确认清空则写入空单元格，拒绝同步不回滚程序内的编辑。清除 End 后分析范围仍可按已有 Capture 或视频边界采用缺省终点，应区分显式记录与范围计算的缺省值。
 
@@ -33,9 +31,7 @@ Hive、Captor、Victim 使用待提交选择。点击按钮进入选择状态，
 
 另设有 Notes 输入框用于记录影响理解和分析的简短事实，例如遮挡不确定性或特殊片段条件。
 
-画面中的 Hive 三角符号在 goto point 和 set point 模式下均仅用于显示，单击符号不会进入 Hive 编辑或触发 Hive 定位。需要查看或修改参考位置时，先使用 Points 中的 Hive 数值按钮；主动进入设置状态后，仍可在画面内点选候选坐标。
-
-Points 第三行的 `Save only the target segment` 控制 Save 与 Save as 是否仅保存 Start–End 内的最终标注，包含两端；不删除范围外内存数据。该选项为当前会话的保存范围选择，不写入 INI，关闭或更换文件时复位。片段保存与 Verify review status 是否弹出相互独立。
+Points 第三行的 `Save only the target segment` 控制 Save 与 Save as 是否仅保存 Start–End 内的最终标注，包含两端；不删除范围外内存数据。该选项为当前会话的保存范围选择，不作为配置项写入 INI，关闭或更换文件时复位。
 
 ## 11.3 各信息字段的含义
 
@@ -118,6 +114,6 @@ Display → Boutlist fields 提供 Verify review status before saving 总开关�
 
 ## 11.8 同步和验收
 
-Sync from/to 使用 Display 中配置的 Boutlist 字段映射；Hive 在 Boutlist 中按程序映射使用 nest 坐标列。同步前核对当前行，空白映射字段不读写。保存后重新载入，检查 Start/End/Capture、Captor/Victim、Hive、四项布尔状态、Notes 和事件区间。
+Sync from Boutlist / Sync to Boutlist 使用 Display 中配置的 Boutlist 字段映射；Hive 在 Boutlist 中按程序映射使用 nest 坐标列。同步前核对当前行，空白映射字段不读写。保存后重新载入，检查 Start/End/Capture、Captor/Victim、Hive、四项布尔状态、Notes 和事件区间。
 
 Points 的 Boutlist 同步只处理已映射且实际存在的字段，未提供的列不会清除当前身份、核验或 Camera 状态。数值保存精度差异不作为冲突；已有完整 Scale 标定不会被简单 `scale_px_per_cm` 摘要替换。完整标定的来源选择见 [Scale](09_Scale操作说明.md#98-单值范围和完整输出)，字段和比较规则见 [Boutlist](13_Boutlist制作与使用.md#135-打开与同步规程)。

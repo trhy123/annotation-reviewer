@@ -7,6 +7,8 @@ from core.reviewer_core import parse_frame_ranges
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from rendering.reviewer_render import track_color
+from dataclasses import replace
+from rendering.trail_overlay_store import TrailOverlayStore, patch_entity_positions
 from typing import Any
 from typing import Callable
 import math
@@ -16,6 +18,131 @@ import time
 
 
 class TrailsMixin:
+    def update_continuous_trails(self, before, after, *, manual_frames=()):
+        """Patch staged centers in retained and raster trails without a global rebuild."""
+        key = (id(self.session), self._annotation_revision)
+        if getattr(self, '_continuous_trail_key', None) != key:
+            self._continuous_trail_key = key
+            self._continuous_trail_updates = {'auto': {}, 'manual': {}}
+        changes = {'auto': {}, 'manual': {}}
+        def centers(rows):
+            return {(int(r['track_id']), int(r['frame'])): (float(r['x']),float(r['y']))
+                    for r in rows.to_dict('records') if safe_int(r.get('analysis_keep'),1) == 1}
+        old, new = centers(before['rows']), centers(after['rows'])
+        for (track,frame) in old.keys() | new.keys():
+            if old.get((track,frame)) != new.get((track,frame)):
+                changes['auto'].setdefault(track,{})[frame] = new.get((track,frame))
+        names = self._continuous_change_manual_names if before['manual'] or after['manual'] else ()
+        for frame in manual_frames:
+            for point in self.manual_points_by_frame.get(int(frame), ()):
+                name = str(point.get('manual_track_name',point.get('name','')))
+                if name in names:
+                    changes['manual'].setdefault(name,{})[int(frame)] = (float(point['x']),float(point['y']))
+        if not any(changes.values()):
+            return
+        for kind in changes:
+            for entity, points in changes[kind].items():
+                self._continuous_trail_updates[kind].setdefault(entity,{}).update(points)
+        snapshot = self.trail_overlay_store.snapshot
+        if snapshot is not None:
+            self.trail_overlay_store.install_snapshot(self.patch_continuous_trail_snapshot(snapshot,changes))
+        self.cancel_vector_trail_prefetch()
+        self.patch_continuous_vector_trails(changes)
+        self._vector_trails_frame_cache_key = self._preview_trail_layer_cache_key = None
+        self._vector_trails_lru_cache.clear()
+        self.cancel_idle_layer_cache(clear_memory=True)
+        self.overlay_data_store.invalidate('trail')
+        self.overlay_packet_generation = self.overlay_scheduler.next_generation(discard_pending=True)
+        self.tracking_input.pick_key = None
+        self.tracking_input.set_hover(None)
+        self.canvas.update()
+
+    def continuous_trail_points(self, kind, entity):
+        if kind == 'auto':
+            rows = self.session.track_rows(int(entity),kept_only=True)
+            return rows[['frame','x','y']].dropna().to_numpy(float), 1
+        rows = self.manual_track_rows(str(entity))
+        points = rows[['manual_frame_aligned','x','y']].dropna().to_numpy(float)
+        return points, self.inferred_trail_gap([tuple(p) for p in points])
+
+    def patch_continuous_trail_snapshot(self, snapshot, changes=None):
+        if changes is None:
+            if getattr(self,'_continuous_trail_key',None) != (id(self.session),self._annotation_revision):
+                return snapshot
+            changes = self._continuous_trail_updates
+        maps = dict(auto=dict(snapshot.automatic),manual=dict(snapshot.manual))
+        for kind in changes:
+            for key, updates in changes[kind].items():
+                entity = maps[kind].get(key)
+                patched = patch_entity_positions(entity,updates) if entity is not None else None
+                if patched is None:
+                    points,gap = self.continuous_trail_points(kind,key)
+                    patched = (TrailOverlayStore._compile_entity(key,points[:,0],points[:,1],points[:,2],max_gap_frames=gap)
+                               if len(points) else None)
+                if patched is not None:
+                    maps[kind][key] = patched
+                else:
+                    maps[kind].pop(key,None)
+        return replace(snapshot,automatic=maps['auto'],manual=maps['manual'],
+                       cache_bytes=sum(e.cache_bytes for values in maps.values() for e in values.values()))
+
+    def patch_continuous_vector_trails(self, changes):
+        cache = self._vector_trail_points_cache
+        if not cache or self._vector_trail_points_cache_key is None:
+            return
+        for kind in changes:
+            for key, updates in changes[kind].items():
+                points = cache[kind+'_points'].get(key)
+                if points is None:
+                    continue
+                structural = any(value is None or (index := bisect_left(points,(frame,))) == len(points)
+                                 or points[index][0] != frame for frame,value in updates.items())
+                if structural:
+                    values,gap = self.continuous_trail_points(kind,key)
+                    points = sorted(tuple(p) for p in values)
+                    groups,smooth,frames = self.smoothed_trail_group_cache(points,max_gap_frames=gap)
+                    if kind == 'manual': cache['manual_gaps'][key] = gap
+                    cache[kind+'_points'][key] = points
+                    for name,value in (('groups',groups),('smoothed_groups',smooth),('smoothed_frames',frames)):
+                        cache[kind+'_'+name][key] = value
+                    cache[kind+'_segment_tables'][key] = self.trail_segment_table_from_smoothed_groups(smooth)
+                    continue
+                for frame,xy in updates.items():
+                    points[bisect_left(points,(frame,))] = (frame,*xy)
+                groups = cache[kind+'_groups'][key]
+                smooth_groups = cache[kind+'_smoothed_groups'][key]
+                smooth_index = 0
+                table = cache[kind+'_segment_tables'][key]
+                for group in groups:
+                    if len(group) < 2:
+                        for frame,xy in updates.items():
+                            if group and frame == group[0][0]: group[0] = (frame,*xy)
+                        continue
+                    smooth = smooth_groups[smooth_index]
+                    smooth_index += 1
+                    affected = set()
+                    for frame,xy in updates.items():
+                        index = bisect_left(group,(frame,))
+                        if index < len(group) and group[index][0] == frame:
+                            group[index] = (frame,*xy)
+                            affected.update(range(max(0,index-2),min(len(group)-1,index+2)))
+                    indexes = sorted(affected)
+                    for part in np.split(indexes,np.flatnonzero(np.diff(indexes)!=1)+1) if indexes else ():
+                        first,last = int(part[0]),int(part[-1])+1
+                        local = self.smooth_trail_points(group[max(0,first-1):min(len(group),last+2)])
+                        start,end = group[first][0],group[last][0]
+                        a,b = bisect_left(local,(start,)),bisect_left(local,(end,))
+                        values = local[a:b+1]
+                        a,b = bisect_left(smooth,(start,)),bisect_left(smooth,(end,))
+                        smooth[a:b+1] = values
+                        a,b = np.searchsorted(table['f1'],(start,end))
+                        for field,array in (('x1',[p[1] for p in values[:-1]]),('y1',[p[2] for p in values[:-1]]),
+                                            ('x2',[p[1] for p in values[1:]]),('y2',[p[2] for p in values[1:]])):
+                            table[field][a:b] = array
+        new_key = self.vector_trail_points_key()
+        if self._vector_trail_points_cache_key[:2] == new_key[:2]:
+            self._vector_trail_points_cache_key = new_key
+
     def color_tuple(self, color: QColor) -> tuple[int, int, int]:
         return int(color.red()), int(color.green()), int(color.blue())
 
@@ -423,11 +550,11 @@ class TrailsMixin:
             if math.isfinite(safe_float(f)) and math.isfinite(safe_float(x)) and math.isfinite(safe_float(y))
         ]
 
-    def vector_trail_points_cache(self) -> dict[str, Any]:
+    def vector_trail_points_key(self):
         all_ids = self.trail_ids_for_mode("before") | self.trail_ids_for_mode("after")
         all_manual_names = self.trail_manual_names_for_mode("before") | self.trail_manual_names_for_mode("after")
         alignment = self.current_manual_alignment()
-        key = (
+        return (
             tuple(sorted(int(tid) for tid in all_ids)),
             tuple(sorted(str(name) for name in all_manual_names)),
             id(self.session.working_df),
@@ -441,6 +568,11 @@ class TrailsMixin:
             int(len(self.manual_undo_stack)),
             int(len(self.manual_redo_stack)),
         )
+
+    def vector_trail_points_cache(self) -> dict[str, Any]:
+        all_ids = self.trail_ids_for_mode('before') | self.trail_ids_for_mode('after')
+        all_manual_names = self.trail_manual_names_for_mode('before') | self.trail_manual_names_for_mode('after')
+        key = self.vector_trail_points_key()
         if self._vector_trail_points_cache_key == key:
             return self._vector_trail_points_cache
         auto_points: dict[int, list[tuple[int, float, float]]] = {}

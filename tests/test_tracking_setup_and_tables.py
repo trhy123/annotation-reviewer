@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QApplication
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QApplication, QPushButton, QLineEdit
 
 from core.annotation_store import ResultStore, load_annotations, metadata, reader, row_video_columns
 from core.reviewer_core import EditCommand, normalize_core_columns
@@ -127,6 +127,71 @@ class TrackingSetupTableTests(unittest.TestCase):
         with patch.object(w, 'prompt_tracking_setup', side_effect=AssertionError('same session')):
             self.assertTrue(w.tracking_controller.begin('Auto'))
         w.tracking_controller.cancel()
+
+    def test_blank_id_stays_blank_until_start_and_allocates_an_unused_identity(self):
+        w, ctrl = self.w, self.w.tracking_controller
+        w.active_track_id = None
+        w.selected_track_ids.clear()
+        ctrl.panel.track_id.clear()
+        ctrl.refresh_choices()
+        self.assertEqual(ctrl.panel.track_id.text(), '')
+        seen = []
+
+        def respond(accept):
+            dialog = QApplication.activeModalWidget()
+            seen.append(dialog.findChild(QLineEdit).text())
+            button = QDialogButtonBox.Ok if accept else QDialogButtonBox.Cancel
+            dialog.findChild(QDialogButtonBox).button(button).click()
+
+        QTimer.singleShot(0, lambda: respond(False))
+        self.assertFalse(ctrl.begin('Manual'))
+        self.assertEqual(ctrl.panel.track_id.text(), '')
+        QTimer.singleShot(0, lambda: respond(True))
+        self.assertTrue(ctrl.begin('Manual'))
+        self.assertEqual(seen, ['', ''])
+        track_id = ctrl.buffer.track_id
+        self.assertNotIn(track_id, w.session.track_index)
+        ctrl.buffer.put(w.current_frame, dict(x=30, y=30, w=9, h=9), 'manual_point')
+        self.assertTrue(ctrl.finish())
+        ctrl.refresh_choices()
+        self.assertEqual(ctrl.panel.track_id.text(), str(track_id))
+        ctrl.panel.track_id.clear()
+        self.assertNotEqual(w.confirm_tracking_id(), track_id)
+
+    def test_setup_new_selects_unused_id_without_changing_panel_on_cancel(self):
+        w = self.w
+        w.tracking_controller.panel.track_id.setText('1')
+        chosen = []
+
+        def choose():
+            dialog = QApplication.activeModalWidget()
+            next(button for button in dialog.findChildren(QPushButton) if button.text() == 'New').click()
+            chosen.append(dialog.findChild(QLineEdit).text())
+            dialog.reject()
+
+        QTimer.singleShot(0, choose)
+        self.assertFalse(w.prompt_tracking_setup())
+        self.assertEqual(chosen, [str(max(0, w.session.max_numeric_track_id) + 1)])
+        self.assertNotIn(int(chosen[0]), w.session.track_index)
+        self.assertEqual(w.tracking_controller.panel.track_id.text(), '1')
+
+    def test_idle_delete_opens_only_range_popup_and_defers_session_until_apply(self):
+        w, ctrl = self.w, self.w.tracking_controller
+        ctrl.panel.track_id.setText('1')
+        with patch.object(w, 'prompt_tracking_setup', side_effect=AssertionError('tracking setup')),\
+             patch('ui.operations.tracking.QMessageBox.question', side_effect=AssertionError('existing ID prompt')):
+            w.command_mode_tabs.setCurrentWidget(ctrl.panel)
+            ctrl.panel.delete_range.click()
+            self.assertTrue(w._tracking_delete_dialog.isVisible())
+            self.assertIsNone(QApplication.activeModalWidget())
+            self.assertIsNone(ctrl.buffer)
+            self.assertFalse(ctrl.manual_active)
+            w._tracking_delete_edit.setText('4-5')
+            self.assertEqual(w.slider.extra_bands[1][0], [(4, 5)])
+            w._tracking_delete_apply.click()
+        self.assertEqual(ctrl.buffer.deleted, {4, 5})
+        self.assertFalse(ctrl.manual_active)
+        ctrl.cancel()
 
     def test_templates_survive_finish_cancel_and_switching_ids_but_not_video(self):
         w = self.w

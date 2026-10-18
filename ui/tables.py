@@ -380,6 +380,18 @@ def table_row_for_source_index(table: QTableWidget, source_index: int) -> int | 
 
 class TablesMixin:
     def initialize_table_features(self) -> None:
+        legacy_ids = [key for key in self.settings.allKeys()
+                      if key.startswith('tables/ids_') and key.endswith('/column_widths')]
+        shared_key = self.table_width_setting_key('ids')
+        if not self.parse_table_widths(self.settings.value(shared_key,'')):
+            preferred = [f'tables/ids_{name}/column_widths' for name in self.ids_tables]
+            for key in dict.fromkeys(preferred+legacy_ids):
+                widths = self.parse_table_widths(self.settings.value(key,''))
+                if widths:
+                    self.settings.setValue(shared_key,json.dumps(widths))
+                    break
+        for key in legacy_ids:
+            self.settings.remove(key)
         table_specs = [
             ("current_frame_auto", getattr(self, "frame_table", None), "rows"),
             ("current_frame_manual", getattr(self, "manual_frame_table", None), "rows"),
@@ -395,7 +407,11 @@ class TablesMixin:
                 self.register_table_widget(table, name, sort_mode=sort_mode)
 
     def table_width_setting_key(self, name: str) -> str:
-        return f"tables/{str(name).strip()}/column_widths"
+        return f"tables/{self.table_width_group(name)}/column_widths"
+
+    def table_width_group(self, name: str) -> str:
+        name = str(name).strip()
+        return 'ids' if name.startswith('ids_') else name
 
     def parse_table_widths(self, raw: Any) -> list[int]:
         if isinstance(raw, (list, tuple)):
@@ -440,20 +456,46 @@ class TablesMixin:
             table._review_width_signal_connected = True
         configure_table_headers(table)
         self.restore_table_column_widths(table)
+        if self.table_width_group(stable_name) == 'ids':
+            table.verticalHeader().geometriesChanged.connect(self.sync_ids_row_header_widths)
+            table.model().rowsInserted.connect(lambda *_: self.sync_ids_row_header_widths())
+            table.model().rowsRemoved.connect(lambda *_: self.sync_ids_row_header_widths())
+            self.sync_ids_row_header_widths()
+
+    def sync_ids_row_header_widths(self) -> None:
+        if getattr(self, '_syncing_ids_row_headers', False):
+            return
+        self._syncing_ids_row_headers = True
+        try:
+            headers = [table.verticalHeader() for table in self.ids_tables.values()]
+            width = max(header.sizeHint().width() for header in headers)
+            for header in headers:
+                if header.minimumWidth() != width or header.maximumWidth() != width:
+                    header.setFixedWidth(width)
+        finally:
+            self._syncing_ids_row_headers = False
 
     def capture_table_column_widths(self, table: QTableWidget | None) -> None:
         if table is None or getattr(table, "_review_restoring_widths", False):
             return
-        name = str(getattr(table, "_review_table_name", "")).strip()
+        name = self.table_width_group(getattr(table, "_review_table_name", ""))
         if not name or table.columnCount() <= 0:
             return
-        self._pending_table_widths[name] = [
+        if name == 'ids' and getattr(self,'_table_updating',False):
+            return
+        previous = self.table_column_widths(name)
+        widths = [
             max(1, int(table.columnWidth(column)))
             for column in range(table.columnCount())
         ]
+        self._pending_table_widths[name] = widths+previous[len(widths):] if name == 'ids' else widths
+        if name == 'ids':
+            for peer in self.ids_tables.values():
+                if peer is not table:
+                    self.restore_table_column_widths(peer)
 
     def table_column_widths(self, name: str) -> list[int]:
-        stable_name = str(name).strip()
+        stable_name = self.table_width_group(name)
         if stable_name in self._pending_table_widths:
             return list(self._pending_table_widths[stable_name])
         return self.parse_table_widths(self.settings.value(self.table_width_setting_key(stable_name), ""))

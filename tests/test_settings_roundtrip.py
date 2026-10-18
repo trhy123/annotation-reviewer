@@ -3,6 +3,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from contextlib import contextmanager
 from pathlib import Path
 import tempfile
+import json
 import unittest
 from unittest.mock import patch
 
@@ -48,6 +49,79 @@ class SettingsRoundtripTests(unittest.TestCase):
             self.assertEqual(changes, [])
             if not editable:
                 self.assertIsNone(combo.itemData(1, Qt.ItemDataRole.ToolTipRole))
+
+    def test_ids_column_widths_link_all_custom_groups_and_roundtrip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'settings.ini'
+            path.write_text('[classes]\n0=ant\n1=wasp\n2=fly\n[id_groups]\n1=ant\n2=wasp, fly\n',encoding='utf-8')
+            settings=QSettings(str(path),QSettings.Format.IniFormat)
+            initial=[75,66,85,86,90,65,68,120,130]
+            settings.setValue('tables/ids/column_widths',json.dumps(initial));settings.sync()
+            with self.window(path) as window:
+                window.update_ids_table();self.app.processEvents()
+                self.assertEqual(list(window.ids_tables),['ant','group_2','other'])
+                tables=list(window.ids_tables.values())
+                for table in tables:
+                    self.assertEqual([table.columnWidth(i) for i in range(9)],initial)
+                for index,source in enumerate(tables):
+                    source.setColumnWidth(2,150+index*20)
+                    self.assertEqual([table.columnWidth(2) for table in tables],[150+index*20]*3)
+                self.assertEqual(json.loads(window.settings.value('tables/ids/column_widths')),initial)
+                expected=[tables[0].columnWidth(i) for i in range(9)]
+                window.save_display_settings()
+                keys=[key for key in window.settings.allKeys() if key.startswith('tables/ids') and key.endswith('/column_widths')]
+                self.assertEqual(keys,['tables/ids/column_widths'])
+                self.assertEqual(json.loads(window.settings.value(keys[0])),expected)
+            with self.window(path) as window:
+                window.update_ids_table();self.app.processEvents()
+                for table in window.ids_tables.values():
+                    self.assertEqual([table.columnWidth(i) for i in range(9)],expected)
+
+    def test_ids_legacy_width_keys_migrate_once_and_keep_shared_setting_precedence(self):
+        for common in (None,[80,81,82,83,84,85,86,87,88]):
+            with self.subTest(common=common),tempfile.TemporaryDirectory() as folder:
+                path=Path(folder)/'settings.ini'
+                path.write_text('[classes]\n0=ant\n1=wasp\n[id_groups]\n1=ant\n2=wasp\n',encoding='utf-8')
+                settings=QSettings(str(path),QSettings.Format.IniFormat)
+                legacy=[73,71,81,83,95,51,49,110,120]
+                for key,value in (('ids_ant',legacy),('ids_wasp',[100]*9),('ids_other',[110]*9)):
+                    settings.setValue('tables/'+key+'/column_widths',json.dumps(value))
+                if common is not None: settings.setValue('tables/ids/column_widths',json.dumps(common))
+                settings.sync()
+                with self.window(path) as window:
+                    window.update_ids_table();self.app.processEvents()
+                    for table in window.ids_tables.values():
+                        self.assertEqual([table.columnWidth(i) for i in range(9)],common or legacy)
+                    self.assertFalse(any(key.startswith('tables/ids_') and key.endswith('/column_widths') for key in window.settings.allKeys()))
+
+    def test_ids_shorter_empty_table_does_not_truncate_shared_widths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'settings.ini'
+            with self.window(path) as window:
+                window.update_ids_table();self.app.processEvents()
+                source=next(iter(window.ids_tables.values()))
+                source.setColumnWidth(8,173)
+                window._table_updating=True
+                try: source.setColumnCount(5)
+                finally: window._table_updating=False
+                window.capture_table_column_widths(source)
+                self.assertEqual(window.table_column_widths('ids')[8],173)
+
+    def test_ids_row_number_headers_share_largest_natural_width_and_shrink(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with self.window(Path(folder)/'settings.ini') as window:
+                window.show();window.tabs.setCurrentWidget(window.ids_table_widget)
+                tables=list(window.ids_tables.values())
+                for table,count in zip(tables,(1,4321,3)):
+                    table.setRowCount(count)
+                self.app.processEvents()
+                expected=max(table.verticalHeader().sizeHint().width() for table in tables)
+                self.assertEqual([table.verticalHeader().width() for table in tables],[expected]*len(tables))
+                tables[1].setRowCount(2)
+                self.app.processEvents()
+                smaller=max(table.verticalHeader().sizeHint().width() for table in tables)
+                self.assertLess(smaller,expected)
+                self.assertEqual([table.verticalHeader().width() for table in tables],[smaller]*len(tables))
 
     def test_missing_settings_start_at_one_and_existing_values_are_not_overwritten(self):
         with tempfile.TemporaryDirectory() as folder:

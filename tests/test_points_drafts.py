@@ -31,7 +31,17 @@ class PointsDraftTests(unittest.TestCase):
             self.assertTrue(w.point_value_labels[name].toolTip())
             self.assertFalse(button.maximumWidth() == button.minimumWidth())
         layout = w.points_tab_widget.layout()
-        self.assertEqual(layout.getItemPosition(layout.indexOf(w.save_target_only_check)), (2, 0, 1, 2))
+        self.assertEqual(layout.getItemPosition(layout.indexOf(w.save_target_only_check)), (2, 0, 1, 4))
+        self.assertEqual(w.sync_points_to_boutlist_btn.text(), 'Sync to Boutlist')
+        self.assertEqual(w.sync_points_from_boutlist_btn.text(), 'Sync from Boutlist')
+        self.assertEqual(layout.getItemPosition(layout.indexOf(w.capture_btn))[1],
+                         layout.getItemPosition(layout.indexOf(w.review_notes_edit))[1])
+        for button, label in ((w.sync_points_to_boutlist_btn, w.point_value_labels['capture_btn']),
+                              (w.sync_points_from_boutlist_btn, w.point_value_labels['hive_btn'])):
+            self.assertEqual(layout.getItemPosition(layout.indexOf(button))[1],
+                             layout.getItemPosition(layout.indexOf(label))[1])
+        for check in (w.goto_point_check, w.set_point_check):
+            self.assertTrue(layout.itemAt(layout.indexOf(check)).alignment() & Qt.AlignRight)
         w.save_target_only_check.setChecked(True)
         self.assertTrue(w.save_target_only)
         self.assertNotIn('save_csv/target_only', w.display_settings_values())

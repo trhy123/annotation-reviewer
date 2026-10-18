@@ -67,7 +67,7 @@ UI 页面通过普通 mixin 方法使用同一个 MainWindow 状态，不是彼�
 
 ID 表 Ctrl+A 只作用于当前分表。超过 512 行的选择由 GUI 定时器分批收集，完成前不提交选择状态；Esc 恢复原选择，不取消 Tracking 或编辑。数据、筛选、排序、表格内容改变时废弃过期任务。ID 成员检查须一次取得已知 ID 集合，不得在每个 ID 的循环中复制全部集合。类别显示按数据修订缓存每个 ID 的单一/混合状态，展开列表只显示配置项，multiple 仅作本体提示。多来源 set_id 使用 track_ids 并在完整回放与增量索引中保持同一范围，避免为每个来源反复重建索引。
 
-Display 的 review/verify_before_save 与 review/ask_<字段名> 属于 Boutlist fields 的 INI 偏好，review_prompt_checks 仅控制是否询问，不能修改项目 info_points 或进入 History。Verify 窗口只提交启用项目的实际 bout 状态，禁用项目保留原值；全部禁用时仅保留 Confirm/Back。保存范围为 Points 的 save_target_only_check，绑定会话级 save_target_only，不写 INI，换文件时复位。Points 六类元数据使用语义 QLabel 与内容提示数值按钮；Hive 画面符号不启动编辑。Confirm 保持默认焦点，Tracking 空格过滤不得消费独立对话框按键。
+Display 的 review/verify_before_save 与 review/ask_<字段名> 属于 Boutlist fields 的 INI 偏好，review_prompt_checks 仅控制是否询问，不能修改项目 info_points 或进入 History。Verify 窗口只提交启用项目的实际 bout 状态，禁用项目保留原值；全部禁用时仅保留 Confirm/Back。保存范围为 Points 的 save_target_only_check，绑定会话级 save_target_only，不写 INI，换文件时复位。Verify review status 窗口的 Confirm 按钮保持默认焦点，Tracking 空格过滤不得消费独立对话框按键。
 
 Tracking 的四个子页为 Track Motion、Templates、Weights、Advanced。空间不够时使用可滚动区域而不扩大主操作区。`tracking/tracking_candidates.py` 为普通及姿态模板共用候选生成和颜色描述，`tracking_engine.py` 区分位置接受与可选的模板更新门槛。候选／颜色设置改变后需使旧请求与权重标定证据失效，不能继续使用旧特征下的标定结果。
 
@@ -78,6 +78,10 @@ Detection 的 Monitor 入口在 Control/Inference 标签栏右侧。`ui/performa
 ### 4.1 依赖方向
 
 Tracking 新会话由 OperationsTrackingMixin.prompt_tracking_setup 先确认身份、类别与初始框参数，Cancel 必须在暂停播放、提交 Continuous、创建 buffer 之前返回。同会话接管/恢复不重复提示；Curve/Camera 保持独立流程。TrackingController 的 template_bank 仅保留当前 Session/视频中的各目标模板，不持久化；Finish/Cancel 不清除模板，显式移除全部模板须同步删除缓存，换视频/Session 清空。时间轴协调须原子映射活动 engine 和缓存 engine，避免切回目标后出现旧帧号。
+
+Tracking 的删除范围窗口仅在实际应用删除时创建 Delete buffer，已有 buffer 删除时保持原 mode。Auto 的人工接管尺寸与光标预览共用 manual_box_size，优先当前模板尺寸。失败恢复使用点击前的引擎快照匹配，两次沿追踪方向相邻、可靠且接近人工点的确认才恢复；Alt 接管等待松键，人工位置不被候选覆盖。Template/Search 按钮运行时可点，进入区域编辑先暂停并结束人工点选。Space 在 Tracking 页按 buffer 是否存在分派为追踪/播放，不能由该页按钮、复选框或下拉框抢占，也不能影响独立对话框。
+
+Tracking ID 可空白，refresh_choices 不预分配；启动对话框接受空白，在确认 Start 后分配未用 ID，Cancel 不修改面板身份。search_offset 表示最新模板取样时 Search 中心减 Template 中心的原图像素偏移，人工修正和恢复不得清零。template_area_box 用于联动参考框的绘制与命中，不替代真实匹配框；Search 拖动复制引擎的可变位置/权重状态，避免修改在途请求，取消恢复原状态，且不生成标注。低分暂停时普通左键可人工指定；引导恢复须保留已切到但未标记的当前帧。
 
 Selected ID 连续段缓存以 Session、navigation_revision、活动 ID、帧界限为键，跳转按钮复用段范围，不得每次重建全部帧集合。逐行 Video/video_path/video_name 不属于标注契约；载入、表格投影及输出均排除，项目级视频关联 metadata 保留。旧 SQLite 工作表的重复列在保存事务内移除并重建行摘要，不能把结构整理记录为逐行人工修改。
 

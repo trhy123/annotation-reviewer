@@ -139,6 +139,7 @@ class DataIdsMixin:
                 table.setHorizontalHeaderLabels(columns)
                 configure_table_headers(table)
                 self.update_filter_table_header(table,baseline_counts[bucket],0)
+            self.sync_ids_row_header_widths()
             if hasattr(self, "ids_other_group"):
                 self.ids_other_group.setVisible(False)
             self._table_updating = False
@@ -194,6 +195,7 @@ class DataIdsMixin:
             self.update_filter_table_header(table,baseline_counts[bucket],self._ids_summary_bucket_counts[bucket])
         if hasattr(self, "ids_other_group"):
             self.ids_other_group.setVisible(bool(bucket_rows["other"]))
+        self.sync_ids_row_header_widths()
         self._table_updating = False
         self._ids_table_refresh_key = key
         self._ids_table_data_key = data_key

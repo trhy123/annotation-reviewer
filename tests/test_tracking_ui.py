@@ -224,6 +224,10 @@ class TrackingWorkerTests(unittest.TestCase):
             finally:
                 worker.close()
                 worker.thread.join(timeout=5)
+                from media.video_timeline import get_video_timeline
+                timeline = get_video_timeline(path)
+                if timeline is not None:
+                    timeline.future.result(timeout=5)
 
 
 if __name__ == "__main__":

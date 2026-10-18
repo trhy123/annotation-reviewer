@@ -118,12 +118,30 @@ class PipelineUiTests(unittest.TestCase):
         self.window.undo()
         self.assertAlmostEqual(self.window.session.frame_rows(5).iloc[0].y,60)
 
+    def test_draw_control_tolerance_does_not_simplify_frame_positions(self):
+        self.populate()
+        tp=self.window.trajectory_panel
+        tp.curve_start.setValue(1);tp.curve_end.setValue(9)
+        tp.tool.setCurrentText('Draw');self.ctrl.start_curve()
+        preview=self.ctrl.curve_preview
+        tp.draw_tolerance.setValue(100)
+        stroke=np.column_stack((np.linspace(35,75,101),60+6*np.sin(np.linspace(0,3*np.pi,101))))
+        with patch.object(self.ctrl.curve_worker,'submit') as submit:
+            self.ctrl.draw_curve(stroke)
+        request=submit.call_args.args[0]
+        from tracking.trajectory_edit import redraw_positions
+        expected=redraw_positions(**request['settings'])
+        self.ctrl.accept_curve(dict(request,xy=expected,fit_serial=self.ctrl.curve_worker.serial))
+        np.testing.assert_allclose(list(preview.positions().values()),expected)
+        self.assertGreater(np.ptp(expected[:,1]),5)
+
     def test_redistribute_live_preview_uses_original_baseline(self):
         for f in range(1,10):self.ctrl.buffer.put(f,dict(x=30+f*f,y=60,w=9,h=9),'manual_box')
         tp=self.window.trajectory_panel
         tp.curve_start.setValue(1);tp.curve_end.setValue(9)
         tp.tool.setCurrentText('Redistribute');tp.influence.setValue(100)
-        self.window.preview_trajectory_parameters()
+        self.window.active_track_id=1;self.window.id_edit.setText('1')
+        tp.edit_curve.click()
         self.pump(lambda:self.ctrl.curve_preview is not None and not self.ctrl.curve_busy)
         preview=self.ctrl.curve_preview
         np.testing.assert_allclose(np.diff(np.array(list(preview.positions().values()))[:,0]),10)

@@ -131,6 +131,50 @@ class CurveGeometryTests(unittest.TestCase):
         curve.remove_anchor(8);curve.undo()
         self.assertEqual(curve.positions(),before)
 
+    def test_remove_control_connects_neighbours_with_a_straight_segment(self):
+        original={f:dict(frame=f,x=10.*f,y=40.,w=9,h=9) for f in range(1,10)}
+        curve=CurvePreview(original,1,9)
+        curve.add_anchor(5);curve.move(5,'point',(50,100))
+        curve.remove_anchor(5)
+        np.testing.assert_allclose([p[1] for p in curve.positions().values()],40.)
+        curve.undo()
+        self.assertEqual(curve.positions()[5],(50.,100.))
+
+    def test_remove_control_smooths_bridge_without_using_removed_position(self):
+        original={f:dict(frame=f,x=10.*f,y=40.+f*f,w=9,h=9) for f in range(1,10)}
+        results=[]
+        for removed in ((50,160),(10,-200)):
+            curve=CurvePreview(original,1,9)
+            curve._rebuild_anchors(1000)
+            for frame in (3,5,7): curve.add_anchor(frame)
+            curve.move(5,'point',removed)
+            before=curve.positions()
+            a,b=curve.anchors[3],curve.anchors[7]
+            left,right=a['point']-a['incoming'],b['outgoing']-b['point']
+            curve.remove_anchor(5)
+            a,b=curve.anchors[3],curve.anchors[7]
+            for old,new in ((left,a['outgoing']-a['point']),(right,b['point']-b['incoming'])):
+                self.assertAlmostEqual(float(old[0]*new[1]-old[1]*new[0]),0,places=7)
+                self.assertGreater(float(old@new),0)
+            positions=curve.positions()
+            for frame in (1,2,8,9): self.assertEqual(positions[frame],before[frame])
+            chord=(a['point']+b['point'])/2
+            self.assertGreater(np.linalg.norm(np.array(positions[5])-chord),.1)
+            results.append(positions)
+            self.assertTrue(curve.undo())
+            self.assertEqual(curve.positions(),before)
+        self.assertEqual(results[0],results[1])
+
+    def test_remove_only_interior_control_retains_endpoint_directions(self):
+        original={f:dict(frame=f,x=10.*f,y=40.+f*f,w=9,h=9) for f in range(1,10)}
+        curve=CurvePreview(original,1,9)
+        curve._rebuild_anchors(1000);curve.add_anchor(5)
+        curve.move(5,'point',(10,250));curve.remove_anchor(5)
+        chord=(np.array(curve.positions()[1])+curve.positions()[9])/2
+        self.assertGreater(np.linalg.norm(np.array(curve.positions()[5])-chord),1)
+        self.assertEqual(curve.positions()[1],(10.,41.))
+        self.assertEqual(curve.positions()[9],(90.,121.))
+
 
 class TrajectoryGuiTests(unittest.TestCase):
     setUpClass=classmethod(lambda cls:setattr(cls,'app',QApplication.instance() or QApplication([])))
@@ -220,12 +264,109 @@ class TrajectoryGuiTests(unittest.TestCase):
         self.assertFalse(self.panel.pick_trail.isChecked())
         self.assertIsNone(interaction.hover_point)
 
-    def test_whole_id_shortcut_sets_both_endpoints(self):
+    def test_whole_id_toggle_preserves_partial_endpoints(self):
         self.populate()
         self.window.active_track_id = 1
-        self.window.trajectory_whole_id()
+        self.window.id_edit.setText('1')
         tp = self.window.trajectory_panel
-        self.assertEqual((tp.curve_start.value(), tp.curve_end.value()), (1, 9))
+        tp.curve_start.setValue(3);tp.curve_end.setValue(7)
+        tp.whole_curve.click()
+        self.assertEqual(self.window.trajectory_range(),(1,9))
+        self.assertTrue(tp.whole_curve.isChecked())
+        tp.whole_curve.click()
+        self.assertEqual((tp.curve_start.value(),tp.curve_end.value()),(3,7))
+        self.assertIsNone(self.ctrl.curve_preview)
+
+    def test_tracking_controls_do_not_merge_the_whole_buffer_for_trajectory_scope(self):
+        self.populate();w=self.window
+        w.active_track_id=1;w.id_edit.setText('1');w.all_frames_check.setChecked(True)
+        with patch.object(self.ctrl.buffer,'merged_rows',side_effect=AssertionError('full pending trajectory copied')):
+            w.update_tracking_controls()
+            self.assertEqual(w.trajectory_range(),(1,9))
+
+    def test_preview_is_explicit_and_button_state_follows_discard_and_apply(self):
+        self.populate()
+        w=self.window;tp=w.trajectory_panel
+        w.active_track_id=1;w.id_edit.setText('1')
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(tp)
+        tp.tool.setCurrentText('Smooth')
+        tp.curve_start.setValue(1);tp.curve_end.setValue(9)
+        self.assertFalse(w._trajectory_smooth_timer.isActive())
+        self.assertIsNone(self.ctrl.curve_preview)
+        tp.tool.setCurrentText('Edit')
+        tp.edit_curve.click()
+        self.assertIsNotNone(self.ctrl.curve_preview)
+        self.assertEqual(tp.edit_curve.text(),'Discard')
+        self.assertTrue(tp.edit_curve.isChecked())
+        self.assertTrue(tp.apply_curve.isChecked())
+        self.ctrl.curve_preview.move(5 if 5 in self.ctrl.curve_preview.anchors else 1,'point',(55,80))
+        tp.apply_curve.click()
+        self.assertIsNone(self.ctrl.curve_preview)
+        self.assertFalse(tp.apply_curve.isEnabled())
+        self.assertFalse(tp.apply_curve.isChecked())
+        self.assertEqual(tp.edit_curve.text(),'Preview')
+        tp.curve_end.setValue(8)
+        self.assertFalse(w._trajectory_smooth_timer.isActive())
+        tp.edit_curve.click();tp.edit_curve.click()
+        self.assertIsNone(self.ctrl.curve_preview)
+
+    def test_empty_public_id_disables_and_exits_preview(self):
+        self.populate();w=self.window;tp=w.trajectory_panel
+        w.active_track_id=1;w.id_edit.setText('1')
+        tp.curve_start.setValue(1);tp.curve_end.setValue(9)
+        tp.edit_curve.click()
+        self.assertIsNotNone(self.ctrl.curve_preview)
+        w.id_edit.clear()
+        self.assertIsNone(self.ctrl.curve_preview)
+        self.assertFalse(tp.edit_curve.isEnabled())
+        self.assertFalse(tp.edit_curve.isChecked())
+
+    def test_clearing_selection_exits_preview_even_when_field_signals_are_blocked(self):
+        self.populate();w=self.window
+        w.active_track_id=1;w.id_edit.setText('1')
+        w.trajectory_panel.curve_start.setValue(1);w.trajectory_panel.curve_end.setValue(9)
+        w.trajectory_panel.edit_curve.click()
+        with patch.object(w,'show_frame'):
+            w.clear_selection()
+        self.assertIsNone(self.ctrl.curve_preview)
+        self.assertFalse(w.trajectory_panel.edit_curve.isEnabled())
+
+    def test_preview_double_click_seeks_and_keeps_editing_state(self):
+        self.populate();w=self.window;tp=w.trajectory_panel
+        w.active_track_id=1;w.id_edit.setText('1')
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget);w.edit_tabs.setCurrentWidget(tp)
+        tp.curve_start.setValue(1);tp.curve_end.setValue(9);tp.edit_curve.click()
+        curve=self.ctrl.curve_preview
+        w.frame_cache[5]=scene(pattern())
+        self.mouse(QEvent.Type.MouseButtonDblClick,55,60)
+        self.assertEqual(w.current_frame,5)
+        self.assertIs(self.ctrl.curve_preview,curve)
+        self.assertTrue(tp.edit_curve.isChecked())
+        self.assertTrue(tp.apply_curve.isEnabled())
+
+    def test_preview_hover_and_double_click_ignore_display_picking_settings(self):
+        curve=self.setup_curve();w=self.window
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(w.trajectory_panel)
+        w.pick_trail_check.setChecked(False);w.pick_progress_check.setChecked(False)
+        self.mouse(QEvent.Type.MouseMove,55,60)
+        self.assertEqual(w.tracking_input.preview_hover,5)
+        self.assertEqual(w._preview_trajectory_marker.frame,5)
+        self.assertEqual(w._preview_trajectory_marker.color.getRgb()[:3],(255,130,40))
+        with patch.object(w,'seek_frame') as seek:
+            self.assertTrue(self.mouse(QEvent.Type.MouseButtonDblClick,55,60))
+            seek.assert_called_once_with(5)
+        w.slider.frameHovered.emit(7)
+        self.assertEqual(w.tracking_input.preview_hover,7)
+        self.assertIsNone(w.tracking_input.hover_point)
+        self.assertEqual(w._preview_trajectory_marker.frame,7)
+        w.slider.hoverLeft.emit()
+        self.assertIsNone(w.tracking_input.preview_hover)
+        w.trajectory_panel.tool.setCurrentText('Draw')
+        with patch.object(w,'seek_frame') as seek:
+            self.assertTrue(self.mouse(QEvent.Type.MouseButtonDblClick,55,60))
+            seek.assert_not_called()
 
     def test_default_picking_yields_to_existing_canvas_edit_tools(self):
         self.populate();self.window.current_frame=9;self.window.trail_before_check.setChecked(True)
@@ -326,6 +467,7 @@ class TrajectoryGuiTests(unittest.TestCase):
         self.window.session.base_df=pd.DataFrame([dict(frame=f,track_id=2,x=80+f,y=90,w=9,h=11,**{'class':'hornet'}) for f in range(1,10)])
         self.window.session.rebuild()
         self.window.active_track_id=2;self.window.selected_track_ids={2}
+        self.window.id_edit.setText('2')
         self.panel.curve_start.setValue(1);self.panel.curve_end.setValue(9)
         self.window.start_trajectory_edit()
         self.assertEqual(self.ctrl.buffer.track_id,2)

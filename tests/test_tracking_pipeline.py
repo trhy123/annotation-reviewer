@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -8,10 +9,35 @@ import pandas as pd
 from tracking.tracking_models import TrackingBuffer, FrameIntervals
 from tracking.trajectory_edit import redistribute_positions, redraw_positions, CurvePreview
 from rendering.trail_shader import PendingTrailGeometry
-from rendering.trail_overlay_store import TrailOverlayStore, TrailModeSpec, TrailRenderConfig, TrailEntityStyle
+from rendering.trail_overlay_store import TrailOverlayStore, TrailModeSpec, TrailRenderConfig, TrailEntityStyle, patch_entity_positions, _catmull_rom
 
 
 class PipelineGeometryTests(unittest.TestCase):
+    def test_local_center_patch_matches_a_full_compile_and_preserves_old_snapshot(self):
+        df=pd.DataFrame([dict(frame=f,track_id=1,x=f*.1,y=np.sin(f*.1)) for f in range(1,1001) if not 600<=f<620])
+        store=TrailOverlayStore()
+        snapshot=store.compile_sources(df,{},revision=1)
+        original=snapshot.automatic[1]
+        updates={1:(1.,4.),333:(30.,8.),334:(32.,9.),599:(59.,6.),620:(62.,5.),1000:(100.,3.)}
+        old=original.smooth_segments.copy()
+        with patch('rendering.trail_overlay_store._catmull_rom',wraps=_catmull_rom) as smooth:
+            actual=patch_entity_positions(original,updates)
+        self.assertLessEqual(max(len(call.args[0]) for call in smooth.call_args_list),9)
+        for frame,point in updates.items():df.loc[df.frame.eq(frame),['x','y']]=point
+        expected=store.compile_sources(df,{},revision=1).automatic[1]
+        np.testing.assert_allclose(actual.smooth_segments,expected.smooth_segments,atol=2e-5)
+        np.testing.assert_array_equal(actual.raw_segments,expected.raw_segments)
+        np.testing.assert_array_equal(original.smooth_segments,old)
+        self.assertIs(actual.smooth_segment_frames,original.smooth_segment_frames)
+        self.assertIsNone(patch_entity_positions(original,{610:(0.,0.)}))
+        self.assertIsNone(patch_entity_positions(original,{333:None}))
+        spec=TrailModeSpec(enabled=True,automatic_ids=(1,),automatic_styles={1:TrailEntityStyle((255,0,0),(0,0,255))})
+        store.install_snapshot(snapshot)
+        before=store.build_geometry(400,TrailRenderConfig(before=spec,shader=True)).shader_batches[0]
+        store.install_snapshot(replace(snapshot,automatic={1:actual}))
+        after=store.build_geometry(400,TrailRenderConfig(before=spec,shader=True)).shader_batches[0]
+        self.assertNotEqual(before.key,after.key)
+
     def buffer(self):
         return TrackingBuffer(SimpleNamespace(track_rows=lambda _id: pd.DataFrame()), 1, 'bee', 'Auto')
 
@@ -122,13 +148,13 @@ class RedistributeTests(unittest.TestCase):
     def test_draw_direction_mouse_speed_and_local_undo(self):
         xy=np.column_stack((np.arange(9)*10,np.zeros(9)))
         stroke=np.array([[0,0],[40,60],[80,0]])
-        values=redraw_positions(np.arange(1,10),xy,stroke,tolerance=0)
-        reverse=redraw_positions(np.arange(1,10),xy,stroke[::-1],tolerance=0)
+        values=redraw_positions(np.arange(1,10),xy,stroke)
+        reverse=redraw_positions(np.arange(1,10),xy,stroke[::-1])
         np.testing.assert_array_equal(values,reverse)
         np.testing.assert_allclose(values[4],[40,60])
         np.testing.assert_array_equal(values[[0,-1]],xy[[0,-1]])
         dense=np.vstack([np.linspace(stroke[0],stroke[1],100),stroke[2]])
-        np.testing.assert_allclose(redraw_positions(np.arange(1,10),xy,dense,tolerance=0),values,atol=1e-8)
+        np.testing.assert_allclose(redraw_positions(np.arange(1,10),xy,dense),values,atol=1e-8)
         preview=CurvePreview({i+1:dict(x=p[0],y=p[1],w=9,h=9) for i,p in enumerate(xy)},1,9)
         preview.set_positions(values)
         preview.undo()
@@ -138,6 +164,15 @@ class RedistributeTests(unittest.TestCase):
 
     def test_power_limited_is_not_a_preset(self):
         with self.assertRaises(ValueError):redistribute_positions(self.frames,self.xy,'Power-limited')
+
+    def test_draw_preserves_small_bends_in_recorded_stroke(self):
+        x=np.linspace(0,100,501)
+        stroke=np.column_stack((x,.6*np.sin(x/3)))
+        xy=np.column_stack((np.linspace(0,100,101),np.zeros(101)))
+        distance=np.r_[0.,np.cumsum(np.linalg.norm(np.diff(stroke,axis=0),axis=1))]
+        expected=np.column_stack([np.interp(np.linspace(0,distance[-1],101),distance,stroke[:,i]) for i in (0,1)])
+        value=redraw_positions(np.arange(1,102),xy,stroke,lock_endpoints=False)
+        np.testing.assert_allclose(value,expected,atol=1e-9)
 
 
 if __name__=='__main__':unittest.main()

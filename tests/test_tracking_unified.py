@@ -109,7 +109,7 @@ class UnifiedGuiTests(unittest.TestCase):
         self.assertEqual(spy.count(),0)
         self.assertFalse(self.ctrl.buffer.rows)
 
-    def test_alt_takeover_then_normal_click_share_manual_flow_and_prior_size(self):
+    def test_alt_takeover_then_normal_click_share_manual_flow_and_template_size(self):
         self.ctrl.buffer.put(1,dict(x=40,y=50,w=13,h=17),'template_track')
         self.window.current_frame=2
         self.ctrl.running=self.ctrl.busy=True
@@ -117,10 +117,10 @@ class UnifiedGuiTests(unittest.TestCase):
         self.assertFalse(self.ctrl.running)
         self.assertTrue(self.ctrl.manual_active)
         self.assertEqual(self.panel.auto_start.text(),'Resume')
-        self.assertEqual((self.panel.manual_width.value(),self.panel.manual_height.value()),(13,17))
+        self.assertEqual((self.panel.manual_width.value(),self.panel.manual_height.value()),(32,24))
         self.window.current_frame=3
         self.mouse(QEvent.Type.MouseButtonPress,55,65)
-        self.assertEqual((self.ctrl.buffer.rows[3]['w'],self.ctrl.buffer.rows[3]['h']),(13,17))
+        self.assertEqual((self.ctrl.buffer.rows[3]['w'],self.ctrl.buffer.rows[3]['h']),(32,24))
         self.assertEqual(len(self.ctrl.engine.templates),1)
         self.assertEqual(self.ctrl.engine.predictor.frame,3)
         np.testing.assert_allclose(self.ctrl.fixed_search_center,(55.,65.))

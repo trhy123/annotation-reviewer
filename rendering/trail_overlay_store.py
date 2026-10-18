@@ -172,6 +172,7 @@ class TrailEntity:
     smooth_segments: np.ndarray
     smooth_segment_frames: np.ndarray
     smooth_group_ids: np.ndarray
+    geometry_token: object = field(default_factory=object, repr=False, compare=False)
 
     @property
     def cache_bytes(self) -> int:
@@ -191,6 +192,55 @@ class TrailSnapshot:
     automatic: Mapping[int, TrailEntity]
     manual: Mapping[str, TrailEntity]
     cache_bytes: int = 0
+
+
+def patch_entity_positions(entity: TrailEntity, updates: Mapping[int, tuple[float, float] | None]) -> TrailEntity | None:
+    """Replace existing centers and resample only their Catmull-Rom neighbours.
+
+    None requests a rebuild of this entity when point membership has changed.
+    Coordinate arrays are copied so an in-flight renderer keeps a stable snapshot.
+    """
+    raw = entity.raw_segments.copy()
+    times = entity.raw_segment_frames
+    touched = set()
+    if any(point is None for point in updates.values()):
+        return None
+    frames = np.asarray(list(updates),dtype=np.float32)
+    points = np.asarray(list(updates.values()),dtype=np.float32).reshape(-1,2)
+    found = np.zeros(len(frames),bool)
+    for column,offset in ((0,0),(1,2)):
+        indexes = np.searchsorted(times[:,column],frames)
+        candidates = np.flatnonzero(indexes < len(times))
+        candidates = candidates[times[indexes[candidates],column] == frames[candidates]]
+        found[candidates] = True
+        changed = candidates[np.any(raw[indexes[candidates],offset:offset+2] != points[candidates],axis=1)]
+        raw[indexes[changed],offset:offset+2] = points[changed]
+        touched.update(indexes[changed].tolist())
+    if not found.all():
+        return None
+    if not touched:
+        return entity
+    affected = set(touched)
+    for index in touched:
+        for neighbour in (index-1,index+1):
+            if 0 <= neighbour < len(raw) and entity.raw_group_ids[neighbour] == entity.raw_group_ids[index]:
+                affected.add(neighbour)
+    smooth = entity.smooth_segments.copy()
+    indexes = sorted(affected)
+    cuts = np.flatnonzero((np.diff(indexes) != 1) | (np.diff(entity.raw_group_ids[indexes]) != 0))+1
+    for part in np.split(indexes,cuts):
+        first,last = int(part[0]),int(part[-1])
+        lo = first-1 if first and entity.raw_group_ids[first-1] == entity.raw_group_ids[first] else first
+        hi = last+1 if last+1 < len(raw) and entity.raw_group_ids[last+1] == entity.raw_group_ids[last] else last
+        points = np.vstack((np.column_stack((times[lo:hi+1,0],raw[lo:hi+1,:2])),
+                            np.r_[times[hi,1],raw[hi,2:]]))
+        samples = _catmull_rom(points)
+        start,end = float(times[first,0]),float(times[last,1])
+        a,b = np.searchsorted(samples[:,0],(start,end))
+        samples = samples[a:b+1]
+        a,b = np.searchsorted(entity.smooth_segment_frames[:,0],(start,end))
+        smooth[a:b] = np.column_stack((samples[:-1,1:],samples[1:,1:]))
+    return replace(entity,raw_segments=raw,smooth_segments=smooth,geometry_token=object())
 
 
 @dataclass(frozen=True, slots=True)
@@ -608,7 +658,7 @@ class TrailOverlayStore:
                     segments,frames = segments[mask],frames[mask]
                 if len(segments):
                     vertices = np.ascontiguousarray(np.column_stack((segments,frames)),np.float32)
-                    batches.append(TrailShaderBatch((key,entity.key,mode),vertices,spec,color,entity.first_frame,entity.last_frame,mode))
+                    batches.append(TrailShaderBatch((key,entity.key,entity.geometry_token,mode),vertices,spec,color,entity.first_frame,entity.last_frame,mode))
         geometry = TrailGeometry(shader_batches=tuple(batches),cache_bytes=sum(b.vertices.nbytes for b in batches))
         self.geometry_cache.put(key,geometry)
         return geometry

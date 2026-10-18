@@ -177,16 +177,19 @@ class TrackingRevisionTests(unittest.TestCase):
         self.ctrl.arm_keyframe()
         self.ctrl.armed = False
         self.ctrl.template_box = dict(x=70., y=60., w=20., h=20.)
-        self.ctrl.fixed_search_center = (70., 60.)
-        self.ctrl.set_search_box(dict(x=80., y=65., w=50., h=40.))
+        self.ctrl.search_offset = (15., -3.)
+        self.ctrl.fixed_search_center = (85., 57.)
+        self.ctrl.set_search_box(dict(x=95., y=77., w=50., h=40.))
+        self.assertEqual(self.ctrl.search_offset, (15., -3.))
+        self.assertEqual((self.ctrl.template_area_box()['x'], self.ctrl.template_area_box()['y']), (80., 80.))
         settings = self.ctrl.settings()
         self.assertEqual((settings.search_width, settings.search_height), (50, 40))
         image = np.random.default_rng(3).integers(0, 255, (140, 180, 3), dtype=np.uint8)
         engine = TrackingEngine(image, 1, self.ctrl.template_box, settings)
-        self.assertEqual(engine.search_center(2), (80., 65.))
+        self.assertEqual(engine.search_center(2), (95., 77.))
         self.panel.search_mode.setCurrentText("Fixed")
         engine.settings = self.ctrl.settings()
-        self.assertEqual(engine.search_center(20), (80., 65.))
+        self.assertEqual(engine.search_center(20), (95., 77.))
 
     def test_wh_geometry_keeps_center_at_edges(self):
         box = drag_box(dict(x=5., y=5., w=6., h=6.), "br", (8, 8), (30, 30), "WH", 180, 140)

@@ -279,13 +279,43 @@ class BoutlistDialogTests(BoutlistFixture, unittest.TestCase):
     def test_double_click_in_edit_does_not_accept(self):
         dialog = self.dialog()
         accepted = []
-        dialog.accepted.connect(lambda: accepted.append(True))
+        dialog.openRequested.connect(lambda: accepted.append(True))
         dialog.edit_button.setChecked(True)
         dialog.cell_double_clicked(0, 1)
         self.assertEqual(accepted, [])
         dialog.edit_button.setChecked(False)
         dialog.cell_double_clicked(0, 1)
         self.assertEqual(accepted, [True])
+
+    def test_open_keeps_window_visible(self):
+        dialog=self.dialog();dialog.show()
+        opened=[]
+        dialog.openRequested.connect(lambda:opened.append(dialog.selected_index))
+        dialog.accept_row(0)
+        self.assertEqual(opened,[0])
+        self.assertTrue(dialog.isVisible())
+
+    def test_closed_window_keeps_checking_external_changes(self):
+        dialog=self.dialog();dialog.show();dialog.reject()
+        self.assertFalse(dialog.isVisible())
+        self.path.write_bytes(self.path.read_bytes().replace(b'other.csv',b'external.sqlite'))
+        QTest.qWait(1150)
+        self.assertEqual(self.editor.value(1,'detection_csv'),'external.sqlite')
+        dialog.show()
+        self.assertEqual(dialog.table.item(1,2).foreground().color().getRgb()[:3],(165,70,45))
+
+    def test_reload_marks_internal_and_external_cells_and_keeps_internal_baseline(self):
+        dialog=self.dialog();dialog.show()
+        self.editor.commit(0,'Custom','manual')
+        self.path.write_bytes(self.path.read_bytes().replace(b'old.csv',b'main.sqlite'))
+        dialog.refresh(trusted=True)
+        accent=QApplication.palette().color(getattr(QPalette.ColorRole,'Accent',QPalette.ColorRole.Highlight))
+        self.assertEqual(dialog.table.item(0,2).foreground().color(),accent)
+        self.path.write_bytes(self.path.read_bytes().replace(b'other.csv',b'external.sqlite'))
+        dialog.check_external_changes()
+        self.assertEqual(dialog.table.item(1,2).foreground().color().getRgb()[:3],(165,70,45))
+        self.assertEqual(dialog.table.item(0,2).foreground().color(),accent)
+        self.assertEqual(dialog.table.item(0,1).foreground().color(),accent)
 
     def test_focus_change_commits_and_editor_shortcut_is_local(self):
         parent = QWidget()

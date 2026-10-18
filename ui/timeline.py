@@ -217,6 +217,7 @@ class TimelineMixin:
             buffer.last_frame = max(frames, default=None)
         controller.blocked_frame = blocked
         controller.failure = failure
+        controller.manual_recovery_frame = None
         self.cancel_exact_paused_request(clear_visible=False)
         self.exact_paused_decoder.reset()
         self.stop_decode_worker()

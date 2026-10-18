@@ -545,7 +545,7 @@ class InputMixin:
             self.select_all_current_frame()
             return
         if key == Qt.Key.Key_Space:
-            if ctrl.buffer is not None or self.command_mode_tabs.currentWidget() is ctrl.panel:
+            if ctrl.buffer is not None and self.command_mode_tabs.currentWidget() is ctrl.panel:
                 ctrl.start_auto(from_keyboard=True)
             else:
                 self.toggle_play()

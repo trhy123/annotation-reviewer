@@ -1,6 +1,6 @@
 """Modeless Boutlist selection and text editing."""
 from ui.file_picker import get_open_file_name
-from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, Qt, Signal
+from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDialogButtonBox,
                               QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton,
@@ -137,6 +137,7 @@ class BoutlistDelegate(ClipNoEllipsisDelegate):
 
 
 class BoutSelectDialog(QDialog):
+    openRequested = Signal()
     cellSaved = Signal(int, str, str)
 
     def __init__(self, boutlist, parent=None, *, editor=None):
@@ -151,6 +152,7 @@ class BoutSelectDialog(QDialog):
         self.setWindowModality(Qt.WindowModality.NonModal)
         self.resize(1100, 620)
         self.editor = editor
+        self.main_window = parent
         self.boutlist = boutlist.reset_index(drop=True)
         self.selected_index = None
         self._updating = False
@@ -203,7 +205,46 @@ class BoutSelectDialog(QDialog):
         row.addWidget(self.buttons)
         layout.addLayout(row)
         self.update_actions()
+        self._file_stamp = self.file_stamp()
+        self.refresh_timer = QTimer(self)
+        self.refresh_timer.setInterval(1000)
+        self.refresh_timer.timeout.connect(self.check_external_changes)
+        self.refresh_timer.start()
         QApplication.instance().installEventFilter(self)
+
+    def file_stamp(self):
+        if self.editor is None:
+            return None
+        try:
+            stat = self.editor.path.stat()
+            return stat.st_mtime_ns, stat.st_size
+        except OSError:
+            return None
+
+    def check_external_changes(self):
+        if self.editor is None or self.delegate.editor is not None:
+            return
+        stamp = self.file_stamp()
+        if stamp is not None and stamp != self._file_stamp:
+            try:
+                self.refresh()
+            except (OSError, ValueError):
+                return  # An external writer may still be replacing the file; retry next tick.
+
+    def center_open_bout(self):
+        window = self.main_window
+        if window is None or not hasattr(window, 'locate_current_boutlist_row'):
+            return
+        if getattr(window, 'selected_boutlist_path', None) != self.editor.path:
+            return
+        from core.boutlist_fields import canonical_columns
+        table = canonical_columns(self.boutlist, window._boutlist_field_mapping)
+        table.attrs['source_path'] = self.editor.path
+        row = window.locate_current_boutlist_row(table, allow_changed=True)
+        self.center_source_row(row)
+        if row is not None:
+            window.selected_boutlist_row_index = row
+            window.selected_boutlist_row_snapshot = table.iloc[row].to_dict()
 
     def source_row(self, row):
         item = self.table.item(int(row), 0)
@@ -229,6 +270,8 @@ class BoutSelectDialog(QDialog):
 
     def color_item(self, item, row, column):
         accent = QApplication.palette().color(getattr(QPalette.ColorRole, 'Accent', QPalette.ColorRole.Highlight))
+        if self.editor is not None and self.editor.origins.get((row,column)) == 'external':
+            accent = QColor(165,70,45)
         item.setData(Qt.ItemDataRole.ForegroundRole,
                      accent if self.editor is not None and self.editor.changed(row, column) else None)
 
@@ -250,6 +293,8 @@ class BoutSelectDialog(QDialog):
         self.boutlist = pd.DataFrame(self.editor.rows, columns=self.editor.columns)
         self.populate()
         self.update_actions()
+        self._file_stamp = self.file_stamp()
+        self.center_open_bout()
         return True
 
     def flush_editor(self):
@@ -343,6 +388,7 @@ class BoutSelectDialog(QDialog):
             QMessageBox.warning(self, 'Boutlist update failed', str(exc))
             return
         if change is not None:
+            self._file_stamp = self.file_stamp()
             self.boutlist.at[source_row, column] = change.after
             self._updating = True
             self.color_item(item, source_row, column)
@@ -365,6 +411,7 @@ class BoutSelectDialog(QDialog):
     def apply_cells(self, change, *, undo=False, scroll=False):
         if change is None:
             return
+        self._file_stamp = self.file_stamp()
         edits = getattr(change, 'edits', (change,))
         rows = {self.source_row(row): row for row in range(self.table.rowCount())}
         blocked = self.table.blockSignals(True)
@@ -412,7 +459,8 @@ class BoutSelectDialog(QDialog):
                 QMessageBox.warning(self, 'Boutlist changed', str(exc))
                 return
             self.selected_index = source_row
-            self.accept()
+            self.openRequested.emit()
+            self.center_open_bout()
 
     def done(self, result):
         if self.flush_editor():

@@ -64,22 +64,81 @@ class RefinementTests(unittest.TestCase):
             self.assertEqual(draw.call_count,2)
         finally:painter.end()
 
-    def test_near_successful_manual_retry_resumes_and_amends_same_step(self):
+    def test_plain_click_corrects_guided_low_score_or_missing_match_without_resuming(self):
+        for missing in (False, True):
+            self.ctrl.pause()
+            self.ctrl.manual_active=False
+            self.ctrl.last_display_time=0
+            self.window.current_frame=1
+            self.fail_auto()
+            if missing:self.ctrl.failure['match']=None
+            self.panel.guided.setChecked(True)
+            with patch.object(self.ctrl.worker,'submit') as submit,patch.object(self.ctrl,'start_auto') as resume:
+                self.mouse(QEvent.MouseButtonPress,70,60)
+                self.mouse(QEvent.MouseButtonRelease,70,60)
+            self.assertEqual((self.ctrl.buffer.rows[2]['x'],self.ctrl.buffer.rows[2]['y']),(70.,60.))
+            self.assertIn('recovery',submit.call_args.args[0])
+            self.assertTrue(self.ctrl.manual_active)
+            self.assertFalse(self.ctrl.running)
+            resume.assert_not_called()
+
+    def test_guided_recovery_waits_for_hold_and_processes_unmarked_next_frame(self):
+        self.fail_auto()
+        self.panel.guided.setChecked(True)
+        for frame in (2,3):
+            self.window.current_frame=frame
+            with patch.object(self.ctrl.worker,'submit') as submit:self.ctrl.quick_correct(70,60)
+            request=submit.call_args.args[0]
+            result=dict(request,engine=copy.deepcopy(self.ctrl.engine),box=dict(x=70,y=60,w=32,h=24),
+                match=Match(70,60,.95,.1,.85),stop=False,image=scene(pattern()))
+            with patch.object(self.ctrl,'display'):self.ctrl.accept(result)
+        self.assertFalse(self.ctrl.manual_active)
+        self.assertFalse(self.ctrl.running)
+        self.window.current_frame=4
+        with patch.object(self.ctrl.worker,'submit') as submit:self.mouse(QEvent.MouseButtonPress,70,60)
+        self.assertTrue(self.ctrl.running)
+        self.assertEqual(submit.call_args.args[0]['frame'],4)
+        self.mouse(QEvent.MouseButtonRelease,70,60)
+        self.assertFalse(self.ctrl.running)
+
+    def test_two_consecutive_manual_confirmations_resume_and_amend_each_step(self):
         self.fail_auto()
         self.panel.auto_next.setChecked(False)
-        with patch.object(self.ctrl.worker,'submit') as submit:self.ctrl.quick_correct(70,60)
-        request=submit.call_args.args[0]
-        self.assertEqual((request['action'],request['frame']),('match',2))
-        self.assertIn('recovery',request)
-        steps=len(self.ctrl.buffer.undo_steps)
-        engine=copy.deepcopy(self.ctrl.engine);engine.correct_position(71,61,2)
-        result=dict(request,engine=engine,box=dict(x=71,y=61,w=9,h=9),match=Match(71,61,.9,.1,.8),stop=False,image=scene(pattern()))
-        with patch.object(self.ctrl,'display'),patch.object(self.ctrl,'tick') as tick:self.ctrl.accept(result)
-        self.assertTrue(self.ctrl.running);self.assertFalse(self.ctrl.manual_active)
-        self.assertIsNone(self.ctrl.failure);tick.assert_called_once()
-        self.assertEqual(len(self.ctrl.buffer.undo_steps),steps)
-        self.assertEqual(self.ctrl.buffer.rows[2]['x'],71)
-        self.ctrl.buffer.undo();self.assertNotIn(2,self.ctrl.buffer.rows)
+        for frame in (2,3):
+            self.window.current_frame=frame
+            previous_frame=self.ctrl.engine.predictor.frame
+            with patch.object(self.ctrl.worker,'submit') as submit:self.ctrl.quick_correct(70,60)
+            request=submit.call_args.args[0]
+            self.assertEqual((request['action'],request['frame']),('match',frame))
+            self.assertEqual(request['engine'].predictor.frame,previous_frame)
+            steps=len(self.ctrl.buffer.undo_steps)
+            engine=copy.deepcopy(request['engine']);engine.correct_position(71,61,frame)
+            result=dict(request,engine=engine,box=dict(x=71,y=61,w=32,h=24),match=Match(71,61,.9,.1,.8),stop=False,image=scene(pattern()))
+            with patch.object(self.ctrl,'display'),patch.object(self.ctrl,'tick') as tick:self.ctrl.accept(result)
+            self.assertEqual(self.ctrl.running,frame==3)
+            self.assertEqual(tick.call_count,int(frame==3))
+            self.assertEqual(len(self.ctrl.buffer.undo_steps),steps)
+            self.assertEqual(self.ctrl.buffer.rows[frame]['x'],70)
+        self.assertFalse(self.ctrl.manual_active)
+        self.assertIsNone(self.ctrl.failure)
+        self.ctrl.buffer.undo();self.assertNotIn(3,self.ctrl.buffer.rows)
+
+    def test_recovery_requires_directional_consecutive_frames_and_waits_for_alt_release(self):
+        self.fail_auto()
+        self.panel.reverse.setChecked(True)
+        for frame in (8,8,6,5):
+            self.window.current_frame=frame
+            with patch.object(self.ctrl.worker,'submit') as submit:self.ctrl.alt_point(70,60)
+            request=submit.call_args.args[0]
+            engine=copy.deepcopy(request['engine']);engine.correct_position(70,60,frame)
+            result=dict(request,engine=engine,box=dict(x=70,y=60,w=32,h=24),
+                match=Match(70,60,.95,.1,.85),stop=False,image=scene(pattern()))
+            with patch.object(self.ctrl,'display'):self.ctrl.accept(result)
+            self.assertFalse(self.ctrl.running)
+            self.assertEqual(self.ctrl.alt_state['running'],frame==5)
+        with patch.object(self.ctrl,'start_auto') as start:self.ctrl.end_alt()
+        start.assert_called_once_with(from_keyboard=False)
+        self.assertIsNone(self.ctrl.alt_state)
 
     def test_failed_or_distant_retry_keeps_manual_point_and_allows_second_click(self):
         self.fail_auto()
@@ -109,6 +168,7 @@ class RefinementTests(unittest.TestCase):
 
     def test_auto_next_displays_next_frame_before_occupied_point_pause(self):
         self.fail_auto();self.panel.auto_next.setChecked(True)
+        self.ctrl.manual_recovery_frame=1
         self.ctrl.buffer.put(3,dict(x=75,y=60,w=9,h=9),'manual_point')
         with patch.object(self.ctrl.worker,'submit') as submit:self.ctrl.quick_correct(70,60)
         request=submit.call_args.args[0]
@@ -213,9 +273,10 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(self.window.slider.id_ranges,[(1,9)])
         self.window.command_mode_tabs.setCurrentWidget(self.window.edit_tab_widget)
         self.window.edit_tabs.setCurrentWidget(self.window.trajectory_panel)
+        self.window.id_edit.setText('1')
         self.panel.curve_start.setValue(8);self.panel.curve_end.setValue(2)
         self.window.update_slider_marks()
-        self.assertEqual(self.window.slider.extra_bands,[([(2,8)],(70,140,255),10)])
+        self.assertEqual(self.window.slider.extra_bands,[([(2,8)],(255,130,40),10)])
         self.window.edit_tabs.setCurrentIndex(0);self.window.update_slider_marks()
         self.assertEqual(self.window.slider.extra_bands,[])
 
@@ -239,6 +300,7 @@ class RefinementTests(unittest.TestCase):
 
     def activate_trajectory(self,mode):
         self.populate()
+        self.window.active_track_id=1;self.window.id_edit.setText('1')
         self.window.command_mode_tabs.setCurrentWidget(self.window.edit_tab_widget)
         self.window.edit_tabs.setCurrentWidget(self.window.trajectory_panel)
         self.panel.curve_start.setValue(9);self.panel.curve_end.setValue(1)
@@ -254,9 +316,12 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(tp.curve_from_current.text(),'A:')
         self.assertEqual(tp.curve_to_current.text(),'B:')
 
-    def test_smooth_parameters_start_preview_without_preview_button(self):
+    def test_smooth_parameters_update_only_after_explicit_preview(self):
         self.activate_trajectory('Smooth')
         tp=self.window.trajectory_panel;tp.corners.setChecked(False)
+        self.assertIsNone(self.ctrl.curve_preview)
+        self.assertFalse(self.window._trajectory_smooth_timer.isActive())
+        tp.edit_curve.click()
         self.pump(lambda:self.ctrl.curve_preview is not None and not self.ctrl.curve_busy and hasattr(self.ctrl,'curve_fit_revision'))
         self.assertEqual(self.ctrl.curve_preview.frames,list(range(1,10)))
         before=self.ctrl.curve_preview.revision
@@ -267,6 +332,7 @@ class RefinementTests(unittest.TestCase):
     def test_transform_live_changes_are_absolute_and_switch_to_smooth_is_safe(self):
         self.activate_trajectory('Transform');tp=self.window.trajectory_panel
         tp.translate_x.setValue(10)
+        tp.edit_curve.click()
         self.pump(lambda:self.ctrl.curve_preview is not None and not self.ctrl.curve_busy and hasattr(self.ctrl,'transform_revision'))
         self.assertAlmostEqual(self.ctrl.curve_preview.positions()[1][0],45)
         revision=self.ctrl.curve_preview.revision;tp.translate_x.setValue(20)

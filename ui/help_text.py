@@ -170,7 +170,7 @@ WINDOW_HELP = {
     'metric_grid_style_combo': 'Choose solid, dashed, dotted or dash-dot grid lines.',
     'metric_grid_size_spin': 'Grid cell spacing in centimeters. Requires a valid spatial scale.',
     'metric_grid_outline_spin': 'Outline width around metric grid lines.',
-    'pick_all_check': 'Include the full available picking range rather than limiting it to the before/after frame counts.',
+    'pick_all_check': 'Show hover feedback across the full available range instead of limiting it to the before/after frame counts. Clicks also require the hovered point to be on a visible connected trail.',
     'decoder_backend_combo': 'Choose the frame decoding backend. This is separate from the overlay renderer and model inference device.',
     'decoder_hwaccel_combo': 'Hardware video decode request. Auto lets the decoder choose an available device; this does not enable GPU template matching.',
     'decoder_codec_combo': 'Video decoder preference. Auto uses the input codec and available decoder.',
@@ -351,16 +351,16 @@ WINDOW_HELP = {
 }
 
 TRACKING_HELP = {
-    'track_id': 'Non-negative integer target ID. Confirm with Use ID or Enter. An existing ID requires confirmation before reuse.',
+    'track_id': 'Non-negative integer target ID. Leave blank to allocate an unused ID on Start or explicit confirmation. Canceling the setup leaves it blank. An existing ID requires confirmation before reuse.',
     'confirm_id': 'Confirm the typed target ID. Reusing an existing identity does not by itself authorize overwriting occupied frames.',
     'new_id': 'Allocate an available target ID for a new trajectory.',
     'class_name': 'Class label for newly added Tracking annotations.',
-    'box_mode': 'Fixed box uses Box W/H. Previous box reuses the preceding annotation dimensions in the tracking direction.',
-    'manual_width': 'Seed box width in source-image pixels. Assist may refine a nearby box containing the specified point.',
-    'manual_height': 'Seed box height in source-image pixels. This is independent of template crop height.',
+    'box_mode': 'Manual tracking: Fixed box uses Box W/H; Previous box reuses the preceding annotation dimensions in the tracking direction. Manual corrections in Auto use the current template dimensions.',
+    'manual_width': 'Manual seed box width in source-image pixels. Auto and its manual corrections use the template area dimensions. Assist may refine the seed box.',
+    'manual_height': 'Manual seed box height in source-image pixels. Auto and its manual corrections use the template area dimensions.',
     'show_trail': 'Show the selected target trail using Display / Trail before settings, including pending points.',
-    'edit_template': 'Drag or resize the template rectangle on the video. XYWH editing is used; keep enough distinctive object texture and little background.',
-    'edit_search': 'Move or resize the search rectangle on the video. The template must fit inside it; larger searches cost more and admit more competing objects.',
+    'edit_template': 'Pause Auto and drag or resize the template rectangle on the video. Releasing the mouse samples this area on the current frame; pending points and other templates remain.',
+    'edit_search': 'Pause Auto and move or resize the search rectangle. The template reference follows with the offset recorded at the latest template capture. This does not rewrite annotation points or template pixels. The template must fit inside the search region; larger searches cost more.',
     'search_mode': 'Predict extrapolates recent motion; Follow centers on the previous match; Fixed holds a source-image region; Cursor uses the mouse position.',
     'threshold': 'Minimum best match Score in percent. Both Score and Margin must reach their thresholds to accept a normal match.',
     'margin': 'Minimum difference between the best and competing location scores, in percentage points. A high score alone may be ambiguous.',
@@ -375,20 +375,19 @@ TRACKING_HELP = {
     'motion_weight': 'Relative weight of proximity to the predicted motion center.',
     'rotation_search': 'Search additional rotated template variants within Rotate range. This increases matching work.',
     'scale_search': 'Search additional scaled template variants within Scale range. This increases matching work.',
-    'rotation_range': 'Maximum template rotation in either direction, in degrees, when rotation search is enabled.',
+    'rotation_range': 'Maximum template rotation in either direction, in degrees. Rotation search starts enabled at 90 degrees. The maximum is 180, covering all orientations. A wider range increases matching work.',
     'scale_range': 'Maximum template size change in either direction, in percent, when scale search is enabled.',
 }
 
 TRAJECTORY_HELP = {
     'tool': 'Edit controls curve shape; Draw replaces the path with a stroke; Smooth suppresses jitter; Redistribute changes progress along the path; Transform moves/scales/rotates the selected segment.',
-    'curve_start': 'Endpoint A, as an inclusive one-based picture number. May be later than B. Blank endpoints cannot start a range preview unless All frames is enabled.',
+    'curve_start': 'Endpoint A, as an inclusive one-based picture number. May be later than B. Blank endpoints require Whole or All frames before Preview.',
     'curve_end': 'Endpoint B, as an inclusive one-based picture number. May be earlier than A.',
     'edit_curve': 'Start a preview for the selected ID and range. Parameter changes update an active preview; Apply commits and Discard cancels.',
     'apply_curve': 'Commit the complete trajectory preview as one History operation. Before applying, Ctrl+Z undoes individual preview steps.',
-    'discard_curve': 'Discard all changes in the current trajectory preview.',
     'curve_mode': 'Bezier provides tangent handles; Polyline joins controls with straight segments. Frame order is preserved when assigning points.',
     'anchors': 'Select an editable trajectory control by its associated frame.',
-    'remove_anchor': 'Remove the selected editable interior control; protected endpoints are retained.',
+    'remove_anchor': 'Remove the selected interior control. Bezier reconnects its neighbours using the retained outer tangents, without using the removed control position. Polyline retains straight connections. Frame records and protected endpoints are retained.',
     'kind': 'Corner allows independent tangent handles. Smooth aligns the handles at the selected control.',
     'lock': 'Protect the selected anchor position while editing or fitting the trajectory.',
     'smooth_window': 'Local window length in frames for window-based smoothing. Larger windows suppress more detail.',
@@ -401,7 +400,7 @@ TRAJECTORY_HELP = {
     'transform_rotation': 'Rotation about the pivot in degrees. Positive values rotate counterclockwise on the image.',
     'reset_transform': 'Reset transform parameters to no displacement, 100% scale and zero rotation for the active preview.',
     'draw_endpoints': 'Retain the original segment endpoints when replacing its path with a mouse stroke.',
-    'draw_tolerance': 'Stroke simplification tolerance in source-image pixels. Larger values remove more small bends; frame count is retained.',
+    'draw_tolerance': 'Tolerance for selecting editable controls after drawing, in source-image pixels. Larger values produce fewer controls; the recorded stroke and resampled frame positions are not simplified.',
     'redistribute_preset': 'Uniform speed equalizes arc distance per frame. Constant acceleration changes tangential speed linearly. Ease ramps endpoint speeds. Curvature-aware slows progress near bends.',
 }
 
@@ -543,7 +542,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
         'boutlist.browse': 'While Edit is enabled, double-click a cell, then click Browse. Existing relative paths are resolved from the application folder first, then the Boutlist folder. An existing file is preselected; a directory is opened. Empty or missing paths start in the Boutlist folder. The selected file is saved immediately as an application-relative path on the same drive, or an absolute path across drives. Use Boutlist Undo to revert it. Canceling file selection leaves any text already committed unchanged.',
         'boutlist.browse_cell': 'Double-click the cell you want to edit, then click Browse to choose a file for that cell.',
         'boutlist.browse_title': 'Select file for {v0}',
-        'boutlist.open': 'Open the selected bout and close this window. Selecting the currently open bout keeps its files and unsaved edits loaded.',
+        'boutlist.open': 'Open the selected bout and bring the main window forward while keeping this window open. Selecting the currently open bout keeps its files and unsaved edits loaded.',
         'transport.frame_count': 'Total navigable frames: {v0}. Frame numbers follow decoded-picture order, starting at 1.',
         'timeline.frame_count_mismatch': 'The annotation file contains frame {v0}, but this video has {v1} decoded pictures. Navigation is limited to the video; annotation rows are retained.',
         'detection_controller.scroll': 'Unwrapped status text. Scroll horizontally for complete paths; select text '
@@ -610,7 +609,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                               'disables reading and writing this item. Save settings (All or Boutlist fields) activates and saves the mapping; '
                               'annotation database field names stay unchanged.',
  'data.display.pick_trail_check': 'Hover a trail position within the picking range to identify its ID/frame; '
-                                  'only visible connected trail points can be clicked to seek. Hidden points provide hover feedback only. Hold Ctrl to suspend trail hover and picking temporarily; '
+                                  'click the hovered point to seek only when it belongs to a visible connected trail. Points outside the hover range cannot be clicked. Nearby candidates prefer the frame closest in time to the current frame. Hidden points provide hover feedback only. Hold Ctrl to suspend trail hover and picking temporarily; '
                                   'picking stays suspended for 3 seconds after release, then resumes according to the original setting. Alt+click remains Tracking manual takeover.',
  'data.display.pick_progress_check': 'Hover the progress bar to mark the nearest trajectory point within the '
                                      'picking range without seeking. Trail visibility, length and trail frame-range limits do not restrict this feedback. Prefer the active ID when frame '
@@ -803,7 +802,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
  'operations.tracking.finish': 'Commit pending edits as one History entry. Canvas right-click or Enter does '
                                'the same.',
  'operations.tracking.auto_start': 'Without a template, start/pause manual adding. With a template, '
-                                   'run/pause Auto. Space performs the same action while tracking; in mouse-guided mode, keep the pointer over the video. '
+                                   'run/pause Auto. Space performs the same action on this page after entering a tracking session; before that it plays/pauses the video. In mouse-guided mode, keep the pointer over the video. '
                                    'Alt+click takes over manually; Resume continues from the correction. '
                                    'If paused with a candidate below the score/margin threshold, Resume confirms that candidate and continues. '
                                    'After entering manual adding, hold Ctrl+Alt to mark the pointer position continuously at the Speed limit; release either key to pause. Reverse controls the direction.',
@@ -819,8 +818,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
  'operations.tracking.reverse': 'Track toward frame 1. Changing direction pauses Auto and keeps pending '
                                 'points. Manual Auto next also follows this direction during a tracking '
                                 'session.',
- 'operations.tracking.guided': 'Hold left mouse button to guide the search. Release pauses. Alt+click takes '
-                               'over with manual marking.',
+ 'operations.tracking.guided': 'Hold left mouse button to guide the search; release pauses. After a low-score or missing-match stop, an ordinary left click specifies a manual correction. Alt+click takes over at any time. Space can start keyboard-guided tracking while the pointer is over the video.',
  'operations.tracking.score_value': 'Best match score, shown as a percentage. Both Score and Margin must '
                                     'reach their thresholds.',
  'operations.tracking.margin_value': "Best score minus the best competing location's score. Green means at "
@@ -831,7 +829,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
  'operations.tracking.tether': 'Percentage of the original keyframe blended back after Evolution. 100% '
                                'restores the original template each time.',
  'operations.tracking.delete_range': 'Delete pending or existing positions of this target in a frame range. '
-                                     'The non-modal range window leaves the timeline usable. Ctrl+Z restores '
+                                     'Opening the non-modal range window does not start tracking and leaves the timeline usable. Applying stages the deletion; Ctrl+Z restores '
                                      'the range before Finish.',
  'operations.tracking.template_list': 'Check templates to enable matching; unchecked templates cost no '
                                       'matching time. Select one or more to remove. Selecting previews the '
@@ -844,10 +842,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                       'compute time.',
  'operations.tracking.template_preview': 'Frame {v0}: {v1} x {v2} px. Ctrl+wheel zooms at the pointer; '
                                          'middle-drag pans; double-click resets the view.',
- 'operations.tracking.edit_curve': 'Start a preview, then edit handles or draw on the image. Smooth, '
-                                   'Redistribute and Transform preview parameter changes automatically. '
-                                   'Apply commits the preview as one History step; Ctrl+Z first undoes '
-                                   'individual preview edits.',
+ 'operations.tracking.edit_curve': 'Preview starts editing; the pressed Discard button cancels it. Parameters update only an active preview. Orange arrows show frame direction; hover to inspect or double-click to seek (except Draw). Apply commits one History step; Ctrl+Z first undoes preview edits.',
  'operations.tracking.edit': "Target offset in this template's original pixels. The recognized rotation and "
                              'scale transform the vector.',
  'operations.tracking.label': '{v0} >= {v1:g}%. Both Score and Margin must pass. Values describe the last '
@@ -855,7 +850,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
  'operations.tracking._tracking_delete_edit': 'Frame ranges, e.g. 100-140, 200. Both endpoints are included. '
                                               'The video timeline remains usable while this window is open.',
  'operations.trajectory.pick_trail': 'Hover ID trails to show a 10 px ID-colored ring, class / ID / '
-                                     'frame label and timeline marker. Only visible connected points can be clicked to seek; hidden points provide feedback only. Hold Ctrl to suspend trail hover and picking temporarily; '
+                                     'frame label and timeline marker. Clicks use the hovered point only when it belongs to a visible connected trail and is within the hover range. Nearby candidates prefer the closest frame in time. Hidden points provide feedback only. Hold Ctrl to suspend trail hover and picking temporarily; '
                                      'picking resumes 3 seconds after release according to the original setting. Alt+click remains '
                                      'Tracking manual takeover.',
  'operations.trajectory.pick_segment': 'Pressed Set: endpoint buttons store the current frame. Released Set: '
@@ -900,7 +895,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
  'operations.trajectory.endpoints': 'Keep retains estimated endpoint speed for Ease. Stop requests zero '
                                     'speed at both ends for Ease or Curvature-aware. Endpoint positions are '
                                     'always retained.',
- 'operations.trajectory.pick_segment_2': ' Right-click this button to use the whole ID.',
+ 'operations.trajectory.whole_curve': 'Use the entire selected ID trajectory. Press again to return to A/B. Changing the scope discards the active preview; press Preview to begin editing.',
  'operations.trajectory.button': 'Set mode: store the current frame. Go mode: seek to this endpoint. Either '
                                  'endpoint can be earlier. All frames overrides the interval.'}
 
@@ -959,7 +954,7 @@ TEXT.update({
     'filter.data_field': 'Actual data column: {column}. Conditions are evaluated on each record before ID aggregation.',
     'weights.mode': 'Fixed uses the entered proportions. Calibrated estimates one shared set when a template is added or Recalculate is pressed, then holds it fixed. Adaptive begins with the same calibration and slowly updates from reliable matches. Candidate generation and feature score formulas remain unchanged.',
     'weights.recalculate': 'Re-estimate shared weights at the current confirmed target position using existing feature scores. Set a template or correct this frame first if its position is unknown. This pauses Auto and preserves pending annotations.',
-    'weights.background': 'Draw a background/decoy region on the canvas. Keep the target outside it and choose a region at least as large as the template. Right-click this button to return to automatic surrounding-background evidence. Coordinates follow the original video through Camera/Expanded canvas transforms.',
+    'weights.background': 'For Calibrated or Adaptive weights, draw a background/decoy region without the target, at least as large as the template, while the current target position is verified. Calibration reads this region from the calibration frame; the stored region coordinates are reused by later recalibration or new templates, not sampled every tracking frame. This sets appearance weights, not the search area or template. Fixed mode keeps its manual weights. Right-click to restore automatic surrounding-background evidence.',
     'weights.fixed': 'Fixed input weights',
     'weights.waiting': 'Awaiting template calibration',
     'weights.calibrated': 'Shared weights calibrated',
@@ -1091,7 +1086,7 @@ TEXT.update({
 })
 
 TEXT.update({
-    'tracking.setup_hint': 'Choose the Track ID, class, box size and assist before starting a new tracking session. Finish commits pending annotations; Cancel discards them.',
+    'tracking.setup_hint': 'Choose the Track ID, class, box size and assist. Leave Track ID blank to allocate an unused ID on Start. Finish commits pending annotations; Cancel discards them.',
     'tracking.setup_cancel': 'Close this dialog without starting a tracking session.',
     'tracking.setup_start': 'Use these settings and enter tracking. Existing annotations are changed only by accepted tracking points and Finish.',
     'weights.need_session': 'Start a tracking session to recalibrate the retained templates.',

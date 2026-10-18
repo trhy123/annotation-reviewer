@@ -338,6 +338,7 @@ class OverlayMixin:
             self.overlay_data_store.install_manual_snapshot(snapshot)
             self.manual_overlay_snapshot_build_revision = -1
         elif layer == "trail":
+            snapshot = self.patch_continuous_trail_snapshot(snapshot)
             self.trail_overlay_store.install_snapshot(snapshot)
             self.trail_overlay_snapshot_build_revision = -1
         else:

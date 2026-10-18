@@ -82,7 +82,7 @@ def redistribute_positions(frames, xy, preset='Uniform speed', influence=1.,
     return result
 
 
-def redraw_positions(frames, xy, stroke, tolerance=1., lock_endpoints=True, locked=()):
+def redraw_positions(frames, xy, stroke, lock_endpoints=True, locked=()):
     """One stroke changes geometry; mouse speed never becomes measured speed."""
     xy, stroke = np.asarray(xy, float), np.asarray(stroke, float)
     if len(stroke) < 2 or len(xy) < 2:
@@ -94,7 +94,6 @@ def redraw_positions(frames, xy, stroke, tolerance=1., lock_endpoints=True, lock
         stroke = stroke[::-1].copy()
     if lock_endpoints:
         stroke = np.vstack([xy[0], stroke, xy[-1]])
-    stroke = stroke[simplify_indices(stroke, max(0., tolerance))]
     length = _arc(stroke)[-1]
     progress = _arc(xy)
     if progress[-1] < 1e-9:
@@ -135,9 +134,10 @@ def smooth_segments(points):
     return np.concatenate(output) if output else np.empty((0, 6))
 
 
-def nearest_frame(points, query, transform, current_frame, radius=12):
+def nearest_frame(points, query, transform, current_frame, radius=12, *, segments=None):
     """Hit a displayed spline in screen pixels; choose nearest time at crossings."""
-    segments = smooth_segments(points)
+    if segments is None:
+        segments = smooth_segments(points)
     if not len(segments):
         p = np.asarray(points, dtype=float).reshape(-1, 3)
         if not len(p):
@@ -446,7 +446,17 @@ class CurvePreview:
         first,last=frames[i-1],frames[i+1]
         self.anchors.pop(frame)
         self.edited.discard((first,frame));self.edited.discard((frame,last))
-        self._prepare_interval(first,last)
+        a,b=self.anchors[first],self.anchors[last]
+        delta=b['point']-a['point']
+        length=np.linalg.norm(delta)/3
+        # Use the retained outer tangents, never handles leading to the removed control.
+        left=a['point']-a['incoming']
+        right=b['outgoing']-b['point']
+        if np.linalg.norm(left)<1e-12: left=delta
+        if np.linalg.norm(right)<1e-12: right=delta
+        a['outgoing']=a['point']+left/max(np.linalg.norm(left),1e-12)*length
+        b['incoming']=b['point']-right/max(np.linalg.norm(right),1e-12)*length
+        self.edited.add((first,last))
         self.selected=first
         self.end_edit()
 

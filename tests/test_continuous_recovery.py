@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from concurrent.futures import Future
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -15,6 +16,7 @@ from core.session_recovery import SessionRecoveryStore
 from media.video_pts_index import VideoPtsIndex
 from media.video_timeline import begin_video_timeline
 from tracking.tracking_models import TrackingBuffer
+from rendering.trail_overlay_store import TrailOverlayStore
 from ui.window import MainWindow
 
 
@@ -156,6 +158,69 @@ class ContinuousRecoveryTests(unittest.TestCase):
         self.window._continuous_change_commands[0].params['box']['x'] = 999
         self.assertEqual(state['_continuous_steps'][0]['before']['rows'].x.tolist(), [10])
         self.assertEqual(state['_continuous_change_commands'][0].params['box']['x'], 55)
+
+    def test_pending_position_updates_both_trail_caches_and_undo_without_full_smoothing(self):
+        w=self.window
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=2,x=10+f*.1,y=20+np.sin(f),w=4,h=4,**{'class':'bee'})
+                                        for f in range(1,80)])
+        w.session.rebuild()
+        w.trail_before_check.setChecked(True);w.before_trail_simple_check.setChecked(False)
+        points=w.vector_trail_points_cache()
+        snapshot=TrailOverlayStore.compile_sources(w.session.working_df,{},revision=w._annotation_revision)
+        w.trail_overlay_store.install_snapshot(snapshot)
+        before=points['auto_segment_tables'][2]['x1'].copy()
+        with patch.object(w,'smoothed_trail_group_cache',side_effect=AssertionError('full trail smoothing')):
+            self.stage(frame=60,x=55)
+        expected=TrailOverlayStore.compile_sources(w.session.working_df,{},revision=w._annotation_revision).automatic[2]
+        actual=w.trail_overlay_store.snapshot.automatic[2]
+        np.testing.assert_allclose(actual.smooth_segments,expected.smooth_segments,atol=1e-5)
+        table=w.vector_trail_points_cache()['auto_segment_tables'][2]
+        self.assertIs(w.vector_trail_points_cache(),points)
+        np.testing.assert_allclose(table['x1'],expected.smooth_segments[:,0],atol=1e-5)
+        with patch.object(w,'seek_frame'),patch.object(w,'smoothed_trail_group_cache',side_effect=AssertionError('full trail smoothing')):
+            w.undo_continuous_step();self.app.processEvents()
+            np.testing.assert_array_equal(table['x1'],before)
+            w.undo_continuous_step(redo=True);self.app.processEvents()
+        np.testing.assert_allclose(table['x1'],expected.smooth_segments[:,0],atol=1e-5)
+
+    def test_staged_manual_centers_patch_retained_and_raster_trails_locally(self):
+        w=self.window
+        track=pd.DataFrame([dict(manual_frame_in_video=f,manual_track_name='manual',x_px=20+f,y_px=15+np.sin(f))
+                            for f in range(1,20)])
+        w.manual_bundle=SimpleNamespace(tracks=[track],alignment=SimpleNamespace(corrected_median_px=np.nan,matched_points=0))
+        w.persistent_before_trail_manual_names={'manual'};w.trail_before_check.setChecked(True)
+        w.refresh_manual_points_for_frames(range(1,20))
+        cache=w.vector_trail_points_cache()
+        w.trail_overlay_store.install_snapshot(TrailOverlayStore.compile_sources(w.session.working_df,w.manual_points_by_frame,revision=w._annotation_revision))
+        before=dict(rows=pd.DataFrame(),manual=[(0,track.loc[[4],['x_px','y_px']].copy())])
+        track.loc[4,'x_px']=65
+        after=dict(rows=pd.DataFrame(),manual=[(0,track.loc[[4],['x_px','y_px']].copy())])
+        w._continuous_change_manual_names={'manual'}
+        w.refresh_manual_points_for_frames({5})
+        with patch.object(w,'smoothed_trail_group_cache',side_effect=AssertionError('full trail smoothing')):
+            w.update_continuous_trails(before,after,manual_frames={5})
+        expected=TrailOverlayStore.compile_sources(w.session.working_df,w.manual_points_by_frame,revision=w._annotation_revision).manual['manual']
+        np.testing.assert_allclose(w.trail_overlay_store.snapshot.manual['manual'].smooth_segments,expected.smooth_segments,atol=1e-5)
+        np.testing.assert_allclose(cache['manual_segment_tables']['manual']['x1'],expected.smooth_segments[:,0],atol=1e-5)
+
+    def test_pending_add_and_undo_rebuild_only_the_affected_identity_cache(self):
+        w=self.window
+        w.session.base_df=w.session.base_df.loc[w.session.base_df.frame.ne(60)]
+        other=pd.DataFrame([dict(frame=f,track_id=3,x=f,y=10,w=4,h=4,**{'class':'bee'}) for f in range(1,10)])
+        w.session.base_df=pd.concat((w.session.base_df,other),ignore_index=True);w.session.rebuild()
+        w.persistent_before_trail_ids={3};w.trail_before_check.setChecked(True)
+        points=w.vector_trail_points_cache()
+        untouched=points['auto_smoothed_groups'][3]
+        w.trail_overlay_store.install_snapshot(TrailOverlayStore.compile_sources(w.session.working_df,{},revision=w._annotation_revision))
+        other_entity=w.trail_overlay_store.snapshot.automatic[3]
+        self.stage(frame=60,x=55)
+        self.assertIn(60,[p[0] for p in points['auto_points'][2]])
+        self.assertIs(w.trail_overlay_store.snapshot.automatic[3],other_entity)
+        with patch.object(w,'seek_frame'):
+            w.undo_continuous_step();self.app.processEvents()
+        self.assertNotIn(60,[p[0] for p in points['auto_points'][2]])
+        self.assertIs(w.vector_trail_points_cache(),points)
+        self.assertIs(points['auto_smoothed_groups'][3],untouched)
 
     def test_add_after_pending_tracking_does_not_inherit_another_picture(self):
         w = self.window

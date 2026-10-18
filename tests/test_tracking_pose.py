@@ -197,11 +197,13 @@ class PoseGuiTests(unittest.TestCase):
         self.app.processEvents()
 
     def test_opt_in_ranges_are_not_clamped_to_score_range_and_changes_pause(self):
-        self.assertEqual(self.window.tracking_settings().rotation_range, 0.)
+        self.assertEqual(self.window.tracking_settings().rotation_range, 90.)
+        self.assertTrue(self.panel.rotation_search.isChecked())
         self.assertEqual(self.window.tracking_settings().scale_range, 0.)
         self.ctrl.running = True
-        self.panel.rotation_search.setChecked(True)
+        self.panel.rotation_search.setChecked(False)
         self.assertFalse(self.ctrl.running)
+        self.panel.rotation_search.setChecked(True)
         self.panel.rotation_range.setValue(180)
         self.panel.scale_search.setChecked(True)
         self.panel.scale_range.setValue(75)

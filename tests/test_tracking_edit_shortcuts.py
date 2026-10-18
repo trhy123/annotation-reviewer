@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from PySide6.QtCore import QEvent, QPoint, QPointF, QTimer, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent, QWheelEvent
-from PySide6.QtTest import QSignalSpy
+from PySide6.QtTest import QSignalSpy, QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 from core.boutlist_edit import BoutlistEditor
 from tracking.tracking_engine import TrackingEngine
@@ -107,6 +107,26 @@ class TrackingEditShortcutTests(unittest.TestCase):
             self.assertTrue(ctrl.running)
             self.w.tracking_input.eventFilter(self.w.canvas, self.key(Qt.Key_Space))
             self.assertFalse(ctrl.running)
+
+    def test_space_on_tracking_controls_plays_until_session_then_controls_tracking(self):
+        w, ctrl = self.w, self.w.tracking_controller
+        w.command_mode_tabs.setCurrentWidget(ctrl.panel)
+        controls = (ctrl.panel.auto_start, ctrl.panel.auto_next, ctrl.panel.search_mode)
+        for control in controls:
+            control.setFocus()
+            with patch.object(w, 'toggle_play') as play, patch.object(ctrl, 'start_auto') as start:
+                QTest.keyClick(control, Qt.Key_Space)
+            play.assert_called_once()
+            start.assert_not_called()
+        self.manual()
+        for control in controls:
+            control.setFocus()
+            before = ctrl.panel.auto_next.isChecked()
+            with patch.object(w, 'toggle_play') as play, patch.object(ctrl, 'start_auto') as start:
+                QTest.keyClick(control, Qt.Key_Space)
+            start.assert_called_once_with(from_keyboard=True)
+            play.assert_not_called()
+            self.assertEqual(ctrl.panel.auto_next.isChecked(), before)
 
     def test_resume_confirms_low_score_candidate_without_adding_a_template(self):
         ctrl = self.auto()

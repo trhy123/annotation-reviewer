@@ -104,6 +104,30 @@ class TrackingMotionTests(unittest.TestCase):
         self.assertEqual(interaction.hit_handle(box, interaction.point(box["x"], box["y"]), (box["x"], box["y"])), "move")
         self.assertIsNotNone(interaction.hit_handle(box, interaction.point(box["x"]-box["w"]/2, box["y"]-box["h"]/2), None))
 
+    def test_running_and_manual_takeover_allow_template_and_search_resizing(self):
+        for button, kind in ((self.panel.edit_template, 'template'), (self.panel.edit_search, 'search')):
+            self.ctrl.running = self.ctrl.manual_active = True
+            self.window.update_tracking_controls()
+            self.assertTrue(button.isEnabled())
+            button.click()
+            self.assertFalse(self.ctrl.running)
+            self.assertFalse(self.ctrl.manual_active)
+            box = self.ctrl.template_box if kind == 'template' else self.ctrl.search_box()
+            x, y = box['x']+box['w']/2, box['y']+box['h']/2
+            with patch.object(self.ctrl.worker, 'submit') as submit:
+                self.mouse(QEvent.MouseButtonPress, x, y)
+                self.mouse(QEvent.MouseMove, x+8, y+6)
+                self.mouse(QEvent.MouseButtonRelease, x+8, y+6)
+            if kind == 'template':
+                request = submit.call_args.args[0]
+                self.assertEqual(request['action'], 'keyframe')
+                self.assertGreater(request['box']['w'], box['w'])
+            else:
+                self.assertGreater(self.ctrl.search_size[0], box['w'])
+            self.assertIsNotNone(self.ctrl.buffer)
+            self.assertEqual(len(self.ctrl.engine.templates), 1)
+            button.setChecked(False)
+
     def test_layout_contract_keeps_global_height_and_user_tab_names(self):
         from app.config import DEFAULT_COMMAND_PANEL_HEIGHT
         self.assertEqual(self.window.command_mode_tabs.maximumHeight(), DEFAULT_COMMAND_PANEL_HEIGHT)
@@ -120,6 +144,37 @@ class TrackingMotionTests(unittest.TestCase):
             reference = QPushButton(button.text())
             self.assertGreaterEqual(button.width(), button.fontMetrics().horizontalAdvance(button.text()) + 8)
             self.assertEqual(button.height(), reference.sizeHint().height())
+
+    def test_relative_template_position_follows_search_guidance_and_correction(self):
+        self.panel.search_mode.setCurrentText('Follow')
+        self.ctrl.search_offset = (12., -6.)
+        old_engine = self.ctrl.engine
+        self.ctrl.set_search_box(dict(x=120., y=80., w=90., h=90.))
+        self.assertEqual((old_engine.box['x'], old_engine.box['y']), (90., 70.))
+        self.assertEqual(self.ctrl.search_offset, (12., -6.))
+        self.assertEqual((self.ctrl.template_area_box()['x'], self.ctrl.template_area_box()['y']), (108., 86.))
+        self.assertFalse(self.ctrl.buffer.rows)
+        self.panel.edit_search.setChecked(True)
+        before = self.ctrl.engine
+        self.mouse(QEvent.MouseButtonPress, 120, 80)
+        self.mouse(QEvent.MouseMove, 130, 85)
+        self.window.tracking_input.cancel_drag()
+        self.assertIs(self.ctrl.engine, before)
+        self.assertEqual(self.ctrl.search_box()['x'], 120.)
+        self.panel.edit_search.setChecked(False)
+        self.panel.guided.setChecked(True)
+        self.ctrl.cursor = (60., 50.)
+        self.assertEqual((self.ctrl.search_box()['x'], self.ctrl.template_area_box()['x']), (72., 60.))
+        self.ctrl.quick_correct(70, 60)
+        self.assertEqual(self.ctrl.search_offset, (12., -6.))
+        self.panel.edit_template.setChecked(True)
+        previous = self.ctrl.search_box()
+        box = dict(self.ctrl.template_box, x=self.ctrl.engine.box['x']-5)
+        with patch.object(self.ctrl.worker, 'submit') as submit:
+            self.ctrl.set_keyframe(box)
+        self.assertEqual(self.ctrl.search_offset, (17., -6.))
+        self.assertEqual(self.ctrl.search_box(), previous)
+        self.assertEqual(submit.call_args.args[0]['settings'].search_offset, (17., -6.))
 
     def reverse_at(self, frame=8):
         self.window.current_frame = frame
@@ -169,7 +224,7 @@ class TrackingMotionTests(unittest.TestCase):
         self.assertIsNone(self.ctrl.blocked_frame)
         self.assertEqual(set(self.ctrl.buffer.rows), {1})
 
-    def test_reverse_manual_takeover_uses_previous_processed_size_and_autonext(self):
+    def test_reverse_manual_takeover_uses_template_size_and_autonext(self):
         self.reverse_at()
         self.panel.auto_next.setChecked(True)
         self.ctrl.buffer.put(9, dict(x=50, y=60, w=15, h=17), "template_track")
@@ -177,7 +232,7 @@ class TrackingMotionTests(unittest.TestCase):
             self.ctrl.quick_correct(70, 60)
             self.assertEqual(submit.call_args.args[0]["action"], "decode")
             self.assertEqual(submit.call_args.args[0]["frame"], 7)
-            self.assertEqual((self.panel.manual_width.value(), self.panel.manual_height.value()), (15, 17))
+            self.assertEqual((self.panel.manual_width.value(), self.panel.manual_height.value()), (32, 24))
             self.window.current_frame = 7  # decoded after manual Auto next
             self.ctrl.busy = False
             self.ctrl.start_auto()
@@ -186,6 +241,7 @@ class TrackingMotionTests(unittest.TestCase):
 
     def test_reverse_previous_box_and_first_frame_autonext_boundary(self):
         self.reverse_at()
+        self.ctrl.buffer.mode = 'Manual'
         self.panel.box_mode.setCurrentText("Previous box")
         for frame, size in ((6, 31), (9, 13), (12, 19)):
             self.ctrl.buffer.put(frame, dict(x=50, y=60, w=size, h=size), "manual_point")
