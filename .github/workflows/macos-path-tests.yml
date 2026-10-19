@@ -1,15 +1,7 @@
 name: macOS bundle path regressions
 
+# Manual-only for quota control. This workflow does not run on every PR push.
 on:
-  pull_request:
-    paths:
-      - 'app/**'
-      - 'core/session_recovery.py'
-      - 'media/**'
-      - 'detection/detection_worker.py'
-      - 'packaging/**'
-      - 'tests/test_macos_paths.py'
-      - '.github/workflows/macos-path-tests.yml'
   workflow_dispatch:
 
 concurrency:
