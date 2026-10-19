@@ -1,0 +1,62 @@
+"""Regression tests for CWD-independent macOS frozen-bundle path resolution."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from app.paths import (
+    application_data_root,
+    bundled_binary_root,
+    bundled_candidate,
+    bundled_resources_root,
+    macos_bundle,
+)
+
+
+class MacOSPathsTest(unittest.TestCase):
+    def test_frozen_app_paths_ignore_working_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = root / "App Bundle Ü.app"
+            bin_dir = app / "Contents" / "MacOS"
+            bin_dir.mkdir(parents=True)
+            (app / "Contents" / "Info.plist").write_text("test")
+            executable = bin_dir / "AnnotationReviewer"
+            executable.write_text("stub")
+            home = root / "home"
+            home.mkdir()
+            unrelated = root / "unrelated working directory"
+            unrelated.mkdir()
+            original_cwd = Path.cwd()
+            try:
+                with patch.object(sys, "platform", "darwin"), \
+                     patch.object(sys, "frozen", True, create=True), \
+                     patch.object(sys, "executable", str(executable)), \
+                     patch.dict(os.environ, {"HOME": str(home)}):
+                    os.chdir(unrelated)
+                    self.assertEqual(macos_bundle(), app)
+                    self.assertEqual(bundled_binary_root(), bin_dir)
+                    self.assertEqual(bundled_resources_root(), app / "Contents" / "Resources")
+                    self.assertEqual(
+                        bundled_candidate("runtime/bin/ffmpeg"),
+                        bin_dir / "runtime" / "bin" / "ffmpeg",
+                    )
+                    self.assertEqual(
+                        bundled_candidate("DetectionWorker/DetectionWorker"),
+                        bin_dir / "DetectionWorker" / "DetectionWorker",
+                    )
+                    self.assertEqual(
+                        bundled_candidate("models/custom.pt"),
+                        home / "Library" / "Application Support" / "AnnotationReviewer" / "models" / "custom.pt",
+                    )
+                    self.assertNotEqual(application_data_root(), app)
+            finally:
+                os.chdir(original_cwd)
+
+
+if __name__ == "__main__":
+    unittest.main()
