@@ -36,7 +36,14 @@ def sign_bundle(bundle: Path, identity: str) -> None:
         # codesign treats Contents/MacOS/CFBundleExecutable as the enclosing
         # .app. Signing it as an individual file before nested code is sealed
         # inadvertently signs the whole bundle prematurely.
-        if path == bundle / "Contents" / "MacOS" / "AnnotationReviewer":
+        if (
+            path.parent.name == "MacOS"
+            and path.parent.parent.name == "Contents"
+            and path.parent.parent.parent.suffix == ".app"
+        ):
+            # codesign on an app's CFBundleExecutable may implicitly operate
+            # on the whole bundle before its embedded resource seal is ready.
+            # Sign the nested and outer .app directories in depth order below.
             continue
         if path.suffix not in {".dylib", ".so", ""} and not (path.stat().st_mode & 0o111):
             continue
