@@ -37,6 +37,8 @@ AnnotationReviewer-<platform>/
 └─ BUILD_INFO.json
 ```
 
+**macOS 新版例外：** 正式分发 ZIP 中的 `AnnotationReviewer.app` 是自包含应用；`DetectionWorker/`、`runtime/`、默认预设和运行依赖均位于 `.app/Contents/` 内，不依赖旁边的文件夹。macOS 运行时配置、用户预设、模型与缓存放在 `~/Library/Application Support/AnnotationReviewer/`，启动日志位于 `~/Library/Logs/AnnotationReviewer/`。现有 Windows/Linux 绿色版继续使用上面的目录结构。请参阅 [macOS 打包、诊断及签名公证](docs/macos-packaging.md)。
+
 GUI 不包含 PyTorch、Ultralytics 或 scikit-image；模型推理由 `DetectionWorker` 承载。GUI 使用 SciPy 支持轨迹插值、平滑等功能。因此检测进程的启动、退出或显存错误不会直接破坏 GUI 进程。
 
 架构及后端边界见 [`ARCHITECTURE.md`](ARCHITECTURE.md)。
@@ -114,7 +116,7 @@ settings.macos.ini
 settings.linux.ini
 ```
 
-构建时只复制当前平台模板，并改名为发布目录中的 `settings.ini`，随后自动写入当前 runtime 的实际相对路径。直接运行源码时，若不存在 `settings.ini`，程序会按当前系统从相应模板生成。
+Windows/Linux 构建将当前平台模板作为发布目录中的 `settings.ini`；macOS 自包含 App 将模板打包在 `Contents/Resources/settings.macos.ini`，首次启动后在用户 Application Support 目录生成可编辑的 `settings.ini`，无需手动配置绝对路径。直接运行源码时，若不存在配置文件，程序仍按当前平台模板生成。
 
 `settings.ini` 保存外部程序路径、模型路径、解码与渲染模式、窗口布局、表格列宽、标注样式及其他用户设置。恢复文件和 Overlay 缓存写入 `cache/`；`runtime/` 只用于媒体依赖。删除 `settings.ini` 会重置配置。
 
