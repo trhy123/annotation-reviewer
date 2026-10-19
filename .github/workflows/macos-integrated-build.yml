@@ -11,6 +11,10 @@ on:
       - '.github/workflows/macos-integrated-build.yml'
   workflow_dispatch:
 
+concurrency:
+  group: macos-integrated-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
