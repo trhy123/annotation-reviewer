@@ -10,7 +10,7 @@ import locale
 from pathlib import Path
 import subprocess
 
-from app.paths import application_data_root, bundled_binary_root, macos_bundle
+from app.paths import application_data_root, bundled_binary_root, bundled_candidate, macos_bundle
 
 
 def diagnose() -> int:
@@ -22,7 +22,7 @@ def diagnose() -> int:
     }
     passed = True
     for name in ("ffmpeg", "ffprobe"):
-        executable = binary / "runtime" / "bin" / name
+        executable = bundled_candidate("runtime/bin/" + name)
         entry: dict[str, object] = {"path": str(executable), "exists": executable.is_file()}
         if executable.is_file():
             try:
@@ -38,9 +38,9 @@ def diagnose() -> int:
             passed = False
         details[name] = entry
 
-    lib_path = binary / "runtime" / "lib" / "libmpv.2.dylib"
+    lib_path = bundled_candidate("runtime/lib/libmpv.2.dylib")
     if not lib_path.exists():
-        candidates = sorted((binary / "runtime" / "lib").glob("libmpv*.dylib"))
+        candidates = sorted(lib_path.parent.glob("libmpv*.dylib"))
         if candidates:
             lib_path = candidates[0]
     mpv: dict[str, object] = {"path": str(lib_path), "exists": lib_path.is_file()}
