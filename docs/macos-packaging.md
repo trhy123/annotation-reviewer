@@ -4,7 +4,10 @@
 
 The Apple Silicon and Intel ZIPs contain an independent `AnnotationReviewer.app`.
 The GUI, compiled `DetectionWorker`, `ffmpeg`, `ffprobe`, libmpv, shared FFmpeg
-libraries and editable-preset *defaults* are embedded inside the bundle. No
+libraries and editable-preset *defaults* are embedded inside the bundle.
+The Worker and FFmpeg executables are under `Contents/Helpers`, shared dynamic
+libraries under `Contents/Frameworks`, and license/config data under
+`Contents/Resources`. No
 Homebrew installation or hard-coded user-specific path is required.
 
 When run, the macOS GUI creates its **writable** state outside the signed app:
