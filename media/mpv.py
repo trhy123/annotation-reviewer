@@ -4,6 +4,7 @@ from enum import auto
 from pathlib import Path
 import ctypes
 import ctypes.util
+import locale
 import math
 
 
@@ -82,6 +83,9 @@ class LibMpvOpenGLRenderer:
         self._update_callback = None
         self._render_update_cb = None
         self._setup_api()
+        # libmpv requires the C numeric locale, while QApplication on macOS
+        # may change LC_NUMERIC during initialization.
+        locale.setlocale(locale.LC_NUMERIC, "C")
         self.handle = ctypes.c_void_p(self.lib.mpv_create())
         if not self.handle:
             raise LibMpvError("mpv_create failed")
