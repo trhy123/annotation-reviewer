@@ -292,6 +292,7 @@ class OperationsDetectionMixin:
             candidates.append(resolve_config_path(configured, PROJECT_DIR / "DetectionWorker"))
         executable_name = "DetectionWorker.exe" if sys.platform == "win32" else "DetectionWorker"
         candidates += [
+            bundled_binary_root() / "DetectionWorker" / executable_name,
             PROJECT_DIR / "DetectionWorker" / executable_name,
             PROJECT_DIR / executable_name,
         ]
