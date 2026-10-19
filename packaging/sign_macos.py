@@ -33,6 +33,11 @@ def sign_bundle(bundle: Path, identity: str) -> None:
     for path in bundle.rglob("*"):
         if not path.is_file() or path.is_symlink():
             continue
+        # codesign treats Contents/MacOS/CFBundleExecutable as the enclosing
+        # .app. Signing it as an individual file before nested code is sealed
+        # inadvertently signs the whole bundle prematurely.
+        if path == bundle / "Contents" / "MacOS" / "AnnotationReviewer":
+            continue
         if path.suffix not in {".dylib", ".so", ""} and not (path.stat().st_mode & 0o111):
             continue
         kind = subprocess.run(["file", "-b", str(path)], capture_output=True, text=True, check=True).stdout
