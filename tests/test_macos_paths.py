@@ -43,11 +43,15 @@ class MacOSPathsTest(unittest.TestCase):
                     self.assertEqual(bundled_resources_root(), app / "Contents" / "Resources")
                     self.assertEqual(
                         bundled_candidate("runtime/bin/ffmpeg"),
-                        bin_dir / "runtime" / "bin" / "ffmpeg",
+                        app / "Contents" / "Helpers" / "media-runtime" / "bin" / "ffmpeg",
                     )
                     self.assertEqual(
                         bundled_candidate("DetectionWorker/DetectionWorker"),
-                        bin_dir / "DetectionWorker" / "DetectionWorker",
+                        app / "Contents" / "Helpers" / "DetectionWorker" / "DetectionWorker",
+                    )
+                    self.assertEqual(
+                        bundled_candidate("runtime/lib/libmpv.2.dylib"),
+                        app / "Contents" / "Frameworks" / "media-runtime" / "lib" / "libmpv.2.dylib",
                     )
                     self.assertEqual(
                         bundled_candidate("models/custom.pt"),
