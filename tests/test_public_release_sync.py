@@ -136,6 +136,32 @@ class PublicReleaseSyncTests(unittest.TestCase):
         self.assertNotEqual(self.head(self.public), self.source_commit)
         self.assertNotEqual(syncer.git(self.public, 'cat-file', '-e', self.source_commit, check=False).returncode, 0)
 
+    def test_packaging_images_sync_and_legacy_architecture_is_removed(self):
+        (self.source / 'packaging/icons').mkdir(parents=True)
+        images = {'packaging/app.ico': b'icon', 'packaging/icons/logo.PNG': b'png'}
+        for name, content in images.items():
+            (self.source / name).write_bytes(content)
+        (self.source / 'packaging/private.py').write_text('private', encoding='utf-8')
+        syncer.git(self.source, 'add', '.')
+        syncer.git(self.source, 'commit', '-m', 'Add packaging assets')
+        (self.public / 'ARCHITECTURE.md').write_text('Old architecture', encoding='utf-8')
+        syncer.git(self.public, 'add', '.')
+        syncer.git(self.public, 'commit', '-m', 'Legacy public architecture')
+        files = syncer.documents(self.source, self.head(self.source), 'main', '', None)
+        self.assertNotIn('ARCHITECTURE.md', files)
+        self.assertNotIn(b'ARCHITECTURE.md', files['README.md'])
+        self.assertNotIn('packaging/private.py', files)
+        syncer.write_documents(self.public, files)
+        self.assertFalse((self.public / 'ARCHITECTURE.md').exists())
+        for name, content in images.items():
+            self.assertEqual((self.public / name).read_bytes(), content)
+        syncer.check_public_tree(self.public)
+        self.assertFalse(syncer.public_path('packaging/private.py'))
+        (self.source / 'ARCHITECTURE.md').unlink()
+        syncer.git(self.source, 'add', '-A')
+        syncer.git(self.source, 'commit', '-m', 'Remove source architecture')
+        syncer.documents(self.source, self.head(self.source), 'main', '', None)
+
     def test_unexpected_public_source_is_rejected(self):
         (self.public / 'application.py').write_text('Do not publish this', encoding='utf-8')
         syncer.git(self.public, 'add', '.')

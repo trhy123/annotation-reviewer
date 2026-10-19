@@ -14,7 +14,7 @@ from urllib.parse import quote
 SOURCE_REPOSITORY = 'trhy123/annotation-reviewer'
 PUBLIC_REPOSITORY = 'trhy123/annotation-reviewer-release'
 DESCRIPTION_PREFIX = '动物行为标注审阅与编辑工具 Annotation Reviewer 在开放源代码之前的试用通道'
-PUBLIC_FILES = ('README.md', 'ARCHITECTURE.md', 'release-manifest.json')
+PUBLIC_FILES = ('README.md', 'release-manifest.json')
 ARCHIVE_NAME = re.compile(r'AnnotationReviewer-[A-Za-z0-9_.+-]+\.(?:zip|7z)(?:\.part-[0-9]+)?\Z')
 
 
@@ -62,7 +62,9 @@ def tracked_files(folder, ref, *paths):
 
 
 def public_path(name):
-    return name in PUBLIC_FILES or name.startswith('docs/')
+    # Accept the previously published architecture document so the next sync can remove it.
+    return (name in PUBLIC_FILES or name == 'ARCHITECTURE.md' or name.startswith('docs/') or
+            (name.startswith('packaging/') and PurePosixPath(name).suffix.lower() in ('.ico', '.png')))
 
 
 def check_public_tree(folder, ref='HEAD'):
@@ -78,19 +80,20 @@ def description(source_description):
 
 def documents(source, commit, ref, tag, source_description):
     files = {}
-    for name, blob in tracked_files(source, commit, 'docs', 'ARCHITECTURE.md', 'README.md'):
+    for name, blob in tracked_files(source, commit, 'docs', 'README.md', 'packaging'):
+        if name.startswith('packaging/') and PurePosixPath(name).suffix.lower() not in ('.ico', '.png'):
+            continue
         content = git(source, 'cat-file', 'blob', blob).stdout
         if len(content) >= 100 * 1024 * 1024:
             raise ValueError(f'Document is too large for Git; attach it to a Release: {name}')
         files[name] = content
     source_readme = files.pop('README.md', None)
-    if source_readme is None or 'docs/00_操作手册.md' not in files or 'ARCHITECTURE.md' not in files:
-        raise ValueError('The selected source revision needs a README, manual and architecture document.')
+    if source_readme is None or 'docs/00_操作手册.md' not in files:
+        raise ValueError('The selected source revision needs a README and manual.')
     readme = f'''{description(source_description)}。
 
 - [下载程序](https://github.com/{PUBLIC_REPOSITORY}/releases)
 - [查看用户操作手册](docs/00_操作手册.md)
-- [查看架构与数据约定文档](ARCHITECTURE.md)
 
 请在 Releases 中选择版本和平台下载。离线用户文档 PDF 也在 Release 的附件中。
 使用同一版本的 `SHA256SUMS.txt` 校验平台压缩包；分卷包请同时下载该版本的重组说明。
@@ -116,7 +119,7 @@ def write_documents(public, files):
         path = public / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    git(public, 'add', '-A', '--', *PUBLIC_FILES, 'docs')
+    git(public, 'add', '-A')
     if git(public, 'diff', '--cached', '--quiet', check=False).returncode:
         git(public, 'config', 'user.name', 'github-actions[bot]')
         git(public, 'config', 'user.email', '41898282+github-actions[bot]@users.noreply.github.com')
@@ -269,8 +272,7 @@ def sync(source, public, tag='', docs_ref='main'):
 Choose the platform archive for your operating system and verify it with SHA256SUMS.txt.
 For split archives (if present), download all parts and follow REASSEMBLE_SPLIT_ARCHIVES.txt.
 
-The version-specific [user manual](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/docs/00_操作手册.md) and
-[architecture guide](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/ARCHITECTURE.md) are stored in the matching documentation tag.
+The version-specific [user manual](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/docs/00_操作手册.md) is stored in the matching documentation tag.
 ''', encoding='utf-8')
                 args = ['release', 'create', tag, '--repo', PUBLIC_REPOSITORY, '--verify-tag', '--draft',
                         '--title', source_release['name'] or f'Annotation Reviewer {tag}',
