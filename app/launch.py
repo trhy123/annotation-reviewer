@@ -11,6 +11,7 @@ import os
 import sys
 import traceback
 from app.config import PROJECT_DIR
+from app.paths import macos_bundle
 from app.constants import APP_ICON_FILENAME, APP_USER_MODEL_ID
 
 
@@ -44,15 +45,13 @@ def set_windows_app_user_model_id() -> None:
 
 
 def write_startup_error_log(exc: BaseException) -> Path:
-    """Persist startup exceptions so packaged GUI failures are never silent."""
-    try:
-        base = PROJECT_DIR if PROJECT_DIR.exists() else Path.cwd()
-    except Exception:
-        base = Path.cwd()
+    """Persist startup failures outside the signed macOS application bundle."""
+    base = (Path.home() / "Library" / "Logs" / "AnnotationReviewer") if macos_bundle() else PROJECT_DIR
     path = base / "annotation_reviewer_startup_error.log"
     try:
+        base.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            "Annotation Reviewer startup failed\n\n"
+            "Annotation Reviewer startup failed\\n\\n"
             + "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
             encoding="utf-8",
         )
@@ -62,36 +61,40 @@ def write_startup_error_log(exc: BaseException) -> Path:
 
 
 def main() -> int:
-    from ui.window import MainWindow
-    try:
-        mp.freeze_support()
-    except Exception:
-        pass
+    # CI's cheap smoke test must not silently count as full GUI validation.
     if "--smoke-test" in sys.argv:
         return 0
-    set_windows_app_user_model_id()
-    app = QApplication(sys.argv)
-    app_icon = QIcon()
-    icon_path = application_icon_path()
-    if icon_path is not None:
-        app_icon = QIcon(str(icon_path))
-        if not app_icon.isNull():
-            app.setWindowIcon(app_icon)
+    if "--diagnose" in sys.argv:
+        from app.diagnostics import diagnose
+        return diagnose()
+    app = None
     try:
+        mp.freeze_support()
+        from ui.window import MainWindow
+        set_windows_app_user_model_id()
+        app = QApplication(sys.argv)
+        app_icon = QIcon()
+        icon_path = application_icon_path()
+        if icon_path is not None:
+            app_icon = QIcon(str(icon_path))
+            if not app_icon.isNull():
+                app.setWindowIcon(app_icon)
         window = MainWindow()
         if not app_icon.isNull():
             window.setWindowIcon(app_icon)
         window.show()
+        return app.exec()
     except BaseException as exc:
         log_path = write_startup_error_log(exc)
-        message = f"Annotation Reviewer could not start.\n\n{type(exc).__name__}: {exc}\n\nDetails: {log_path}"
+        message = f"Annotation Reviewer could not start.\\n\\n{type(exc).__name__}: {exc}\\n\\nDetails: {log_path}"
         try:
+            if app is None:
+                raise RuntimeError("QApplication is not available")
             QMessageBox.critical(None, "Annotation Reviewer startup failed", message)
         except Exception:
             print(message, file=sys.stderr)
             traceback.print_exc()
         return 1
-    return app.exec()
 
 
 if __name__ == "__main__":
