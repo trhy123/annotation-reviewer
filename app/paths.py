@@ -1,0 +1,53 @@
+"""Application paths independent of the process working directory.
+
+macOS frozen distributions keep their read-only helpers in the .app bundle
+and their writable data in the user's Application Support directory. Other
+platforms keep the existing onedir/portable layout.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+
+
+def macos_bundle() -> Path | None:
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        return None
+    executable = Path(sys.executable).resolve()
+    for parent in executable.parents:
+        if parent.suffix == ".app" and (parent / "Contents" / "Info.plist").is_file():
+            return parent
+    return None
+
+
+def bundled_binary_root() -> Path:
+    bundle = macos_bundle()
+    return bundle / "Contents" / "MacOS" if bundle else Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+
+
+def bundled_resources_root() -> Path:
+    bundle = macos_bundle()
+    return bundle / "Contents" / "Resources" if bundle else bundled_binary_root()
+
+
+def application_data_root() -> Path:
+    if macos_bundle() is not None:
+        return Path.home() / "Library" / "Application Support" / "AnnotationReviewer"
+    return bundled_binary_root()
+
+
+def bundled_candidate(value: str | Path) -> Path:
+    """Resolve packaged helper paths, retaining relative user paths elsewhere."""
+    path = Path(value).expanduser()
+    if path.is_absolute():
+        return path
+    if path.parts and path.parts[0] in {"runtime", "DetectionWorker"}:
+        return bundled_binary_root() / path
+    if path.parts and path.parts[0] == "presets_detection":
+        return bundled_resources_root() / path
+    return application_data_root() / path
+
+
+def macos_legacy_suite_root() -> Path | None:
+    bundle = macos_bundle()
+    return bundle.parent if bundle is not None else None
