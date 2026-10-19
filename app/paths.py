@@ -14,10 +14,13 @@ def macos_bundle() -> Path | None:
     if sys.platform != "darwin" or not getattr(sys, "frozen", False):
         return None
     executable = Path(sys.executable).resolve()
-    for parent in executable.parents:
-        if parent.suffix == ".app" and (parent / "Contents" / "Info.plist").is_file():
-            return parent
-    return None
+    bundles = [
+        parent for parent in executable.parents
+        if parent.suffix == ".app" and (parent / "Contents" / "Info.plist").is_file()
+    ]
+    # A compiled DetectionWorker runs inside its OWN nested .app. It must
+    # resolve settings, media helpers and user data using the outer GUI app.
+    return next((p for p in bundles if p.name == "AnnotationReviewer.app"), bundles[0] if bundles else None)
 
 
 def bundled_binary_root() -> Path:
@@ -50,7 +53,7 @@ def bundled_candidate(value: str | Path) -> Path:
             if parts[1] == "lib":
                 return bundle / "Contents" / "Frameworks" / "media-runtime" / Path(*parts[1:])
         if parts[0] == "DetectionWorker":
-            return bundle / "Contents" / "Helpers" / path
+            return bundle / "Contents" / "Helpers" / "DetectionWorker.app" / "Contents" / "MacOS" / "DetectionWorker"
     if path.parts and path.parts[0] in {"runtime", "DetectionWorker"}:
         return bundled_binary_root() / path
     if path.parts and path.parts[0] == "presets_detection":
