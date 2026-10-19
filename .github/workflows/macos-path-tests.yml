@@ -1,0 +1,29 @@
+name: macOS bundle path regressions
+
+on:
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'core/session_recovery.py'
+      - 'media/**'
+      - 'detection/detection_worker.py'
+      - 'packaging/**'
+      - 'tests/test_macos_paths.py'
+      - '.github/workflows/macos-path-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  path-and-syntax:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Compile changed Python sources
+        run: python -m compileall -q app core detection media packaging rendering ui workers
+      - name: Validate path independence
+        run: python -m unittest discover -s tests -p 'test_macos_paths.py' -v
