@@ -33,6 +33,7 @@ import sys
 import time
 from app.config import DEFAULT_MODEL_CONFIG, DEFAULT_MODEL_PATH, DETECTION_RESULTS_DIR, PROJECT_DIR, config_path_value, resolve_config_path
 from media.decoding import hidden_subprocess_kwargs
+from app.paths import bundled_binary_root
 from ui.detection_dialogs import BatchDetectionDialog, CompactDoubleSpinBox, DetectionSettingsDialog, InferenceSizeSpinBox, ModelTrainingInfoDialog
 from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit
 
