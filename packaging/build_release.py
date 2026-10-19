@@ -564,9 +564,11 @@ def main() -> int:
         shutil.copytree(gui_bundle, mac_app, symlinks=True)
         contents = mac_app / "Contents"
         mac_bin = contents / "MacOS"
+        helpers = contents / "Helpers"
         resources = contents / "Resources"
         resources.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(worker_bundle, mac_bin / WORKER_NAME, symlinks=True)
+        helpers.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(worker_bundle, helpers / WORKER_NAME, symlinks=True)
         shutil.copytree(ROOT / "presets_detection", resources / "presets_detection")
     else:
         copy_tree_contents(gui_bundle, suite)
@@ -592,7 +594,30 @@ def main() -> int:
         mac_bin = mac_app / "Contents" / "MacOS"
         resources = mac_app / "Contents" / "Resources"
         if (suite / "runtime").is_dir():
-            shutil.move(str(suite / "runtime"), str(mac_bin / "runtime"))
+            # Apple's signed Bundle conventions prohibit miscellaneous data
+            # beneath Contents/MacOS or embedded code under Resources.
+            import subprocess
+            staged = suite / "runtime"
+            helpers = mac_app / "Contents" / "Helpers"
+            frameworks = mac_app / "Contents" / "Frameworks"
+            lib_dest = frameworks / "media-runtime" / "lib"
+            exe_dest = helpers / "media-runtime" / "bin"
+            lib_dest.parent.mkdir(parents=True, exist_ok=True)
+            exe_dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(staged / "lib"), str(lib_dest))
+            shutil.move(str(staged / "bin"), str(exe_dest))
+            docs_dest = resources / "media-runtime"
+            shutil.move(str(staged), str(docs_dest))
+            # Previously binaries used @loader_path/../lib. Preserve that
+            # search path and add the relocated Frameworks location; perform
+            # all install_name_tool mutations BEFORE signing.
+            for name in ("ffmpeg", "ffprobe"):
+                executable = exe_dest / name
+                if not executable.is_file():
+                    raise RuntimeError(f"Missing media executable: {executable}")
+                subprocess.run(["install_name_tool", "-add_rpath",
+                    "@loader_path/../../../Frameworks/media-runtime/lib",
+                    str(executable)], check=True)
         # FFmpeg, ffprobe and libmpv are distributed as read-only app content.
         # No runtime or configuration is required beside the .app.
         shutil.move(str(suite / "settings.ini"), str(resources / "settings.macos.ini"))
@@ -609,7 +634,7 @@ def main() -> int:
         info["LSMinimumSystemVersion"] = "13.0"
         with info_path.open("wb") as stream:
             plistlib.dump(info, stream)
-        worker_exe = mac_bin / WORKER_NAME / WORKER_NAME
+        worker_exe = mac_app / "Contents" / "Helpers" / WORKER_NAME / WORKER_NAME
         gui_exe = mac_bin / APP_NAME
     else:
         (suite / "models").mkdir(exist_ok=True)
