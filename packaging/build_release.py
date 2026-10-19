@@ -661,7 +661,29 @@ def main() -> int:
         run([sys.executable, ROOT / "packaging" / "sign_macos.py", mac_app,
              "--identity", os.environ.get("AR_MACOS_SIGN_IDENTITY", "-")], cwd=ROOT, timeout=600)
     run([gui_exe, "--smoke-test"], cwd=ROOT, timeout=60)
-    run([worker_exe, "--probe-device", "--device", "cpu"], cwd=ROOT, timeout=120)
+    if target == "macos":
+        # DetectionWorker is a nested app, but it is still a command-line JSON
+        # protocol worker. A zero exit code without a JSON probe is NOT enough.
+        result = subprocess.run(
+            [str(worker_exe), "--probe-device", "--device", "cpu"],
+            cwd=ROOT, capture_output=True, text=True, timeout=120,
+        )
+        print(result.stdout, end="", flush=True)
+        if result.returncode or not any(
+            isinstance(payload, dict)
+            and payload.get("event") == "device_probe"
+            and payload.get("ok")
+            for payload in (
+                json.loads(line) for line in result.stdout.splitlines()
+                if line.strip().startswith("{")
+            )
+        ):
+            raise RuntimeError(
+                "Bundled macOS DetectionWorker could not emit successful JSON "
+                f"device_probe (exit {result.returncode}): {result.stderr[-2000:]}"
+            )
+    else:
+        run([worker_exe, "--probe-device", "--device", "cpu"], cwd=ROOT, timeout=120)
     if target == "macos" and not args.skip_media_runtime:
         run([gui_exe, "--diagnose"], cwd=ROOT, timeout=120)
     print(f"[OK] Suite: {suite}")
