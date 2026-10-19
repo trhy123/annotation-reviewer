@@ -619,11 +619,6 @@ def main() -> int:
         worker_exe = suite / WORKER_NAME / (f"{WORKER_NAME}.exe" if target == "windows" else WORKER_NAME)
         gui_exe = suite / (f"{APP_NAME}.exe" if target == "windows" else APP_NAME)
 
-    run([gui_exe, "--smoke-test"], cwd=suite, timeout=60)
-    run([worker_exe, "--probe-device", "--device", "cpu"], cwd=suite, timeout=120)
-    if target == "macos" and not args.skip_media_runtime:
-        run([gui_exe, "--diagnose"], cwd=ROOT, timeout=120)
-
     metadata = {
         **plan,
         "built_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -634,8 +629,13 @@ def main() -> int:
     metadata_path = (mac_app / "Contents" / "Resources" / "BUILD_INFO.json") if target == "macos" else (suite / "BUILD_INFO.json")
     metadata_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
     if target == "macos":
+        # No more bundle modifications after signing; tests use another CWD.
         run([sys.executable, ROOT / "packaging" / "sign_macos.py", mac_app,
              "--identity", os.environ.get("AR_MACOS_SIGN_IDENTITY", "-")], cwd=ROOT, timeout=600)
+    run([gui_exe, "--smoke-test"], cwd=ROOT, timeout=60)
+    run([worker_exe, "--probe-device", "--device", "cpu"], cwd=ROOT, timeout=120)
+    if target == "macos" and not args.skip_media_runtime:
+        run([gui_exe, "--diagnose"], cwd=ROOT, timeout=120)
     print(f"[OK] Suite: {suite}")
     if args.archive:
         archive = release_root / f"{suite.name}.zip"
