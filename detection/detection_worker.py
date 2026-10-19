@@ -32,8 +32,10 @@ except Exception:  # pragma: no cover - optional runtime dependency
 
 
 def application_directory() -> Path:
+    if macos_bundle() is not None:
+        return application_data_root()
     if bool(getattr(sys, "frozen", False)) or "__compiled__" in globals():
-        executable = Path(sys.argv[0]).resolve()
+        executable = Path(sys.executable).resolve()
         if (
             sys.platform == "darwin"
             and executable.parent.name == "MacOS"
