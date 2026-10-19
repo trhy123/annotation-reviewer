@@ -460,6 +460,22 @@ def _initialize_macos_user_files() -> None:
             old_target = legacy_root / raw
             if old_target.exists():
                 migrated.setValue(key, str(old_target.resolve()))
+        # The old suite kept helpers beside the .app. Preserve genuine
+        # user overrides but remap suite-owned tools into the signed bundle.
+        for key, relative in (
+            ("decoder/ffmpeg_path", "runtime/bin/ffmpeg"),
+            ("decoder/ffprobe_path", "runtime/bin/ffprobe"),
+            ("export/ffmpeg_path", "runtime/bin/ffmpeg"),
+            ("playback/libmpv_path", "runtime/lib/libmpv.2.dylib"),
+            ("detection/worker_path", "DetectionWorker/DetectionWorker"),
+        ):
+            old_value = str(migrated.value(key, "") or "").strip()
+            if not old_value:
+                migrated.setValue(key, relative)
+                continue
+            path = Path(old_value)
+            if not path.is_absolute() or (legacy_root in path.parents):
+                migrated.setValue(key, relative)
         migrated.sync()
 
 
