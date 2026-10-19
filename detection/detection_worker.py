@@ -14,11 +14,11 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from app.paths import application_data_root, macos_bundle
 
 # Direct package-script and frozen entry; dependencies live at the application root.
 if not __package__ and not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app.paths import application_data_root, macos_bundle
 from typing import Any
 
 import pandas as pd
