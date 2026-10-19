@@ -628,7 +628,7 @@ def main() -> int:
         info["CFBundleIdentifier"] = "com.trhy123.AnnotationReviewer"
         # Apple requires numeric CFBundleVersion values. The release filename
         # can still contain arbitrary build labels such as build-123.
-        numeric_version = args.release_tag if re.fullmatch(r"[0-9]+(?:\\.[0-9]+){0,2}", args.release_tag) else "0.0.0"
+        numeric_version = args.release_tag if re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", args.release_tag) else "0.0.0"
         info["CFBundleShortVersionString"] = numeric_version
         info["CFBundleVersion"] = numeric_version
         info["LSMinimumSystemVersion"] = "13.0"
