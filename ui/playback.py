@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 from app.config import PROJECT_DIR, expand_portable_path
+from app.paths import bundled_candidate
 from media.decoding import hidden_subprocess_kwargs, resolve_ffprobe_executable
 from media.mpv import LibMpvOpenGLRenderer, PlaybackState
 from ui.browse_history import browse_navigation
@@ -427,7 +428,7 @@ class PlaybackMixin:
         candidates: list[Path] = []
         if text:
             raw = Path(expand_portable_path(text)).expanduser()
-            configured = raw if raw.is_absolute() else PROJECT_DIR / raw
+            configured = bundled_candidate(raw)
             if raw.suffix.lower() in suffixes or any(str(raw).lower().endswith(name.lower()) for name in library_names):
                 candidates.extend([configured, raw])
             elif configured.is_dir():
