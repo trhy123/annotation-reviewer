@@ -7,6 +7,7 @@ import pickle
 import re
 import shutil
 import tempfile
+import sys
 import threading
 import time
 import uuid
@@ -18,7 +19,7 @@ from typing import Any
 import numpy as np
 
 
-RUNTIME_ROOT = Path(tempfile.gettempdir()) / "AnnotationReviewerGUI"
+RUNTIME_ROOT = (Path.home() / "Library" / "Application Support" / "AnnotationReviewer" / "cache") if sys.platform == "darwin" else (Path(tempfile.gettempdir()) / "AnnotationReviewerGUI")
 DEFAULT_RECOVERY_DIR = RUNTIME_ROOT / "recovery"
 DEFAULT_LAYER_CACHE_DIR = RUNTIME_ROOT / "overlay_layers"
 RECOVERY_FORMAT = 2
@@ -70,7 +71,10 @@ def runtime_path(value: Any, default: Path) -> Path:
         text,
     )
     text = os.path.expandvars(text)
-    return Path(text).expanduser() if text else Path(default)
+    path = Path(text).expanduser() if text else Path(default)
+    if not path.is_absolute() and sys.platform == "darwin":
+        return (RUNTIME_ROOT.parent / path).resolve()
+    return path
 
 
 def snapshot_bout_component(value: Any) -> str:
