@@ -1,0 +1,60 @@
+name: macOS arm64 integrated bundle (test build)
+
+on:
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'core/session_recovery.py'
+      - 'detection/detection_worker.py'
+      - 'media/**'
+      - 'packaging/**'
+      - '.github/workflows/macos-integrated-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      AR_MEDIA_RUNTIME_TAG: runtime-ci-14
+      AR_RELEASE_TAG: ci-portable
+      AR_MACOS_SIGN_IDENTITY: '-'
+      PIP_DEFAULT_TIMEOUT: '120'
+      PIP_RETRIES: '10'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Build complete test app
+        run: python packaging/build_release.py --target macos --arch arm64 --worker-flavor native --clean --archive
+      - name: Validate no sidecar runtime and reproducible bundled tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="release/AnnotationReviewer-macos-arm64-native-ci-portable"
+          APP="$ROOT/AnnotationReviewer.app"
+          test -d "$APP"
+          test ! -e "$ROOT/runtime"
+          test ! -e "$ROOT/settings.ini"
+          test -x "$APP/Contents/MacOS/runtime/bin/ffmpeg"
+          test -x "$APP/Contents/MacOS/runtime/bin/ffprobe"
+          test -x "$APP/Contents/MacOS/DetectionWorker/DetectionWorker"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          (
+            cd /tmp
+            "$GITHUB_WORKSPACE/$APP/Contents/MacOS/AnnotationReviewer" --diagnose
+          )
+      - name: Upload unsigned-by-developer test ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: AnnotationReviewer-macos-arm64-portability-test
+          path: release/AnnotationReviewer-macos-arm64-native-ci-portable.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
