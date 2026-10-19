@@ -205,7 +205,8 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
             shutil.rmtree(item)
         item.mkdir(parents=True, exist_ok=True)
     args = [
-        py, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--console",
+        py, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
+        "--windowed" if host_os() == "macos" else "--console",
         "--paths", ROOT, "--name", WORKER_NAME, "--contents-directory", "_internal",
         "--distpath", dist, "--workpath", work, "--specpath", spec,
         "--additional-hooks-dir", PACKAGING_ROOT / "hooks",
@@ -228,7 +229,9 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
         raise RuntimeError(f"Application icon is missing: {APP_ICON}")
     args.append(ROOT / "detection" / "detection_worker.py")
     run(args, log=build_root / "worker-build.log")
-    candidate = dist / WORKER_NAME
+    # macOS must embed a signable bundle: raw PyInstaller onedir trees contain
+    # unsigned .py/data files and are invalid inside Contents/Helpers.
+    candidate = dist / (f"{WORKER_NAME}.app" if host_os() == "macos" else WORKER_NAME)
     if not candidate.exists():
         raise RuntimeError(f"Worker bundle missing: {candidate}")
     return candidate
@@ -568,7 +571,7 @@ def main() -> int:
         resources = contents / "Resources"
         resources.mkdir(parents=True, exist_ok=True)
         helpers.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(worker_bundle, helpers / WORKER_NAME, symlinks=True)
+        shutil.copytree(worker_bundle, helpers / f"{WORKER_NAME}.app", symlinks=True)
         shutil.copytree(ROOT / "presets_detection", resources / "presets_detection")
     else:
         copy_tree_contents(gui_bundle, suite)
@@ -634,7 +637,7 @@ def main() -> int:
         info["LSMinimumSystemVersion"] = "13.0"
         with info_path.open("wb") as stream:
             plistlib.dump(info, stream)
-        worker_exe = mac_app / "Contents" / "Helpers" / WORKER_NAME / WORKER_NAME
+        worker_exe = mac_app / "Contents" / "Helpers" / f"{WORKER_NAME}.app" / "Contents" / "MacOS" / WORKER_NAME
         gui_exe = mac_bin / APP_NAME
     else:
         (suite / "models").mkdir(exist_ok=True)
