@@ -47,7 +47,7 @@ class MacOSPathsTest(unittest.TestCase):
                     )
                     self.assertEqual(
                         bundled_candidate("DetectionWorker/DetectionWorker"),
-                        app / "Contents" / "Helpers" / "DetectionWorker" / "DetectionWorker",
+                        app / "Contents" / "Helpers" / "DetectionWorker.app" / "Contents" / "MacOS" / "DetectionWorker",
                     )
                     self.assertEqual(
                         bundled_candidate("runtime/lib/libmpv.2.dylib"),
@@ -58,6 +58,17 @@ class MacOSPathsTest(unittest.TestCase):
                         home / "Library" / "Application Support" / "AnnotationReviewer" / "models" / "custom.pt",
                     )
                     self.assertNotEqual(application_data_root(), app)
+                    # The nested PyInstaller Worker must not accidentally use
+                    # DetectionWorker.app as its resource/configuration root.
+                    nested = app / "Contents" / "Helpers" / "DetectionWorker.app"
+                    (nested / "Contents" / "MacOS").mkdir(parents=True)
+                    (nested / "Contents" / "Info.plist").write_text("test")
+                    nested_exe = nested / "Contents" / "MacOS" / "DetectionWorker"
+                    nested_exe.write_text("stub")
+                    with patch.object(sys, "executable", str(nested_exe)):
+                        self.assertEqual(macos_bundle(), app)
+                        self.assertEqual(bundled_binary_root(), bin_dir)
+                        self.assertEqual(application_data_root(), home / "Library" / "Application Support" / "AnnotationReviewer")
             finally:
                 os.chdir(original_cwd)
 
