@@ -20,7 +20,7 @@ from app.paths import (
 class MacOSPathsTest(unittest.TestCase):
     def test_frozen_app_paths_ignore_working_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             app = root / "App Bundle Ü.app"
             bin_dir = app / "Contents" / "MacOS"
             bin_dir.mkdir(parents=True)
