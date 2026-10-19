@@ -41,6 +41,16 @@ def bundled_candidate(value: str | Path) -> Path:
     path = Path(value).expanduser()
     if path.is_absolute():
         return path
+    bundle = macos_bundle()
+    if bundle is not None and path.parts:
+        parts = path.parts
+        if parts[0] == "runtime" and len(parts) >= 3:
+            if parts[1] == "bin":
+                return bundle / "Contents" / "Helpers" / "media-runtime" / Path(*parts[1:])
+            if parts[1] == "lib":
+                return bundle / "Contents" / "Frameworks" / "media-runtime" / Path(*parts[1:])
+        if parts[0] == "DetectionWorker":
+            return bundle / "Contents" / "Helpers" / path
     if path.parts and path.parts[0] in {"runtime", "DetectionWorker"}:
         return bundled_binary_root() / path
     if path.parts and path.parts[0] == "presets_detection":
