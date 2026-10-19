@@ -559,13 +559,23 @@ def main() -> int:
     if suite.exists():
         shutil.rmtree(suite)
     suite.mkdir(parents=True)
+    mac_app = suite / f"{APP_NAME}.app"
     if target == "macos":
-        shutil.copytree(gui_bundle, suite / gui_bundle.name, symlinks=True)
+        shutil.copytree(gui_bundle, mac_app, symlinks=True)
+        contents = mac_app / "Contents"
+        mac_bin = contents / "MacOS"
+        resources = contents / "Resources"
+        resources.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(worker_bundle, mac_bin / WORKER_NAME, symlinks=True)
+        shutil.copytree(ROOT / "presets_detection", resources / "presets_detection")
     else:
         copy_tree_contents(gui_bundle, suite)
-    shutil.copytree(worker_bundle, suite / WORKER_NAME, symlinks=True)
+        shutil.copytree(worker_bundle, suite / WORKER_NAME, symlinks=True)
+        shutil.copytree(ROOT / "presets_detection", suite / "presets_detection")
+    # Staging config exists only while selecting the shared runtime. On macOS
+    # it is installed as an immutable default in Contents/Resources; settings
+    # written at run time live in ~/Library/Application Support/AnnotationReviewer.
     shutil.copy2(ROOT / f"settings.{target}.ini", suite / "settings.ini")
-    shutil.copytree(ROOT / "presets_detection", suite / "presets_detection")
 
     third_party: dict[str, object] = {}
     if not args.skip_media_runtime:
@@ -577,18 +587,39 @@ def main() -> int:
             args.media_runtime_tag,
         )
 
-    (suite / "models").mkdir(exist_ok=True)
-    (suite / "detection_results").mkdir(exist_ok=True)
-    (suite / "runtime").mkdir(exist_ok=True)
-    shutil.copy2(ROOT / "README.md", suite / "README.txt")
-
-    worker_exe = suite / WORKER_NAME / (f"{WORKER_NAME}.exe" if target == "windows" else WORKER_NAME)
     if target == "macos":
-        gui_exe = suite / f"{APP_NAME}.app" / "Contents" / "MacOS" / APP_NAME
+        import plistlib
+        mac_bin = mac_app / "Contents" / "MacOS"
+        resources = mac_app / "Contents" / "Resources"
+        if (suite / "runtime").is_dir():
+            shutil.move(str(suite / "runtime"), str(mac_bin / "runtime"))
+        # FFmpeg, ffprobe and libmpv are distributed as read-only app content.
+        # No runtime or configuration is required beside the .app.
+        shutil.move(str(suite / "settings.ini"), str(resources / "settings.macos.ini"))
+        shutil.copy2(ROOT / "README.md", resources / "README.txt")
+        info_path = mac_app / "Contents" / "Info.plist"
+        with info_path.open("rb") as stream:
+            info = plistlib.load(stream)
+        info["CFBundleIdentifier"] = "com.trhy123.AnnotationReviewer"
+        info["CFBundleShortVersionString"] = args.release_tag or "0.0.0"
+        info["CFBundleVersion"] = args.release_tag or "0"
+        info["LSMinimumSystemVersion"] = "13.0"
+        with info_path.open("wb") as stream:
+            plistlib.dump(info, stream)
+        worker_exe = mac_bin / WORKER_NAME / WORKER_NAME
+        gui_exe = mac_bin / APP_NAME
     else:
+        (suite / "models").mkdir(exist_ok=True)
+        (suite / "detection_results").mkdir(exist_ok=True)
+        (suite / "runtime").mkdir(exist_ok=True)
+        shutil.copy2(ROOT / "README.md", suite / "README.txt")
+        worker_exe = suite / WORKER_NAME / (f"{WORKER_NAME}.exe" if target == "windows" else WORKER_NAME)
         gui_exe = suite / (f"{APP_NAME}.exe" if target == "windows" else APP_NAME)
+
     run([gui_exe, "--smoke-test"], cwd=suite, timeout=60)
-    run([worker_exe, "--probe-device", "--device", "cpu"], cwd=suite, timeout=60)
+    run([worker_exe, "--probe-device", "--device", "cpu"], cwd=suite, timeout=120)
+    if target == "macos" and not args.skip_media_runtime:
+        run([gui_exe, "--diagnose"], cwd=ROOT, timeout=120)
 
     metadata = {
         **plan,
@@ -597,7 +628,11 @@ def main() -> int:
         "worker_sha256": hash_file(worker_exe),
         "third_party": third_party,
     }
-    (suite / "BUILD_INFO.json").write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
+    metadata_path = (mac_app / "Contents" / "Resources" / "BUILD_INFO.json") if target == "macos" else (suite / "BUILD_INFO.json")
+    metadata_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
+    if target == "macos":
+        run([sys.executable, ROOT / "packaging" / "sign_macos.py", mac_app,
+             "--identity", os.environ.get("AR_MACOS_SIGN_IDENTITY", "-")], cwd=ROOT, timeout=600)
     print(f"[OK] Suite: {suite}")
     if args.archive:
         archive = release_root / f"{suite.name}.zip"
