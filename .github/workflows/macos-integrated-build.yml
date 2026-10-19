@@ -29,6 +29,11 @@ jobs:
           python-version: '3.12'
           architecture: arm64
       - name: Build complete test app
+        # build_release.py uses GITHUB_TOKEN for the public media-runtime
+        # release lookup. Otherwise repeated CI jobs share the 60/hr anonymous
+        # GitHub API limit and may fail with HTTP 403 before bundling.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: python packaging/build_release.py --target macos --arch arm64 --worker-flavor native --clean --archive
       - name: Validate no sidecar runtime and reproducible bundled tools
         shell: bash
