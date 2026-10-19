@@ -601,8 +601,11 @@ def main() -> int:
         with info_path.open("rb") as stream:
             info = plistlib.load(stream)
         info["CFBundleIdentifier"] = "com.trhy123.AnnotationReviewer"
-        info["CFBundleShortVersionString"] = args.release_tag or "0.0.0"
-        info["CFBundleVersion"] = args.release_tag or "0"
+        # Apple requires numeric CFBundleVersion values. The release filename
+        # can still contain arbitrary build labels such as build-123.
+        numeric_version = args.release_tag if re.fullmatch(r"[0-9]+(?:\\.[0-9]+){0,2}", args.release_tag) else "0.0.0"
+        info["CFBundleShortVersionString"] = numeric_version
+        info["CFBundleVersion"] = numeric_version
         info["LSMinimumSystemVersion"] = "13.0"
         with info_path.open("wb") as stream:
             plistlib.dump(info, stream)
@@ -625,7 +628,7 @@ def main() -> int:
         **plan,
         "built_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "elapsed_seconds": round(time.perf_counter() - started, 1),
-        "worker_sha256": hash_file(worker_exe),
+        "worker_pre_sign_sha256" if target == "macos" else "worker_sha256": hash_file(worker_exe),
         "third_party": third_party,
     }
     metadata_path = (mac_app / "Contents" / "Resources" / "BUILD_INFO.json") if target == "macos" else (suite / "BUILD_INFO.json")
