@@ -20,6 +20,8 @@ if [[ -z "$APP" && -f "$HERE/AnnotationReviewer.app/Contents/Info.plist" ]]; the
 ROOT=""
 if [[ -n "$APP" ]]; then
   [[ -f "$APP/Contents/Info.plist" ]] || { echo "Invalid .app: $APP"; exit 2; }
+  bundle_id="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist" 2>/dev/null || true)"
+  [[ "$bundle_id" == "com.trhy123.AnnotationReviewer" ]] || { echo "Not an Annotation Reviewer bundle: $APP"; exit 2; }
   ROOT="$(cd "$(dirname "$APP")" && pwd -P)"
 fi
 if [[ "$RESET_PORTABLE" == 1 && -z "$ROOT" ]]; then echo '--reset-portable requires --app'; exit 2; fi
@@ -58,7 +60,7 @@ done
 if [[ "$RESET_PORTABLE" == 1 ]]; then
   template="$APP/Contents/Resources/settings.macos.ini"
   [[ -f "$template" ]] || { echo "Missing bundled defaults: $template"; exit 3; }
-  cp -- "$template" "$ROOT/settings.ini"
+  cp "$template" "$ROOT/settings.ini"
   echo 'Restored fresh portable settings.ini beside .app.'
 fi
 echo 'Reset complete. Quit the application before running this script.'
