@@ -17,9 +17,12 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from app.paths import application_data_root
 
 
-RUNTIME_ROOT = (Path.home() / "Library" / "Application Support" / "AnnotationReviewer" / "cache") if sys.platform == "darwin" else (Path(tempfile.gettempdir()) / "AnnotationReviewerGUI")
+# System default for installed macOS apps; the portable settings.ini overrides
+# this with "cache/recovery" and "cache/overlay_layers" relative to its folder.
+RUNTIME_ROOT = (Path.home() / "Library" / "Caches" / "AnnotationReviewer") if sys.platform == "darwin" else (Path(tempfile.gettempdir()) / "AnnotationReviewerGUI")
 DEFAULT_RECOVERY_DIR = RUNTIME_ROOT / "recovery"
 DEFAULT_LAYER_CACHE_DIR = RUNTIME_ROOT / "overlay_layers"
 RECOVERY_FORMAT = 2
@@ -73,7 +76,7 @@ def runtime_path(value: Any, default: Path) -> Path:
     text = os.path.expandvars(text)
     path = Path(text).expanduser() if text else Path(default)
     if not path.is_absolute() and sys.platform == "darwin":
-        return (RUNTIME_ROOT.parent / path).resolve()
+        return (application_data_root() / path).resolve()
     return path
 
 
