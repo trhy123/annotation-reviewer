@@ -18,9 +18,9 @@ def macos_bundle() -> Path | None:
         parent for parent in executable.parents
         if parent.suffix == ".app" and (parent / "Contents" / "Info.plist").is_file()
     ]
-    # A compiled DetectionWorker runs inside its OWN nested .app. It must
-    # resolve settings, media helpers and user data using the outer GUI app.
-    return next((p for p in bundles if p.name == "AnnotationReviewer.app"), bundles[0] if bundles else None)
+    # The nested Worker has its own .app but must always resolve the outer
+    # GUI bundle, even when the user has renamed the outer application.
+    return bundles[-1] if bundles else None
 
 
 def bundled_binary_root() -> Path:
