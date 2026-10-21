@@ -662,6 +662,9 @@ def main() -> int:
              "--identity", os.environ.get("AR_MACOS_SIGN_IDENTITY", "-")], cwd=ROOT, timeout=600)
     run([gui_exe, "--smoke-test"], cwd=ROOT, timeout=60)
     if target == "macos":
+        # Import the real MainWindow module: the --smoke-test shortcut never
+        # imports it and previously missed the missing bundled schema file.
+        run([gui_exe, "--verify-gui-imports"], cwd=ROOT, timeout=120)
         # DetectionWorker is a nested app, but it is still a command-line JSON
         # protocol worker. A zero exit code without a JSON probe is NOT enough.
         result = subprocess.run(
