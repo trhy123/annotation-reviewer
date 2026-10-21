@@ -232,7 +232,7 @@ WINDOW_HELP = {
     'change_draw_check': 'Draw a replacement box on the video.',
     'change_mode_combo': 'Choose which position components to edit: center, dimensions, all components, or a drawn rectangle.',
     'change_continuous_check': 'Keep position editing active across marks. Pending steps have local Undo; committing creates one History operation. Changing this checkbox exits the current edit mode.',
-    'change_next_frame_check': 'Advance one frame after a successful continuous position edit.',
+    'change_next_frame_check': 'After an intermediate Continuous position mark, advance one frame in the main playback direction. Apply and Enter commit without advancing.',
     'add_draw_check': 'Create a box by dragging its rectangle on the video.',
     'delete_btn': 'Delete annotations in the requested ID and inclusive frame scope, subject to the confirmation policy.',
     'class_btn': 'Apply the selected class to annotations in the current Edit scope.',
@@ -250,7 +250,7 @@ WINDOW_HELP = {
     'change_id_btn': 'Change identity over the entire source trajectory rather than only the current interval.',
     'use_a_btn': 'Store the current frame and any available identity/geometry as interpolation endpoint A. Missing information may be entered later. A is marked below the timeline.',
     'use_b_btn': 'Store the current frame and any available identity/geometry as interpolation endpoint B. Missing information may be entered later. B is marked below the timeline.',
-    'interpolate_btn': 'Interpolate between the chosen endpoints. Review the preview/confirmation and verify intervening motion; synthesized points are estimates.',
+    'interpolate_btn': 'With incomplete frame endpoints and one shared automatic ID, fill all bounded gaps of that ID, independently of Range. With both frames supplied, interpolate the specified interval. Existing observations remain unchanged when filling gaps; synthesized positions are estimates.',
     'use_swap_a_btn': 'Store the current frame and any available IDs as the beginning boundary. Missing fields may be completed later; Swap validates the completed interval.',
     'use_swap_b_btn': 'Store the current frame and any available IDs as the ending boundary. Missing fields may be completed later; Swap validates the completed interval.',
     'swap_btn': 'Exchange the two specified IDs over the selected interval.',
@@ -272,7 +272,7 @@ WINDOW_HELP = {
     'info_event_start_btn': 'Set the selected information event start to the current frame.',
     'info_event_end_btn': 'Set the selected information event end to the current frame.',
     'info_event_delete_btn': 'Delete the selected information event.',
-    'info_event_verify_btn': 'Mark the selected information event as reviewed.',
+    'info_event_verify_btn': 'Review the enabled questions for this bout. Answers are bout data, separate from saved question settings.',
     'detect_model_browse_btn': 'Select model weights for new detection inference.',
     'detect_batch_btn': 'Open batch detection input and output settings.',
     'detect_start_btn': 'Start the selected detection mode using the current applied model and postprocess settings.',
@@ -312,7 +312,7 @@ WINDOW_HELP = {
     'match_transition_frames_spin': 'Number of frames used to blend a supported transition between geometry sources. Longer transitions soften jumps but alter more positions.',
     'match_link_selection_check': 'Link Match ID and range fields to the current binding/table selection.',
     'camera_motion_enable_check': 'Apply camera-motion compensation to display and supported coordinate operations. Stored source-image box coordinates are retained.',
-    'camera_motion_hud_check': 'Show camera compensation status and interpolated motion information on the video.',
+    'camera_motion_hud_check': 'Show camera compensation status and interpolated motion information on the video. This is the same switch as Display > HUD > Camera.',
     'camera_motion_marker_check': 'Show camera anchor markers for positioning and inspection.',
     'camera_anchor_count_combo': 'Number of anchors used by the camera motion model; additional independent anchors support richer transforms.',
     'camera_active_anchor_combo': 'Camera anchor affected by manual placement, locking or automatic tracking.',
@@ -330,7 +330,7 @@ WINDOW_HELP = {
     'export_settings_btn': 'Configure export time range, picture crop and encoding without starting export. The window leaves the main canvas available for interactive area selection.',
     'profiler_clear_btn': 'Clear accumulated runtime profiling samples.',
     'profiler_copy_btn': 'Copy the profiling report to the clipboard.',
-    'slider': 'Click or drag in the upper track to seek by decoded-picture number. Below it, click a visible band or point marker; distant blank space does not seek. Band interiors stay within the real frame range. Endpoint/point snapping expands up to 48 logical pixels for isolated targets and shrinks toward 12 pixels near competing targets; bands allow 8 pixels vertically. Hover to see the snap frame. A lower marker click keeps its target until release. Browse Back: Alt+Left or Backspace. Browse Forward: Alt+Right. Add Ctrl to restore selections and their frame. Mouse Back/Forward buttons use the same rules.',
+    'slider': 'Click or drag the upper track to seek by decoded-picture number. Below it, click a visible band or marker; distant blank space does not seek. Snapping expands for isolated targets and shrinks near competing targets. Hover shows the target and, when enabled, a video-only thumbnail. Alt+Left/Right browses previous/next positions; Shift+Left/Right steps 5 seconds. Browse positions with Backspace or mouse Back/Forward; add Ctrl to restore selections and their frame.',
     'frame_spin': 'One-based decoded-picture number. Enter a value to seek to that picture.',
     'frame_goto_btn': 'Seek to the picture number in the frame field.',
     'close_bout_btn': 'Close the current bout/session, handling pending unsaved work through the normal close workflow.',
@@ -381,7 +381,7 @@ TRACKING_HELP = {
 
 TRAJECTORY_HELP = {
     'tool': 'Edit controls curve shape; Draw replaces the path with a stroke; Smooth suppresses jitter; Redistribute changes progress along the path; Transform moves/scales/rotates the selected segment.',
-    'curve_start': 'Endpoint A, as an inclusive one-based picture number. May be later than B. Blank endpoints require Whole or All frames before Preview.',
+    'curve_start': 'Endpoint A, as an inclusive one-based picture number. May be later than B. Blank endpoints require the current-frame window or All frames before Preview.',
     'curve_end': 'Endpoint B, as an inclusive one-based picture number. May be earlier than A.',
     'edit_curve': 'Start a preview for the selected ID and range. Parameter changes update an active preview; Apply commits and Discard cancels.',
     'apply_curve': 'Commit the complete trajectory preview as one History operation. Before applying, Ctrl+Z undoes individual preview steps.',
@@ -513,7 +513,9 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
         'stash.new': 'Create and select a new draft at the current frame, using the current Edit identities. The common Range does not determine this first point.',
         'stash.connect': 'Connect the current frame to the last point recorded in the selected draft. The intervening frames become part of its range. The draft target stays unchanged; no annotations are edited.',
         'stash.add_point': 'Append only the current frame to the selected draft, without filling the gap from its previous point. This frame becomes the starting point for the next Connect operation.',
-        'stash.store_selected': 'Store the selected source (Range, Endpoints or Segment) into the selected draft. If no draft is selected, create one. A custom name is retained. This replaces the draft inputs and never executes an annotation edit.',
+        'stash.store_selected': 'Replace the selected draft with the chosen input group, or create a draft when none is selected. Custom names are retained. No annotation edit is executed.',
+        'stash.source': 'Focused inputs uses the last focused Edit input group, including related fields. Choose an explicit source to override it. Incomplete Interpolate or Swap inputs can be stored as drafts.',
+        'stash.append': 'Append the chosen input group to the selected draft, or create one. IDs and intervals are combined without filling gaps; endpoint tools retain the outermost available endpoints. Custom names are retained. No annotation edit is executed.',
         'stash.locate': 'Click this arrow to select the draft and seek to its first frame. Start and End can also locate either boundary.',
         'filter.find': 'Find text in the displayed table columns and select the matching row. Rows searches Current frame or the open Selected ID table; IDs searches the ID summary tables. Repeated searches advance and wrap within the current view. Enter in the search box also runs Find. Existing filter restrictions remain in effect.',
         'filter.find_none': 'No displayed row contains: {text}',
@@ -799,10 +801,10 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                   'pauses before an existing point; Resume asks for permission for this '
                                   'run.',
  'operations.tracking.cancel': 'Discard this uncommitted session. Canvas Escape does the same.',
- 'operations.tracking.finish': 'Commit pending edits as one History entry. Canvas right-click or Enter does '
+ 'operations.tracking.finish': 'Commit pending edits as one History entry. Canvas right-click does '
                                'the same.',
  'operations.tracking.auto_start': 'Without a template, start/pause manual adding. With a template, '
-                                   'run/pause Auto. Space performs the same action on this page after entering a tracking session; before that it plays/pauses the video. In mouse-guided mode, keep the pointer over the video. '
+                                   'run/pause Auto. Enter on the Tracking page operates Start/Pause/Resume. Space controls automatic tracking while it is running or paused; during manual marking and before a session, Space plays/pauses the video. In mouse-guided mode, keep the pointer over the video. '
                                    'Alt+click takes over manually; Resume continues from the correction. '
                                    'If paused with a candidate below the score/margin threshold, Resume confirms that candidate and continues. '
                                    'After entering manual adding, hold Ctrl+Alt to mark the pointer position continuously at the Speed limit; release either key to pause. Reverse controls the direction.',
@@ -854,8 +856,8 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                      'picking resumes 3 seconds after release according to the original setting. Alt+click remains '
                                      'Tracking manual takeover.',
  'operations.trajectory.pick_segment': 'Pressed Set: endpoint buttons store the current frame. Released Set: '
-                                       'endpoint buttons seek to the stored frame. Right-click selects the '
-                                       'whole ID. All frames in the Edit header also selects the whole ID.',
+                                       'endpoint buttons seek to the stored frame. All frames in the Edit header selects the whole ID; '
+                                       'the frame-window button limits editing around the current frame.',
  'operations.trajectory.add_anchor': 'Add a control anchor at the current frame without changing the path. '
                                      'You can also drag any point or the middle of a segment.',
  'operations.trajectory.mapping': 'Keep timing uses original frame-time fractions. Project ordered fits '
@@ -895,7 +897,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
  'operations.trajectory.endpoints': 'Keep retains estimated endpoint speed for Ease. Stop requests zero '
                                     'speed at both ends for Ease or Curvature-aware. Endpoint positions are '
                                     'always retained.',
- 'operations.trajectory.whole_curve': 'Use the entire selected ID trajectory. Press again to return to A/B. Changing the scope discards the active preview; press Preview to begin editing.',
+ 'operations.trajectory.whole_curve': 'Toggle a window extending the displayed frame count before and after the current frame, independently of ID or A/B inputs. Double-click to edit a positive radius. Navigation and radius changes immediately update its timeline band. Preview still requires an ID; pending edits and undo history are retained across windows. Toggle off to return to A/B or All frames.',
  'operations.trajectory.button': 'Set mode: store the current frame. Go mode: seek to this endpoint. Either '
                                  'endpoint can be earlier. All frames overrides the interval.'}
 
@@ -988,7 +990,6 @@ TEXT.update({
     'stash.sent': '{operation} parameters restored. Review the target tool and press its action button to execute.',
     'stash.need_endpoints': 'Specify both endpoint frame numbers before storing endpoints.',
     'stash.need_segment': 'Select an identity and seek inside one of its continuous segments.',
-    'stash.target_unavailable': 'A stored target no longer exists in this document. Specify its identity again before restoring this draft.',
     'stash.one_target': 'Send to Trajectory requires exactly one existing automatic ID or manual trajectory name.',
     'filter.group': 'All requires every enabled child condition on the same record. Any accepts at least one enabled child. Nested groups combine these rules.',
     'filter.condition': 'Add a condition inside the selected group, or beside the selected condition. Every actual data column is available.',
@@ -1049,28 +1050,22 @@ FILTER_FIELD_HELP = {
 }
 
 
-VERIFICATION_HELP = {
-    'left_censored': 'The true interaction onset precedes the available analysis footage; this is not inferred from the first detection.',
-    'verified_capture_pair': 'Confirm that both captor and victim identities and trajectories have been checked throughout the analysis interval.',
-    'verified_exposed_bees': 'Confirm that low and isolated bees were checked for missing, duplicate and displaced annotations.',
-    'verified_other_hornets': 'Confirm that other hornets and intervals of conspecific interference were checked; ID continuity alone is not the criterion.',
-}
-
 TEXT.update({
     'ids.selecting': 'Selecting IDs ({done}/{total})... Press Escape to cancel the pending selection.',
+    'operations.trajectory.soft_move': 'Drag a preview point to deform nearby points by their distance in source-image pixels. The adjacent field is the radius in pixels. Displacement peaks at the picked point and rapidly tapers smoothly to zero; locks, editable boundaries and frame gaps limit propagation. Endpoint drags use ordinary Edit for that gesture. Each drag is one undo step; frame numbers and box sizes stay unchanged.',
+    'display.seek_preview': 'Show a video-only thumbnail while hovering over or dragging the seek track, without navigating the main picture. Existing decoded frames are reused when available. Approximate previews use a finite set of positions and a cache of at most 64 MiB / 512 images. New positions interrupt obsolete decoding. Formal navigation remains frame accurate.',
+    'display.seek_preview_width': 'Thumbnail width in logical pixels (80–640); height follows the video aspect ratio. Save with the Others settings group.',
+    'seek_preview.loading': 'Loading preview…',
+    'seek_preview.approximate': 'Near frame {frame} (approximate)',
+    'seek_preview.error': 'Preview decoder: {error}',
+    'seek_preview.unavailable': 'Preview unavailable',
+    'seek_preview.frame': 'Frame {frame}',
     'ids.selected': 'Selected {count} ID(s).',
     'ids.selection_cancelled': 'Selection canceled; the previous selection is retained.',
-    'review.before_save': 'Show the review verification dialog before Save or Save as. The four switches below select which questions to ask. Existing bout review flags are preserved until confirmed in that dialog. Save settings to retain these preferences.',
-    'review.ask_item': 'Include this question in the review verification dialog. This switch is a saved preference, not the current bout status. Disabling it preserves the existing bout value.',
+    'review.before_save': 'Show the review verification dialog before Save or Save as. The verification table selects which questions to ask. Existing bout review flags are preserved until confirmed in that dialog. Save settings to retain these preferences.',
     'edit.id_overlap': 'Changing to ID {target} would leave multiple annotations with that ID on frames:\n{frames}\n\nContinue anyway?',
 })
 
-REVIEW_VERIFICATION_ITEMS = (
-    ('left_censored', 'Onset started before available analysis footage'),
-    ('verified_capture_pair', 'Victim and Captor entire process'),
-    ('verified_exposed_bees', 'Lowlying and outlying bees'),
-    ('verified_other_hornets', 'All hornets and conspecific interference'),
-)
 TEXT.update({
     'scale.segment_length': 'Measured length of this segment in centimeters. Confirm to use it as calibration evidence; blank clears its length constraint. A suggested value is an estimate from the existing calibration, not an independent measurement.',
     'scale.real_angle': 'Known real angle between these lines, in degrees (0 < angle < 180). Do not substitute the image angle without a physical basis. Blank removes the constraint.',
@@ -1114,3 +1109,16 @@ WINDOW_HELP.update({
 for direction in ('before', 'after'):
     WINDOW_HELP[direction + '_start_width_spin'] = 'Trail width near the current frame in display pixels.'
     WINDOW_HELP[direction + '_end_width_spin'] = 'Trail width at the far end in display pixels.'
+
+TEXT.update({
+    'types.event_types': 'Valid edits preview immediately. Close keeps them for this session; Cancel or the window close button restores the previous definitions. Save settings (Event types or All) persists them. Internal keys identify stored events; changing a key does not rename existing events. Band: 0 hides the band; 1–3 choose a timeline row. Disabled definitions hide their events without deleting them. Colors use #RRGGBB.',
+    'types.verify_types': 'Save settings (Boutlist fields or All) activates these definitions. Every enabled definition appears in Verify. Sync is available only after specifying a Boutlist column and updates only an existing mapped column. Disabling a definition preserves stored bout values. Internal fields identify stored values; changing a field does not rename existing values.',
+    'types.verify': 'Review the enabled questions for this bout. These answers are bout data, separate from the saved question settings.',
+    'types.sync': 'Specify a non-empty Boutlist field before enabling synchronization. Only existing mapped columns are updated.',
+    'types.up': 'Move the selected event definitions up.',
+    'types.down': 'Move the selected event definitions down.',
+    'types.close': 'Keep these event definitions for this session without saving settings.',
+    'types.cancel': 'Discard changes made since opening this window or the last Save settings.',
+    'types.add': 'Add a definition to the settings draft.',
+    'types.delete': 'Remove selected definitions from the draft. Existing events and review answers are retained in the result file.',
+})

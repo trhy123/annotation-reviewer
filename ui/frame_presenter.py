@@ -49,7 +49,8 @@ class Frame_PresenterMixin:
             and not self.camera_expanded_canvas_enabled()
         )
         if (frame_override is None and not native and isinstance(self.cap,OrdinalVideoCapture)
-                and frame_id not in self.frame_cache and frame_id != self.last_cap_frame+1
+                and frame_id not in self.frame_cache
+                and (frame_id != self.last_cap_frame+1 or not self.playback_is_running())
                 and not sequential_skip):
             self.request_exact_paused_frame(frame_id,update_panels=update_panels,step_seek=False,
                 source='ordinal-navigation',sync_native=False,
@@ -65,6 +66,7 @@ class Frame_PresenterMixin:
         )
         profile_mark("read")
         self.current_frame = frame_id
+        self.update_trajectory_window()
         if hasattr(self, 'browse_history'):
             self.browse_history.observe_frame(frame_id)
         if self.camera_page_active():
@@ -221,6 +223,7 @@ class Frame_PresenterMixin:
             video_info['hud'] = self.hud_settings()
             video_info["active_events"] = self.active_info_event_labels(frame_id)
             video_info["info_events"] = self.compact_session_events()
+            video_info["event_types"] = self.event_type_map()
             manual_points = self.manual_points_by_frame.get(int(frame_id), [])
             if lab_active:
                 manual_points = []
@@ -248,6 +251,7 @@ class Frame_PresenterMixin:
                     manual_points,
                     camera_marker,
                     warp_frame=not expanded_gl_video,
+                    video_info=video_info,
                 )
                 self.canvas.set_static_overlay_reference_points(
                     mapped_hive,

@@ -224,10 +224,6 @@ class BrowseWindowTests(unittest.TestCase):
         window.show()
         window.canvas.setFocus()
         self.app.processEvents()
-        QTest.keyClick(window.canvas, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
-        self.assertEqual(window.current_frame, 10)
-        QTest.keyClick(window.canvas, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
-        self.assertEqual(window.current_frame, 20)
         QTest.keyClick(window.canvas, Qt.Key.Key_Backspace)
         self.assertEqual(window.current_frame, 10)
         event = QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(10, 10), QPointF(10, 10),
@@ -241,7 +237,19 @@ class BrowseWindowTests(unittest.TestCase):
         self.assertEqual(window.id_edit.text(), '12')
         self.assertEqual(window.current_frame, 20)
         QTest.keyClick(window.id_edit, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
-        self.assertEqual(window.current_frame, 10)
+        self.assertEqual(window.current_frame,10)
+
+    def test_alt_browses_positions_shift_steps_five_seconds(self):
+        w=self.window
+        w.show();w.canvas.setFocus();self.app.processEvents()
+        with patch.object(w.browse_history,'browse') as browse,patch.object(w,'step_frame') as step:
+            QTest.keyClick(w.canvas,Qt.Key.Key_Right,Qt.AltModifier)
+            QTest.keyClick(w.canvas,Qt.Key.Key_Left,Qt.AltModifier)
+            self.assertEqual([call.args[0] for call in browse.call_args_list],[1,-1])
+            step.assert_not_called()
+            QTest.keyClick(w.canvas,Qt.Key.Key_Right,Qt.ShiftModifier)
+            QTest.keyClick(w.canvas,Qt.Key.Key_Left,Qt.ShiftModifier)
+        self.assertEqual([call.args[0] for call in step.call_args_list],[round(w.session.fps*5),-round(w.session.fps*5)])
 
     def test_keyword_navigation_and_deleted_rows_are_not_reselected(self):
         window = self.window
@@ -375,7 +383,7 @@ class BrowseWindowTests(unittest.TestCase):
              patch.object(window, 'reset_loaded_bout_state') as reset, \
              patch.object(window, 'load_video') as video, patch.object(window, 'load_csv') as annotations:
             dialog.buttons.button(QDialogButtonBox.StandardButton.Open).click()
-        self.assertFalse(dialog.isVisible())
+        self.assertTrue(dialog.isVisible())
         self.assertTrue(window.session.dirty)
         for call in (confirm, reset, video, annotations):
             call.assert_not_called()

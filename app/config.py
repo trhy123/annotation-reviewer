@@ -63,10 +63,7 @@ INTEGER_BOUTLIST_FIELDS = {
     "camera_motion",
 }
 
-BOOLEAN_BOUTLIST_FIELDS = {
-    'camera_motion', 'trk_reverse', 'left_censored', 'verified_capture_pair',
-    'verified_exposed_bees', 'verified_other_hornets',
-}
+BOOLEAN_BOUTLIST_FIELDS = {'camera_motion', 'trk_reverse'}
 
 
 BOUTLIST_PATH_FIELDS = {
@@ -246,8 +243,11 @@ def canonical_boutlist_value(field: Any, value: Any, boutlist_path: Path | None 
     return text
 
 
-def boutlist_values_equal(field: Any, left: Any, right: Any, boutlist_path: Path | None = None) -> bool:
+def boutlist_values_equal(field: Any, left: Any, right: Any, boutlist_path: Path | None = None, *, boolean_fields=()) -> bool:
     """Compare stored values, allowing float serialization noise, not frame/ID changes."""
+    if field in boolean_fields:
+        from core.type_catalog import review_bool
+        return review_bool(left) == review_bool(right)
     a = canonical_boutlist_value(field, left, boutlist_path)
     b = canonical_boutlist_value(field, right, boutlist_path)
     if field in {'bout_id', 'trial_id', 'phase', 'review_notes'}:
@@ -456,10 +456,6 @@ def ensure_settings_ini() -> None:
         "paths/default_boutlist": DEFAULT_BOUTLIST_CONFIG,
         "paths/auto_open_video": "0",
         "review/verify_before_save": "1",
-        "review/ask_left_censored": "1",
-        "review/ask_verified_capture_pair": "1",
-        "review/ask_verified_exposed_bees": "1",
-        "review/ask_verified_other_hornets": "1",
         "paths/last_video_dir": ".",
         "paths/last_csv_dir": "detection_results",
         "paths/last_trk_dir": "detection_results",

@@ -858,7 +858,7 @@ class ManualBindingModelTests(unittest.TestCase):
                 {
                     "target_id": 1,
                     "source_id": 2,
-                    "ranges": [(1, 6)],
+                    "ranges": [(5, 6)],
                     "interpolate_between": True,
                 },
             )

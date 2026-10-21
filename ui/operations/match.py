@@ -607,7 +607,9 @@ class OperationsMatchMixin:
         self.manual_worker_thread = None
         self.sync_manual_match_button_state()
         self.update_file_panel()
-        self.end_loading()
+        if not getattr(self,'_manual_loading_released',False):
+            self.end_loading()
+        self._manual_loading_released=False
 
     def manual_match_detection_df(self) -> pd.DataFrame:
         work = self.session.working_df
@@ -933,6 +935,8 @@ class OperationsMatchMixin:
 
     @Slot(str)
     def handle_manual_prepare_failed(self, message: str) -> None:
+        if self._manual_prepare_context is None:
+            return
         self._manual_prepare_context = None
         QMessageBox.critical(self, "Manual track load failed", str(message))
 
@@ -1045,6 +1049,8 @@ class OperationsMatchMixin:
 
     @Slot(str)
     def handle_manual_match_failed(self, message: str) -> None:
+        if self._manual_match_context is None:
+            return
         self._manual_match_context = None
         self.manual_match_enabled = False
         self.sync_manual_match_button_state()

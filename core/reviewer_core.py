@@ -713,13 +713,17 @@ class AnnotationSession:
             return self.working_capture_frame
         return None
 
-    def load_csv(self, csv_path: str | Path) -> None:
+    def load_csv(self, csv_path: str | Path, *, cancelled=None) -> None:
+        def checkpoint():
+            if cancelled is not None and cancelled():
+                raise InterruptedError('Annotation loading cancelled.')
+        checkpoint()
         path = Path(csv_path)
         from core.annotation_store import SQLITE_SUFFIXES, load_annotations
         stored_metadata = {}
         legacy_metadata = {}
         if path.suffix.lower() in SQLITE_SUFFIXES:
-            df, stored_metadata = load_annotations(path)
+            df, stored_metadata = load_annotations(path,cancelled=cancelled)
         else:
             df = pd.read_csv(path, encoding="utf-8-sig")
             sidecar = path.with_suffix('.metadata.json')
@@ -738,16 +742,20 @@ class AnnotationSession:
                             break
                     except ValueError:
                         continue
+        checkpoint()
         ensure_required_columns(df)
         df = normalize_core_columns(df)
         df = df[df["frame"].notna()].copy()
         df["frame"] = pd.to_numeric(df["frame"], errors="coerce").round().astype(int)
+        checkpoint()
         self.csv_path = path
         self.last_saved_path = path if stored_metadata else None
         self.original_columns = list(df.columns)
         df = restore_persisted_binding_markers(df)
         self.base_df = df.reset_index(drop=True)
         self.metadata = find_bout_metadata(path, df, self.boutlist_path, field_mapping=getattr(self, "boutlist_field_mapping", None))
+        from core.boutlist_fields import filter_boutlist_review_metadata
+        self.metadata = filter_boutlist_review_metadata(self.metadata,getattr(self,'boutlist_field_mapping',None))
         self.annotation_metadata = {**legacy_metadata, **stored_metadata}
         self.metadata.update(legacy_metadata)
         self.metadata.update(stored_metadata)
@@ -772,7 +780,9 @@ class AnnotationSession:
         self._load_metadata_values()
         self.commands = []
         self.redo_commands = []
+        checkpoint()
         self.rebuild()
+        checkpoint()
         self._save_generation = self._saved_generation = 0
         self._dirty_uids = {}
         self._deleted_uids = {}
@@ -816,37 +826,24 @@ class AnnotationSession:
         self.working_capture_frame = self.capture_frame
         self.working_hive_x_px = self.hive_x_px
         self.working_hive_y_px = self.hive_y_px
-        point_keys = (
-            "victim_id_at_capture",
-            "captor_id_at_capture",
-            "left_censored",
-            "verified_capture_pair",
-            "verified_exposed_bees",
-            "verified_other_hornets",
-            "review_notes",
-        )
-        self.info_points = {
-            key: meta.get(key)
-            for key in point_keys
-            if key in meta and meta.get(key) is not None
-        }
-        for key in ("victim_id_at_capture", "captor_id_at_capture"):
-            value = safe_int(self.info_points.get(key), None)
-            if value is None:
-                self.info_points.pop(key, None)
-            else:
-                self.info_points[key] = int(value)
-        for key in (
-            "left_censored",
-            "verified_capture_pair",
-            "verified_exposed_bees",
-            "verified_other_hornets",
-        ):
-            value = self.info_points.get(key)
-            if value is not None:
-                if isinstance(value, str):
-                    value = value.strip().lower() in {"1", "true", "yes", "on"}
-                self.info_points[key] = bool(value)
+        point_keys = {'victim_id_at_capture','captor_id_at_capture','review_notes'}
+        points=meta.get('info_points')
+        point_keys.update(points.keys() if isinstance(points,dict) else ())
+        point_keys.update(row['key'] for row in meta.get('verify_types',[]) if isinstance(row,dict) and 'key' in row)
+        from core.boutlist_fields import BOUTLIST_FIELDS
+        point_keys.update(set(getattr(self,'boutlist_field_mapping',{}) or {})-set(BOUTLIST_FIELDS))
+        point_keys.difference_update({'analysis_start_frame','analysis_end_frame','capture_frame','hive_x_px','hive_y_px','scale_px_per_cm'})
+        self.info_points = {key:meta[key] for key in point_keys if meta.get(key) is not None}
+        for key,value in list(self.info_points.items()):
+            if key in ('victim_id_at_capture','captor_id_at_capture'):
+                number=safe_int(value,None)
+                if number is None:
+                    self.info_points.pop(key,None)
+                else:
+                    self.info_points[key]=number
+            elif key!='review_notes':
+                from core.type_catalog import review_bool
+                self.info_points[key]=review_bool(value)
         self.working_info_points = dict(self.info_points)
         raw_events = meta.get("info_events", [])
         self.info_events = [
@@ -1502,7 +1499,7 @@ class AnnotationSession:
         track_values = pd.to_numeric(out.get("track_id", pd.Series(index=out.index, dtype=float)), errors="coerce")
         source_idx = out.index[range_mask & track_values.eq(source_id)]
         target_idx = out.index[range_mask & track_values.eq(target_id)]
-        if source_idx.empty:
+        if source_idx.empty and not command.params.get('interpolate_between'):
             return out
 
         source_frames = frame_values.loc[source_idx]
@@ -1516,28 +1513,29 @@ class AnnotationSession:
         if (
             bool(command.params.get("interpolate_between", False))
             and len(interpolate_anchors) < 2
-            and not common_frames
         ):
+            interpolation_source_idx = out.index[track_values.eq(source_id)]
+            interpolation_target_idx = out.index[track_values.eq(target_id)]
             source_frame_ids = sorted(
-                set(source_frames.dropna().round().astype(int).tolist())
+                set(frame_values.loc[interpolation_source_idx].dropna().round().astype(int).tolist())
             )
             target_frame_ids = sorted(
-                set(target_frames.dropna().round().astype(int).tolist())
+                set(frame_values.loc[interpolation_target_idx].dropna().round().astype(int).tolist())
             )
             endpoints: tuple[Any, int, Any, int] | None = None
             if target_frame_ids and source_frame_ids:
                 if target_frame_ids[-1] < source_frame_ids[0]:
                     endpoints = (
-                        target_idx,
+                        interpolation_target_idx,
                         int(target_frame_ids[-1]),
-                        source_idx,
+                        interpolation_source_idx,
                         int(source_frame_ids[0]),
                     )
                 elif source_frame_ids[-1] < target_frame_ids[0]:
                     endpoints = (
-                        source_idx,
+                        interpolation_source_idx,
                         int(source_frame_ids[-1]),
-                        target_idx,
+                        interpolation_target_idx,
                         int(target_frame_ids[0]),
                     )
 
@@ -2015,6 +2013,7 @@ class AnnotationSession:
         *,
         history_entries: list[dict[str, Any]] | None = None,
         copy_working: bool = True,
+        replace_existing: bool = False,
     ) -> tuple[Path, Path | None, Path | None]:
         from core.annotation_store import SQLITE_SUFFIXES, empty_result_shell
         csv_out = Path(csv_out)
@@ -2023,7 +2022,7 @@ class AnnotationSession:
         current_path = self.last_saved_path
         if current_path is None and self.csv_path and self.csv_path.suffix.lower() in SQLITE_SUFFIXES:
             current_path = self.csv_path
-        if csv_out.exists() and (current_path is None or current_path.resolve() != csv_out.resolve()) and not empty_result_shell(csv_out):
+        if not replace_existing and csv_out.exists() and (current_path is None or current_path.resolve() != csv_out.resolve()) and not empty_result_shell(csv_out):
             raise ValueError("The target already exists and is not the current annotation project. Choose a new filename.")
         if not getattr(self, "_prepared_save", False):
             if copy_working:
@@ -2041,7 +2040,7 @@ class AnnotationSession:
                 snapshot.expected_store_revision = self._store_revision if same_store else None
                 token = self._save_generation
                 self._save_command_signatures[token] = self._command_signature()
-            result = snapshot.save_edited_as(csv_out, copy_working=False)
+            result = snapshot.save_edited_as(csv_out, copy_working=False, replace_existing=replace_existing)
             self.mark_saved(token, snapshot.saved_store_revision, result[0])
             return result
         if history_entries is None:
@@ -2099,7 +2098,7 @@ class AnnotationSession:
         raw_cache = None if values.get('raw_storage') == 'omitted' else resolve_raw_source(
             values.get('raw_cache'), self.csv_path or csv_out,
             project=source, expected=values.get('raw_metadata'))
-        with annotation_writer(csv_out, source=source) as store:
+        with annotation_writer(csv_out, source=source, replace_existing=replace_existing) as store:
             clone_source = getattr(self, '_save_clone_source', None)
             if clone_source is not None and store.copied_source != Path(clone_source).resolve():
                 from core.annotation_store import SaveRevisionConflict

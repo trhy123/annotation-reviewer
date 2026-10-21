@@ -336,6 +336,7 @@ class OperationsTrackingMixin:
             setattr(panel, name, getattr(self.trajectory_panel, name))
         self._tracking_approved_id = None
         panel.track_id.textChanged.connect(lambda _text: setattr(self, "_tracking_approved_id", None))
+        panel.track_id.textEdited.connect(lambda _text: setattr(self, "_tracking_selection_id", None))
         return panel
 
     def connect_tracking_controls(self) -> None:
@@ -393,6 +394,9 @@ class OperationsTrackingMixin:
         tp.curve_start.textChanged.connect(self.trajectory_scope_changed)
         tp.curve_end.textChanged.connect(self.trajectory_scope_changed)
         tp.whole_curve.toggled.connect(self.trajectory_scope_changed)
+        tp.whole_curve.radiusChanged.connect(lambda _value:self.update_trajectory_window())
+        tp.soft_move.toggled.connect(lambda _checked:self.tracking_input.cancel_drag())
+        tp.soft_radius.valueChanged.connect(lambda _value:self.tracking_input.cancel_drag())
         self.id_edit.textChanged.connect(self.trajectory_id_changed)
         for signal in (self.pick_trail_check.toggled, self.pick_progress_check.toggled,
                        self.pick_all_check.toggled, self.pick_before_edit.valueChanged, self.pick_after_edit.valueChanged):
@@ -589,7 +593,12 @@ class OperationsTrackingMixin:
         if not hasattr(self, 'tracking_controller'):
             return
         ctrl = self.tracking_controller
-        if ctrl.buffer is not None or self.active_track_id is None:
+        if ctrl.buffer is not None:
+            return
+        if self.active_track_id is None:
+            if getattr(self, '_tracking_selection_id', None) is not None:
+                ctrl.panel.track_id.setText(str(ctrl.completed_track_id) if ctrl.completed_track_id is not None else '')
+                self._tracking_selection_id = None
             return
         rows = self.session.frame_rows(self.current_frame)
         rows = rows[rows.track_id == self.active_track_id] if 'track_id' in rows else rows.iloc[:0]
@@ -597,6 +606,7 @@ class OperationsTrackingMixin:
             return
         row = rows.iloc[0]
         ctrl.panel.track_id.setText(str(int(self.active_track_id)))
+        self._tracking_selection_id = int(self.active_track_id)
         ctrl.panel.manual_width.setValue(round(float(row['w'])))
         ctrl.panel.manual_height.setValue(round(float(row['h'])))
         ctrl.panel.class_name.setCurrentText(str(row['class']))
@@ -695,6 +705,8 @@ class OperationsTrackingMixin:
         return program, tuple(args), "1" if self.gpu_tf32_check.isChecked() else "0"
 
     def prompt_tracking_setup(self) -> bool:
+        if self.active_track_id is None:
+            self.sync_tracking_selection()
         panel = self.tracking_controller.panel
         dialog = QDialog(self)
         dialog.setWindowTitle('Start tracking')
@@ -879,16 +891,22 @@ class OperationsTrackingMixin:
                 edit.blockSignals(True)
                 edit.setValue(value)
                 edit.blockSignals(False)
+        self.update_trajectory_controls()
+        self.command_mode_tabs.updateGeometry()
+        panel.subtabs.updateGeometry()
+
+    def update_trajectory_controls(self):
+        ctrl=self.tracking_controller
+        panel=ctrl.panel
         preview = ctrl.curve_preview
         tp = self.trajectory_panel
-        id_text = self.id_edit.text().strip()
-        has_id = bool(id_text) and (self.active_track_id is not None or id_text.isdecimal())
+        has_id = self.trajectory_target_id() is not None
         for button, checked in ((panel.edit_curve, preview is not None), (panel.apply_curve, preview is not None)):
             button.blockSignals(True)
             button.setChecked(checked)
             button.blockSignals(False)
         panel.edit_curve.setText('Discard' if preview is not None else 'Preview')
-        tp.whole_curve.setEnabled(has_id)
+        tp.whole_curve.setEnabled(True)
         tp.pick_center.setEnabled(preview is not None)
         for widget in (panel.curve_mode, tp.fill_gaps):
             widget.setEnabled(preview is None)
@@ -901,21 +919,22 @@ class OperationsTrackingMixin:
         set_help(panel.edit_curve, help_message('operations.tracking.edit_curve'))
         for widget in (panel.add_anchor, panel.remove_anchor, panel.anchors, tp.kind, tp.lock, tp.mapping):
             widget.setEnabled(preview is not None)
+        for widget in (panel.remove_anchor,panel.anchors,tp.kind,tp.lock):
+            widget.setEnabled(preview is not None and bool(preview.edit_anchors))
         panel.apply_curve.setEnabled(preview is not None and not ctrl.curve_busy)
         panel.anchors.blockSignals(True)
         panel.anchors.clear()
         if preview:
-            for frame in sorted(preview.anchors):
+            for frame in sorted(preview.edit_anchors):
                 panel.anchors.addItem(f"F{frame}", frame)
             panel.anchors.setCurrentIndex(panel.anchors.findData(preview.selected))
-            for widget, value in ((tp.kind, preview.anchors[preview.selected]['kind']), (tp.lock, preview.anchors[preview.selected]['locked'])):
+            selected=preview.edit_anchors.get(preview.selected)
+            for widget, value in (() if selected is None else ((tp.kind, selected['kind']), (tp.lock, selected['locked']))):
                 widget.blockSignals(True)
                 widget.setChecked(value) if widget is tp.lock else widget.setCurrentText(value)
                 widget.blockSignals(False)
         panel.anchors.blockSignals(False)
         self.update_tracking_timeline()
-        self.command_mode_tabs.updateGeometry()
-        panel.subtabs.updateGeometry()
 
     def tracking_anchor_selected(self, index):
         ctrl = self.tracking_controller
@@ -1100,7 +1119,7 @@ class OperationsTrackingMixin:
             bands=[(list(pending_ranges),(40,210,80),10),(delete,(0,0,0),15),(overlap,(255,40,40),20)]
         elif self.command_mode_tabs.currentWidget() is self.edit_tab_widget and self.edit_tabs.currentWidget() is self.trajectory_panel:
             tp=self.trajectory_panel
-            if ctrl.curve_preview is not None or self.active_track_id is not None and self.id_edit.text().strip():
+            if ctrl.curve_preview is not None or tp.whole_curve.isChecked() or self.trajectory_target_id() is not None:
                 bounds = self.trajectory_range()
                 bands=[([bounds],(255,130,40),10)] if bounds else []
         elif (self.command_mode_tabs.currentWidget() is self.edit_tab_widget

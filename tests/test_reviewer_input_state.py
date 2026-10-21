@@ -31,7 +31,6 @@ from core.reviewer_core import EditCommand
 from media.video_pts_index import VideoPtsIndex
 from workers.csv_save import CsvSaveWorker, expand_camera_motion_for_save
 from ui.file_dialogs import ExportSettingsDialog
-from app.constants import INFO_EVENT_COLORS
 from ui.window import MainWindow
 from media.mpv import PlaybackState
 from ui.tables import TABLE_ROW_PAYLOAD_ROLE
@@ -39,6 +38,25 @@ from app.config import canonical_boutlist_value
 
 
 class ReviewerInputStateTests(unittest.TestCase):
+    def test_id_only_interpolation_fills_all_bounded_gaps_and_preserves_existing_rows(self):
+        w=self.window
+        for a_id,b_id,a_frame,b_frame in (('1','','',''),('','1','2',''),('1','001','','9')):
+            with self.subTest(ids=(a_id,b_id),frames=(a_frame,b_frame)):
+                w.session.base_df=pd.DataFrame([dict(frame=f,track_id=1,x=f*10,y=20,w=5,h=6,
+                    analysis_keep=1,**{'class':'bee'}) for f in (2,5,9)])
+                w.session.original_columns=list(w.session.base_df.columns);w.session.rebuild()
+                for which,identity,frame in (('a',a_id,a_frame),('b',b_id,b_frame)):
+                    for field in w.anchor_field_edits[which].values():
+                        field.clear()
+                    w.anchor_field_edits[which]['id'].setText(identity)
+                    w.anchor_field_edits[which]['frame'].setText(frame)
+                w.range_edit.setText('99')
+                with patch.object(w,'after_model_changed'),patch('ui.operations.interpolate.QMessageBox.question',return_value=QMessageBox.StandardButton.Yes):
+                    w.command_interpolate()
+                kept=w.session.working_df.loc[w.session.working_df.analysis_keep.eq(1)]
+                self.assertEqual(sorted(kept.frame.astype(int)),list(range(2,10)))
+                self.assertEqual(kept.loc[kept.frame.isin((2,5,9))].sort_values('frame').x.tolist(),[20,50,90])
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])
@@ -732,7 +750,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.session.rebuild()
         self.window.id_interpolate_between_check.setChecked(True)
 
-        anchors, gaps = self.window.merge_interpolation_plan(1, [2, 3], [(1, 10)])
+        anchors, gaps = self.window.merge_interpolation_plan(1, [2, 3], [(5, 5)])
 
         self.assertEqual(gaps, [(2, 4), (6, 9)])
         self.assertEqual(
@@ -766,6 +784,22 @@ class ReviewerInputStateTests(unittest.TestCase):
             [int(anchor["frame"]) for anchor in anchors],
             [5, 10],
         )
+
+    def test_partial_merge_interpolates_outside_range_without_merging_outside_rows(self):
+        w=self.window
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=f*10,y=20,w=5,h=6,
+                                             analysis_keep=1,**{'class':'bee'}) for f,tid in ((1,1),(5,2),(10,3))])
+        w.session.original_columns=list(w.session.base_df.columns)
+        w.session.rebuild()
+        w.merge_target_edit.setText('1');w.merge_source_edit.setText('2,3')
+        w.all_frames_check.setChecked(False);w.range_edit.setText('5')
+        w.id_interpolate_between_check.setChecked(True)
+        with patch.object(w,'confirm_partial_merge',return_value='apply'),patch.object(w,'after_model_changed'):
+            w.command_merge()
+        frame=w.session.working_df
+        kept=frame.loc[pd.to_numeric(frame.analysis_keep,errors='coerce').fillna(1).eq(1)]
+        self.assertEqual(kept.loc[kept.track_id.eq(1)].frame.astype(int).sort_values().tolist(),list(range(1,10)))
+        self.assertEqual(kept.loc[kept.frame.eq(10)].track_id.tolist(),[3])
 
     def test_merge_all_sources_interpolates_each_chronological_gap(self) -> None:
         self.window.session.base_df = pd.DataFrame(
@@ -885,6 +919,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.assertLessEqual(len(changes), 1)
 
     def test_information_event_colors_and_pixel_scroll_mode(self) -> None:
+        INFO_EVENT_COLORS={row['key']:tuple(bytes.fromhex(row['color'].lstrip('#'))) for row in self.window.event_types}
         self.window.session.working_info_events = [
             {"type": event_type, "start": index + 1, "end": index + 1}
             for index, event_type in enumerate(INFO_EVENT_COLORS)
@@ -906,7 +941,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         for column in range(self.window.info_events_table.columnCount()):
             item = self.window.info_events_table.item(0, column)
             self.assertIsNotNone(item)
-            event_type = item.text()
+            event_type = self.window.normalized_info_events()[column]['type']
             self.assertEqual(
                 item.foreground().color().getRgb()[:3],
                 INFO_EVENT_COLORS[event_type],

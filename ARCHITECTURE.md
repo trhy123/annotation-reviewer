@@ -39,6 +39,8 @@
 | 播放区域/手势 | `ui/video_area.py`, `ui/video_canvas.py` | `ui/input.py`, `ui/selection.py` |
 | 底部播放控制 | `ui/transport.py` | `ui/playback.py` |
 | 帧号、seek、进度条与条带 | `ui/timeline.py`, `ui/timeline_widgets.py` | `media/video_timeline.py`, `media/video_pts_index.py` |
+| 进度条视频缩略图 | `ui/seek_thumbnail.py` | `workers/seek_thumbnail.py`；单个最新请求、64 MiB/512 张缩略图缓存，近似低清解码及相邻预取，复用主解码帧，不驱动主播放状态 |
+| 可取消文件加载 | `ui/operations/file.py::wait_document_load` | `workers/document_load.py`；后台独立会话、取消标志及加载代次，不允许把过期结果写回当前会话 |
 | 右上信息栏 | `ui/info.py` | `ui/operations/metadata.py` |
 | Current frame/IDs/Selected ID | `ui/data/current_frame.py`, `ids.py`, `selected_id.py` | `ui/tables.py`, `ui/selection.py` |
 | Manual traj/Binding 表 | `ui/data/manual.py`, `binding.py` | `ui/operations/binding.py`, `binding_actions.py` |
@@ -67,7 +69,7 @@ UI 页面通过普通 mixin 方法使用同一个 MainWindow 状态，不是彼�
 
 ID 表 Ctrl+A 只作用于当前分表。超过 512 行的选择由 GUI 定时器分批收集，完成前不提交选择状态；Esc 恢复原选择，不取消 Tracking 或编辑。数据、筛选、排序、表格内容改变时废弃过期任务。ID 成员检查须一次取得已知 ID 集合，不得在每个 ID 的循环中复制全部集合。类别显示按数据修订缓存每个 ID 的单一/混合状态，展开列表只显示配置项，multiple 仅作本体提示。多来源 set_id 使用 track_ids 并在完整回放与增量索引中保持同一范围，避免为每个来源反复重建索引。
 
-Display 的 review/verify_before_save 与 review/ask_<字段名> 属于 Boutlist fields 的 INI 偏好，review_prompt_checks 仅控制是否询问，不能修改项目 info_points 或进入 History。Verify 窗口只提交启用项目的实际 bout 状态，禁用项目保留原值；全部禁用时仅保留 Confirm/Back。保存范围为 Points 的 save_target_only_check，绑定会话级 save_target_only，不写 INI，换文件时复位。Verify review status 窗口的 Confirm 按钮保持默认焦点，Tracking 空格过滤不得消费独立对话框按键。
+Display 的 review/verify_before_save 总开关与 verify_types/<字段名>/enabled 属于 Boutlist fields 的 INI 偏好，不使用逐项 Ask。Enabled 定义进入 Verify，不能修改项目 info_points 或进入 History。每次保存执行一次核验；关闭时如需保存，复用同一保存流程。Verify 窗口只提交启用项目的实际 bout 状态，禁用项目保留原值；全部禁用时仅保留 Confirm/Back。保存范围为 Points 的 save_target_only_check，绑定会话级 save_target_only，不写 INI，换文件时复位。Verify review status 窗口的 Confirm 按钮保持默认焦点，Tracking 空格过滤不得消费独立对话框按键。
 
 Tracking 的四个子页为 Track Motion、Templates、Weights、Advanced。空间不够时使用可滚动区域而不扩大主操作区。`tracking/tracking_candidates.py` 为普通及姿态模板共用候选生成和颜色描述，`tracking_engine.py` 区分位置接受与可选的模板更新门槛。候选／颜色设置改变后需使旧请求与权重标定证据失效，不能继续使用旧特征下的标定结果。
 
@@ -79,7 +81,7 @@ Detection 的 Monitor 入口在 Control/Inference 标签栏右侧。`ui/performa
 
 Tracking 新会话由 OperationsTrackingMixin.prompt_tracking_setup 先确认身份、类别与初始框参数，Cancel 必须在暂停播放、提交 Continuous、创建 buffer 之前返回。同会话接管/恢复不重复提示；Curve/Camera 保持独立流程。TrackingController 的 template_bank 仅保留当前 Session/视频中的各目标模板，不持久化；Finish/Cancel 不清除模板，显式移除全部模板须同步删除缓存，换视频/Session 清空。时间轴协调须原子映射活动 engine 和缓存 engine，避免切回目标后出现旧帧号。
 
-Tracking 的删除范围窗口仅在实际应用删除时创建 Delete buffer，已有 buffer 删除时保持原 mode。Auto 的人工接管尺寸与光标预览共用 manual_box_size，优先当前模板尺寸。失败恢复使用点击前的引擎快照匹配，两次沿追踪方向相邻、可靠且接近人工点的确认才恢复；Alt 接管等待松键，人工位置不被候选覆盖。Template/Search 按钮运行时可点，进入区域编辑先暂停并结束人工点选。Space 在 Tracking 页按 buffer 是否存在分派为追踪/播放，不能由该页按钮、复选框或下拉框抢占，也不能影响独立对话框。
+Tracking 的删除范围窗口仅在实际应用删除时创建 Delete buffer，已有 buffer 删除时保持原 mode。Auto 的人工接管尺寸与光标预览共用 manual_box_size，优先当前模板尺寸。失败恢复使用点击前的引擎快照匹配，两次沿追踪方向相邻、可靠且接近人工点的确认才恢复；Alt 接管等待松键，人工位置不被候选覆盖。Template/Search 按钮运行时可点，进入区域编辑先暂停并结束人工点选。Space 按自动追踪运行/暂停或手动标记状态分派为追踪/播放，Tracking 页 Enter 操作 Start/Pause/Resume；ui/input.py 的 PlaybackFocusFilter 统一处理主窗口按键与空白区焦点，不能由该页按钮、复选框或下拉框抢占，也不能影响独立对话框。
 
 Tracking ID 可空白，refresh_choices 不预分配；启动对话框接受空白，在确认 Start 后分配未用 ID，Cancel 不修改面板身份。search_offset 表示最新模板取样时 Search 中心减 Template 中心的原图像素偏移，人工修正和恢复不得清零。template_area_box 用于联动参考框的绘制与命中，不替代真实匹配框；Search 拖动复制引擎的可变位置/权重状态，避免修改在途请求，取消恢复原状态，且不生成标注。低分暂停时普通左键可人工指定；引导恢复须保留已切到但未标记的当前帧。
 
@@ -216,7 +218,9 @@ tracking_weights.py 管理 Fixed/Calibrated/Adaptive 的共有有效权重。Mat
 
 ### 8.2 Trajectory
 
-五个工具为 Edit、Draw、Smooth、Redistribute、Transform。预览算法与画布控件分开；结果必须保留原帧顺序，缺失填充由显式选项决定。重新分配曲线上点的位置会改变速度解释，不能仅作为显示效果处理。
+Trajectory 编辑范围的选取可通过 Trajectory 选项卡的 A - B 范围、<N> 模式，与公共区域 All frames 复选框设置。<N> 模式通过 CurvePreview.scope 限定可编辑窗口，frames/original 仍保存本次预览的完整源轨迹。导航只物化已有曲线变形并切换窗口，不提交 History，也不自动重复执行拟合参数；窗口模式局部撤销保存完整控制状态以支持跨窗口撤销，Apply 收集各窗口的全部待提交坐标。渲染与拟合使用 edit_frames/edit_positions，不能在每次切帧时重建整条轨迹字典。Camera 扩展画布变换必须保留调用方 video_info 中的 HUD 与事件信息；Camera HUD 与 Display HUD 的 camera 开关同步，保存任一所属设置组时同时保存两个入口对应的状态。
+
+Trajectory 的五个工具为 Edit、Draw、Smooth、Redistribute、Transform。预览算法与画布控件分开；结果必须保留原帧顺序，缺失填充由显式选项决定。重新分配曲线上点的位置会改变速度解释，不能仅作为显示效果处理。
 
 曲线/平滑后台计算完成后仍要核对预览世代。Apply 一次提交整段，Discard 恢复进入预览前状态。手柄拖动和参数变化不能抢先创建多条完整 Session 历史。
 
@@ -260,7 +264,13 @@ Hive 的 axis_preview_point 属于画布瞬时状态，不写入 Session 或设�
 
 File 面板在激活时更新。Detection 信息计数来自所选磁盘文件的 reviewed_detections，不混入 raw 或待保存工作表；缓存依赖文件及活动 WAL 的修改时间和大小。未保存编辑不能使磁盘统计失效。Camera 载入筛出每帧第一条运动记录与第一条关键帧记录，避免逐帧构建完整小表。Qt raster 预览不启动未使用的 OpenGL 保留层编译；切回 OpenGL 时再准备相应快照。拖尾编译先按数组分组，Catmull-Rom 采样按固定大小批次计算，维持原采样数、断段与帧顺序。
 
-## 11. 文案、提示与手册维护
+## 11. 类型配置与轻量预览
+
+`core/type_catalog.py` 定义 Events／Verify 的校验、INI 键展开和事件标签解析。类型默认项仅放在三个平台 INI 模板的 `[event_types]`、`[verify_types]`；每个内部标识分别存 enabled/name/color/band 或 enabled/question/column/sync。`_configured` 区分未配置与明确空列表。`ui/type_settings.py` 提供设置草稿表；Verify 定义通过分组保存激活，Event types 则支持有效修改即时预览、Close 接受本次配置、Cancel/× 回滚本次草稿。按定义的 order 键保持用户顺序，Save settings 才持久化，删除定义不得删除结果中的事件或核查值。事件定义随显示与导出 packet 传递，结果 metadata 保留定义摘要。Boutlist 核查同步必须同时满足启用、Sync、映射非空及真实列存在，不能通过 info_points JSON 绕过。
+
+`ui/seek_thumbnail.py` 将悬停量化为约 256 个位置，使用 `workers/seek_thumbnail.py` 的独立低清 FFmpeg 解码，按已知尺寸输出 RGB24 原始像素，不依赖 PNG 编码器。缩略图允许接近关键帧，不参与 picture identity，也不写入正式帧缓存。主请求优先，过期解码可终止，空闲预取相邻位置；缓存受 64 MiB／512 张双重约束。正式暂停定位由 ExactPausedFrameDecoder 处理，滚轮以待定位帧累计目标；新请求取消旧解码及旧回调，不降低正式定位精度。
+
+## 12. 文案、提示与手册维护
 
 通用说明性 tooltip 和动态提示模板集中在 `ui/help_text.py`，页面使用 `help_message()` 和 `set_help()` 引用。预设专属参数说明保留在 `presets_detection/*.json` 的 `tips` 字典中，由 `detection.detection_config.preset_tip()` 读取；缺失、空白、类型无效或文件读取失败时显示 `--`，不使用内置解释替代。输入内容 tooltip 可在控件内部直接更新。
 
@@ -272,9 +282,9 @@ File 面板在激活时更新。Detection 信息计数来自所选磁盘文件�
 
 各章节手册文件可一键合并：运行 `python docs/build_manual.py` 能够将 `docs/00_*.md` 至连续编号的最后一章合并到 `docs/AnnotationReviewer操作手册.md`。支持 `--docs`、`--output`。脚本校验文件/标题编号和链接，按当前完整标题生成 GitHub 风格锚点并重写跨文件链接；复制相对资源，保留代码区内容。生成文件不作为编辑源稿。
 
-## 12. 验证矩阵与运行命令
+## 13. 验证矩阵与运行命令
 
-### 12.1 最小检查
+### 13.1 最小检查
 
 从项目根目录、具备依赖的环境运行：
 
@@ -289,7 +299,7 @@ python detection/detection_worker.py --probe-device --device cpu
 
 部分历史对照测试依赖当前 Git 仓库中的参考提交；复制源树到临时目录测试时，需提供只读 Git 上下文或明确报告其不可执行。真实模型/视频回归需要相应素材与显式运行条件；跳过必须报告，不能算作通过。
 
-### 12.2 按变更选择检查
+### 13.2 按变更选择检查
 
 | 修改 | 必要检查 |
 | --- | --- |
@@ -304,7 +314,7 @@ python detection/detection_worker.py --probe-device --device cpu
 
 `tests/test_help_and_resources.py` 覆盖本项目的标题、共用预设路径、提示规则和集中化约束；`tests/test_module_boundaries.py` 检查后台导入边界。更改实际行为后更新相应测试，不要通过移除断言掩盖行为退化。
 
-## 13. 修改纪律
+## 14. 修改纪律
 
 检查工作树和现有用户改动后再修改；先说明作用边界。涉及文件迁移时用具体清单和备份，验证内部引用与打包资源后移除旧文件。不要删除项目外参考笔记或数据，不自动同步远端。
 

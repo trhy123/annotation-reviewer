@@ -3,8 +3,7 @@ BOUTLIST_FIELDS = (
     'bout_id', 'trial_id', 'phase', 'origin_video_file', 'detection_file',
     'manual_track_file', 'trk_file', 'analysis_start_frame', 'analysis_end_frame',
     'capture_frame', 'nest_x_px', 'nest_y_px', 'scale_px_per_cm', 'scale_calibration',
-    'victim_id_at_capture', 'captor_id_at_capture', 'left_censored',
-    'verified_capture_pair', 'verified_exposed_bees', 'verified_other_hornets',
+    'victim_id_at_capture', 'captor_id_at_capture',
     'review_notes', 'info_points', 'info_events', 'camera_motion', 'camera_anchor_keyframes', 'trk_capture_frame', 'trk_align_first_frame',
     'trk_align_last_frame', 'trk_reverse', 'trk_fps', 'frame_offset', 'x_offset',
     'y_offset', 'fps', 'resolution_width', 'resolution_height', 'video_width', 'video_height',
@@ -12,13 +11,13 @@ BOUTLIST_FIELDS = (
 
 
 # Initial mapping follows the supplied tethered bout list. Unlisted items are opt-in.
-_DEFAULT_COLUMNS = set('trial_id phase origin_video_file detection_file fps analysis_start_frame analysis_end_frame capture_frame nest_x_px nest_y_px scale_px_per_cm scale_calibration left_censored verified_capture_pair verified_exposed_bees verified_other_hornets camera_motion'.split())
+_DEFAULT_COLUMNS = set('trial_id phase origin_video_file detection_file fps analysis_start_frame analysis_end_frame capture_frame nest_x_px nest_y_px scale_px_per_cm scale_calibration camera_motion'.split())
 DEFAULT_MAPPING = {key: key if key in _DEFAULT_COLUMNS else '' for key in BOUTLIST_FIELDS}
 JSON_FIELDS = {'scale_calibration', 'info_points', 'info_events', 'camera_anchor_keyframes'}
 
 
 def validate_mapping(values):
-    mapping = {key: str(values.get(key, DEFAULT_MAPPING[key])).strip() for key in BOUTLIST_FIELDS}
+    mapping = {key: str(values.get(key, DEFAULT_MAPPING.get(key, ''))).strip() for key in dict.fromkeys((*BOUTLIST_FIELDS,*values))}
     used = {}
     for key, column in mapping.items():
         if not column:
@@ -35,7 +34,7 @@ def canonical_columns(table, mapping):
     """Build a canonical view without modifying the source CSV or its cell spelling."""
     mapping = validate_mapping(mapping)
     names = {column: key for key, column in mapping.items() if column and column in table}
-    result = table.drop(columns=[key for key in BOUTLIST_FIELDS if key in table and key not in names]).rename(columns=names).copy()
+    result = table.drop(columns=[key for key in mapping if key in table and key not in names]).rename(columns=names).copy()
     identifiers = [key for key in ('bout_id', 'trial_id') if key in result]
     if len(identifiers) > 1:
         values = result[identifiers].apply(lambda column: column.str.strip())
@@ -50,3 +49,27 @@ def mapped_updates(updates, mapping):
     mapping = validate_mapping(mapping)
     return {mapping.get(key, key): value for key, value in updates.items()
             if mapping.get(key, key)}
+
+
+def filter_boutlist_review_metadata(metadata,mapping):
+    """Do not import disabled/unmapped review values indirectly through Points JSON."""
+    if mapping is None:
+        return metadata
+    import json
+    result=dict(metadata)
+    points=result.get('info_points')
+    if isinstance(points,str):
+        try:
+            points=json.loads(points)
+        except ValueError:
+            points=None
+    if isinstance(points,dict):
+        points=dict(points)
+    for key in set(mapping)-set(BOUTLIST_FIELDS):
+        if not mapping[key] or key not in result:
+            result.pop(key,None)
+            if isinstance(points,dict):points.pop(key,None)
+        elif isinstance(points,dict) and result[key] not in (None,''):
+            points[key]=result[key]
+    if isinstance(points,dict):result['info_points']=points
+    return result

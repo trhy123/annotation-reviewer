@@ -28,6 +28,20 @@ class PanelStashFollowupTests(unittest.TestCase):
         self.addCleanup(dialog.close)
         return dialog
 
+    def test_stash_restores_missing_target_without_blocking(self):
+        dialog=self.stash()
+        entry=dialog.selected()
+        entry['auto_ids']=[987654]
+        entry['id_text']='987654'
+        entry['anchors']={}
+        with patch('ui.operations.stash.QMessageBox.warning') as warning:
+            dialog.restore('Use range')
+            self.assertEqual(self.w.id_edit.text(),'987654')
+            dialog.destination.setCurrentText('Interpolate')
+            dialog.restore('Send')
+        warning.assert_not_called()
+        self.assertTrue(any(fields['id'].text()=='987654' for fields in self.w.anchor_field_edits.values()))
+
     def assert_header(self,table,reduced):
         self.assertEqual(getattr(table,'_filter_header_reduced',False),reduced)
         self.assertEqual('rgb(0,175,0)' in table.horizontalHeader().styleSheet(),reduced)
@@ -139,7 +153,8 @@ class PanelStashFollowupTests(unittest.TestCase):
         self.assertEqual(entry['manual_names'],['Missing manual track'])
         with patch('ui.operations.stash.QMessageBox.warning') as warning:
             dialog.restore('Use range')
-        warning.assert_called_once()
+        warning.assert_not_called()
+        self.assertEqual(self.w.id_edit.text(),'Missing manual track')
 
     def test_delete_key_removes_draft_but_text_delete_only_edits_text(self):
         dialog = self.stash()
@@ -198,6 +213,63 @@ class PanelStashFollowupTests(unittest.TestCase):
         self.assertEqual(w.merge_target_edit.text(),'2')
         self.assertEqual(w.merge_source_edit.text(),'1')
         self.assertFalse(w.session.commands)
+
+    def test_focused_input_stores_related_partial_group_and_append_keeps_ranges(self):
+        w,dialog=self.w,self.stash()
+        w.anchor_field_edits['a']['frame'].setText('3')
+        w.anchor_field_edits['a']['id'].setText('1')
+        w.anchor_field_edits['a']['x'].setText('42')
+        w.anchor_field_edits['b']['frame'].clear()
+        w.range_edit.setText('unfinished range')
+        w.remember_stash_source(None,w.anchor_field_edits['a']['x'])
+        dialog.store('focus')
+        entry=dialog.selected()
+        self.assertEqual(entry['anchors']['a']['x'],'42')
+        self.assertEqual(entry['anchors']['b']['frame'],'')
+        self.assertEqual(entry['ranges'],[(3,3)])
+        w.range_edit.setText('8-10');w.id_edit.setText('2')
+        w.remember_stash_source(None,w.range_edit)
+        dialog.store('focus',append=True)
+        self.assertEqual(entry['ranges'],[(3,3),(8,10)])
+        self.assertEqual(entry['auto_ids'],[1,2])
+        dialog.destination.setCurrentText('Interpolate');dialog.restore('Send')
+        self.assertEqual(w.anchor_field_edits['a']['frame'].text(),'3')
+        self.assertEqual(w.anchor_field_edits['b']['frame'].text(),'10')
+        self.assertFalse(w.session.commands)
+
+    def test_close_clears_document_projections_but_preserves_parameters(self):
+        w,dialog=self.w,self.stash()
+        w.session.set_video_info('close.mp4',fps=25,total_frames=100,width=200,height=100)
+        w.camera_motion_keyframes={1:[(10,20)]}
+        w.session.working_info_events=[dict(type='bee_slip',start=1,end=5)]
+        w.merge_target_edit.setText('1');w.merge_source_edit.setText('2')
+        w.anchor_field_edits['a']['frame'].setText('3')
+        w.swap_field_edits['begin']['a'].setText('1')
+        w.tracking_controller.panel.track_id.setText('1')
+        w.tracking_controller.template_bank[('track',1)]=('old',None,None,None,None)
+        w.trajectory_panel.whole_curve.setChecked(True)
+        w.trajectory_panel.whole_curve.radius=200
+        weights=[field.value() for field in w.tracking_controller.panel.weights]
+        w.update_frame_table();w.update_ids_table();w.update_info_events_table()
+        with patch.object(w,'confirm_save_if_dirty',return_value=True):
+            w.close_current_bout()
+        self.assertIsNone(w.session.video_path)
+        for field in (w.id_edit,w.range_edit,w.merge_target_edit,w.merge_source_edit,
+                      w.tracking_controller.panel.track_id,w.anchor_field_edits['a']['frame'],
+                      w.swap_field_edits['begin']['a']):
+            self.assertEqual(field.text(),'')
+        for table in (w.frame_table,w.track_table,*w.ids_tables.values()):
+            with self.subTest(table=table):
+                self.assertEqual(table.rowCount(),0)
+        self.assertEqual(w.info_events_table.columnCount(),0)
+        self.assertFalse(w.camera_motion_keyframes)
+        self.assertFalse(w.tracking_controller.template_bank)
+        self.assertFalse(w.canvas.overlay_items)
+        self.assertFalse(w.canvas.overlay_video_info)
+        self.assertFalse(w.trajectory_panel.whole_curve.isChecked())
+        self.assertEqual(w.trajectory_panel.whole_curve.radius,200)
+        self.assertEqual([field.value() for field in w.tracking_controller.panel.weights],weights)
+        self.assertFalse(w.slider.extra_bands)
 
 
 if __name__ == '__main__':

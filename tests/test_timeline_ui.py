@@ -1,6 +1,8 @@
 import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 import tempfile
+import time
+from threading import Event
 import unittest
 from concurrent.futures import Future
 from pathlib import Path
@@ -14,9 +16,108 @@ from media.mpv import PlaybackState
 from media.video_pts_index import VideoPtsIndex
 from media.video_timeline import begin_video_timeline
 from tracking.tracking_models import TrackingBuffer
+from workers.seek_thumbnail import SeekThumbnailWorker
 
 
 class TimelineGuiTests(unittest.TestCase):
+    def test_thumbnail_raw_rgb_output_needs_no_png_encoder_and_checks_length(self):
+        worker=SeekThumbnailWorker()
+        request=dict(path='preview.mp4',ffmpeg='ffmpeg',seconds=1,width=2,height=1)
+        from types import SimpleNamespace
+        process=SimpleNamespace(returncode=0,communicate=lambda timeout:(bytes((255,0,0,0,255,0)),b''))
+        with patch('workers.seek_thumbnail.subprocess.Popen',return_value=process) as start:
+            image=worker.decode(request,worker.serial)
+        self.assertEqual(image.pixelColor(0,0).getRgb(),(255,0,0,255))
+        self.assertEqual(image.pixelColor(1,0).getRgb(),(0,255,0,255))
+        command=start.call_args.args[0]
+        self.assertIn('rawvideo',command);self.assertNotIn('png',command)
+        process.communicate=lambda timeout:(b'incomplete',b'Bad frame')
+        with patch('workers.seek_thumbnail.subprocess.Popen',return_value=process), self.assertRaisesRegex(ValueError,'Bad frame'):
+            worker.decode(request,worker.serial)
+        worker.close()
+
+    def pump(self,predicate):
+        deadline=time.monotonic()+3
+        while not predicate() and time.monotonic()<deadline:
+            self.app.processEvents();time.sleep(.005)
+        self.assertTrue(predicate())
+
+    def test_hover_thumbnail_reuses_decoded_cache_without_navigation_and_hides(self):
+        w=self.window;controller=w.seek_thumbnail
+        self.future.set_result(self.index);self.book.active=True
+        w.seek_preview_width.setValue(160)
+        w.frame_cache[31]=np.full((48,64,3),120,np.uint8)
+        with patch.object(controller.worker,'decode',side_effect=AssertionError('cached frame was decoded again')):
+            controller.hover(31)
+            self.pump(lambda:controller.picture.pixmap() is not None and not controller.picture.pixmap().isNull())
+            self.assertEqual(controller.picture.pixmap().width(),160)
+            self.assertEqual(controller.caption.text(),'Near frame 31 (approximate)')
+            self.assertEqual(w.current_frame,60)
+            self.assertEqual(w.slider.value(),1)
+            controller.hide()
+            self.assertFalse(controller.popup.isVisible())
+
+    def test_thumbnail_pending_index_and_stale_results_do_not_navigate(self):
+        w=self.window;controller=w.seek_thumbnail
+        with patch.object(controller.worker,'submit') as submit:
+            controller.hover(31)
+            submit.assert_called_once()
+            self.assertAlmostEqual(submit.call_args.args[0]['seconds'],1.2)
+            self.assertIn('Loading',controller.picture.text())
+        token=controller.token
+        controller.hover(32)
+        controller.accept(dict(token=token,frame=31,document=(str(self.path.resolve()),w.video_pts_generation)))
+        self.assertNotIn('unavailable',controller.picture.text())
+        self.assertEqual(w.current_frame,60)
+        w.seek_preview_check.setChecked(False)
+        controller.hover(35)
+        self.assertFalse(controller.popup.isVisible())
+
+    def test_thumbnail_worker_discards_superseded_decode_and_keeps_only_latest(self):
+        started=Event();release=Event();calls=[];received=[]
+        pixels=np.zeros((48,160,3),np.uint8).tobytes()
+        class Process:
+            returncode=None
+            def __init__(self,command,**kwargs):
+                self.seconds=float(command[command.index('-ss')+1]);calls.append(self.seconds)
+                self.done=Event()
+                if self.seconds==1:
+                    started.set()
+                else:
+                    self.done.set()
+            def poll(self): return self.returncode
+            def kill(self):
+                self.returncode=-9;self.done.set();release.set()
+            def communicate(self,timeout=None):
+                self.done.wait(2)
+                if self.returncode is None:self.returncode=0
+                return pixels,b''
+        worker=SeekThumbnailWorker()
+        worker.completed.connect(lambda result:received.append(result['frame']))
+        request=dict(document=('queue',1),path='queue.mp4',epoch=0,width=160,height=48,token=1,ffmpeg=None,ffprobe=None)
+        try:
+            with patch('workers.seek_thumbnail.subprocess.Popen',Process):
+                worker.submit(dict(request,frame=1,seconds=1.))
+                self.assertTrue(started.wait(.5))
+                worker.submit(dict(request,frame=2,seconds=2.));worker.submit(dict(request,frame=3,seconds=3.))
+                self.assertTrue(release.wait(.5))
+                self.pump(lambda:bool(received))
+                self.assertEqual(calls[-1],3.);self.assertEqual(received,[3])
+        finally:
+            worker.close()
+            if worker.thread is not None:worker.thread.join(1)
+
+    def test_thumbnail_cache_has_bounded_image_bytes(self):
+        worker=self.window.seek_thumbnail.worker
+        received=[];worker.completed.connect(lambda result:received.append(result['frame']))
+        request=dict(document=('cache',1),path='cache.mp4',epoch=0,width=640,token=1,
+                     ffmpeg=None,ffprobe=None,cached_image=np.zeros((64,64,3),np.uint8))
+        for frame in range(1,81):
+            worker.submit(dict(request,frame=frame))
+            self.pump(lambda:len(received)==frame)
+        self.assertLessEqual(worker.cache_bytes,worker.CACHE_BYTES)
+        self.assertLessEqual(len(worker.cache),worker.CACHE_COUNT)
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
@@ -28,6 +129,7 @@ class TimelineGuiTests(unittest.TestCase):
         self.window = MainWindow()
         self.window._recovery_enabled = False
         self.window.session.set_video_info(self.path, fps=25, total_frames=79, width=100, height=100)
+        self.window.slider.setMaximum(79)
         self.future = Future()
         self.book = begin_video_timeline(self.path, 25, self.future)
         self.book.remember(60, seconds=2.36)

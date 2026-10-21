@@ -102,6 +102,42 @@ class TrackingSetupTableTests(unittest.TestCase):
         self.assertIsNone(w.tracking_controller.buffer)
         self.assertTrue(w.tracking_controller.panel.track_id.isEnabled())
 
+    def test_deselection_clears_selected_tracking_id_but_keeps_explicit_id(self):
+        w=self.w;ctrl=w.tracking_controller
+        w.sync_tracking_selection()
+        self.assertEqual(ctrl.panel.track_id.text(),'1')
+        with patch.object(w,'show_frame'):
+            w.clear_selection()
+        self.assertEqual(ctrl.panel.track_id.text(),'')
+        seen=[]
+        def cancel():
+            dialog=QApplication.activeModalWidget()
+            seen.append(dialog.findChild(QLineEdit).text());dialog.reject()
+        QTimer.singleShot(0,cancel)
+        self.assertFalse(w.prompt_tracking_setup())
+        self.assertEqual(seen,[''])
+        ctrl.panel.track_id.setText('123')
+        ctrl.panel.track_id.textEdited.emit('123')
+        w.sync_tracking_selection()
+        self.assertEqual(ctrl.panel.track_id.text(),'123')
+
+    def test_tracking_finish_cancels_auto_next_without_advancing(self):
+        w=self.w;ctrl=w.tracking_controller
+        ctrl.panel.auto_next.setChecked(True)
+        with patch.object(w,'confirm_tracking_id',return_value=3):
+            self.assertTrue(ctrl.begin('Manual'))
+        ctrl.buffer.put(5,dict(x=30,y=30,w=9,h=9),'manual_point')
+        current=w.current_frame
+        with patch.object(ctrl,'request') as request,patch.object(w,'seek_frame') as seek:
+            self.assertTrue(ctrl.finish())
+        request.assert_not_called();seek.assert_not_called()
+        self.assertEqual(w.current_frame,current)
+        self.assertEqual(ctrl.completed_track_id,3)
+        w.active_track_id=None;w.selected_track_ids.clear()
+        w._tracking_selection_id=3
+        w.sync_tracking_selection()
+        self.assertEqual(ctrl.panel.track_id.text(),'3')
+
     def test_setup_accept_existing_id_is_one_dialog_and_takeover_reuses_session(self):
         w = self.w
         panel = w.tracking_controller.panel

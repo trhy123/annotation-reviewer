@@ -28,28 +28,8 @@ REVIEWER_METADATA_KEYS = (
     "scale_px_per_cm",
     "victim_id_at_capture",
     "captor_id_at_capture",
-    "left_censored",
-    "verified_capture_pair",
-    "verified_exposed_bees",
-    "verified_other_hornets",
     "review_notes",
 )
-
-
-INFO_EVENT_TYPES = (
-    "conspecific_interference",
-    "noncaptor_engagement",
-    "bee_slip",
-    "loss_or_blur",
-)
-
-
-INFO_EVENT_COLORS = {
-    "conspecific_interference": (255, 150, 40),
-    "noncaptor_engagement": (120, 200, 255),
-    "bee_slip": (40, 200, 90),
-    "loss_or_blur": (235, 55, 55),
-}
 
 
 def application_title() -> str:

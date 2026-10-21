@@ -64,6 +64,48 @@ class OperationStash:
         entries = self.entries(video)
         entries[:] = [entry for entry in entries if entry['key'] != key]
 
+    def append(self, entry, draft, *, timeline=None):
+        if entry.get('invalid'):
+            raise ValueError(entry['invalid'])
+        merged = copy.deepcopy(entry)
+        ranges = []
+        for a,b in sorted([*entry.get('ranges',[]), *draft.get('ranges',[])]):
+            if ranges and a <= ranges[-1][1]+1:
+                ranges[-1] = (ranges[-1][0],max(ranges[-1][1],b))
+            else:
+                ranges.append((a,b))
+        ids = sorted(set(entry.get('auto_ids',[])) | set(draft.get('auto_ids',[])))
+        names = sorted(set(entry.get('manual_names',[])) | set(draft.get('manual_names',[])))
+        merged.update(ranges=ranges,range_text=ranges_to_text(ranges),auto_ids=ids,manual_names=names,
+                      id_text=', '.join([*map(str,ids),*names]),last_frame=draft['last_frame'],
+                      all_ids=entry.get('all_ids',False) or draft.get('all_ids',False),
+                      all_frames=entry.get('all_frames',False) or draft.get('all_frames',False))
+        for group,slots in (('anchors',('a','b')),('swap',('begin','end'))):
+            candidates = [copy.deepcopy(fields) for value in (entry,draft) for fields in value.get(group,{}).values()
+                          if str(fields.get('frame','')).strip().isdigit()]
+            if candidates:
+                candidates.sort(key=lambda fields:int(fields['frame']))
+                merged[group] = dict(zip(slots,(candidates[0],candidates[-1])))
+            else:
+                merged[group] = copy.deepcopy(entry.get(group) or draft.get(group) or {})
+        if entry.get('merge') or draft.get('merge'):
+            target = (entry.get('merge') or draft['merge']).get('target','')
+            merged['merge'] = dict(target=target,source=', '.join(str(tid) for tid in ids if str(tid) != target.strip()))
+        for field in ('new_id','class','box'):
+            if draft.get(field) and not merged.get(field):
+                merged[field] = copy.deepcopy(draft[field])
+        frames = {merged['last_frame']}
+        if not merged['all_frames']:
+            frames.update(point for interval in ranges for point in interval)
+        frames.update(int(fields['frame']) for group in ('anchors','swap') for fields in merged.get(group,{}).values()
+                      if str(fields.get('frame','')).strip().isdigit())
+        refs = {**entry.get('picture_refs',{}), **draft.get('picture_refs',{})}
+        merged['picture_refs'] = {frame:refs[frame] if frame in refs else timeline.reference(frame) for frame in frames} if timeline else refs
+        if merged.get('auto_name',True):
+            merged['name'] = (merged['id_text'] or 'Range')+' · '+merged['range_text']
+        entry.clear()
+        entry.update(merged)
+
     def reconcile(self, video, mapper, total_frames):
         for entry in self.entries(video):
             try:

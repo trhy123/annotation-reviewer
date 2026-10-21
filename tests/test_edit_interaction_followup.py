@@ -14,6 +14,25 @@ import test_settings_roundtrip
 
 
 class EditInteractionFollowupTests(unittest.TestCase):
+    def test_position_auto_next_uses_reverse_and_final_submit_stays_put(self):
+        w=self.w
+        w.change_continuous_check.setChecked(True);w.change_next_frame_check.setChecked(True)
+        with patch.object(w,'command_apply_change',return_value=True), \
+                patch.object(w,'change_edit_has_input',return_value=True), \
+                patch.object(w,'step_continuous_change_frame') as step, \
+                patch.object(w,'finalize_continuous_change'),patch.object(w,'set_change_edit_active'):
+            w.submit_change_edit('apply');w.submit_change_edit('enter')
+            step.assert_not_called()
+            w.submit_change_edit('right');step.assert_called_once()
+        w.set_widget_value_quietly(w.reverse_play_check,True)
+        with patch.object(w,'sync_video_to_frame') as seek,patch.object(w,'schedule_continuous_change_fields'):
+            w.step_continuous_change_frame()
+        seek.assert_called_once_with(4,update_panels=False)
+        with patch.object(w,'submit_change_edit',return_value=True) as submit:
+            w.apply_change_btn.setChecked(True)
+            w.apply_current_pending_operation()
+        submit.assert_called_once_with('enter')
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

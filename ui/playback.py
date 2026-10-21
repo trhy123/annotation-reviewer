@@ -775,6 +775,7 @@ class PlaybackMixin:
     def set_navigation_widgets_to_frame(self, frame: int) -> None:
         frame_i = self.navigation_frame(frame)
         self.current_frame = frame_i
+        self.update_trajectory_window()
         if hasattr(self, 'browse_history'):
             self.browse_history.observe_frame(frame_i)
         if hasattr(self, "slider"):
@@ -1042,7 +1043,8 @@ class PlaybackMixin:
             self.mpv_gl_pending_final_state = PlaybackState.PAUSED
         if self.exact_paused_pending_frame is not None:
             self.exact_paused_return_state = PlaybackState.PAUSED
-        target = max(1, min(int(self.current_frame) + int(delta), self.session.max_frame))
+        base = self.exact_paused_pending_frame if self.exact_paused_pending_frame is not None else self.current_frame
+        target = max(1, min(int(base) + int(delta), self.session.max_frame))
         if self.mpv_gl_playback_enabled() and self.mpv_available:
             self.queue_mpv_gl_step(int(delta))
             return
@@ -1323,6 +1325,21 @@ class PlaybackMixin:
         speed = safe_float(self.speed_combo.currentText(), 1.0)
         return speed if math.isfinite(speed) and speed > 0 else 1.0
 
+    def step_playback_speed(self, direction: int) -> None:
+        choices=sorted({safe_float(self.speed_combo.itemText(i),0.) for i in range(self.speed_combo.count())})
+        current=self.playback_speed()
+        options=[value for value in choices if value>0 and (value>current if direction>0 else value<current)]
+        if options:
+            self.speed_combo.setCurrentText(f'{min(options) if direction>0 else max(options):g}')
+
+    def toggle_playback_speed(self) -> None:
+        current=self.playback_speed()
+        if current!=1.:
+            self._last_nonunit_speed=current
+            self.speed_combo.setCurrentText('1')
+        elif getattr(self,'_last_nonunit_speed',None) is not None:
+            self.speed_combo.setCurrentText(f'{self._last_nonunit_speed:g}')
+
     def playback_interval_sec(self) -> float:
         fps = safe_float(self.session.fps, 25.0)
         if not math.isfinite(fps) or fps <= 0:
@@ -1357,6 +1374,9 @@ class PlaybackMixin:
         self.play_next_due_time = max(previous_due + interval, now)
 
     def playback_speed_changed(self, text: str) -> None:
+        value=safe_float(text,0.)
+        if math.isfinite(value) and value>0 and value!=1.:
+            self._last_nonunit_speed=value
         self.native_set_speed()
         if self.playback_is_running():
             self.update_play_timer_interval()

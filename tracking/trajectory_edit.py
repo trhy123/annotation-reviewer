@@ -1,5 +1,6 @@
 """Time-preserving trajectory geometry; no GUI or session mutations."""
 import numpy as np
+from bisect import bisect_left, bisect_right
 
 
 def _arc(points):
@@ -264,7 +265,7 @@ def transform_positions(xy, offset=(0.,0.), center=(0.,0.), scale=1., rotation=0
 
 class CurvePreview:
     """Exact initial points, local editable intervals and a delta-only journal."""
-    def __init__(self, rows, start, end, mode='Bezier', mapping='Keep timing', fill=False):
+    def __init__(self, rows, start, end, mode='Bezier', mapping='Keep timing', fill=False, scope=None):
         self.mode, self.mapping = mode, mapping
         self.rows = {int(f): dict(r) for f, r in rows.items() if start <= f <= end}
         existing = sorted(self.rows)
@@ -290,13 +291,49 @@ class CurvePreview:
         self.undo_steps, self.redo_steps = [], []
         self.revision = 0
         self._gesture = None
+        self.scope = scope
         self._rebuild_anchors(1.)
+
+    @property
+    def edit_indices(self):
+        if self.scope is None:
+            return np.arange(len(self.frames))
+        a,b=bisect_left(self.frames,self.scope[0]),bisect_right(self.frames,self.scope[1])
+        return np.arange(a,b)
+
+    @property
+    def edit_frames(self):
+        return [self.frames[i] for i in self.edit_indices]
+
+    def edit_positions(self):
+        return np.array(list(self._positions(self.edit_indices).values())).reshape(-1,2)
+
+    @property
+    def edit_anchors(self):
+        return {f:a for f,a in self.anchors.items() if self.scope is None or self.scope[0]<=f<=self.scope[1]}
+
+    def set_scope(self, first, last):
+        scope=(int(first),int(last))
+        if scope == self.scope:
+            return False
+        self.end_edit()
+        if self.edited:
+            self.base=np.array(list(self.positions().values()))
+        locked={f:self._copy(a) for f,a in self.anchors.items() if a['locked']}
+        self.scope=scope
+        self._rebuild_anchors(1.)
+        self.anchors.update(locked)
+        self.revision+=1
+        return True
 
     def _rebuild_anchors(self, tolerance):
         selected=self.selected
         self.anchors = {}
-        groups = np.split(np.arange(len(self.frames)), np.flatnonzero(np.diff(self.frames) != 1)+1)
+        indices=self.edit_indices
+        groups = np.split(indices, np.flatnonzero(np.diff(np.asarray(self.frames)[indices]) != 1)+1)
         for group in groups:
+            if not len(group):
+                continue
             for local in simplify_indices(self.base[group], tolerance):
                 self._add(self.frames[int(group[local])], self.base[int(group[local])])
         self.edited = set()
@@ -305,7 +342,7 @@ class CurvePreview:
             if last-first==self.index[last]-self.index[first]:
                 self._prepare_interval(first,last)
         self.edited.clear()  # Handles are usable immediately; original per-frame points stay exact.
-        self.selected = min(self.anchors, key=lambda f: abs(f-selected))
+        self.selected = min(self.anchors, key=lambda f: abs(f-selected)) if self.anchors else None
 
     def _add(self, frame, point):
         i = self.index[frame]
@@ -322,7 +359,7 @@ class CurvePreview:
 
     def snapshot(self):
         return dict(base=self.base, anchors={f:self._copy(a) for f,a in self.anchors.items()},
-                    edited=set(self.edited), selected=self.selected, mapping=self.mapping)
+                    edited=set(self.edited), selected=self.selected, mapping=self.mapping, scope=self.scope)
 
     def remapped(self, mapper):
         """Retain editable handles and the lightweight gesture journal."""
@@ -337,7 +374,9 @@ class CurvePreview:
         pairs = lambda values: {(labels[a], labels[b]) for a, b in values}
         def state(value):
             value['edited'] = pairs(value['edited'])
-            value['selected'] = labels[value['selected']]
+            value['selected'] = labels.get(value['selected'])
+            if value.get('scope') is not None:
+                value['scope'] = tuple(int(round(np.interp(f,self.frames,frames))) for f in value['scope'])
             if 'anchors' in value:
                 value['anchors'] = {labels[f]: a for f, a in value['anchors'].items()}
             return value
@@ -347,7 +386,9 @@ class CurvePreview:
         result.anchors = {labels[f]: a for f, a in result.anchors.items()}
         result.edited = pairs(result.edited)
         result.added = {labels[f] for f in result.added}
-        result.selected = labels[result.selected]
+        result.selected = labels.get(result.selected)
+        if result.scope is not None:
+            result.scope = tuple(int(round(np.interp(f,self.frames,frames))) for f in result.scope)
         for name in ('undo_steps', 'redo_steps'):
             setattr(result, name, [({labels[f]: a for f, a in changes.items()}, state(before), state(after))
                                   for changes, before, after in getattr(result, name)])
@@ -360,6 +401,65 @@ class CurvePreview:
         if self._gesture is None:
             self._gesture = self.snapshot()
 
+    def soft_reference(self, frame, radius, origin=None):
+        indices=self.edit_indices
+        if frame not in self.edit_frames or self.anchors.get(frame,{}).get('locked'):
+            raise ValueError('Choose an unlocked point inside the editable range.')
+        frames=np.asarray(self.frames)
+        center=self.index[frame]
+        left,right=int(indices[0]),int(indices[-1])
+        gaps=np.flatnonzero(np.diff(frames[left:right+1])!=1)+left
+        left=max([left,*[int(i)+1 for i in gaps if i<center]])
+        right=min([right,*[int(i) for i in gaps if i>=center]])
+        locked=[f for f,a in self.anchors.items() if a['locked']]
+        first=max([int(frames[left]),*[f for f in locked if f<frame]])
+        last=min([int(frames[right]),*[f for f in locked if f>frame]])
+        # An endpoint drag uses the ordinary Edit tool for this gesture.
+        if frame in (first,last):
+            return None
+        positions=np.array(list(self.positions().values()))
+        indices=np.flatnonzero((frames>=first)&(frames<=last))
+        part=positions[indices]
+        distance=np.linalg.norm(part-positions[center],axis=1)/max(float(radius),1e-9)
+        t=np.clip(distance,0,1)
+        # Compact C4 spatial kernel: concentrated at the picked point and
+        # flat at the support edge. Frame spacing does not set the influence.
+        weights=(1-t)**6*(35*t*t+18*t+3)/3
+        # Ease into fixed scope/gap/lock boundaries by travelled distance,
+        # so a nearby protected endpoint does not leave an abrupt seam.
+        arc=_arc(part)
+        middle=self.index[frame]-int(indices[0])
+        for distance_to_edge,center_distance in ((arc,arc[middle]),(arc[-1]-arc,arc[-1]-arc[middle])):
+            u=np.clip(distance_to_edge/max(min(float(radius),center_distance),1e-9),0,1)
+            weights*=u*u*u*(10-15*u+6*u*u)
+        weights[[0,-1]]=0
+        weights[middle]=1
+        indices_weights=dict(zip(frames[indices],weights))
+        return dict(frame=frame,first=first,last=last,base=positions,
+                    anchors={f:self._copy(a) for f,a in self.anchors.items()},
+                    indices=indices,weights=weights,
+                    anchor_weights={f:float(indices_weights[f]) for f in self.anchors if first<=f<=last},
+                    origin=np.asarray(origin if origin is not None else positions[center],float))
+
+    def move_soft(self, reference, point):
+        delta=np.asarray(point,float)-reference['origin']
+        if not np.any(delta) and self.base is self._gesture['base']:
+            return
+        frame=reference['frame']
+        self.base=reference['base'].copy()
+        self.base[reference['indices']] += reference['weights'][:,None]*delta
+        self.anchors=dict(reference['anchors'])
+        for f,weight in reference['anchor_weights'].items():
+            self.anchors[f]=anchor=self._copy(reference['anchors'][f])
+            shift=weight*delta
+            for part in ('point','incoming','outgoing'):
+                anchor[part] += shift
+        self.edited.clear()
+        if frame not in self.anchors:
+            self._add(frame,self.base[self.index[frame]])
+        self.selected=frame
+        self.revision+=1
+
     def end_edit(self):
         if self._gesture is None:
             return
@@ -371,8 +471,9 @@ class CurvePreview:
             if a is None or b is None or any(not np.array_equal(a[k], b[k]) for k in a):
                 changed[f] = (a, b)
         if changed or before['base'] is not after['base'] or before['edited'] != after['edited'] or before['mapping'] != after['mapping']:
-            for state in (before, after):
-                state.pop('anchors')
+            if self.scope is None:
+                for state in (before, after):
+                    state.pop('anchors')
             self.undo_steps.append((changed, before, after))
             self.redo_steps.clear()
         self.revision += 1
@@ -384,16 +485,23 @@ class CurvePreview:
         step = source.pop()
         changes, before, after = step
         state = after if redo else before
-        for f, pair in changes.items():
-            anchor = pair[1 if redo else 0]
-            if anchor is None:
-                self.anchors.pop(f, None)
-            else:
-                self.anchors[f] = self._copy(anchor)
+        scope=self.scope
+        if 'anchors' in state:
+            self.anchors={f:self._copy(a) for f,a in state['anchors'].items()}
+        else:
+            for f, pair in changes.items():
+                anchor = pair[1 if redo else 0]
+                if anchor is None:
+                    self.anchors.pop(f, None)
+                else:
+                    self.anchors[f] = self._copy(anchor)
         self.base, self.edited = state['base'], set(state['edited'])
         self.selected, self.mapping = state['selected'], state['mapping']
+        self.scope=state.get('scope')
         target.append(step)
         self.revision += 1
+        if scope is not None:
+            self.set_scope(*scope)
         return True
 
     def _prepare_interval(self, first, last):
@@ -414,7 +522,7 @@ class CurvePreview:
         self.edited.add((first,last))
 
     def add_anchor(self, frame):
-        if frame not in self.index:
+        if frame not in self.edit_frames:
             raise ValueError("Choose an existing frame, or enable Fill gaps before starting.")
         if frame in self.anchors:
             self.selected=frame
@@ -422,7 +530,7 @@ class CurvePreview:
         own = self._gesture is None
         if own: self.begin_edit()
         xy = self.positions()[frame]
-        frames = sorted(self.anchors)
+        frames = sorted(self.edit_anchors)
         previous = max((f for f in frames if f < frame),default=frame)
         following = min((f for f in frames if f > frame),default=frame)
         if (previous,following) in self.edited:
@@ -438,7 +546,7 @@ class CurvePreview:
         if own: self.end_edit()
 
     def remove_anchor(self, frame):
-        frames=sorted(self.anchors)
+        frames=sorted(self.edit_anchors)
         i=frames.index(frame)
         if i==0 or i==len(frames)-1 or self.anchors[frame]['locked']:
             raise ValueError("Endpoints and locked anchors cannot be removed.")
@@ -465,7 +573,7 @@ class CurvePreview:
             return
         own=self._gesture is None
         if own: self.begin_edit()
-        frames=sorted(self.anchors)
+        frames=sorted(self.edit_anchors)
         i=frames.index(frame)
         if i: self._prepare_interval(frames[i-1],frame)
         if i<len(frames)-1: self._prepare_interval(frame,frames[i+1])
@@ -475,6 +583,9 @@ class CurvePreview:
             delta=point-anchor['point']
             anchor['incoming']=anchor['incoming']+delta
             anchor['outgoing']=anchor['outgoing']+delta
+            if len(frames)==1:
+                self.base=self.base.copy()
+                self.base[self.index[frame]]=point
         elif anchor['kind']=='Smooth':
             other='incoming' if part=='outgoing' else 'outgoing'
             length=np.linalg.norm(anchor[other]-anchor['point'])
@@ -502,13 +613,17 @@ class CurvePreview:
             self._positions_key=key
         return self._positions_value
 
-    def _positions(self):
-        xy=self.base.copy()
+    def _positions(self, indices=None):
+        begin,stop=(0,len(self.frames)) if indices is None else (int(indices[0]),int(indices[-1])+1) if len(indices) else (0,0)
+        xy=self.base[begin:stop].copy()
         frames=sorted(self.anchors)
         for first,last in zip(frames[:-1],frames[1:]):
             if (first,last) not in self.edited:
                 continue
             i,j=self.index[first],self.index[last]
+            left,right=max(i,begin),min(j+1,stop)
+            if left>=right:
+                continue
             t=np.linspace(0,1,j-i+1)[:,None]
             a,b=self.anchors[first],self.anchors[last]
             def sample(t):
@@ -518,14 +633,20 @@ class CurvePreview:
             if self.mapping=='Project ordered' and j-i>1:
                 curve=sample(np.linspace(0,1,min(512,max(64,4*(j-i+1))))[:,None])
                 value=ordered_projection(self.base[i:j+1],curve)
-            xy[i:j+1]=value
+            xy[left-begin:right-begin]=value[left-i:right-i]
         for frame,anchor in self.anchors.items():
-            xy[self.index[frame]]=anchor['point']
-        return {f:tuple(point) for f,point in zip(self.frames,xy)}
+            i=self.index[frame]
+            if begin<=i<stop:
+                xy[i-begin]=anchor['point']
+        return {f:tuple(point) for f,point in zip(self.frames[begin:stop],xy)}
 
     def set_positions(self, values, tolerance=1.):
         self.begin_edit()
-        self.base=np.asarray(values,float).copy()
+        if self.scope is None:
+            self.base=np.asarray(values,float).copy()
+        else:
+            self.base=np.array(list(self.positions().values()))
+            self.base[self.edit_indices]=np.asarray(values,float)
         locked={f:self._copy(a) for f,a in self.anchors.items() if a['locked']}
         self._rebuild_anchors(tolerance)
         for f,a in locked.items():

@@ -16,6 +16,136 @@ from app.config import DEFAULT_COMMAND_PANEL_HEIGHT
 
 
 class SettingsRoundtripTests(unittest.TestCase):
+    def test_events_preview_close_cancel_and_order_roundtrip(self):
+        from ui.type_settings import show_event_types
+        from PySide6.QtGui import QColor
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'settings.ini'
+            with self.window(path) as w:
+                show_event_types(w);dialog=w.event_types_dialog;table=dialog.table
+                original=[dict(row) for row in w.event_types]
+                table.item(0,2).setText('Preview name')
+                table.item(0,3).setText('#112233')
+                table.item(0,4).setText('3')
+                self.assertEqual(w.event_types[0]['name'],'Preview name')
+                combo=w.info_event_type_combo;index=combo.findData(original[0]['key'])
+                self.assertEqual(combo.itemText(index),'Preview name')
+                self.assertEqual(combo.itemData(index,Qt.ForegroundRole),QColor('#112233'))
+                self.assertEqual(w.settings.value('event_types/'+original[0]['key']+'/name'),original[0]['name'])
+                dialog.reject();self.assertEqual(w.event_types,original)
+                show_event_types(w);table.item(0,2).setText('Accepted')
+                dialog.accept();self.assertEqual(w.event_types[0]['name'],'Accepted')
+                show_event_types(w);table.selectRow(0);dialog.move(1)
+                expected=[row['key'] for row in table.definitions()]
+                w.save_type_settings();table.item(0,2).setText('Canceled after save');dialog.close()
+                self.assertNotEqual(w.event_types[0]['name'],'Canceled after save')
+            with self.window(path) as w:
+                self.assertEqual([row['key'] for row in w.event_types],expected)
+                self.assertEqual(next(row for row in w.event_types if row['key']==original[0]['key'])['name'],'Accepted')
+
+    def test_verify_has_no_ask_and_sync_requires_a_column(self):
+        from core.type_catalog import validate_catalog
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
+            table=w.verify_types_table
+            self.assertNotIn('Ask',[table.horizontalHeaderItem(i).text() for i in range(table.columnCount())])
+            table.add_definition(dict(key='custom',enabled=True,question='Check this',column='',sync=True))
+            index=table.rowCount()-1;sync=table.item(index,4)
+            self.assertEqual(sync.checkState(),Qt.Unchecked)
+            self.assertFalse(sync.flags() & Qt.ItemIsEnabled)
+            table.item(index,3).setText('reviewed_custom')
+            self.assertTrue(sync.flags() & Qt.ItemIsEnabled)
+            sync.setCheckState(Qt.Checked);table.item(index,3).setText('')
+            self.assertEqual(sync.checkState(),Qt.Unchecked)
+            with self.assertRaises(ValueError):
+                validate_catalog([dict(key='custom',enabled=True,question='Check',column='',sync=True)],'verify_types')
+
+    def test_custom_type_drafts_are_scoped_and_reload_without_fixed_names(self):
+        from ui.type_settings import show_event_types
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'settings.ini'
+            event=dict(key='custom_motion',enabled=True,name='Custom motion',color='#1234AB',band=3)
+            review=dict(key='custom_review',enabled=True,question='Check the custom condition',column='reviewed_custom',sync=True)
+            with self.window(path) as w:
+                show_event_types(w)
+                w.event_types_table.add_definition(event)
+                w.verify_types_table.add_definition(review)
+                self.assertIn('custom_motion',[row['key'] for row in w.event_types])
+                self.assertNotIn('custom_review',w._boutlist_field_mapping)
+                w.settings_scope_combo.setCurrentText('Playback');w.save_display_settings()
+                self.assertFalse(w.settings.contains('event_types/custom_motion/name'))
+                w.settings_scope_combo.setCurrentText('Event types');w.save_display_settings()
+                self.assertEqual(w.info_event_type_combo.itemText(w.info_event_type_combo.findData('custom_motion')),'Custom motion')
+                self.assertNotIn('custom_review',w._boutlist_field_mapping)
+                w.settings_scope_combo.setCurrentText('Boutlist fields');w.save_display_settings()
+                self.assertEqual(w._boutlist_field_mapping['custom_review'],'reviewed_custom')
+                self.assertNotIn('Event types',w.unsaved_settings_groups)
+                w.event_types_dialog.close()
+            with self.window(path) as w:
+                self.assertIn(event,w.event_types)
+                self.assertIn(review,w.verification_types)
+                self.assertEqual(w._boutlist_field_mapping['custom_review'],'reviewed_custom')
+
+    def test_deleting_all_type_definitions_does_not_resurrect_defaults(self):
+        from ui.type_settings import show_event_types
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'settings.ini'
+            with self.window(path) as w:
+                show_event_types(w)
+                w.event_types_table.setRowCount(0);w.verify_types_table.setRowCount(0)
+                w.settings_scope_combo.setCurrentText('All');w.save_display_settings()
+                self.assertEqual(w.event_types,[]);self.assertEqual(w.verification_types,[])
+                w.event_types_dialog.close()
+            with self.window(path) as w:
+                self.assertEqual(w.event_types,[]);self.assertEqual(w.verification_types,[])
+                self.assertEqual(w.info_event_type_combo.count(),0)
+
+    def test_custom_review_and_unknown_events_survive_result_roundtrip(self):
+        from core.reviewer_core import EditCommand,V5AnnotationSession
+        from test_annotation_store import rows
+        from core.type_catalog import event_label,validate_catalog
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'result.sqlite'
+            session=V5AnnotationSession();session.base_df=rows();session.original_columns=list(session.base_df);session.rebuild()
+            session.add_command(EditCommand('set_info_points',{'values':{'custom_check':True}}))
+            session.add_command(EditCommand('set_info_events',{'events':[dict(type='new_event',start=1,end=2)]}))
+            session.save_edited_as(path)
+            restored=V5AnnotationSession();restored.load_csv(path)
+            self.assertIs(restored.working_info_points['custom_check'],True)
+            self.assertEqual(restored.working_info_events[0]['type'],'new_event')
+            self.assertEqual(event_label(restored.working_info_events[0],{}),'new event')
+            self.assertEqual(event_label(restored.working_info_events[0],{'event_types':{'new_event':dict(enabled=False,name='Hidden')}}),'')
+            with self.assertRaises(ValueError):
+                validate_catalog([dict(key='capture_frame',enabled=True,question='Collision',column='',sync=False)],'verify_types')
+
+    def test_unmapped_review_is_not_imported_through_boutlist_points_json(self):
+        from core.boutlist_fields import filter_boutlist_review_metadata,validate_mapping
+        metadata={'info_points':{'custom_review':True,'capture_frame':10}}
+        mapping=validate_mapping({'custom_review':'reviewed'})
+        result=filter_boutlist_review_metadata(metadata,mapping)
+        self.assertNotIn('custom_review',result['info_points'])
+        metadata['custom_review']='0'
+        result=filter_boutlist_review_metadata(metadata,mapping)
+        self.assertEqual(result['info_points']['custom_review'],'0')
+        mapping['custom_review']=''
+        result=filter_boutlist_review_metadata(metadata,mapping)
+        self.assertNotIn('custom_review',result);self.assertNotIn('custom_review',result['info_points'])
+        self.assertIs(metadata['info_points']['custom_review'],True)
+
+    def test_seek_preview_controls_save_in_others_scope_and_reload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'settings.ini'
+            with self.window(path) as window:
+                window.seek_preview_check.setChecked(False)
+                window.seek_preview_width.setValue(320)
+                window.settings_scope_combo.setCurrentText('Others')
+                window.save_display_settings()
+            settings=QSettings(str(path),QSettings.Format.IniFormat)
+            self.assertEqual(str(settings.value('display/seek_preview_enabled')),'0')
+            self.assertEqual(int(settings.value('display/seek_preview_width')),320)
+            with self.window(path) as window:
+                self.assertFalse(window.seek_preview_check.isChecked())
+                self.assertEqual(window.seek_preview_width.value(),320)
+                self.assertFalse(window.seek_preview_width.isEnabled())
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

@@ -11,6 +11,8 @@ class PointPickingFilter(QObject):
 
     def eventFilter(self, obj, event):
         w = self.window
+        if getattr(w,'_active_document_load',None) is not None:
+            return False
         if (event.type() != QEvent.Type.MouseButtonPress or
                 event.button() != Qt.MouseButton.LeftButton or not isinstance(obj, QWidget) or
                 not (obj is w or w.isAncestorOf(obj))):

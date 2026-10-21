@@ -23,6 +23,7 @@ from app.settings import save_overlay_worker_settings
 from ui.export_window import ExportProgressWindow
 from ui.export_window import format_elapsed
 from matching.manual_track_matching import infer_manual_track_metadata
+from matching.manual_track_matching import ManualAlignment
 from pathlib import Path
 from core.reviewer_core import V5AnnotationSession
 from core.reviewer_core import VIDEO_EXTENSIONS
@@ -622,14 +623,15 @@ class OperationsFileMixin:
     def open_selected_bout(self, dialog):
         if dialog.selected_index is None:
             return
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
         try:
             path = dialog.editor.path
             table = self.read_mapped_boutlist(path)
-            if self.locate_current_boutlist_row(table, allow_changed=True) == dialog.selected_index:
-                if self.isMinimized():
-                    self.showNormal()
-                self.raise_()
-                self.activateWindow()
+            if (getattr(self,'_bout_is_open',True)
+                    and self.locate_current_boutlist_row(table, allow_changed=True) == dialog.selected_index):
                 return
             if not self.confirm_save_if_dirty("opening another bout"):
                 return
@@ -638,6 +640,7 @@ class OperationsFileMixin:
             preserve_browse = (video is not None and self.session.video_path is not None
                                and video.resolve() == Path(self.session.video_path).resolve())
             self.reset_loaded_bout_state(refresh_ui=False, preserve_browse=preserve_browse)
+            generation=getattr(self,'_document_load_generation',0)
             self.session.boutlist_path = path
             self.pending_bout_metadata = row.to_dict()
             self.pending_bout_metadata["bout_id"] = bout_identifier(row)
@@ -648,20 +651,22 @@ class OperationsFileMixin:
             csv_path = self.resolve_csv_from_boutlist(csv_name, path)
             if video and video.exists():
                 self.load_video(video, auto_open_csv=False, preserve_browse=preserve_browse)
+            if generation != getattr(self,'_document_load_generation',0):
+                return
             if csv_name and csv_path and csv_path.exists():
                 if self.is_raw_detection_file(csv_path):
                     self.detection_ui.mount_cache(csv_path)
                 else:
                     self.load_csv(csv_path, metadata_override=self.pending_bout_metadata, preserve_manual=False)
+                if generation != getattr(self,'_document_load_generation',0):
+                    return
                 trk_path = self.resolve_trk_from_boutlist(str(row.get("manual_track_file", "")).strip(), path)
                 if trk_path and trk_path.exists():
                     self.load_manual_track(trk_path, metadata_override=row.to_dict(), quiet=True)
             elif csv_name:
                 QMessageBox.warning(self, "Annotation file not found", f"Could not find annotation file: {csv_name}")
-            if self.isMinimized():
-                self.showNormal()
-            self.raise_()
-            self.activateWindow()
+            self._bout_is_open=True
+            self._last_bout_selection=(self.selected_boutlist_path,self.selected_boutlist_row_index,self.selected_boutlist_row_snapshot)
         except Exception as exc:
             QMessageBox.critical(self, "Boutlist failed", str(exc))
 
@@ -850,7 +855,14 @@ class OperationsFileMixin:
         notify_no_changes: bool = False,
         include_empty: bool = False,
     ) -> None:
-        fields = {key: value for key, value in fields.items() if self._boutlist_field_mapping.get(key, key)}
+        review_checks={row['key']:row for row in self.verification_types}
+        disabled_review={key for key,row in review_checks.items()
+                         if not row['enabled'] or not row['sync'] or not self._boutlist_field_mapping.get(key)}
+        disabled_review.update(self.verification_keys()-review_checks.keys())
+        fields = {key: value for key, value in fields.items()
+                  if self._boutlist_field_mapping.get(key, key) and key not in disabled_review}
+        if not fields:
+            return
         book = get_video_timeline(self.session.video_path)
         if book is not None and not book.active:
             pending = copy.deepcopy(fields)
@@ -886,13 +898,27 @@ class OperationsFileMixin:
                                     "The selected boutlist row has changed. Reopen the boutlist before updating it.")
             return
         updates: dict[str, Any] = {}
+        disabled_review.update(key for key in review_checks if key not in table.columns)
         for key, value in fields.items():
+            if key in review_checks and key not in table.columns:
+                continue
+            if key=='info_points' and isinstance(value,dict) and key in table.columns:
+                try:
+                    previous=table.at[row_idx,key]
+                    previous=json.loads(previous) if isinstance(previous,str) and previous.strip() else previous
+                except (TypeError,ValueError):
+                    previous={}
+                value=dict(value)
+                for review_key in disabled_review:
+                    value.pop(review_key,None)
+                    if isinstance(previous,dict) and review_key in previous:
+                        value[review_key]=previous[review_key]
             if value is None and not include_empty:
                 continue
             if key not in table.columns:
                 table[key] = ""
             new_value: Any = "" if value is None else boutlist_path_value(key, value, path)
-            if not boutlist_values_equal(key, table.at[row_idx, key], new_value, path):
+            if not boutlist_values_equal(key, table.at[row_idx, key], new_value, path, boolean_fields=review_checks):
                 updates[key] = new_value
         if not updates:
             message = "No boutlist fields changed."
@@ -963,10 +989,6 @@ class OperationsFileMixin:
             "scale_px_per_cm": round(float(scale), 6) if math.isfinite(scale) and scale > 0 else None,
             "victim_id_at_capture": None,
             "captor_id_at_capture": None,
-            "left_censored": False,
-            "verified_capture_pair": False,
-            "verified_exposed_bees": False,
-            "verified_other_hornets": False,
             "review_notes": None,
             "camera_motion": int(
                 bool(
@@ -975,6 +997,7 @@ class OperationsFileMixin:
                 )
             ),
         }
+        fields.update({row['key']:False for row in self.verification_types})
         fields.update(dict(getattr(self.session, "working_info_points", {}) or {}))
         fields['scale_calibration'] = self.compact_scale_calibration()
         fields['info_points'] = self.compact_session_metadata()
@@ -1098,17 +1121,64 @@ class OperationsFileMixin:
             self.load_video(video, refresh=False, auto_open_csv=False)
         return ''
 
+    def wait_document_load(self, job, generation):
+        if generation != getattr(self,'_document_load_generation',0):
+            raise InterruptedError('Loading cancelled.')
+        self._active_document_load=job
+        controls=(self.command_mode_tabs,self.tabs,self.canvas,self.save_btn,self.save_current_btn)
+        enabled=[widget.isEnabled() for widget in controls]
+        for widget in controls:
+            widget.setEnabled(False)
+        try:
+            job.start()
+            while not job.done.is_set() and not job.cancelled.is_set():
+                QApplication.processEvents()
+                job.cancelled.wait(.01)
+            if job.cancelled.is_set() or generation != getattr(self,'_document_load_generation',0):
+                job.cancel()
+                raise InterruptedError('Loading cancelled.')
+            if job.error is not None:
+                raise job.error
+            return job.result
+        finally:
+            if getattr(self,'_active_document_load',None) is job:
+                self._active_document_load=None
+            if isValid(self):
+                for widget,state in zip(controls,enabled):
+                    if widget in (self.save_btn,self.save_current_btn) and self.csv_save_thread is not None:
+                        state=False
+                    widget.setEnabled(state)
+
     def load_csv(self, path: Path, metadata_override: dict[str, Any] | None = None, *, preserve_manual: bool = True, auto_open_video: bool = True) -> None:
         if not self.finish_tracking():
             return
+        active=getattr(self,'_active_document_load',None)
+        if active is not None and not active.cancelled.is_set():
+            active.cancel()
+            self._document_load_generation=getattr(self,'_document_load_generation',0)+1
+        generation=getattr(self,'_document_load_generation',0)
         self.begin_loading("Loading annotations...")
         try:
+            if generation!=getattr(self,'_document_load_generation',0):
+                return
+            boutlist_path = (getattr(self, 'selected_boutlist_path', None) or self.configured_boutlist_path()
+                             or self.session.boutlist_path)
+            from workers.document_load import DocumentLoadJob
+            loaded=V5AnnotationSession()
+            loaded.boutlist_path=Path(boutlist_path) if boutlist_path is not None else self.session.boutlist_path
+            loaded.boutlist_field_mapping=self._boutlist_field_mapping
+            for name in ('video_path','fps','total_frames','width','height','video_frame_count_verified'):
+                if hasattr(self.session,name):
+                    setattr(loaded,name,getattr(self.session,name))
+            def read(cancelled):
+                loaded.load_csv(path,cancelled=cancelled)
+                return loaded
+            loaded=self.wait_document_load(DocumentLoadJob(read),generation)
+            loaded._document_generation=getattr(self.session,'_document_generation',0)+1
             self.clear_cross_file_undo_history()
-            self.session.boutlist_field_mapping = self._boutlist_field_mapping
-            boutlist_path = getattr(self, 'selected_boutlist_path', None) or self.configured_boutlist_path()
-            if boutlist_path is not None:
-                self.session.boutlist_path = Path(boutlist_path)
-            self.session.load_csv(path)
+            self.session=loaded
+            for name in ('_ids_table_refresh_key','_ids_table_data_key','_ids_summary_key','_track_table_refresh_key'):
+                setattr(self,name,None)
             self.detection_ui.lab.set_option('enabled', False, persist=False)
             self.browse_history.reset(selection_only=True)
             self.clear_file_visual_state()
@@ -1126,7 +1196,8 @@ class OperationsFileMixin:
             self.last_annotation_save_path = None
             csv_meta = self.infer_unique_metadata_from_loaded_csv()
             bout_meta = self.essential_metadata_from_mapping(
-                metadata_override if metadata_override is not None else self.find_bout_metadata_for_csv(path, self.session.boutlist_path)
+                metadata_override if metadata_override is not None else self.find_bout_metadata_for_csv(path, self.session.boutlist_path),
+                verification_fields=[row['key'] for row in self.verification_types if row['enabled'] and row['sync'] and self._boutlist_field_mapping.get(row['key'])],
             )
             resolved_meta = self.resolve_metadata_conflicts(csv_meta, bout_meta)
             if any(self.session.metadata.get(key) != value for key, value in resolved_meta.items()):
@@ -1167,6 +1238,8 @@ class OperationsFileMixin:
                 video_note = self.auto_open_annotation_video(path, metadata_override) if auto_open_video else ''
             except (OSError, ValueError) as exc:
                 video_note = f'| Corresponding video lookup failed: {exc}'
+            if generation!=getattr(self,'_document_load_generation',0):
+                return
             self.refresh_bounds()
             self.schedule_overlay_snapshot_rebuild("CSV loaded")
             self.show_frame(max(1, min(self.current_frame, self.session.max_frame)), update_panels=True)
@@ -1175,6 +1248,8 @@ class OperationsFileMixin:
             self.update_window_title()
             self.statusBar().showMessage(f"Loaded annotations: {path.name} | {self.metadata_summary()} {video_note}")
             QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("csv-loaded") if isValid(self) else None)
+        except InterruptedError:
+            return
         except Exception as exc:
             QMessageBox.critical(self, "Annotation load failed", str(exc))
         finally:
@@ -1186,7 +1261,10 @@ class OperationsFileMixin:
             QMessageBox.warning(self, "Detection result missing", f"Detection reported a result file that does not exist:\n{path}")
             return
         current_video = self.session.video_path
+        generation=getattr(self,'_document_load_generation',0)
         self.load_csv(path)
+        if generation!=getattr(self,'_document_load_generation',0):
+            return
         if current_video is not None and self.session.video_path is None:
             self.load_video(current_video, refresh=False)
         self.temporary_detection_rows_by_frame.clear()
@@ -1232,6 +1310,8 @@ class OperationsFileMixin:
 
     def prepare_for_annotation_edit(self, *, exact_filter: bool = False) -> bool:
         """Final rows are formal annotations and use the normal Edit pipeline."""
+        if getattr(self,'_active_document_load',None) is not None:
+            return False
         if not exact_filter and getattr(self,'filter_edit_rows',None) is not None and self.filter_edit_guard():
             return False
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
@@ -1289,15 +1369,49 @@ class OperationsFileMixin:
             field.clear()
             field.blockSignals(False)
 
-    def reset_loaded_bout_state(self, *, refresh_ui: bool = True, preserve_browse: bool = False) -> None:
+    def reset_loaded_bout_state(self, *, refresh_ui: bool = True, preserve_browse: bool = False, clear_drafts: bool = False) -> None:
         """Clear every Bout-owned state without changing application settings."""
         if not self.finish_tracking():
             return
+        active=getattr(self,'_active_document_load',None)
+        if active is not None and not active.cancelled.is_set():
+            active.cancel()
+            self._document_load_generation=getattr(self,'_document_load_generation',0)+1
+        if self.manual_worker_running() and not getattr(self,'_manual_loading_released',False):
+            self._manual_loading_released=True
+            self._loading_depth=max(0,self._loading_depth-1)
+        if self._manual_local_match_loading:
+            self._manual_local_match_loading=False
+            self._loading_depth=max(0,self._loading_depth-1)
+        if not self._loading_depth:
+            self.loading_label.hide()
+        self.timer.stop()
+        self.seek_thumbnail.reset()
+        self.seek_preview_timer.stop()
+        self.pending_seek_frame = None
+        self.cancel_exact_paused_request(clear_visible=True)
+        self.clear_mpv_gl_pending_seek()
+        from media.mpv import PlaybackState
+        self.set_playback_state(PlaybackState.PAUSED)
+        self.video_pts_generation += 1
+        self.video_pts_index = None
+        self._pending_index_outputs = []
+        self._pending_index_output_document = None
+        self._pending_boutlist_updates = []
+        self._pending_boutlist_document = None
+        self.cancel_pending_modes()
+        self.cancel_scale_edit()
+        if clear_drafts and hasattr(self,'operation_stash'):
+            self.operation_stash.videos.pop(self.operation_stash.video_key(self.session.video_path),None)
         self.reset_export_selection()
         self.detection_ui.clear_cache()
         self.stop_decode_worker()
         self.stop_mpv_gl_player()
         self.stop_native_player()
+        for proc in (self.detection_process,self.detection_ui.replay_process):
+            if proc is not None:
+                proc.setProperty('review_document_closed',True)
+        self.detection_ui.stop_replay()
         self.stop_detection_process()
         if self.cap is not None:
             self.cap.release()
@@ -1325,6 +1439,15 @@ class OperationsFileMixin:
 
         self.clear_file_visual_state()
         self.session = V5AnnotationSession()
+        for name in ('_ids_table_refresh_key','_ids_table_data_key','_ids_summary_key',
+                     '_ids_baseline_count_revision','_track_table_refresh_key'):
+            setattr(self,name,None)
+        self.cancel_ids_selection()
+        self.tracking_controller.clear()
+        self._tracking_selection_id = None
+        self._stash_input_source = 'range'
+        self.detection_ui.result_path = self.detection_ui.result_video = None
+        self.detection_ui.load_btn.setEnabled(False)
         self.pending_bout_metadata = None
         self.browse_history.reset(selection_only=preserve_browse)
         self.selected_boutlist_path = None
@@ -1341,6 +1464,8 @@ class OperationsFileMixin:
 
         self.clear_manual_track_state()
         self.manual_metadata = {}
+        self.set_manual_metadata_controls({})
+        self.set_manual_alignment_controls(ManualAlignment())
         self.clear_cross_file_undo_history()
         self.camera_motion_keyframes = {}
         self.camera_motion_by_frame = {}
@@ -1367,6 +1492,7 @@ class OperationsFileMixin:
         self.active_uid = None
         self.active_manual_track_name = None
         self.active_manual_frame = None
+        self.hive_selected = False
         self.selection_indicator_prefer_manual = False
         self.clear_selection_indicator()
         self.cancel_pending_modes()
@@ -1375,6 +1501,10 @@ class OperationsFileMixin:
             "id_edit",
             "range_edit",
             "merge_source_edit",
+            "merge_target_edit",
+            "split_new_id_edit",
+            "review_notes_edit",
+            "x_edit", "y_edit", "w_edit", "h_edit",
             "match_bind_ids_edit",
             "match_bind_range_edit",
             "before_persistent_trail_edit",
@@ -1387,20 +1517,45 @@ class OperationsFileMixin:
             widget.clear()
             widget.blockSignals(False)
 
+        for fields in (*self.anchor_field_edits.values(), *self.swap_field_edits.values()):
+            for widget in fields.values():
+                self.set_widget_value_quietly(widget,'')
+        self.set_widget_value_quietly(self.tracking_controller.panel.track_id,'')
+        for widget in (self.all_ids_check,self.all_frames_check,self.trajectory_panel.whole_curve):
+            widget.blockSignals(True)
+            widget.setChecked(False)
+            widget.blockSignals(False)
+        self._stash_preview_ranges = []
+        self.save_target_only = False
+        for name in ('_tracking_delete_dialog','_merge_overlap_dialog'):
+            dialog = getattr(self,name,None)
+            if dialog is not None:
+                dialog.hide()
+        self.finish_scale_edit_ui()
+
         self.canvas.clear_gl_overlay()
+        self.canvas.set_overlay([])
+        self.canvas.set_coordinate_transform(None)
         self.canvas.set_image(QImage())
         self.canvas.set_video_dimensions(1, 1)
         self.refresh_bounds()
         self.update_point_buttons()
+        self.update_info_events_table()
         self.update_manual_match_summary()
         self.update_manual_tables()
         self.update_camera_motion_table()
         self.update_history_table()
         self.update_slider_marks()
+        self.update_tracking_controls()
+        self.refresh_operation_stash_video()
+        self.frame_spin.setValue(1)
+        self.slider.setValue(1)
         self.slider.update()
         if refresh_ui:
             self.update_frame_table()
             self.update_track_table()
+            self.update_ids_table()
+            self.update_selected_info()
             self.update_file_panel()
             self.update_window_title()
 
@@ -1421,16 +1576,26 @@ class OperationsFileMixin:
             self.reset_loaded_bout_state(refresh_ui=False, preserve_browse=preserve_browse)
         if not preserve_browse:
             self.reset_export_selection()
+        self.seek_thumbnail.reset()
         self.cancel_exact_paused_request(clear_visible=True)
         self.set_playback_state(PlaybackState.LOADING)
+        active=getattr(self,'_active_document_load',None)
+        if active is not None and not active.cancelled.is_set():
+            active.cancel()
+            self._document_load_generation=getattr(self,'_document_load_generation',0)+1
+        generation=getattr(self,'_document_load_generation',0)
         self.begin_loading("Loading video...")
         try:
+            if generation!=getattr(self,'_document_load_generation',0):
+                return
             self.stop_decode_worker()
             self.stop_mpv_gl_player()
             self.stop_native_player()
             if self.cap is not None:
                 self.cap.release()
-            self.cap = open_video_capture(path)
+            from workers.document_load import DocumentLoadJob
+            self.cap = self.wait_document_load(DocumentLoadJob(lambda _cancelled:open_video_capture(path),
+                cleanup=lambda capture:capture.release()),generation)
             if not self.cap.isOpened():
                 QMessageBox.critical(self, "Video load failed", f"Could not open: {path}")
                 self.cap = None
@@ -1463,9 +1628,13 @@ class OperationsFileMixin:
                     current_csv = self.session.csv_path
                     if current_csv is None or Path(current_csv) != Path(csv_path):
                         self.load_csv(csv_path, auto_open_video=False)
+            if generation!=getattr(self,'_document_load_generation',0):
+                return
             self.update_window_title()
             self.statusBar().showMessage(f"Loaded video: {path.name}")
             QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("video-loaded"))
+        except InterruptedError:
+            return
         finally:
             if self.playback_state == PlaybackState.LOADING:
                 self.set_playback_state(PlaybackState.PAUSED)
@@ -1558,37 +1727,7 @@ class OperationsFileMixin:
         self.statusBar().showMessage("Closed annotation; video remains open")
 
     def close_current_video(self) -> None:
-        self.reset_export_selection()
-        self.cancel_exact_paused_request(clear_visible=True)
-        self.video_pts_generation += 1
-        self.video_pts_index = None
-        self.stop_decode_worker()
-        self.stop_mpv_gl_player()
-        self.stop_native_player()
-        if self.cap is not None:
-            self.cap.release()
-        self.cap = None
-        self.session.video_path = None
-        self.browse_history.reset()
-        self.detection_ui.clear_cache()
-        self.session.metadata.pop("video_path", None)
-        self.session.metadata.pop("origin_video_file", None)
-        self.session.total_frames = max(1, safe_int(pd.to_numeric(self.session.working_df.get("frame", pd.Series(dtype=float)), errors="coerce").max(), 1) or 1)
-        self.session.width = 0
-        self.session.height = 0
-        self.current_frame = max(1, min(int(self.current_frame), int(self.session.max_frame)))
-        self.last_cap_frame = 0
-        self.last_export_path = None
-        self.last_annotation_save_path = None
-        self.frame_cache.clear()
-        self.clear_decode_queue()
-        self.canvas.set_image(QImage())
-        self.canvas.set_video_dimensions(1, 1)
-        self.refresh_bounds()
-        self.show_frame(self.current_frame, update_panels=True)
-        self.update_window_title()
-        self.update_file_panel()
-        self.statusBar().showMessage("Closed video; annotation remains open")
+        self.close_current_bout()
 
     def close_current_manual_track(self) -> None:
         self._manual_local_match_generation += 1
@@ -1612,9 +1751,25 @@ class OperationsFileMixin:
         self.statusBar().showMessage("Closed manual track")
 
     def close_current_bout(self) -> None:
+        loading=bool(getattr(self,'_loading_depth',0))
+        self._document_load_generation=getattr(self,'_document_load_generation',0)+1
+        job=getattr(self,'_active_document_load',None)
+        if job is not None:
+            job.cancel()
+            self._active_document_load=None
+        if loading:
+            self.loading_label.hide()
+        selection=(getattr(self,'selected_boutlist_path',None),getattr(self,'selected_boutlist_row_index',None),
+                   getattr(self,'selected_boutlist_row_snapshot',None))
+        if loading:
+            selection=getattr(self,'_last_bout_selection',selection)
         if not self.confirm_save_if_dirty("closing this bout"):
             return
-        self.reset_loaded_bout_state(refresh_ui=True)
+        self.reset_loaded_bout_state(refresh_ui=True,clear_drafts=True)
+        self.selected_boutlist_path,self.selected_boutlist_row_index,self.selected_boutlist_row_snapshot=selection
+        self._bout_is_open=False
+        if self.boutlist_dialog is not None:
+            self.boutlist_dialog.center_open_bout()
         self.statusBar().showMessage("Closed current bout")
 
     def rebuild_frame_details(self) -> None:
@@ -1785,6 +1940,8 @@ class OperationsFileMixin:
                 problem = str(exc)
 
     def _save_annotations(self, *, save_as: bool) -> None:
+        if getattr(self,'_active_document_load',None) is not None:
+            return
         from ui.preview_editing import editor
         if (preview := editor(self)) is not None:
             return preview.save()
@@ -1849,11 +2006,7 @@ class OperationsFileMixin:
             out_path = str(Path(out_path).with_suffix('.csv'))
         elif Path(out_path).suffix.lower() not in {'.sqlite', '.sqlite3', '.db'}:
             out_path += '.sqlite'
-        protected_paths = (self.session.csv_path, getattr(self, 'last_annotation_save_path', None),
-                           getattr(self.session, 'last_saved_path', None))
-        if save_as and target_only and any(path and Path(out_path).resolve() == Path(path).resolve() for path in protected_paths):
-            QMessageBox.warning(self, "Separate segment output", "Choose a separate result database for a segment export. The loaded database contains the full review.")
-            return
+        replace_existing = save_as and Path(out_path).is_file()
         raw_choice = {} if csv_export else self.prepare_save_raw_source(out_path)
         if raw_choice is None:
             return
@@ -1897,6 +2050,7 @@ class OperationsFileMixin:
                 )
             }
             session_snapshot.metadata.update(raw_choice)
+            session_snapshot.store_metadata.update(event_types=list(self.event_type_map().values()),verify_types=self.verification_types)
             save_revision = int(self._annotation_revision)
         except Exception as exc:
             self.end_loading()
@@ -1916,7 +2070,7 @@ class OperationsFileMixin:
             scale_calibration_text,
             camera_payload,
             frame_range=frame_range,
-            allow_segment_overwrite=not save_as,
+            replace_existing=replace_existing,
         )
         worker.moveToThread(thread)
         relay = CsvSaveGuiRelay(self)
@@ -2226,6 +2380,7 @@ class OperationsFileMixin:
         relay = VideoExportGuiRelay(self)
         export_video_info = self.session.video_info()
         export_video_info["info_events"] = self.compact_session_events()
+        export_video_info["event_types"] = self.event_type_map()
         worker = VideoExportWorker(
             Path(self.session.video_path),
             self.session.working_df,

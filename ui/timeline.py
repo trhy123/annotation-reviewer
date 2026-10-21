@@ -477,6 +477,8 @@ class TimelineMixin:
             if self.info_events_page_active()
             else []
         )
+        self.slider.event_styles = {key:(tuple(bytes.fromhex(row['color'].lstrip('#'))),5*int(row['band'])+5)
+            for key,row in self.event_type_map().items() if row['enabled'] and int(row['band'])>0}
         self.slider.set_marks(
             id_ranges=self.current_selected_ranges(),
             analysis_start=self.session.working_analysis_start_frame,

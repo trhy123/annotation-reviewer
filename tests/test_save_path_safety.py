@@ -99,6 +99,40 @@ class SavePathSafetyTests(unittest.TestCase):
                 self.path.write_bytes(b'other process')
         self.assertEqual(self.path.read_bytes(),b'other process')
 
+    def test_explicit_replacement_copies_source_raw_and_drops_destination_data(self):
+        raw=self.raw_cache()
+        source=self.root/'source.sqlite'
+        with ResultStore(source,finalize=True) as store:
+            store.save(fixtures.rows(),raw_cache=raw)
+        with ResultStore(self.path,finalize=True) as store:
+            store.save(fixtures.rows().assign(frame=99),metadata_values={'obsolete':'old destination'})
+        session=AnnotationSession(self.root/'missing.csv');session.load_csv(source)
+        with self.assertRaisesRegex(ValueError,'already exists'):
+            session.save_edited_as(self.path)
+        session.save_edited_as(self.path,replace_existing=True)
+        self.assertEqual(load_annotations(self.path)[0].frame.tolist(),[1,2,3])
+        self.assertNotIn('obsolete',metadata(self.path))
+        with contextlib.closing(RawCacheReader(self.path)) as reader:
+            self.assertEqual(len(list(reader.frames())),3)
+        session.save_edited_as(self.path,replace_existing=True)
+        self.assertEqual(load_annotations(self.path)[0].frame.tolist(),[1,2,3])
+
+    def test_failed_explicit_replacement_keeps_destination_and_no_temporary_files(self):
+        self.path.write_bytes(b'existing destination')
+        with self.assertRaises(TypeError):
+            with annotation_writer(self.path,replace_existing=True) as store:
+                store.save(fixtures.rows(),commands=[object()])
+        self.assertEqual(self.path.read_bytes(),b'existing destination')
+        self.assertFalse(list(self.root.glob('.ar-save-*')))
+
+    def test_replacement_does_not_ignore_new_destination_wal_writes(self):
+        self.path.write_bytes(b'existing destination')
+        with self.assertRaisesRegex(ValueError,'destination changed'):
+            with annotation_writer(self.path,replace_existing=True) as store:
+                store.save(fixtures.rows())
+                Path(str(self.path)+'-wal').write_bytes(b'concurrent write')
+        self.assertEqual(self.path.read_bytes(),b'existing destination')
+
     def test_relocated_raw_with_different_provenance_is_rejected(self):
         raw = self.raw_cache()
         expected = read_metadata(raw)

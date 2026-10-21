@@ -73,6 +73,16 @@ class IncrementalSaveUiTests(unittest.TestCase):
         fake.remember_dir = remember
         return fake
 
+    def test_each_save_or_save_as_verifies_once_when_enabled(self):
+        from ui.operations.file import OperationsFileMixin
+        from unittest.mock import Mock
+        fake=self.dialog_fake();fake.show_review_verification_dialog=Mock(return_value=True)
+        with patch('ui.operations.file.QFileDialog.getSaveFileName',return_value=(str(self.path),'')):
+            for save_as in (False,False,True):
+                with self.assertRaisesRegex(RuntimeError,'destination chosen'):
+                    OperationsFileMixin._save_annotations(fake,save_as=save_as)
+        self.assertEqual(fake.show_review_verification_dialog.call_count,3)
+
     def test_disabled_verification_skips_dialog_and_keeps_project_flags(self):
         from ui.operations.file import OperationsFileMixin
         for save_as in (False, True):

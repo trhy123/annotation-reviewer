@@ -3,11 +3,13 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
+import time
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
 import pandas as pd
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt,QTimer
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 from app.config import boutlist_values_equal, update_boutlist_cells_preserve_text
 from core.annotation_store import ResultStore
@@ -28,6 +30,126 @@ def spatial_scale(factor=0.05):
 
 
 class BoutlistMetadataTests(unittest.TestCase):
+    def test_custom_review_ask_and_sync_are_independent_and_json_cannot_bypass_sync(self):
+        path=self.root/'bouts.csv'
+        path.write_text('trial_id,custom_review,points\n001,0,"{""custom_review"":false}"\n',encoding='utf-8-sig')
+        with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as w:
+            row=dict(key='custom_review',enabled=True,question='Review custom condition',column='custom_review',sync=False)
+            w.verification_types.append(row)
+            w._boutlist_field_mapping.update(custom_review='',info_points='points')
+            w.default_boutlist_edit.setText(str(path));w.selected_boutlist_path=path.resolve();w.selected_boutlist_row_index=0
+            w.selected_boutlist_row_snapshot=w.read_mapped_boutlist(path).iloc[0].to_dict()
+            with patch('ui.operations.file.QMessageBox.question',return_value=QMessageBox.Yes) as question,patch('ui.operations.file.update_boutlist_cells_preserve_text') as write:
+                w.prompt_update_boutlist_fields({'custom_review':True,'info_points':{'custom_review':True}},reason='test')
+                question.assert_not_called();write.assert_not_called()
+                row['sync']=True;w._boutlist_field_mapping['custom_review']='custom_review'
+                w.selected_boutlist_row_snapshot=w.read_mapped_boutlist(path).iloc[0].to_dict()
+                w.prompt_update_boutlist_fields({'custom_review':True},reason='test')
+                question.assert_called_once();write.assert_called_once()
+
+    def test_failed_background_load_retains_current_session_and_restores_edit_controls(self):
+        path=self.root/'broken.sqlite';path.write_bytes(b'not a database')
+        with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
+            previous=window.session
+            with patch.object(window,'clear_cross_file_undo_history') as clear, \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                window.load_csv(path,auto_open_video=False)
+                self.assertIs(window.session,previous)
+                clear.assert_not_called();failed.assert_called_once()
+                self.assertTrue(window.command_mode_tabs.isEnabled())
+                self.assertTrue(window.canvas.isEnabled())
+
+    def test_close_remembers_last_bout_across_dialog_reopen_and_open_reloads_it(self):
+        annotation=self.root/'result.sqlite'
+        with ResultStore(annotation,finalize=True) as store:
+            store.save(rows())
+        path=self.root/'bouts.csv'
+        path.write_text('bout_id,detection_file\n001,\n002,result.sqlite\n',encoding='utf-8-sig')
+        with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
+            window.default_boutlist_edit.setText(str(path))
+            window.selected_boutlist_path=path.resolve()
+            window.selected_boutlist_row_index=1
+            window.selected_boutlist_row_snapshot=window.read_mapped_boutlist(path).iloc[1].to_dict()
+            window.open_boutlist_dialog()
+            dialog=window.boutlist_dialog
+            window.close_current_bout()
+            self.assertEqual(dialog.source_row(dialog.table.currentRow()),1)
+            dialog.close();window.open_boutlist_dialog()
+            self.assertEqual(dialog.source_row(dialog.table.currentRow()),1)
+            with patch.object(window,'load_csv') as load,patch.object(window,'confirm_save_if_dirty',return_value=True):
+                dialog.accept_row(dialog.table.currentRow())
+            load.assert_called_once()
+            self.assertEqual(load.call_args.args[0].resolve(),annotation.resolve())
+
+    def test_close_cancels_background_annotation_load_without_late_result(self):
+        started_load=Event();finished=Event()
+        def slow_load(session,path,*,cancelled=None):
+            started_load.set()
+            while not cancelled():
+                time.sleep(.005)
+            finished.set()
+            raise InterruptedError('cancelled')
+        with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
+            with patch.object(V5AnnotationSession,'load_csv',slow_load), \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                def cancel_when_started():
+                    if started_load.is_set():
+                        window.close_current_bout()
+                    else:
+                        QTimer.singleShot(5,cancel_when_started)
+                QTimer.singleShot(5,cancel_when_started)
+                started=time.monotonic()
+                window.load_csv(self.root/'slow.sqlite',auto_open_video=False)
+                self.assertLess(time.monotonic()-started,1)
+                self.assertTrue(finished.wait(.5))
+                self.assertIsNone(window.session.csv_path)
+                self.assertFalse(window.loading_label.isVisible())
+                failed.assert_not_called()
+
+    def test_disabled_or_unmapped_review_flags_do_not_prompt_boutlist_sync(self):
+        path=self.root/'bouts.csv'
+        path.write_text('trial_id\n001\n',encoding='utf-8-sig')
+        with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
+            window.default_boutlist_edit.setText(str(path))
+            window.selected_boutlist_path=path.resolve();window.selected_boutlist_row_index=0
+            window.selected_boutlist_row_snapshot=window.read_mapped_boutlist(path).iloc[0].to_dict()
+            key='verified_capture_pair'
+            with patch('ui.operations.file.QMessageBox.question') as question, \
+                 patch('ui.operations.file.update_boutlist_cells_preserve_text') as write:
+                next(row for row in window.verification_types if row['key']==key)['enabled']=False
+                window.prompt_update_boutlist_fields({key:True},reason='test')
+                next(row for row in window.verification_types if row['key']==key)['enabled']=True
+                window._boutlist_field_mapping[key]=''
+                window.prompt_update_boutlist_fields({key:True},reason='test')
+                window._boutlist_field_mapping[key]=key
+                window.prompt_update_boutlist_fields({key:True},reason='test')
+                question.assert_not_called();write.assert_not_called()
+
+    def test_close_discards_slow_video_open_and_releases_its_late_capture(self):
+        started_open=Event();release_open=Event();released=Event()
+        capture=SimpleNamespace(release=released.set)
+        def slow_open(path):
+            started_open.set()
+            release_open.wait(2)
+            return capture
+        with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
+            try:
+                with patch('ui.operations.file.open_video_capture',side_effect=slow_open):
+                    def cancel_when_started():
+                        if started_open.is_set():
+                            window.close_current_bout()
+                        else:
+                            QTimer.singleShot(5,cancel_when_started)
+                    QTimer.singleShot(5,cancel_when_started)
+                    started=time.monotonic()
+                    window.load_video(self.root/'slow.mp4',auto_open_csv=False)
+                    self.assertLess(time.monotonic()-started,1)
+                    self.assertIsNone(window.session.video_path)
+                    release_open.set()
+                    self.assertTrue(released.wait(.5))
+            finally:
+                release_open.set()
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
@@ -182,6 +304,8 @@ class BoutlistMetadataTests(unittest.TestCase):
             apply_loaded_camera_enable_state=Mock(), _boutlist_field_mapping=validate_mapping({}),
             compact_scale_calibration=lambda: calibration_to_json_value(session.scale_calibration),
             compact_session_metadata=lambda: {}, compact_session_events=lambda: [])
+        fake.verification_types=[dict(key='verified_capture_pair',enabled=True,sync=True,column='verified_capture_pair')]
+        fake.verification_keys=lambda:{row['key'] for row in fake.verification_types}
         fake.current_point_boutlist_fields = lambda: OperationsFileMixin.current_point_boutlist_fields(fake)
         return fake
 
@@ -313,7 +437,12 @@ class BoutlistMetadataTests(unittest.TestCase):
                     dialog.accept_row(0)
                     raised.assert_called_once();activated.assert_called_once();confirm.assert_not_called()
                     raised.reset_mock();activated.reset_mock()
-                    dialog.accept_row(1)
+                    read=window.read_mapped_boutlist
+                    def read_after_activation(path):
+                        raised.assert_called_once();activated.assert_called_once()
+                        return read(path)
+                    with patch.object(window,'read_mapped_boutlist',side_effect=read_after_activation):
+                        dialog.accept_row(1)
                     raised.assert_called_once();activated.assert_called_once();confirm.assert_called_once()
                 self.assertEqual(window.selected_boutlist_row_index,1)
                 self.assertTrue(dialog.isVisible())

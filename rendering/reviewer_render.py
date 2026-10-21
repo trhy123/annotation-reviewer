@@ -1,4 +1,5 @@
 from __future__ import annotations
+from core.type_catalog import event_label
 
 import math
 import os
@@ -625,7 +626,7 @@ def render_annotated_frame(
                 continue
             start = safe_int(event.get("start"), None)
             end = safe_int(event.get("end"), None)
-            label = str(event.get("type", "") or "").strip().replace("_", " ")
+            label = event_label(event,video_info)
             if start is None or end is None or not label:
                 continue
             lo, hi = sorted((int(start), int(end)))
@@ -2656,7 +2657,7 @@ def _draw_display_hud(frame: np.ndarray, frame_id: int, details: dict[str, Any],
             continue
         start = safe_int(event.get("start"), None)
         end = safe_int(event.get("end"), None)
-        label = str(event.get("type", "") or "").strip().replace("_", " ")
+        label = event_label(event,video_info)
         if start is None or end is None or not label:
             continue
         lo, hi = sorted((int(start), int(end)))
@@ -2845,7 +2846,7 @@ def _augment_gl_export_packet(
                 continue
             start = safe_int(event.get("start"), None)
             end = safe_int(event.get("end"), None)
-            label = str(event.get("type", "") or "").strip().replace("_", " ")
+            label = event_label(event,video_info)
             if start is None or end is None or not label:
                 continue
             lo, hi = sorted((int(start), int(end)))

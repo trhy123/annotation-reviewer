@@ -37,14 +37,21 @@ class OperationStashDialog(QDialog):
             layout.addWidget(button,0,column)
             self.point_buttons.append(button)
         self.store_source = QComboBox()
-        for text,key in (('Range','range'),('Endpoints','endpoints'),('Segment','segment')):
+        for text,key in (('Focused inputs','focus'),('Range','range'),('Endpoints','endpoints'),('Segment','segment'),
+                         ('Interpolate','interpolate'),('Swap','swap'),('Trajectory','trajectory'),
+                         ('Merge ID','merge'),('Change ID','change_id'),('Change position','position'),('Change class','class')):
             self.store_source.addItem(text,key)
-            self.store_source.setItemData(self.store_source.count()-1,help_message('stash.store_'+key),Qt.ItemDataRole.ToolTipRole)
+            self.store_source.setItemData(self.store_source.count()-1,help_message('stash.source'),Qt.ItemDataRole.ToolTipRole)
+        set_help(self.store_source,help_message('stash.source'))
         layout.addWidget(self.store_source,0,3)
         self.store_btn = QPushButton('Store')
         set_help(self.store_btn,help_message('stash.store_selected'))
         self.store_btn.clicked.connect(lambda:self.store(self.store_source.currentData(),replace_selected=True))
-        layout.addWidget(self.store_btn,0,4,1,2)
+        layout.addWidget(self.store_btn,0,4)
+        self.append_btn = QPushButton('Append')
+        set_help(self.append_btn,help_message('stash.append'))
+        self.append_btn.clicked.connect(lambda:self.store(self.store_source.currentData(),append=True))
+        layout.addWidget(self.append_btn,0,5)
         self.table = QTableWidget(0,3)
         self.table.setHorizontalHeaderLabels(['Name','Target','Range'])
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -193,21 +200,25 @@ class OperationStashDialog(QDialog):
             return
         super().keyPressEvent(event)
 
-    def store(self,kind,*,replace_selected=False):
+    def store(self,kind,*,replace_selected=False,append=False):
         w = self.owner
         try:
-            ranges = [(int(w.current_frame),int(w.current_frame))] if kind == 'point' else w.current_ranges(default_all=False)
+            if kind == 'focus':
+                kind = getattr(w,'_stash_input_source','range')
+            ranges = (w.current_ranges(default_all=False) if kind in ('range','merge','change_id','position','class')
+                      else [(int(w.current_frame),int(w.current_frame))])
             anchors = {key:{name:edit.text() for name,edit in values.items()} for key,values in w.anchor_field_edits.items()}
             swap = {key:{name:edit.text() for name,edit in values.items()} for key,values in w.swap_field_edits.items()}
             id_text = w.id_edit.text()
-            if kind == 'endpoints':
-                source = swap if w.edit_tabs.currentWidget() is w.swap_tab_widget else anchors
+            if kind in ('endpoints','interpolate','swap'):
+                source = swap if kind == 'swap' or kind == 'endpoints' and w.edit_tabs.currentWidget() is w.swap_tab_widget else anchors
                 frames = [safe_int(values['frame'],None) for values in source.values()]
-                if any(frame is None or not 1 <= frame <= w.session.total_frames for frame in frames):
+                if kind == 'endpoints' and any(frame is None or not 1 <= frame <= w.session.total_frames for frame in frames):
                     raise ValueError(help_message('stash.need_endpoints'))
-                ranges = [(min(frames),max(frames))]
+                frames = [frame for frame in frames if frame is not None and 1 <= frame <= w.session.total_frames]
+                ranges = [(min(frames),max(frames))] if frames else [(w.current_frame,w.current_frame)]
                 if source is swap:
-                    id_text = ', '.join(value for value in (source['begin']['a'],source['begin']['b']) if value)
+                    id_text = ', '.join(dict.fromkeys(value for fields in source.values() for key,value in fields.items() if key != 'frame' and value))
                     anchors = {}
                 else:
                     ids = list(dict.fromkeys(value.get('id','') for value in anchors.values() if value.get('id')))
@@ -215,6 +226,11 @@ class OperationStashDialog(QDialog):
                     swap = {}
             else:
                 anchors,swap = {},{}
+            if kind == 'trajectory':
+                bounds = w.trajectory_range()
+                ranges = [bounds] if bounds else [(w.current_frame,w.current_frame)]
+            if kind == 'merge':
+                id_text = ', '.join(value for value in (w.merge_target_edit.text(),w.merge_source_edit.text()) if value.strip())
             if kind == 'segment':
                 segments = w.active_track_segments() if w.active_track_id is not None else w.manual_segments()
                 segment = next((item for item in segments if item['start'] <= w.current_frame <= item['end']),None)
@@ -222,7 +238,7 @@ class OperationStashDialog(QDialog):
                     raise ValueError(help_message('stash.need_segment'))
                 ranges = [(int(segment['start']),int(segment['end']))]
                 id_text = str(w.active_track_id) if w.active_track_id is not None else str(w.active_manual_track_name or '')
-            if kind != 'endpoints' and not w.all_ids_check.isChecked() and len(ranges) == 1:
+            if kind not in ('endpoints','interpolate','swap') and not w.all_ids_check.isChecked() and len(ranges) == 1:
                 ids = w.parse_id_text(id_text)
                 names = w.parse_manual_id_text(id_text)
                 if len(ids) == 1 and not names:
@@ -245,7 +261,7 @@ class OperationStashDialog(QDialog):
                             draft.update({key:str(point.iloc[0][key]) for key in ('x','y')})
                             draft['point_order'] = safe_int(point.iloc[0].get('point_order'),None)
                         anchors[which] = draft
-            if kind == 'endpoints' and anchors:
+            if kind in ('endpoints','interpolate') and anchors:
                 for which,draft in anchors.items():
                     old = getattr(w,'anchor_'+which,None) or {}
                     if (old.get('manual_track_name') == draft.get('id') and
@@ -257,22 +273,32 @@ class OperationStashDialog(QDialog):
             text = ranges_to_text(ranges)
             draft = dict(name=(id_text.strip() or 'Range')+' · '+text,
                          id_text=id_text,range_text=text,ranges=ranges,
-                         all_ids=w.all_ids_check.isChecked(),all_frames=w.all_frames_check.isChecked() if kind == 'range' else False,
+                         all_ids=w.all_ids_check.isChecked() if kind not in ('interpolate','swap','merge') else False,
+                         all_frames=w.all_frames_check.isChecked() if kind in ('range','merge','change_id','position','class') else False,
                          anchors=anchors,swap=swap,auto_ids=sorted(ids),manual_names=sorted(names),auto_name=True,
-                         last_frame=int(w.current_frame) if kind == 'point' else frames[-1] if kind == 'endpoints' else ranges[-1][1])
+                         last_frame=int(w.current_frame) if kind == 'point' else ranges[-1][1])
             if draft['all_frames']:
                 draft['last_frame'] = int(w.current_frame)
-            if w.edit_tabs.currentWidget() is w.id_tab_widget:
+            if kind in ('merge','change_id') or w.edit_tabs.currentWidget() is w.id_tab_widget:
                 draft['merge'] = dict(target=w.merge_target_edit.text(),source=w.merge_source_edit.text())
                 draft['new_id'] = w.split_new_id_edit.text()
-            entry = self.selected() if replace_selected else None
+            if kind == 'position':
+                draft['box'] = {name:getattr(w,name+'_edit').text() for name in ('x','y','w','h')}
+            if kind == 'class':
+                draft['class'] = w.class_combo.currentText()
+            entry = self.selected() if replace_selected or append else None
+            if entry and append:
+                w.operation_stash.append(entry,draft,timeline=get_video_timeline(w.session.video_path))
+                self.refresh(entry['key'])
+                return
             if entry:
                 draft['key'] = entry['key']
                 if not entry.get('auto_name',True):
                     draft.update(name=entry['name'],auto_name=False)
                 timeline = get_video_timeline(w.session.video_path)
                 draft['picture_refs'] = ({frame:timeline.reference(frame) for frame in
-                    {draft['last_frame'], *(point for interval in ranges for point in interval)}}
+                    {draft['last_frame'], *(point for interval in ranges for point in interval),
+                     *(safe_int(fields.get('frame'),draft['last_frame']) for group in (anchors,swap) for fields in group.values())}}
                     if timeline and not draft['all_frames'] else {})
                 entry.clear()
                 entry.update(draft)
@@ -321,9 +347,6 @@ class OperationStashDialog(QDialog):
             return
         ids = set(entry.get('auto_ids',[]))
         names = set(entry.get('manual_names',[]))
-        if ids - w.all_track_ids() or names - set(w.manual_track_names()):
-            QMessageBox.warning(self,'Target unavailable',help_message('stash.target_unavailable'))
-            return
         if action == 'Use range':
             if hasattr(w,'clear_filter_edit_scope'):
                 w.clear_filter_edit_scope()
@@ -356,6 +379,10 @@ class OperationStashDialog(QDialog):
                           'Change class':w.class_btn,'Choose range':w.choose_range_btn}[destination]
                 if destination == 'Change position':
                     w.clear_box_value_fields()
+                    for name,value in entry.get('box',{}).items():
+                        getattr(w,name+'_edit').setText(value)
+                elif destination == 'Change class' and entry.get('class'):
+                    w.class_combo.setCurrentText(entry['class'])
             button.setFocus(Qt.FocusReason.OtherFocusReason)
             w.update_slider_marks()
             w.statusBar().showMessage(help_message('stash.sent',operation=destination),5000)
@@ -384,6 +411,7 @@ class OperationStashDialog(QDialog):
             w.set_selection_id_edit_text()
             w.set_widget_value_quietly(w.all_frames_check,entry.get('all_frames',False))
             w.edit_tabs.setCurrentWidget(w.trajectory_panel)
+            w.trajectory_panel.whole_curve.setChecked(False)
             w.trajectory_panel.curve_start.setValue(min(a for a,b in ranges))
             w.trajectory_panel.curve_end.setValue(max(b for a,b in ranges))
             w.update_sidebars()
@@ -394,7 +422,7 @@ class OperationStashDialog(QDialog):
         w.edit_tabs.setCurrentWidget(w.interpolate_tab_widget if destination == 'Interpolate' else w.swap_tab_widget)
         for index,(which,values) in enumerate(fields.items()):
             draft = copy.deepcopy(source.get(which,{}))
-            if not str(draft.get('frame','')).strip():
+            if not source and not str(draft.get('frame','')).strip():
                 draft['frame'] = min(a for a,b in ranges) if index == 0 else max(b for a,b in ranges)
                 if destination == 'Interpolate':
                     text = entry.get('id_text','')
@@ -424,6 +452,22 @@ class OperationStashDialog(QDialog):
 
 
 class OperationStashMixin:
+    def remember_stash_source(self, _previous, widget):
+        if not hasattr(self,'trajectory_panel'):
+            return
+        groups = [(key,list(fields.values())) for key,collection in
+                  (('interpolate',self.anchor_field_edits),('swap',self.swap_field_edits))
+                  for fields in collection.values()]
+        groups += [('trajectory',[self.trajectory_panel]),
+                   ('merge',[self.merge_target_edit,self.merge_source_edit]),
+                   ('change_id',[self.split_new_id_edit]),
+                   ('position',[self.x_edit,self.y_edit,self.w_edit,self.h_edit]),
+                   ('class',[self.class_combo]),('range',[self.id_edit,self.range_edit])]
+        for kind,inputs in groups:
+            if any(widget is field or widget is not None and field.isAncestorOf(widget) for field in inputs):
+                self._stash_input_source = kind
+                return
+
     def refresh_operation_stash_video(self):
         dialog = getattr(self,'operation_stash_dialog',None)
         if dialog is not None and dialog.current_video != self.operation_stash.video_key(self.session.video_path):

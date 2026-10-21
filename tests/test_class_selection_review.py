@@ -311,21 +311,21 @@ class ClassSelectionReviewTests(unittest.TestCase):
     def test_review_question_switches_are_preferences_not_project_history(self):
         w = self.w
         points, commands = dict(w.session.working_info_points), list(w.session.commands)
-        w.review_prompt_checks['verified_capture_pair'].setChecked(False)
-        self.assertEqual(w.display_settings_values()['review/ask_verified_capture_pair'], 0)
+        w.verify_types_table.item(next(i for i in range(w.verify_types_table.rowCount()) if w.verify_types_table.item(i,0).text()=='verified_capture_pair'),1).setCheckState(Qt.Unchecked)
+        self.assertEqual(w.display_settings_values()['verify_types/verified_capture_pair/enabled'], 0)
         self.assertEqual(w.session.working_info_points, points)
         self.assertEqual(w.session.commands, commands)
         w.update_point_buttons()
-        self.assertFalse(w.review_prompt_checks['verified_capture_pair'].isChecked())
+        self.assertEqual(w.verify_types_table.item(next(i for i in range(w.verify_types_table.rowCount()) if w.verify_types_table.item(i,0).text()=='verified_capture_pair'),1).checkState(),Qt.Unchecked)
 
     def test_disabled_review_questions_are_absent_and_preserve_bout_values(self):
-        from ui.help_text import REVIEW_VERIFICATION_ITEMS
         w = self.w
+        REVIEW_VERIFICATION_ITEMS=[(row['key'],row['question']) for row in w.verification_types]
         for enabled in (set(), {'left_censored', 'verified_exposed_bees'}):
             with self.subTest(enabled=enabled):
                 w.session.add_command(EditCommand('set_info_points', {'values': {key: True for key, _ in REVIEW_VERIFICATION_ITEMS}}))
-                for key, check in w.review_prompt_checks.items():
-                    check.setChecked(key in enabled)
+                for row in w.verification_types:
+                    row['enabled']=row['key'] in enabled
                 count = len(w.session.commands)
                 expected = [text for key, text in REVIEW_VERIFICATION_ITEMS if key in enabled]
 
@@ -349,9 +349,13 @@ class ClassSelectionReviewTests(unittest.TestCase):
     def test_verify_preference_is_scoped_and_persisted(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'settings.ini'
+            settings=QSettings(str(path),QSettings.Format.IniFormat)
+            settings.setValue('review/verify_before_save','1')
+            settings.setValue('review/ask_verified_capture_pair','1')
+            settings.sync()
             with settings_fixtures.SettingsRoundtripTests.window(self,path) as w:
                 w.verify_before_save_check.setChecked(False)
-                w.review_prompt_checks['verified_capture_pair'].setChecked(False)
+                w.verify_types_table.item(next(i for i in range(w.verify_types_table.rowCount()) if w.verify_types_table.item(i,0).text()=='verified_capture_pair'),1).setCheckState(Qt.Unchecked)
                 w.settings_scope_combo.setCurrentText('Playback')
                 w.save_display_settings()
                 self.assertEqual(str(w.settings.value('review/verify_before_save')),'1')
@@ -360,8 +364,8 @@ class ClassSelectionReviewTests(unittest.TestCase):
                 w.save_display_settings()
             with settings_fixtures.SettingsRoundtripTests.window(self,path) as w:
                 self.assertFalse(w.verify_before_save_check.isChecked())
-                self.assertFalse(w.review_prompt_checks['verified_capture_pair'].isChecked())
-                self.assertTrue(w.review_prompt_checks['left_censored'].isChecked())
+                self.assertEqual(w.verify_types_table.item(next(i for i in range(w.verify_types_table.rowCount()) if w.verify_types_table.item(i,0).text()=='verified_capture_pair'),1).checkState(),Qt.Unchecked)
+                self.assertTrue(next(row for row in w.verification_types if row['key']=='left_censored')['enabled'])
 
 
 if __name__ == '__main__':

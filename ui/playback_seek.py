@@ -754,6 +754,8 @@ class Playback_SeekMixin:
         return abs(int(target) - origin) > self.exact_paused_seek_threshold()
 
     def cancel_exact_paused_request(self, *, clear_visible: bool = False) -> None:
+        if self.exact_paused_pending_frame is not None:
+            self.exact_paused_decoder.cancel()
         self.exact_paused_generation += 1
         self.exact_paused_pending_frame = None
         self.exact_paused_fallback_generation = None

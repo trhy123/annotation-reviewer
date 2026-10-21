@@ -115,10 +115,10 @@ class SelectionTrackingLifecycleTests(unittest.TestCase):
         self.assertEqual(w.selected_track_ids, {1, 2})
         self.assertEqual(len(w.selected_uids), 2)
 
-    def test_c_shortcut_in_a_data_table_changes_class_instead_of_searching_text(self):
+    def test_alt_c_shortcut_in_a_data_table_changes_class_instead_of_searching_text(self):
         w = self.w
         with patch.object(w, 'command_class') as change:
-            QTest.keyClick(w.frame_table, Qt.Key_C)
+            QTest.keyClick(w.frame_table, Qt.Key_C,Qt.AltModifier)
         change.assert_called_once()
 
     def test_over_time_rectangle_can_select_a_large_number_of_ids(self):

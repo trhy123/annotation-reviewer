@@ -105,7 +105,7 @@ class CsvSaveWorker(QObject):
         scale_calibration_text: str,
         camera_payload: dict[str, Any],
         frame_range: tuple[int, int] | None = None,
-        allow_segment_overwrite: bool = False,
+        replace_existing: bool = False,
     ):
         super().__init__()
         self.session_snapshot = session_snapshot
@@ -116,7 +116,7 @@ class CsvSaveWorker(QObject):
         self.scale_calibration_text = str(scale_calibration_text)
         self.camera_payload = dict(camera_payload)
         self.frame_range = frame_range
-        self.allow_segment_overwrite = allow_segment_overwrite
+        self.replace_existing = replace_existing
 
     def apply_export_only_columns(self) -> None:
         """Build large CSV-only columns on the save thread."""
@@ -124,10 +124,6 @@ class CsvSaveWorker(QObject):
         # Do not make a second full copy before the export-only transforms.
         out = self.session_snapshot.working_df
         if self.frame_range is not None:
-            protected_paths = (self.session_snapshot.csv_path,
-                               getattr(self.session_snapshot, 'last_saved_path', None))
-            if not self.allow_segment_overwrite and any(path and self.output_path.resolve() == Path(path).resolve() for path in protected_paths):
-                raise ValueError("Choose a separate result database for a segment export; full review files cannot be overwritten.")
             start, end = self.frame_range
             if start > end:
                 raise ValueError("Start must not be after End.")
@@ -259,6 +255,7 @@ class CsvSaveWorker(QObject):
                 self.output_path,
                 history_entries=self.history_entries,
                 copy_working=False,
+                replace_existing=self.replace_existing,
             )
             self.finished.emit(result)
         except Exception as exc:

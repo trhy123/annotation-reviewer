@@ -1,0 +1,86 @@
+"""Event and verification definitions shared by settings, metadata and rendering."""
+import re
+import math
+
+EVENT_FIELDS=('enabled','name','color','band')
+VERIFY_FIELDS=('enabled','question','column','sync')
+
+
+def review_bool(value):
+    if isinstance(value,str):
+        if value.strip().lower() in ('true','yes','on'):
+            return True
+        try:
+            number=float(value)
+            return math.isfinite(number) and number!=0
+        except ValueError:
+            return False
+    return bool(value)
+
+
+def load_catalog(settings,group,template):
+    source=settings if settings.contains(group+'/_configured') else template
+    source.beginGroup(group)
+    keys=source.childGroups()
+    source.endGroup()
+    def position(key):
+        try:
+            return int(source.value(group+'/'+key+'/order',keys.index(key)))
+        except (ValueError,TypeError):
+            return keys.index(key)
+    keys=sorted(keys,key=position)
+    fields=EVENT_FIELDS if group=='event_types' else VERIFY_FIELDS
+    rows=[]
+    for key in keys:
+        row={'key':key}
+        for field in fields:
+            value=source.value(group+'/'+key+'/'+field,'')
+            row[field]=str(value).strip().lower() in ('1','true','yes') if field in ('enabled','sync') else str(value)
+        rows.append(row)
+    return validate_catalog(rows,group)
+
+
+def validate_catalog(rows,group):
+    result=[];seen=set()
+    for original in rows:
+        row=dict(original)
+        key=str(row['key']).strip()
+        if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*',key) or key in seen:
+            raise ValueError('Internal fields must be unique and contain letters, digits or underscores, starting with a letter.')
+        seen.add(key);row['key']=key
+        if group=='event_types':
+            row['name']=str(row['name']).strip()
+            if not row['name'] or not re.fullmatch(r'#[0-9a-fA-F]{6}',str(row['color'])):
+                raise ValueError('Each event needs a name and a color in #RRGGBB format.')
+            row['band']=int(row['band'])
+            if not 0<=row['band']<=3:
+                raise ValueError('Event band must be 0 (hidden), 1, 2 or 3.')
+        else:
+            row['column']=str(row['column']).strip()
+            row['question']=str(row['question']).strip()
+            if row['enabled'] and not row['question']:
+                raise ValueError('Enabled verification questions must have question text.')
+            if row['sync'] and not row['column']:
+                raise ValueError('Specify a Boutlist field before enabling Sync.')
+            from core.boutlist_fields import BOUTLIST_FIELDS
+            from app.constants import REVIEWER_METADATA_KEYS
+            if key in BOUTLIST_FIELDS or key in REVIEWER_METADATA_KEYS:
+                raise ValueError('A verification field cannot replace a built-in point or metadata field.')
+        result.append(row)
+    return result
+
+
+def catalog_settings(rows,group):
+    fields=EVENT_FIELDS if group=='event_types' else VERIFY_FIELDS
+    values={group+'/_configured':1}
+    for index,row in enumerate(rows):
+        values[group+'/'+row['key']+'/order']=index
+        values.update({group+'/'+row['key']+'/'+field: int(row[field]) if isinstance(row[field],bool) else row[field] for field in fields})
+    return values
+
+
+def event_label(event,video_info):
+    key=str(event.get('type',''))
+    definitions=video_info.get('event_types',{})
+    row=definitions.get(key)
+    return (row['name'] if row.get('enabled',True) else '') if row is not None else key.replace('_',' ')

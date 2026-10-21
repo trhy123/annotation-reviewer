@@ -31,7 +31,7 @@ def _media_executable(name):
 
 
 class OrdinalVideoCapture:
-    def __init__(self, path, api=None, *, ffmpeg=None, ffprobe=None, input_args=(), output_filter='', prefer_ffmpeg=False, preview=False):
+    def __init__(self, path, api=None, *, ffmpeg=None, ffprobe=None, input_args=(), output_filter='', prefer_ffmpeg=False, preview=False, cache_limit_bytes=96*1024*1024, cancelled=None):
         self.path = str(path)
         self.cap = cv2.VideoCapture(self.path) if api is None else cv2.VideoCapture(self.path, api)
         self.ffmpeg = ffmpeg or _media_executable('ffmpeg')
@@ -48,6 +48,8 @@ class OrdinalVideoCapture:
         self.pipe_position = None
         self.cache = OrderedDict()
         self.cache_bytes = 0
+        self.cache_limit_bytes = max(0,int(cache_limit_bytes))
+        self.cancelled = cancelled
         self.fallback_reason = ''
         self.closed = False
         self.preview = preview
@@ -100,7 +102,7 @@ class OrdinalVideoCapture:
             self.cache_bytes -= previous.nbytes
         self.cache[frame] = image
         self.cache_bytes += image.nbytes
-        while self.cache_bytes > 96*1024*1024 and len(self.cache) > 1:
+        while self.cache_bytes > self.cache_limit_bytes and len(self.cache) > 1:
             old, value = self.cache.popitem(last=False)
             self.cache_bytes -= value.nbytes
             self.cache_refs.pop(old, None)
@@ -226,8 +228,12 @@ class OrdinalVideoCapture:
         return ordinal, image
 
     def read_frame(self, frame):
+        if self.cancelled is not None and self.cancelled():
+            raise InterruptedError('Frame request cancelled.')
         if self.closed or frame < 1:
             return None
+        if self.process is not None and self.process.poll() is not None:
+            self._stop_pipe()
         if self.timeline is not None:
             if not self.timeline.active:
                 return self._preview_frame(frame)
@@ -266,11 +272,16 @@ class OrdinalVideoCapture:
             try:
                 self._start_pipe(frame)
                 while True:
+                    if self.cancelled is not None and self.cancelled():
+                        raise InterruptedError('Frame request cancelled.')
                     ordinal, image = self._pipe_read()
                     if ordinal == frame:
                         return image
                     if ordinal > frame:
                         raise RuntimeError('Seek landed after the requested picture')
+            except InterruptedError:
+                self._stop_pipe()
+                raise
             except Exception as exc:
                 self.fallback_reason = f'Verified seek failed; sequential decoding: {exc}'
                 self._stop_pipe()
@@ -281,6 +292,8 @@ class OrdinalVideoCapture:
             self.cap = cv2.VideoCapture(self.path)
             self.cv_position = 0
         while self.cv_position < frame:
+            if self.cancelled is not None and self.cancelled():
+                raise InterruptedError('Frame request cancelled.')
             ok, image = self.cap.read()
             if not ok:
                 return None

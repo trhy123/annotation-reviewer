@@ -46,10 +46,12 @@ from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit, con
 
 DISPLAY_SETTINGS_GROUPS = ['Box', 'Axis', 'Metric grid', 'Trail before', 'Trail after',
                            'Trajectory picking', 'HUD', 'Decoder', 'Camera canvas', 'Overlay renderer',
-                           'Playback', 'Boutlist fields', 'Others']
+                           'Playback', 'Event types', 'Boutlist fields', 'Others']
 
 
 def display_settings_group(key):
+    if key.startswith('event_types/'): return 'Event types'
+    if key.startswith('verify_types/'): return 'Boutlist fields'
     if key.startswith(('boutlist_fields/', 'review/')) or key in ('paths/default_boutlist', 'paths/auto_open_video'):
         return 'Boutlist fields'
     if key.startswith('display/trail_before_'): return 'Trail before'
@@ -65,7 +67,7 @@ def display_settings_group(key):
     if key.startswith(('display/overlay_', 'display/gpu_')) or key in (
             'display/trail_alpha_bucket_step', 'display/trail_color_bucket_step', 'display/trail_shader', 'export/render_workers'):
         return 'Overlay renderer'
-    if key.startswith(('ui/', 'paths/', 'recovery/', 'display/idle_layer_', 'display/selection_arrow')):
+    if key.startswith(('ui/', 'paths/', 'recovery/', 'display/idle_layer_', 'display/selection_arrow', 'display/seek_preview')):
         return 'Others'
     return 'Box'
 
@@ -768,6 +770,17 @@ class DataDisplayMixin:
         self.selection_arrow_always_check = QCheckBox("Keep arrow visible")
         self.selection_arrow_always_check.setChecked(str(self.settings.value("display/selection_arrow_always", "0")).lower() not in {"0", "false", "no"})
         self.selection_arrow_always_check.toggled.connect(self.selection_arrow_options_changed)
+        self.seek_preview_check=QCheckBox('Seek preview')
+        self.seek_preview_check.setChecked(self.setting_bool('display/seek_preview_enabled',True))
+        self.seek_preview_width=SimpleIntEdit()
+        self.seek_preview_width.setRange(80,640)
+        self.seek_preview_width.setValue(safe_int(self.settings.value('display/seek_preview_width','240'),240) or 240)
+        self.seek_preview_width.setPreferredWidth(50)
+        self.seek_preview_width_label=QLabel('Width px:')
+        set_help(self.seek_preview_check,help_message('display.seek_preview'))
+        set_help(self.seek_preview_width_label,help_message('display.seek_preview_width'))
+        self.seek_preview_check.toggled.connect(self.seek_preview_options_changed)
+        self.seek_preview_width.valueChanged.connect(self.seek_preview_options_changed)
         self.recovery_enabled_check = QCheckBox("Recovery")
         self.recovery_enabled_check.setChecked(self._recovery_enabled)
         self.recovery_enabled_check.toggled.connect(self.recovery_settings_changed)
@@ -824,21 +837,24 @@ class DataDisplayMixin:
         others.addWidget(QLabel("Accessibility:"), 2, 0)
         others.addWidget(self.selection_arrow_check, 2, 1, 1, 2)
         others.addWidget(self.selection_arrow_always_check, 2, 3, 1, 2)
-        others.addWidget(self.idle_layer_cache_check, 3, 0)
-        others.addWidget(self.overlay_cache_dir_edit, 3, 1, 1, 3)
-        others.addWidget(self.overlay_cache_dir_browse_btn, 3, 4)
-        others.addWidget(QLabel("Idle frames:"), 4, 0)
-        others.addWidget(self.idle_layer_cache_frames_spin, 4, 1)
-        others.addWidget(QLabel("Cache MB:"), 4, 2, alignment=Qt.AlignRight)
-        others.addWidget(self.idle_layer_cache_mb_spin, 4, 3)
-        others.addWidget(self.clear_layer_cache_btn, 4, 4)
-        others.addWidget(self.recovery_enabled_check, 5, 0)
-        others.addWidget(self.recovery_dir_edit, 5, 1, 1, 2)
-        others.addWidget(self.recovery_dir_browse_btn, 5, 3)
-        others.addWidget(self.recovery_snapshot_btn, 5, 4)
-        others.addWidget(QLabel("Manual snapshot:"), 6, 1, 1, 2, alignment=Qt.AlignRight)
-        others.addWidget(self.recovery_save_as_btn, 6, 3)
-        others.addWidget(self.recovery_open_btn, 6, 4)
+        others.addWidget(self.seek_preview_check,3,1,1,2)
+        others.addWidget(self.seek_preview_width_label,3,3,alignment=Qt.AlignRight)
+        others.addWidget(self.seek_preview_width,3,4)
+        others.addWidget(self.idle_layer_cache_check, 4, 0)
+        others.addWidget(self.overlay_cache_dir_edit, 4, 1, 1, 3)
+        others.addWidget(self.overlay_cache_dir_browse_btn, 4, 4)
+        others.addWidget(QLabel("Idle frames:"), 5, 0)
+        others.addWidget(self.idle_layer_cache_frames_spin, 5, 1)
+        others.addWidget(QLabel("Cache MB:"), 5, 2, alignment=Qt.AlignRight)
+        others.addWidget(self.idle_layer_cache_mb_spin, 5, 3)
+        others.addWidget(self.clear_layer_cache_btn, 5, 4)
+        others.addWidget(self.recovery_enabled_check, 6, 0)
+        others.addWidget(self.recovery_dir_edit, 6, 1, 1, 2)
+        others.addWidget(self.recovery_dir_browse_btn, 6, 3)
+        others.addWidget(self.recovery_snapshot_btn, 6, 4)
+        others.addWidget(QLabel("Manual snapshot:"), 7, 1, 1, 2, alignment=Qt.AlignRight)
+        others.addWidget(self.recovery_save_as_btn, 7, 3)
+        others.addWidget(self.recovery_open_btn, 7, 4)
         outer.addWidget(others_group)
         save_row = QHBoxLayout()
         self.unsaved_settings_label = QLabel('Unsaved: None')
@@ -1249,6 +1265,7 @@ class DataDisplayMixin:
                 (self.auto_open_video_check, "paths/auto_open_video", True),
                 (self.selection_arrow_check, "display/selection_arrow", True),
                 (self.selection_arrow_always_check, "display/selection_arrow_always", False),
+                (self.seek_preview_check,"display/seek_preview_enabled",True),
                 (self.gpu_overlay_check, "display/gpu_overlay", False),
                 (self.gpu_tf32_check, "display/gpu_allow_tf32", True),
                 (self.gpu_trail_raster_check, "display/gpu_trail_raster", True),
@@ -1265,6 +1282,8 @@ class DataDisplayMixin:
             bool_items += [(widget, 'display/hud_'+name, True) for name, widget in self.hud_checks.items()]
             for widget, key, default in bool_items:
                 self.set_widget_value_quietly(widget, self.setting_bool(key, default))
+            if hasattr(self,'camera_motion_hud_check'):
+                self.set_widget_value_quietly(self.camera_motion_hud_check,self.hud_checks['camera'].isChecked())
 
             playback_policy = str(s.value("playback/frame_policy", "speed")).strip().lower()
             no_drop = playback_policy in {"complete", "no_drop", "no-frame-drop"}
@@ -1272,6 +1291,7 @@ class DataDisplayMixin:
             self.set_widget_value_quietly(self.playback_correct_speed_check, not no_drop)
 
             numeric_items = [
+                (self.seek_preview_width,"display/seek_preview_width",240),
                 (self.box_thickness_spin, "display/box_line", 1.0),
                 (self.point_size_spin, "display/point_size", 6.0),
                 (self.point_fill_alpha_spin, "display/point_fill_alpha", 150),
@@ -1441,6 +1461,7 @@ class DataDisplayMixin:
             self.apply_trail_alpha_bucket_setting(refresh=False)
             self.apply_gpu_layer_cache_limit_setting(refresh=False)
             self.configure_runtime_caches()
+            self.seek_preview_options_changed()
             self.reconfigure_overlay_packet_runtime()
         finally:
             self._loading_display_settings = False
@@ -1566,6 +1587,8 @@ class DataDisplayMixin:
             "paths/auto_open_video": int(self.auto_open_video_check.isChecked()),
             "display/selection_arrow": int(self.selection_arrow_check.isChecked()),
             "display/selection_arrow_always": int(self.selection_arrow_always_check.isChecked()),
+            "display/seek_preview_enabled": int(self.seek_preview_check.isChecked()),
+            "display/seek_preview_width": self.seek_preview_width.value(),
             "display/overlay_render_mode": (
                 "auto"
                 if self.overlay_render_mode_combo.currentText().strip().lower() == "auto"
@@ -1628,7 +1651,10 @@ class DataDisplayMixin:
             })
         values.update({'boutlist_fields/'+key: edit.text().strip() for key, edit in self.boutlist_field_edits.items()})
         values['review/verify_before_save'] = int(self.verify_before_save_check.isChecked())
-        values.update({'review/ask_'+key: int(check.isChecked()) for key,check in self.review_prompt_checks.items()})
+        from core.type_catalog import catalog_settings
+        event_table=getattr(self,'event_types_table',None)
+        values.update(catalog_settings(event_table.definitions() if event_table is not None else self.event_types,'event_types'))
+        values.update(catalog_settings(self.verify_types_table.definitions(),'verify_types'))
         return values
 
     def initialize_settings_save_state(self):
@@ -1651,12 +1677,34 @@ class DataDisplayMixin:
 
     def refresh_settings_dirty_state(self):
         current = self.display_settings_values()
-        changed = {display_settings_group(key) for key, value in current.items()
-                   if value != self._saved_display_values.get(key)}
+        changed = {display_settings_group(key) for key in current.keys() | self._saved_display_values.keys()
+                   if current.get(key) != self._saved_display_values.get(key)}
         self.unsaved_settings_groups = [group for group in DISPLAY_SETTINGS_GROUPS if group in changed]
         text = 'Unsaved: ' + (', '.join(self.unsaved_settings_groups) or 'None')
         self.unsaved_settings_label.setText(text)
         self.unsaved_settings_label.setToolTip(text)
+
+    def save_type_settings(self):
+        previous=self.settings_scope_combo.currentText()
+        self.settings_scope_combo.setCurrentText('Event types')
+        self.save_display_settings()
+        self.settings_scope_combo.setCurrentText(previous)
+
+    def refresh_event_type_controls(self):
+        current=self.info_event_type_combo.currentData()
+        self.info_event_type_combo.blockSignals(True)
+        self.info_event_type_combo.clear()
+        for row in self.event_types:
+            if row['enabled']:
+                self.info_event_type_combo.addItem(row['name'],row['key'])
+                self.info_event_type_combo.setItemData(self.info_event_type_combo.count()-1,QColor(row['color']),Qt.ItemDataRole.ForegroundRole)
+        self.info_event_type_combo.setCurrentIndex(max(0,self.info_event_type_combo.findData(current)))
+        self.info_event_type_combo.blockSignals(False)
+        for button in (self.info_event_start_btn,self.info_event_end_btn):
+            button.setEnabled(self.info_event_type_combo.count()>0)
+        self.update_info_events_table()
+        self.update_slider_marks()
+        self.refresh_display()
 
     def save_display_settings(self) -> None:
         scope = self.settings_scope_combo.currentText()
@@ -1666,13 +1714,35 @@ class DataDisplayMixin:
                 return
         values = {key: value for key, value in self.display_settings_values().items()
                   if scope == 'All' or display_settings_group(key) == scope}
+        if 'display/hud_camera' in values or 'camera/show_hud' in values:
+            enabled=int(self.hud_checks['camera'].isChecked())
+            values.update({'display/hud_camera':enabled,'camera/show_hud':enabled})
+        from core.type_catalog import validate_catalog
+        events=verification=None
+        try:
+            if scope in ('All','Event types'):
+                table=getattr(self,'event_types_table',None)
+                events=validate_catalog(table.definitions() if table is not None else self.event_types,'event_types')
+            if scope in ('All','Boutlist fields'):
+                verification=validate_catalog(self.verify_types_table.definitions(),'verify_types')
+        except (ValueError,TypeError) as exc:
+            QMessageBox.warning(self,'Invalid type settings',str(exc))
+            return
         mapping = None
         if scope in ('All', 'Boutlist fields'):
             try:
-                mapping = validate_mapping({key: edit.text() for key, edit in self.boutlist_field_edits.items()})
+                mapping = validate_mapping({**{key: edit.text() for key, edit in self.boutlist_field_edits.items()}, **{row['key']:row['column'] if row['enabled'] and row['sync'] else '' for row in verification}})
             except ValueError as exc:
                 QMessageBox.warning(self, 'Invalid boutlist fields', str(exc))
                 return
+        if verification is not None:
+            from core.boutlist_fields import BOUTLIST_FIELDS
+            for key in list(self.settings.allKeys()):
+                if key.startswith('review/ask_') or (key.startswith('boutlist_fields/') and key.split('/',1)[1] not in BOUTLIST_FIELDS):
+                    self.settings.remove(key)
+        for group,rows in (('event_types',events),('verify_types',verification)):
+            if rows is not None:
+                self.settings.remove(group)
         for key, value in values.items():
             if key.startswith('boutlist_fields/') and value == self._saved_display_values.get(key):
                 continue
@@ -1688,6 +1758,13 @@ class DataDisplayMixin:
         if self.settings.status() != self.settings.Status.NoError:
             QMessageBox.warning(self, 'Settings save failed', settings_path_text(self.settings))
             return
+        if events is not None:
+            self.event_types=events
+            self.refresh_event_type_controls()
+            if getattr(self,'event_types_dialog',None) is not None:
+                self.event_types_dialog.settings_saved()
+        if verification is not None:
+            self.verification_types=verification
         if mapping is not None:
             changed = mapping != self._boutlist_field_mapping
             self._boutlist_field_mapping = mapping
@@ -1698,6 +1775,9 @@ class DataDisplayMixin:
             self.configure_runtime_caches()
         if scope in ('All', 'Overlay renderer'):
             self.reconfigure_overlay_packet_runtime()
+        for key in list(self._saved_display_values):
+            if (events is not None and key.startswith('event_types/')) or (verification is not None and key.startswith('verify_types/')):
+                del self._saved_display_values[key]
         self._saved_display_values.update(values)
         self.refresh_settings_dirty_state()
         self.statusBar().showMessage(f'{scope} settings saved to {settings_path_text(self.settings)}', 5000)
@@ -1959,6 +2039,12 @@ class DataDisplayMixin:
         self.libmpv_path_edit.setEnabled(mpv_gl)
         self.libmpv_path_browse_btn.setEnabled(mpv_gl)
         self.sync_reverse_playback_state()
+
+    def seek_preview_options_changed(self, _value=None):
+        self.seek_preview_width.setEnabled(self.seek_preview_check.isChecked())
+        self.seek_preview_width_label.setEnabled(self.seek_preview_check.isChecked())
+        if hasattr(self,'seek_thumbnail'):
+            self.seek_thumbnail.configure()
 
     def selection_arrow_options_changed(self, *_args) -> None:
         self.sync_display_control_states()

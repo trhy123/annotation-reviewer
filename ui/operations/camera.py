@@ -82,6 +82,8 @@ class OperationsCameraMixin:
         self.camera_anchor_lock_check.stateChanged.connect(self.camera_anchor_lock_changed)
         self.camera_motion_enable_check.stateChanged.connect(self.camera_motion_enable_changed)
         self.camera_motion_hud_check.stateChanged.connect(lambda _state: self.camera_settings_changed(recompute=False))
+        self.camera_motion_hud_check.toggled.connect(self.hud_checks['camera'].setChecked)
+        self.hud_checks['camera'].toggled.connect(self.camera_motion_hud_check.setChecked)
         self.camera_motion_marker_check.stateChanged.connect(lambda _state: self.camera_settings_changed(recompute=False))
         self.camera_motion_threshold_spin.valueChanged.connect(lambda _value: self.camera_settings_changed(recompute=True))
         self.camera_motion_hud_scale_spin.valueChanged.connect(lambda _value: self.camera_settings_changed(recompute=False))
@@ -154,7 +156,9 @@ class OperationsCameraMixin:
         try:
             self.set_widget_value_quietly(self.camera_motion_enable_check, self.setting_bool("camera/enabled", False))
             self.set_widget_value_quietly(self.camera_motion_marker_check, self.setting_bool("camera/show_anchor", True))
-            self.set_widget_value_quietly(self.camera_motion_hud_check, self.setting_bool("camera/show_hud", True))
+            hud = self.setting_bool("display/hud_camera", self.setting_bool("camera/show_hud", True))
+            self.set_widget_value_quietly(self.camera_motion_hud_check, hud)
+            self.set_widget_value_quietly(self.hud_checks['camera'], hud)
             count = max(1, min(8, safe_int(self.settings.value("camera/anchor_count", "1"), 1) or 1))
             if self.camera_anchor_count_combo.findText(str(count)) < 0:
                 self.camera_anchor_count_combo.addItem(str(count))
@@ -1694,10 +1698,12 @@ class OperationsCameraMixin:
         camera_marker: Any,
         *,
         warp_frame: bool = True,
+        video_info: dict | None = None,
     ) -> tuple[np.ndarray | None, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], Any, dict[str, Any], tuple[float, float] | None, tuple[float, float] | None, np.ndarray | None]:
+        video_info = dict(self.session.video_info() if video_info is None else video_info)
         info = self.camera_canvas_geometry()
         if info is None:
-            return frame, overlay_items, trails, manual_points, camera_marker, self.session.video_info(), self.canvas.hive_point, self.canvas.axis_origin_point, None
+            return frame, overlay_items, trails, manual_points, camera_marker, video_info, self.canvas.hive_point, self.canvas.axis_origin_point, None
         matrix = np.asarray(info["matrices"].get(int(frame_id), np.eye(3, dtype=float)), dtype=float)
         canvas_size = (int(info["width"]), int(info["height"]))
         out_frame = frame
@@ -1732,7 +1738,6 @@ class OperationsCameraMixin:
                 mapped["x"], mapped["y"] = point
             return mapped
         mapped_marker = map_marker(camera_marker)
-        video_info = self.session.video_info()
         video_info["width"] = int(info["width"])
         video_info["height"] = int(info["height"])
         hive_point = None

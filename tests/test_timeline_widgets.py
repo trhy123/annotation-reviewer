@@ -195,6 +195,7 @@ class SeekSliderPickingTests(unittest.TestCase):
         for event, y in [('noncaptor_engagement', 36), ('conspecific_interference', 41),
                          ('bee_slip', 36), ('loss_or_blur', 41)]:
             with self.subTest(event=event):
+                self.slider.event_styles={event:((30,120,200),y-self.slider.height()//2)}
                 self.marks(event_ranges=[(100, 200, event)])
                 self.assertEqual(self.slider.mark_frame_at(self.point(150, y)), 150)
 

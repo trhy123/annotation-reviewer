@@ -26,6 +26,7 @@ class ExactPausedFrameDecoder:
         self._capture: cv2.VideoCapture | None = None
         self._capture_path = ""
         self._last_frame = 0
+        self._serial = 0
         self._cache: OrderedDict[tuple[str, int], np.ndarray] = OrderedDict()
         self._cache_limit = 12
         self._thread = threading.Thread(
@@ -37,21 +38,42 @@ class ExactPausedFrameDecoder:
 
     def request(self, generation: int, video_path: Path | str, frame_id: int) -> None:
         with self._condition:
+            self._serial += 1
+            self._interrupt_decode()
             self._pending = (int(generation), str(video_path), int(frame_id))
             self._condition.notify()
 
     def reset(self) -> None:
         with self._condition:
+            self._serial += 1
+            self._interrupt_decode()
             self._pending = None
             self._reset_requested = True
+            self._condition.notify()
+
+    def cancel(self) -> None:
+        with self._condition:
+            self._serial += 1
+            self._pending = None
+            self._interrupt_decode()
             self._condition.notify()
 
     def close(self) -> None:
         with self._condition:
             self._closed = True
+            self._serial += 1
+            self._interrupt_decode()
             self._pending = None
             self._condition.notify_all()
         self._thread.join(timeout=1.0)
+
+    def _interrupt_decode(self):
+        process = getattr(self._capture, 'process', None)
+        if process is not None and process.poll() is None:
+            try:
+                process.kill()
+            except OSError:
+                pass
 
     def _release_capture(self) -> None:
         capture = self._capture
@@ -120,13 +142,20 @@ class ExactPausedFrameDecoder:
                 if self._pending is None:
                     continue
                 generation, path, frame_id = self._pending
+                serial = self._serial
                 self._pending = None
             try:
+                capture = self._open_capture(path)
+                if hasattr(capture, 'cancelled'):
+                    capture.cancelled = lambda: self._closed or self._serial != serial
                 frame = self._decode(path, frame_id)
                 error = ""
+            except InterruptedError:
+                self._release_capture()
+                continue
             except Exception as exc:
                 frame = None
                 error = str(exc)
             with self._condition:
-                if not self._closed and not self._reset_requested:
+                if not self._closed and not self._reset_requested and serial == self._serial:
                     self._result_callback(int(generation), int(frame_id), frame, error)

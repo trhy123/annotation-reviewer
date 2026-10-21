@@ -192,6 +192,14 @@ class MainWindow(
         from core.class_catalog import load_class_catalog
         self.model_class_names, self.id_class_groups = load_class_catalog(self.settings.fileName())
         self.class_names = tuple(self.model_class_names.values())
+        from app.config import platform_settings_template_path
+        from core.type_catalog import load_catalog
+        template = QSettings(str(platform_settings_template_path()), QSettings.Format.IniFormat)
+        self.event_types = load_catalog(self.settings, 'event_types', template)
+        self.verification_types = load_catalog(self.settings, 'verify_types', template)
+        if not self.settings.contains('verify_types/_configured'):
+            for row in self.verification_types:
+                row['column'] = str(self.settings.value('boutlist_fields/'+row['key'], row['column']))
         from app.settings import remove_transient_settings
         remove_transient_settings(self.settings)
         self.save_target_only = False
@@ -807,9 +815,21 @@ class MainWindow(
             self.addAction(action)
 
     def install_button_focus_fix(self) -> None:
-        for button in self.findChildren(QPushButton):
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.clicked.connect(lambda _checked=False: QTimer.singleShot(0, self.canvas.setFocus))
+        from PySide6.QtWidgets import QAbstractButton, QComboBox
+        from ui.input import PlaybackFocusFilter
+        for button in self.findChildren(QAbstractButton):
+            if button.window() is self:
+                button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                button.clicked.connect(lambda _checked=False: QTimer.singleShot(0,self.focus_playback))
+        for combo in self.findChildren(QComboBox):
+            if combo.window() is self:
+                if not combo.isEditable():
+                    combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                combo.activated.connect(lambda _index: QTimer.singleShot(0,self.focus_playback))
+        self.playback_focus_filter=PlaybackFocusFilter(self)
+        QApplication.instance().installEventFilter(self.playback_focus_filter)
+        if self.playback_speed()!=1.:
+            self._last_nonunit_speed=self.playback_speed()
         for table in self.findChildren(QTableWidget):
             configure_table_headers(table)
         self.canvas.setFocus()
@@ -937,8 +957,15 @@ class MainWindow(
         if self.export_settings_dialog is not None:
             self.export_settings_dialog.reject()
         QApplication.instance().removeEventFilter(self.point_picking_filter)
+        QApplication.instance().removeEventFilter(self.playback_focus_filter)
         QApplication.instance().removeEventFilter(self.export_crop_controller)
         self._closing = True
+        if hasattr(self,'seek_thumbnail'):
+            self.seek_thumbnail.close()
+        job=getattr(self,'_active_document_load',None)
+        if job is not None:
+            self._document_load_generation=getattr(self,'_document_load_generation',0)+1
+            job.cancel()
         self.filter_controller.close()
         self.detection_ui.close()
         from core.annotation_store import finalize_result

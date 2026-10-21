@@ -174,6 +174,16 @@ class PipelineUiTests(unittest.TestCase):
         self.window.cap.read.assert_not_called()
         self.assertEqual(self.window.current_frame,1)
 
+    def test_rapid_steps_accumulate_pending_target_without_synchronous_decode(self):
+        w=self.window
+        w.cap=Mock(spec=OrdinalVideoCapture)
+        w.current_frame=1;w.last_cap_frame=0
+        with patch.object(w,'native_playback_enabled',return_value=False),patch.object(w,'mpv_gl_playback_enabled',return_value=False),patch.object(w.exact_paused_decoder,'request') as request,patch.object(w,'native_seek_frame'):
+            w.step_frame(1);w.step_frame(1);w.step_frame(10)
+        self.assertEqual(w.exact_paused_pending_frame,13)
+        self.assertEqual([call.args[2] for call in request.call_args_list],[2,3,13])
+        w.cap.read.assert_not_called()
+
     def test_slow_verified_seek_does_not_fall_back_to_nominal_pts(self):
         self.window.cap=Mock(spec=OrdinalVideoCapture)
         self.window.cap.read.return_value=(False,None)

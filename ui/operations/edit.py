@@ -39,7 +39,7 @@ import copy
 import math
 import numpy as np
 import pandas as pd
-from app.constants import INFO_EVENT_COLORS, INFO_EVENT_TYPES
+from ui.type_settings import show_event_types
 from media.mpv import PlaybackState
 from ui.widgets import ContentSizedTabs, CyclicTriStateCheckBox, QComboBox, QLineEdit
 
@@ -505,7 +505,11 @@ class OperationsEditMixin:
         self.review_notes_edit.setPlaceholderText("Optional review notes")
         self.review_notes_edit.editingFinished.connect(self.commit_review_notes)
         pl.addWidget(QLabel("Notes:"), 2, 4, alignment=Qt.AlignRight)
-        pl.addWidget(self.review_notes_edit, 2, 5, 1, 5)
+        pl.addWidget(self.review_notes_edit, 2, 5, 1, 3)
+        self.info_event_verify_btn = QPushButton('Verify')
+        set_help(self.info_event_verify_btn, help_message('types.verify'))
+        self.info_event_verify_btn.clicked.connect(self.show_review_verification_dialog)
+        pl.addWidget(self.info_event_verify_btn, 2, 8, 1, 2)
         for column in (1, 3, 5, 7, 9):
             pl.setColumnStretch(column, 2 if column == 7 else 1)
         self.point_scale_edit.setMinimumWidth(95)
@@ -519,23 +523,22 @@ class OperationsEditMixin:
         el.setHorizontalSpacing(5)
         el.setVerticalSpacing(3)
         self.info_event_type_combo = QComboBox()
-        for event_type in INFO_EVENT_TYPES:
-            index = self.info_event_type_combo.count()
-            self.info_event_type_combo.addItem(event_type.replace("_", " "), event_type)
-            self.info_event_type_combo.setItemData(
-                index,
-                QColor(*INFO_EVENT_COLORS[event_type]),
-                Qt.ItemDataRole.ForegroundRole,
-            )
+        for definition in self.event_types:
+            if definition['enabled']:
+                self.info_event_type_combo.addItem(definition['name'], definition['key'])
+                self.info_event_type_combo.setItemData(self.info_event_type_combo.count()-1, QColor(definition['color']), Qt.ItemDataRole.ForegroundRole)
         self.info_event_type_combo.currentIndexChanged.connect(self.info_event_type_changed)
         self.info_event_start_btn = QPushButton("Start")
         self.info_event_end_btn = QPushButton("End")
+        self.info_event_start_btn.setEnabled(self.info_event_type_combo.count()>0)
+        self.info_event_end_btn.setEnabled(self.info_event_type_combo.count()>0)
         self.info_event_delete_btn = QPushButton("Delete")
-        self.info_event_verify_btn = QPushButton("Verify")
+        self.info_event_types_btn = QPushButton('Types')
+        set_help(self.info_event_types_btn, help_message('types.event_types'))
+        self.info_event_types_btn.clicked.connect(lambda: show_event_types(self))
         self.info_event_start_btn.clicked.connect(lambda: self.set_selected_info_event_boundary("start"))
         self.info_event_end_btn.clicked.connect(lambda: self.set_selected_info_event_boundary("end"))
         self.info_event_delete_btn.clicked.connect(self.delete_selected_info_events)
-        self.info_event_verify_btn.clicked.connect(self.show_review_verification_dialog)
         self.info_events_table = QTableWidget(2, 0)
         self.info_events_table.setVerticalHeaderLabels(["Event", "Frame"])
         self.info_events_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -568,12 +571,13 @@ class OperationsEditMixin:
         el.addWidget(self.info_event_start_btn, 1, 0)
         el.addWidget(self.info_event_end_btn, 1, 1)
         el.addWidget(self.info_event_delete_btn, 2, 0)
-        el.addWidget(self.info_event_verify_btn, 2, 1)
+        el.addWidget(self.info_event_types_btn, 2, 1)
         el.addWidget(self.info_events_table, 0, 2, 3, 6)
         el.setColumnStretch(2, 1)
         self.events_tab_widget = events
         self.edit_tabs.addTab(events, "Events")
         self.update_info_events_table()
+        QApplication.instance().focusChanged.connect(self.remember_stash_source)
 
         return panel
 
@@ -682,7 +686,6 @@ class OperationsEditMixin:
         """Build chronological interpolation gaps that involve a source ID."""
         if not getattr(self, "id_interpolate_between_check", None) or not self.id_interpolate_between_check.isChecked():
             return [], []
-        frame_set = set(self.frames_from_ranges(ranges))
         target_id = int(target_id)
         source_ids = list(
             dict.fromkeys(
@@ -693,7 +696,7 @@ class OperationsEditMixin:
         )
         ids = [target_id, *source_ids]
         frames_by_id = {
-            track_id: set(self.session.track_frames(track_id, kept_only=True)) & frame_set
+            track_id: set(self.session.track_frames(track_id, kept_only=True))
             for track_id in ids
         }
         occupied_frames = sorted(set().union(*frames_by_id.values())) if frames_by_id else []
@@ -1964,7 +1967,7 @@ class OperationsEditMixin:
                     self.update_slider_marks()
                     if not (
                         self.change_next_frame_check.isChecked()
-                        and self.current_frame < self.session.max_frame
+                        and 1 <= self.current_frame + (-1 if self.reverse_play_check.isChecked() else 1) <= self.session.max_frame
                     ):
                         self.refresh_continuous_change_preview()
                 elif commands:
@@ -2318,7 +2321,7 @@ class OperationsEditMixin:
         if ok and continuous:
             if (
                 self.change_next_frame_check.isChecked()
-                and self.current_frame < self.session.max_frame
+                and trigger_name not in {'apply', 'enter'}
             ):
                 self.step_continuous_change_frame()
             if trigger_name in {"apply", "enter"}:
@@ -2335,7 +2338,7 @@ class OperationsEditMixin:
         """Advance Continuous box editing without rebuilding every sidebar."""
         target = max(
             1,
-            min(int(self.current_frame) + 1, int(self.session.max_frame)),
+            min(int(self.current_frame) + (-1 if self.reverse_play_check.isChecked() else 1), int(self.session.max_frame)),
         )
         if target == int(self.current_frame):
             return
