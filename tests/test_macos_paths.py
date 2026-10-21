@@ -73,6 +73,16 @@ class MacOSPathsTest(unittest.TestCase):
                         self.assertEqual(macos_bundle(), app)
                         self.assertEqual(bundled_binary_root(), bin_dir)
                         self.assertEqual(application_data_root(), home / "Library" / "Application Support" / "AnnotationReviewer")
+                        # A portable settings.ini beside the app overrides
+                        # old system settings for GUI AND nested Worker.
+                        (app.parent / "settings.ini").write_text("[playback]\\nrender_mode=mpv_gl\\n")
+                        self.assertEqual(application_data_root(), app.parent)
+                        self.assertEqual(
+                            bundled_candidate("models/model.pt"),
+                            app.parent / "models" / "model.pt",
+                        )
+                        (app.parent / "settings.ini").unlink()
+                        self.assertEqual(application_data_root(), home / "Library" / "Application Support" / "AnnotationReviewer")
             finally:
                 os.chdir(original_cwd)
 
