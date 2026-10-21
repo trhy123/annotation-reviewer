@@ -75,7 +75,7 @@ class MacOSPathsTest(unittest.TestCase):
                         self.assertEqual(application_data_root(), home / "Library" / "Application Support" / "AnnotationReviewer")
                         # A portable settings.ini beside the app overrides
                         # old system settings for GUI AND nested Worker.
-                        (app.parent / "settings.ini").write_text("[playback]\\nrender_mode=mpv_gl\\n")
+                        (app.parent / "settings.ini").write_text("[playback]" + chr(10) + "render_mode=mpv_gl" + chr(10))
                         self.assertEqual(application_data_root(), app.parent)
                         self.assertEqual(
                             bundled_candidate("models/model.pt"),
