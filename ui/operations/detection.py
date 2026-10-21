@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.constants import PERFORMANCE_DEFAULTS
 from ui.file_picker import get_open_file_name
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QProcess
@@ -33,7 +34,7 @@ import sys
 import time
 from app.config import DEFAULT_MODEL_CONFIG, DEFAULT_MODEL_PATH, DETECTION_RESULTS_DIR, PROJECT_DIR, config_path_value, resolve_config_path
 from media.decoding import hidden_subprocess_kwargs
-from app.paths import bundled_binary_root, bundled_candidate
+from app.paths import bundled_binary_root, bundled_candidate, is_packaged
 from ui.detection_dialogs import BatchDetectionDialog, CompactDoubleSpinBox, DetectionSettingsDialog, InferenceSizeSpinBox, ModelTrainingInfoDialog
 from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit
 
@@ -90,12 +91,12 @@ class OperationsDetectionMixin:
         if pipeline in {"track_batch", "predict_integrator", "process_integrator"}:
             self.detect_pipeline_combo.setCurrentText(pipeline)
         self.detect_half_check = QCheckBox("half")
-        self.detect_half_check.setChecked(str(self.settings.value("detection/half", "1")).lower() not in {"0", "false", "no"})
+        self.detect_half_check.setChecked(str(self.settings.value("detection/half", "0")).lower() not in {"0", "false", "no"})
         self.detect_show_frame_check = QCheckBox("Follow progress")
         self.detect_show_frame_check.setChecked(str(self.settings.value("detection/show_frame", "0")).lower() not in {"0", "false", "no"})
         self.detect_batch_size_spin = SimpleIntEdit()
         self.detect_batch_size_spin.setRange(1, 65536)
-        self.detect_batch_size_spin.setValue(max(1, safe_int(self.settings.value("detection/yolo_batch_size", "8"), 8) or 8))
+        self.detect_batch_size_spin.setValue(max(1, safe_int(self.settings.value("detection/yolo_batch_size", PERFORMANCE_DEFAULTS["detection/yolo_batch_size"]), PERFORMANCE_DEFAULTS["detection/yolo_batch_size"]) or PERFORMANCE_DEFAULTS["detection/yolo_batch_size"]))
         set_help(self.detect_batch_size_spin, help_message('operations.detection.detect_batch_size_spin'))
         self.detect_batch_wait_spin = SimpleFloatEdit()
         self.detect_batch_wait_spin.setRange(0.0, 10.0)
@@ -105,7 +106,7 @@ class OperationsDetectionMixin:
         set_help(self.detect_batch_wait_spin, help_message('operations.detection.detect_batch_wait_spin'))
         self.detect_predict_workers_spin = SimpleIntEdit()
         self.detect_predict_workers_spin.setRange(1, 64)
-        self.detect_predict_workers_spin.setValue(max(1, safe_int(self.settings.value("detection/predict_workers", "2"), 2) or 2))
+        self.detect_predict_workers_spin.setValue(max(1, safe_int(self.settings.value("detection/predict_workers", PERFORMANCE_DEFAULTS["detection/predict_workers"]), PERFORMANCE_DEFAULTS["detection/predict_workers"]) or PERFORMANCE_DEFAULTS["detection/predict_workers"]))
         set_help(self.detect_predict_workers_spin, help_message('operations.detection.detect_predict_workers_spin'))
         self.detect_batch_btn = QPushButton("Batch")
         self.detect_start_btn = QPushButton("Start")
@@ -290,6 +291,8 @@ class OperationsDetectionMixin:
         candidates: list[Path] = []
         if configured:
             candidates.append(resolve_config_path(configured, PROJECT_DIR / "DetectionWorker"))
+        if not is_packaged():
+            candidates.append(PROJECT_DIR / "detection" / "detection_worker.py")
         executable_name = "DetectionWorker.exe" if sys.platform == "win32" else "DetectionWorker"
         candidates += [
             bundled_candidate("DetectionWorker/" + executable_name),
@@ -297,8 +300,6 @@ class OperationsDetectionMixin:
             PROJECT_DIR / "DetectionWorker" / executable_name,
             PROJECT_DIR / executable_name,
         ]
-        if not bool(getattr(sys, "frozen", False)) and "__compiled__" not in globals():
-            candidates.insert(0, PROJECT_DIR / "detection" / "detection_worker.py")
 
         for worker_path in candidates:
             if not worker_path.exists():
@@ -446,11 +447,11 @@ class OperationsDetectionMixin:
             "--partial-interval",
             str(self.settings.value("detection/partial_interval", "2.0")),
             "--yolo-batch-size",
-            str(self.settings.value("detection/yolo_batch_size", "32")),
+            str(self.settings.value("detection/yolo_batch_size", PERFORMANCE_DEFAULTS["detection/yolo_batch_size"])),
             "--batch-wait",
             str(self.settings.value("detection/batch_wait_s", "0.10")),
             "--predict-workers",
-            str(self.settings.value("detection/predict_workers", "1")),
+            str(self.settings.value("detection/predict_workers", PERFORMANCE_DEFAULTS["detection/predict_workers"])),
             "--pipeline",
             str(self.settings.value("detection/pipeline", "track_batch")),
             "--yolo-conf", str(self.detect_yolo_conf.value()),
@@ -472,7 +473,7 @@ class OperationsDetectionMixin:
             "--ffmpeg-video-codec",
             str(self.settings.value("detection/ffmpeg_video_codec", "auto")),
             "--ffmpeg-threads",
-            str(self.settings.value("detection/ffmpeg_threads", str(self.settings.value("decoder/threads", "0")))),
+            str(self.settings.value("detection/ffmpeg_threads", PERFORMANCE_DEFAULTS["detection/ffmpeg_threads"])),
             "--motion-max-dim",
             str(self.settings.value("detection/motion_max_dim", "480")),
             "--reid",

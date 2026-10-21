@@ -252,6 +252,8 @@ shader 以图片年龄计算渐变样式；不适用时说明回退，不偷偷�
 
 侧栏派生查询使用 `session.navigation_revision` 区分数据代次；它包含工作表身份、保存修改代次和索引重建代次。轨迹帧号、摘要与帧边界的有界缓存不进入 Session 的复制或恢复文件。当前行坐标仍即时读取；自动 Selected ID 表额外检查 Continuous 两个局部撤销栈的变化，切帧只更新焦点。未提升数据代次而原地更新展示列的通路，须像 Compact metadata/Camera 保存同步一样清除表格内容缓存。人工轨迹、Binding 与 Tracking 待提交内容分别遵循各自的更新来源，不能只用 Session 代次判断。轨迹点选缓存还必须区分前后轨迹归属、可见窗口及屏幕变换；画布矩形缓存依赖图片尺寸、控件尺寸、缩放和平移。
 
+Scale 的浮动 QFrame 输入器通过 playbackInputPopup 属性保留焦点与原生键盘行为；PlaybackFocusFilter 只在主窗口按下鼠标或按键时处理焦点，不遍历绘制事件。
+
 验证性能时固定视频、帧区间、模板、显示内容和速度上限。分清初始化、解码、匹配、数据包准备、绘制、编码及写盘耗时。offscreen 测试不能证明真实 GPU/驱动路径可用。
 
 完整 SQLite metadata 由 Session 持有；DataFrame.attrs 仅携带导入核验需要的 raw_source_id。pandas 会在取列、切片和分组时深复制 attrs，不得把整份项目参数或 raw_metadata 放回其中。帧/ID 索引以数值列分组的位置数组建立，保留工作表的实际行标签；载入只建立一次索引。
@@ -269,6 +271,8 @@ File 面板在激活时更新。Detection 信息计数来自所选磁盘文件�
 `core/type_catalog.py` 定义 Events／Verify 的校验、INI 键展开和事件标签解析。类型默认项仅放在三个平台 INI 模板的 `[event_types]`、`[verify_types]`；每个内部标识分别存 enabled/name/color/band 或 enabled/question/column/sync。`_configured` 区分未配置与明确空列表。`ui/type_settings.py` 提供设置草稿表；Verify 定义通过分组保存激活，Event types 则支持有效修改即时预览、Close 接受本次配置、Cancel/× 回滚本次草稿。按定义的 order 键保持用户顺序，Save settings 才持久化，删除定义不得删除结果中的事件或核查值。事件定义随显示与导出 packet 传递，结果 metadata 保留定义摘要。Boutlist 核查同步必须同时满足启用、Sync、映射非空及真实列存在，不能通过 info_points JSON 绕过。
 
 `ui/seek_thumbnail.py` 将悬停量化为最多约 256 个位置，并在索引就绪时合并相近关键帧请求，使用 `workers/seek_thumbnail.py` 的独立低清 FFmpeg 解码，按已知尺寸输出 RGB24 原始像素，不依赖 PNG 编码器。缩略图允许接近关键帧，不参与 picture identity，也不写入正式帧缓存。主请求优先，过期解码可终止，空闲预取相邻位置；缓存受 64 MiB／512 张双重约束。正式暂停定位由 ExactPausedFrameDecoder 处理，滚轮以待定位帧累计目标；新请求取消旧解码及旧回调，不降低正式定位精度。
+
+缩略图仅将同一视频、索引版本和尺寸下的已完成图片加入有界缓存；过期请求不得发布为最新结果，但其有效图片可供附近预览复用。附近缓存仍标明近似帧号，不能变更正式帧身份或导航位置。
 
 ## 12. 文案、提示与手册维护
 
@@ -319,6 +323,3 @@ python detection/detection_worker.py --probe-device --device cpu
 检查工作树和现有用户改动后再修改；先说明作用边界。涉及文件迁移时用具体清单和备份，验证内部引用与打包资源后移除旧文件。不要删除项目外参考笔记或数据，不自动同步远端。
 
 文档以当前代码和验证行为为准。旧设计笔记可提供例子与原理，但其中未实现的建议、旧按钮名、历史问题回答不能直接作为现行功能说明。
-
-
-Scale 的浮动 QFrame 输入器通过 playbackInputPopup 属性保留焦点与原生键盘行为；PlaybackFocusFilter 只在主窗口按下鼠标或按键时处理焦点，不遍历绘制事件。缩略图仅将同一视频、索引版本和尺寸下的已完成图片加入有界缓存；过期请求不得发布为最新结果，但其有效图片可供附近预览复用。附近缓存仍标明近似帧号，不能变更正式帧身份或导航位置。

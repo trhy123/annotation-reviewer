@@ -75,7 +75,7 @@ def runtime_path(value: Any, default: Path) -> Path:
     )
     text = os.path.expandvars(text)
     path = Path(text).expanduser() if text else Path(default)
-    if not path.is_absolute() and sys.platform == "darwin":
+    if not path.is_absolute():
         return (application_data_root() / path).resolve()
     return path
 

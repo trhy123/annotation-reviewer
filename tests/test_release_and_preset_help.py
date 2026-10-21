@@ -40,6 +40,57 @@ class PresetHelpTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_suite_validation_checks_real_imports_worker_json_and_clean_linux_env(self):
+        with tempfile.TemporaryDirectory() as folder:
+            suite = Path(folder).resolve()
+            for target in ('windows', 'linux', 'macos'):
+                result = subprocess.CompletedProcess([], 0, '{"event":"device_probe","ok":true}\n', '')
+                with self.subTest(target=target), patch.object(builder, 'run') as run, \
+                     patch.object(builder.subprocess, 'run', return_value=result) as probe, \
+                     patch.dict(os.environ, {'LD_LIBRARY_PATH':'host-only', 'LD_PRELOAD':'host-only'}):
+                    builder.validate_suite(suite, target)
+                    calls = [call for call in run.call_args_list if '--verify-gui-imports' in call.args[0]]
+                    self.assertEqual(len(calls), 1)
+                    self.assertNotEqual(calls[0].kwargs['cwd'], suite)
+                    self.assertFalse(calls[0].kwargs['cwd'].is_relative_to(suite))
+                    if target == 'linux':
+                        self.assertNotIn('LD_LIBRARY_PATH', probe.call_args.kwargs['env'])
+                        self.assertNotIn('LD_PRELOAD', probe.call_args.kwargs['env'])
+                    self.assertTrue(any('--diagnose' in call.args[0] for call in run.call_args_list))
+                for stdout, code in (('', 0), ('{"event":"device_probe","ok":false}', 0),
+                                     ('{"event":"device_probe","ok":true}', 1)):
+                    with patch.object(builder, 'run'), patch.object(builder.subprocess, 'run',
+                            return_value=subprocess.CompletedProcess([], code, stdout, 'probe failed')):
+                        with self.assertRaisesRegex(RuntimeError, 'device_probe failed'):
+                            builder.validate_suite(suite, target, media_runtime=False)
+
+    def test_notarization_refuses_adhoc_and_keeps_inside_out_signing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder)/'Reviewer.app'
+            (app/'Contents').mkdir(parents=True)
+            (app/'Contents/Info.plist').write_text('stub')
+            with patch.object(builder, 'run') as run, patch.object(builder.subprocess, 'run',
+                    return_value=subprocess.CompletedProcess([], 0, '', 'Signature=adhoc')):
+                with self.assertRaisesRegex(ValueError, 'Developer ID'):
+                    builder.notarize_bundle(app, app.parent/'output.zip', 'profile')
+                self.assertEqual(run.call_count, 1)
+            worker = app/'Contents/Helpers/Worker.app'
+            (worker/'Contents').mkdir(parents=True)
+            (worker/'Contents/Info.plist').write_text('stub')
+            with patch.object(builder, 'sign') as sign:
+                builder.sign_bundle(app, '-')
+                self.assertEqual(sign.call_args_list[-2].args, (worker, '-'))
+                self.assertEqual(sign.call_args_list[-1].args, (app, '-'))
+                self.assertEqual(sign.call_args_list[-1].kwargs, {'outer':True})
+
+    def test_source_checks_share_the_manual_build_workflow(self):
+        import yaml
+        workflows = ROOT/'.github/workflows'
+        config = yaml.load((workflows/'build.yml').read_text(encoding='utf-8'), Loader=yaml.BaseLoader)
+        self.assertEqual(set(config['on']), {'workflow_dispatch'})
+        self.assertIn('ubuntu-22.04', config['jobs']['source-checks']['strategy']['matrix']['os'])
+        self.assertIn('ubuntu-24.04', config['jobs']['source-checks']['strategy']['matrix']['os'])
+
     def test_portable_versioned_names(self):
         for key in ('windows-amd64-cpu', 'windows-amd64-cuda', 'macos-arm64-native', 'macos-amd64-native', 'linux-amd64-cpu'):
             self.assertEqual(builder.release_suite_name(key, '0.55'), f'AnnotationReviewer-{key}-0.55')

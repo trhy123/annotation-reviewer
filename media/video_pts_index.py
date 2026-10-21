@@ -121,23 +121,23 @@ def _hidden_subprocess_kwargs() -> dict[str, object]:
 
 
 def _cache_root() -> Path:
-    # In packaged macOS builds follow portable settings.ini when present.
-    # Do not use the CWD, which differs between Finder and Terminal launches.
+    # Keep the established default on Windows/Linux; honor an explicit portable
+    # cache path on every platform, independently of the launch working directory.
     if sys.platform == "darwin" and macos_bundle() is not None:
         root = cache_data_root() / "pts"
-        ini = application_data_root() / "settings.ini"
-        if ini.is_file():
-            try:
-                cfg = configparser.ConfigParser(interpolation=None)
-                cfg.read(ini, encoding="utf-8-sig")
-                configured = cfg.get("paths", "pts_cache_dir", fallback="").strip()
-                if configured:
-                    candidate = Path(os.path.expandvars(configured)).expanduser()
-                    root = candidate if candidate.is_absolute() else application_data_root() / candidate
-            except (OSError, ValueError, configparser.Error):
-                pass
     else:
         root = Path(tempfile.gettempdir()) / "AnnotationReviewerGUI" / "pts"
+    ini = application_data_root() / "settings.ini"
+    if ini.is_file():
+        try:
+            cfg = configparser.ConfigParser(interpolation=None)
+            cfg.read(ini, encoding="utf-8-sig")
+            configured = cfg.get("paths", "pts_cache_dir", fallback="").strip()
+            if configured:
+                candidate = Path(os.path.expandvars(configured)).expanduser()
+                root = candidate if candidate.is_absolute() else application_data_root() / candidate
+        except (OSError, ValueError, configparser.Error):
+            pass
     root.mkdir(parents=True, exist_ok=True)
     return root
 

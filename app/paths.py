@@ -10,10 +10,20 @@ from pathlib import Path
 import sys
 
 
+def is_packaged() -> bool:
+    return bool(getattr(sys, "frozen", False)) or "__compiled__" in globals()
+
+
+def packaged_executable() -> Path:
+    # Nuitka does not set sys.frozen; argv[0] identifies its original executable.
+    value = sys.argv[0] if "__compiled__" in globals() and not getattr(sys, "frozen", False) else sys.executable
+    return Path(value).resolve()
+
+
 def macos_bundle() -> Path | None:
-    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+    if sys.platform != "darwin" or not is_packaged():
         return None
-    executable = Path(sys.executable).resolve()
+    executable = packaged_executable()
     bundles = [
         parent for parent in executable.parents
         if parent.suffix == ".app" and (parent / "Contents" / "Info.plist").is_file()
@@ -25,7 +35,14 @@ def macos_bundle() -> Path | None:
 
 def bundled_binary_root() -> Path:
     bundle = macos_bundle()
-    return bundle / "Contents" / "MacOS" if bundle else Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+    if bundle is not None:
+        return bundle / "Contents" / "MacOS"
+    if not is_packaged():
+        return Path(__file__).resolve().parent.parent
+    compiled = globals().get("__compiled__")
+    root = Path(compiled.containing_dir).resolve() if compiled is not None else packaged_executable().parent
+    # Windows/Linux Workers share the GUI's portable runtime and settings.
+    return root.parent if root.name.casefold() == "detectionworker" else root
 
 
 def bundled_resources_root() -> Path:
@@ -74,7 +91,7 @@ def bundled_candidate(value: str | Path) -> Path:
                 return bundle / "Contents" / "Frameworks" / "media-runtime" / Path(*parts[1:])
         if parts[0] == "DetectionWorker":
             return bundle / "Contents" / "Helpers" / "DetectionWorker.app" / "Contents" / "MacOS" / "DetectionWorker"
-    if path.parts and path.parts[0] in {"runtime", "DetectionWorker"}:
+    if bundle is None and path.parts and path.parts[0] in {"runtime", "DetectionWorker"}:
         return bundled_binary_root() / path
     if path.parts and path.parts[0] == "presets_detection":
         return bundled_resources_root() / path

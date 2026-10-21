@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -472,6 +473,117 @@ def release_suite_name(key: str, tag: str) -> str:
         raise ValueError('Release tag must be a filename-safe version using letters, digits, dot, underscore, plus or hyphen, without a trailing dot.')
     return f'AnnotationReviewer-{key}' + (f'-{tag}' if tag else '')
 
+def sign(path: Path, identity: str, *, outer: bool = False) -> None:
+    cmd = ["codesign", "--force", "--sign", identity]
+    if identity != "-":
+        cmd.extend(["--options", "runtime", "--timestamp"])
+    cmd.append(str(path))
+    subprocess.run(cmd, check=True)
+    if outer:
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(path)], check=True)
+
+
+def sign_bundle(bundle: Path, identity: str) -> None:
+    if not (bundle / "Contents" / "Info.plist").is_file():
+        raise RuntimeError(f"Not a macOS app bundle: {bundle}")
+    # Mach-O files can have no extension (main executable / ffmpeg / worker).
+    # Never follow symlinks, and sign each distinct real Mach-O file once.
+    candidates = []
+    for path in bundle.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        # codesign treats Contents/MacOS/CFBundleExecutable as the enclosing
+        # .app. Signing it as an individual file before nested code is sealed
+        # inadvertently signs the whole bundle prematurely.
+        if (
+            path.parent.name == "MacOS"
+            and path.parent.parent.name == "Contents"
+            and path.parent.parent.parent.suffix == ".app"
+        ):
+            # codesign on an app's CFBundleExecutable may implicitly operate
+            # on the whole bundle before its embedded resource seal is ready.
+            # Sign the nested and outer .app directories in depth order below.
+            continue
+        if path.suffix not in {".dylib", ".so", ""} and not (path.stat().st_mode & 0o111):
+            continue
+        kind = subprocess.run(["file", "-b", str(path)], capture_output=True, text=True, check=True).stdout
+        if "Mach-O" in kind:
+            candidates.append(path)
+    for path in sorted(candidates, key=lambda x: (len(x.parts), str(x)), reverse=True):
+        sign(path, identity)
+    # Sign nested framework/bundle directories after their embedded binaries.
+    nested = [p for p in bundle.rglob("*") if p.is_dir() and not p.is_symlink() and
+              p.suffix in {".framework", ".app", ".xpc", ".appex"}]
+    for path in sorted(nested, key=lambda x: len(x.parts), reverse=True):
+        sign(path, identity)
+    sign(bundle, identity, outer=True)
+
+
+def notarize_bundle(app: Path, archive: Path, profile: str) -> None:
+    """Notarize already Developer-ID-signed code using a local keychain profile."""
+    app, archive = app.resolve(), archive.resolve()
+    if not (app / "Contents/Info.plist").is_file() or not profile:
+        raise ValueError("Specify an app bundle and a notarytool keychain profile.")
+    run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", app])
+    info = subprocess.run(["codesign", "-dv", "--verbose=4", str(app)],
+                          capture_output=True, text=True, check=True)
+    if "Authority=Developer ID Application:" not in info.stderr + info.stdout:
+        raise ValueError("Notarization requires a Developer ID Application signature.")
+    with tempfile.TemporaryDirectory(prefix="ar-notarize-") as folder:
+        submitted = Path(folder) / "submit.zip"
+        run(["ditto", "-c", "-k", "--keepParent", app, submitted])
+        run(["xcrun", "notarytool", "submit", submitted, "--keychain-profile", profile, "--wait"])
+    run(["xcrun", "stapler", "staple", app])
+    run(["xcrun", "stapler", "validate", app])
+    run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", app])
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    run(["ditto", "-c", "-k", "--keepParent", app, archive])
+
+
+def validate_suite(suite: Path, target: str, *, media_runtime: bool = True) -> None:
+    """Check real imports, worker JSON and helper loading from an unrelated CWD.
+
+    This is a dependency/portable-path check, not a desktop playback acceptance.
+    """
+    suite = suite.resolve()
+    if target == "macos":
+        app = suite if suite.suffix == ".app" else suite / (APP_NAME + ".app")
+        gui = app / "Contents/MacOS" / APP_NAME
+        worker = app / "Contents/Helpers" / (WORKER_NAME + ".app") / "Contents/MacOS" / WORKER_NAME
+        runtime = app / "Contents/Helpers/media-runtime"
+        run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", app])
+    else:
+        suffix = ".exe" if target == "windows" else ""
+        gui = suite / (APP_NAME + suffix)
+        worker = suite / WORKER_NAME / (WORKER_NAME + suffix)
+        runtime = suite / "runtime"
+    env = dict(os.environ)
+    if target == "linux":
+        env.pop("LD_LIBRARY_PATH", None)
+        env.pop("LD_PRELOAD", None)
+    with tempfile.TemporaryDirectory(prefix="ar-suite-check-") as folder:
+        cwd = Path(folder)
+        run([gui, "--verify-gui-imports"], cwd=cwd, env=env, timeout=120)
+        result = subprocess.run([str(worker), "--probe-device", "--device", "cpu"],
+                                cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
+        print(result.stdout, end="", flush=True)
+        probe_ok = False
+        for line in result.stdout.splitlines():
+            try:
+                payload = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(payload, dict) and payload.get("event") == "device_probe" and payload.get("ok"):
+                probe_ok = True
+        if result.returncode or not probe_ok:
+            raise RuntimeError(f"DetectionWorker device_probe failed (exit {result.returncode}): {result.stderr[-2000:]}")
+        if media_runtime:
+            suffix = ".exe" if target == "windows" else ""
+            for name in ("ffmpeg", "ffprobe"):
+                run([runtime / "bin" / (name + suffix), "-version"], cwd=cwd, env=env, timeout=30)
+            run([gui, "--diagnose"], cwd=cwd, env=env, timeout=120)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build separate self-contained GUI and DetectionWorker bundles.")
     parser.add_argument("--target", choices=["current", "windows", "macos", "linux"], default="current")
@@ -495,7 +607,21 @@ def main() -> int:
         help="Optional media-runtime release tag. Blank selects the newest complete runtime release.",
     )
     parser.add_argument("--plan", action="store_true", help="Validate and print the build plan without installing or building.")
+    parser.add_argument("--validate-suite", type=Path, help="Check an existing suite or .app without rebuilding.")
+    parser.add_argument("--notarize-app", type=Path, help="Notarize an existing Developer-ID-signed .app.")
+    parser.add_argument("--notary-profile", default=os.environ.get("AR_NOTARY_PROFILE", ""))
+    parser.add_argument("--notarized-archive", type=Path, help="Output ZIP for --notarize-app.")
     args = parser.parse_args()
+    if args.validate_suite and args.notarize_app:
+        parser.error("Choose either validation or notarization.")
+    if args.validate_suite:
+        validate_suite(args.validate_suite, host_os(), media_runtime=not args.skip_media_runtime)
+        return 0
+    if args.notarize_app:
+        if host_os() != "macos" or not args.notarized_archive or not args.notary_profile:
+            parser.error("Notarization requires macOS, --notary-profile and --notarized-archive.")
+        notarize_bundle(args.notarize_app, args.notarized_archive, args.notary_profile)
+        return 0
 
     target = host_os() if args.target == "current" else args.target
     arch = args.arch or host_arch()
@@ -552,6 +678,9 @@ def main() -> int:
         keep_only_headless_opencv(worker_py)
 
     run([gui_py, "-c", "import cv2,numpy,pandas,psutil,shiboken6; from PySide6 import QtCore,QtGui,QtWidgets; print('GUI dependencies OK', QtCore.qVersion())"])
+    # Check the selected platform before freezing it; a different platform's
+    # optional source-check runner must not block this build.
+    run([gui_py, "-m", "unittest", "discover", "-s", "tests", "-p", "test_help_and_resources.py", "-v"])
     run([worker_py, "-c", "import torch,torchvision,ultralytics,cv2,skimage,scipy; print(torch.__version__, torch.version.cuda)"])
     run([worker_py, ROOT / "detection" / "detection_worker.py", "--probe-device", "--device", "cpu"])
 
@@ -576,10 +705,9 @@ def main() -> int:
     else:
         copy_tree_contents(gui_bundle, suite)
         shutil.copytree(worker_bundle, suite / WORKER_NAME, symlinks=True)
-        shutil.copytree(ROOT / "presets_detection", suite / "presets_detection")
-    # Staging config exists only while selecting the shared runtime. On macOS
-    # it is installed as an immutable default in Contents/Resources; settings
-    # written at run time live in ~/Library/Application Support/AnnotationReviewer.
+    shutil.copytree(ROOT / "presets_detection", suite / "presets_detection")
+    # macOS keeps an immutable template inside Resources and an editable sibling
+    # settings.ini for portable use. Windows/Linux retain their onedir layout.
     shutil.copy2(ROOT / f"settings.{target}.ini", suite / "settings.ini")
 
     third_party: dict[str, object] = {}
@@ -599,7 +727,6 @@ def main() -> int:
         if (suite / "runtime").is_dir():
             # Apple's signed Bundle conventions prohibit miscellaneous data
             # beneath Contents/MacOS or embedded code under Resources.
-            import subprocess
             staged = suite / "runtime"
             helpers = mac_app / "Contents" / "Helpers"
             frameworks = mac_app / "Contents" / "Frameworks"
@@ -665,38 +792,9 @@ def main() -> int:
     metadata_path = (mac_app / "Contents" / "Resources" / "BUILD_INFO.json") if target == "macos" else (suite / "BUILD_INFO.json")
     metadata_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
     if target == "macos":
-        # No more bundle modifications after signing; tests use another CWD.
-        run([sys.executable, ROOT / "packaging" / "sign_macos.py", mac_app,
-             "--identity", os.environ.get("AR_MACOS_SIGN_IDENTITY", "-")], cwd=ROOT, timeout=600)
-    run([gui_exe, "--smoke-test"], cwd=ROOT, timeout=60)
-    if target == "macos":
-        # Import the real MainWindow module: the --smoke-test shortcut never
-        # imports it and previously missed the missing bundled schema file.
-        run([gui_exe, "--verify-gui-imports"], cwd=ROOT, timeout=120)
-        # DetectionWorker is a nested app, but it is still a command-line JSON
-        # protocol worker. A zero exit code without a JSON probe is NOT enough.
-        result = subprocess.run(
-            [str(worker_exe), "--probe-device", "--device", "cpu"],
-            cwd=ROOT, capture_output=True, text=True, timeout=120,
-        )
-        print(result.stdout, end="", flush=True)
-        if result.returncode or not any(
-            isinstance(payload, dict)
-            and payload.get("event") == "device_probe"
-            and payload.get("ok")
-            for payload in (
-                json.loads(line) for line in result.stdout.splitlines()
-                if line.strip().startswith("{")
-            )
-        ):
-            raise RuntimeError(
-                "Bundled macOS DetectionWorker could not emit successful JSON "
-                f"device_probe (exit {result.returncode}): {result.stderr[-2000:]}"
-            )
-    else:
-        run([worker_exe, "--probe-device", "--device", "cpu"], cwd=ROOT, timeout=120)
-    if target == "macos" and not args.skip_media_runtime:
-        run([gui_exe, "--diagnose"], cwd=ROOT, timeout=120)
+        # Complete all bundle mutations before the inside-out code signature.
+        sign_bundle(mac_app, os.environ.get("AR_MACOS_SIGN_IDENTITY", "-"))
+    validate_suite(suite, target, media_runtime=not args.skip_media_runtime)
     print(f"[OK] Suite: {suite}")
     if args.archive:
         archive = release_root / f"{suite.name}.zip"

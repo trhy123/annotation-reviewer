@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import sys
 
-from app.paths import application_data_root, bundled_resources_root, macos_bundle
+from app.paths import application_data_root, bundled_resources_root, is_packaged, macos_bundle
 
 
 RESOURCE_DIR = Path(__file__).resolve().parent.parent
@@ -19,16 +19,12 @@ def _bundled_presets_directory() -> Path:
     """Immutable schema/default presets, available before QApplication exists."""
     if macos_bundle() is not None:
         return bundled_resources_root() / "presets_detection"
-    if not getattr(sys, "frozen", False):
+    if not is_packaged():
         return RESOURCE_DIR / "presets_detection"
-    executable = Path(sys.executable).resolve()
-    # On Windows/Linux retain the existing portable, side-by-side layout.
-    parent = executable.parent
-    if parent.name == "DetectionWorker":
-        parent = parent.parent
-    elif parent.name == "MacOS" and parent.parent.name == "Contents":
-        parent = parent.parent.parent.parent
-    return parent / "presets_detection"
+    candidates = [bundled_resources_root() / "presets_detection"]
+    if getattr(sys, "_MEIPASS", None):
+        candidates.append(Path(sys._MEIPASS) / "presets_detection")
+    return next((path for path in candidates if path.is_dir()), candidates[0])
 
 
 def presets_directory() -> Path:

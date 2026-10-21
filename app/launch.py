@@ -46,7 +46,8 @@ def set_windows_app_user_model_id() -> None:
 
 def write_startup_error_log(exc: BaseException) -> Path:
     """Persist startup failures outside the signed macOS application bundle."""
-    base = (Path.home() / "Library" / "Logs" / "AnnotationReviewer") if macos_bundle() else PROJECT_DIR
+    bundle = macos_bundle()
+    base = (Path.home() / "Library" / "Logs" / "AnnotationReviewer") if bundle and PROJECT_DIR != bundle.parent else PROJECT_DIR
     path = base / "annotation_reviewer_startup_error.log"
     try:
         base.mkdir(parents=True, exist_ok=True)

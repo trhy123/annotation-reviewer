@@ -706,12 +706,20 @@ class Playback_SeekMixin:
         QTimer.singleShot(180, retry)
 
     def queue_mpv_gl_step(self, delta: int) -> None:
+        preview = getattr(self, 'seek_thumbnail', None)
+        if preview is not None:
+            preview.worker.allow_background(False)
         base = self.mpv_gl_queued_frame
+        if base is None:
+            base = self.exact_paused_pending_frame
         if base is None:
             base = self.mpv_gl_pending_frame
         if base is None:
             base = int(self.current_frame)
         target = max(1, min(int(base) + int(delta), self.session.max_frame))
+        self.cancel_exact_paused_request(clear_visible=False)
+        if self.mpv_gl_pending_frame is not None:
+            self.clear_mpv_gl_pending_seek(clear_queued=False, release_repaint=False)
         self.mpv_gl_queued_frame = int(target)
         self.mpv_gl_queued_update_panels = True
         # Collapse rapid wheel/button stepping into one exact seek. Waiting for
@@ -739,6 +747,7 @@ class Playback_SeekMixin:
             step_seek=True,
             source="coalesced-step",
             return_state=PlaybackState.PAUSED,
+            sync_native=self.mpv_gl_playback_enabled() and self.mpv_available,
         )
 
     def exact_paused_seek_threshold(self) -> int:
@@ -785,6 +794,10 @@ class Playback_SeekMixin:
                 if self.playback_state == PlaybackState.PLAYING
                 else PlaybackState.PAUSED
             )
+        if self.exact_paused_pending_frame == frame_i:
+            self.exact_paused_update_panels |= bool(update_panels)
+            self.exact_paused_return_state = return_state
+            return
         self.clear_mpv_gl_pending_seek(
             clear_queued=True,
             release_repaint=False,
@@ -984,7 +997,10 @@ class Playback_SeekMixin:
             )
         if return_state == PlaybackState.PLAYING:
             if not self.mpv_gl_playback_enabled():
-                self.reset_playback_clock(int(frame_id))
+                if self.playback_preserves_every_frame():
+                    self.reset_playback_clock(int(frame_id))
+                else:
+                    self.schedule_next_playback_tick()
                 if not self.timer.isActive():self.timer.start()
             elif self.playback_preserves_every_frame():
                 self.schedule_next_playback_tick()

@@ -6,6 +6,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from app.paths import bundled_binary_root
 
 from PySide6.QtCore import QSettings
 
@@ -59,6 +60,7 @@ def configure_media_runtime_dll_search() -> None:
         return
 
     candidates = (
+        bundled_binary_root() / "runtime" / "bin",
         Path(sys.executable).resolve().parent / "runtime" / "bin",
         Path(__file__).resolve().parent.parent / "runtime" / "bin",
     )

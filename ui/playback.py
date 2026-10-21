@@ -12,20 +12,18 @@ from media.video_pts_index import request_video_pts_index
 from media.video_timeline import begin_video_timeline
 from media.video_timeline import get_video_timeline
 from media.video_timeline import session_has_picture_refs
-import ctypes
-import ctypes.util
+from media.video_frame_reader import OrdinalVideoCapture
 import cv2
 import json
 import math
 import os
 import shutil
 import subprocess
-import sys
 import time
-from app.config import PROJECT_DIR, expand_portable_path
+from app.config import expand_portable_path
 from app.paths import bundled_candidate
 from media.decoding import hidden_subprocess_kwargs, resolve_ffprobe_executable
-from media.mpv import LibMpvOpenGLRenderer, PlaybackState
+from media.mpv import LibMpvOpenGLRenderer, PlaybackState, resolve_libmpv_library
 from ui.browse_history import browse_navigation
 from ui.help_text import help_message
 
@@ -34,6 +32,9 @@ class PlaybackMixin:
     def set_playback_state(self, state: PlaybackState) -> None:
         previous = getattr(self, "playback_state", None)
         self.playback_state = state
+        preview = getattr(self, 'seek_thumbnail', None)
+        if preview is not None and state != PlaybackState.PAUSED:
+            preview.worker.allow_background(False)
         self.sync_play_button_state()
         if (
             previous != state
@@ -68,6 +69,41 @@ class PlaybackMixin:
 
     def playback_is_running(self) -> bool:
         return self.playback_resume_intent()
+
+    def playback_metrics_visible(self) -> bool:
+        label = getattr(self, 'playback_rate_label', None)
+        return bool(label is not None and label.isVisible() and not label.visibleRegion().isEmpty()
+                    and self.isActiveWindow() and self.playback_no_drop_check.isChecked()
+                    and self.playback_is_running())
+
+    def note_video_presented(self) -> None:
+        if not self.playback_metrics_visible():
+            return
+        frame = self.canvas.overlay_frame_id
+        if frame is None:
+            return
+        if not getattr(self, '_playback_rate_started', 0.):
+            self._playback_rate_started = time.perf_counter()
+            self._playback_rate_count = 0
+            self._playback_rate_last = frame
+        elif self._playback_rate_last != frame:
+            self._playback_rate_count += 1
+            self._playback_rate_last = frame
+
+    def refresh_playback_rate(self) -> None:
+        if not self.playback_metrics_visible():
+            self._playback_rate_started = 0.
+            self.playback_rate_label.clear()
+            return
+        now = time.perf_counter()
+        started = getattr(self, '_playback_rate_started', 0.)
+        if not started or now <= started:
+            self.playback_rate_label.setText('— fps / —×')
+            return
+        fps = self._playback_rate_count / (now - started)
+        self.playback_rate_label.setText(f'{fps:.2f} fps / {fps / max(.001, float(self.session.fps)):.2f}×')
+        self._playback_rate_started = now
+        self._playback_rate_count = 0
 
     def fallback_video_pts_index(self) -> VideoPtsIndex | None:
         path = self.session.video_path
@@ -203,7 +239,7 @@ class PlaybackMixin:
     def render_mode(self) -> str:
         if hasattr(self, "render_mode_combo"):
             return self.render_mode_combo.currentText().strip().lower()
-        return str(self.settings.value("playback/render_mode", "cpu_frames")).strip().lower()
+        return str(self.settings.value("playback/render_mode", "mpv_gl")).strip().lower()
 
     def native_playback_enabled(self) -> bool:
         return self.render_mode() in {"mpv_native", "mpv_gl"}
@@ -405,61 +441,18 @@ class PlaybackMixin:
         text = self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else str(self.settings.value("playback/mpv_path", "mpv"))
         if not text:
             text = "mpv"
-        path = Path(text)
+        path = bundled_candidate(expand_portable_path(text))
         if path.suffix.lower() in {".dll", ".dylib", ".so"}:
             return None
-        if path.is_absolute() and path.exists():
+        if path.is_file():
             return str(path)
-        found = shutil.which(text)
+        found = shutil.which(text) if Path(text).name == text else None
         return found or None
 
     def resolve_libmpv_path(self) -> str | None:
-        if sys.platform == "win32":
-            library_names = ["mpv-2.dll", "libmpv-2.dll", "mpv.dll", "libmpv.dll"]
-            suffixes = {".dll"}
-        elif sys.platform == "darwin":
-            library_names = ["libmpv.dylib", "libmpv.2.dylib", "mpv.dylib"]
-            suffixes = {".dylib"}
-        else:
-            library_names = ["libmpv.so", "libmpv.so.2", "mpv.so"]
-            suffixes = {".so"}
-
         text = self.libmpv_path_edit.text().strip() if hasattr(self, "libmpv_path_edit") else str(self.settings.value("playback/libmpv_path", ""))
-        candidates: list[Path] = []
-        if text:
-            raw = Path(expand_portable_path(text)).expanduser()
-            configured = bundled_candidate(raw)
-            if raw.suffix.lower() in suffixes or any(str(raw).lower().endswith(name.lower()) for name in library_names):
-                candidates.extend([configured, raw])
-            elif configured.is_dir():
-                candidates.extend(configured / name for name in library_names)
         mpv_text = self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else str(self.settings.value("playback/mpv_path", "mpv"))
-        if mpv_text:
-            raw_mpv = Path(mpv_text)
-            if raw_mpv.is_file() or raw_mpv.suffix.lower() == ".exe":
-                candidates.extend(raw_mpv.with_name(name) for name in library_names)
-            elif raw_mpv.is_dir():
-                candidates.extend(raw_mpv / name for name in library_names)
-        found_exe = self.resolve_mpv_executable()
-        if found_exe:
-            exe = Path(found_exe)
-            candidates.extend(exe.with_name(name) for name in library_names)
-        for name in ["mpv", "libmpv", "mpv-2", "libmpv-2"]:
-            found = ctypes.util.find_library(name)
-            if found:
-                candidates.append(Path(found))
-        seen: set[str] = set()
-        for candidate in candidates:
-            key = str(candidate)
-            if key in seen:
-                continue
-            seen.add(key)
-            try:
-                if candidate.exists() or not candidate.is_absolute():
-                    return str(candidate)
-            except Exception:
-                continue
-        return None
+        return resolve_libmpv_library(expand_portable_path(text), expand_portable_path(mpv_text))
 
     def mpv_command(self, command: list[Any], *, tries: int = 5) -> bool:
         if not self.mpv_pipe_path:
@@ -1046,7 +1039,9 @@ class PlaybackMixin:
             self.exact_paused_return_state = PlaybackState.PAUSED
         base = self.exact_paused_pending_frame if self.exact_paused_pending_frame is not None else self.current_frame
         target = max(1, min(int(base) + int(delta), self.session.max_frame))
-        if self.mpv_gl_playback_enabled() and self.mpv_available:
+        if (self.mpv_gl_playback_enabled() and self.mpv_available) or (
+            self.session.video_path is not None and isinstance(self.cap, OrdinalVideoCapture)
+        ):
             self.queue_mpv_gl_step(int(delta))
             return
         self.clear_mpv_gl_pending_seek()
@@ -1543,6 +1538,8 @@ class PlaybackMixin:
             self.schedule_next_playback_tick()
             return
         if reverse:
+            if not realtime and self.exact_paused_pending_frame is not None:
+                return
             self.show_frame(target, update_panels=False, sequential_skip=False)
             self.schedule_next_playback_tick()
             return

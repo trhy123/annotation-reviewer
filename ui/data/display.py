@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.constants import PERFORMANCE_DEFAULTS
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
@@ -346,7 +347,7 @@ class DataDisplayMixin:
         decoder.setVerticalSpacing(4)
         self.decoder_backend_combo = QComboBox()
         self.decoder_backend_combo.addItems(["opencv", "ffmpeg"])
-        backend = str(self.settings.value("decoder/backend", "opencv"))
+        backend = str(self.settings.value("decoder/backend", "ffmpeg"))
         if backend in {"opencv", "ffmpeg"}:
             self.decoder_backend_combo.setCurrentText(backend)
         self.decoder_hwaccel_combo = QComboBox()
@@ -368,7 +369,7 @@ class DataDisplayMixin:
             self.decoder_codec_combo.setCurrentText(codec)
         self.decoder_threads_spin = SimpleIntEdit()
         self.decoder_threads_spin.setRange(0, 128)
-        self.decoder_threads_spin.setValue(max(0, safe_int(self.settings.value("decoder/threads", str(max(1, min(16, os.cpu_count() or 4)))), 8) or 0))
+        self.decoder_threads_spin.setValue(max(0, safe_int(self.settings.value("decoder/threads", PERFORMANCE_DEFAULTS["decoder/threads"]), PERFORMANCE_DEFAULTS["decoder/threads"]) or 0))
         self.decoder_ffmpeg_edit = QLineEdit(str(self.settings.value("decoder/ffmpeg_path", "ffmpeg")))
         self.decoder_ffmpeg_browse_btn = QPushButton("Browse")
         self.decoder_ffmpeg_browse_btn.clicked.connect(self.choose_ffmpeg_path)
@@ -383,7 +384,7 @@ class DataDisplayMixin:
         self.render_mode_combo = QComboBox()
         render_modes = ["cpu_frames", "mpv_gl"]
         self.render_mode_combo.addItems(render_modes)
-        render_mode = str(self.settings.value("playback/render_mode", "cpu_frames"))
+        render_mode = str(self.settings.value("playback/render_mode", "mpv_gl"))
         if render_mode in render_modes:
             self.render_mode_combo.setCurrentText(render_mode)
         else:
@@ -520,8 +521,8 @@ class DataDisplayMixin:
                 min(
                     8192,
                     safe_int(
-                        self.settings.value("display/overlay_packet_cache_mib", "256"),
-                        256,
+                        self.settings.value("display/overlay_packet_cache_mib", PERFORMANCE_DEFAULTS["display/overlay_packet_cache_mib"]),
+                        PERFORMANCE_DEFAULTS["display/overlay_packet_cache_mib"],
                     )
                     or 0,
                 ),
@@ -735,9 +736,16 @@ class DataDisplayMixin:
         self.playback_correct_speed_check.toggled.connect(
             lambda checked: self.playback_frame_policy_changed("speed", checked)
         )
-        playback_layout.addWidget(self.playback_no_drop_check)
         playback_layout.addWidget(self.playback_correct_speed_check)
+        playback_layout.addWidget(self.playback_no_drop_check)
         playback_layout.addStretch(1)
+        self.playback_rate_label = QLabel()
+        set_help(self.playback_rate_label, help_message('data.display.playback_rate'))
+        playback_layout.addWidget(self.playback_rate_label)
+        self.playback_rate_timer = QTimer(self)
+        self.playback_rate_timer.setInterval(500)
+        self.playback_rate_timer.timeout.connect(self.refresh_playback_rate)
+        self.playback_rate_timer.start()
         outer.addWidget(playback_group)
         self.default_boutlist_edit = QLineEdit(str(resolve_config_path(self.settings.value("paths/default_boutlist", DEFAULT_BOUTLIST_CONFIG), DEFAULT_BOUTLIST_PATH)))
         self.auto_open_video_check = QCheckBox("Auto open corresponding file")
@@ -814,7 +822,7 @@ class DataDisplayMixin:
         self.idle_layer_cache_frames_spin.valueChanged.connect(self.idle_layer_cache_settings_changed)
         self.idle_layer_cache_mb_spin = SimpleIntEdit()
         self.idle_layer_cache_mb_spin.setRange(32, 16384)
-        self.idle_layer_cache_mb_spin.setValue(max(32, safe_int(self.settings.value("display/idle_layer_cache_mb", "512"), 512) or 32))
+        self.idle_layer_cache_mb_spin.setValue(max(32, safe_int(self.settings.value("display/idle_layer_cache_mb", PERFORMANCE_DEFAULTS["display/idle_layer_cache_mb"]), PERFORMANCE_DEFAULTS["display/idle_layer_cache_mb"]) or 32))
         self.idle_layer_cache_mb_spin.valueChanged.connect(self.idle_layer_cache_settings_changed)
         self.clear_layer_cache_btn = QPushButton("Clear cache")
         self.clear_layer_cache_btn.clicked.connect(self.clear_idle_layer_cache)
@@ -1320,8 +1328,8 @@ class DataDisplayMixin:
                 (self.after_start_width_spin, "display/trail_after_start_width", 10.0),
                 (self.after_end_width_spin, "display/trail_after_end_width", 2.0),
                 (self.idle_layer_cache_frames_spin, "display/idle_layer_cache_frames", 4),
-                (self.idle_layer_cache_mb_spin, "display/idle_layer_cache_mb", 512),
-                (self.decoder_threads_spin, "decoder/threads", max(1, min(16, os.cpu_count() or 4))),
+                (self.idle_layer_cache_mb_spin, "display/idle_layer_cache_mb", PERFORMANCE_DEFAULTS["display/idle_layer_cache_mb"]),
+                (self.decoder_threads_spin, "decoder/threads", PERFORMANCE_DEFAULTS["decoder/threads"]),
                 (self.ui_window_width_spin, "ui/window_width", self.width()),
                 (self.ui_window_height_spin, "ui/window_height", self.height()),
                 (self.ui_right_width_spin, "ui/right_panel_width", 550),
@@ -1337,7 +1345,7 @@ class DataDisplayMixin:
                 (self.overlay_prefetch_frames_spin, "display/overlay_prefetch_frames", 0),
                 (self.overlay_packet_workers_spin, "display/overlay_packet_workers", 0),
                 (self.overlay_packet_prefetch_frames_spin, "display/overlay_packet_prefetch_frames", 12),
-                (self.overlay_packet_cache_mib_spin, "display/overlay_packet_cache_mib", 256),
+                (self.overlay_packet_cache_mib_spin, "display/overlay_packet_cache_mib", PERFORMANCE_DEFAULTS["display/overlay_packet_cache_mib"]),
             ]
             for name, controls in self.hud_controls.items():
                 numeric_items += [(controls['font'], 'display/hud_'+name+'_font_size', HUD_DEFAULTS[name]['font_size']),

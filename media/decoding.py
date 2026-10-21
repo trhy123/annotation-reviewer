@@ -47,9 +47,7 @@ def resolve_ffmpeg_executable(path_text: str) -> str | None:
     configured_path = bundled_candidate(raw_path)
     if configured_path.exists():
         return str(configured_path)
-    if raw_path.exists():
-        return str(raw_path)
-    found = shutil.which(text)
+    found = shutil.which(text) if raw_path.name == text else None
     if found:
         return found
     if os.name == "nt":
@@ -66,7 +64,7 @@ def resolve_ffprobe_executable(ffprobe_path_text: str = "", ffmpeg_path_text: st
         probe_path = bundled_candidate(raw_probe_path)
         if probe_path.exists():
             return str(probe_path)
-        found = shutil.which(probe_text)
+        found = shutil.which(probe_text) if raw_probe_path.name == probe_text else None
         if found:
             return found
     ffmpeg_text = str(ffmpeg_path_text or "").strip() or "ffmpeg"

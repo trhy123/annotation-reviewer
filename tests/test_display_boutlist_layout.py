@@ -11,7 +11,6 @@ import test_settings_roundtrip
 from app.config import update_boutlist_cells_preserve_text, canonical_boutlist_value
 from core.boutlist_fields import DEFAULT_MAPPING, validate_mapping
 from core.reviewer_core import read_boutlist
-from detection import detection_config as dc
 from ui.operations.metadata import OperationsMetadataMixin
 
 
@@ -66,13 +65,3 @@ class DisplayBoutlistTests(unittest.TestCase):
             w.load_camera_motion_from_working_df(compact_override=payload)
             self.assertEqual(w.camera_motion_keyframes,{1:[(5,6)],2:[(7,8)]})
             pd.testing.assert_frame_equal(w.session.working_df,source)
-
-    def test_external_schema_shared_by_frozen_gui_and_worker(self):
-        root=(Path(tempfile.gettempdir())/'suite').resolve()
-        for executable in (root/'AnnotationReviewer.exe',root/'DetectionWorker'/'DetectionWorker.exe',root/'AnnotationReviewer.app'/'Contents'/'MacOS'/'AnnotationReviewer'):
-            with patch.object(dc.sys,'frozen',True,create=True),patch.object(dc.sys,'executable',str(executable)):
-                self.assertEqual(dc.presets_directory(),root/'presets_detection')
-        self.assertTrue((dc.presets_directory()/'postprocess_schema.json').exists())
-        self.assertTrue(all(entry[2].name!='postprocess_schema.json' for entry in dc.list_presets()))
-        for entry in dc.list_presets():
-            self.assertTrue(dc.load_config(entry[0])['parameters'])

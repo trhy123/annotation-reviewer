@@ -14,7 +14,7 @@ import pandas as pd
 import re
 import shutil
 import sys
-from app.constants import SCALE_CALIBRATION_COLUMN
+from app.constants import SCALE_CALIBRATION_COLUMN, PERFORMANCE_DEFAULTS
 from app.paths import application_data_root, bundled_binary_root, bundled_candidate, bundled_resources_root, macos_bundle, macos_legacy_suite_root
 
 
@@ -438,7 +438,7 @@ def _initialize_macos_user_files() -> None:
     presets = PROJECT_DIR / "presets_detection"
     bundled_presets = bundled_resources_root() / "presets_detection"
     if not presets.exists() and bundled_presets.is_dir():
-        shutil.copytree(bundled_presets, presets)
+        shutil.copytree(bundled_presets, presets, ignore=shutil.ignore_patterns("postprocess_schema.json"))
     if SETTINGS_INI_PATH.exists():
         return
     legacy_root = macos_legacy_suite_root()
@@ -512,36 +512,31 @@ def ensure_settings_ini() -> None:
         "detection/worker_path": "DetectionWorker/DetectionWorker.exe" if sys.platform == "win32" else "DetectionWorker/DetectionWorker",
         "detection/python_executable": "",
         "detection/device": "auto",
-        "detection/half": "1" if sys.platform == "win32" else "0",
+        "detection/half": "0",
         "detection/progress_interval": "0.25",
         "detection/partial_interval": "2.0",
         "detection/parallel_jobs": "1",
         "detection/auto_parallel_jobs": "0",
         "detection/output_same_video_folder": "0",
-        "detection/yolo_batch_size": "8",
         "detection/batch_wait_s": "0.10",
-        "detection/predict_workers": "2",
         "detection/pipeline": "track_batch",
         "detection/show_frame": "1",
         "detection/decode_backend": "ffmpeg",
         "detection/ffmpeg_hwaccel": "none",
         "detection/ffmpeg_video_codec": "auto",
-        "detection/ffmpeg_threads": str(max(1, min(4, os.cpu_count() or 4))),
         "detection/motion_max_dim": "480",
         "detection/reid": "0",
         "playback/default_speed": "1",
         "playback/loop": "1",
         "playback/display_timer_ms": "4",
         "playback/scrub_preview_ms": "33",
-        "playback/decode_queue_frames": "48",
-        "playback/decode_buffer_frames": "64",
         "playback/use_ffmpeg_backend": "1",
         "playback/sync_read_fallback": "0",
         "playback/realtime_catchup": "1",
         "playback/frame_policy": "speed",
         "playback/random_seek_catchup_frames": "6",
         "playback/max_frame_step": "1",
-        "playback/render_mode": "mpv_gl" if sys.platform == "win32" else "cpu_frames",
+        "playback/render_mode": "mpv_gl",
         "playback/mpv_path": "mpv.exe" if sys.platform == "win32" else "mpv",
         "playback/libmpv_path": "libmpv-2.dll" if sys.platform == "win32" else "",
         "playback/mpv_gl_step_wait_s": "0.55",
@@ -552,9 +547,8 @@ def ensure_settings_ini() -> None:
         "decoder/backend": "ffmpeg",
         "decoder/ffmpeg_path": "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg",
         "decoder/ffprobe_path": "ffprobe.exe" if sys.platform == "win32" else "ffprobe",
-        "decoder/hwaccel": "auto" if sys.platform == "win32" else "none",
+        "decoder/hwaccel": "none",
         "decoder/video_codec": "auto",
-        "decoder/threads": str(max(1, min(4, os.cpu_count() or 4))),
         "decoder/ffmpeg_seek": "fast",
         "display/show_ids": "1",
         "display/ids_while_playing": "1",
@@ -624,7 +618,7 @@ def ensure_settings_ini() -> None:
         "display/trail_after_persistent_ids": "",
         "display/trail_after_all_ids": "0",
         "display/overlay_render_mode": "cpu",
-        "display/overlay_preview_backend": "Qt raster" if sys.platform == "darwin" else "OpenGL",
+        "display/overlay_preview_backend": "OpenGL",
         "display/hud_frame": "1",
         "display/hud_scale": "1",
         "display/hud_counts": "1",
@@ -632,10 +626,9 @@ def ensure_settings_ini() -> None:
         "display/hud_camera": "1",
         "display/overlay_packet_workers": "0",
         "display/overlay_packet_prefetch_frames": "12",
-        "display/overlay_packet_cache_mib": "128",
-        "display/overlay_gpu_text": "0" if sys.platform == "darwin" else "1",
-        "display/overlay_gpu_geometry": "0" if sys.platform == "darwin" else "1",
-        "display/overlay_gpu_trail": "0" if sys.platform == "darwin" else "1",
+        "display/overlay_gpu_text": "1",
+        "display/overlay_gpu_geometry": "1",
+        "display/overlay_gpu_trail": "1",
         "display/gpu_overlay": "0",
         "display/gpu_allow_tf32": "1",
         "display/gpu_trail_raster": "0",
@@ -653,7 +646,6 @@ def ensure_settings_ini() -> None:
         "display/overlay_cache_layers": "1",
         "display/idle_layer_cache": "1",
         "display/idle_layer_cache_frames": "4",
-        "display/idle_layer_cache_mb": "128",
         "paths/recovery_dir": "cache/recovery" if macos_bundle() else collapse_portable_path(DEFAULT_RECOVERY_DIR),
         "paths/overlay_cache_dir": "cache/overlay_layers" if macos_bundle() else collapse_portable_path(DEFAULT_LAYER_CACHE_DIR),
         "paths/pts_cache_dir": "cache/pts",
@@ -678,6 +670,7 @@ def ensure_settings_ini() -> None:
         "ui/right_panel_width": "550",
         "ui/info_panel_height": "240",
     }
+    defaults.update({key: str(value) for key, value in PERFORMANCE_DEFAULTS.items()})
     from rendering.hud_renderer import HUD_DEFAULTS
     for name, style in HUD_DEFAULTS.items():
         for field, value in dict(font_size=style['font_size'], position=style['position'],
