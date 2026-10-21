@@ -71,6 +71,11 @@ def main() -> int:
     try:
         mp.freeze_support()
         from ui.window import MainWindow
+        if "--verify-gui-imports" in sys.argv:
+            # Checks the real startup import chain (including packaged
+            # schemas) without constructing a GUI in GitHub's CI runner.
+            print("GUI startup imports verified", flush=True)
+            return 0
         set_windows_app_user_model_id()
         app = QApplication(sys.argv)
         app_icon = QIcon()
