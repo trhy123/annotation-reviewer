@@ -1,28 +1,55 @@
 # macOS portable build, diagnostics, and notarization
 
-## Distribution layout
+## Distribution layout and writable state
 
-The Apple Silicon and Intel ZIPs contain an independent `AnnotationReviewer.app`.
-The GUI, compiled `DetectionWorker`, `ffmpeg`, `ffprobe`, libmpv, shared FFmpeg
-libraries and editable-preset *defaults* are embedded inside the bundle.
-The Worker is a nested, independently signable `Contents/Helpers/DetectionWorker.app` (its executable remains a JSON-speaking child process). FFmpeg executables are under `Contents/Helpers`, shared dynamic
-libraries under `Contents/Frameworks`, and license/config data under
-`Contents/Resources`. No
-Homebrew installation or hard-coded user-specific path is required.
+The standalone ZIP contains a signed `AnnotationReviewer.app` with GUI,
+nested `DetectionWorker.app`, FFmpeg, FFprobe and libmpv; no Homebrew, absolute
+paths, or writes into the signed app are required. The **portable distribution
+folder** also contains the directly editable `settings.ini`, `README.md`,
+`models/`, `cache/`, and `cleanup_macos.command`.
 
-When run, the macOS GUI creates its **writable** state outside the signed app:
+When a `settings.ini` exists **beside** the `.app`, it wins over any
+previous `~/Library/Application Support/AnnotationReviewer/settings.ini`.
+This makes the ZIP moveable between computers and folders; helper binaries are
+still located relative to the `.app`, not by storing absolute paths. Paths
+such as `models/model.pt`, `cache/recovery`, `cache/overlay_layers`,
+`cache/pts` and `detection_results/` resolve relative to the writable
+portable folder. Model weights and results are **not** shipped by default.
+`presets_detection/` is provisioned beside `settings.ini` from immutable
+defaults inside `Contents/Resources`; users may edit their copies.
 
-- `~/Library/Application Support/AnnotationReviewer/settings.ini`
-- `~/Library/Application Support/AnnotationReviewer/presets_detection/`
-- `~/Library/Application Support/AnnotationReviewer/models/` (optional user models)
-- `~/Library/Application Support/AnnotationReviewer/detection_results/`
-- `~/Library/Application Support/AnnotationReviewer/cache/`
-- `~/Library/Logs/AnnotationReviewer/annotation_reviewer_startup_error.log`
+If the user moves **only** the `.app` without a sibling `settings.ini`,
+the app remains launchable but falls back to:
+`~/Library/Application Support/AnnotationReviewer/settings.ini`.
+The default system cache root is `~/Library/Caches/AnnotationReviewer/`;
+the explicit relative paths in an actual `settings.ini` take precedence.
+The legacy video PTS index cache was previously stored under
+`$TMPDIR/AnnotationReviewerGUI/pts`. The new cache root is portable when
+using sibling settings. `~/Library/Logs/AnnotationReviewer/` stores any
+startup error report.
 
-It can be launched from the Finder, LaunchServices, or any current working
-directory. The old macOS onedir `settings.ini` (beside the app) is migrated on
-first startup when accessible. Existing user-selected files are not deleted.
-Do not modify code or libraries inside a signed app after distribution.
+An installer must retain the same application identifier and configure
+appropriate user-data migrations separately; simply copying the `.app` is a
+portable installation, not a package-managed installer.
+
+### Cleaning test data
+
+From the portable folder, first preview which files would be cleared:
+
+```bash
+bash cleanup_macos.command --app "./AnnotationReviewer.app"
+```
+
+To delete the listed generated configuration/cache files **and then recreate
+a clean editable portable settings.ini**:
+
+```bash
+bash cleanup_macos.command --app "./AnnotationReviewer.app" --apply --reset-portable
+```
+
+The script requires typing `DELETE`. It never removes the `.app`, videos,
+model weights or `detection_results`. User-edited presets are preserved by
+default and can be explicitly included via `--with-presets`.
 
 ## Testing an archive on a real Mac
 
