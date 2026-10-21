@@ -621,10 +621,16 @@ def main() -> int:
                 subprocess.run(["install_name_tool", "-add_rpath",
                     "@loader_path/../../../Frameworks/media-runtime/lib",
                     str(executable)], check=True)
-        # FFmpeg, ffprobe and libmpv are distributed as read-only app content.
-        # No runtime or configuration is required beside the .app.
-        shutil.move(str(suite / "settings.ini"), str(resources / "settings.macos.ini"))
+        # Keep an editable sibling settings.ini for a true portable build.
+        # Also preserve a signed immutable default INSIDE the app; moving just
+        # the .app to another location transparently falls back to user config.
+        # Neither variant writes user settings into the signed bundle.
+        shutil.copy2(suite / "settings.ini", resources / "settings.macos.ini")
         shutil.copy2(ROOT / "README.md", resources / "README.txt")
+        shutil.copy2(ROOT / "README.md", suite / "README.md")
+        (suite / "models").mkdir(exist_ok=True)
+        (suite / "cache").mkdir(exist_ok=True)
+        shutil.copy2(ROOT / "packaging" / "cleanup_macos.command", suite / "cleanup_macos.command")
         info_path = mac_app / "Contents" / "Info.plist"
         with info_path.open("rb") as stream:
             info = plistlib.load(stream)
