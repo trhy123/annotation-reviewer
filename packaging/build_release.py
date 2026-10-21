@@ -630,7 +630,9 @@ def main() -> int:
         shutil.copy2(ROOT / "README.md", suite / "README.md")
         (suite / "models").mkdir(exist_ok=True)
         (suite / "cache").mkdir(exist_ok=True)
-        shutil.copy2(ROOT / "packaging" / "cleanup_macos.command", suite / "cleanup_macos.command")
+        script_dest = suite / "cleanup_macos.command"
+        shutil.copy2(ROOT / "packaging" / "cleanup_macos.command", script_dest)
+        script_dest.chmod(script_dest.stat().st_mode | 0o111)
         info_path = mac_app / "Contents" / "Info.plist"
         with info_path.open("rb") as stream:
             info = plistlib.load(stream)
