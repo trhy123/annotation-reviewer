@@ -51,7 +51,7 @@ def write_startup_error_log(exc: BaseException) -> Path:
     try:
         base.mkdir(parents=True, exist_ok=True)
         path.write_text(
-            "Annotation Reviewer startup failed\\n\\n"
+            "Annotation Reviewer startup failed\n\n"
             + "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
             encoding="utf-8",
         )
@@ -91,12 +91,14 @@ def main() -> int:
         return app.exec()
     except BaseException as exc:
         log_path = write_startup_error_log(exc)
-        message = f"Annotation Reviewer could not start.\\n\\n{type(exc).__name__}: {exc}\\n\\nDetails: {log_path}"
-        try:
-            if app is None:
-                raise RuntimeError("QApplication is not available")
-            QMessageBox.critical(None, "Annotation Reviewer startup failed", message)
-        except Exception:
+        message = f"Annotation Reviewer could not start.\n\n{type(exc).__name__}: {exc}\n\nDetails: {log_path}"
+        if app is not None:
+            try:
+                QMessageBox.critical(None, "Annotation Reviewer startup failed", message)
+            except Exception:
+                print(message, file=sys.stderr)
+                traceback.print_exc()
+        else:
             print(message, file=sys.stderr)
             traceback.print_exc()
         return 1
