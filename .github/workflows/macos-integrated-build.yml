@@ -47,7 +47,12 @@ jobs:
           APP="$ROOT/AnnotationReviewer.app"
           test -d "$APP"
           test ! -e "$ROOT/runtime"
-          test ! -e "$ROOT/settings.ini"
+          test -f "$ROOT/settings.ini"
+          test -f "$ROOT/README.md"
+          test -d "$ROOT/models"
+          test -d "$ROOT/cache"
+          test -x "$ROOT/cleanup_macos.command"
+          bash "$ROOT/cleanup_macos.command" --app "$APP" | grep -F 'Preview only'
           test -x "$APP/Contents/Helpers/media-runtime/bin/ffmpeg"
           test -x "$APP/Contents/Helpers/media-runtime/bin/ffprobe"
           test -x "$APP/Contents/Helpers/DetectionWorker.app/Contents/MacOS/DetectionWorker"
@@ -56,8 +61,18 @@ jobs:
           (
             cd /tmp
             "$GITHUB_WORKSPACE/$APP/Contents/MacOS/AnnotationReviewer" --verify-gui-imports
-            "$GITHUB_WORKSPACE/$APP/Contents/MacOS/AnnotationReviewer" --diagnose
+            "$GITHUB_WORKSPACE/$APP/Contents/MacOS/AnnotationReviewer" --diagnose |
+                tee /tmp/ar-diagnostics.json
           )
+          grep -F "$GITHUB_WORKSPACE/$ROOT" /tmp/ar-diagnostics.json
+          # The bundle must still work when relocated with its sidecar config.
+          mv "$ROOT" "$RUNNER_TEMP/ar-portable-relocated"
+          (
+            cd /tmp
+            "$RUNNER_TEMP/ar-portable-relocated/AnnotationReviewer.app/Contents/MacOS/AnnotationReviewer" --verify-gui-imports
+            "$RUNNER_TEMP/ar-portable-relocated/AnnotationReviewer.app/Contents/MacOS/AnnotationReviewer" --diagnose
+          )
+          mv "$RUNNER_TEMP/ar-portable-relocated" "$ROOT"
       - name: Upload unsigned-by-developer test ZIP
         uses: actions/upload-artifact@v4
         with:
