@@ -34,9 +34,29 @@ def bundled_resources_root() -> Path:
 
 
 def application_data_root() -> Path:
-    if macos_bundle() is not None:
+    """Resolve the writable root without ever writing inside a signed app.
+
+    Portable macOS releases opt in by keeping settings.ini next to the .app;
+    moving the .app alone falls back to the user's Application Support folder.
+    A sibling settings.ini always takes priority over an old system config.
+    """
+    bundle = macos_bundle()
+    if bundle is not None:
+        sibling = bundle.parent / "settings.ini"
+        if sibling.is_file():
+            return bundle.parent
         return Path.home() / "Library" / "Application Support" / "AnnotationReviewer"
     return bundled_binary_root()
+
+
+def cache_data_root() -> Path:
+    """A portable cache beside settings.ini, or the platform's user cache."""
+    bundle = macos_bundle()
+    if bundle is not None:
+        if application_data_root() == bundle.parent:
+            return bundle.parent / "cache"
+        return Path.home() / "Library" / "Caches" / "AnnotationReviewer"
+    return application_data_root() / "cache"
 
 
 def bundled_candidate(value: str | Path) -> Path:
