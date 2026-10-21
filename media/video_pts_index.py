@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import bisect
+import configparser
 import hashlib
 import json
 import math
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import atexit
@@ -15,6 +17,8 @@ from uuid import uuid4
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
+
+from app.paths import application_data_root, cache_data_root, macos_bundle
 
 
 PTS_CACHE_VERSION = 3
@@ -117,7 +121,23 @@ def _hidden_subprocess_kwargs() -> dict[str, object]:
 
 
 def _cache_root() -> Path:
-    root = Path(tempfile.gettempdir()) / "AnnotationReviewerGUI" / "pts"
+    # In packaged macOS builds follow portable settings.ini when present.
+    # Do not use the CWD, which differs between Finder and Terminal launches.
+    if sys.platform == "darwin" and macos_bundle() is not None:
+        root = cache_data_root() / "pts"
+        ini = application_data_root() / "settings.ini"
+        if ini.is_file():
+            try:
+                cfg = configparser.ConfigParser(interpolation=None)
+                cfg.read(ini, encoding="utf-8-sig")
+                configured = cfg.get("paths", "pts_cache_dir", fallback="").strip()
+                if configured:
+                    candidate = Path(os.path.expandvars(configured)).expanduser()
+                    root = candidate if candidate.is_absolute() else application_data_root() / candidate
+            except (OSError, ValueError, configparser.Error):
+                pass
+    else:
+        root = Path(tempfile.gettempdir()) / "AnnotationReviewerGUI" / "pts"
     root.mkdir(parents=True, exist_ok=True)
     return root
 
