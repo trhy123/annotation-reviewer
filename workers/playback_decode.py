@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.constants import PERFORMANCE_DEFAULTS
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from media.video_frame_reader import OrdinalVideoCapture
@@ -64,13 +65,24 @@ class Playback_DecodeMixin:
 
     def stop_decode_worker(self) -> None:
         self.decode_stop.set()
+        capture = getattr(self, 'decode_capture', None)
+        process = getattr(capture, 'process', None)
+        if process is not None and process.poll() is None:
+            try:
+                process.kill()
+            except OSError:
+                pass
         thread = self.decode_thread
         if thread is not None and thread.is_alive():
-            thread.join(timeout=0.7)
+            thread.join(timeout=0.05)
         self.decode_thread = None
         self.clear_decode_queue()
 
-    def ffmpeg_decode_worker_loop(self, video_path: str, start_frame: int, max_frame: int) -> None:
+    def ffmpeg_decode_worker_loop(self, video_path: str, start_frame: int, max_frame: int, stop=None, output=None) -> None:
+        stop = self.decode_stop if stop is None else stop
+        output = self.decode_queue if output is None else output
+        if stop.is_set():
+            return
         width = int(self.session.width or 0)
         height = int(self.session.height or 0)
         fps = safe_float(self.session.fps, 25.0)
@@ -84,7 +96,7 @@ class Playback_DecodeMixin:
             return
         start_frame = max(1, int(start_frame))
         start_sec = self.frame_to_video_pts(start_frame)
-        threads = int(self.decoder_threads_spin.value()) if hasattr(self, "decoder_threads_spin") else (safe_int(self.settings.value("decoder/threads", "0"), 0) or 0)
+        threads = int(self.decoder_threads_spin.value()) if hasattr(self, "decoder_threads_spin") else (safe_int(self.settings.value("decoder/threads", PERFORMANCE_DEFAULTS["decoder/threads"]), PERFORMANCE_DEFAULTS["decoder/threads"]) or 0)
         hwaccel = self.decoder_hwaccel_combo.currentText().strip().lower() if hasattr(self, "decoder_hwaccel_combo") else str(self.settings.value("decoder/hwaccel", "none")).strip().lower()
         requested_codec = self.decoder_codec_combo.currentText().strip().lower() if hasattr(self, "decoder_codec_combo") else str(self.settings.value("decoder/video_codec", "auto")).strip().lower()
         ffprobe_text = self.decoder_ffprobe_edit.text().strip() if hasattr(self, "decoder_ffprobe_edit") else str(self.settings.value("decoder/ffprobe_path", "ffprobe"))
@@ -99,35 +111,45 @@ class Playback_DecodeMixin:
         output_filter = format_args[1]+',' if format_args[0] == '-vf' else ''
         capture = OrdinalVideoCapture(video_path, ffmpeg=ffmpeg,
             ffprobe=resolve_ffprobe_executable(ffprobe_text, ffmpeg),
-            input_args=input_args, output_filter=output_filter, prefer_ffmpeg=True, preview=True)
+            input_args=input_args, output_filter=output_filter, prefer_ffmpeg=True, preview=True,
+            cancelled=stop.is_set)
+        if not stop.is_set():
+            self.decode_capture = capture
         try:
             capture.set(cv2.CAP_PROP_POS_FRAMES, start_frame-1)
             for frame_id in range(start_frame, int(max_frame)+1):
-                if self.decode_stop.is_set():
+                if stop.is_set():
                     break
                 ok, frame = capture.read()
-                if not ok:
+                if not ok or stop.is_set():
                     break
                 self.decode_last_frame = frame_id
-                while not self.decode_stop.is_set():
+                while not stop.is_set():
                     try:
-                        self.decode_queue.put((frame_id, frame), timeout=.02)
+                        output.put((frame_id, frame), timeout=.02)
                         break
                     except queue.Full:
                         continue
         except Exception as exc:
-            self.decode_error_message = str(exc)
+            if not stop.is_set():
+                self.decode_error_message = str(exc)
         finally:
+            if getattr(self, 'decode_capture', None) is capture:
+                self.decode_capture = None
             capture.release()
 
-    def decode_worker_loop(self, video_path: str, start_frame: int, max_frame: int) -> None:
-        backend = self.decoder_backend_combo.currentText().strip().lower() if hasattr(self, "decoder_backend_combo") else str(self.settings.value("decoder/backend", "opencv")).strip().lower()
+    def decode_worker_loop(self, video_path: str, start_frame: int, max_frame: int, stop=None, output=None) -> None:
+        backend = self.decoder_backend_combo.currentText().strip().lower() if hasattr(self, "decoder_backend_combo") else str(self.settings.value("decoder/backend", "ffmpeg")).strip().lower()
         if backend == "ffmpeg":
-            self.ffmpeg_decode_worker_loop(video_path, start_frame, max_frame)
+            self.ffmpeg_decode_worker_loop(video_path, start_frame, max_frame, stop, output)
             return
-        self.decode_worker_loop_opencv(video_path, start_frame, max_frame)
+        self.decode_worker_loop_opencv(video_path, start_frame, max_frame, stop, output)
 
-    def decode_worker_loop_opencv(self, video_path: str, start_frame: int, max_frame: int) -> None:
+    def decode_worker_loop_opencv(self, video_path: str, start_frame: int, max_frame: int, stop=None, output=None) -> None:
+        stop = self.decode_stop if stop is None else stop
+        output = self.decode_queue if output is None else output
+        if stop.is_set():
+            return
         cap = open_video_capture(video_path)
         try:
             if not cap.isOpened():
@@ -135,15 +157,15 @@ class Playback_DecodeMixin:
             start_frame = max(1, int(start_frame))
             cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame - 1)
             frame_id = start_frame - 1
-            while not self.decode_stop.is_set() and frame_id < int(max_frame):
+            while not stop.is_set() and frame_id < int(max_frame):
                 ret, frame = cap.read()
-                if not ret:
+                if not ret or stop.is_set():
                     break
                 frame_id += 1
                 self.decode_last_frame = frame_id
-                while not self.decode_stop.is_set():
+                while not stop.is_set():
                     try:
-                        self.decode_queue.put((frame_id, frame), timeout=0.02)
+                        output.put((frame_id, frame), timeout=0.02)
                         break
                     except queue.Full:
                         continue
@@ -154,14 +176,15 @@ class Playback_DecodeMixin:
         self.stop_decode_worker()
         if self.session.video_path is None:
             return
-        self.decode_stop.clear()
+        self.decode_stop = threading.Event()
+        self.decode_queue = queue.Queue(maxsize=self.decode_queue.maxsize)
         self.decode_start_frame = max(1, int(start_frame))
         self.decode_last_frame = self.decode_start_frame - 1
         self.decode_error_message = ""
         self.decode_error_reported = False
         self.decode_thread = threading.Thread(
             target=self.decode_worker_loop,
-            args=(str(self.session.video_path), self.decode_start_frame, int(self.session.max_frame)),
+            args=(str(self.session.video_path), self.decode_start_frame, int(self.session.max_frame), self.decode_stop, self.decode_queue),
             name="annotation-reviewer-decode",
             daemon=True,
         )

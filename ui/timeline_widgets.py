@@ -55,6 +55,7 @@ class SeekSlider(QSlider):
         self.match_overlap_ranges: list[tuple[int, int]] = []
         self.event_ranges: list[tuple[int, int, str]] = []
         self.extra_bands = []
+        self.event_styles = {}
         self.analysis_start: int | None = None
         self.analysis_end: int | None = None
         self.capture_frame: int | None = None
@@ -168,7 +169,8 @@ class SeekSlider(QSlider):
                *(tuple(ranges) for ranges in (self.id_ranges, self.binding_ranges, self.review_ranges,
                    self.target_ranges, self.source_ranges, self.overlap_ranges, self.match_auto_ranges,
                    self.match_manual_ranges, self.match_overlap_ranges, self.event_ranges)),
-               tuple((tuple(ranges), rgb, offset) for ranges, rgb, offset in self.extra_bands))
+               tuple((tuple(ranges), rgb, offset) for ranges, rgb, offset in self.extra_bands),
+               tuple(self.event_styles.items()))
         if key == self._band_key:
             return self._bands
         bands = []
@@ -202,13 +204,7 @@ class SeekSlider(QSlider):
         add(self.match_auto_ranges, (150, 180, 220), 10)
         add(self.match_manual_ranges, (150, 220, 150), 15)
         add(self.match_overlap_ranges, (220, 180, 180), 20, minimum=5)
-        event_styles = {
-            'noncaptor_engagement': ((120, 200, 255), 10),
-            'conspecific_interference': ((255, 150, 40), 15),
-            'bee_slip': ((40, 200, 90), 10),
-            'loss_or_blur': ((235, 55, 55), 15),
-        }
-        for event_type, (rgb, offset) in event_styles.items():
+        for event_type, (rgb, offset) in self.event_styles.items():
             add([event for event in self.event_ranges if event[2] == event_type], rgb, offset)
         for ranges, rgb, offset in self.extra_bands:
             add(ranges, rgb, offset, minimum=1)

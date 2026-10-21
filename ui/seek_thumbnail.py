@@ -1,0 +1,234 @@
+"""Non-activating, two-level video previews independent of formal navigation."""
+from collections import deque
+from pathlib import Path
+import time
+from PySide6.QtCore import QObject, QPoint, Qt, QEvent, QTimer
+from PySide6.QtGui import QGuiApplication, QPixmap
+from PySide6.QtWidgets import QApplication, QFrame, QLabel, QVBoxLayout
+from media.video_timeline import get_video_timeline
+from media.decoding import resolve_ffmpeg_executable
+from ui.help_text import help_message
+from workers.seek_thumbnail import SeekThumbnailWorker
+
+
+class SeekThumbnailController(QObject):
+    def __init__(self,window):
+        super().__init__(window)
+        self.window=window
+        self.frame=None
+        self.token=0
+        self.closed=False
+        self.document=None
+        self.document_key=None
+        self.tools=None
+        self.current_request=None
+        self.last_motion=None
+        self.last_fine_at=0.
+        self.worker=SeekThumbnailWorker(self)
+        self.worker.completed.connect(self.accept)
+        self.worker.cache_ready.connect(self.refresh_cached_preview)
+        self.fine_timer=QTimer(self)
+        self.fine_timer.setSingleShot(True)
+        self.fine_timer.timeout.connect(self.request)
+        self.background_timer=QTimer(self)
+        self.background_timer.setInterval(300)
+        self.background_timer.timeout.connect(self.preload_when_idle)
+        self.background_timer.start()
+        window.installEventFilter(self)
+        self.popup=QFrame(window,Qt.WindowType.ToolTip | Qt.WindowType.WindowDoesNotAcceptFocus)
+        self.popup.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.popup.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.popup.setFrameShape(QFrame.Shape.Box)
+        layout=QVBoxLayout(self.popup);layout.setContentsMargins(3,3,3,3);layout.setSpacing(1)
+        self.picture=QLabel();self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.caption=QLabel();self.caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.picture);layout.addWidget(self.caption)
+
+    def preview_allowed(self):
+        active=QApplication.activeWindow()
+        return (not self.closed and QApplication.activeModalWidget() is None
+                and QApplication.activePopupWidget() is None
+                and (active in (self.window,self.window.canvas)
+                     if active is not None else self.window.isActiveWindow()))
+
+    @staticmethod
+    def ready_index(book):
+        if book is not None and book.future.done() and not book.future.cancelled():
+            try:
+                return book.future.result()
+            except Exception:
+                pass
+        return None
+
+    def make_request(self,frame):
+        w=self.window
+        if not w.session.video_path:
+            return None
+        path=Path(w.session.video_path)
+        key=(str(path),w.video_pts_generation)
+        if key!=self.document_key:
+            self.document_key=key
+            self.document=(str(path.resolve()),w.video_pts_generation)
+        book=get_video_timeline(path)
+        index=self.ready_index(book)
+        seconds=index.frame_to_pts(frame) if index is not None else (frame-1)/max(1.,float(w.session.fps))
+        tool=w.decoder_ffmpeg_edit.text().strip() or 'ffmpeg'
+        if self.tools is None or self.tools[0]!=tool:
+            self.tools=(tool,resolve_ffmpeg_executable(tool))
+        source_w,source_h=max(1,w.session.width),max(1,w.session.height)
+        scale=min(min(240,w.seek_preview_width.value())/source_w,135/source_h)
+        width,height=max(1,round(source_w*scale)),max(1,round(source_h*scale))
+        return dict(document=self.document,path=str(path),epoch=getattr(book,'epoch',0),
+                    frame=int(frame),seconds=max(0.,seconds),width=width,height=height,
+                    token=self.token,ffmpeg=self.tools[1])
+
+    def hover(self,frame):
+        w=self.window
+        if not self.preview_allowed() or not w.seek_preview_check.isChecked() or not w.session.video_path:
+            self.hide()
+            return
+        frame=max(1,min(int(w.slider.maximum()),int(frame)))
+        self.pointer_frame=frame
+        now=time.monotonic()
+        x=w.slider.x_for_frame(frame)
+        slow=(self.last_motion is not None and now>self.last_motion[0]
+              and abs(x-self.last_motion[1])/(now-self.last_motion[0])<160)
+        self.last_motion=(now,x)
+        if frame==self.frame:
+            self.place()
+            return
+        self.frame=frame
+        self.token+=1
+        self.current_request=self.make_request(frame)
+        self.worker.allow_background(False)
+        if not slow:
+            self.worker.cancel()
+        if not self.refresh_cached_preview(self.document):
+            self.show_message(help_message('seek_preview.loading'))
+        self.fine_timer.start(0 if slow and now-self.last_fine_at>=.25 else 90)
+
+    def eventFilter(self,watched,event):
+        if event.type() in (QEvent.Type.Hide,QEvent.Type.WindowDeactivate):
+            self.hide()
+        return False
+
+    def configure(self):
+        self.reset()
+
+    def preload_when_idle(self):
+        w=self.window
+        idle=(not self.closed and w.seek_preview_check.isChecked() and w.session.video_path is not None
+              and not getattr(w,'_loading_depth',0) and getattr(w,'_active_document_load',None) is None
+              and not w.playback_is_running() and w.exact_paused_pending_frame is None
+              and w.mpv_gl_pending_frame is None and w.mpv_gl_queued_frame is None
+              and self.frame is None and not w.tracking_controller.running and not w.tracking_controller.busy)
+        if not idle:
+            self.worker.allow_background(False)
+            return
+        book=get_video_timeline(w.session.video_path)
+        index=self.ready_index(book)
+        if index is None or not book.active:
+            self.worker.allow_background(False)
+            return
+        sample=self.make_request(1)
+        if sample is None or not sample['ffmpeg']:
+            return
+        scope=(sample['document'],sample['epoch'],sample['width'],sample['height'])
+        if self.worker.base_scope!=scope:
+            maximum=min(int(w.slider.maximum()),index.frame_count)
+            frames=sorted({1+round(i*(maximum-1)/255) for i in range(256)})
+            order=frames[:1]+frames[-1:] if len(frames)>1 else frames
+            intervals=deque([(1,len(frames)-2)])
+            while intervals:
+                first,last=intervals.popleft()
+                if first>last:continue
+                mid=(first+last)//2
+                order.append(frames[mid])
+                intervals.extend(((first,mid-1),(mid+1,last)))
+            requests=[dict(sample,frame=f,seconds=index.frame_to_pts(f)) for f in order]
+            self.worker.set_baseline(requests)
+        self.worker.allow_background(True)
+
+    def refresh_cached_preview(self,document):
+        request=self.current_request
+        if (not self.preview_allowed() or self.frame is None or request is None
+                or document!=self.document or not self.window.seek_preview_check.isChecked()):
+            return False
+        if self.document_key!=(str(self.window.session.video_path),self.window.video_pts_generation):
+            return False
+        nearby=self.worker.nearest_cached(request)
+        if nearby is None:
+            return False
+        frame,image=nearby
+        self.show_image(frame,image)
+        return True
+
+    def request(self):
+        if not self.preview_allowed() or self.frame is None or not self.window.seek_preview_check.isChecked():
+            self.hide()
+            return
+        request=self.make_request(self.frame)
+        if request is None:return
+        request['accurate']=True
+        self.current_request=dict(request)
+        cached=self.worker.cached(request,include_base=False)
+        self.last_fine_at=time.monotonic()
+        if cached is not None:
+            self.accept(dict(request,image=cached))
+        else:
+            request['cached_image']=self.window.frame_cache.get(self.frame)
+            self.worker.submit(request)
+
+    def place(self):
+        if not self.preview_allowed() or self.frame is None:
+            return
+        w=self.window
+        self.popup.adjustSize()
+        anchor=w.slider.mapToGlobal(QPoint(round(w.slider.x_for_frame(self.pointer_frame)),0))
+        screen=QGuiApplication.screenAt(anchor) or QGuiApplication.primaryScreen()
+        area=screen.availableGeometry()
+        x=max(area.left(),min(anchor.x()-self.popup.width()//2,area.right()-self.popup.width()+1))
+        y=max(area.top(),anchor.y()-self.popup.height()-6)
+        self.popup.move(x,y)
+        self.popup.show()
+
+    def show_image(self,frame,image):
+        self.picture.setToolTip('')
+        self.picture.setPixmap(QPixmap.fromImage(image).scaledToWidth(self.window.seek_preview_width.value(),Qt.TransformationMode.SmoothTransformation))
+        self.caption.setText(help_message('seek_preview.approximate',frame=frame))
+        self.place()
+
+    def show_message(self,text):
+        self.picture.clear();self.picture.setText(text)
+        self.caption.setText(help_message('seek_preview.frame',frame=self.frame))
+        self.place()
+
+    def accept(self,result):
+        if (not self.preview_allowed() or result['token']!=self.token or result['frame']!=self.frame
+                or result['document']!=self.document or not self.window.seek_preview_check.isChecked()):
+            return
+        if result.get('error'):
+            if not self.refresh_cached_preview(self.document):
+                self.show_message(help_message('seek_preview.unavailable'))
+            self.picture.setToolTip(help_message('seek_preview.error',error=result['error']))
+            return
+        self.show_image(result['frame'],result['image'])
+
+    def hide(self):
+        self.popup.hide()
+        self.fine_timer.stop()
+        self.frame=None;self.token+=1
+        self.current_request=None;self.last_motion=None
+        self.worker.cancel()
+
+    def reset(self):
+        self.hide()
+        self.document=None;self.document_key=None
+        self.worker.cancel(clear=True)
+
+    def close(self):
+        self.closed=True
+        self.background_timer.stop()
+        self.window.removeEventFilter(self)
+        self.hide();self.worker.close()

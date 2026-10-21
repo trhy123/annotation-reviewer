@@ -577,6 +577,8 @@ class DetectionUIController(QObject):
         """Handle new worker events without replacing reviewed data implicitly."""
         if proc is None or not proc.property("detection_mode"):
             return False
+        if proc.property('review_document_closed'):
+            return True
         event = payload.get("event")
         backend = proc.property("worker_backend") or "worker"
         if payload.get("raw_cache"):

@@ -41,7 +41,7 @@ class SelectionMixin:
             self.all_ids_check.blockSignals(False)
         self._id_text_guard = False
 
-        if getattr(getattr(self,'tracking_controller',None),'curve_preview',None) is not None:
+        if hasattr(self,'tracking_controller') and hasattr(self,'trajectory_panel'):
             self.trajectory_id_changed()
 
     def id_text_edited(self) -> None:
@@ -769,7 +769,7 @@ class SelectionMixin:
         self._id_input_user_auto_ids = set(int(value) for value in self.selected_track_ids)
         self._id_input_user_manual_names = set(names)
         self.update_match_binding_fields_from_selection()
-        if getattr(getattr(self,'tracking_controller',None),'curve_preview',None) is not None:
+        if hasattr(self,'tracking_controller') and hasattr(self,'trajectory_panel'):
             self.trajectory_id_changed()
 
     def selected_selection_frames(self) -> list[int]:
@@ -1577,6 +1577,7 @@ class SelectionMixin:
         # Keep the Manual traj summary cursor on the last reviewed track while
         # clearing the actual annotation selection.
         self.selection_indicator_prefer_manual = False
+        self.sync_tracking_selection()
         self.clear_selection_indicator()
         if hasattr(self, "id_edit"):
             self._id_input_user_owned = False

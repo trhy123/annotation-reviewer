@@ -36,12 +36,75 @@ class TrackingEditShortcutTests(unittest.TestCase):
         ctrl.engine = TrackingEngine(np.random.default_rng(9).integers(0, 255, (100, 200, 3), dtype=np.uint8),
             1, dict(x=40, y=30, w=9, h=9), TrackingSettings())
         ctrl.manual_active = False
+        ctrl.buffer.mode = 'Auto'
         ctrl.template_ready = True
         ctrl.auto_paused = True
         return ctrl
 
     def key(self, key, modifiers=Qt.NoModifier, kind=QEvent.KeyPress):
         return QKeyEvent(kind, key, modifiers)
+
+    def test_scale_floating_editors_retain_selected_text_and_native_button_space(self):
+        from PySide6.QtWidgets import QPushButton
+        w=self.w;w.show();QTest.qWait(5)
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+        w.scale_edit_active=True
+        w.scale_pending_bars=[dict(id='a',points=[[10,10],[80,10]],lengths_cm=[10.]),
+                              dict(id='b',points=[[10,10],[10,80]],lengths_cm=[10.])]
+        w.scale_pending_constraints=[dict(type='angle',line_a='a',line_b='b',deg=90,dir_a=1,dir_b=1)]
+        w.open_scale_segment_editor(0,0,40,10)
+        self.app.processEvents();edit=w.scale_segment_length_edit
+        self.assertEqual(edit.text(),'10')
+        self.assertTrue(edit.hasFocus());self.assertEqual(edit.selectedText(),edit.text())
+        w.focus_playback();self.assertTrue(edit.hasFocus())
+        w.close_scale_segment_editor()
+        w.scale_selected_lines=[0,1]
+        w.open_scale_angle_editor(0,1)
+        self.app.processEvents();edit=w.scale_angle_edit
+        self.assertTrue(edit.hasFocus());self.assertEqual(edit.selectedText(),edit.text())
+        branch=next(b for b in w.scale_angle_editor.findChildren(QPushButton) if b.text()=='↔')
+        before=w.scale_angle_branch;branch.setFocus()
+        with patch.object(w,'toggle_play') as play:
+            QTest.keyClick(branch,Qt.Key_Space)
+        self.assertNotEqual(w.scale_angle_branch,before);play.assert_not_called()
+        w.close_scale_angle_editor();w.scale_edit_active=False
+
+    def test_speed_keys_boundaries_custom_speed_and_unit_toggle(self):
+        w=self.w;w.canvas.setFocus()
+        w.speed_combo.setCurrentText('1')
+        QTest.keyClick(w.canvas,Qt.Key_C);self.assertEqual(w.playback_speed(),2.)
+        QTest.keyClick(w.canvas,Qt.Key_Z);self.assertEqual(w.playback_speed(),1.)
+        QTest.keyClick(w.canvas,Qt.Key_Z);self.assertEqual(w.playback_speed(),2.)
+        QTest.keyClick(w.canvas,Qt.Key_X);self.assertEqual(w.playback_speed(),1.)
+        w.speed_combo.setCurrentText('1.5');QTest.keyClick(w.canvas,Qt.Key_C)
+        self.assertEqual(w.playback_speed(),2.)
+        w.speed_combo.setCurrentText('4');QTest.keyClick(w.canvas,Qt.Key_C)
+        self.assertEqual(w.playback_speed(),4.)
+        w.speed_combo.setCurrentText('0.1');QTest.keyClick(w.canvas,Qt.Key_X)
+        self.assertEqual(w.playback_speed(),.1)
+
+    def test_main_checkbox_and_blank_focus_preserve_playback_text_and_dialogs(self):
+        from PySide6.QtWidgets import QCheckBox,QDialog,QPushButton,QVBoxLayout,QLineEdit
+        w=self.w;w.show();QTest.qWait(5)
+        w.id_edit.setFocus();QTest.mouseClick(w._transport_panel,Qt.LeftButton,pos=QPoint(2,2))
+        self.assertTrue(w.canvas.hasFocus())
+        before=w.all_frames_check.isChecked()
+        with patch.object(w,'toggle_play') as play:
+            QTest.keyClick(w.all_frames_check,Qt.Key_Space)
+        play.assert_called_once();self.assertEqual(w.all_frames_check.isChecked(),before)
+        w.id_edit.setText('');w.id_edit.setFocus()
+        with patch.object(w,'toggle_play') as play,patch.object(w,'step_playback_speed') as speed:
+            QTest.keyClicks(w.id_edit,'xcz ')
+        play.assert_not_called();speed.assert_not_called();self.assertEqual(w.id_edit.text(),'xcz ')
+        dialog=QDialog(w);layout=QVBoxLayout(dialog);button=QPushButton('Confirm');layout.addWidget(button)
+        clicked=QSignalSpy(button.clicked);dialog.show();button.setFocus();QTest.keyClick(button,Qt.Key_Space)
+        self.assertEqual(clicked.count(),1);dialog.close()
+        host=w.ensure_native_video_host();w.canvas_is_native_overlay=True
+        with patch.object(host,'setFocus') as focus,patch('ui.input.QApplication.focusWidget',return_value=w.id_edit):
+            w.focus_playback()
+        w.canvas_is_native_overlay=False
+        focus.assert_called_once()
 
     def wheel(self, delta, modifiers=Qt.NoModifier):
         return QWheelEvent(QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, delta),
@@ -60,7 +123,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
             change.assert_not_called()
             step.assert_not_called()
             for expected in ('hornet', 'ant', 'bee'):
-                w.keyPressEvent(self.key(Qt.Key_C))
+                w.keyPressEvent(self.key(Qt.Key_C,Qt.AltModifier))
                 self.assertEqual(w.class_combo.currentText(), expected)
             self.assertEqual(change.call_count, 3)
             w.keyPressEvent(self.key(Qt.Key_D))
@@ -69,43 +132,52 @@ class TrackingEditShortcutTests(unittest.TestCase):
     def test_wheel_is_clamped_and_alt_steps_five_in_canvas_and_native_video(self):
         w = self.w
         spy = QSignalSpy(w.canvas.wheelFrame)
-        for delta, modifiers in ((720, Qt.NoModifier), (-720, Qt.NoModifier), (720, Qt.AltModifier), (-720, Qt.AltModifier)):
+        for delta, modifiers in ((720, Qt.NoModifier), (-720, Qt.NoModifier), (720, Qt.AltModifier), (-720, Qt.AltModifier),
+                                 (720,Qt.ShiftModifier),(-720,Qt.ShiftModifier)):
             w.canvas.wheelEvent(self.wheel(delta, modifiers))
-        self.assertEqual([spy.at(i)[0] for i in range(spy.count())], [-1, 1, -5, 5])
+        self.assertEqual([spy.at(i)[0] for i in range(spy.count())], [-1, 1, -1, 1,-10,10])
         with patch.object(w.canvas, 'zoom_at') as zoom:
             w.canvas.wheelEvent(self.wheel(120, Qt.ControlModifier))
         zoom.assert_called_once()
-        self.assertEqual(spy.count(), 4)
+        self.assertEqual(spy.count(), 6)
         with patch.object(w, 'step_frame') as step:
             w.handle_native_video_event(self.wheel(-720, Qt.AltModifier))
-        step.assert_called_once_with(5)
+        step.assert_called_once_with(1)
+        with patch.object(w,'step_frame') as step:
+            w.handle_native_video_event(self.wheel(720,Qt.ShiftModifier))
+        step.assert_called_once_with(-10)
 
-    def test_space_controls_tracking_without_playback_or_duplicate_key_release(self):
-        ctrl = self.manual()
-        w = self.w
-        with patch.object(w, 'toggle_play') as play, patch('ui.tracking_interaction.QApplication.focusWidget', return_value=None):
-            self.assertTrue(w.tracking_input.eventFilter(w.canvas, self.key(Qt.Key_Space)))
-            self.assertFalse(ctrl.manual_active)
-            self.assertEqual(ctrl.panel.auto_start.text(), 'Resume')
-            self.assertTrue(w.tracking_input.eventFilter(w.canvas, self.key(Qt.Key_Space, kind=QEvent.KeyRelease)))
-            self.assertFalse(ctrl.manual_active)
-            w.tracking_input.eventFilter(w.canvas, self.key(Qt.Key_Space))
-            self.assertTrue(ctrl.manual_active)
-            play.assert_not_called()
+    def test_horizontal_alt_wheel_is_not_lost(self):
+        event=QWheelEvent(QPointF(10,10),QPointF(10,10),QPoint(),QPoint(120,0),Qt.NoButton,Qt.AltModifier,Qt.NoScrollPhase,False)
+        spy=QSignalSpy(self.w.canvas.wheelFrame)
+        self.w.canvas.wheelEvent(event)
+        self.assertEqual(spy.at(0)[0],-1)
+        with patch.object(self.w,'step_frame') as step:
+            self.w.handle_native_video_event(event)
+        step.assert_called_once_with(-1)
+
+    def test_space_in_manual_mode_plays_and_enter_operates_tracking(self):
+        ctrl=self.manual();w=self.w
+        with patch.object(w,'toggle_play') as play, patch.object(ctrl,'start_auto') as start:
+            QTest.keyClick(w.canvas,Qt.Key_Space)
+            play.assert_called_once();start.assert_not_called()
+            QTest.keyClick(w.canvas,Qt.Key_Return)
+            start.assert_called_once_with(from_keyboard=True)
+        self.assertTrue(ctrl.manual_active)
 
     def test_guided_space_uses_cursor_and_stays_running_on_plain_mouse_release(self):
         ctrl = self.auto()
         ctrl.panel.guided.setChecked(True)
         ctrl.cursor = (60, 40)
         with patch.object(ctrl, 'tick'), patch('ui.tracking_interaction.QApplication.focusWidget', return_value=None):
-            self.w.tracking_input.eventFilter(self.w.canvas, self.key(Qt.Key_Space))
+            QTest.keyClick(self.w.canvas,Qt.Key_Space)
             self.assertTrue(ctrl.running)
             self.assertTrue(ctrl.guided_keyboard)
             pos = self.w.tracking_input.point(60, 40)
             event = QMouseEvent(QEvent.MouseButtonRelease, QPointF(pos), QPointF(pos), Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
             self.w.tracking_input.eventFilter(self.w.canvas, event)
             self.assertTrue(ctrl.running)
-            self.w.tracking_input.eventFilter(self.w.canvas, self.key(Qt.Key_Space))
+            QTest.keyClick(self.w.canvas,Qt.Key_Space)
             self.assertFalse(ctrl.running)
 
     def test_space_on_tracking_controls_plays_until_session_then_controls_tracking(self):
@@ -118,7 +190,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
                 QTest.keyClick(control, Qt.Key_Space)
             play.assert_called_once()
             start.assert_not_called()
-        self.manual()
+        self.auto()
         for control in controls:
             control.setFocus()
             before = ctrl.panel.auto_next.isChecked()

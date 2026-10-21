@@ -21,6 +21,7 @@ import atexit
 import signal
 import csv
 import sys
+from app.constants import PERFORMANCE_DEFAULTS
 import pickle
 import multiprocessing as mp
 import threading
@@ -519,9 +520,9 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         show_progress=True,
         device=None,
         half=False,
-        yolo_batch_size=1,
+        yolo_batch_size=PERFORMANCE_DEFAULTS["detection/yolo_batch_size"],
         yolo_batch_wait_s=0.35,
-        yolo_predict_workers=1,
+        yolo_predict_workers=PERFORMANCE_DEFAULTS["detection/predict_workers"],
         yolo_pipeline="track_batch",
         yolo_conf=YOLO_INPUT_CONF_THRESHOLD,
         yolo_iou=IOU_THRESHOLD,
@@ -535,7 +536,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         ffprobe_path="ffprobe",
         ffmpeg_hwaccel="none",
         ffmpeg_video_codec="auto",
-        ffmpeg_threads=0,
+        ffmpeg_threads=PERFORMANCE_DEFAULTS["detection/ffmpeg_threads"],
         progress_callback=None,
         stop_callback=None,
         raw_cache_writer=None,

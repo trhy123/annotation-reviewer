@@ -249,11 +249,12 @@ class LargeProjectUiTests(unittest.TestCase):
         with ResultStore(path) as store:
             store.save(rows())
         w.session.dirty = False
+        rebuild=type(w.session).rebuild_indexes
         with patch.object(w, 'schedule_overlay_snapshot_rebuild'), \
              patch.object(w, 'read_video_frame', return_value=None), \
              patch.object(w, 'configured_boutlist_path', return_value=None), \
              patch.object(w, 'find_bout_metadata_for_csv', return_value={}), \
-             patch.object(w.session, 'rebuild_indexes', wraps=w.session.rebuild_indexes) as indexes:
+             patch.object(type(w.session),'rebuild_indexes',autospec=True,side_effect=rebuild) as indexes:
             w.load_csv(path, auto_open_video=False)
         self.assertEqual(indexes.call_count, 1)
 

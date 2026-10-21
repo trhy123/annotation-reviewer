@@ -57,6 +57,7 @@ class TrackingController(QObject):
         self.blocked_frame = None
         self.overwrite_run = False
         self.curve_preview = None
+        self.completed_track_id = None
         self.auto_paused = False
         self.rate_limited = False
         self.camera_anchor = None
@@ -95,6 +96,7 @@ class TrackingController(QObject):
                     self.panel.class_name.addItem(name)
 
     def new_id(self):
+        self.window._tracking_selection_id = None
         self.panel.track_id.setText(str(max(0, self.window.session.max_numeric_track_id) + 1))
 
     def retain_templates(self):
@@ -115,6 +117,7 @@ class TrackingController(QObject):
             return
         namespace = (self.window.session, str(self.window.session.video_path))
         if namespace != self.template_namespace:
+            self.completed_track_id = None
             self.template_bank.clear()
             self.template_namespace = namespace
             self.template_identity = None
@@ -1024,7 +1027,7 @@ class TrackingController(QObject):
             return
         bounds = self.window.trajectory_range()
         if bounds is None:
-            self.status("Set A and B, or select Whole / All frames before Preview.")
+            self.status("Set A and B, or enable the frame window / All frames before Preview.")
             return
         own_buffer = self.buffer is None
         if own_buffer and not self.begin("Curve"):
@@ -1034,8 +1037,19 @@ class TrackingController(QObject):
         self.manual_active = False
         try:
             start,end = bounds
-            self.curve_preview=CurvePreview(self.buffer.merged_rows(),start,end,mode=panel.curve_mode.currentText(),
-                mapping=panel.mapping.currentText(),fill=panel.fill_gaps.isChecked() and panel.tool.currentText()=="Edit")
+            rows=self.buffer.merged_rows()
+            fill=panel.fill_gaps.isChecked() and panel.tool.currentText()=="Edit"
+            added=set()
+            if panel.whole_curve.isChecked():
+                if fill:
+                    filled=CurvePreview(rows,start,end,fill=True)
+                    rows.update(filled.rows);added=filled.added
+                start,end=min(rows),max(rows)
+            self.curve_preview=CurvePreview(rows,start,end,mode=panel.curve_mode.currentText(),
+                mapping=panel.mapping.currentText(),fill=fill and not panel.whole_curve.isChecked(),
+                scope=bounds if panel.whole_curve.isChecked() else None)
+            if panel.whole_curve.isChecked():
+                self.curve_preview.added.update(added)
         except ValueError as exc:
             if own_buffer:
                 self.clear()
@@ -1070,15 +1084,17 @@ class TrackingController(QObject):
             return
         panel=self.window.trajectory_panel
         if getattr(self,'curve_fit_revision',None)!=(id(preview),preview.revision):
-            positions=preview.positions()
-            self.curve_fit_source=np.array([positions[f] for f in preview.frames])
+            self.curve_fit_source=preview.edit_positions()
+        if len(preview.edit_frames)<2:
+            self.status("The current window needs at least two trajectory positions.")
+            return
         xy=self.curve_fit_source.copy()
         matrices=None
         if panel.stabilized.isChecked():
             if not self.window.camera_motion_enable_check.isChecked():
                 self.status("Enable Camera compensation before smoothing in stabilized coordinates.")
                 return
-            matrices=np.array([self.window.camera_motion_matrix_for_frame(f) for f in preview.frames])
+            matrices=np.array([self.window.camera_motion_matrix_for_frame(f) for f in preview.edit_frames])
             try:
                 inverses=np.linalg.inv(matrices)
             except np.linalg.LinAlgError:
@@ -1089,11 +1105,11 @@ class TrackingController(QObject):
                 self.status("Camera transform cannot map this trajectory.")
                 return
             xy=hom[:,:2]/hom[:,2,None]
-        settings=dict(frames=preview.frames,xy=xy,method=panel.algorithm.currentText(),
+        settings=dict(frames=preview.edit_frames,xy=xy,method=panel.algorithm.currentText(),
             window=panel.smooth_window.value(),order=panel.smooth_order.value(),
             strength=panel.strength.value(),tolerance=panel.tolerance.value(),
             max_deviation=panel.max_deviation.value(),preserve_corners=panel.corners.isChecked(),
-            locked=[preview.index[f] for f,a in preview.anchors.items() if a['locked']])
+            locked=[i for i,f in enumerate(preview.edit_frames) if f in preview.anchors and preview.anchors[f]['locked']])
         self.curve_worker.submit(dict(preview_id=id(preview),revision=preview.revision,settings=settings,matrices=matrices))
         self.curve_busy=True
         self.status("Computing trajectory preview in the background...")
@@ -1103,9 +1119,12 @@ class TrackingController(QObject):
         if self.curve_preview is None:self.start_curve()
         preview=self.curve_preview
         if preview is None:return
+        if len(preview.edit_frames)<2:
+            self.status("The current window needs at least two trajectory positions.")
+            return
         panel=self.window.trajectory_panel
         if getattr(self,'transform_revision',None)!=(id(preview),preview.revision):
-            self.transform_source=np.array(list(preview.positions().values()))
+            self.transform_source=preview.edit_positions()
         if not getattr(panel,'center_ready',False):
             center=(self.transform_source.min(axis=0)+self.transform_source.max(axis=0))/2
             for field,value in ((panel.center_x,center[0]),(panel.center_y,center[1])):
@@ -1143,7 +1162,7 @@ class TrackingController(QObject):
         if result.get('kind')=='transform':self.transform_revision=(id(preview),preview.revision)
         elif result.get('kind')=='redistribute':self.redistribute_revision=(id(preview),preview.revision)
         else:self.curve_fit_revision=(id(preview),preview.revision)
-        delta=np.linalg.norm(xy-preview.original,axis=1)
+        delta=np.linalg.norm(xy-preview.original[preview.edit_indices],axis=1)
         self.status(f"Preview: {len(preview.frames)} frames, {len(preview.anchors)} controls; max {delta.max():.2f} px, RMS {np.sqrt(np.mean(delta**2)):.2f} px. Apply to commit.")
         self.window.canvas.update()
 
@@ -1156,12 +1175,15 @@ class TrackingController(QObject):
             return
         panel = self.window.trajectory_panel
         if getattr(self, 'redistribute_revision', None) != (id(preview), preview.revision):
-            self.redistribute_source = np.array(list(preview.positions().values()))
-        settings = dict(frames=preview.frames, xy=self.redistribute_source.copy(),
+            self.redistribute_source = preview.edit_positions()
+        if len(preview.edit_frames)<2:
+            self.status("The current window needs at least two trajectory positions.")
+            return
+        settings = dict(frames=preview.edit_frames, xy=self.redistribute_source.copy(),
             preset=panel.redistribute_preset.currentText(), influence=panel.influence.value()/100,
             acceleration=panel.acceleration.value()/100, turns=panel.turns.value()/100,
             transition=panel.transition.value()/100, endpoints=panel.endpoints.currentText(),
-            locked=[preview.index[f] for f,a in preview.anchors.items() if a['locked']])
+            locked=[i for i,f in enumerate(preview.edit_frames) if f in preview.anchors and preview.anchors[f]['locked']])
         self.curve_worker.submit(dict(kind='redistribute', preview_id=id(preview), revision=preview.revision,
             settings=settings, matrices=None))
         self.curve_busy = True
@@ -1170,13 +1192,13 @@ class TrackingController(QObject):
     def draw_curve(self, stroke):
         import numpy as np
         preview = self.curve_preview
-        if preview is None or len(stroke) < 2:
+        if preview is None or len(stroke) < 2 or len(preview.edit_frames)<2:
             return
         panel = self.window.trajectory_panel
-        settings = dict(frames=preview.frames, xy=np.array(list(preview.positions().values())),
+        settings = dict(frames=preview.edit_frames, xy=preview.edit_positions(),
             stroke=np.asarray(stroke),
             lock_endpoints=panel.draw_endpoints.isChecked(),
-            locked=[preview.index[f] for f,a in preview.anchors.items() if a['locked']])
+            locked=[i for i,f in enumerate(preview.edit_frames) if f in preview.anchors and preview.anchors[f]['locked']])
         self.curve_worker.submit(dict(kind='draw', preview_id=id(preview), revision=preview.revision,
             settings=settings, matrices=None, control_tolerance=panel.draw_tolerance.value()))
         self.curve_busy = True
@@ -1261,6 +1283,8 @@ class TrackingController(QObject):
             except Exception as exc:
                 self.status(f"Commit failed; pending data retained: {exc}")
                 return False
+            if self.buffer.mode in ('Manual', 'Auto'):
+                self.completed_track_id = self.buffer.track_id
         self.clear()
         if command is not None:
             self.window.after_model_changed(command.describe(), command=command)

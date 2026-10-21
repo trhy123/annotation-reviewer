@@ -7,6 +7,7 @@ import pickle
 import re
 import shutil
 import tempfile
+import sys
 import threading
 import time
 import uuid
@@ -16,9 +17,12 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from app.paths import application_data_root
 
 
-RUNTIME_ROOT = Path(tempfile.gettempdir()) / "AnnotationReviewerGUI"
+# System default for installed macOS apps; the portable settings.ini overrides
+# this with "cache/recovery" and "cache/overlay_layers" relative to its folder.
+RUNTIME_ROOT = (Path.home() / "Library" / "Caches" / "AnnotationReviewer") if sys.platform == "darwin" else (Path(tempfile.gettempdir()) / "AnnotationReviewerGUI")
 DEFAULT_RECOVERY_DIR = RUNTIME_ROOT / "recovery"
 DEFAULT_LAYER_CACHE_DIR = RUNTIME_ROOT / "overlay_layers"
 RECOVERY_FORMAT = 2
@@ -70,7 +74,10 @@ def runtime_path(value: Any, default: Path) -> Path:
         text,
     )
     text = os.path.expandvars(text)
-    return Path(text).expanduser() if text else Path(default)
+    path = Path(text).expanduser() if text else Path(default)
+    if not path.is_absolute():
+        return (application_data_root() / path).resolve()
+    return path
 
 
 def snapshot_bout_component(value: Any) -> str:

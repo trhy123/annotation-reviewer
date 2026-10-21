@@ -3,6 +3,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,65 @@ from media.video_pts_index import VideoPtsIndex,load_or_build_video_pts_index,_h
 
 
 class OrdinalDecoderTests(unittest.TestCase):
+    def test_exact_decoder_cancels_obsolete_read_and_only_publishes_latest(self):
+        from threading import Event
+        from workers.decoding import ExactPausedFrameDecoder
+        started=Event();canceled=Event();received=[]
+        class Capture:
+            cancelled=None;frame=1
+            def isOpened(self):return True
+            def set(self,prop,value):self.frame=int(value)+1
+            def get(self,prop):return self.frame
+            def read(self):
+                if self.frame==1:
+                    started.set();deadline=time.monotonic()+2
+                    while not self.cancelled() and time.monotonic()<deadline:time.sleep(.001)
+                    if self.cancelled():
+                        canceled.set();raise InterruptedError()
+                return True,np.zeros((8,8,3),np.uint8)
+            def release(self):pass
+        with patch('workers.decoding.open_video_capture',side_effect=lambda path:Capture()):
+            decoder=ExactPausedFrameDecoder(lambda generation,frame,*args:received.append((generation,frame)))
+            try:
+                decoder.request(1,'video.mkv',1);self.assertTrue(started.wait(.5))
+                decoder.request(2,'video.mkv',50)
+                self.assertTrue(canceled.wait(.5))
+                deadline=time.monotonic()+1
+                while not received and time.monotonic()<deadline:time.sleep(.001)
+                self.assertEqual(received,[(2,50)])
+            finally:decoder.close()
+
+    def test_uncached_approximate_thumbnail_handles_timestamp_gap_without_identity_changes(self):
+        from PySide6.QtCore import QCoreApplication
+        from workers.seek_thumbnail import SeekThumbnailWorker
+        app=QCoreApplication.instance() or QCoreApplication([])
+        worker=SeekThumbnailWorker();results=[]
+        worker.completed.connect(results.append)
+        try:
+            worker.submit(dict(document=(str(self.path),1),path=str(self.path),epoch=0,frame=31,width=64,height=48,
+                               seconds=self.index.frame_to_pts(31),token=1,ffmpeg=shutil.which('ffmpeg'),ffprobe=shutil.which('ffprobe')))
+            deadline=time.monotonic()+5
+            while not results and time.monotonic()<deadline:
+                app.processEvents();time.sleep(.005)
+            self.assertTrue(results)
+            self.assertNotIn('error',results[0])
+            image=results[0]['image']
+            self.assertEqual((image.width(),image.height()),(64,48))
+            self.assertFalse(image.isNull())
+        finally:
+            worker.close()
+            if worker.thread is not None:
+                worker.thread.join(1)
+
+    def test_canceled_ordinal_request_stops_before_reading(self):
+        reader=OrdinalVideoCapture(self.path,cancelled=lambda:True)
+        try:
+            with self.assertRaises(InterruptedError):
+                reader.read_frame(31)
+            self.assertFalse(reader.cache)
+        finally:
+            reader.release()
+
     @classmethod
     def setUpClass(cls):
         if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):

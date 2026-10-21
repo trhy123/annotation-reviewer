@@ -1,5 +1,6 @@
 """Shared screen-space HUD used by preview and video export."""
 from __future__ import annotations
+from core.type_catalog import event_label
 
 import math
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -71,7 +72,7 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
     labels = frame_marker_labels(frame, video_info)
     for event in video_info.get('info_events', []) or []:
         lo, hi = sorted((int(event['start']), int(event['end'])))
-        label = str(event.get('type', '')).replace('_', ' ')
+        label = event_label(event,video_info)
         if lo <= frame <= hi and label and label not in labels:
             labels.append(label)
     for label in video_info.get('active_events', []) or []:

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.constants import PERFORMANCE_DEFAULTS
 from app.constants import application_title
 from ui.help_text import help_message
 from PySide6.QtCore import QEvent
@@ -192,6 +193,14 @@ class MainWindow(
         from core.class_catalog import load_class_catalog
         self.model_class_names, self.id_class_groups = load_class_catalog(self.settings.fileName())
         self.class_names = tuple(self.model_class_names.values())
+        from app.config import platform_settings_template_path
+        from core.type_catalog import load_catalog
+        template = QSettings(str(platform_settings_template_path()), QSettings.Format.IniFormat)
+        self.event_types = load_catalog(self.settings, 'event_types', template)
+        self.verification_types = load_catalog(self.settings, 'verify_types', template)
+        if not self.settings.contains('verify_types/_configured'):
+            for row in self.verification_types:
+                row['column'] = str(self.settings.value('boutlist_fields/'+row['key'], row['column']))
         from app.settings import remove_transient_settings
         remove_transient_settings(self.settings)
         self.save_target_only = False
@@ -228,7 +237,7 @@ class MainWindow(
         self.idle_layer_cache = LayerDiskCache(
             cache_dir,
             max_entries=max(0, safe_int(self.settings.value("display/idle_layer_cache_frames", "4"), 4) or 0),
-            max_mb=max(0, safe_int(self.settings.value("display/idle_layer_cache_mb", "512"), 512) or 0),
+            max_mb=max(0, safe_int(self.settings.value("display/idle_layer_cache_mb", PERFORMANCE_DEFAULTS["display/idle_layer_cache_mb"]), PERFORMANCE_DEFAULTS["display/idle_layer_cache_mb"]) or 0),
         )
         self._idle_layer_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="reviewer-idle-raster")
         self._idle_layer_future: Future[tuple[tuple[Any, ...], list[tuple[np.ndarray, np.ndarray, float]]] | None] | None = None
@@ -236,7 +245,7 @@ class MainWindow(
         self._idle_layer_generation = 0
         packet_cache_mib = max(
             0,
-            safe_int(self.settings.value("display/overlay_packet_cache_mib", "256"), 256) or 256,
+            safe_int(self.settings.value("display/overlay_packet_cache_mib", PERFORMANCE_DEFAULTS["display/overlay_packet_cache_mib"]), PERFORMANCE_DEFAULTS["display/overlay_packet_cache_mib"]) or 0,
         )
         packet_workers = max(
             0,
@@ -448,8 +457,8 @@ class MainWindow(
         self.play_start_frame = 1
         self.play_last_target = 1
         self.play_next_due_time = 0.0
-        self.decode_queue_limit = max(12, safe_int(self.settings.value("playback/decode_queue_frames", "180"), 180) or 180)
-        self.decode_buffer_limit = max(self.decode_queue_limit, safe_int(self.settings.value("playback/decode_buffer_frames", "240"), 240) or 240)
+        self.decode_queue_limit = max(12, safe_int(self.settings.value("playback/decode_queue_frames", PERFORMANCE_DEFAULTS["playback/decode_queue_frames"]), PERFORMANCE_DEFAULTS["playback/decode_queue_frames"]) or PERFORMANCE_DEFAULTS["playback/decode_queue_frames"])
+        self.decode_buffer_limit = max(self.decode_queue_limit, safe_int(self.settings.value("playback/decode_buffer_frames", PERFORMANCE_DEFAULTS["playback/decode_buffer_frames"]), PERFORMANCE_DEFAULTS["playback/decode_buffer_frames"]) or PERFORMANCE_DEFAULTS["playback/decode_buffer_frames"])
         self.decode_queue: queue.Queue[tuple[int, np.ndarray]] = queue.Queue(maxsize=self.decode_queue_limit)
         self.decode_stop = threading.Event()
         self.decode_thread: threading.Thread | None = None
@@ -807,9 +816,21 @@ class MainWindow(
             self.addAction(action)
 
     def install_button_focus_fix(self) -> None:
-        for button in self.findChildren(QPushButton):
-            button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.clicked.connect(lambda _checked=False: QTimer.singleShot(0, self.canvas.setFocus))
+        from PySide6.QtWidgets import QAbstractButton, QComboBox
+        from ui.input import PlaybackFocusFilter
+        for button in self.findChildren(QAbstractButton):
+            if button.window() is self:
+                button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                button.clicked.connect(lambda _checked=False: QTimer.singleShot(0,self.focus_playback))
+        for combo in self.findChildren(QComboBox):
+            if combo.window() is self:
+                if not combo.isEditable():
+                    combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+                combo.activated.connect(lambda _index: QTimer.singleShot(0,self.focus_playback))
+        self.playback_focus_filter=PlaybackFocusFilter(self)
+        QApplication.instance().installEventFilter(self.playback_focus_filter)
+        if self.playback_speed()!=1.:
+            self._last_nonunit_speed=self.playback_speed()
         for table in self.findChildren(QTableWidget):
             configure_table_headers(table)
         self.canvas.setFocus()
@@ -937,8 +958,15 @@ class MainWindow(
         if self.export_settings_dialog is not None:
             self.export_settings_dialog.reject()
         QApplication.instance().removeEventFilter(self.point_picking_filter)
+        QApplication.instance().removeEventFilter(self.playback_focus_filter)
         QApplication.instance().removeEventFilter(self.export_crop_controller)
         self._closing = True
+        if hasattr(self,'seek_thumbnail'):
+            self.seek_thumbnail.close()
+        job=getattr(self,'_active_document_load',None)
+        if job is not None:
+            self._document_load_generation=getattr(self,'_document_load_generation',0)+1
+            job.cancel()
         self.filter_controller.close()
         self.detection_ui.close()
         from core.annotation_store import finalize_result

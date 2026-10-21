@@ -13,6 +13,7 @@ from core.annotation_store import load_annotations, metadata as project_metadata
 from PySide6.QtCore import Qt, QEvent, QPoint
 from PySide6.QtGui import QImage, QKeyEvent, QPainter
 from PySide6.QtWidgets import QApplication
+from PySide6.QtTest import QTest
 from tracking.trajectory_edit import CurvePreview, smooth_positions, ordered_projection
 from tracking.camera_tracking import CameraAnchorBuffer
 import test_tracking_interactive as fixtures
@@ -25,6 +26,103 @@ def rows(count=15):
 
 
 class CurveGeometryTests(unittest.TestCase):
+    def test_soft_weights_follow_spatial_distance_instead_of_frame_distance(self):
+        values=rows(9)
+        for frame,x in enumerate((-100,5,55,60,0,-60,5,-55,100),1):
+            values[frame].update(x=x,y=0.)
+        curve=CurvePreview(values,1,9)
+        reference=curve.soft_reference(5,20)
+        original=curve.positions().copy()
+        curve.begin_edit();curve.move_soft(reference,reference['origin']+(0,10));curve.end_edit()
+        changed=curve.positions()
+        self.assertAlmostEqual(changed[2][1],changed[7][1])
+        self.assertAlmostEqual(changed[2][1],10*(1-.25)**6*(35*.25**2+18*.25+3)/3)
+        self.assertEqual(changed[4],original[4])
+        self.assertEqual(changed[5],(0.,10.))
+        self.assertIsNone(curve.soft_reference(1,20))
+        self.assertIsNone(curve.soft_reference(9,20))
+
+    def test_soft_move_moves_neighbors_with_smooth_fixed_boundaries_and_undo(self):
+        curve=CurvePreview(rows(31),1,31)
+        original=curve.positions().copy()
+        reference=curve.soft_reference(16,36)
+        curve.begin_edit()
+        curve.move_soft(reference,reference['origin']+(12,6))
+        curve.move_soft(reference,reference['origin']+(18,9))
+        curve.end_edit()
+        changed=curve.positions()
+        np.testing.assert_allclose(np.asarray(changed[16])-original[16],(18,9))
+        self.assertGreater(changed[15][0]-original[15][0],0)
+        self.assertLess(changed[15][0]-original[15][0],18)
+        displacements=[changed[f][0]-original[f][0] for f in range(16,26)]
+        self.assertTrue(all(a>=b for a,b in zip(displacements,displacements[1:])))
+        self.assertLess(displacements[5],displacements[0]/2)
+        self.assertLess(displacements[-2],displacements[0]*.02)
+        for frame in (1,6,26,31):
+            np.testing.assert_allclose(changed[frame],original[frame])
+        self.assertGreater(changed[10][0]-original[10][0],0)
+        self.assertLess(changed[10][0]-original[10][0],18)
+        self.assertEqual(len(curve.undo_steps),1)
+        curve.undo()
+        np.testing.assert_allclose(list(curve.positions().values()),list(original.values()))
+        curve.undo(redo=True)
+        np.testing.assert_allclose(curve.positions()[16],changed[16])
+
+    def test_soft_move_respects_window_locks_and_missing_frame_gaps(self):
+        values=rows(40);values.pop(23)
+        curve=CurvePreview(values,1,40,scope=(8,30))
+        curve.add_anchor(12);curve.anchors[12]['locked']=True
+        original=curve.positions().copy()
+        reference=curve.soft_reference(17,50)
+        self.assertEqual((reference['first'],reference['last']),(12,22))
+        curve.begin_edit();curve.move_soft(reference,reference['origin']+(20,0));curve.end_edit()
+        for frame in (1,8,12,22,24,30,40):
+            np.testing.assert_allclose(curve.positions()[frame],original[frame])
+        with self.assertRaises(ValueError):
+            curve.soft_reference(12,10)
+
+    def test_window_and_preview_history_follow_picture_reconciliation(self):
+        original=rows(30)
+        for frame,row in original.items():
+            row['_picture_refs']=[(('frame',),{'ordinal':frame})]
+        curve=CurvePreview(original,1,30,scope=(2,8))
+        curve.add_anchor(5);curve.move(5,'point',(50,90))
+        curve.set_scope(12,18)
+        mapped=curve.remapped(lambda ref:ref['ordinal']+10)
+        self.assertEqual(mapped.scope,(22,28))
+        self.assertEqual(mapped.edit_frames,list(range(22,29)))
+        self.assertEqual(mapped.positions()[15],(50.,90.))
+        self.assertTrue(mapped.undo())
+        self.assertEqual(mapped.scope,(22,28))
+        self.assertEqual(mapped.positions()[15],(original[5]['x'],original[5]['y']))
+
+    def test_moving_window_keeps_edits_and_undo_across_windows(self):
+        curve=CurvePreview(rows(30),1,30,scope=(2,8))
+        curve.add_anchor(5);curve.move(5,'point',(50,90))
+        first=curve.positions()[5]
+        curve.set_scope(12,18)
+        self.assertEqual(curve.edit_frames,list(range(12,19)))
+        self.assertEqual(curve.positions()[5],first)
+        curve.add_anchor(15);curve.move(15,'point',(90,110))
+        second=curve.positions()[15]
+        curve.set_scope(22,28)
+        self.assertTrue(curve.undo())
+        self.assertEqual(curve.scope,(22,28))
+        self.assertEqual(curve.positions()[5],first)
+        self.assertEqual(curve.positions()[15],tuple(curve.original[curve.index[15]]))
+        self.assertTrue(curve.undo(redo=True))
+        self.assertEqual(curve.scope,(22,28))
+        self.assertEqual(curve.positions()[15],second)
+        before=curve.positions()
+        curve.set_positions(curve.edit_positions()+[0,3])
+        for frame in list(range(1,22))+[29,30]:
+            self.assertEqual(curve.positions()[frame],before[frame])
+        self.assertIn(5,curve.changed_positions())
+        self.assertIn(15,curve.changed_positions())
+        curve.set_scope(100,110)
+        self.assertEqual(curve.edit_frames,[])
+        self.assertEqual(curve.edit_anchors,{})
+
     def test_initial_preview_preserves_every_coordinate(self):
         original=rows()
         curve=CurvePreview(original,1,15)
@@ -189,6 +287,53 @@ class TrajectoryGuiTests(unittest.TestCase):
         self.ctrl.start_curve()
         return self.ctrl.curve_preview
 
+    def test_soft_endpoint_uses_ordinary_edit_without_disabling_soft(self):
+        curve=self.setup_curve();w=self.window;tp=w.trajectory_panel
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget);w.edit_tabs.setCurrentWidget(tp)
+        tp.soft_move.setChecked(True)
+        self.mouse(QEvent.MouseButtonPress,*curve.positions()[1])
+        self.assertEqual(w.tracking_input.curve_drag,(1,'point'))
+        self.mouse(QEvent.MouseMove,35,65)
+        self.mouse(QEvent.MouseButtonRelease,35,65)
+        self.assertTrue(tp.soft_move.isChecked())
+        np.testing.assert_allclose(curve.positions()[1],(35,65),atol=1)
+        self.assertEqual(len(curve.undo_steps),1)
+
+    def test_programmatic_selection_refreshes_preview_for_all_scope_combinations(self):
+        self.populate();w=self.window;tp=w.trajectory_panel
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget);w.edit_tabs.setCurrentWidget(tp)
+        for window,all_frames,first,last,ready in ((True,False,'','',True),(False,True,'','',True),
+                (False,False,'1','',False),(False,False,'1','9',True)):
+            tp.whole_curve.setChecked(window);w.all_frames_check.setChecked(all_frames)
+            tp.curve_start.setText(first);tp.curve_end.setText(last)
+            w.selected_track_ids=set();w.set_selection_id_edit_text(force=True)
+            self.assertFalse(tp.edit_curve.isEnabled())
+            w.active_track_id=None
+            w.selected_track_ids={1};w.set_selection_id_edit_text(force=True)
+            self.assertEqual(tp.edit_curve.isEnabled(),ready)
+            if ready:
+                tp.edit_curve.click()
+                self.assertIsNotNone(self.ctrl.curve_preview)
+                self.assertTrue(tp.edit_curve.isEnabled());self.assertTrue(tp.edit_curve.isChecked())
+                tp.edit_curve.click()
+                self.assertIsNone(self.ctrl.curve_preview)
+                self.assertTrue(tp.edit_curve.isEnabled());self.assertFalse(tp.edit_curve.isChecked())
+
+    def test_soft_move_canvas_drag_is_one_undo_step_and_moves_adjacent_points(self):
+        curve=self.setup_curve();w=self.window;tp=w.trajectory_panel
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget);w.edit_tabs.setCurrentWidget(tp)
+        tp.soft_move.setChecked(True);tp.soft_radius.setValue(20)
+        original=curve.positions().copy()
+        self.mouse(QEvent.Type.MouseButtonPress,*original[5])
+        self.assertEqual(w.tracking_input.curve_drag[1],'soft')
+        self.mouse(QEvent.Type.MouseMove,original[5][0]+10,original[5][1]+8)
+        self.mouse(QEvent.Type.MouseButtonRelease,original[5][0]+10,original[5][1]+8)
+        np.testing.assert_allclose(np.asarray(curve.positions()[5])-original[5],(10,8),atol=.5)
+        self.assertGreater(curve.positions()[4][1],original[4][1])
+        self.assertEqual(len(curve.undo_steps),1)
+        np.testing.assert_allclose(curve.positions()[1],original[1])
+        curve.undo();np.testing.assert_allclose(curve.positions()[5],original[5])
+
     def pump(self,condition):
         end=time.monotonic()+10
         while not condition() and time.monotonic()<end:
@@ -264,18 +409,72 @@ class TrajectoryGuiTests(unittest.TestCase):
         self.assertFalse(self.panel.pick_trail.isChecked())
         self.assertIsNone(interaction.hover_point)
 
-    def test_whole_id_toggle_preserves_partial_endpoints(self):
+    def test_window_toggle_preserves_partial_endpoints(self):
         self.populate()
         self.window.active_track_id = 1
         self.window.id_edit.setText('1')
         tp = self.window.trajectory_panel
         tp.curve_start.setValue(3);tp.curve_end.setValue(7)
         tp.whole_curve.click()
-        self.assertEqual(self.window.trajectory_range(),(1,9))
+        self.assertEqual(self.window.trajectory_range(),(1,100))
         self.assertTrue(tp.whole_curve.isChecked())
         tp.whole_curve.click()
         self.assertEqual((tp.curve_start.value(),tp.curve_end.value()),(3,7))
         self.assertIsNone(self.ctrl.curve_preview)
+
+    def test_window_without_id_or_endpoints_updates_band_before_preview(self):
+        w=self.window;tp=w.trajectory_panel
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(tp)
+        w.active_track_id=None;w.selected_track_ids.clear();w.id_edit.clear()
+        tp.curve_start.clear();tp.curve_end.clear()
+        w.session.total_frames=2000;w.current_frame=1000
+        w.update_tracking_controls()
+        self.assertTrue(tp.whole_curve.isEnabled())
+        self.assertFalse(tp.edit_curve.isEnabled())
+        tp.whole_curve.click()
+        self.assertEqual(w.slider.extra_bands[0][0],[(500,1500)])
+        tp.whole_curve.radius=200;tp.whole_curve.radiusChanged.emit(200)
+        self.assertEqual(w.slider.extra_bands[0][0],[(800,1200)])
+        w.current_frame=1500;w.update_trajectory_window()
+        self.assertEqual(w.slider.extra_bands[0][0],[(1300,1700)])
+        self.assertIsNone(self.ctrl.curve_preview)
+
+    def test_window_radius_editor_and_navigation_keep_preview_changes(self):
+        self.populate();w=self.window;tp=w.trajectory_panel
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(tp);w.show();self.app.processEvents()
+        w.active_track_id=1;w.selected_track_ids={1};w.id_edit.setText('1')
+        w.update_tracking_controls()
+        tp.whole_curve.click();tp.edit_curve.click()
+        preview=self.ctrl.curve_preview
+        self.assertIsNotNone(preview)
+        QTest.mouseDClick(tp.whole_curve,Qt.MouseButton.LeftButton)
+        self.assertTrue(tp.whole_curve.editor.isVisible())
+        tp.whole_curve.editor.setText('2')
+        QTest.keyClick(tp.whole_curve.editor,Qt.Key.Key_Return)
+        self.assertEqual(tp.whole_curve.text(),'<2>')
+        self.assertTrue(tp.whole_curve.isChecked())
+        self.assertIs(self.ctrl.curve_preview,preview)
+        self.assertEqual(preview.edit_frames,[1,2,3])
+        preview.add_anchor(2);preview.move(2,'point',(42,85))
+        changed=preview.positions()[2]
+        w.set_navigation_widgets_to_frame(8)
+        self.assertEqual(preview.edit_frames,[6,7,8,9])
+        self.assertEqual(preview.positions()[2],changed)
+        w.tracking_input.update_curve_geometry()
+        self.assertEqual(list(w.tracking_input.curve_frame_index),[6,7,8,9])
+        self.assertEqual(set(preview.edit_anchors)-set(preview.edit_frames),set())
+        w.all_frames_check.setChecked(True)
+        self.assertIs(self.ctrl.curve_preview,preview)
+        with patch.object(preview,'positions',side_effect=AssertionError('whole trajectory rebuilt during navigation')):
+            w.set_navigation_widgets_to_frame(7)
+            w.tracking_input.update_curve_geometry()
+        preview.add_anchor(8);preview.move(8,'point',(72,90))
+        self.ctrl.apply_curve()
+        self.assertIsNone(self.ctrl.curve_preview)
+        self.assertAlmostEqual(w.session.frame_rows(2).iloc[0].y,85)
+        self.assertAlmostEqual(w.session.frame_rows(8).iloc[0].y,90)
 
     def test_tracking_controls_do_not_merge_the_whole_buffer_for_trajectory_scope(self):
         self.populate();w=self.window

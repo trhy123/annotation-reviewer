@@ -1,5 +1,5 @@
 from __future__ import annotations
-from ui.help_text import help_message, set_help, VERIFICATION_HELP, REVIEW_VERIFICATION_ITEMS
+from ui.help_text import help_message, set_help
 from PySide6.QtCore import QItemSelectionModel
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -31,7 +31,7 @@ import json
 import math
 import pandas as pd
 from app.config import boutlist_field_text, boutlist_text_value, boutlist_values_equal
-from app.constants import INFO_EVENTS_COLUMN, INFO_EVENT_COLORS, INFO_EVENT_TYPES, OBSOLETE_REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_KEYS, SCALE_CALIBRATION_COLUMN
+from app.constants import INFO_EVENTS_COLUMN, OBSOLETE_REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_KEYS, SCALE_CALIBRATION_COLUMN
 
 
 class OperationsMetadataMixin:
@@ -106,10 +106,6 @@ class OperationsMetadataMixin:
             "scale_calibration": scale_calibration_field(),
             "victim_id_at_capture": int_field("victim_id_at_capture"),
             "captor_id_at_capture": int_field("captor_id_at_capture"),
-            "left_censored": bool_field("left_censored"),
-            "verified_capture_pair": bool_field("verified_capture_pair"),
-            "verified_exposed_bees": bool_field("verified_exposed_bees"),
-            "verified_other_hornets": bool_field("verified_other_hornets"),
             "review_notes": (
                 None
                 if str(row.get("review_notes", "")).strip().lower() in {"", "nan", "none"}
@@ -117,6 +113,7 @@ class OperationsMetadataMixin:
             ),
             "camera_motion": int(bool_field("camera_motion")),
         }
+        incoming.update({row['key']: bool_field(row['key']) for row in self.verification_types if row['enabled'] and row['sync'] and row['column']})
         current = self.current_point_boutlist_fields()
         incoming = {key: value for key, value in incoming.items() if key in row.index}
         scale_values = self.incoming_boutlist_scale(getattr(self.session, 'scale_calibration', None), incoming)
@@ -124,7 +121,7 @@ class OperationsMetadataMixin:
         incoming.pop('scale_px_per_cm', None)
         incoming.update(scale_values)
         changes = {key: value for key, value in incoming.items()
-                   if not boutlist_values_equal(key, current.get(key), value)}
+                   if not boutlist_values_equal(key, current.get(key), value, boolean_fields=self.verification_keys())}
         lines = [
             f"{key}: {boutlist_text_value(current.get(key)) or '-'} -> {boutlist_text_value(value) or '-'}"
             for key, value in changes.items()
@@ -188,12 +185,7 @@ class OperationsMetadataMixin:
             info_values = {
                 key: value
                 for key, value in changes.items()
-                if key in (
-                    "victim_id_at_capture", "captor_id_at_capture",
-                    "left_censored", "verified_capture_pair",
-                    "verified_exposed_bees", "verified_other_hornets",
-                    "review_notes",
-                )
+                if key in ("victim_id_at_capture", "captor_id_at_capture", "review_notes", *self.verification_keys())
             }
             if info_values:
                 self.session.add_command(
@@ -419,7 +411,7 @@ class OperationsMetadataMixin:
                     continue
                 if not isinstance(payload, dict):
                     continue
-                for key in REVIEWER_METADATA_KEYS:
+                for key in (*REVIEWER_METADATA_KEYS,*self.verification_keys()):
                     value = payload.get(key)
                     if value is None or str(value).strip() == "":
                         continue
@@ -429,10 +421,7 @@ class OperationsMetadataMixin:
                         "victim_id_at_capture", "captor_id_at_capture",
                     }:
                         parsed = safe_int(value, None)
-                    elif key in {
-                        "left_censored", "verified_capture_pair",
-                        "verified_exposed_bees", "verified_other_hornets",
-                    }:
+                    elif key in self.verification_keys():
                         parsed = (
                             str(value).strip().lower() in {"1", "true", "yes", "on"}
                             if isinstance(value, str)
@@ -514,8 +503,9 @@ class OperationsMetadataMixin:
         return {**stored, **out}
 
     @staticmethod
-    def essential_metadata_from_mapping(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    def essential_metadata_from_mapping(metadata: dict[str, Any] | None, *, verification_fields=None) -> dict[str, Any]:
         from core.boutlist_fields import JSON_FIELDS
+        from core.type_catalog import review_bool
         source = dict(metadata or {})
         for key in JSON_FIELDS:
             if isinstance(source.get(key), str):
@@ -542,14 +532,28 @@ class OperationsMetadataMixin:
                 "camera_anchor_keyframes": source.get("camera_anchor_keyframes"),
                 "victim_id_at_capture": source.get("victim_id_at_capture"),
                 "captor_id_at_capture": source.get("captor_id_at_capture"),
-                "left_censored": source.get("left_censored"),
-                "verified_capture_pair": source.get("verified_capture_pair"),
-                "verified_exposed_bees": source.get("verified_exposed_bees"),
-                "verified_other_hornets": source.get("verified_other_hornets"),
                 "review_notes": source.get("review_notes"),
+                **{key:value for key,value in source.items() if isinstance(value,bool) and (verification_fields is None or key in verification_fields)},
+                **{key:review_bool(source[key]) for key in (verification_fields or ()) if key in source},
             }.items()
             if value is not None and str(value).strip() != ""
         }
+
+    def verification_keys(self):
+        keys={row['key'] for row in self.verification_types}
+        keys.update(row['key'] for row in getattr(self.session,'annotation_metadata',{}).get('verify_types',[]) if isinstance(row,dict) and 'key' in row)
+        keys.update(key for key,value in getattr(self.session,'working_info_points',{}).items() if isinstance(value,bool))
+        return keys
+
+    def event_type_map(self):
+        rows=getattr(self.session,'annotation_metadata',{}).get('event_types',[])
+        saved={row['key']:row for row in rows if isinstance(row,dict) and 'key' in row}
+        saved.update({row['key']:row for row in self.event_types})
+        return saved
+
+    def event_type_label(self,event):
+        from core.type_catalog import event_label
+        return event_label(event,{'event_types':self.event_type_map()})
 
     def compact_session_metadata(self) -> dict[str, Any]:
         values: dict[str, Any] = {
@@ -571,10 +575,7 @@ class OperationsMetadataMixin:
                 "victim_id_at_capture", "captor_id_at_capture",
             }:
                 parsed = safe_int(value, None)
-            elif key in {
-                "left_censored", "verified_capture_pair",
-                "verified_exposed_bees", "verified_other_hornets",
-            }:
+            elif key in self.verification_keys():
                 parsed = bool(value)
             elif key == "review_notes":
                 parsed = str(value).strip() or None
@@ -621,7 +622,7 @@ class OperationsMetadataMixin:
         frame_i = int(frame_id)
         for event in self.compact_session_events():
             if int(event["start"]) <= frame_i <= int(event["end"]):
-                label = str(event["type"]).strip().replace("_", " ")
+                label = self.event_type_label(event)
                 if label and label not in seen:
                     seen.add(label)
                     labels.append(label)
@@ -969,10 +970,10 @@ class OperationsMetadataMixin:
         table.setHorizontalHeaderLabels([str(index + 1) for index in range(len(events))])
         for column, event in enumerate(events):
             event_type = str(event["type"])
-            type_item = QTableWidgetItem(event_type)
+            type_item = QTableWidgetItem(self.event_type_label(event) or event_type)
             type_item.setData(
                 Qt.ItemDataRole.ForegroundRole,
-                QColor(*INFO_EVENT_COLORS[event_type]),
+                QColor(self.event_type_map().get(event_type,{}).get('color','#A0A0A0')),
             )
             table.setItem(0, column, type_item)
             frame_text = str(event["start"]) if event["start"] == event["end"] else f"{event['start']}-{event['end']}"
@@ -1073,8 +1074,9 @@ class OperationsMetadataMixin:
         if not (0 <= column < len(events)):
             return
         if item.row() == 0:
-            event_type = item.text().strip().lower().replace(" ", "_")
-            if event_type not in INFO_EVENT_TYPES:
+            text = item.text().strip()
+            event_type = next((row['key'] for row in self.event_types if row['enabled'] and text in (row['key'],row['name'])), '')
+            if not event_type:
                 self.update_info_events_table(preserve_columns=[column])
                 return
             events[column]["type"] = event_type
@@ -1109,7 +1111,9 @@ class OperationsMetadataMixin:
         events = self.normalized_info_events()
         selected_keys: list[tuple[str, int, int]] = []
         if not columns:
-            event_type = str(self.info_event_type_combo.currentData() or INFO_EVENT_TYPES[0])
+            event_type = str(self.info_event_type_combo.currentData() or '')
+            if not event_type:
+                return
             event = {"type": event_type, "start": int(self.current_frame), "end": int(self.current_frame)}
             events.append(event)
             selected_keys.append((event_type, int(self.current_frame), int(self.current_frame)))
@@ -1146,14 +1150,14 @@ class OperationsMetadataMixin:
         dialog = QDialog(self)
         dialog.setWindowTitle("Verify review status")
         layout = QVBoxLayout(dialog)
-        items = [(key, text) for key, text in REVIEW_VERIFICATION_ITEMS if self.review_prompt_checks[key].isChecked()]
+        items = [(row['key'],row['question']) for row in self.verification_types if row['enabled']]
         if items:
             layout.addWidget(QLabel("Check whether the following items have been verified:"))
         current = dict(getattr(self.session, "working_info_points", {}) or {})
         checks: dict[str, QCheckBox] = {}
         for key, text in items:
             check = QCheckBox(text)
-            set_help(check, VERIFICATION_HELP[key])
+            set_help(check, text)
             check.setChecked(bool(current.get(key, False)))
             checks[key] = check
             layout.addWidget(check)

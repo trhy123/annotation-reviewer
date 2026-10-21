@@ -51,7 +51,8 @@ class AnnotationSaveWorker(CsvSaveWorker):
             if self.output_path.suffix.lower() == '.csv':
                 result = snapshot.export_legacy_csv(self.output_path, history_entries=self.history_entries)
             else:
-                result = snapshot.save_edited_as(self.output_path, history_entries=self.history_entries, copy_working=False)
+                result = snapshot.save_edited_as(self.output_path, history_entries=self.history_entries,
+                                                copy_working=False, replace_existing=self.replace_existing)
             self.finished.emit(result)
         except Exception as exc:
             self.failed.emit(str(self.output_path)+'\n\n'+str(exc))

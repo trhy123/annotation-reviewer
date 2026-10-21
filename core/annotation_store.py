@@ -204,8 +204,10 @@ def read_commands(path):
         return [restore_command_value(json.loads(row[0])) for row in db.execute('SELECT command_json FROM history_commands ORDER BY position')]
 
 
-def load_annotations(path):
+def load_annotations(path, *, cancelled=None):
     with reader(path) as db:
+        if cancelled is not None:
+            db.set_progress_handler(lambda:int(cancelled()),10000)
         meta = {k: json.loads(v) for k, v in db.execute('SELECT key,value FROM metadata')}
         cols = meta.get('columns', [])
         available = {row[1] for row in db.execute('PRAGMA table_info(reviewed_detections)')}
@@ -291,25 +293,30 @@ def resolve_raw_source(raw_path, annotation_path=None, *, project=None, expected
 
 
 @contextlib.contextmanager
-def annotation_writer(path, *, source=None):
-    """Stage new projects before publishing; existing projects use SQLite transactions."""
+def annotation_writer(path, *, source=None, replace_existing=False):
+    """Stage new/explicit replacement projects; ordinary saves use transactions."""
     target = Path(path).resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     replace_shell = target.exists() and empty_result_shell(target)
-    if target.exists() and not replace_shell:
+    if target.exists() and not replace_shell and not replace_existing:
         with ResultStore(target, source=source, finalize=True) as store:
             yield store
         return
-    previous = target.stat() if replace_shell else None
+    previous = target.stat() if target.exists() else None
+    wal = Path(str(target)+'-wal')
+    previous_wal = (wal.stat().st_mtime_ns,wal.stat().st_size) if wal.exists() else None
     descriptor, name = tempfile.mkstemp(prefix='.ar-save-', suffix='.sqlite', dir=target.parent)
     os.close(descriptor)
     temporary = Path(name)
     try:
         with ResultStore(temporary, source=source, finalize=True) as store:
             yield store
-        if replace_shell:
+        if previous is not None:
             now = target.stat()
-            if (now.st_ino, now.st_mtime_ns, now.st_size) != (previous.st_ino, previous.st_mtime_ns, previous.st_size) or not empty_result_shell(target):
+            current_wal = (wal.stat().st_mtime_ns,wal.stat().st_size) if wal.exists() else None
+            if ((now.st_ino, now.st_mtime_ns, now.st_size) != (previous.st_ino, previous.st_mtime_ns, previous.st_size)
+                    or current_wal != previous_wal
+                    or (replace_shell and not empty_result_shell(target))):
                 raise SaveRevisionConflict('The destination changed during saving. Choose a new filename.')
         else:
             # Publish without an empty destination or any destination deletion.

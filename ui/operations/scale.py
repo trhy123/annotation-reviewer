@@ -1,4 +1,5 @@
 from __future__ import annotations
+from PySide6.QtCore import QTimer, Qt
 from ui.help_text import help_message, set_help
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QDoubleValidator
@@ -775,6 +776,7 @@ class OperationsScaleMixin:
         lengths = self.scale_length_map(line)
         self.close_scale_segment_editor()
         editor = QFrame(self.canvas)
+        editor.setProperty('playbackInputPopup',True)
         editor.setFrameShape(QFrame.Shape.StyledPanel)
         editor.setStyleSheet("QFrame { background: rgba(245,245,245,235); border: 1px solid #777; } QLineEdit { background: white; color: black; } QPushButton { min-width: 24px; }")
         layout = QHBoxLayout(editor)
@@ -818,6 +820,7 @@ class OperationsScaleMixin:
         line_edit.returnPressed.connect(self.commit_scale_segment_editor)
         editor.show()
         line_edit.setFocus()
+        QTimer.singleShot(0,line_edit,lambda:line_edit.setFocus(Qt.FocusReason.OtherFocusReason))
         if line_edit.text():
             line_edit.selectAll()
 
@@ -914,6 +917,7 @@ class OperationsScaleMixin:
         else:
             self.scale_angle_branch = 0
         editor = QFrame(self.canvas)
+        editor.setProperty('playbackInputPopup',True)
         editor.setFrameShape(QFrame.Shape.StyledPanel)
         editor.setStyleSheet("QFrame { background: rgba(245,245,245,238); border: 1px solid #777; } QLineEdit { background: white; color: black; } QPushButton { min-width: 24px; }")
         layout = QHBoxLayout(editor)
@@ -963,6 +967,7 @@ class OperationsScaleMixin:
         editor.move(x, y)
         editor.show()
         angle_edit.setFocus()
+        QTimer.singleShot(0,angle_edit,lambda:angle_edit.setFocus(Qt.FocusReason.OtherFocusReason))
         if current_text:
             angle_edit.selectAll()
 

@@ -18,6 +18,8 @@ from pathlib import Path
 # Direct package-script and frozen entry; dependencies live at the application root.
 if not __package__ and not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app.paths import application_data_root, macos_bundle
+from app.constants import PERFORMANCE_DEFAULTS
 from typing import Any
 
 import pandas as pd
@@ -31,8 +33,10 @@ except Exception:  # pragma: no cover - optional runtime dependency
 
 
 def application_directory() -> Path:
+    if macos_bundle() is not None:
+        return application_data_root()
     if bool(getattr(sys, "frozen", False)) or "__compiled__" in globals():
-        executable = Path(sys.argv[0]).resolve()
+        executable = Path(sys.executable).resolve()
         if (
             sys.platform == "darwin"
             and executable.parent.name == "MacOS"
@@ -73,7 +77,7 @@ def default_model_path() -> Path:
             return path if path.is_absolute() else (SETTINGS_INI_PATH.parent / path).resolve()
     except Exception:
         pass
-    return SUITE_ROOT_DIR / "models" / "yolo26s_20260616.pt"
+    return SUITE_ROOT_DIR / "models" / "model.pt"
 
 
 def emit(event: str, **payload: Any) -> None:
@@ -536,9 +540,9 @@ def main() -> int:
     parser.add_argument("--half", action="store_true")
     parser.add_argument("--control-file", default="")
     parser.add_argument("--progress-interval", type=float, default=0.25)
-    parser.add_argument("--yolo-batch-size", type=int, default=1)
+    parser.add_argument("--yolo-batch-size", type=int, default=PERFORMANCE_DEFAULTS["detection/yolo_batch_size"])
     parser.add_argument("--batch-wait", type=float, default=0.35)
-    parser.add_argument("--predict-workers", type=int, default=1)
+    parser.add_argument("--predict-workers", type=int, default=PERFORMANCE_DEFAULTS["detection/predict_workers"])
     parser.add_argument("--pipeline", default="track_batch", choices=["track_batch", "predict_integrator", "process_integrator"])
     parser.add_argument("--partial-interval", type=float, default=2.0)
     parser.add_argument("--decode-backend", default="opencv", choices=["opencv", "ffmpeg"])
@@ -550,7 +554,7 @@ def main() -> int:
         choices=["none", "auto", "cuda", "d3d11va", "dxva2", "qsv", "videotoolbox", "vaapi"],
     )
     parser.add_argument("--ffmpeg-video-codec", default="auto")
-    parser.add_argument("--ffmpeg-threads", type=int, default=0)
+    parser.add_argument("--ffmpeg-threads", type=int, default=PERFORMANCE_DEFAULTS["detection/ffmpeg_threads"])
     parser.add_argument("--motion-max-dim", type=int, default=480)
     parser.add_argument("--reid", default="0")
     parser.add_argument("--emit-progress-rows", action="store_true")

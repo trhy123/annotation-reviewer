@@ -1,7 +1,8 @@
 from __future__ import annotations
 from ui.help_text import help_message, set_help
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
+from PySide6.QtGui import QIntValidator
+from PySide6.QtWidgets import QApplication, QCheckBox
 from PySide6.QtWidgets import QFrame
 from PySide6.QtWidgets import QGridLayout
 from PySide6.QtWidgets import QHBoxLayout
@@ -11,7 +12,65 @@ from PySide6.QtWidgets import QScrollArea
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QStackedWidget
 from PySide6.QtWidgets import QWidget
-from ui.widgets import OptionalFrameEdit, QComboBox, SimpleFloatEdit, SimpleIntEdit
+from ui.widgets import OptionalFrameEdit, QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit
+
+
+class TrajectoryWindowButton(QPushButton):
+    radiusChanged = Signal(int)
+
+    def __init__(self):
+        super().__init__('<500>')
+        self.radius=500
+        self.setCheckable(True)
+        self.click_timer=QTimer(self)
+        self.click_timer.setSingleShot(True)
+        self.click_timer.timeout.connect(self.click)
+        self.editor=QLineEdit(self)
+        self.editor.setValidator(QIntValidator(1,2147483647,self.editor))
+        self.editor.hide()
+        self.editor.installEventFilter(self)
+        self.editor.editingFinished.connect(self.finish_radius)
+
+    def mouseReleaseEvent(self,event):
+        if event.button()==Qt.MouseButton.LeftButton:
+            self.setDown(False)
+            if not self.editor.isVisible() and self.rect().contains(event.position().toPoint()):
+                self.click_timer.start(QApplication.doubleClickInterval())
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self,event):
+        if event.button()==Qt.MouseButton.LeftButton:
+            self.click_timer.stop()
+            self.setDown(False)
+            self.editor.setGeometry(self.rect())
+            self.editor.setText(str(self.radius))
+            self.editor.show();self.editor.setFocus();self.editor.selectAll()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def finish_radius(self):
+        if not self.editor.isVisible():
+            return
+        text=self.editor.text()
+        self.editor.hide()
+        if text.isdecimal() and 0<int(text)<=2147483647 and int(text)!=self.radius:
+            self.radius=int(text)
+            self.setText(f'<{self.radius}>')
+            self.setFixedWidth(self.fontMetrics().horizontalAdvance(self.text())+24)
+            self.radiusChanged.emit(self.radius)
+
+    def eventFilter(self,watched,event):
+        if watched is self.editor and event.type()==QEvent.Type.KeyPress:
+            if event.key()==Qt.Key.Key_Escape:
+                self.editor.hide()
+                return True
+            if event.key() in (Qt.Key.Key_Return,Qt.Key.Key_Enter):
+                self.finish_radius()
+                return True
+        return super().eventFilter(watched,event)
 
 
 class OperationsTrajectoryMixin:
@@ -33,7 +92,7 @@ class OperationsTrajectoryMixin:
             edit.setMinimumWidth(0)
         panel.curve_start.clear()
         panel.curve_end.clear()
-        panel.whole_curve = QPushButton("Whole")
+        panel.whole_curve = TrajectoryWindowButton()
         panel.whole_curve.setCheckable(True)
         set_help(panel.whole_curve, help_message('operations.trajectory.whole_curve'))
         panel.pick_segment = QPushButton("Set")
@@ -52,6 +111,11 @@ class OperationsTrajectoryMixin:
         panel.kind = QComboBox()
         panel.kind.addItems(["Corner", "Smooth"])
         panel.lock = QCheckBox("Lock")
+        panel.soft_move = QCheckBox('Soft')
+        panel.soft_radius = SimpleIntEdit()
+        panel.soft_radius.setRange(1,1000000);panel.soft_radius.setValue(25)
+        panel.soft_radius.setPreferredWidth(40);panel.soft_radius.setAutoMinimumWidth(False)
+        set_help(panel.soft_move,help_message('operations.trajectory.soft_move'))
         panel.mapping = QComboBox()
         panel.mapping.addItems(["Keep timing", "Project ordered"])
         set_help(panel.mapping, help_message('operations.trajectory.mapping'))
@@ -63,12 +127,16 @@ class OperationsTrajectoryMixin:
         panel.options = QStackedWidget()
         edit_options = QWidget()
         eg = QGridLayout(edit_options)
-        for widget,col,span in ((panel.curve_mode,0,2),(panel.anchors,2,2),(panel.kind,4,2),(panel.lock,6,2)):
-            eg.addWidget(widget,0,col,1,span)
+        eg.addWidget(panel.curve_mode,0,0,1,2)
+        eg.addWidget(panel.anchors,0,2,1,2)
+        eg.addWidget(panel.kind,0,4,1,2)
+        eg.addWidget(panel.lock,0,6)
+        eg.addWidget(panel.soft_move,0,7,1,2,alignment=Qt.AlignRight)
+        eg.addWidget(panel.soft_radius,0,9)
         eg.addWidget(panel.mapping,1,0,1,2)
         eg.addWidget(panel.fill_gaps,1,2,1,2)
-        eg.addWidget(panel.add_anchor,1,4,1,2)
-        eg.addWidget(panel.remove_anchor,1,6,1,2)
+        eg.addWidget(panel.add_anchor,1,4,1,3)
+        eg.addWidget(panel.remove_anchor,1,7,1,3)
         smooth_options=QWidget()
         sg=QGridLayout(smooth_options)
         panel.algorithm=QComboBox()
@@ -89,10 +157,18 @@ class OperationsTrajectoryMixin:
         set_help(panel.max_deviation, help_message('operations.trajectory.max_deviation'))
         panel.stabilized=QCheckBox("Stabilized")
         set_help(panel.stabilized, help_message('operations.trajectory.stabilized'))
-        for widget,col,span in ((panel.algorithm,0,2),(QLabel("Window:"),2,1),(panel.smooth_window,3,1),(QLabel("Order:"),4,1),(panel.smooth_order,5,1),(panel.corners,6,2)):
-            sg.addWidget(widget,0,col,1,span)
-        for widget,col in ((QLabel("Strength:"),0),(panel.strength,1),(QLabel("Tolerance:"),2),(panel.tolerance,3),(QLabel("Max px:"),4),(panel.max_deviation,5)):
-            sg.addWidget(widget,1,col)
+        sg.addWidget(panel.algorithm,0,0,1,2)
+        sg.addWidget(QLabel('Window:'),0,2)
+        sg.addWidget(panel.smooth_window,0,3)
+        sg.addWidget(QLabel('Order:'),0,4)
+        sg.addWidget(panel.smooth_order,0,5)
+        sg.addWidget(panel.corners,0,6,1,2)
+        sg.addWidget(QLabel('Strength:'),1,0)
+        sg.addWidget(panel.strength,1,1)
+        sg.addWidget(QLabel('Tolerance:'),1,2)
+        sg.addWidget(panel.tolerance,1,3)
+        sg.addWidget(QLabel('Max px:'),1,4)
+        sg.addWidget(panel.max_deviation,1,5)
         sg.addWidget(panel.stabilized,1,6,1,2)
         transform_options=QWidget()
         xg=QGridLayout(transform_options)
@@ -102,10 +178,18 @@ class OperationsTrajectoryMixin:
         panel.transform_scale.setRange(.01,100000);panel.transform_scale.setValue(100)
         for field in (panel.translate_x,panel.translate_y,panel.center_x,panel.center_y,panel.transform_scale,panel.transform_rotation):
             field.setPreferredWidth(36);field.setAutoMinimumWidth(False);field.setMinimumWidth(0)
-        for label,field,col in (('X offset:',panel.translate_x,0),('Y offset:',panel.translate_y,2),('Scale %:',panel.transform_scale,4),('Rotate °:',panel.transform_rotation,6)):
-            xg.addWidget(QLabel(label),0,col,alignment=Qt.AlignRight);xg.addWidget(field,0,col+1)
-        for label,field,col in (('Center X:',panel.center_x,0),('Center Y:',panel.center_y,2)):
-            xg.addWidget(QLabel(label),1,col,alignment=Qt.AlignRight);xg.addWidget(field,1,col+1)
+        xg.addWidget(QLabel('X offset:'),0,0,alignment=Qt.AlignRight)
+        xg.addWidget(panel.translate_x,0,1)
+        xg.addWidget(QLabel('Y offset:'),0,2,alignment=Qt.AlignRight)
+        xg.addWidget(panel.translate_y,0,3)
+        xg.addWidget(QLabel('Scale %:'),0,4,alignment=Qt.AlignRight)
+        xg.addWidget(panel.transform_scale,0,5)
+        xg.addWidget(QLabel('Rotate °:'),0,6,alignment=Qt.AlignRight)
+        xg.addWidget(panel.transform_rotation,0,7)
+        xg.addWidget(QLabel('Center X:'),1,0,alignment=Qt.AlignRight)
+        xg.addWidget(panel.center_x,1,1)
+        xg.addWidget(QLabel('Center Y:'),1,2,alignment=Qt.AlignRight)
+        xg.addWidget(panel.center_y,1,3)
         panel.pick_center=QPushButton('Pick center');panel.pick_center.setCheckable(True)
         panel.reset_transform=QPushButton('Reset')
         set_help(panel.pick_center, help_message('operations.trajectory.pick_center'))
@@ -148,7 +232,7 @@ class OperationsTrajectoryMixin:
         for group in (eg,dg,sg,rg,xg):
             group.setContentsMargins(0,0,0,0);group.setSpacing(2)
             group.setAlignment(Qt.AlignmentFlag.AlignTop)
-            for col in range(8): group.setColumnStretch(col,1)
+            for col in range(10 if group is eg else 8): group.setColumnStretch(col,1)
         panel.options.addWidget(edit_options);panel.options.addWidget(draw_options);panel.options.addWidget(smooth_options);panel.options.addWidget(redistribute_options);panel.options.addWidget(transform_options)
         area=QScrollArea()
         area.setFrameShape(QFrame.Shape.NoFrame)
@@ -171,7 +255,15 @@ class OperationsTrajectoryMixin:
                 width = widget.fontMetrics().horizontalAdvance(widget.text()) + 24
                 widget.setMinimumWidth(width)
                 widget.setMaximumWidth(width)
-            row.addWidget(widget, 0 if compact or action else (2 if widget is panel.tool else 1))
+        row.addWidget(panel.pick_segment,0)
+        row.addWidget(panel.curve_from_current,0)
+        row.addWidget(panel.curve_start,1)
+        row.addWidget(panel.curve_to_current,0)
+        row.addWidget(panel.curve_end,1)
+        row.addWidget(panel.whole_curve,0)
+        row.addWidget(panel.tool,2)
+        row.addWidget(panel.apply_curve,0)
+        row.addWidget(panel.edit_curve,0)
         grid.addLayout(row, 0, 0, 1, 8)
         grid.addWidget(area, 1, 0, 1, 8)
         panel.tool.currentIndexChanged.connect(panel.options.setCurrentIndex)
@@ -227,7 +319,7 @@ class OperationsTrajectoryMixin:
         ctrl = self.tracking_controller
         if ctrl.curve_preview is not None and self.trajectory_target_id() != ctrl.buffer.track_id:
             ctrl.discard_curve()
-        self.update_tracking_controls()
+        self.update_trajectory_controls()
 
     def trajectory_endpoint(self, field):
         if not self.trajectory_panel.pick_segment.isChecked():
@@ -239,7 +331,10 @@ class OperationsTrajectoryMixin:
 
     def trajectory_range(self):
         panel = self.trajectory_panel
-        if panel.whole_curve.isChecked() or self.all_frames_check.isChecked():
+        if panel.whole_curve.isChecked():
+            return (max(1,self.current_frame-panel.whole_curve.radius),
+                    min(self.session.total_frames,self.current_frame+panel.whole_curve.radius))
+        if self.all_frames_check.isChecked():
             ctrl = self.tracking_controller
             target = self.trajectory_target_id()
             if target is None:
@@ -250,6 +345,26 @@ class OperationsTrajectoryMixin:
         if not panel.curve_start.text().strip() or not panel.curve_end.text().strip():
             return None
         return tuple(sorted((panel.curve_start.value(), panel.curve_end.value())))
+
+    def update_trajectory_window(self):
+        if not hasattr(self,'trajectory_panel') or not self.trajectory_panel.whole_curve.isChecked():
+            return
+        ctrl=self.tracking_controller
+        preview=ctrl.curve_preview
+        bounds=self.trajectory_range()
+        if preview is None:
+            self.update_tracking_timeline()
+            return
+        if preview.scope==bounds:
+            return
+        self._trajectory_smooth_timer.stop()
+        ctrl.curve_worker.cancel();ctrl.curve_busy=False
+        self.tracking_input.cancel_drag()
+        self.tracking_input.draw_stroke=None
+        preview.set_scope(*bounds)
+        self.tracking_input.set_preview_hover(None)
+        self.update_tracking_controls()
+        self.canvas.update()
 
     def trajectory_tool_changed(self, _index):
         self._trajectory_smooth_timer.stop()
@@ -283,6 +398,9 @@ class OperationsTrajectoryMixin:
 
     def trajectory_scope_changed(self,_value=None):
         ctrl=self.tracking_controller
+        if self.trajectory_panel.whole_curve.isChecked() and self.sender() is not self.trajectory_panel.whole_curve:
+            self.update_tracking_controls()
+            return
         if ctrl.curve_preview is not None:
             ctrl.discard_curve()
         self.update_tracking_controls()
@@ -297,6 +415,8 @@ class OperationsTrajectoryMixin:
         ctrl=self.tracking_controller
         preview=ctrl.curve_preview
         if preview is None:
+            return
+        if name in ('kind','locked') and preview.selected not in preview.edit_anchors:
             return
         ctrl.curve_worker.cancel();ctrl.curve_busy=False
         if name=='kind': preview.set_anchor_kind(value)

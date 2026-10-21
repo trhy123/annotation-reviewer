@@ -4,7 +4,45 @@ from enum import auto
 from pathlib import Path
 import ctypes
 import ctypes.util
+import locale
 import math
+import shutil
+import sys
+from app.paths import bundled_candidate
+
+
+def resolve_libmpv_library(path_text: str = "", mpv_path: str = "") -> str | None:
+    """Explicit user path, portable runtime, then system loader search."""
+    if sys.platform == "win32":
+        names = ("mpv-2.dll", "libmpv-2.dll", "mpv.dll", "libmpv.dll")
+        runtime_dir = "runtime/bin"
+    elif sys.platform == "darwin":
+        names = ("libmpv.2.dylib", "libmpv.dylib", "mpv.dylib")
+        runtime_dir = "runtime/lib"
+    else:
+        names = ("libmpv.so.2", "libmpv.so", "mpv.so")
+        runtime_dir = "runtime/lib"
+    candidates = []
+    if path_text:
+        configured = bundled_candidate(path_text)
+        if configured.is_dir():
+            candidates.extend(configured / name for name in names)
+        else:
+            candidates.append(configured)
+    if mpv_path:
+        executable = bundled_candidate(mpv_path)
+        found = shutil.which(mpv_path) if not executable.exists() and Path(mpv_path).name == mpv_path else None
+        root = executable if executable.is_dir() else Path(found or executable).parent
+        candidates.extend(root / name for name in names)
+    candidates.extend(bundled_candidate(runtime_dir + "/" + name) for name in names)
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate.resolve())
+    for name in ("mpv", "libmpv", "mpv-2", "libmpv-2"):
+        found = ctypes.util.find_library(name)
+        if found:
+            return found
+    return None
 
 
 MPV_FORMAT_FLAG = 3
@@ -82,6 +120,10 @@ class LibMpvOpenGLRenderer:
         self._update_callback = None
         self._render_update_cb = None
         self._setup_api()
+        # libmpv requires LC_NUMERIC=C on every platform for its whole lifetime.
+        # Qt may change it. Do not change LC_ALL or restore a non-C numeric locale.
+        if locale.setlocale(locale.LC_NUMERIC) != "C":
+            locale.setlocale(locale.LC_NUMERIC, "C")
         self.handle = ctypes.c_void_p(self.lib.mpv_create())
         if not self.handle:
             raise LibMpvError("mpv_create failed")

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 from app.config import PROJECT_DIR, SETTINGS_INI_PATH, expand_portable_path
+from app.paths import bundled_candidate
 
 
 def open_video_capture(path: Path | str) -> cv2.VideoCapture:
@@ -43,12 +44,10 @@ def open_video_capture(path: Path | str) -> cv2.VideoCapture:
 def resolve_ffmpeg_executable(path_text: str) -> str | None:
     text = str(path_text or "").strip() or "ffmpeg"
     raw_path = Path(expand_portable_path(text)).expanduser()
-    configured_path = raw_path if raw_path.is_absolute() else PROJECT_DIR / raw_path
+    configured_path = bundled_candidate(raw_path)
     if configured_path.exists():
         return str(configured_path)
-    if raw_path.exists():
-        return str(raw_path)
-    found = shutil.which(text)
+    found = shutil.which(text) if raw_path.name == text else None
     if found:
         return found
     if os.name == "nt":
@@ -62,15 +61,15 @@ def resolve_ffprobe_executable(ffprobe_path_text: str = "", ffmpeg_path_text: st
     probe_text = str(ffprobe_path_text or "").strip()
     if probe_text:
         raw_probe_path = Path(expand_portable_path(probe_text)).expanduser()
-        probe_path = raw_probe_path if raw_probe_path.is_absolute() else PROJECT_DIR / raw_probe_path
+        probe_path = bundled_candidate(raw_probe_path)
         if probe_path.exists():
             return str(probe_path)
-        found = shutil.which(probe_text)
+        found = shutil.which(probe_text) if raw_probe_path.name == probe_text else None
         if found:
             return found
     ffmpeg_text = str(ffmpeg_path_text or "").strip() or "ffmpeg"
     raw_ffmpeg_path = Path(expand_portable_path(ffmpeg_text)).expanduser()
-    ffmpeg_path = raw_ffmpeg_path if raw_ffmpeg_path.is_absolute() else PROJECT_DIR / raw_ffmpeg_path
+    ffmpeg_path = bundled_candidate(raw_ffmpeg_path)
     if ffmpeg_path.exists():
         candidate = ffmpeg_path.with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
         if candidate.exists():

@@ -19,6 +19,19 @@ INFO_EVENTS_COLUMN = "info_events"
 SCALE_CALIBRATION_COLUMN = "scale_calibration"
 
 
+# Shared code fallbacks. Platform INI templates and existing user settings win.
+PERFORMANCE_DEFAULTS = {
+    "decoder/threads": 4,
+    "detection/ffmpeg_threads": 4,
+    "detection/predict_workers": 2,
+    "detection/yolo_batch_size": 8,
+    "playback/decode_queue_frames": 48,
+    "playback/decode_buffer_frames": 64,
+    "display/idle_layer_cache_mb": 128,
+    "display/overlay_packet_cache_mib": 128,
+}
+
+
 REVIEWER_METADATA_KEYS = (
     "analysis_start_frame",
     "analysis_end_frame",
@@ -28,28 +41,8 @@ REVIEWER_METADATA_KEYS = (
     "scale_px_per_cm",
     "victim_id_at_capture",
     "captor_id_at_capture",
-    "left_censored",
-    "verified_capture_pair",
-    "verified_exposed_bees",
-    "verified_other_hornets",
     "review_notes",
 )
-
-
-INFO_EVENT_TYPES = (
-    "conspecific_interference",
-    "noncaptor_engagement",
-    "bee_slip",
-    "loss_or_blur",
-)
-
-
-INFO_EVENT_COLORS = {
-    "conspecific_interference": (255, 150, 40),
-    "noncaptor_engagement": (120, 200, 255),
-    "bee_slip": (40, 200, 90),
-    "loss_or_blur": (235, 55, 55),
-}
 
 
 def application_title() -> str:

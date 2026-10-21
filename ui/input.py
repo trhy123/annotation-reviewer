@@ -1,8 +1,9 @@
 from __future__ import annotations
 from ui.browse_history import browse_selection
-from PySide6.QtCore import QEvent
+from PySide6.QtCore import QEvent, QObject
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QAbstractItemView, QLineEdit as QtLineEdit, QTextEdit, QPlainTextEdit
 from PySide6.QtWidgets import QAbstractScrollArea
 from PySide6.QtWidgets import QAbstractSpinBox
 from PySide6.QtWidgets import QApplication
@@ -22,7 +23,96 @@ from ui.tables import configure_table_headers
 from ui.widgets import QComboBox, QLineEdit
 
 
+def text_editor(widget):
+    return isinstance(widget,(QtLineEdit,QAbstractSpinBox,QTextEdit,QPlainTextEdit))
+
+
+def playback_input_popup(widget):
+    while widget is not None:
+        if widget.property('playbackInputPopup'):
+            return True
+        widget=widget.parentWidget()
+    return False
+
+
+class PlaybackFocusFilter(QObject):
+    """Keep main-window playback keys away from button focus; dialogs stay native."""
+    def __init__(self,window):
+        super().__init__(window)
+        self.window=window
+
+    def eventFilter(self,obj,event):
+        w=self.window
+        kind=event.type()
+        if kind not in (QEvent.Type.MouseButtonPress,QEvent.Type.KeyPress):
+            return False
+        if not isinstance(obj,QWidget) or obj.window() not in (w,w.canvas):
+            return False
+        if playback_input_popup(obj):
+            return False
+        if kind==QEvent.Type.MouseButtonPress:
+            current=obj
+            while current is not None:
+                if text_editor(current) or isinstance(current,QAbstractItemView):
+                    return False
+                current=current.parentWidget()
+            w.focus_playback()
+        if kind==QEvent.Type.KeyPress and not text_editor(QApplication.focusWidget()):
+            if getattr(w,'_active_document_load',None) is None and w.playback_shortcut(event):
+                return True
+        return False
+
+
 class InputMixin:
+    def focus_playback(self):
+        if QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None:
+            for popup_name,edit_name in (('scale_segment_editor','scale_segment_length_edit'),('scale_angle_editor','scale_angle_edit')):
+                popup=getattr(self,popup_name,None)
+                if popup is not None and popup.isVisible():
+                    getattr(self,edit_name).setFocus(Qt.FocusReason.OtherFocusReason)
+                    return
+            focus=QApplication.focusWidget()
+            if focus is None or focus.window() in (self,self.canvas):
+                host=getattr(self,'native_video_host',None)
+                target=host if getattr(self,'canvas_is_native_overlay',False) and host is not None else self.canvas
+                target.setFocus(Qt.FocusReason.MouseFocusReason)
+
+    def playback_shortcut(self,event):
+        if playback_input_popup(QApplication.focusWidget()):
+            return False
+        key,mods=event.key(),event.modifiers()
+        ctrl=self.tracking_controller
+        tracking_page=self.command_mode_tabs.currentWidget() is ctrl.panel
+        if mods==Qt.KeyboardModifier.NoModifier and key==Qt.Key.Key_Space:
+            if not event.isAutoRepeat():
+                if ctrl.buffer is not None and ctrl.buffer.mode=='Auto' and ctrl.engine is not None:
+                    ctrl.start_auto(from_keyboard=True)
+                else:
+                    self.toggle_play()
+            return True
+        if (not mods and key in (Qt.Key.Key_Return,Qt.Key.Key_Enter)
+                and tracking_page and ctrl.curve_preview is None):
+            if not event.isAutoRepeat():
+                ctrl.start_auto(from_keyboard=True)
+            return True
+        if not mods and key in (Qt.Key.Key_X,Qt.Key.Key_C,Qt.Key.Key_Z):
+            if key==Qt.Key.Key_Z:
+                if not event.isAutoRepeat():
+                    self.toggle_playback_speed()
+            else:
+                self.step_playback_speed(1 if key==Qt.Key.Key_C else -1)
+            return True
+        if key==Qt.Key.Key_C and mods==Qt.KeyboardModifier.AltModifier:
+            if not event.isAutoRepeat() and (self.active_track_id is not None or self.id_edit.text().strip()):
+                choices=[self.class_combo.itemText(i) for i in range(self.class_combo.count())
+                         if self.class_combo.itemText(i).strip().lower()!='multiple']
+                if choices:
+                    current=self.class_combo.currentText()
+                    self.class_combo.setCurrentText(choices[(choices.index(current)+1)%len(choices)] if current in choices else choices[0])
+                    self.command_class()
+            return True
+        return False
+
     def create_native_video_host(self) -> QWidget:
         host = QWidget()
         host.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
@@ -207,7 +297,7 @@ class InputMixin:
     def handle_native_video_event(self, event) -> bool:
         etype = event.type()
         if etype == QEvent.Type.Wheel:
-            delta = event.angleDelta().y()
+            delta = (event.angleDelta().y() or event.angleDelta().x())
             if delta == 0:
                 return True
             if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -217,7 +307,7 @@ class InputMixin:
                 self.canvas.zoom = math.pow(2.0, float(self.native_video_zoom_value))
                 self.canvas.update()
             else:
-                step = 5 if event.modifiers() & Qt.KeyboardModifier.AltModifier else 1
+                step = 10 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
                 self.step_frame(step if delta < 0 else -step)
             return True
         if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.MiddleButton:
@@ -374,7 +464,7 @@ class InputMixin:
 
     def apply_current_pending_operation(self) -> None:
         if self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked():
-            self.submit_change_edit("right")
+            self.submit_change_edit("enter")
             return
         if self.selected_camera_anchor_index is not None:
             self.add_camera_motion_keyframe()
@@ -388,7 +478,7 @@ class InputMixin:
             return
         if self.edit_tabs.currentWidget() is not None and self.edit_tabs.tabText(self.edit_tabs.currentIndex()) == "Box":
             if hasattr(self, "apply_change_btn") and self.apply_change_btn.isChecked():
-                self.submit_change_edit("right")
+                self.submit_change_edit("enter")
 
     def handle_canvas_confirm_requested(self) -> None:
         """Handle canvas right-click without conflating it with Enter."""
@@ -460,6 +550,11 @@ class InputMixin:
         self.show_frame(self.current_frame, update_panels=True)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
+        if getattr(self,'_active_document_load',None) is not None:
+            event.ignore()
+            return
+        if not text_editor(QApplication.focusWidget()) and self.playback_shortcut(event):
+            return
         key = event.key()
         mods = event.modifiers()
         if key == Qt.Key.Key_Escape and self.cancel_ids_selection():
@@ -544,23 +639,22 @@ class InputMixin:
         if key == Qt.Key.Key_A and mods & Qt.KeyboardModifier.ControlModifier:
             self.select_all_current_frame()
             return
-        if key == Qt.Key.Key_Space:
-            if ctrl.buffer is not None and self.command_mode_tabs.currentWidget() is ctrl.panel:
-                ctrl.start_auto(from_keyboard=True)
-            else:
-                self.toggle_play()
+        if key in (Qt.Key.Key_Left,Qt.Key.Key_Right) and mods & Qt.KeyboardModifier.AltModifier and not mods & Qt.KeyboardModifier.ShiftModifier:
+            self.browse_history.browse(-1 if key==Qt.Key.Key_Left else 1,selection=bool(mods & Qt.KeyboardModifier.ControlModifier))
             return
         if key == Qt.Key.Key_Left or (key == Qt.Key.Key_D and not mods & Qt.KeyboardModifier.ControlModifier):
             if mods & Qt.KeyboardModifier.ControlModifier:
                 self.move_selection("left")
             else:
-                self.step_frame(-1 if not (mods & Qt.KeyboardModifier.ShiftModifier) else -int(round(self.session.fps)))
+                amount = 5 if mods & Qt.KeyboardModifier.ShiftModifier else 0
+                self.step_frame(-max(1,int(round(self.session.fps*amount))) if amount else -1)
             return
         if key == Qt.Key.Key_Right or (key == Qt.Key.Key_F and not mods & Qt.KeyboardModifier.ControlModifier):
             if mods & Qt.KeyboardModifier.ControlModifier:
                 self.move_selection("right")
             else:
-                self.step_frame(1 if not (mods & Qt.KeyboardModifier.ShiftModifier) else int(round(self.session.fps)))
+                amount = 5 if mods & Qt.KeyboardModifier.ShiftModifier else 0
+                self.step_frame(max(1,int(round(self.session.fps*amount))) if amount else 1)
             return
         if key == Qt.Key.Key_Up and mods & Qt.KeyboardModifier.ControlModifier:
             self.move_selection("up")
@@ -570,15 +664,6 @@ class InputMixin:
             return
         if key == Qt.Key.Key_Delete and (self.active_track_id is not None or self.id_edit.text().strip()):
             self.command_delete()
-            return
-        if key == Qt.Key.Key_C and not mods and (self.active_track_id is not None or self.id_edit.text().strip()):
-            choices = [self.class_combo.itemText(index) for index in range(self.class_combo.count())
-                       if self.class_combo.itemText(index).strip().lower() != 'multiple']
-            if not choices:
-                return
-            current = self.class_combo.currentText()
-            self.class_combo.setCurrentText(choices[(choices.index(current)+1) % len(choices)] if current in choices else choices[0])
-            self.command_class()
             return
         if key == Qt.Key.Key_M and self.active_track_id is not None and self.id_edit_page_active():
             if not self.merge_target_edit.text().strip():

@@ -2719,13 +2719,13 @@ class ZoomVideoCanvas(QOpenGLWidget):
         super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
-        if not event.angleDelta().y():
+        if not (event.angleDelta().y() or event.angleDelta().x()):
             event.accept()
             return
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            factor = 1.18 if event.angleDelta().y() > 0 else 1 / 1.18
+            factor = 1.18 if (event.angleDelta().y() or event.angleDelta().x()) > 0 else 1 / 1.18
             self.zoom_at(factor, event.position().toPoint())
         else:
-            step = 5 if event.modifiers() & Qt.KeyboardModifier.AltModifier else 1
-            self.wheelFrame.emit(-step if event.angleDelta().y() > 0 else step)
+            step = 10 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
+            self.wheelFrame.emit(-step if (event.angleDelta().y() or event.angleDelta().x()) > 0 else step)
         event.accept()

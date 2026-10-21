@@ -16,6 +16,7 @@ class VideoAreaMixin:
         self.canvas.mouseVideoRightClicked.connect(self.handle_canvas_right_click)
         self.canvas.confirmRequested.connect(self.handle_canvas_confirm_requested)
         self.canvas.wheelFrame.connect(self.step_frame)
+        self.canvas.frameSwapped.connect(self.note_video_presented)
         self.canvas.boxDrawn.connect(self.handle_drawn_box)
         self.canvas.boxAdjusted.connect(self.handle_adjusted_box)
         self.canvas.cameraAnchorSelected.connect(self.select_camera_anchor)

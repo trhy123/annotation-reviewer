@@ -638,6 +638,19 @@ class OperationsInterpolateMixin:
         from ui.preview_editing import editor
         if (preview := editor(self)) is not None:
             return preview.native_command('command_interpolate')
+        fields = self.anchor_field_edits
+        identities = {safe_int(values['id'].text().strip(),values['id'].text().strip())
+                      for values in fields.values() if values['id'].text().strip()}
+        if len(identities) == 1 and any(safe_int(values['frame'].text(),None) is None for values in fields.values()):
+            track_id = safe_int(next(iter(identities)),None)
+            if track_id is not None:
+                anchors,gaps = self.session.interpolation_gap_plan(track_id,self.session.min_frame,self.session.max_frame)
+                if not gaps:
+                    self.statusBar().showMessage(f'ID {display_track_id(track_id)} has no bounded gaps to interpolate.',5000)
+                    return
+                self.confirm_and_apply(EditCommand('interpolate',dict(track_id=track_id,anchors=anchors,
+                    gap_ranges=gaps,override_existing=False),note=f'Fill all bounded gaps of ID {track_id}'))
+                return
         if not self.sync_interpolation_anchors_from_fields():
             return
         if self.anchor_a.get("manual_track_name") or self.anchor_b.get("manual_track_name"):

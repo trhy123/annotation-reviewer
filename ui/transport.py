@@ -31,6 +31,12 @@ class TransportMixin:
         self.slider.seekCommitted.connect(self.commit_timeline_seek)
         self.slider.frameHovered.connect(self.tracking_input.progress_hover)
         self.slider.hoverLeft.connect(self.tracking_input.progress_leave)
+        from ui.seek_thumbnail import SeekThumbnailController
+        self.seek_thumbnail=SeekThumbnailController(self)
+        self.slider.frameHovered.connect(self.seek_thumbnail.hover)
+        self.slider.hoverLeft.connect(self.seek_thumbnail.hide)
+        self.slider.seekRequested.connect(self.seek_thumbnail.hover)
+        self.slider.seekCommitted.connect(lambda _frame:self.seek_thumbnail.hide())
         layout.addWidget(self.slider)
 
         row = QHBoxLayout()

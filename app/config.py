@@ -14,7 +14,8 @@ import pandas as pd
 import re
 import shutil
 import sys
-from app.constants import SCALE_CALIBRATION_COLUMN
+from app.constants import SCALE_CALIBRATION_COLUMN, PERFORMANCE_DEFAULTS
+from app.paths import application_data_root, bundled_binary_root, bundled_candidate, bundled_resources_root, macos_bundle, macos_legacy_suite_root
 
 
 def boutlist_text_value(value: Any) -> str:
@@ -63,10 +64,7 @@ INTEGER_BOUTLIST_FIELDS = {
     "camera_motion",
 }
 
-BOOLEAN_BOUTLIST_FIELDS = {
-    'camera_motion', 'trk_reverse', 'left_censored', 'verified_capture_pair',
-    'verified_exposed_bees', 'verified_other_hornets',
-}
+BOOLEAN_BOUTLIST_FIELDS = {'camera_motion', 'trk_reverse'}
 
 
 BOUTLIST_PATH_FIELDS = {
@@ -246,8 +244,11 @@ def canonical_boutlist_value(field: Any, value: Any, boutlist_path: Path | None 
     return text
 
 
-def boutlist_values_equal(field: Any, left: Any, right: Any, boutlist_path: Path | None = None) -> bool:
+def boutlist_values_equal(field: Any, left: Any, right: Any, boutlist_path: Path | None = None, *, boolean_fields=()) -> bool:
     """Compare stored values, allowing float serialization noise, not frame/ID changes."""
+    if field in boolean_fields:
+        from core.type_catalog import review_bool
+        return review_bool(left) == review_bool(right)
     a = canonical_boutlist_value(field, left, boutlist_path)
     b = canonical_boutlist_value(field, right, boutlist_path)
     if field in {'bout_id', 'trial_id', 'phase', 'review_notes'}:
@@ -357,17 +358,8 @@ def update_boutlist_cells_preserve_text(path: Path, row_idx: int, updates: dict[
 
 
 def application_directory() -> Path:
-    if bool(getattr(sys, "frozen", False)) or "__compiled__" in globals():
-        executable = Path(sys.executable).resolve()
-        if (
-            sys.platform == "darwin"
-            and executable.parent.name == "MacOS"
-            and executable.parent.parent.name == "Contents"
-            and executable.parent.parent.parent.suffix == ".app"
-        ):
-            return executable.parent.parent.parent.parent
-        return executable.parent
-    return Path(__file__).resolve().parent.parent
+    """Writable root in a frozen macOS .app; existing portable root otherwise."""
+    return application_data_root()
 
 
 PROJECT_DIR = application_directory()
@@ -420,7 +412,7 @@ def resolve_config_path(value: Any, fallback: Path) -> Path:
     path = Path(text).expanduser()
     if path.is_absolute():
         return path
-    return (PROJECT_DIR / path).resolve()
+    return bundled_candidate(path).resolve()
 
 
 def config_path_value(path_text: Any) -> str:
@@ -434,15 +426,67 @@ def platform_settings_template_path() -> Path:
         name = "settings.macos.ini"
     else:
         name = "settings.linux.ini"
-    return PROJECT_DIR / name
+    candidate = bundled_resources_root() / name
+    return candidate if candidate.is_file() else PROJECT_DIR / name
+
+
+def _initialize_macos_user_files() -> None:
+    """Provision writable defaults; never rewrite a signed .app bundle."""
+    if macos_bundle() is None:
+        return
+    PROJECT_DIR.mkdir(parents=True, exist_ok=True)
+    presets = PROJECT_DIR / "presets_detection"
+    bundled_presets = bundled_resources_root() / "presets_detection"
+    if not presets.exists() and bundled_presets.is_dir():
+        shutil.copytree(bundled_presets, presets, ignore=shutil.ignore_patterns("postprocess_schema.json"))
+    if SETTINGS_INI_PATH.exists():
+        return
+    legacy_root = macos_legacy_suite_root()
+    old_ini = legacy_root / "settings.ini" if legacy_root else None
+    if old_ini is not None and old_ini.is_file():
+        shutil.copy2(old_ini, SETTINGS_INI_PATH)
+        migrated = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+        # Keep old user-selected paths pointing to their ORIGINAL portable root.
+        # Bundled helper paths remain symbolic so the .app can be relocated.
+        for key in (
+            "detection/model_path", "detection/output_dir",
+            "paths/default_boutlist", "paths/last_video_dir",
+            "paths/last_csv_dir", "paths/last_model_dir",
+            "paths/last_save_dir", "paths/last_export_dir",
+        ):
+            raw = str(migrated.value(key, "") or "").strip()
+            if not raw or Path(raw).is_absolute() or raw.startswith(("%", "~", "$")):
+                continue
+            old_target = legacy_root / raw
+            if old_target.exists():
+                migrated.setValue(key, str(old_target.resolve()))
+        # The old suite kept helpers beside the .app. Preserve genuine
+        # user overrides but remap suite-owned tools into the signed bundle.
+        for key, relative in (
+            ("decoder/ffmpeg_path", "runtime/bin/ffmpeg"),
+            ("decoder/ffprobe_path", "runtime/bin/ffprobe"),
+            ("export/ffmpeg_path", "runtime/bin/ffmpeg"),
+            ("playback/libmpv_path", "runtime/lib/libmpv.2.dylib"),
+            ("detection/worker_path", "DetectionWorker/DetectionWorker"),
+        ):
+            old_value = str(migrated.value(key, "") or "").strip()
+            if not old_value:
+                migrated.setValue(key, relative)
+                continue
+            path = Path(old_value)
+            if not path.is_absolute() or (legacy_root in path.parents):
+                migrated.setValue(key, relative)
+        migrated.sync()
 
 
 def ensure_settings_ini() -> None:
     # Source checkouts keep only platform templates. The compiled release already
     # contains its selected template under the active name ``settings.ini``.
+    _initialize_macos_user_files()
     if not SETTINGS_INI_PATH.exists():
         template = platform_settings_template_path()
         if template.is_file():
+            SETTINGS_INI_PATH.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(template, SETTINGS_INI_PATH)
     settings = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
     if 'classes' not in settings.childGroups():
@@ -456,10 +500,6 @@ def ensure_settings_ini() -> None:
         "paths/default_boutlist": DEFAULT_BOUTLIST_CONFIG,
         "paths/auto_open_video": "0",
         "review/verify_before_save": "1",
-        "review/ask_left_censored": "1",
-        "review/ask_verified_capture_pair": "1",
-        "review/ask_verified_exposed_bees": "1",
-        "review/ask_verified_other_hornets": "1",
         "paths/last_video_dir": ".",
         "paths/last_csv_dir": "detection_results",
         "paths/last_trk_dir": "detection_results",
@@ -472,36 +512,31 @@ def ensure_settings_ini() -> None:
         "detection/worker_path": "DetectionWorker/DetectionWorker.exe" if sys.platform == "win32" else "DetectionWorker/DetectionWorker",
         "detection/python_executable": "",
         "detection/device": "auto",
-        "detection/half": "1" if sys.platform == "win32" else "0",
+        "detection/half": "0",
         "detection/progress_interval": "0.25",
         "detection/partial_interval": "2.0",
         "detection/parallel_jobs": "1",
         "detection/auto_parallel_jobs": "0",
         "detection/output_same_video_folder": "0",
-        "detection/yolo_batch_size": "32",
         "detection/batch_wait_s": "0.10",
-        "detection/predict_workers": "1",
         "detection/pipeline": "track_batch",
         "detection/show_frame": "1",
         "detection/decode_backend": "ffmpeg",
         "detection/ffmpeg_hwaccel": "none",
         "detection/ffmpeg_video_codec": "auto",
-        "detection/ffmpeg_threads": str(max(1, min(16, os.cpu_count() or 4))),
         "detection/motion_max_dim": "480",
         "detection/reid": "0",
         "playback/default_speed": "1",
         "playback/loop": "1",
         "playback/display_timer_ms": "4",
         "playback/scrub_preview_ms": "33",
-        "playback/decode_queue_frames": "180",
-        "playback/decode_buffer_frames": "240",
         "playback/use_ffmpeg_backend": "1",
         "playback/sync_read_fallback": "0",
         "playback/realtime_catchup": "1",
         "playback/frame_policy": "speed",
         "playback/random_seek_catchup_frames": "6",
         "playback/max_frame_step": "1",
-        "playback/render_mode": "mpv_gl" if sys.platform == "win32" else "cpu_frames",
+        "playback/render_mode": "mpv_gl",
         "playback/mpv_path": "mpv.exe" if sys.platform == "win32" else "mpv",
         "playback/libmpv_path": "libmpv-2.dll" if sys.platform == "win32" else "",
         "playback/mpv_gl_step_wait_s": "0.55",
@@ -512,9 +547,8 @@ def ensure_settings_ini() -> None:
         "decoder/backend": "ffmpeg",
         "decoder/ffmpeg_path": "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg",
         "decoder/ffprobe_path": "ffprobe.exe" if sys.platform == "win32" else "ffprobe",
-        "decoder/hwaccel": "auto" if sys.platform == "win32" else "none",
+        "decoder/hwaccel": "none",
         "decoder/video_codec": "auto",
-        "decoder/threads": str(max(1, min(16, os.cpu_count() or 4))),
         "decoder/ffmpeg_seek": "fast",
         "display/show_ids": "1",
         "display/ids_while_playing": "1",
@@ -584,7 +618,7 @@ def ensure_settings_ini() -> None:
         "display/trail_after_persistent_ids": "",
         "display/trail_after_all_ids": "0",
         "display/overlay_render_mode": "cpu",
-        "display/overlay_preview_backend": "Qt raster" if sys.platform == "darwin" else "OpenGL",
+        "display/overlay_preview_backend": "OpenGL",
         "display/hud_frame": "1",
         "display/hud_scale": "1",
         "display/hud_counts": "1",
@@ -592,10 +626,9 @@ def ensure_settings_ini() -> None:
         "display/hud_camera": "1",
         "display/overlay_packet_workers": "0",
         "display/overlay_packet_prefetch_frames": "12",
-        "display/overlay_packet_cache_mib": "256",
-        "display/overlay_gpu_text": "0" if sys.platform == "darwin" else "1",
-        "display/overlay_gpu_geometry": "0" if sys.platform == "darwin" else "1",
-        "display/overlay_gpu_trail": "0" if sys.platform == "darwin" else "1",
+        "display/overlay_gpu_text": "1",
+        "display/overlay_gpu_geometry": "1",
+        "display/overlay_gpu_trail": "1",
         "display/gpu_overlay": "0",
         "display/gpu_allow_tf32": "1",
         "display/gpu_trail_raster": "0",
@@ -613,9 +646,9 @@ def ensure_settings_ini() -> None:
         "display/overlay_cache_layers": "1",
         "display/idle_layer_cache": "1",
         "display/idle_layer_cache_frames": "4",
-        "display/idle_layer_cache_mb": "512",
-        "paths/recovery_dir": collapse_portable_path(DEFAULT_RECOVERY_DIR),
-        "paths/overlay_cache_dir": collapse_portable_path(DEFAULT_LAYER_CACHE_DIR),
+        "paths/recovery_dir": "cache/recovery" if macos_bundle() else collapse_portable_path(DEFAULT_RECOVERY_DIR),
+        "paths/overlay_cache_dir": "cache/overlay_layers" if macos_bundle() else collapse_portable_path(DEFAULT_LAYER_CACHE_DIR),
+        "paths/pts_cache_dir": "cache/pts",
         "recovery/enabled": "1",
         "camera/enabled": "0",
         "camera/show_anchor": "1",
@@ -637,6 +670,7 @@ def ensure_settings_ini() -> None:
         "ui/right_panel_width": "550",
         "ui/info_panel_height": "240",
     }
+    defaults.update({key: str(value) for key, value in PERFORMANCE_DEFAULTS.items()})
     from rendering.hud_renderer import HUD_DEFAULTS
     for name, style in HUD_DEFAULTS.items():
         for field, value in dict(font_size=style['font_size'], position=style['position'],

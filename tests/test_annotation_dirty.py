@@ -91,12 +91,13 @@ class AnnotationDirtyTests(unittest.TestCase):
         saved, _ = load_annotations(self.path)
         self.assertEqual(saved.loc[saved._review_uid.eq("row:2"), "x"].iloc[0], 12)
 
-    def test_save_as_and_untracked_restore_use_full_snapshot(self):
+    def test_save_as_clones_sparse_changes_and_untracked_restore_uses_full_snapshot(self):
         self.edit()
         new_path = self.path.with_name("copy.sqlite")
         snapshot, _ = self.session.prepare_save(new_path)
-        self.assertEqual(snapshot.save_mode, "full")
-        self.assertEqual(len(snapshot.working_df), 3)
+        self.assertEqual(snapshot.save_mode, "delta")
+        self.assertEqual(len(snapshot.working_df), 1)
+        self.assertEqual(snapshot._save_clone_source,self.path)
         self.session.invalidate_incremental_save()
         snapshot, _ = self.session.prepare_save(self.path)
         self.assertEqual(snapshot.save_mode, "full")

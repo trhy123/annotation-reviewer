@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.constants import PERFORMANCE_DEFAULTS
 from ui.file_picker import get_open_file_name
 from PySide6.QtCore import QProcess
 from PySide6.QtCore import QTimer
@@ -170,7 +171,7 @@ class RecoveryMixin:
         if hasattr(self, "overlay_cache_dir_edit") and self.overlay_cache_dir_edit.text().strip() != portable_cache_dir:
             self.overlay_cache_dir_edit.setText(portable_cache_dir)
         entries = max(0, int(self.idle_layer_cache_frames_spin.value()) if hasattr(self, "idle_layer_cache_frames_spin") else 4)
-        max_mb = max(32, int(self.idle_layer_cache_mb_spin.value()) if hasattr(self, "idle_layer_cache_mb_spin") else 512)
+        max_mb = max(32, int(self.idle_layer_cache_mb_spin.value()) if hasattr(self, "idle_layer_cache_mb_spin") else PERFORMANCE_DEFAULTS["display/idle_layer_cache_mb"])
         self.idle_layer_cache.configure(cache_dir, max_entries=entries, max_mb=max_mb)
 
     def clear_idle_layer_cache(self) -> None:
