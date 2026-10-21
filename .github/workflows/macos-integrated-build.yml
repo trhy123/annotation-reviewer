@@ -55,6 +55,7 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
           (
             cd /tmp
+            "$GITHUB_WORKSPACE/$APP/Contents/MacOS/AnnotationReviewer" --verify-gui-imports
             "$GITHUB_WORKSPACE/$APP/Contents/MacOS/AnnotationReviewer" --diagnose
           )
       - name: Upload unsigned-by-developer test ZIP
