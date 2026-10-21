@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 import sys
 
+from app.paths import application_data_root, bundled_resources_root, macos_bundle
 
 
 RESOURCE_DIR = Path(__file__).resolve().parent.parent
@@ -14,22 +15,47 @@ def _key(value):
     return str(value).strip().casefold().replace('-', '_').replace('/', '_').replace(' ', '_')
 
 
-def presets_directory():
-    """Source and both packaged executables share one root-level preset folder."""
-    if not getattr(sys, 'frozen', False):
-        return RESOURCE_DIR / 'presets_detection'
+def _bundled_presets_directory() -> Path:
+    """Immutable schema/default presets, available before QApplication exists."""
+    if macos_bundle() is not None:
+        return bundled_resources_root() / "presets_detection"
+    if not getattr(sys, "frozen", False):
+        return RESOURCE_DIR / "presets_detection"
     executable = Path(sys.executable).resolve()
-    # Windows/Linux worker lives in DetectionWorker; macOS GUI lives in *.app/Contents/MacOS.
+    # On Windows/Linux retain the existing portable, side-by-side layout.
     parent = executable.parent
-    if parent.name == 'DetectionWorker':
+    if parent.name == "DetectionWorker":
         parent = parent.parent
-    elif parent.name == 'MacOS' and parent.parent.name == 'Contents':
+    elif parent.name == "MacOS" and parent.parent.name == "Contents":
         parent = parent.parent.parent.parent
-    return parent / 'presets_detection'
+    return parent / "presets_detection"
+
+
+def presets_directory() -> Path:
+    """Use external editable presets when present, otherwise bundled defaults.
+
+    This function is called during imports, before app.config has initialized
+    the writable Application Support directory. Never require user-data setup
+    simply to import detection.detection_config.
+    """
+    bundle = macos_bundle()
+    if bundle is not None:
+        user_presets = application_data_root() / "presets_detection"
+        if user_presets.is_dir() and any(
+            p.name != "postprocess_schema.json" for p in user_presets.glob("*.json")
+        ):
+            return user_presets
+    return _bundled_presets_directory()
+
+
+def _schema_path() -> Path:
+    # Postprocessing schema ships with this program version. User-editable
+    # presets may be stored outside .app, but must not override the schema.
+    return _bundled_presets_directory() / "postprocess_schema.json"
 
 
 # Keys present in the original schema distinguish complete snapshots from patches.
-_schema = json.loads((presets_directory() / "postprocess_schema.json").read_text(encoding="utf-8"))
+_schema = json.loads(_schema_path().read_text(encoding="utf-8"))
 LEGACY_KEYS = {
     "modules": tuple(key for key in _schema["modules"] if key not in {
         "dual_confidence", "gap_recovery", "position_hold", "gap_interpolation", "preserve_observed_boxes",
@@ -83,7 +109,7 @@ def default_preset():
 
 def load_config(preset=None, overrides=None):
     """Validate complete historical snapshots independently of installed presets."""
-    schema = json.loads((presets_directory() / "postprocess_schema.json").read_text(encoding="utf-8"))
+    schema = json.loads(_schema_path().read_text(encoding="utf-8"))
     if overrides is not None and not isinstance(overrides, dict):
         raise ValueError("Config overrides must be a dict")
     for group in ("modules", "parameters"):
