@@ -54,6 +54,10 @@ class MacOSPathsTest(unittest.TestCase):
                         app / "Contents" / "Frameworks" / "media-runtime" / "lib" / "libmpv.2.dylib",
                     )
                     self.assertEqual(
+                        bundled_candidate("presets_detection/postprocess_schema.json"),
+                        app / "Contents" / "Resources" / "presets_detection" / "postprocess_schema.json",
+                    )
+                    self.assertEqual(
                         bundled_candidate("models/custom.pt"),
                         home / "Library" / "Application Support" / "AnnotationReviewer" / "models" / "custom.pt",
                     )
