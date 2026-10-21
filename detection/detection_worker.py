@@ -18,6 +18,7 @@ from pathlib import Path
 # Direct package-script and frozen entry; dependencies live at the application root.
 if not __package__ and not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app.paths import application_data_root, macos_bundle
 from typing import Any
 
 import pandas as pd
@@ -31,8 +32,10 @@ except Exception:  # pragma: no cover - optional runtime dependency
 
 
 def application_directory() -> Path:
+    if macos_bundle() is not None:
+        return application_data_root()
     if bool(getattr(sys, "frozen", False)) or "__compiled__" in globals():
-        executable = Path(sys.argv[0]).resolve()
+        executable = Path(sys.executable).resolve()
         if (
             sys.platform == "darwin"
             and executable.parent.name == "MacOS"

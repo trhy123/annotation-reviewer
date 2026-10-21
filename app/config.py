@@ -15,6 +15,7 @@ import re
 import shutil
 import sys
 from app.constants import SCALE_CALIBRATION_COLUMN
+from app.paths import application_data_root, bundled_binary_root, bundled_candidate, bundled_resources_root, macos_bundle, macos_legacy_suite_root
 
 
 def boutlist_text_value(value: Any) -> str:
@@ -357,17 +358,8 @@ def update_boutlist_cells_preserve_text(path: Path, row_idx: int, updates: dict[
 
 
 def application_directory() -> Path:
-    if bool(getattr(sys, "frozen", False)) or "__compiled__" in globals():
-        executable = Path(sys.executable).resolve()
-        if (
-            sys.platform == "darwin"
-            and executable.parent.name == "MacOS"
-            and executable.parent.parent.name == "Contents"
-            and executable.parent.parent.parent.suffix == ".app"
-        ):
-            return executable.parent.parent.parent.parent
-        return executable.parent
-    return Path(__file__).resolve().parent.parent
+    """Writable root in a frozen macOS .app; existing portable root otherwise."""
+    return application_data_root()
 
 
 PROJECT_DIR = application_directory()
@@ -420,7 +412,7 @@ def resolve_config_path(value: Any, fallback: Path) -> Path:
     path = Path(text).expanduser()
     if path.is_absolute():
         return path
-    return (PROJECT_DIR / path).resolve()
+    return bundled_candidate(path).resolve()
 
 
 def config_path_value(path_text: Any) -> str:
@@ -434,15 +426,67 @@ def platform_settings_template_path() -> Path:
         name = "settings.macos.ini"
     else:
         name = "settings.linux.ini"
-    return PROJECT_DIR / name
+    candidate = bundled_resources_root() / name
+    return candidate if candidate.is_file() else PROJECT_DIR / name
+
+
+def _initialize_macos_user_files() -> None:
+    """Provision writable defaults; never rewrite a signed .app bundle."""
+    if macos_bundle() is None:
+        return
+    PROJECT_DIR.mkdir(parents=True, exist_ok=True)
+    presets = PROJECT_DIR / "presets_detection"
+    bundled_presets = bundled_resources_root() / "presets_detection"
+    if not presets.exists() and bundled_presets.is_dir():
+        shutil.copytree(bundled_presets, presets)
+    if SETTINGS_INI_PATH.exists():
+        return
+    legacy_root = macos_legacy_suite_root()
+    old_ini = legacy_root / "settings.ini" if legacy_root else None
+    if old_ini is not None and old_ini.is_file():
+        shutil.copy2(old_ini, SETTINGS_INI_PATH)
+        migrated = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+        # Keep old user-selected paths pointing to their ORIGINAL portable root.
+        # Bundled helper paths remain symbolic so the .app can be relocated.
+        for key in (
+            "detection/model_path", "detection/output_dir",
+            "paths/default_boutlist", "paths/last_video_dir",
+            "paths/last_csv_dir", "paths/last_model_dir",
+            "paths/last_save_dir", "paths/last_export_dir",
+        ):
+            raw = str(migrated.value(key, "") or "").strip()
+            if not raw or Path(raw).is_absolute() or raw.startswith(("%", "~", "$")):
+                continue
+            old_target = legacy_root / raw
+            if old_target.exists():
+                migrated.setValue(key, str(old_target.resolve()))
+        # The old suite kept helpers beside the .app. Preserve genuine
+        # user overrides but remap suite-owned tools into the signed bundle.
+        for key, relative in (
+            ("decoder/ffmpeg_path", "runtime/bin/ffmpeg"),
+            ("decoder/ffprobe_path", "runtime/bin/ffprobe"),
+            ("export/ffmpeg_path", "runtime/bin/ffmpeg"),
+            ("playback/libmpv_path", "runtime/lib/libmpv.2.dylib"),
+            ("detection/worker_path", "DetectionWorker/DetectionWorker"),
+        ):
+            old_value = str(migrated.value(key, "") or "").strip()
+            if not old_value:
+                migrated.setValue(key, relative)
+                continue
+            path = Path(old_value)
+            if not path.is_absolute() or (legacy_root in path.parents):
+                migrated.setValue(key, relative)
+        migrated.sync()
 
 
 def ensure_settings_ini() -> None:
     # Source checkouts keep only platform templates. The compiled release already
     # contains its selected template under the active name ``settings.ini``.
+    _initialize_macos_user_files()
     if not SETTINGS_INI_PATH.exists():
         template = platform_settings_template_path()
         if template.is_file():
+            SETTINGS_INI_PATH.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(template, SETTINGS_INI_PATH)
     settings = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
     if 'classes' not in settings.childGroups():
@@ -474,23 +518,23 @@ def ensure_settings_ini() -> None:
         "detection/parallel_jobs": "1",
         "detection/auto_parallel_jobs": "0",
         "detection/output_same_video_folder": "0",
-        "detection/yolo_batch_size": "32",
+        "detection/yolo_batch_size": "8",
         "detection/batch_wait_s": "0.10",
-        "detection/predict_workers": "1",
+        "detection/predict_workers": "2",
         "detection/pipeline": "track_batch",
         "detection/show_frame": "1",
         "detection/decode_backend": "ffmpeg",
         "detection/ffmpeg_hwaccel": "none",
         "detection/ffmpeg_video_codec": "auto",
-        "detection/ffmpeg_threads": str(max(1, min(16, os.cpu_count() or 4))),
+        "detection/ffmpeg_threads": str(max(1, min(4, os.cpu_count() or 4))),
         "detection/motion_max_dim": "480",
         "detection/reid": "0",
         "playback/default_speed": "1",
         "playback/loop": "1",
         "playback/display_timer_ms": "4",
         "playback/scrub_preview_ms": "33",
-        "playback/decode_queue_frames": "180",
-        "playback/decode_buffer_frames": "240",
+        "playback/decode_queue_frames": "48",
+        "playback/decode_buffer_frames": "64",
         "playback/use_ffmpeg_backend": "1",
         "playback/sync_read_fallback": "0",
         "playback/realtime_catchup": "1",
@@ -510,7 +554,7 @@ def ensure_settings_ini() -> None:
         "decoder/ffprobe_path": "ffprobe.exe" if sys.platform == "win32" else "ffprobe",
         "decoder/hwaccel": "auto" if sys.platform == "win32" else "none",
         "decoder/video_codec": "auto",
-        "decoder/threads": str(max(1, min(16, os.cpu_count() or 4))),
+        "decoder/threads": str(max(1, min(4, os.cpu_count() or 4))),
         "decoder/ffmpeg_seek": "fast",
         "display/show_ids": "1",
         "display/ids_while_playing": "1",
@@ -588,7 +632,7 @@ def ensure_settings_ini() -> None:
         "display/hud_camera": "1",
         "display/overlay_packet_workers": "0",
         "display/overlay_packet_prefetch_frames": "12",
-        "display/overlay_packet_cache_mib": "256",
+        "display/overlay_packet_cache_mib": "128",
         "display/overlay_gpu_text": "0" if sys.platform == "darwin" else "1",
         "display/overlay_gpu_geometry": "0" if sys.platform == "darwin" else "1",
         "display/overlay_gpu_trail": "0" if sys.platform == "darwin" else "1",
@@ -609,9 +653,10 @@ def ensure_settings_ini() -> None:
         "display/overlay_cache_layers": "1",
         "display/idle_layer_cache": "1",
         "display/idle_layer_cache_frames": "4",
-        "display/idle_layer_cache_mb": "512",
-        "paths/recovery_dir": collapse_portable_path(DEFAULT_RECOVERY_DIR),
-        "paths/overlay_cache_dir": collapse_portable_path(DEFAULT_LAYER_CACHE_DIR),
+        "display/idle_layer_cache_mb": "128",
+        "paths/recovery_dir": "cache/recovery" if macos_bundle() else collapse_portable_path(DEFAULT_RECOVERY_DIR),
+        "paths/overlay_cache_dir": "cache/overlay_layers" if macos_bundle() else collapse_portable_path(DEFAULT_LAYER_CACHE_DIR),
+        "paths/pts_cache_dir": "cache/pts",
         "recovery/enabled": "1",
         "camera/enabled": "0",
         "camera/show_anchor": "1",

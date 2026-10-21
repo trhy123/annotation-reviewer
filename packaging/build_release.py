@@ -205,7 +205,8 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
             shutil.rmtree(item)
         item.mkdir(parents=True, exist_ok=True)
     args = [
-        py, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--console",
+        py, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
+        "--windowed" if host_os() == "macos" else "--console",
         "--paths", ROOT, "--name", WORKER_NAME, "--contents-directory", "_internal",
         "--distpath", dist, "--workpath", work, "--specpath", spec,
         "--additional-hooks-dir", PACKAGING_ROOT / "hooks",
@@ -228,7 +229,9 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
         raise RuntimeError(f"Application icon is missing: {APP_ICON}")
     args.append(ROOT / "detection" / "detection_worker.py")
     run(args, log=build_root / "worker-build.log")
-    candidate = dist / WORKER_NAME
+    # macOS must embed a signable bundle: raw PyInstaller onedir trees contain
+    # unsigned .py/data files and are invalid inside Contents/Helpers.
+    candidate = dist / (f"{WORKER_NAME}.app" if host_os() == "macos" else WORKER_NAME)
     if not candidate.exists():
         raise RuntimeError(f"Worker bundle missing: {candidate}")
     return candidate
@@ -559,13 +562,25 @@ def main() -> int:
     if suite.exists():
         shutil.rmtree(suite)
     suite.mkdir(parents=True)
+    mac_app = suite / f"{APP_NAME}.app"
     if target == "macos":
-        shutil.copytree(gui_bundle, suite / gui_bundle.name, symlinks=True)
+        shutil.copytree(gui_bundle, mac_app, symlinks=True)
+        contents = mac_app / "Contents"
+        mac_bin = contents / "MacOS"
+        helpers = contents / "Helpers"
+        resources = contents / "Resources"
+        resources.mkdir(parents=True, exist_ok=True)
+        helpers.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(worker_bundle, helpers / f"{WORKER_NAME}.app", symlinks=True)
+        shutil.copytree(ROOT / "presets_detection", resources / "presets_detection")
     else:
         copy_tree_contents(gui_bundle, suite)
-    shutil.copytree(worker_bundle, suite / WORKER_NAME, symlinks=True)
+        shutil.copytree(worker_bundle, suite / WORKER_NAME, symlinks=True)
+        shutil.copytree(ROOT / "presets_detection", suite / "presets_detection")
+    # Staging config exists only while selecting the shared runtime. On macOS
+    # it is installed as an immutable default in Contents/Resources; settings
+    # written at run time live in ~/Library/Application Support/AnnotationReviewer.
     shutil.copy2(ROOT / f"settings.{target}.ini", suite / "settings.ini")
-    shutil.copytree(ROOT / "presets_detection", suite / "presets_detection")
 
     third_party: dict[str, object] = {}
     if not args.skip_media_runtime:
@@ -577,27 +592,111 @@ def main() -> int:
             args.media_runtime_tag,
         )
 
-    (suite / "models").mkdir(exist_ok=True)
-    (suite / "detection_results").mkdir(exist_ok=True)
-    (suite / "runtime").mkdir(exist_ok=True)
-    shutil.copy2(ROOT / "README.md", suite / "README.txt")
-
-    worker_exe = suite / WORKER_NAME / (f"{WORKER_NAME}.exe" if target == "windows" else WORKER_NAME)
     if target == "macos":
-        gui_exe = suite / f"{APP_NAME}.app" / "Contents" / "MacOS" / APP_NAME
+        import plistlib
+        mac_bin = mac_app / "Contents" / "MacOS"
+        resources = mac_app / "Contents" / "Resources"
+        if (suite / "runtime").is_dir():
+            # Apple's signed Bundle conventions prohibit miscellaneous data
+            # beneath Contents/MacOS or embedded code under Resources.
+            import subprocess
+            staged = suite / "runtime"
+            helpers = mac_app / "Contents" / "Helpers"
+            frameworks = mac_app / "Contents" / "Frameworks"
+            lib_dest = frameworks / "media-runtime" / "lib"
+            exe_dest = helpers / "media-runtime" / "bin"
+            lib_dest.parent.mkdir(parents=True, exist_ok=True)
+            exe_dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(staged / "lib"), str(lib_dest))
+            shutil.move(str(staged / "bin"), str(exe_dest))
+            docs_dest = resources / "media-runtime"
+            shutil.move(str(staged), str(docs_dest))
+            # Previously binaries used @loader_path/../lib. Preserve that
+            # search path and add the relocated Frameworks location; perform
+            # all install_name_tool mutations BEFORE signing.
+            for name in ("ffmpeg", "ffprobe"):
+                executable = exe_dest / name
+                if not executable.is_file():
+                    raise RuntimeError(f"Missing media executable: {executable}")
+                subprocess.run(["install_name_tool", "-add_rpath",
+                    "@loader_path/../../../Frameworks/media-runtime/lib",
+                    str(executable)], check=True)
+        # Keep an editable sibling settings.ini for a true portable build.
+        # Also preserve a signed immutable default INSIDE the app; moving just
+        # the .app to another location transparently falls back to user config.
+        # Neither variant writes user settings into the signed bundle.
+        shutil.copy2(suite / "settings.ini", resources / "settings.macos.ini")
+        shutil.copy2(ROOT / "README.md", resources / "README.txt")
+        shutil.copy2(ROOT / "README.md", suite / "README.md")
+        (suite / "models").mkdir(exist_ok=True)
+        (suite / "cache").mkdir(exist_ok=True)
+        script_dest = suite / "cleanup_macos.command"
+        shutil.copy2(ROOT / "packaging" / "cleanup_macos.command", script_dest)
+        script_dest.chmod(script_dest.stat().st_mode | 0o111)
+        info_path = mac_app / "Contents" / "Info.plist"
+        with info_path.open("rb") as stream:
+            info = plistlib.load(stream)
+        info["CFBundleIdentifier"] = "com.trhy123.AnnotationReviewer"
+        # Apple requires numeric CFBundleVersion values. The release filename
+        # can still contain arbitrary build labels such as build-123.
+        numeric_version = args.release_tag if re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", args.release_tag) else "0.0.0"
+        info["CFBundleShortVersionString"] = numeric_version
+        info["CFBundleVersion"] = numeric_version
+        info["LSMinimumSystemVersion"] = "13.0"
+        with info_path.open("wb") as stream:
+            plistlib.dump(info, stream)
+        worker_exe = mac_app / "Contents" / "Helpers" / f"{WORKER_NAME}.app" / "Contents" / "MacOS" / WORKER_NAME
+        gui_exe = mac_bin / APP_NAME
     else:
+        (suite / "models").mkdir(exist_ok=True)
+        (suite / "detection_results").mkdir(exist_ok=True)
+        (suite / "runtime").mkdir(exist_ok=True)
+        shutil.copy2(ROOT / "README.md", suite / "README.txt")
+        worker_exe = suite / WORKER_NAME / (f"{WORKER_NAME}.exe" if target == "windows" else WORKER_NAME)
         gui_exe = suite / (f"{APP_NAME}.exe" if target == "windows" else APP_NAME)
-    run([gui_exe, "--smoke-test"], cwd=suite, timeout=60)
-    run([worker_exe, "--probe-device", "--device", "cpu"], cwd=suite, timeout=60)
 
     metadata = {
         **plan,
         "built_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "elapsed_seconds": round(time.perf_counter() - started, 1),
-        "worker_sha256": hash_file(worker_exe),
+        "worker_pre_sign_sha256" if target == "macos" else "worker_sha256": hash_file(worker_exe),
         "third_party": third_party,
     }
-    (suite / "BUILD_INFO.json").write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
+    metadata_path = (mac_app / "Contents" / "Resources" / "BUILD_INFO.json") if target == "macos" else (suite / "BUILD_INFO.json")
+    metadata_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
+    if target == "macos":
+        # No more bundle modifications after signing; tests use another CWD.
+        run([sys.executable, ROOT / "packaging" / "sign_macos.py", mac_app,
+             "--identity", os.environ.get("AR_MACOS_SIGN_IDENTITY", "-")], cwd=ROOT, timeout=600)
+    run([gui_exe, "--smoke-test"], cwd=ROOT, timeout=60)
+    if target == "macos":
+        # Import the real MainWindow module: the --smoke-test shortcut never
+        # imports it and previously missed the missing bundled schema file.
+        run([gui_exe, "--verify-gui-imports"], cwd=ROOT, timeout=120)
+        # DetectionWorker is a nested app, but it is still a command-line JSON
+        # protocol worker. A zero exit code without a JSON probe is NOT enough.
+        result = subprocess.run(
+            [str(worker_exe), "--probe-device", "--device", "cpu"],
+            cwd=ROOT, capture_output=True, text=True, timeout=120,
+        )
+        print(result.stdout, end="", flush=True)
+        if result.returncode or not any(
+            isinstance(payload, dict)
+            and payload.get("event") == "device_probe"
+            and payload.get("ok")
+            for payload in (
+                json.loads(line) for line in result.stdout.splitlines()
+                if line.strip().startswith("{")
+            )
+        ):
+            raise RuntimeError(
+                "Bundled macOS DetectionWorker could not emit successful JSON "
+                f"device_probe (exit {result.returncode}): {result.stderr[-2000:]}"
+            )
+    else:
+        run([worker_exe, "--probe-device", "--device", "cpu"], cwd=ROOT, timeout=120)
+    if target == "macos" and not args.skip_media_runtime:
+        run([gui_exe, "--diagnose"], cwd=ROOT, timeout=120)
     print(f"[OK] Suite: {suite}")
     if args.archive:
         archive = release_root / f"{suite.name}.zip"

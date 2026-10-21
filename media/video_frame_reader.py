@@ -14,6 +14,7 @@ import sys
 import threading
 from collections import OrderedDict
 from pathlib import Path
+from app.paths import bundled_binary_root, bundled_candidate
 
 import cv2
 import numpy as np
@@ -24,7 +25,10 @@ from media.video_timeline import get_video_timeline, begin_video_timeline
 
 def _media_executable(name):
     filename=name+'.exe' if sys.platform=='win32' else name
-    for root in (Path(sys.executable).parent,Path(__file__).resolve().parent.parent):
+    packaged = bundled_candidate('runtime/bin/' + filename)
+    if packaged.is_file():
+        return str(packaged)
+    for root in (bundled_binary_root(), Path(sys.executable).parent, Path(__file__).resolve().parent.parent):
         candidate=root/'runtime'/'bin'/filename
         if candidate.is_file():return str(candidate)
     return shutil.which(name)

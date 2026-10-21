@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 from PySide6.QtWidgets import QApplication
+from PySide6.QtGui import QImage
 
 from ui.window import MainWindow
 from media.mpv import PlaybackState
@@ -20,6 +21,55 @@ from workers.seek_thumbnail import SeekThumbnailWorker
 
 
 class TimelineGuiTests(unittest.TestCase):
+    def test_finished_obsolete_thumbnail_remains_cached_without_replacing_latest_result(self):
+        started=Event();release=Event();received=[]
+        worker=SeekThumbnailWorker()
+        request=dict(document=('reuse',1),path='preview.mp4',epoch=0,width=16,height=8,token=1,ffmpeg=None,seconds=0)
+        def decode(request,serial):
+            if request['frame']==1:
+                started.set();release.wait(1)
+            return QImage(16,8,QImage.Format_RGB888)
+        worker.completed.connect(lambda result:received.append(result['frame']))
+        try:
+            with patch.object(worker,'decode',side_effect=decode):
+                worker.submit(dict(request,frame=1));self.assertTrue(started.wait(.5))
+                worker.submit(dict(request,frame=2));release.set()
+                self.pump(lambda:received==[2])
+                self.assertIsNotNone(worker.cached(dict(request,frame=1)))
+        finally:
+            release.set();worker.close()
+            if worker.thread is not None:worker.thread.join(1)
+
+    def test_fast_hover_shows_nearest_cached_image_and_clears_far_old_preview(self):
+        w=self.window;c=w.seek_thumbnail;worker=c.worker
+        document=(str(self.path.resolve()),w.video_pts_generation)
+        worker.document=document
+        for frame,color in ((50,80),(60,160)):
+            image=QImage(160,160,QImage.Format_RGB888);image.fill(color)
+            worker.cache[(self.book.epoch,frame,w.seek_preview_width.value())]=image
+        with patch.object(worker,'submit'):
+            c.hover(52);self.assertEqual(c.caption.text(),'Near frame 50 (approximate)')
+            c.hover(59);self.assertEqual(c.caption.text(),'Near frame 60 (approximate)')
+            c.hover(79);self.assertIn('Loading',c.picture.text())
+            self.assertTrue(c.picture.pixmap() is None or c.picture.pixmap().isNull())
+            image=QImage(160,160,QImage.Format_RGB888)
+            worker.cache[(self.book.epoch,79,w.seek_preview_width.value())]=image
+            worker.cache_ready.emit(document)
+            self.assertEqual(c.caption.text(),'Near frame 79 (approximate)')
+        self.assertEqual(w.current_frame,60)
+
+    def test_adjacent_hover_positions_share_one_keyframe_decode(self):
+        index=VideoPtsIndex(str(self.path),self.index.pts,25,True,self.index.raw_pts,(1,21,41))
+        self.future.set_result(index)
+        c=self.window.seek_thumbnail
+        with patch.object(c.worker,'submit') as submit:
+            c.hover(38);c.hover(42)
+            submit.assert_called_once()
+            request=submit.call_args.args[0]
+            self.assertEqual(request['frame'],41)
+            self.assertEqual(request['neighbors'][0]['frame'],21)
+            self.assertAlmostEqual(request['neighbors'][0]['seconds'],index.frame_to_pts(21))
+
     def test_thumbnail_raw_rgb_output_needs_no_png_encoder_and_checks_length(self):
         worker=SeekThumbnailWorker()
         request=dict(path='preview.mp4',ffmpeg='ffmpeg',seconds=1,width=2,height=1)

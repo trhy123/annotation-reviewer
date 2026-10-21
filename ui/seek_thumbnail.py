@@ -1,5 +1,6 @@
 """Non-activating timeline thumbnail popup; navigation remains unchanged."""
 from pathlib import Path
+from bisect import bisect_left
 from PySide6.QtCore import QObject, QPoint, Qt, QEvent
 from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
@@ -20,6 +21,7 @@ class SeekThumbnailController(QObject):
         self.tools=None
         self.worker=SeekThumbnailWorker(self)
         self.worker.completed.connect(self.accept)
+        self.worker.cache_ready.connect(self.refresh_cached_preview)
         window.installEventFilter(self)
         self.popup=QFrame(window,Qt.WindowType.ToolTip | Qt.WindowType.WindowDoesNotAcceptFocus)
         self.popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -39,6 +41,15 @@ class SeekThumbnailController(QObject):
         stride=max(1,round((maximum-1)/255))
         self.stride=stride
         frame=min(maximum,1+round((int(frame)-1)/stride)*stride)
+        book=get_video_timeline(self.window.session.video_path)
+        index=self.ready_index(book)
+        if index is not None and index.keyframes and frame not in self.window.frame_cache:
+            position=bisect_left(index.keyframes,frame)
+            candidates=[value for value in index.keyframes[max(0,position-1):position+1] if 1<=value<=maximum]
+            if candidates:
+                nearest=min(candidates,key=lambda value:abs(value-frame))
+                if abs(nearest-frame)<=max(stride,round(self.window.session.fps)):
+                    frame=nearest
         if frame==self.frame:
             if self.popup.isVisible():
                 self.place()
@@ -55,6 +66,32 @@ class SeekThumbnailController(QObject):
     def configure(self):
         self.hide()
 
+    @staticmethod
+    def ready_index(book):
+        if book is not None and book.future.done() and not book.future.cancelled():
+            try:
+                return book.future.result()
+            except Exception:
+                pass
+        return None
+
+    def refresh_cached_preview(self,document):
+        if self.closed or self.frame is None or document!=self.document:
+            return
+        path=self.window.session.video_path
+        if path is None or document!=(str(Path(path).resolve()),self.window.video_pts_generation):
+            return
+        request=getattr(self,'current_request',None)
+        if request is None or not self.window.seek_preview_check.isChecked():
+            return
+        nearby=self.worker.nearest_cached(request,max(self.stride,round(self.window.session.fps*.5)))
+        if nearby is not None:
+            frame,image=nearby
+            self.picture.setToolTip('')
+            self.picture.setPixmap(QPixmap.fromImage(image))
+            self.caption.setText(help_message('seek_preview.approximate',frame=frame))
+            self.place()
+
     def request(self):
         w=self.window
         if self.closed or self.frame is None or not w.session.video_path or not w.seek_preview_check.isChecked():
@@ -64,11 +101,9 @@ class SeekThumbnailController(QObject):
         book=get_video_timeline(path)
         self.document=document
         seconds=(self.frame-1)/max(1.,float(w.session.fps))
-        if book is not None and book.future.done() and not book.future.cancelled():
-            try:
-                seconds=book.future.result().frame_to_pts(self.frame)
-            except Exception:
-                pass  # Approximate previews do not require a verified index.
+        index=self.ready_index(book)
+        if index is not None:
+            seconds=index.frame_to_pts(self.frame)
         tool=w.decoder_ffmpeg_edit.text().strip() or 'ffmpeg'
         if self.tools is None or self.tools[0]!=tool:
             self.tools=(tool,resolve_ffmpeg_executable(tool))
@@ -79,21 +114,24 @@ class SeekThumbnailController(QObject):
             width=width,height=height,token=self.token,cached_image=w.frame_cache.get(self.frame),
             ffmpeg=ffmpeg)
         request['neighbors']=[]
-        for offset in (-1,1):
-            frame=self.frame+offset*self.stride
+        neighbors=[self.frame-self.stride,self.frame+self.stride]
+        if index is not None and self.frame in index.keyframes:
+            position=bisect_left(index.keyframes,self.frame)
+            neighbors=list(index.keyframes[max(0,position-1):position])+list(index.keyframes[position+1:position+2])
+        for frame in neighbors:
             if 1<=frame<=int(w.slider.maximum()):
-                neighbor=dict(request,frame=frame,seconds=max(0.,seconds+offset*self.stride/max(1.,float(w.session.fps))),cached_image=w.frame_cache.get(frame))
+                seconds_nearby=index.frame_to_pts(frame) if index is not None else (frame-1)/max(1.,float(w.session.fps))
+                neighbor=dict(request,frame=frame,seconds=max(0.,seconds_nearby),cached_image=w.frame_cache.get(frame))
                 neighbor.pop('neighbors',None)
                 request['neighbors'].append(neighbor)
         cached=self.worker.cached(request)
+        self.current_request=request
         if cached is not None:
             self.worker.cancel()
             self.accept(dict(request,image=cached))
         else:
-            if self.popup.isVisible():
-                self.place()
-            else:
-                self.show_message(help_message('seek_preview.loading'))
+            self.show_message(help_message('seek_preview.loading'))
+            self.refresh_cached_preview(document)
             self.worker.submit(request)
 
     def place(self):

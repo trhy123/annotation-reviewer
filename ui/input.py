@@ -27,6 +27,14 @@ def text_editor(widget):
     return isinstance(widget,(QtLineEdit,QAbstractSpinBox,QTextEdit,QPlainTextEdit))
 
 
+def playback_input_popup(widget):
+    while widget is not None:
+        if widget.property('playbackInputPopup'):
+            return True
+        widget=widget.parentWidget()
+    return False
+
+
 class PlaybackFocusFilter(QObject):
     """Keep main-window playback keys away from button focus; dialogs stay native."""
     def __init__(self,window):
@@ -35,9 +43,13 @@ class PlaybackFocusFilter(QObject):
 
     def eventFilter(self,obj,event):
         w=self.window
+        kind=event.type()
+        if kind not in (QEvent.Type.MouseButtonPress,QEvent.Type.KeyPress):
+            return False
         if not isinstance(obj,QWidget) or obj.window() not in (w,w.canvas):
             return False
-        kind=event.type()
+        if playback_input_popup(obj):
+            return False
         if kind==QEvent.Type.MouseButtonPress:
             current=obj
             while current is not None:
@@ -54,6 +66,11 @@ class PlaybackFocusFilter(QObject):
 class InputMixin:
     def focus_playback(self):
         if QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None:
+            for popup_name,edit_name in (('scale_segment_editor','scale_segment_length_edit'),('scale_angle_editor','scale_angle_edit')):
+                popup=getattr(self,popup_name,None)
+                if popup is not None and popup.isVisible():
+                    getattr(self,edit_name).setFocus(Qt.FocusReason.OtherFocusReason)
+                    return
             focus=QApplication.focusWidget()
             if focus is None or focus.window() in (self,self.canvas):
                 host=getattr(self,'native_video_host',None)
@@ -61,6 +78,8 @@ class InputMixin:
                 target.setFocus(Qt.FocusReason.MouseFocusReason)
 
     def playback_shortcut(self,event):
+        if playback_input_popup(QApplication.focusWidget()):
+            return False
         key,mods=event.key(),event.modifiers()
         ctrl=self.tracking_controller
         tracking_page=self.command_mode_tabs.currentWidget() is ctrl.panel

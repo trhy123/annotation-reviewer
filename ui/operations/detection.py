@@ -33,6 +33,7 @@ import sys
 import time
 from app.config import DEFAULT_MODEL_CONFIG, DEFAULT_MODEL_PATH, DETECTION_RESULTS_DIR, PROJECT_DIR, config_path_value, resolve_config_path
 from media.decoding import hidden_subprocess_kwargs
+from app.paths import bundled_binary_root, bundled_candidate
 from ui.detection_dialogs import BatchDetectionDialog, CompactDoubleSpinBox, DetectionSettingsDialog, InferenceSizeSpinBox, ModelTrainingInfoDialog
 from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit
 
@@ -291,6 +292,8 @@ class OperationsDetectionMixin:
             candidates.append(resolve_config_path(configured, PROJECT_DIR / "DetectionWorker"))
         executable_name = "DetectionWorker.exe" if sys.platform == "win32" else "DetectionWorker"
         candidates += [
+            bundled_candidate("DetectionWorker/" + executable_name),
+            bundled_binary_root() / "DetectionWorker" / executable_name,
             PROJECT_DIR / "DetectionWorker" / executable_name,
             PROJECT_DIR / executable_name,
         ]

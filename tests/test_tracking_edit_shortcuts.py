@@ -44,6 +44,32 @@ class TrackingEditShortcutTests(unittest.TestCase):
     def key(self, key, modifiers=Qt.NoModifier, kind=QEvent.KeyPress):
         return QKeyEvent(kind, key, modifiers)
 
+    def test_scale_floating_editors_retain_selected_text_and_native_button_space(self):
+        from PySide6.QtWidgets import QPushButton
+        w=self.w;w.show();QTest.qWait(5)
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+        w.scale_edit_active=True
+        w.scale_pending_bars=[dict(id='a',points=[[10,10],[80,10]],lengths_cm=[10.]),
+                              dict(id='b',points=[[10,10],[10,80]],lengths_cm=[10.])]
+        w.scale_pending_constraints=[dict(type='angle',line_a='a',line_b='b',deg=90,dir_a=1,dir_b=1)]
+        w.open_scale_segment_editor(0,0,40,10)
+        self.app.processEvents();edit=w.scale_segment_length_edit
+        self.assertEqual(edit.text(),'10')
+        self.assertTrue(edit.hasFocus());self.assertEqual(edit.selectedText(),edit.text())
+        w.focus_playback();self.assertTrue(edit.hasFocus())
+        w.close_scale_segment_editor()
+        w.scale_selected_lines=[0,1]
+        w.open_scale_angle_editor(0,1)
+        self.app.processEvents();edit=w.scale_angle_edit
+        self.assertTrue(edit.hasFocus());self.assertEqual(edit.selectedText(),edit.text())
+        branch=next(b for b in w.scale_angle_editor.findChildren(QPushButton) if b.text()=='↔')
+        before=w.scale_angle_branch;branch.setFocus()
+        with patch.object(w,'toggle_play') as play:
+            QTest.keyClick(branch,Qt.Key_Space)
+        self.assertNotEqual(w.scale_angle_branch,before);play.assert_not_called()
+        w.close_scale_angle_editor();w.scale_edit_active=False
+
     def test_speed_keys_boundaries_custom_speed_and_unit_toggle(self):
         w=self.w;w.canvas.setFocus()
         w.speed_combo.setCurrentText('1')

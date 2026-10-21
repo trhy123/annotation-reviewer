@@ -11,6 +11,7 @@ from media.video_frame_reader import _hidden_subprocess_kwargs
 
 class SeekThumbnailWorker(QObject):
     completed=Signal(object)
+    cache_ready=Signal(object)
     CACHE_BYTES=64*1024*1024
     CACHE_COUNT=512
 
@@ -59,7 +60,7 @@ class SeekThumbnailWorker(QObject):
             except subprocess.TimeoutExpired:
                 process.kill();process.communicate()
                 raise ValueError('Preview decoder timed out')
-            if self.closed or serial!=self.serial:
+            if self.closed:
                 raise InterruptedError()
             width,height=request['width'],request['height']
             if process.returncode or len(data)!=width*height*3:
@@ -69,6 +70,16 @@ class SeekThumbnailWorker(QObject):
             with self.condition:
                 if self.process is process:
                     self.process=None
+
+    def nearest_cached(self,request,radius):
+        with self.condition:
+            if self.document!=request['document']:
+                return None
+            candidates=[(abs(frame-request['frame']),frame,image) for (epoch,frame,width),image in self.cache.items()
+                        if epoch==request['epoch'] and width==request['width'] and abs(frame-request['frame'])<=radius]
+            if candidates:
+                _,frame,image=min(candidates,key=lambda entry:entry[:2])
+                return frame,image
 
     def submit(self,request):
         with self.condition:
@@ -124,13 +135,14 @@ class SeekThumbnailWorker(QObject):
                             rgb=cv2.cvtColor(cv2.resize(image,(request['width'],height),interpolation=cv2.INTER_AREA),cv2.COLOR_BGR2RGB)
                             thumbnail=QImage(rgb.data,rgb.shape[1],rgb.shape[0],rgb.strides[0],QImage.Format.Format_RGB888).copy()
                         with self.condition:
-                            if serial!=self.serial or self.closed:
+                            if self.closed or self.document!=request['document']:
                                 continue
                             self.cache[key]=thumbnail
                             self.cache_bytes+=thumbnail.sizeInBytes()
                             while self.cache_bytes>self.CACHE_BYTES or len(self.cache)>self.CACHE_COUNT:
                                 _,old=self.cache.popitem(last=False)
                                 self.cache_bytes-=old.sizeInBytes()
+                        self.cache_ready.emit(request['document'])
                         image=None
                     result.pop('cached_image',None)
                     result['image']=thumbnail
