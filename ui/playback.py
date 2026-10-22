@@ -242,7 +242,7 @@ class PlaybackMixin:
         return str(self.settings.value("playback/render_mode", "mpv_gl")).strip().lower()
 
     def native_playback_enabled(self) -> bool:
-        return self.render_mode() in {"mpv_native", "mpv_gl"}
+        return self.render_mode() in {"mpv_native", "mpv_gl"} and not self.reverse_playback_active()
 
     def playback_frame_policy(self) -> str:
         if hasattr(self, "playback_no_drop_check"):
@@ -276,6 +276,7 @@ class PlaybackMixin:
             or self.mpv_gl_renderer is None
             or self.playback_state != PlaybackState.PLAYING
             or self.playback_preserves_every_frame()
+            or self.reverse_playback_active()
             or self.mpv_gl_pending_frame is not None
             or self.exact_paused_pending_frame is not None
             or self.mpv_gl_correct_speed_warmup_frame is not None
@@ -357,13 +358,11 @@ class PlaybackMixin:
         )
 
     def reverse_playback_active(self) -> bool:
-        return bool(hasattr(self, "reverse_play_check") and self.reverse_play_check.isChecked() and not self.native_playback_enabled())
+        return bool(hasattr(self, "reverse_play_check") and self.reverse_play_check.isChecked())
 
     def sync_reverse_playback_state(self) -> None:
         if not hasattr(self, "reverse_play_check"):
             return
-        # Reverse remains selectable in mpv_gl. Enabling it interactively
-        # offers to switch to cpu_frames instead of silently clearing it.
         self.reverse_play_check.setEnabled(True)
 
     def reverse_playback_changed(self, _state: int) -> None:
@@ -371,65 +370,39 @@ class PlaybackMixin:
             return
         if getattr(self, "_loading_display_settings", False):
             return
-        checked = bool(self.reverse_play_check.isChecked())
-        current_mode = self.render_mode()
-        if checked and current_mode == 'cpu_frames':
-            self._reverse_previous_renderer = None
-        if checked and current_mode != "cpu_frames":
-            answer = QMessageBox.question(
-                self,
-                "Reverse playback requires cpu_frames",
-                "Reverse playback is decoded in cpu_frames mode.\n\n"
-                "Switch the renderer to cpu_frames?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                self.reverse_play_check.blockSignals(True)
-                self.reverse_play_check.setChecked(False)
-                self.reverse_play_check.blockSignals(False)
-                return
-            self._reverse_previous_renderer = current_mode
-            self.render_mode_combo.blockSignals(True)
-            self.render_mode_combo.setCurrentText("cpu_frames")
-            self.render_mode_combo.blockSignals(False)
-            self.apply_render_mode(restart=True)
-        elif (
-            not checked
-            and current_mode == "cpu_frames"
-            and getattr(self, '_reverse_previous_renderer', None) is not None
-            and self.session.video_path is not None
-            and not (
-                hasattr(self, "camera_canvas_expand_check")
-                and self.camera_canvas_expand_check.isChecked()
-            )
-        ):
-            answer = QMessageBox.question(
-                self,
-                "Keep cpu_frames renderer?",
-                "Reverse playback is disabled.\n\n"
-                "Keep using the cpu_frames renderer?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.Yes,
-            )
-            if answer == QMessageBox.StandardButton.No:
-                self.render_mode_combo.blockSignals(True)
-                self.render_mode_combo.setCurrentText("mpv_gl")
-                self.render_mode_combo.blockSignals(False)
-                self.apply_render_mode(restart=True)
-            else:
-                self._expanded_previous_renderer = None
-        if not checked:
-            self._reverse_previous_renderer = None
-        if self.playback_is_running() and not self.native_playback_enabled():
+        running = self.playback_is_running()
+        self.stop_decode_worker()
+        self.cancel_exact_paused_request(clear_visible=False)
+        self.clear_mpv_gl_pending_seek()
+        self.mpv_gl_correct_speed_warmup_timer.stop()
+        self.mpv_gl_correct_speed_warmup_frame = None
+        self.native_set_paused(True)
+        self.mpv_gl_resume_after_seek = False
+        if self.reverse_playback_active():
+            self.canvas.set_mpv_direct_render(False)
+            if self.mpv_native_window_enabled():
+                self.canvas.set_native_video_mode(False)
+                self.show_canvas_surface()
+        elif self.mpv_native_window_enabled():
+            self.apply_render_mode()
+        if running:
+            self.set_playback_state(PlaybackState.PLAYING)
             self.play_start_time = time.perf_counter()
             self.play_start_frame = int(self.current_frame)
             self.play_last_target = int(self.current_frame)
             self.play_next_due_time = time.perf_counter() + self.playback_interval_sec()
             if self.reverse_playback_active():
-                self.stop_decode_worker()
+                self.start_decode_worker(max(1, int(self.current_frame)-1), direction=-1)
+            elif self.native_playback_enabled():
+                if not self.mpv_available and self.session.video_path is not None:
+                    self.start_native_player(Path(self.session.video_path))
+                self.native_seek_frame(int(self.current_frame))
+                self.canvas.set_mpv_direct_render(not self.playback_preserves_every_frame())
+                self.native_set_paused(self.playback_preserves_every_frame())
+                self.set_playback_state(PlaybackState.PLAYING)
             else:
                 self.start_decode_worker(int(self.current_frame) + 1)
+            self.timer.start()
 
     def mpv_gl_playback_enabled(self) -> bool:
         return self.render_mode() == "mpv_gl"
@@ -854,6 +827,8 @@ class PlaybackMixin:
         return 0
 
     def handle_mpv_gl_frame_ready(self) -> None:
+        if self.reverse_playback_active():
+            return
         if not self.mpv_gl_playback_enabled() or not self.mpv_available or self.mpv_gl_renderer is None:
             return
         pending = self.mpv_gl_pending_frame
@@ -887,6 +862,8 @@ class PlaybackMixin:
 
     def commit_mpv_gl_live_frame(self, frame: int, *, source: str) -> None:
         """Pair the latest absolute mpv frame with one lightweight direct paint."""
+        if self.reverse_playback_active():
+            return
         frame_i = self.navigation_frame(frame)
         self.ensure_mpv_gl_correct_speed_video_surface()
         started_at = time.perf_counter()
@@ -913,6 +890,7 @@ class PlaybackMixin:
             or self.mpv_gl_renderer is None
             or self.playback_state != PlaybackState.PLAYING
             or self.playback_preserves_every_frame()
+            or self.reverse_playback_active()
             or self.mpv_gl_pending_frame is not None
         ):
             return
@@ -956,6 +934,8 @@ class PlaybackMixin:
     def handle_mpv_gl_frame_staged(self, serial: int, token: int) -> None:
         """Promote only the FBO produced for the active seek/play request."""
         del serial
+        if self.reverse_playback_active():
+            return
         if not self.mpv_gl_playback_enabled() or self.mpv_gl_renderer is None:
             return
         pending = self.mpv_gl_pending_frame
@@ -1080,15 +1060,16 @@ class PlaybackMixin:
             return
         if self.exact_paused_pending_frame is not None:
             self.exact_paused_return_state = PlaybackState.PLAYING
-            self.mpv_gl_resume_after_seek = self.mpv_gl_playback_enabled() and not self.playback_preserves_every_frame()
+            self.mpv_gl_resume_after_seek = (self.mpv_gl_playback_enabled()
+                and not self.reverse_playback_active() and not self.playback_preserves_every_frame())
             self.sync_play_button_state()
             return
-        play_from_frame = (
-            1
-            if self.playback_state == PlaybackState.EOF
-            and self.current_frame >= self.session.max_frame
-            else int(self.current_frame)
-        )
+        play_from_frame = int(self.current_frame)
+        if self.playback_state == PlaybackState.EOF:
+            if self.reverse_playback_active() and self.current_frame <= 1:
+                play_from_frame = self.session.max_frame
+            elif not self.reverse_playback_active() and self.current_frame >= self.session.max_frame:
+                play_from_frame = 1
         # A paused exact-frame request can still be decoding when Play is
         # pressed. Its stale completion must not restore PAUSED or keep the
         # new playback behind that obsolete request.
@@ -1109,13 +1090,15 @@ class PlaybackMixin:
         self.play_next_due_time = time.perf_counter() + self.playback_interval_sec()
         if not self.native_playback_enabled():
             if self.reverse_playback_active():
-                self.stop_decode_worker()
+                self.native_set_paused(True)
+                self.canvas.set_mpv_direct_render(False)
+                self.start_decode_worker(max(1, play_from_frame-1), direction=-1)
             else:
                 self.start_decode_worker(play_from_frame if play_from_frame == 1 else play_from_frame + 1)
         self.update_play_timer_interval()
         self.timer.start()
         self.set_playback_state(PlaybackState.PLAYING)
-        if self.mpv_gl_playback_enabled() and self.mpv_available:
+        if self.mpv_gl_playback_enabled() and self.mpv_available and not self.reverse_playback_active():
             if self.playback_preserves_every_frame():
                 self.canvas.set_mpv_direct_render(False)
                 self.native_set_paused(True)
@@ -1181,7 +1164,7 @@ class PlaybackMixin:
             self.native_seek_frame(frame_i)
         else:
             if self.reverse_playback_active():
-                self.stop_decode_worker()
+                self.start_decode_worker(max(1, frame_i-1), direction=-1)
             else:
                 self.start_decode_worker(frame_i + 1)
 
@@ -1343,8 +1326,9 @@ class PlaybackMixin:
         duration = 1.0 / fps
         index = self.active_video_pts_index()
         frame_i = max(1, min(int(self.current_frame), self.session.max_frame))
-        if index is not None and frame_i < index.frame_count:
-            measured = index.frame_to_pts(frame_i + 1) - index.frame_to_pts(frame_i)
+        adjacent = frame_i-1 if self.reverse_playback_active() else frame_i+1
+        if index is not None and 1 <= adjacent <= index.frame_count:
+            measured = abs(index.frame_to_pts(adjacent) - index.frame_to_pts(frame_i))
             if math.isfinite(measured) and measured > 0:
                 duration = measured
         return max(0.001, duration / self.playback_speed())
@@ -1455,7 +1439,7 @@ class PlaybackMixin:
                 self.last_cap_frame = max(0, int(loop_frame) - 1)
                 self.frame_cache.clear()
                 self.clear_decode_queue()
-                if self.mpv_gl_playback_enabled() and self.mpv_available:
+                if self.mpv_gl_playback_enabled() and self.mpv_available and not reverse:
                     # Keep the last complete frame visible while libmpv seeks
                     # back to the loop boundary. The matching Overlay/HUD is
                     # committed only after mpv confirms that boundary frame.
@@ -1471,14 +1455,14 @@ class PlaybackMixin:
                     self.native_seek_frame(loop_frame)
                     self.native_set_paused(False)
                 elif reverse:
-                    self.stop_decode_worker()
+                    self.start_decode_worker(loop_frame, direction=-1)
                 else:
                     self.start_decode_worker(loop_frame)
                 self.play_start_time = time.perf_counter()
                 self.play_start_frame = loop_frame
                 self.play_last_target = loop_frame
                 self.play_next_due_time = time.perf_counter() + self.playback_interval_sec()
-                if not (self.mpv_gl_playback_enabled() and self.mpv_available):
+                if not (self.mpv_gl_playback_enabled() and self.mpv_available and not reverse):
                     self.show_frame(loop_frame, update_panels=False, sequential_skip=not reverse)
                 return
             edge_frame = 1 if reverse else self.session.max_frame
@@ -1537,14 +1521,12 @@ class PlaybackMixin:
                 self.show_frame(target, update_panels=False)
             self.schedule_next_playback_tick()
             return
-        if reverse:
-            if not realtime and self.exact_paused_pending_frame is not None:
-                return
-            self.show_frame(target, update_panels=False, sequential_skip=False)
-            self.schedule_next_playback_tick()
-            return
         allow_frame_skip = bool(realtime)
-        decoded = self.take_decoded_frame_at_or_before(target) if allow_frame_skip else self.take_decoded_frame(target)
+        if reverse:
+            decoded = (self.take_decoded_frame_at_or_before(target, direction=-1) if allow_frame_skip
+                       else self.take_decoded_frame(target, direction=-1))
+        else:
+            decoded = self.take_decoded_frame_at_or_before(target) if allow_frame_skip else self.take_decoded_frame(target)
         if decoded is None:
             thread_alive = self.decode_thread is not None and self.decode_thread.is_alive()
             if self.decode_error_message and not self.decode_error_reported:
@@ -1569,21 +1551,23 @@ class PlaybackMixin:
                         self.decoder_hwaccel_combo.setCurrentText("none")
                     if hasattr(self, "decoder_codec_combo"):
                         self.decoder_codec_combo.setCurrentText("auto")
-                    self.start_decode_worker(int(self.current_frame))
+                    self.start_decode_worker(int(self.current_frame), direction=direction)
                 return
             restart_needed = False
             if not thread_alive:
                 restart_needed = True
-            elif int(target) < int(self.decode_start_frame):
+            elif int(getattr(self, 'decode_direction', 1)) != direction:
                 restart_needed = True
-            elif int(self.decode_last_frame) > int(target) + int(self.decode_buffer_limit):
+            elif (int(target)-int(self.decode_start_frame))*direction < 0:
                 restart_needed = True
-            elif int(target) - int(self.decode_last_frame) > max(24, int(self.decode_buffer_limit) // 2):
+            elif (int(self.decode_last_frame)-int(target))*direction > int(self.decode_buffer_limit):
+                restart_needed = True
+            elif (int(target)-int(self.decode_last_frame))*direction > max(24, int(self.decode_buffer_limit) // 2):
                 # If playback has jumped far ahead, restart near the requested point.
                 # Do not restart just because the worker is a few frames behind.
                 restart_needed = True
             if restart_needed:
-                self.start_decode_worker(target)
+                self.start_decode_worker(target, direction=direction)
             sync_fallback = str(self.settings.value("playback/sync_read_fallback", "0")).lower() not in {"0", "false", "no"}
             if sync_fallback and (restart_needed or not thread_alive):
                 seek_gap = int(target) - int(self.current_frame)
@@ -1595,5 +1579,10 @@ class PlaybackMixin:
         self.frame_cache[int(frame_id)] = frame
         while len(self.frame_cache) > self.frame_cache_limit:
             self.frame_cache.popitem(last=False)
-        self.show_frame(frame_id, update_panels=False)
+        if reverse and self.mpv_gl_playback_enabled():
+            self.canvas.set_mpv_direct_render(False)
+            self.show_frame(frame_id, update_panels=False, frame_override=frame, force_gl_video=True)
+            self.canvas.set_exact_paused_video_active(True, request_update=False)
+        else:
+            self.show_frame(frame_id, update_panels=False)
         self.schedule_next_playback_tick()

@@ -1,8 +1,10 @@
 """Interruptible approximate previews with one latest request and bounded image cache."""
 from collections import OrderedDict
 from threading import Condition, Thread
+import re
 
 import cv2
+import numpy as np
 from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
 import subprocess
@@ -15,6 +17,7 @@ class SeekThumbnailWorker(QObject):
     BASE_COUNT=256
     CACHE_BYTES=72*1024*1024
     CACHE_COUNT=768
+    LOCAL_COUNT=64
 
     def __init__(self,parent=None):
         super().__init__(parent)
@@ -25,6 +28,8 @@ class SeekThumbnailWorker(QObject):
         self.thread=None
         self.cache=OrderedDict()
         self.cache_bytes=0
+        self.local_cache=OrderedDict()
+        self.exact_cache=set()
         self.base_cache=OrderedDict()
         self.base_pending=OrderedDict()
         self.base_scope=None
@@ -44,13 +49,52 @@ class SeekThumbnailWorker(QObject):
         with self.condition:
             if self.document!=request['document']:
                 return None
-            key=(request['epoch'],request['frame'],request['width'])
-            image=self.cache.get(key)
+            key=self.cache_key(request)
+            cache=self.local_cache if request.get('local') else self.cache
+            image=cache.get(key)
             if image is not None:
-                self.cache.move_to_end(key)
-            elif include_base:
+                cache.move_to_end(key)
+            elif include_base and not request.get('local'):
                 image=self.base_cache.get(key)
             return image
+
+    @staticmethod
+    def view_key(request):
+        return (request['width'],request.get('height'),bool(request.get('local')),
+                request.get('crop'),request.get('quad'))
+
+    @classmethod
+    def cache_key(cls,request):
+        key=(request['epoch'],request['frame'],request['width'])
+        return key+(request.get('height'),request['crop'],request['quad']) if request.get('local') else key
+
+    def is_exact(self,request):
+        with self.condition:
+            cache=self.local_cache if request.get('local') else self.cache
+            key=self.cache_key(request)
+            return self.document==request['document'] and key in cache and key in self.exact_cache
+
+    def clear_fine_cache(self):
+        self.cache.clear();self.local_cache.clear();self.exact_cache.clear();self.cache_bytes=0
+
+    @staticmethod
+    def decode_size(request):
+        if request.get('local'):
+            width,height=request['crop'][2:]
+            scale=min(240/max(1,width),135/max(1,height))
+            return max(1,round(width*scale)),max(1,round(height*scale))
+        return request['width'],request['height']
+
+    @staticmethod
+    def local_image(rgb,request):
+        if not request.get('local'):
+            return rgb
+        left,top,width,height=request['crop']
+        points=np.asarray(request['quad'],np.float32).reshape(4,2)-[left,top]
+        points*=np.asarray([rgb.shape[1]/width,rgb.shape[0]/height])
+        target=np.asarray([(0,0),(request['width'],0),(request['width'],request['height']),(0,request['height'])],np.float32)
+        matrix=cv2.getPerspectiveTransform(points.astype(np.float32),target)
+        return cv2.warpPerspective(rgb,matrix,(request['width'],request['height']),flags=cv2.INTER_LINEAR)
 
     def _start(self):
         if self.thread is None:
@@ -70,7 +114,7 @@ class SeekThumbnailWorker(QObject):
             self._interrupt()
             self.pending=None
             if self.document!=first['document']:
-                self.cache.clear();self.cache_bytes=0
+                self.clear_fine_cache()
             self.document=first['document']
             self.base_scope=scope
             self.base_cache.clear()
@@ -88,12 +132,24 @@ class SeekThumbnailWorker(QObject):
             self.condition.notify()
 
     def decode(self,request,serial):
-        command=[request['ffmpeg'] or 'ffmpeg','-hide_banner','-loglevel','error','-threads','1',
-            '-ss',f"{request['seconds']:.6f}"]
+        verify=request.get('accurate') and request.get('expected_pts') is not None
+        if request.get('local') and not all(request['crop'][2:]):
+            image=QImage(request['width'],request['height'],QImage.Format.Format_RGB888)
+            image.fill(0);return image
+        command=[request['ffmpeg'] or 'ffmpeg','-hide_banner','-loglevel','info' if verify else 'error','-threads','1']
+        if verify:command+=['-copyts']
+        command+=['-ss',f"{max(0.,request['seconds']-(.001 if verify else 0.)):.9f}"]
         if not request.get('accurate'):
             command+=['-noaccurate_seek']
+        filters=[]
+        if verify:filters.append(f"select=gte(t\\,{request['expected_pts']-1e-7:.12f})")
+        if request.get('local'):
+            x,y,cw,ch=request['crop'];filters.append(f'crop={cw}:{ch}:{x}:{y}:exact=1')
+        width,height=self.decode_size(request)
+        filters.append(f'scale={width}:{height}')
+        if verify:filters.append('showinfo')
         command+=['-i',request['path'],
-            '-map','0:v:0','-an','-sn','-dn','-frames:v','1','-vf',f"scale={request['width']}:{request['height']}",
+            '-map','0:v:0','-an','-sn','-dn','-frames:v','1','-vf',','.join(filters),'-fps_mode','passthrough',
             '-threads','1','-pix_fmt','rgb24','-f','rawvideo','-vcodec','rawvideo','pipe:1']
         with self.condition:
             if self.closed or serial!=self.serial:
@@ -108,10 +164,16 @@ class SeekThumbnailWorker(QObject):
                 raise ValueError('Preview decoder timed out')
             if self.closed:
                 raise InterruptedError()
-            width,height=request['width'],request['height']
             if process.returncode or len(data)!=width*height*3:
                 raise ValueError(error.decode('utf-8',errors='replace')[-300:] or 'Preview unavailable')
-            return QImage(data,width,height,width*3,QImage.Format.Format_RGB888).copy()
+            if verify:
+                log=error.decode('utf-8',errors='replace')
+                base=re.search(r'config in time_base:\s*(\d+)/(\d+)',log)
+                stamp=re.search(r'\bn:\s*0\s+pts:\s*(-?\d+)\s+pts_time:',log)
+                request['exact']=bool(base and stamp and abs(int(stamp[1])*int(base[1])/int(base[2])-request['expected_pts'])<=2e-6)
+            rgb=np.frombuffer(data,np.uint8).reshape(height,width,3)
+            rgb=np.ascontiguousarray(self.local_image(rgb,request))
+            return QImage(rgb.data,rgb.shape[1],rgb.shape[0],rgb.strides[0],QImage.Format.Format_RGB888).copy()
         finally:
             with self.condition:
                 if self.process is process:
@@ -121,7 +183,12 @@ class SeekThumbnailWorker(QObject):
         with self.condition:
             if self.document!=request['document']:
                 return None
-            candidates=[(abs(frame-request['frame']),rank,frame,image)
+            if request.get('local'):
+                key=self.cache_key(request)
+                candidates=[(abs(k[1]-request['frame']),0,k[1],image) for k,image in self.local_cache.items()
+                            if k[0]==key[0] and k[2:]==key[2:] and (radius is None or abs(k[1]-request['frame'])<=radius)]
+            else:
+                candidates=[(abs(frame-request['frame']),rank,frame,image)
                         for rank,cache in enumerate((self.cache,self.base_cache))
                         for (epoch,frame,width),image in cache.items()
                         if epoch==request['epoch'] and width==request['width']
@@ -147,7 +214,7 @@ class SeekThumbnailWorker(QObject):
                 self._interrupt()
             self.pending=None
             if clear:
-                self.cache.clear();self.cache_bytes=0;self.document=None
+                self.clear_fine_cache();self.document=None
                 self.base_cache.clear();self.base_pending.clear();self.base_scope=None
             self.condition.notify()
 
@@ -174,29 +241,43 @@ class SeekThumbnailWorker(QObject):
                     self.current_base=bool(request.get('base'))
                     serial=self.serial
                     if self.document != request['document']:
-                        self.cache.clear();self.cache_bytes=0
+                        self.clear_fine_cache()
                         self.base_cache.clear();self.base_pending.clear();self.base_scope=None
                         self.document=request['document']
                 result={key:value for key,value in request.items() if key not in ('cached_image','neighbors')}
                 try:
-                    key=(request['epoch'],request['frame'],request['width'])
+                    key=self.cache_key(request)
                     thumbnail=self.cached(request,include_base=not request.get('accurate'))
+                    exact=self.is_exact(request)
                     if thumbnail is None:
                         image=request.get('cached_image')
+                        if request.get('local') and not all(request['crop'][2:]):
+                            image=None
                         if image is None:
                             thumbnail=self.decode(request,serial)
+                            exact=bool(request.get('exact'))
                         else:
-                            height=max(1,round(image.shape[0]*request['width']/image.shape[1]))
-                            rgb=cv2.cvtColor(cv2.resize(image,(request['width'],height),interpolation=cv2.INTER_AREA),cv2.COLOR_BGR2RGB)
+                            if request.get('local'):
+                                x,y,cw,ch=request['crop'];image=image[y:y+ch,x:x+cw]
+                            width,height=self.decode_size(request)
+                            rgb=cv2.cvtColor(cv2.resize(image,(width,height),interpolation=cv2.INTER_AREA),cv2.COLOR_BGR2RGB)
+                            rgb=self.local_image(rgb,request)
                             thumbnail=QImage(rgb.data,rgb.shape[1],rgb.shape[0],rgb.strides[0],QImage.Format.Format_RGB888).copy()
+                            exact=bool(request.get('cached_exact'))
                         with self.condition:
                             if not self.closed and self.document==request['document'] and not request.get('base'):
-                                old=self.cache.pop(key,None)
+                                cache=self.local_cache if request.get('local') else self.cache
+                                old=cache.pop(key,None)
                                 if old is not None:self.cache_bytes-=old.sizeInBytes()
-                                self.cache[key]=thumbnail
+                                cache[key]=thumbnail
+                                if exact:self.exact_cache.add(key)
+                                else:self.exact_cache.discard(key)
                                 self.cache_bytes+=thumbnail.sizeInBytes()
-                                while self.cache_bytes>self.CACHE_BYTES or len(self.cache)>self.CACHE_COUNT:
-                                    _,old=self.cache.popitem(last=False)
+                                while (self.cache_bytes>self.CACHE_BYTES or len(self.cache)+len(self.local_cache)>self.CACHE_COUNT
+                                       or len(self.local_cache)>self.LOCAL_COUNT):
+                                    pool=self.local_cache if self.local_cache else self.cache
+                                    old_key,old=pool.popitem(last=False)
+                                    self.exact_cache.discard(old_key)
                                     self.cache_bytes-=old.sizeInBytes()
                         image=None
                     with self.condition:
@@ -207,6 +288,7 @@ class SeekThumbnailWorker(QObject):
                     self.cache_ready.emit(request['document'])
                     result.pop('cached_image',None)
                     result['image']=thumbnail
+                    result['exact']=exact
                 except InterruptedError:
                     with self.condition:
                         self.current_base=False
@@ -222,5 +304,5 @@ class SeekThumbnailWorker(QObject):
                 request=None
         finally:
             with self.condition:
-                self.cache.clear();self.cache_bytes=0
+                self.clear_fine_cache()
                 self.base_cache.clear();self.base_pending.clear()

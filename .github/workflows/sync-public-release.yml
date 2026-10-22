@@ -27,10 +27,10 @@ jobs:
     steps:
       - name: Check sync configuration
         env:
-          PUBLIC_RELEASE_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+          PUBLIC_RELEASE_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN || secrets.SOURCE_RELEASE_TOKEN }}
         run: |
           if [ -z "$PUBLIC_RELEASE_TOKEN" ]; then
-            echo 'Add the PUBLIC_RELEASE_TOKEN repository secret to trhy123/annotation-reviewer.' >&2
+            echo 'Configure PUBLIC_RELEASE_TOKEN, or a SOURCE_RELEASE_TOKEN that can also write annotation-reviewer-release, in the repository running this workflow.' >&2
             echo 'Use a fine-grained token for annotation-reviewer-release with Contents and Administration: read and write.' >&2
             exit 1
           fi
@@ -38,6 +38,8 @@ jobs:
       - name: Check out private source and version tags
         uses: actions/checkout@v6
         with:
+          repository: trhy123/annotation-reviewer
+          token: ${{ secrets.SOURCE_RELEASE_TOKEN || github.token }}
           ref: main
           path: source
           fetch-depth: 0
@@ -48,14 +50,14 @@ jobs:
         with:
           repository: trhy123/annotation-reviewer-release
           ref: main
-          token: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+          token: ${{ secrets.PUBLIC_RELEASE_TOKEN || secrets.SOURCE_RELEASE_TOKEN }}
           path: public
           fetch-depth: 0
 
       - name: Sync documentation and verified Release attachments
         env:
-          SOURCE_TOKEN: ${{ github.token }}
-          PUBLIC_RELEASE_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN }}
+          SOURCE_TOKEN: ${{ secrets.SOURCE_RELEASE_TOKEN || github.token }}
+          PUBLIC_RELEASE_TOKEN: ${{ secrets.PUBLIC_RELEASE_TOKEN || secrets.SOURCE_RELEASE_TOKEN }}
           SYNC_RELEASE_TAG: ${{ inputs.release_tag }}
           SYNC_DOCS_REF: ${{ inputs.docs_ref }}
         run: python3 source/packaging/sync_public_release.py --source source --public public

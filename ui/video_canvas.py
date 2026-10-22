@@ -2575,6 +2575,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
             self._last_mouse = pos
             self.viewChanged.emit()
             self.update()
+            event.accept()
             return
         if self._active_scale_point is not None:
             x, y = self.widget_to_source_float(pos, allow_outside=True)
@@ -2604,6 +2605,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
         if event.button() == Qt.MouseButton.MiddleButton:
             self._middle_drag = True
             self._last_mouse = pos
+            event.accept()
             return
         if event.button() == Qt.MouseButton.RightButton:
             coord = self.widget_to_video(pos, allow_outside=True)
@@ -2669,6 +2671,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.MiddleButton:
             self._middle_drag = False
+            event.accept()
             return
         if event.button() == Qt.MouseButton.LeftButton and self._active_scale_point is not None:
             bi, pi = self._active_scale_point
@@ -2719,13 +2722,18 @@ class ZoomVideoCanvas(QOpenGLWidget):
         super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
-        if not (event.angleDelta().y() or event.angleDelta().x()):
+        if self._middle_drag or event.buttons() & Qt.MouseButton.MiddleButton:
+            event.accept()
+            return
+        delta = (event.angleDelta().y() or event.angleDelta().x()
+                 or event.pixelDelta().y() or event.pixelDelta().x())
+        if not delta:
             event.accept()
             return
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            factor = 1.18 if (event.angleDelta().y() or event.angleDelta().x()) > 0 else 1 / 1.18
+            factor = 1.18 if delta > 0 else 1 / 1.18
             self.zoom_at(factor, event.position().toPoint())
         else:
             step = 10 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
-            self.wheelFrame.emit(-step if (event.angleDelta().y() or event.angleDelta().x()) > 0 else step)
+            self.wheelFrame.emit(-step if delta > 0 else step)
         event.accept()

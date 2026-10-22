@@ -204,6 +204,10 @@ class Playback_SeekMixin:
         def run_seek() -> None:
             if not self.mpv_gl_playback_enabled() or not self.mpv_available or self.mpv_gl_renderer is None:
                 return
+            if self.reverse_playback_active():
+                self.request_exact_paused_frame(frame_i, update_panels=update_panels,
+                    step_seek=False, source='reverse-post-load', sync_native=False)
+                return
             pending = self.mpv_gl_pending_frame
             if pending is not None:
                 return
@@ -468,6 +472,7 @@ class Playback_SeekMixin:
             not self.mpv_gl_playback_enabled()
             or self.mpv_gl_renderer is None
             or self.playback_preserves_every_frame()
+            or self.reverse_playback_active()
         ):
             return
         self.native_set_paused(True)
@@ -717,15 +722,15 @@ class Playback_SeekMixin:
         if base is None:
             base = int(self.current_frame)
         target = max(1, min(int(base) + int(delta), self.session.max_frame))
-        self.cancel_exact_paused_request(clear_visible=False)
         if self.mpv_gl_pending_frame is not None:
             self.clear_mpv_gl_pending_seek(clear_queued=False, release_repaint=False)
         self.mpv_gl_queued_frame = int(target)
         self.mpv_gl_queued_update_panels = True
-        # Collapse rapid wheel/button stepping into one exact seek. Waiting for
-        # an obsolete intermediate seek caused long stalls and frame flicker.
-        debounce_ms = max(1, safe_int(self.settings.value("playback/mpv_gl_step_debounce_ms", "28"), 28) or 28)
-        self.mpv_gl_step_timer.start(debounce_ms)
+        # Throttle, rather than restart a debounce for every wheel packet.
+        # Continuous/inertial scrolling must keep presenting frames while the
+        # newest accumulated position replaces obsolete queued positions.
+        if not self.mpv_gl_step_timer.isActive():
+            self.mpv_gl_step_timer.start(12)
 
     def flush_mpv_gl_step(self) -> None:
         target = self.mpv_gl_queued_frame
@@ -747,7 +752,10 @@ class Playback_SeekMixin:
             step_seek=True,
             source="coalesced-step",
             return_state=PlaybackState.PAUSED,
-            sync_native=self.mpv_gl_playback_enabled() and self.mpv_available,
+            # The exact decoded image owns the paused surface. Align libmpv
+            # once when playback resumes, rather than run two simultaneous
+            # seeking decoders for every wheel packet.
+            sync_native=False,
         )
 
     def exact_paused_seek_threshold(self) -> int:
@@ -996,7 +1004,7 @@ class Playback_SeekMixin:
                 f"ui={(time.perf_counter() - started_at) * 1000.0:.2f} ms"
             )
         if return_state == PlaybackState.PLAYING:
-            if not self.mpv_gl_playback_enabled():
+            if not self.mpv_gl_playback_enabled() or self.reverse_playback_active():
                 if self.playback_preserves_every_frame():
                     self.reset_playback_clock(int(frame_id))
                 else:

@@ -17,6 +17,138 @@ from media.video_pts_index import VideoPtsIndex,load_or_build_video_pts_index,_h
 
 
 class OrdinalDecoderTests(unittest.TestCase):
+    def test_hardware_frame_format_uses_d3d11_for_d3d11va(self):
+        from media.decoding import ffmpeg_hwaccel_args
+        self.assertEqual(ffmpeg_hwaccel_args('d3d11va'),
+                         ['-hwaccel','d3d11va','-hwaccel_output_format','d3d11'])
+        self.assertEqual(ffmpeg_hwaccel_args('cuda'),
+                         ['-hwaccel','cuda','-hwaccel_output_format','cuda'])
+
+    def test_exact_sequential_requests_preserve_the_idle_capture(self):
+        from threading import Event
+        from workers.decoding import ExactPausedFrameDecoder
+        received=[];ready=Event()
+        class Capture:
+            cancelled=None;frame=0
+            def isOpened(self):return True
+            def set(self,prop,value):self.frame=int(value)
+            def get(self,prop):return self.frame
+            def read(self):
+                self.frame+=1
+                return True,np.full((8,8,3),self.frame,np.uint8)
+            def release(self):pass
+        with patch('workers.decoding.open_video_capture',return_value=Capture()) as opened:
+            decoder=ExactPausedFrameDecoder(lambda *result:(received.append(result),ready.set()))
+            try:
+                with patch.object(decoder,'_interrupt_decode',wraps=decoder._interrupt_decode) as interrupted:
+                    for frame in (1,2,3):
+                        ready.clear();decoder.request(frame,'video.mkv',frame)
+                        self.assertTrue(ready.wait(1))
+                    interrupted.assert_not_called()
+                self.assertEqual(opened.call_count,1)
+                self.assertEqual([item[1] for item in received],[1,2,3])
+            finally:decoder.close()
+
+    def test_nearby_coalesced_target_reuses_active_decode_and_publishes_latest(self):
+        from threading import Event
+        from workers.decoding import ExactPausedFrameDecoder
+        started=Event();release=Event();ready=Event();received=[]
+        class Capture:
+            cancelled=None;frame=0
+            def isOpened(self):return True
+            def set(self,prop,value):self.frame=int(value)
+            def get(self,prop):return self.frame
+            def read(self):
+                self.frame+=1
+                if self.frame==1:
+                    started.set();release.wait(1)
+                    if self.cancelled():raise InterruptedError()
+                return True,np.full((8,8,3),self.frame,np.uint8)
+            def release(self):pass
+        with patch('workers.decoding.open_video_capture',return_value=Capture()) as opened:
+            decoder=ExactPausedFrameDecoder(lambda *item:(received.append(item[:2]),ready.set()))
+            try:
+                decoder.request(1,'video.mkv',1);self.assertTrue(started.wait(1))
+                decoder.request(2,'video.mkv',2);release.set()
+                self.assertTrue(ready.wait(1))
+                self.assertEqual(received,[(2,2)])
+                self.assertEqual(opened.call_count,1)
+            finally:release.set();decoder.close()
+
+    def test_short_forward_skips_reuse_one_verified_pipe(self):
+        reader=OrdinalVideoCapture(self.path,prefer_ffmpeg=True)
+        try:
+            with patch.object(reader,'_start_pipe',wraps=reader._start_pipe) as starts:
+                for frame in (25,31,36):
+                    np.testing.assert_array_equal(reader.read_frame(frame),self.pictures[frame-1])
+                self.assertEqual(starts.call_count,1)
+        finally:reader.release()
+
+    def test_reverse_blocks_match_every_ordinal_across_a_timestamp_gap(self):
+        import queue
+        import threading
+        from workers.playback_decode import Playback_DecodeMixin
+        worker=Playback_DecodeMixin()
+        worker.decode_reverse_chunk_frames=16
+        worker.decode_queue=queue.Queue()
+        reader=OrdinalVideoCapture(self.path,prefer_ffmpeg=True,cache_limit_bytes=0)
+        try:
+            with patch.object(reader,'_start_pipe',wraps=reader._start_pipe) as starts:
+                worker.stream_decoded_frames(reader,60,60,threading.Event(),worker.decode_queue,-1)
+                self.assertEqual(starts.call_count,4)
+            for frame in range(60,0,-1):
+                ordinal,image=worker.decode_queue.get_nowait()
+                self.assertEqual(ordinal,frame)
+                np.testing.assert_array_equal(image,self.pictures[frame-1])
+            self.assertTrue(worker.decode_queue.empty())
+        finally:reader.release()
+
+    def test_decode_drain_keeps_unpresented_frames_and_applies_backpressure(self):
+        import queue
+        from collections import OrderedDict
+        from workers.playback_decode import Playback_DecodeMixin
+        worker=Playback_DecodeMixin()
+        worker.decode_queue=queue.Queue()
+        worker.decoded_frame_buffer=OrderedDict()
+        worker.decode_buffer_limit=4
+        worker.current_frame=0
+        for frame in range(1,17):worker.decode_queue.put((frame,frame))
+        worker.drain_decode_queue();worker.drain_decode_queue()
+        self.assertEqual(list(worker.decoded_frame_buffer),[1,2,3,4])
+        self.assertEqual(worker.decode_queue.qsize(),12)
+        for frame in range(1,17):
+            self.assertEqual(worker.take_decoded_frame(frame),(frame,frame))
+            worker.current_frame=frame
+
+    def test_reverse_buffer_consumption_preserves_descending_order(self):
+        import queue
+        from collections import OrderedDict
+        from workers.playback_decode import Playback_DecodeMixin
+        worker=Playback_DecodeMixin()
+        worker.decode_queue=queue.Queue()
+        worker.decoded_frame_buffer=OrderedDict()
+        worker.decode_buffer_limit=4
+        worker.current_frame=17
+        for frame in range(16,0,-1):worker.decode_queue.put((frame,frame))
+        for frame in range(16,0,-1):
+            self.assertEqual(worker.take_decoded_frame(frame,direction=-1),(frame,frame))
+            worker.current_frame=frame
+
+    def test_full_resolution_pipeline_is_bounded_by_bytes(self):
+        import queue
+        from workers.playback_decode import Playback_DecodeMixin
+        worker=Playback_DecodeMixin()
+        worker.session=SimpleNamespace(video_path='video.mkv',width=3840,height=2160,max_frame=1000000)
+        worker.decode_queue=queue.Queue(maxsize=240)
+        worker.decode_queue_limit=240
+        worker.decode_buffer_limit=480
+        with patch.object(worker,'stop_decode_worker'),patch('workers.playback_decode.threading.Thread'):
+            worker.start_decode_worker(900000,direction=-1)
+        size=3840*2160*3
+        self.assertLessEqual((worker.decode_queue.maxsize+worker.decode_active_buffer_limit)*size,256*1024*1024)
+        self.assertLessEqual(worker.decode_reverse_chunk_frames*size,192*1024*1024)
+        self.assertEqual(worker.decode_direction,-1)
+
     def test_exact_decoder_cancels_obsolete_read_and_only_publishes_latest(self):
         from threading import Event
         from workers.decoding import ExactPausedFrameDecoder
@@ -82,8 +214,9 @@ class OrdinalDecoderTests(unittest.TestCase):
             raise unittest.SkipTest('FFmpeg/ffprobe required for codec integration checks')
         cls.folder=tempfile.TemporaryDirectory()
         cls.path=Path(cls.folder.name)/'gap.mkv'
-        subprocess.run(['ffmpeg','-y','-v','error','-f','lavfi','-i','testsrc2=size=64x48:rate=25:duration=2.4',
-            '-vf',"setpts='PTS+if(gte(N,30),0.76/TB,0)'",'-fps_mode','passthrough','-c:v','ffv1',str(cls.path)],
+        subprocess.run(['ffmpeg','-y','-v','error','-filter_complex',
+            "testsrc2=size=64x48:rate=25:duration=2.4,setpts='PTS+if(gte(N,30),0.76/TB,0)'",
+            '-fps_mode','passthrough','-c:v','ffv1','-pix_fmt','bgr0',str(cls.path)],
             check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,**_hidden_subprocess_kwargs())
         raw=cv2.VideoCapture(str(cls.path));cls.pictures=[]
         while True:
@@ -189,7 +322,7 @@ class OrdinalDecoderTests(unittest.TestCase):
     def test_damaged_mp4_samples_are_not_counted_as_decoded_pictures(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'damaged.mp4'
-            encoded = subprocess.run(['ffmpeg', '-y', '-v', 'error', '-f', 'lavfi', '-i',
+            encoded = subprocess.run(['ffmpeg', '-y', '-v', 'error', '-filter_complex',
                 'testsrc2=size=64x48:rate=25:duration=4.8', '-c:v', 'libx264', '-g', '1',
                 '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(path)],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_hidden_subprocess_kwargs())

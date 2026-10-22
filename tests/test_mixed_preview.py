@@ -309,17 +309,19 @@ class MixedWindowTests(unittest.TestCase):
                                  'start_decode_worker', 'stop_decode_worker', 'native_set_paused'):
                         stack.enter_context(patch.object(window, name))
                     stack.enter_context(patch.object(window, 'playback_preserves_every_frame', return_value=True))
-                    stack.enter_context(patch.object(window, 'native_playback_enabled', return_value=native))
+                    stack.enter_context(patch.object(window, 'native_playback_enabled', return_value=native and not reverse))
                     stack.enter_context(patch.object(window, 'mpv_gl_playback_enabled', return_value=native))
                     stack.enter_context(patch.object(window, 'reverse_playback_active', return_value=reverse))
                     seek = stack.enter_context(patch.object(window, 'begin_mpv_gl_seek'))
                     show = stack.enter_context(patch.object(window, 'show_frame'))
                     window.advance_playback()
                     expected = 8 if reverse else 4
-                    if native:
+                    if native and not reverse:
                         seek.assert_called_once_with(expected, update_panels=False)
                     else:
                         show.assert_called_once_with(expected, update_panels=False, sequential_skip=not reverse)
+                    if reverse:
+                        window.start_decode_worker.assert_called_once_with(expected,direction=-1)
                     self.assertTrue(lab.loop)
 
 

@@ -22,11 +22,11 @@ Windows/Linux 保持同级绿色版目录：
 
 ```text
 AnnotationReviewer-<platform>/
-├─ AnnotationReviewer.exe / AnnotationReviewer  # GUI
-├─ _internal/                                 # GUI 运行库
-├─ DetectionWorker/                           # YOLO 程序及其运行库
-├─ runtime/{bin,lib,licenses}/                 # FFmpeg、FFprobe、libmpv
-├─ settings.ini
+├─ AnnotationReviewer.exe / AnnotationReviewer  # 主程序
+├─ _internal/                                   # 主程序运行库
+├─ DetectionWorker/                             # YOLO 程序及其运行库
+├─ runtime/{bin,lib,licenses}/                  # FFmpeg、FFprobe、libmpv
+├─ settings.ini                                 # 配置文件
 ├─ presets_detection/
 ├─ models/
 ├─ cache/
@@ -40,12 +40,13 @@ AnnotationReviewer-macos-<arch>/
 ├─ AnnotationReviewer.app/Contents/
 │  ├─ MacOS/AnnotationReviewer
 │  ├─ Helpers/{DetectionWorker.app,media-runtime/bin/}
-│  ├─ Frameworks/                             # Python、Qt、media-runtime/lib 等
-│  └─ Resources/                              # 默认配置、预设、许可证
-├─ settings.ini
-├─ presets_detection/                        # 可编辑检测预设
+│  ├─ Frameworks/                               # Python、Qt、media-runtime/lib 等
+│  └─ Resources/                                # 默认配置、预设、许可证
+├─ settings.ini                                 # 配置文件
+├─ presets_detection/                           # 可编辑检测预设
 ├─ models/
 ├─ cache/
+├─ detection_results/
 └─ cleanup_macos.command
 ```
 

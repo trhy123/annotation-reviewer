@@ -256,10 +256,17 @@ class OrdinalVideoCapture:
         if frame in self.cache:
             self.cache.move_to_end(frame)
             return self.cache[frame]
-        if self.process is not None and self.pipe_position == frame-1:
+        if (self.process is not None and self.pipe_position is not None
+                and 0 < frame-self.pipe_position <= 64):
             try:
-                ordinal, image = self._pipe_read()
+                while self.pipe_position < frame:
+                    if self.cancelled is not None and self.cancelled():
+                        raise InterruptedError('Frame request cancelled.')
+                    ordinal, image = self._pipe_read()
                 return image if ordinal == frame else None
+            except InterruptedError:
+                self._stop_pipe()
+                raise
             except Exception as exc:
                 self.fallback_reason = str(exc)
                 self._stop_pipe()

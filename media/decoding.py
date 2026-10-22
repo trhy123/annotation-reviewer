@@ -196,7 +196,7 @@ def ffmpeg_hwaccel_args(hwaccel: str) -> list[str]:
         return []
     args = ["-hwaccel", hw]
     if hw in {"cuda", "d3d11va", "qsv", "vaapi"}:
-        args += ["-hwaccel_output_format", hw if hw != "cuda" else "cuda"]
+        args += ["-hwaccel_output_format", "d3d11" if hw == "d3d11va" else hw]
     return args
 
 

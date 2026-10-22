@@ -1,8 +1,9 @@
 """Non-activating, two-level video previews independent of formal navigation."""
 from collections import deque
 from pathlib import Path
+import math
 import time
-from PySide6.QtCore import QObject, QPoint, Qt, QEvent, QTimer
+from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QEvent, QTimer
 from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QVBoxLayout
 from media.video_timeline import get_video_timeline
@@ -21,6 +22,8 @@ class SeekThumbnailController(QObject):
         self.document=None
         self.document_key=None
         self.tools=None
+        self.exact_index=None
+        self.exact_index_seekable=False
         self.current_request=None
         self.last_motion=None
         self.last_fine_at=0.
@@ -61,7 +64,7 @@ class SeekThumbnailController(QObject):
                 pass
         return None
 
-    def make_request(self,frame):
+    def make_request(self,frame, *, local=None):
         w=self.window
         if not w.session.video_path:
             return None
@@ -72,16 +75,42 @@ class SeekThumbnailController(QObject):
             self.document=(str(path.resolve()),w.video_pts_generation)
         book=get_video_timeline(path)
         index=self.ready_index(book)
+        if index is not self.exact_index:
+            self.exact_index=index
+            self.exact_index_seekable=bool(index is not None and index.seekable)
         seconds=index.frame_to_pts(frame) if index is not None else (frame-1)/max(1.,float(w.session.fps))
         tool=w.decoder_ffmpeg_edit.text().strip() or 'ffmpeg'
         if self.tools is None or self.tools[0]!=tool:
             self.tools=(tool,resolve_ffmpeg_executable(tool))
         source_w,source_h=max(1,w.session.width),max(1,w.session.height)
-        scale=min(min(240,w.seek_preview_width.value())/source_w,135/source_h)
-        width,height=max(1,round(source_w*scale)),max(1,round(source_h*scale))
-        return dict(document=self.document,path=str(path),epoch=getattr(book,'epoch',0),
+        if local is None:
+            local=bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
+        view={}
+        view_w,view_h=source_w,source_h
+        if local:
+            canvas=w.canvas
+            canvas._update_rects()
+            visible=canvas._draw_rect.intersected(QRectF(canvas.rect()))
+            if visible.isEmpty():
+                view=dict(local=True,crop=(0,0,0,0),quad=())
+            else:
+                points=[canvas.widget_to_source_float(p,allow_outside=True) for p in
+                        (visible.topLeft(),visible.topRight(),visible.bottomRight(),visible.bottomLeft())]
+                quad=tuple(round(value,4) for point in points for value in point)
+                left=max(0,min(source_w,math.floor(min(p[0] for p in points))))
+                top=max(0,min(source_h,math.floor(min(p[1] for p in points))))
+                right=max(left,min(source_w,math.ceil(max(p[0] for p in points))))
+                bottom=max(top,min(source_h,math.ceil(max(p[1] for p in points))))
+                view=dict(local=True,crop=(left,top,right-left,bottom-top),quad=quad)
+                view_w,view_h=visible.width(),visible.height()
+        scale=min(min(240,w.seek_preview_width.value())/view_w,135/view_h)
+        width,height=max(1,round(view_w*scale)),max(1,round(view_h*scale))
+        request=dict(document=self.document,path=str(path),epoch=getattr(book,'epoch',0),
                     frame=int(frame),seconds=max(0.,seconds),width=width,height=height,
-                    token=self.token,ffmpeg=self.tools[1])
+                    token=self.token,ffmpeg=self.tools[1],**view)
+        if index is not None and book.active and self.exact_index_seekable and 1<=frame<=index.frame_count:
+            request['expected_pts']=index.raw_pts[frame-1]
+        return request
 
     def hover(self,frame):
         w=self.window
@@ -95,12 +124,15 @@ class SeekThumbnailController(QObject):
         slow=(self.last_motion is not None and now>self.last_motion[0]
               and abs(x-self.last_motion[1])/(now-self.last_motion[0])<160)
         self.last_motion=(now,x)
-        if frame==self.frame:
+        request=self.make_request(frame)
+        if (frame==self.frame and self.current_request is not None
+                and self.worker.view_key(request)==self.worker.view_key(self.current_request)):
             self.place()
             return
         self.frame=frame
         self.token+=1
-        self.current_request=self.make_request(frame)
+        request['token']=self.token
+        self.current_request=request
         self.worker.allow_background(False)
         if not slow:
             self.worker.cancel()
@@ -131,7 +163,7 @@ class SeekThumbnailController(QObject):
         if index is None or not book.active:
             self.worker.allow_background(False)
             return
-        sample=self.make_request(1)
+        sample=self.make_request(1,local=False)
         if sample is None or not sample['ffmpeg']:
             return
         scope=(sample['document'],sample['epoch'],sample['width'],sample['height'])
@@ -161,7 +193,7 @@ class SeekThumbnailController(QObject):
         if nearby is None:
             return False
         frame,image=nearby
-        self.show_image(frame,image)
+        self.show_image(frame,image,exact=(frame==self.frame and self.worker.is_exact(request)))
         return True
 
     def request(self):
@@ -175,9 +207,11 @@ class SeekThumbnailController(QObject):
         cached=self.worker.cached(request,include_base=False)
         self.last_fine_at=time.monotonic()
         if cached is not None:
-            self.accept(dict(request,image=cached))
+            self.accept(dict(request,image=cached,exact=self.worker.is_exact(request)))
         else:
             request['cached_image']=self.window.frame_cache.get(self.frame)
+            book=get_video_timeline(self.window.session.video_path)
+            request['cached_exact']=bool(book is not None and book.active)
             self.worker.submit(request)
 
     def place(self):
@@ -193,10 +227,10 @@ class SeekThumbnailController(QObject):
         self.popup.move(x,y)
         self.popup.show()
 
-    def show_image(self,frame,image):
+    def show_image(self,frame,image, *, exact=False):
         self.picture.setToolTip('')
         self.picture.setPixmap(QPixmap.fromImage(image).scaledToWidth(self.window.seek_preview_width.value(),Qt.TransformationMode.SmoothTransformation))
-        self.caption.setText(help_message('seek_preview.approximate',frame=frame))
+        self.caption.setText(help_message('seek_preview.frame' if exact else 'seek_preview.approximate',frame=frame))
         self.place()
 
     def show_message(self,text):
@@ -213,7 +247,7 @@ class SeekThumbnailController(QObject):
                 self.show_message(help_message('seek_preview.unavailable'))
             self.picture.setToolTip(help_message('seek_preview.error',error=result['error']))
             return
-        self.show_image(result['frame'],result['image'])
+        self.show_image(result['frame'],result['image'],exact=result.get('exact',False))
 
     def hide(self):
         self.popup.hide()
@@ -225,6 +259,7 @@ class SeekThumbnailController(QObject):
     def reset(self):
         self.hide()
         self.document=None;self.document_key=None
+        self.exact_index=None;self.exact_index_seekable=False
         self.worker.cancel(clear=True)
 
     def close(self):

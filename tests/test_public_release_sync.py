@@ -118,11 +118,19 @@ class PublicReleaseSyncTests(unittest.TestCase):
         public_checkout = next(step for step in steps if step.get('with', {}).get('path') == 'public')
         self.assertFalse(source_checkout['with']['persist-credentials'])
         self.assertEqual(public_checkout['with']['repository'], syncer.PUBLIC_REPOSITORY)
-        self.assertEqual(public_checkout['with']['token'], '${{ secrets.PUBLIC_RELEASE_TOKEN }}')
+        self.assertEqual(public_checkout['with']['token'], '${{ secrets.PUBLIC_RELEASE_TOKEN || secrets.SOURCE_RELEASE_TOKEN }}')
         sync_step = steps[-1]
-        self.assertEqual(sync_step['env']['SOURCE_TOKEN'], '${{ github.token }}')
+        self.assertEqual(source_checkout['with']['repository'], syncer.SOURCE_REPOSITORY)
+        self.assertEqual(source_checkout['with']['token'], '${{ secrets.SOURCE_RELEASE_TOKEN || github.token }}')
+        self.assertEqual(sync_step['env']['SOURCE_TOKEN'], '${{ secrets.SOURCE_RELEASE_TOKEN || github.token }}')
         self.assertNotIn('${{ inputs.', sync_step['run'])
         self.assertNotIn('packaging/PUBLIC_RELEASE.md', json.dumps(workflow))
+        build = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text(encoding='utf-8'))
+        trigger = next(step for step in build['jobs']['publish-release']['steps']
+                       if step.get('name') == 'Sync public trial channel from this build account')
+        self.assertEqual(trigger['if'], "${{ inputs.release_repository == 'source' }}")
+        self.assertIn('--repo "${GITHUB_REPOSITORY}"', trigger['run'])
+        self.assertIn('release_tag=${AR_RELEASE_TAG}', trigger['run'])
 
     def test_document_export_includes_scripts_and_excludes_application(self):
         files = syncer.documents(self.source, self.source_commit, 'refs/tags/0.58', '0.58', None)

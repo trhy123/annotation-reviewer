@@ -297,7 +297,11 @@ class InputMixin:
     def handle_native_video_event(self, event) -> bool:
         etype = event.type()
         if etype == QEvent.Type.Wheel:
-            delta = (event.angleDelta().y() or event.angleDelta().x())
+            if (getattr(self, "_native_middle_drag", False)
+                    or event.buttons() & Qt.MouseButton.MiddleButton):
+                return True
+            delta = (event.angleDelta().y() or event.angleDelta().x()
+                     or event.pixelDelta().y() or event.pixelDelta().x())
             if delta == 0:
                 return True
             if event.modifiers() & Qt.KeyboardModifier.ControlModifier:

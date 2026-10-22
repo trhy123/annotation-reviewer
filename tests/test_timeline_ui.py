@@ -6,10 +6,11 @@ from threading import Event
 import unittest
 from concurrent.futures import Future
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, PropertyMock
 
 import numpy as np
 from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtCore import Qt, QPointF
 from PySide6.QtGui import QImage
 
 from ui.window import MainWindow
@@ -92,7 +93,9 @@ class TimelineGuiTests(unittest.TestCase):
         pts=tuple(i/25 for i in range(1000))
         self.future.set_result(VideoPtsIndex(str(self.path),pts,25,True,pts,(1,)))
         self.book.active=True;w.slider.setMaximum(1000)
-        with patch.object(c.worker,'set_baseline',wraps=c.worker.set_baseline) as setup, patch.object(c.worker,'_start'), patch.object(c.worker,'allow_background') as allow:
+        with patch('ui.seek_thumbnail.resolve_ffmpeg_executable',return_value='ffmpeg'), \
+             patch.object(c.worker,'set_baseline',wraps=c.worker.set_baseline) as setup, \
+             patch.object(c.worker,'_start'), patch.object(c.worker,'allow_background') as allow:
             c.preload_when_idle()
             requests=setup.call_args.args[0]
             self.assertEqual(len(requests),256)
@@ -140,6 +143,74 @@ class TimelineGuiTests(unittest.TestCase):
             worker.decode(request,worker.serial)
         worker.close()
 
+    def test_precise_thumbnail_label_requires_verified_picture_identity(self):
+        c=self.window.seek_thumbnail
+        c.hover(31)
+        request=dict(c.current_request,image=QImage(16,8,QImage.Format_RGB888))
+        c.accept(dict(request,exact=True))
+        self.assertEqual(c.caption.text(),'Frame 31')
+        c.accept(dict(request,exact=False))
+        self.assertIn('approximate',c.caption.text())
+
+    def test_thumbnail_checks_decoded_pts_before_removing_approximate_label(self):
+        from types import SimpleNamespace
+        worker=SeekThumbnailWorker()
+        request=dict(path='preview.mp4',ffmpeg='ffmpeg',seconds=.5,width=2,height=1,accurate=True,expected_pts=10.5)
+        log=b'[Parsed_showinfo_2] config in time_base: 1/1000\n[Parsed_showinfo_2] n: 0 pts: 10500 pts_time:10.5\n'
+        process=SimpleNamespace(returncode=0,communicate=lambda timeout:(bytes(6),log))
+        with patch('workers.seek_thumbnail.subprocess.Popen',return_value=process) as start:
+            worker.decode(request,worker.serial)
+        self.assertTrue(request['exact'])
+        self.assertIn('-copyts',start.call_args.args[0])
+        process.communicate=lambda timeout:(bytes(6),log.replace(b'10500',b'10499'))
+        with patch('workers.seek_thumbnail.subprocess.Popen',return_value=process):
+            worker.decode(request,worker.serial)
+        self.assertFalse(request['exact'])
+        worker.close()
+
+    def test_hover_does_not_rescan_all_picture_timestamps_on_every_move(self):
+        self.future.set_result(self.index);self.book.active=True
+        c=self.window.seek_thumbnail
+        with patch.object(VideoPtsIndex,'seekable',new_callable=PropertyMock,return_value=True) as seekable:
+            for frame in range(1,60):c.make_request(frame,local=False)
+            seekable.assert_called_once()
+
+    def test_ctrl_hover_uses_current_visible_crop_and_switches_at_same_frame(self):
+        w=self.window;c=w.seek_thumbnail
+        w.canvas.set_image(QImage(100,100,QImage.Format_RGB888))
+        w.canvas.setFixedSize(100,100);w.canvas.zoom=2.;w.canvas.pan=QPointF(0,0)
+        with patch.object(c.worker,'submit'), patch('ui.seek_thumbnail.QApplication.keyboardModifiers',return_value=Qt.KeyboardModifier.NoModifier):
+            c.hover(31);token=c.token
+            self.assertFalse(c.current_request.get('local'))
+        with patch('ui.seek_thumbnail.QApplication.keyboardModifiers',return_value=Qt.KeyboardModifier.ControlModifier):
+            c.hover(31)
+            self.assertGreater(c.token,token)
+            self.assertTrue(c.current_request['local'])
+            self.assertEqual(c.current_request['crop'],(25,25,50,50))
+            self.assertFalse(c.make_request(1,local=False).get('local'))
+
+    def test_local_previews_keep_separate_view_keys_and_are_evicted_before_full_images(self):
+        worker=SeekThumbnailWorker();worker.CACHE_COUNT=2
+        received=[];worker.completed.connect(received.append)
+        pixels=np.zeros((100,100,3),np.uint8);pixels[:,50:]=(0,255,0)
+        request=dict(document=('local',1),epoch=0,width=32,height=32,frame=1,token=1,cached_image=pixels,cached_exact=True)
+        try:
+            for frame in (1,2):
+                worker.submit(dict(request,frame=frame));self.pump(lambda:len(received)==frame)
+            local=dict(request,local=True,crop=(50,25,50,50),quad=(50,25,100,25,100,75,50,75),frame=3)
+            worker.submit(local);self.pump(lambda:len(received)==3)
+            self.assertEqual(received[-1]['image'].pixelColor(16,16).getRgb(),(0,255,0,255))
+            self.assertTrue(received[-1]['exact'])
+            self.assertEqual(len(worker.cache),2);self.assertFalse(worker.local_cache)
+            worker.CACHE_COUNT=8
+            worker.submit(local);self.pump(lambda:len(received)==4)
+            self.assertIsNotNone(worker.cached(local))
+            self.assertIsNone(worker.cached(dict(local,crop=(0,25,50,50))))
+            self.assertIsNone(worker.nearest_cached(dict(local,crop=(0,25,50,50))))
+        finally:
+            worker.close()
+            if worker.thread is not None:worker.thread.join(1)
+
     def pump(self,predicate):
         deadline=time.monotonic()+3
         while not predicate() and time.monotonic()<deadline:
@@ -156,7 +227,7 @@ class TimelineGuiTests(unittest.TestCase):
             controller.request()
             self.pump(lambda:controller.picture.pixmap() is not None and not controller.picture.pixmap().isNull())
             self.assertEqual(controller.picture.pixmap().width(),160)
-            self.assertEqual(controller.caption.text(),'Near frame 31 (approximate)')
+            self.assertEqual(controller.caption.text(),'Frame 31')
             self.assertEqual(w.current_frame,60)
             self.assertEqual(w.slider.value(),1)
             controller.hide()
@@ -354,8 +425,8 @@ class TimelineGuiTests(unittest.TestCase):
             w.queue_mpv_gl_step(1)
             w.queue_mpv_gl_step(10)
             self.assertEqual(w.mpv_gl_queued_frame,73)
-            self.assertIsNone(w.exact_paused_pending_frame)
-            cancel.assert_called_once()
+            self.assertEqual(w.exact_paused_pending_frame,61)
+            cancel.assert_not_called()
             request.assert_not_called()
             w.mpv_gl_step_timer.stop();w.flush_mpv_gl_step()
             self.assertEqual(request.call_args.args[0],73)
@@ -379,7 +450,7 @@ class TimelineGuiTests(unittest.TestCase):
 
     def test_restarted_playback_worker_cannot_clear_the_old_cancellation(self):
         w=self.window;started=[Event(),Event()];release=Event();stops=[];outputs=[]
-        def decode(path,start,maximum,stop,output):
+        def decode(path,start,maximum,stop,output,*options):
             stops.append(stop);outputs.append(output);started[len(stops)-1].set();release.wait(1)
         try:
             with patch.object(w,'decode_worker_loop',side_effect=decode):

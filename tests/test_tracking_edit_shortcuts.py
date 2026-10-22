@@ -106,9 +106,9 @@ class TrackingEditShortcutTests(unittest.TestCase):
         w.canvas_is_native_overlay=False
         focus.assert_called_once()
 
-    def wheel(self, delta, modifiers=Qt.NoModifier):
+    def wheel(self, delta, modifiers=Qt.NoModifier, buttons=Qt.NoButton):
         return QWheelEvent(QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, delta),
-                           Qt.NoButton, modifiers, Qt.NoScrollPhase, False)
+                           buttons, modifiers, Qt.NoScrollPhase, False)
 
     def test_removed_shortcuts_and_c_cycle_current_class_choices(self):
         w = self.w
@@ -155,6 +155,63 @@ class TrackingEditShortcutTests(unittest.TestCase):
         with patch.object(self.w,'step_frame') as step:
             self.w.handle_native_video_event(event)
         step.assert_called_once_with(-1)
+
+    def test_middle_drag_consumes_mouse_and_wheel_events_without_seeking(self):
+        canvas=self.w.canvas
+        frame_spy=QSignalSpy(canvas.wheelFrame)
+        view_spy=QSignalSpy(canvas.viewChanged)
+        start=QPointF(20,20);end=QPointF(35,28)
+        press=QMouseEvent(QEvent.MouseButtonPress,start,start,Qt.MiddleButton,Qt.MiddleButton,Qt.NoModifier)
+        press.ignore();canvas.mousePressEvent(press)
+        move=QMouseEvent(QEvent.MouseMove,end,end,Qt.NoButton,Qt.MiddleButton,Qt.NoModifier)
+        move.ignore();canvas.mouseMoveEvent(move)
+        for _ in range(24):
+            canvas.wheelEvent(self.wheel(120))
+        release=QMouseEvent(QEvent.MouseButtonRelease,end,end,Qt.MiddleButton,Qt.NoButton,Qt.NoModifier)
+        release.ignore();canvas.mouseReleaseEvent(release)
+        self.assertTrue(press.isAccepted());self.assertTrue(move.isAccepted());self.assertTrue(release.isAccepted())
+        self.assertEqual(view_spy.count(),1);self.assertEqual(canvas.pan,QPoint(15,8))
+        canvas.wheelEvent(self.wheel(120,buttons=Qt.MiddleButton))
+        self.assertEqual(frame_spy.count(),0)
+        canvas.wheelEvent(self.wheel(-120))
+        self.assertEqual(frame_spy.at(0)[0],1)
+        with patch.object(self.w,'step_frame') as step:
+            self.w.handle_native_video_event(press)
+            for _ in range(24):
+                self.w.handle_native_video_event(self.wheel(120))
+            self.w.handle_native_video_event(release)
+            self.w.handle_native_video_event(self.wheel(120,buttons=Qt.MiddleButton))
+            step.assert_not_called()
+            self.w.handle_native_video_event(self.wheel(-120))
+            step.assert_called_once_with(1)
+
+    def test_pixel_only_wheel_momentum_packets_reach_canvas_and_native_video(self):
+        event=QWheelEvent(QPointF(10,10),QPointF(10,10),QPoint(0,-5),QPoint(),
+                          Qt.NoButton,Qt.NoModifier,Qt.ScrollMomentum,False)
+        spy=QSignalSpy(self.w.canvas.wheelFrame)
+        self.w.canvas.wheelEvent(event)
+        self.assertEqual(spy.count(),1);self.assertEqual(spy.at(0)[0],1)
+        with patch.object(self.w,'step_frame') as step:
+            self.w.handle_native_video_event(event)
+        step.assert_called_once_with(1)
+
+    def test_timeline_non_left_mouse_buttons_never_reach_native_slider_actions(self):
+        from PySide6.QtWidgets import QSlider
+        slider=self.w.slider
+        slider.resize(1000,52);slider.setRange(1,100);slider.setValue(80)
+        point=QPointF(10,5)
+        hover=QSignalSpy(slider.frameHovered)
+        with (patch.object(QSlider,'mousePressEvent') as native_press,
+              patch.object(QSlider,'mouseMoveEvent') as native_move,
+              patch.object(QSlider,'mouseReleaseEvent') as native_release):
+            for button in (Qt.MiddleButton,Qt.RightButton):
+                press=QMouseEvent(QEvent.MouseButtonPress,point,point,button,button,Qt.NoModifier)
+                move=QMouseEvent(QEvent.MouseMove,point,point,Qt.NoButton,button,Qt.NoModifier)
+                release=QMouseEvent(QEvent.MouseButtonRelease,point,point,button,Qt.NoButton,Qt.NoModifier)
+                slider.mousePressEvent(press);slider.mouseMoveEvent(move);slider.mouseReleaseEvent(release)
+            native_press.assert_not_called();native_move.assert_not_called();native_release.assert_not_called()
+        self.assertEqual(hover.count(),0)
+        self.assertEqual(slider.value(),80)
 
     def test_space_in_manual_mode_plays_and_enter_operates_tracking(self):
         ctrl=self.manual();w=self.w
@@ -272,7 +329,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
             self.w.handle_canvas_click(50, 20, False, False)
         hit.assert_not_called()
 
-    def test_native_cpu_renderer_and_kept_cpu_choice_do_not_repeat_prompts(self):
+    def test_reverse_reuses_selected_renderer_without_switch_prompts(self):
         w = self.w
         w.set_widget_value_quietly(w.render_mode_combo, 'cpu_frames')
         w.set_widget_value_quietly(w.reverse_play_check, False)
@@ -281,11 +338,16 @@ class TrackingEditShortcutTests(unittest.TestCase):
             w.reverse_playback_changed(0)
             w.camera_canvas_expand_changed()
             question.assert_not_called()
-            w._reverse_previous_renderer = 'mpv_gl'
-            question.return_value = QMessageBox.Yes
+            w.set_widget_value_quietly(w.render_mode_combo, 'mpv_gl')
+            w.set_widget_value_quietly(w.reverse_play_check, True)
             w.reverse_playback_changed(0)
+            self.assertTrue(w.reverse_playback_active())
+            self.assertFalse(w.native_playback_enabled())
+            self.assertEqual(w.render_mode(), 'mpv_gl')
+            w.set_widget_value_quietly(w.reverse_play_check, False)
             w.reverse_playback_changed(0)
-            question.assert_called_once()
+            self.assertTrue(w.native_playback_enabled())
+            question.assert_not_called()
 
     def test_class_and_delete_apply_all_use_one_confirmation_and_preserve_range_fields(self):
         w = self.w

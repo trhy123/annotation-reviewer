@@ -27,8 +27,13 @@ class ExactPausedFrameDecoder:
         self._capture_path = ""
         self._last_frame = 0
         self._serial = 0
+        self._active = False
+        self._active_request = None
+        self._cancel_serial = 0
         self._cache: OrderedDict[tuple[str, int], np.ndarray] = OrderedDict()
         self._cache_limit = 12
+        self._cache_bytes = 0
+        self._cache_limit_bytes = 96*1024*1024
         self._thread = threading.Thread(
             target=self._run,
             name="annotation-reviewer-exact-paused-decode",
@@ -39,13 +44,21 @@ class ExactPausedFrameDecoder:
     def request(self, generation: int, video_path: Path | str, frame_id: int) -> None:
         with self._condition:
             self._serial += 1
-            self._interrupt_decode()
+            # A completed read leaves a useful sequential pipe open. Killing
+            # that idle pipe here made every one-frame step start FFmpeg again.
+            nearby = bool(self._active_request is not None
+                          and self._active_request[0] == str(video_path)
+                          and abs(int(frame_id)-self._active_request[1]) <= 32)
+            if self._active and not nearby:
+                self._cancel_serial += 1
+                self._interrupt_decode()
             self._pending = (int(generation), str(video_path), int(frame_id))
             self._condition.notify()
 
     def reset(self) -> None:
         with self._condition:
             self._serial += 1
+            self._cancel_serial += 1
             self._interrupt_decode()
             self._pending = None
             self._reset_requested = True
@@ -54,14 +67,17 @@ class ExactPausedFrameDecoder:
     def cancel(self) -> None:
         with self._condition:
             self._serial += 1
+            self._cancel_serial += 1
             self._pending = None
-            self._interrupt_decode()
+            if self._active:
+                self._interrupt_decode()
             self._condition.notify()
 
     def close(self) -> None:
         with self._condition:
             self._closed = True
             self._serial += 1
+            self._cancel_serial += 1
             self._interrupt_decode()
             self._pending = None
             self._condition.notify_all()
@@ -123,8 +139,11 @@ class ExactPausedFrameDecoder:
         self._last_frame = int(frame_id)
         result = np.ascontiguousarray(frame)
         self._cache[key] = result
-        while len(self._cache) > self._cache_limit:
-            self._cache.popitem(last=False)
+        self._cache_bytes += result.nbytes
+        while len(self._cache) > 1 and (len(self._cache) > self._cache_limit
+                                       or self._cache_bytes > self._cache_limit_bytes):
+            _, removed = self._cache.popitem(last=False)
+            self._cache_bytes -= removed.nbytes
         return result
 
     def _run(self) -> None:
@@ -138,24 +157,33 @@ class ExactPausedFrameDecoder:
                 if self._reset_requested:
                     self._reset_requested = False
                     self._cache.clear()
+                    self._cache_bytes = 0
                     self._release_capture()
                 if self._pending is None:
                     continue
                 generation, path, frame_id = self._pending
                 serial = self._serial
                 self._pending = None
+                self._active = True
+                self._active_request = (path, frame_id)
+                cancel_serial = self._cancel_serial
             try:
                 capture = self._open_capture(path)
                 if hasattr(capture, 'cancelled'):
-                    capture.cancelled = lambda: self._closed or self._serial != serial
+                    capture.cancelled = lambda: self._closed or self._cancel_serial != cancel_serial
                 frame = self._decode(path, frame_id)
                 error = ""
             except InterruptedError:
                 self._release_capture()
+                with self._condition:
+                    self._active = False
+                    self._active_request = None
                 continue
             except Exception as exc:
                 frame = None
                 error = str(exc)
             with self._condition:
+                self._active = False
+                self._active_request = None
                 if not self._closed and not self._reset_requested and serial == self._serial:
                     self._result_callback(int(generation), int(frame_id), frame, error)

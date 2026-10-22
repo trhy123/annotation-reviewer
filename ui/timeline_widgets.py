@@ -321,7 +321,7 @@ class SeekSlider(QSlider):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() != Qt.MouseButton.LeftButton:
-            super().mousePressEvent(event)
+            event.accept()
             return
         pos = event.position()
         self._mark_target = self.mark_frame_at(pos)
@@ -339,6 +339,9 @@ class SeekSlider(QSlider):
                 frame = self.frame_for_x(event.position().x())
                 self.setValue(frame)
                 self.seekRequested.emit(frame)
+            event.accept()
+            return
+        if event.buttons() != Qt.MouseButton.NoButton:
             event.accept()
             return
         snapped = self.mark_frame_at(event.position()) if not self.track_rect().contains(event.position().toPoint()) else None
@@ -366,7 +369,7 @@ class SeekSlider(QSlider):
                 self.seekCommitted.emit(frame)
             event.accept()
             return
-        super().mouseReleaseEvent(event)
+        event.accept()
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
