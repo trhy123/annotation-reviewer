@@ -17,12 +17,28 @@ from media.video_pts_index import VideoPtsIndex,load_or_build_video_pts_index,_h
 
 
 class OrdinalDecoderTests(unittest.TestCase):
+    def test_runtime_decoder_details_follow_ffmpeg_output_and_hardware_fallback(self):
+        cap=OrdinalVideoCapture.__new__(OrdinalVideoCapture)
+        info={}
+        cap._note_decoder_log('[h264 @ 1234] Using auto hwaccel type d3d11va with new default device.',info)
+        cap._note_decoder_log('  Stream #0:0 -> #0:0 (h264 (native) -> rawvideo (native))',info)
+        self.assertEqual(info,dict(hwaccel='d3d11va',codec='h264'))
+        cap._note_decoder_log('  Stream #0:0: h264 (native) -> rawvideo (native)',info)
+        self.assertEqual(info,dict(hwaccel='d3d11va',codec='h264'))
+        cap._note_decoder_log('Auto hwaccel disabled: no device found.',info)
+        self.assertEqual(info['hwaccel'],'none')
+        cap._note_decoder_log('  Stream #0:0: h264 (h264_cuvid) -> rawvideo (native)',info)
+        self.assertEqual(info,dict(hwaccel='cuda',codec='h264_cuvid'))
+
     def test_hardware_frame_format_uses_d3d11_for_d3d11va(self):
         from media.decoding import ffmpeg_hwaccel_args
         self.assertEqual(ffmpeg_hwaccel_args('d3d11va'),
                          ['-hwaccel','d3d11va','-hwaccel_output_format','d3d11'])
         self.assertEqual(ffmpeg_hwaccel_args('cuda'),
                          ['-hwaccel','cuda','-hwaccel_output_format','cuda'])
+        self.assertEqual(ffmpeg_hwaccel_args('auto'),['-hwaccel','auto'])
+        self.assertEqual(ffmpeg_hwaccel_args('none'),[])
+        self.assertEqual(ffmpeg_hwaccel_args('videotoolbox'),['-hwaccel','videotoolbox'])
 
     def test_exact_sequential_requests_preserve_the_idle_capture(self):
         from threading import Event
@@ -78,10 +94,31 @@ class OrdinalDecoderTests(unittest.TestCase):
     def test_short_forward_skips_reuse_one_verified_pipe(self):
         reader=OrdinalVideoCapture(self.path,prefer_ffmpeg=True)
         try:
-            with patch.object(reader,'_start_pipe',wraps=reader._start_pipe) as starts:
+            with patch.object(reader,'_start_pipe',wraps=reader._start_pipe) as starts, \
+                    patch.object(reader,'_pipe_read',wraps=reader._pipe_read) as reads:
                 for frame in (25,31,36):
                     np.testing.assert_array_equal(reader.read_frame(frame),self.pictures[frame-1])
                 self.assertEqual(starts.call_count,1)
+                self.assertEqual(reads.call_count,12)
+        finally:reader.release()
+
+    def test_close_seek_retries_safe_margin_when_it_lands_after_target(self):
+        reader=OrdinalVideoCapture(self.path,prefer_ffmpeg=True)
+        actual_read=reader._pipe_read
+        attempts=[]
+        def read():
+            if not attempts:
+                attempts.append('late')
+                return 32,self.pictures[31]
+            return actual_read()
+        try:
+            with patch.object(reader,'_pipe_read',side_effect=read), \
+                    patch.object(reader,'_start_pipe',wraps=reader._start_pipe) as starts:
+                np.testing.assert_array_equal(reader.read_frame(31),self.pictures[30])
+                self.assertEqual([call.kwargs['seek_margin'] for call in starts.call_args_list],[.05,1.])
+                self.assertFalse(reader.fallback_reason)
+                np.testing.assert_array_equal(reader.read_frame(1),self.pictures[0])
+                self.assertEqual(starts.call_args.kwargs['seek_margin'],1.)
         finally:reader.release()
 
     def test_reverse_blocks_match_every_ordinal_across_a_timestamp_gap(self):
@@ -96,12 +133,83 @@ class OrdinalDecoderTests(unittest.TestCase):
             with patch.object(reader,'_start_pipe',wraps=reader._start_pipe) as starts:
                 worker.stream_decoded_frames(reader,60,60,threading.Event(),worker.decode_queue,-1)
                 self.assertEqual(starts.call_count,4)
-            for frame in range(60,0,-1):
-                ordinal,image=worker.decode_queue.get_nowait()
+            pictures=[]
+            while not worker.decode_queue.empty():pictures.extend(worker.decode_queue.get_nowait())
+            for frame,(ordinal,image) in zip(range(60,0,-1),pictures):
                 self.assertEqual(ordinal,frame)
                 np.testing.assert_array_equal(image,self.pictures[frame-1])
+            self.assertEqual(len(pictures),60)
             self.assertTrue(worker.decode_queue.empty())
         finally:reader.release()
+
+    def test_reverse_prefetch_decodes_next_block_before_current_block_is_consumed(self):
+        import queue
+        import threading
+        from collections import OrderedDict
+        from workers.playback_decode import Playback_DecodeMixin
+        worker=Playback_DecodeMixin();worker.decode_reverse_chunk_frames=4
+        worker.decode_queue=queue.Queue(maxsize=1)
+        worker.decode_queue.reverse_slots=threading.BoundedSemaphore(2)
+        worker.decode_queue.reverse_block_active=False
+        worker.decoded_frame_buffer=OrderedDict();worker.current_frame=13
+        worker.decode_buffer_limit=4
+        stop=threading.Event();second=threading.Event();third=threading.Event()
+        starts=[]
+        class Capture:
+            def set(self,prop,value):
+                self.frame=int(value);starts.append(self.frame+1)
+                if self.frame==0:third.set()
+            def read(self):
+                self.frame+=1
+                if self.frame==8:second.set()
+                return True,self.frame
+        thread=threading.Thread(target=worker.stream_decoded_frames,
+            args=(Capture(),12,12,stop,worker.decode_queue,-1))
+        thread.start()
+        try:
+            self.assertTrue(second.wait(1))
+            self.assertEqual(starts,[9,5])
+            worker.drain_decode_queue()
+            self.assertEqual(list(worker.decoded_frame_buffer),[12,11,10,9])
+            self.assertFalse(third.wait(.05))
+            for frame in range(12,8,-1):
+                self.assertEqual(worker.take_decoded_frame(frame,direction=-1),(frame,frame))
+                worker.current_frame=frame
+            worker.drain_decode_queue()
+            self.assertTrue(third.wait(1))
+        finally:
+            stop.set();thread.join(1);worker.clear_decode_queue()
+        self.assertFalse(thread.is_alive())
+        slots=worker.decode_queue.reverse_slots
+        self.assertTrue(slots.acquire(blocking=False));self.assertTrue(slots.acquire(blocking=False))
+        self.assertFalse(slots.acquire(blocking=False))
+
+    def test_cancel_reverse_prefetch_releases_the_unpublished_block(self):
+        import queue
+        import threading
+        from collections import OrderedDict
+        from workers.playback_decode import Playback_DecodeMixin
+        worker=Playback_DecodeMixin();worker.decode_reverse_chunk_frames=4
+        worker.decode_queue=queue.Queue(maxsize=1)
+        worker.decode_queue.reverse_slots=threading.BoundedSemaphore(2)
+        worker.decode_queue.reverse_block_active=False
+        worker.decoded_frame_buffer=OrderedDict()
+        stop=threading.Event();second=threading.Event()
+        class Capture:
+            def set(self,prop,value):self.frame=int(value)
+            def read(self):
+                self.frame+=1
+                if self.frame==4:second.set()
+                return True,self.frame
+        thread=threading.Thread(target=worker.stream_decoded_frames,
+            args=(Capture(),8,8,stop,worker.decode_queue,-1))
+        thread.start()
+        try:self.assertTrue(second.wait(1))
+        finally:stop.set();thread.join(1);worker.clear_decode_queue()
+        self.assertFalse(thread.is_alive())
+        slots=worker.decode_queue.reverse_slots
+        self.assertTrue(slots.acquire(blocking=False));self.assertTrue(slots.acquire(blocking=False))
+        self.assertFalse(slots.acquire(blocking=False))
 
     def test_decode_drain_keeps_unpresented_frames_and_applies_backpressure(self):
         import queue
@@ -147,6 +255,7 @@ class OrdinalDecoderTests(unittest.TestCase):
         size=3840*2160*3
         self.assertLessEqual((worker.decode_queue.maxsize+worker.decode_active_buffer_limit)*size,256*1024*1024)
         self.assertLessEqual(worker.decode_reverse_chunk_frames*size,192*1024*1024)
+        self.assertLessEqual(3*worker.decode_reverse_chunk_frames*size,576*1024*1024)
         self.assertEqual(worker.decode_direction,-1)
 
     def test_exact_decoder_cancels_obsolete_read_and_only_publishes_latest(self):
@@ -249,6 +358,7 @@ class OrdinalDecoderTests(unittest.TestCase):
                 ok,image=reader.read();self.assertTrue(ok)
                 np.testing.assert_array_equal(image,expected)
             self.assertEqual(reader.get(cv2.CAP_PROP_POS_FRAMES),60)
+            self.assertEqual(reader.decoder_info,dict(codec='ffv1',hwaccel='none'))
             self.assertFalse(reader.read()[0])
         finally:reader.release()
 

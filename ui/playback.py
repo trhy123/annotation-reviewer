@@ -371,6 +371,7 @@ class PlaybackMixin:
         if getattr(self, "_loading_display_settings", False):
             return
         running = self.playback_is_running()
+        self.reverse_playback_warmup = bool(running and self.reverse_playback_active())
         self.stop_decode_worker()
         self.cancel_exact_paused_request(clear_visible=False)
         self.clear_mpv_gl_pending_seek()
@@ -1092,6 +1093,7 @@ class PlaybackMixin:
             if self.reverse_playback_active():
                 self.native_set_paused(True)
                 self.canvas.set_mpv_direct_render(False)
+                self.reverse_playback_warmup = True
                 self.start_decode_worker(max(1, play_from_frame-1), direction=-1)
             else:
                 self.start_decode_worker(play_from_frame if play_from_frame == 1 else play_from_frame + 1)
@@ -1164,6 +1166,7 @@ class PlaybackMixin:
             self.native_seek_frame(frame_i)
         else:
             if self.reverse_playback_active():
+                self.reverse_playback_warmup = True
                 self.start_decode_worker(max(1, frame_i-1), direction=-1)
             else:
                 self.start_decode_worker(frame_i + 1)
@@ -1343,6 +1346,15 @@ class PlaybackMixin:
     def schedule_next_playback_tick(self, completed_at: float | None = None) -> None:
         """Advance the next presentation deadline for the active policy."""
         now = float(completed_at if completed_at is not None else time.perf_counter())
+        if not self.playback_preserves_every_frame() and not self.native_playback_enabled():
+            direction = -1 if self.reverse_playback_active() else 1
+            adjacent = int(self.current_frame) + direction
+            pts = self.frame_to_video_pts(max(1, min(self.session.max_frame, adjacent)))
+            if not 1 <= adjacent <= self.session.max_frame:
+                pts += direction * self.playback_interval_sec() * self.playback_speed()
+            distance = direction * (pts - self.frame_to_video_pts(self.play_start_frame))
+            self.play_next_due_time = max(now, float(self.play_start_time) + distance / self.playback_speed())
+            return
         interval = self.playback_interval_sec()
         previous_due = float(self.play_next_due_time or now)
         # Both policies use an absolute presentation cadence. In no-drop mode
@@ -1359,6 +1371,9 @@ class PlaybackMixin:
             self._last_nonunit_speed=value
         self.native_set_speed()
         if self.playback_is_running():
+            self.play_start_time = time.perf_counter()
+            self.play_start_frame = int(self.current_frame)
+            self.play_last_target = int(self.current_frame)
             self.update_play_timer_interval()
             self.play_next_due_time = time.perf_counter() + self.playback_interval_sec()
 
@@ -1387,14 +1402,24 @@ class PlaybackMixin:
             start_pts = self.frame_to_video_pts(int(self.play_start_frame))
             target_pts = start_pts + direction * elapsed * self.playback_speed()
             target = self.video_pts_to_frame(target_pts, nearest=False)
-            target = min(int(self.current_frame) - 1, target) if reverse else max(int(self.current_frame) + 1, target)
-            # Correct-speed mode follows elapsed wall time. Limiting this to a
-            # one-frame step silently turns it back into slow no-drop playback.
-            max_step = 0
-            if max_step > 0:
-                target = max(target, int(self.current_frame) - int(max_step)) if reverse else min(target, int(self.current_frame) + int(max_step))
+            if not reverse and target_pts >= self.frame_to_video_pts(self.session.max_frame) + self.playback_interval_sec() * self.playback_speed():
+                target = self.session.max_frame + 1
+            elif reverse and target_pts < self.frame_to_video_pts(1) - self.playback_interval_sec() * self.playback_speed():
+                target = 0
+            # Hold a picture until its PTS expires, including timestamp gaps.
+            # Timer wakeups and rendering time must not force an extra frame.
+            if ((target - int(self.current_frame)) * direction <= 0
+                    and not self.native_playback_enabled()
+                    and not (reverse and getattr(self, 'reverse_playback_warmup', False))):
+                self.schedule_next_playback_tick(now)
+                return
         else:
             target = int(self.current_frame) + direction
+        if reverse and getattr(self, 'reverse_playback_warmup', False):
+            # Initial decoder startup is preparation, not elapsed video time.
+            # Otherwise Correct speed immediately skips the first ready block
+            # and can remain behind its clock at every following boundary.
+            target = int(self.decode_start_frame)
         native_playback = self.native_playback_enabled()
         if (
             native_playback
@@ -1455,6 +1480,7 @@ class PlaybackMixin:
                     self.native_seek_frame(loop_frame)
                     self.native_set_paused(False)
                 elif reverse:
+                    self.reverse_playback_warmup = True
                     self.start_decode_worker(loop_frame, direction=-1)
                 else:
                     self.start_decode_worker(loop_frame)
@@ -1522,6 +1548,13 @@ class PlaybackMixin:
             self.schedule_next_playback_tick()
             return
         allow_frame_skip = bool(realtime)
+        if (reverse and realtime and getattr(self, 'reverse_playback_warmup', False)
+                and hasattr(self.decode_queue, 'reverse_slots') and self.decode_queue.qsize() < 2
+                and self.decode_thread is not None and self.decode_thread.is_alive()
+                and not self.decode_error_message):
+            # Keep one complete block ahead before starting the wall clock.
+            # Short clips may finish decoding with just one block available.
+            return
         if reverse:
             decoded = (self.take_decoded_frame_at_or_before(target, direction=-1) if allow_frame_skip
                        else self.take_decoded_frame(target, direction=-1))
@@ -1576,6 +1609,12 @@ class PlaybackMixin:
                 self.schedule_next_playback_tick()
             return
         frame_id, frame = decoded
+        if reverse and getattr(self, 'reverse_playback_warmup', False):
+            self.reverse_playback_warmup = False
+            self.play_start_time = time.perf_counter()
+            self.play_start_frame = frame_id
+            self.play_last_target = frame_id
+            self.play_next_due_time = self.play_start_time
         self.frame_cache[int(frame_id)] = frame
         while len(self.frame_cache) > self.frame_cache_limit:
             self.frame_cache.popitem(last=False)

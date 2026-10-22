@@ -172,7 +172,7 @@ WINDOW_HELP = {
     'metric_grid_outline_spin': 'Outline width around metric grid lines.',
     'pick_all_check': 'Show hover feedback across the full available range instead of limiting it to the before/after frame counts. Clicks also require the hovered point to be on a visible connected trail.',
     'decoder_backend_combo': 'Choose the frame decoding backend. This is separate from the overlay renderer and model inference device.',
-    'decoder_hwaccel_combo': 'Hardware video decode request. Auto lets the decoder choose an available device; this does not enable GPU template matching.',
+    'decoder_hwaccel_combo': 'Hardware video decode request. None uses software decoding; Auto delegates to FFmpeg. Explicit choices are preserved and require support from the runtime and driver. This does not enable GPU template matching.',
     'decoder_codec_combo': 'Video decoder preference. Auto uses the input codec and available decoder.',
     'decoder_threads_spin': 'CPU decoding thread count. More threads may not improve small or hardware-decoded streams.',
     'decoder_ffmpeg_edit': 'Path to the FFmpeg executable used by decoding and export. Relative paths are resolved from the application configuration.',

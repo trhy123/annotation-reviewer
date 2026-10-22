@@ -16,6 +16,39 @@ from app.config import DEFAULT_COMMAND_PANEL_HEIGHT
 
 
 class SettingsRoundtripTests(unittest.TestCase):
+    def test_auto_details_keep_canonical_settings_and_show_actual_runtime(self):
+        from PySide6.QtTest import QSignalSpy
+        from PySide6.QtWidgets import QGroupBox, QStyleOptionViewItem
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
+            combo=w.decoder_codec_combo
+            w.set_widget_value_quietly(w.render_mode_combo,'cpu_frames')
+            w.set_widget_value_quietly(w.decoder_backend_combo,'ffmpeg')
+            w.session.video_path=Path('runtime.mp4')
+            combo.setCurrentText('cuda_auto')
+            spy=QSignalSpy(combo.currentTextChanged)
+            w.decoder_runtime_info=((str(w.session.video_path),w.decoder_hwaccel_combo.currentText(),'cuda_auto'),dict(codec='h264_cuvid',hwaccel='cuda'))
+            w.refresh_auto_choices()
+            self.assertEqual(combo.currentText(),'cuda_auto')
+            self.assertEqual(combo.displayText(combo.currentText()),'cuda_auto (h264_cuvid)')
+            self.assertEqual(spy.count(),0)
+            option=QStyleOptionViewItem()
+            combo.itemDelegate().initStyleOption(option,combo.model().index(combo.currentIndex(),0))
+            self.assertEqual(option.text,'cuda_auto (h264_cuvid)')
+            self.assertIn('h264_cuvid',combo.toolTip())
+            w.overlay_gl_disabled_for_session=True
+            w.refresh_auto_choices()
+            self.assertEqual(w.overlay_preview_backend_combo.displayText('Auto'),'Auto (Qt raster)')
+            groups=w.display_tab_widget.findChildren(QGroupBox) if hasattr(w,'display_tab_widget') else w.decoder_backend_combo.window().findChildren(QGroupBox)
+            decoder=next(group for group in groups if group.title()=='Decoder')
+            layout=decoder.parentWidget().layout()
+            titles=[layout.itemAt(i).widget().title() for i in range(layout.count()) if isinstance(layout.itemAt(i).widget(),QGroupBox)]
+            self.assertEqual(titles[titles.index('Overlay renderer'):titles.index('Decoder')+1],['Overlay renderer','Playback','Decoder'])
+            w.detect_device_combo.setCurrentText('auto')
+            with patch.object(w,'probe_detection_worker_device',return_value=(True,'cpu','CPU')):
+                self.assertEqual(w.resolve_detection_device_for_launch(),'cpu')
+            self.assertEqual(w.detect_device_combo.currentText(),'auto')
+            self.assertEqual(w.detect_device_combo.displayText('auto'),'auto (cpu)')
+
     def test_events_preview_close_cancel_and_order_roundtrip(self):
         from ui.type_settings import show_event_types
         from PySide6.QtGui import QColor

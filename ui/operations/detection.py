@@ -36,7 +36,7 @@ from app.config import DEFAULT_MODEL_CONFIG, DEFAULT_MODEL_PATH, DETECTION_RESUL
 from media.decoding import hidden_subprocess_kwargs
 from app.paths import bundled_binary_root, bundled_candidate, is_packaged
 from ui.detection_dialogs import BatchDetectionDialog, CompactDoubleSpinBox, DetectionSettingsDialog, InferenceSizeSpinBox, ModelTrainingInfoDialog
-from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit
+from ui.widgets import QComboBox, ResolvedComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit
 
 
 class OperationsDetectionMixin:
@@ -76,7 +76,8 @@ class OperationsDetectionMixin:
         self.detect_model_browse_btn = QPushButton("Browse")
         self.detect_model_browse_btn.clicked.connect(self.choose_detection_model_file)
         self.detect_output_edit = QLineEdit(str(self.detection_output_dir))
-        self.detect_device_combo = QComboBox()
+        self.detect_device_combo = ResolvedComboBox()
+        self.detect_device_combo.setResolution('auto', 'pending')
         detection_devices = ["auto", "cpu"]
         if sys.platform == "darwin":
             detection_devices.insert(1, "mps")
@@ -343,6 +344,8 @@ class OperationsDetectionMixin:
         requested = self.detect_device_combo.currentText().strip().lower() if hasattr(self, "detect_device_combo") else "auto"
         ok, resolved, detail = self.probe_detection_worker_device(requested)
         if ok:
+            if requested == 'auto':
+                self.detect_device_combo.setResolution('auto', resolved or 'pending')
             return resolved or requested
         if requested == "auto":
             # A correctly built worker resolves auto to CPU when no accelerator is available.
@@ -393,7 +396,7 @@ class OperationsDetectionMixin:
             Path(mode_args[mode_args.index('--postprocess-config') + 1]).unlink(missing_ok=True)
             return None
         if mode != "replay" and hasattr(self, "detect_device_combo"):
-            self.settings.setValue("detection/device", launch_device)
+            self.settings.setValue("detection/device", self.detect_device_combo.currentText())
         if hasattr(self, "detect_pipeline_combo"):
             self.settings.setValue("detection/pipeline", self.detect_pipeline_combo.currentText())
         if hasattr(self, "detect_half_check"):

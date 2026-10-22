@@ -349,6 +349,110 @@ class TrackingEditShortcutTests(unittest.TestCase):
             self.assertTrue(w.native_playback_enabled())
             question.assert_not_called()
 
+    def test_reverse_correct_speed_starts_clock_at_first_prepared_frame_once(self):
+        from types import SimpleNamespace
+        from media.mpv import PlaybackState
+        w=self.w
+        w.session.total_frames=200;w.session.fps=50;w.current_frame=100
+        w.set_widget_value_quietly(w.render_mode_combo,'cpu_frames')
+        w.set_widget_value_quietly(w.reverse_play_check,True)
+        w.set_widget_value_quietly(w.playback_no_drop_check,False)
+        w.set_widget_value_quietly(w.playback_correct_speed_check,True)
+        w.set_playback_state(PlaybackState.PLAYING)
+        w.reverse_playback_warmup=True;w.decode_start_frame=99;w.decode_last_frame=99;w.decode_direction=-1
+        w.play_start_time=1.;w.play_start_frame=100;w.play_next_due_time=1.
+        with patch.object(w,'decode_thread',SimpleNamespace(is_alive=lambda:True)), \
+                patch.object(w,'show_frame'),patch('ui.playback.time.perf_counter',return_value=10.), \
+                patch.object(w.decode_queue,'reverse_slots',object(),create=True), \
+                patch.object(w.decode_queue,'qsize',return_value=1) as ready_count, \
+                patch.object(w,'take_decoded_frame_at_or_before',return_value=None) as take:
+            w.advance_playback()
+            take.assert_not_called()
+            self.assertEqual(w.play_start_time,1.)
+            ready_count.return_value=2
+            w.advance_playback()
+            take.assert_called_once_with(99,direction=-1)
+            self.assertEqual(w.play_start_time,1.)
+            take.return_value=(99,np.zeros((10,20,3),np.uint8));take.reset_mock()
+            w.advance_playback()
+            self.assertFalse(w.reverse_playback_warmup)
+            self.assertEqual(w.play_start_frame,99)
+            self.assertEqual(w.play_start_time,10.)
+            w.current_frame=99;w.play_next_due_time=10.
+            take.return_value=None;take.reset_mock()
+            with patch('ui.playback.time.perf_counter',return_value=10.1):w.advance_playback()
+            self.assertLessEqual(take.call_args.args[0],95)
+            self.assertEqual(w.play_start_time,10.)
+
+    def test_cpu_correct_speed_holds_timestamp_gaps_and_uses_pts_deadlines(self):
+        from media.mpv import PlaybackState
+        from media.video_pts_index import VideoPtsIndex
+        w=self.w
+        w.session.video_path=Path('clock-test.mp4');w.session.total_frames=200;w.session.fps=50
+        w.video_pts_index=VideoPtsIndex(str(w.session.video_path),tuple(i*.02+(1 if i>=100 else 0) for i in range(200)),50,True)
+        w.set_widget_value_quietly(w.render_mode_combo,'cpu_frames')
+        w.set_widget_value_quietly(w.playback_no_drop_check,False)
+        w.set_widget_value_quietly(w.playback_correct_speed_check,True)
+        w.set_playback_state(PlaybackState.PLAYING)
+        w.current_frame=100;w.play_start_frame=100;w.play_start_time=10.;w.play_next_due_time=10.
+        with patch('ui.playback.time.perf_counter',return_value=10.4),patch.object(w,'take_decoded_frame_at_or_before') as take:
+            w.advance_playback()
+        take.assert_not_called()
+        self.assertEqual(w.current_frame,100)
+        self.assertAlmostEqual(w.play_next_due_time,11.02)
+
+    def test_cpu_correct_speed_catches_up_after_slow_ticks_and_rebases_speed_changes(self):
+        from media.mpv import PlaybackState
+        from media.video_pts_index import VideoPtsIndex
+        w=self.w
+        w.session.video_path=Path('clock-test.mp4');w.session.total_frames=1000;w.session.fps=50
+        w.video_pts_index=VideoPtsIndex.fallback(w.session.video_path,nominal_fps=50,frame_count=1000)
+        w.set_widget_value_quietly(w.render_mode_combo,'cpu_frames')
+        w.set_widget_value_quietly(w.playback_no_drop_check,False)
+        w.set_widget_value_quietly(w.playback_correct_speed_check,True)
+        w.set_playback_state(PlaybackState.PLAYING)
+        for reverse in (False,True):
+            w.set_widget_value_quietly(w.reverse_play_check,reverse)
+            w.current_frame=w.play_start_frame=500;w.play_start_time=10.;w.play_next_due_time=10.
+            w.reverse_playback_warmup=False
+            direction=-1 if reverse else 1
+            def present(frame,**kwargs):w.current_frame=frame
+            with patch.object(w,'show_frame',side_effect=present),patch.object(w,'take_decoded_frame_at_or_before',side_effect=lambda frame,**kwargs:(frame,np.zeros((10,20,3),np.uint8))):
+                for elapsed in (.1,.5,1.):
+                    with patch('ui.playback.time.perf_counter',return_value=10.+elapsed):w.advance_playback()
+                    self.assertEqual(w.current_frame,500+direction*round(elapsed*50))
+            with patch('ui.playback.time.perf_counter',return_value=20.),patch.object(w,'start_decode_worker') as restart:
+                w.speed_combo.setCurrentText('2')
+            restart.assert_not_called()
+            self.assertEqual(w.play_start_time,20.)
+            self.assertEqual(w.play_start_frame,w.current_frame)
+            w.set_widget_value_quietly(w.speed_combo,'1')
+
+    def test_final_picture_and_loop_boundary_in_both_directions(self):
+        from media.mpv import PlaybackState
+        from media.video_pts_index import VideoPtsIndex
+        w=self.w
+        w.session.video_path=Path('edge-test.mp4');w.session.total_frames=50;w.session.fps=25
+        w.video_pts_index=VideoPtsIndex.fallback(w.session.video_path,nominal_fps=25,frame_count=50)
+        w.set_widget_value_quietly(w.render_mode_combo,'cpu_frames')
+        w.set_widget_value_quietly(w.playback_no_drop_check,False)
+        w.set_widget_value_quietly(w.playback_correct_speed_check,True)
+        for reverse in (False,True):
+            for loop in (False,True):
+                w.set_widget_value_quietly(w.reverse_play_check,reverse)
+                w.set_widget_value_quietly(w.loop_check,loop)
+                w.set_playback_state(PlaybackState.PLAYING)
+                w.current_frame=w.play_start_frame=2 if reverse else 49
+                w.play_start_time=10.;w.play_next_due_time=10.;w.reverse_playback_warmup=False
+                def present(frame,**kwargs):w.current_frame=frame
+                with patch.object(w,'show_frame',side_effect=present),patch.object(w,'start_decode_worker'),patch.object(w,'take_decoded_frame_at_or_before',side_effect=lambda frame,**kwargs:(frame,np.zeros((10,20,3),np.uint8))):
+                    with patch('ui.playback.time.perf_counter',return_value=10.041):w.advance_playback()
+                    self.assertEqual(w.current_frame,1 if reverse else 50)
+                    self.assertEqual(w.playback_state,PlaybackState.PLAYING)
+                    with patch('ui.playback.time.perf_counter',return_value=10.081):w.advance_playback()
+                    self.assertEqual(w.playback_state,PlaybackState.PLAYING if loop else PlaybackState.EOF)
+                    self.assertEqual(w.current_frame,(50 if reverse else 1) if loop else (1 if reverse else 50))
+
     def test_class_and_delete_apply_all_use_one_confirmation_and_preserve_range_fields(self):
         w = self.w
         w.id_edit.setText('1')

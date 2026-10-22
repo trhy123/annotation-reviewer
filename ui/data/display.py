@@ -42,12 +42,12 @@ import re
 import sys
 import time
 from app.config import DEFAULT_BOUTLIST_CONFIG, DEFAULT_BOUTLIST_PATH, MANUAL_ID_RESERVED_COLORS, collapse_portable_path, config_path_value, resolve_config_path
-from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit, configure_decoder_combo
+from ui.widgets import QComboBox, ResolvedComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit, configure_decoder_combo
 
 
 DISPLAY_SETTINGS_GROUPS = ['Box', 'Axis', 'Metric grid', 'Trail before', 'Trail after',
-                           'Trajectory picking', 'HUD', 'Decoder', 'Camera canvas', 'Overlay renderer',
-                           'Playback', 'Event types', 'Boutlist fields', 'Others']
+                           'Trajectory picking', 'HUD', 'Overlay renderer', 'Playback', 'Decoder',
+                           'Camera canvas', 'Event types', 'Boutlist fields', 'Others']
 
 
 def display_settings_group(key):
@@ -350,10 +350,10 @@ class DataDisplayMixin:
         backend = str(self.settings.value("decoder/backend", "ffmpeg"))
         if backend in {"opencv", "ffmpeg"}:
             self.decoder_backend_combo.setCurrentText(backend)
-        self.decoder_hwaccel_combo = QComboBox()
+        self.decoder_hwaccel_combo = ResolvedComboBox()
         hwaccel_items = ["none", "auto"]
         if sys.platform == "win32":
-            hwaccel_items += ["cuda", "d3d11va", "dxva2", "qsv"]
+            hwaccel_items += ["d3d11va", "dxva2", "qsv", "cuda"]
         elif sys.platform == "darwin":
             hwaccel_items += ["videotoolbox"]
         else:
@@ -362,7 +362,7 @@ class DataDisplayMixin:
         hwaccel = str(self.settings.value("decoder/hwaccel", "none"))
         if hwaccel in hwaccel_items:
             self.decoder_hwaccel_combo.setCurrentText(hwaccel)
-        self.decoder_codec_combo = QComboBox()
+        self.decoder_codec_combo = ResolvedComboBox()
         self.decoder_codec_combo.addItems(["auto", "cuda_auto", "h264_cuvid", "hevc_cuvid", "av1_cuvid", "vp9_cuvid", "qsv_auto", "h264_qsv", "hevc_qsv", "mpeg2_qsv", "vp9_qsv"])
         codec = str(self.settings.value("decoder/video_codec", "auto"))
         if self.decoder_codec_combo.findText(codec) >= 0:
@@ -430,7 +430,6 @@ class DataDisplayMixin:
         decoder.addWidget(QLabel("mpv executable:"), 6, 0)
         decoder.addWidget(self.mpv_path_edit, 6, 1, 1, 3)
         decoder.addWidget(self.mpv_path_browse_btn, 6, 4)
-        outer.addWidget(decoder_group)
 
         canvas_group = QGroupBox("Camera canvas")
         canvas_layout = QGridLayout(canvas_group)
@@ -442,14 +441,13 @@ class DataDisplayMixin:
         self.camera_canvas_expand_check.stateChanged.connect(self.camera_canvas_expand_changed)
         canvas_layout.addWidget(self.camera_canvas_expand_check, 0, 0, 1, 2)
         canvas_layout.addWidget(QLabel("Uses Camera keyframes/motion; Warp mode same as overlay."), 1, 0, 1, 4)
-        outer.addWidget(canvas_group)
 
         overlay_group = QGroupBox("Overlay renderer")
         overlay = QGridLayout(overlay_group)
         overlay.setContentsMargins(6, 5, 6, 5)
         overlay.setHorizontalSpacing(6)
         overlay.setVerticalSpacing(4)
-        self.overlay_preview_backend_combo = QComboBox()
+        self.overlay_preview_backend_combo = ResolvedComboBox()
         self.overlay_preview_backend_combo.addItems(["Auto", "OpenGL", "Qt raster"])
         preview_backend = str(
             self.settings.value("display/overlay_preview_backend", "OpenGL")
@@ -475,7 +473,7 @@ class DataDisplayMixin:
         self.overlay_preview_backend_combo.currentTextChanged.connect(
             self.overlay_preview_backend_changed
         )
-        self.overlay_export_backend_combo = QComboBox()
+        self.overlay_export_backend_combo = ResolvedComboBox()
         self.overlay_export_backend_combo.addItems(['Auto', 'OpenGL', 'Qt raster'])
         self.overlay_export_backend_combo.setEnabled(False)
         set_help(self.overlay_export_backend_combo, help_message('export.renderer_follows'))
@@ -745,8 +743,11 @@ class DataDisplayMixin:
         self.playback_rate_timer = QTimer(self)
         self.playback_rate_timer.setInterval(500)
         self.playback_rate_timer.timeout.connect(self.refresh_playback_rate)
+        self.playback_rate_timer.timeout.connect(self.refresh_auto_choices)
         self.playback_rate_timer.start()
         outer.addWidget(playback_group)
+        outer.addWidget(decoder_group)
+        outer.addWidget(canvas_group)
         self.default_boutlist_edit = QLineEdit(str(resolve_config_path(self.settings.value("paths/default_boutlist", DEFAULT_BOUTLIST_CONFIG), DEFAULT_BOUTLIST_PATH)))
         self.auto_open_video_check = QCheckBox("Auto open corresponding file")
         self.auto_open_video_check.setChecked(str(self.settings.value("paths/auto_open_video", "1")).lower() not in {"0", "false", "no"})
@@ -877,9 +878,34 @@ class DataDisplayMixin:
         outer.addLayout(save_row)
 
         self.load_display_settings_from_ini()
+        for combo in (self.decoder_hwaccel_combo, self.decoder_codec_combo, self.overlay_preview_backend_combo):
+            combo.currentTextChanged.connect(self.refresh_auto_choices)
+        self.refresh_auto_choices()
         outer.addStretch(1)
         scroll.setWidget(tab)
         return scroll
+
+    def refresh_auto_choices(self, *_args) -> None:
+        canvas = getattr(self, 'canvas', None)
+        if getattr(self, 'overlay_gl_disabled_for_session', False):
+            preview = 'Qt raster'
+        elif canvas is not None and canvas.gl_overlay_renderer.initialized:
+            preview = 'OpenGL'
+        else:
+            preview = 'pending'
+        for combo in (self.overlay_preview_backend_combo, self.overlay_export_backend_combo):
+            combo.setResolution('auto', preview)
+        path = getattr(getattr(self, 'session', None), 'video_path', None)
+        requested = (str(path), self.decoder_hwaccel_combo.currentText(), self.decoder_codec_combo.currentText())
+        runtime_request, info = getattr(self, 'decoder_runtime_info', (None, {}))
+        inactive = self.decoder_backend_combo.currentText() != 'ffmpeg' or self.native_playback_enabled()
+        for combo, field, choices in ((self.decoder_hwaccel_combo, 'hwaccel', ('auto',)),
+                                       (self.decoder_codec_combo, 'codec', ('auto', 'cuda_auto', 'qsv_auto'))):
+            for choice in choices:
+                detail = 'no video' if path is None else 'not in use' if inactive or combo.currentText() != choice else 'pending'
+                if path is not None and not inactive and combo.currentText() == choice and runtime_request == requested:
+                    detail = info.get(field, 'pending')
+                combo.setResolution(choice, detail)
 
     def _build_trail_group(self, which: str) -> QGroupBox:
         title = "Trail before" if which == "before" else "Trail after"

@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QLineEdit
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QTabWidget
 from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QStyledItemDelegate, QStyle, QStyleOptionComboBox, QStylePainter
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from typing import Any
@@ -84,6 +85,53 @@ class QComboBox(_QtQComboBox):
             event.ignore()
             return
         super().keyPressEvent(event)
+
+
+class _ResolvedChoiceDelegate(QStyledItemDelegate):
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.text = self.parent().displayText(option.text)
+
+
+class ResolvedComboBox(QComboBox):
+    """Show runtime details without changing the setting or its signals."""
+    def __init__(self, *args, **kwargs):
+        self._resolutions = {}
+        super().__init__(*args, **kwargs)
+        self.setItemDelegate(_ResolvedChoiceDelegate(self))
+
+    def displayText(self, value):
+        detail = self._resolutions.get(value.lower(), '')
+        return f'{value} ({detail})' if detail else value
+
+    def setResolution(self, value, detail):
+        key = value.lower()
+        if self._resolutions.get(key) == detail:
+            return
+        self._resolutions[key] = detail
+        for index in range(self.count()):
+            if self.itemText(index).lower() == key:
+                self.setItemData(index, self.displayText(self.itemText(index)), Qt.ItemDataRole.ToolTipRole)
+        self._sync_content_tooltip(self.currentText())
+        self.update()
+        self.updateGeometry()
+        self.view().viewport().update()
+
+    def sizeHint(self):
+        size = super().sizeHint()
+        size.setWidth(max(size.width(), self.fontMetrics().horizontalAdvance(self.displayText(self.currentText())) + 30))
+        return size
+
+    def _sync_content_tooltip(self, text):
+        super()._sync_content_tooltip(self.displayText(text))
+
+    def paintEvent(self, event):
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.currentText = self.displayText(option.currentText)
+        painter = QStylePainter(self)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
 
 
 class CyclicTriStateCheckBox(QCheckBox):

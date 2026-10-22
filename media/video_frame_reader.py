@@ -50,6 +50,8 @@ class OrdinalVideoCapture:
         self.position = self.cv_position = 0
         self.process = None
         self.pipe_position = None
+        self.seek_margin = .05
+        self.decoder_info = {}
         self.cache = OrderedDict()
         self.cache_bytes = 0
         self.cache_limit_bytes = max(0,int(cache_limit_bytes))
@@ -118,6 +120,7 @@ class OrdinalVideoCapture:
         Already visited pictures are sought by their saved identity. Sequential
         reads from the beginning can record an exact ordinal immediately.
         """
+        self.decoder_info = dict(hwaccel='none', codec='OpenCV')
         book = self.timeline
         if frame in self.cache:
             ref = self.cache_refs.get(frame)
@@ -175,17 +178,40 @@ class OrdinalVideoCapture:
             process.stdout.close()
             # stderr is owned and closed by the drain thread.
 
-    def _start_pipe(self, frame):
+    def _note_decoder_log(self, line, info):
+        if 'auto hwaccel' in line.lower():
+            match = re.search(r'Using auto hwaccel type (\w+)', line, re.I)
+            if match:
+                info['hwaccel'] = match[1].lower()
+            elif 'disabled' in line.lower():
+                info['hwaccel'] = 'none'
+        if 'Stream #' in line and '->' in line:
+            match = re.search(r'\b(\w+)\s*\(([^()]+)\)\s*->', line)
+            if match:
+                info['codec'] = match[1] if match[2] == 'native' else match[2]
+                if info['codec'].endswith('_cuvid'):
+                    info['hwaccel'] = 'cuda'
+                elif info['codec'].endswith('_qsv'):
+                    info['hwaccel'] = 'qsv'
+
+    def _start_pipe(self, frame, *, seek_margin=.05):
         self._stop_pipe()
-        # Start before the preceding keyframe, with margin for transport streams.
+        # Verify a close keyframe seek first; unreliable transport-stream seeks
+        # retry with the established one-second margin before counting fallback.
         keys = self.index.keyframes
         anchor = keys[max(0, bisect.bisect_right(keys, frame)-1)] if keys else frame
-        start = max(0., self.index.frame_to_pts(anchor)-1.)
-        command = [self.ffmpeg, '-hide_banner', '-loglevel', 'info', '-copyts']
+        start = max(0., self.index.frame_to_pts(anchor)-seek_margin)
+        command = [self.ffmpeg, '-hide_banner', '-loglevel', 'verbose', '-copyts']
+        hw = self.input_args[self.input_args.index('-hwaccel')+1] if '-hwaccel' in self.input_args else 'none'
+        info = dict(hwaccel='none' if hw == 'auto' else hw)
+        self._pipe_decoder_info = info
         if start:
             command += ['-ss', f'{start:.9f}']
+        target_pts = self.index.raw_pts[frame-1]
+        filters = f'select=gte(t\\,{target_pts-1e-7:.12f}),' + self.output_filter + 'showinfo'
         command += self.input_args + ['-i', self.path, '-map', '0:v:0', '-an', '-sn', '-dn',
-            '-vf', self.output_filter + 'showinfo', '-fps_mode', 'passthrough', '-pix_fmt', 'bgr24', '-f', 'rawvideo', 'pipe:1']
+            '-vf', filters, '-fps_mode', 'passthrough', '-threads', '1',
+            '-pix_fmt', 'bgr24', '-f', 'rawvideo', 'pipe:1']
         self.process = process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_hidden_subprocess_kwargs())
         self.stamps = stamps = queue.Queue()
@@ -194,6 +220,7 @@ class OrdinalVideoCapture:
             try:
                 for raw in process.stderr:
                     line = raw.decode('utf-8', errors='replace')
+                    self._note_decoder_log(line, info)
                     if 'showinfo' not in line:
                         continue
                     base = re.search(r'config in time_base:\s*(\d+)/(\d+)', line)
@@ -227,6 +254,7 @@ class OrdinalVideoCapture:
         if self.pipe_position is not None and ordinal != self.pipe_position+1:
             raise RuntimeError('Decoder skipped or repeated an indexed picture')
         self.pipe_position = ordinal
+        self.decoder_info = dict(self._pipe_decoder_info)
         image = np.frombuffer(b''.join(chunks), np.uint8).reshape(height, width, 3).copy()
         self._remember(ordinal, image)
         return ordinal, image
@@ -271,6 +299,7 @@ class OrdinalVideoCapture:
                 self.fallback_reason = str(exc)
                 self._stop_pipe()
         if frame == self.cv_position+1 and not self.prefer_ffmpeg:
+            self.decoder_info = dict(hwaccel='none', codec='OpenCV')
             ok, image = self.cap.read()
             if not ok:
                 return None
@@ -280,24 +309,29 @@ class OrdinalVideoCapture:
         if self.index is not None and frame > self.index.frame_count:
             return None
         if self.seekable and self.ffmpeg:
-            try:
-                self._start_pipe(frame)
-                while True:
-                    if self.cancelled is not None and self.cancelled():
-                        raise InterruptedError('Frame request cancelled.')
-                    ordinal, image = self._pipe_read()
-                    if ordinal == frame:
-                        return image
-                    if ordinal > frame:
-                        raise RuntimeError('Seek landed after the requested picture')
-            except InterruptedError:
-                self._stop_pipe()
-                raise
-            except Exception as exc:
-                self.fallback_reason = f'Verified seek failed; sequential decoding: {exc}'
-                self._stop_pipe()
+            last_error = ''
+            for margin in ((.05, 1.) if self.seek_margin < 1. else (1.,)):
+                try:
+                    self._start_pipe(frame, seek_margin=margin)
+                    while True:
+                        if self.cancelled is not None and self.cancelled():
+                            raise InterruptedError('Frame request cancelled.')
+                        ordinal, image = self._pipe_read()
+                        if ordinal == frame:
+                            return image
+                        if ordinal > frame:
+                            raise RuntimeError('Seek landed after the requested picture')
+                except InterruptedError:
+                    self._stop_pipe()
+                    raise
+                except Exception as exc:
+                    last_error = str(exc)
+                    self.seek_margin = 1.
+                    self._stop_pipe()
+            self.fallback_reason = f'Verified seek failed; sequential decoding: {last_error}'
         # Counting from the beginning is slower, but cannot silently return a
         # timestamp/FPS-derived frame. Never use CAP_PROP_POS_FRAMES to seek.
+        self.decoder_info = dict(hwaccel='none', codec='OpenCV')
         if self.cv_position < 0 or frame <= self.cv_position:
             self.cap.release()
             self.cap = cv2.VideoCapture(self.path)

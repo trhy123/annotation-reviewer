@@ -57,9 +57,15 @@ class Playback_DecodeMixin:
 
     def clear_decode_queue(self) -> None:
         self.decoded_frame_buffer.clear()
+        slots = getattr(self.decode_queue, 'reverse_slots', None)
+        if slots is not None and self.decode_queue.reverse_block_active:
+            self.decode_queue.reverse_block_active = False
+            slots.release()
         while True:
             try:
                 self.decode_queue.get_nowait()
+                if slots is not None:
+                    slots.release()
             except queue.Empty:
                 break
 
@@ -113,6 +119,7 @@ class Playback_DecodeMixin:
             ffprobe=resolve_ffprobe_executable(ffprobe_text, ffmpeg),
             input_args=input_args, output_filter=output_filter, prefer_ffmpeg=True, preview=True,
             cache_limit_bytes=0, cancelled=stop.is_set)
+        capture.runtime_request = (str(video_path), hwaccel, requested_codec)
         if not stop.is_set():
             self.decode_capture = capture
         try:
@@ -157,32 +164,59 @@ class Playback_DecodeMixin:
             cap.release()
 
     def stream_decoded_frames(self, capture, start_frame, max_frame, stop, output, direction=1):
-        """Decode forward once per bounded block, present reverse blocks backwards."""
+        """Publish complete reverse blocks so the next block can decode immediately."""
         end = min(int(max_frame), max(1, int(start_frame)))
         while not stop.is_set():
             begin = max(1, end-int(self.decode_reverse_chunk_frames)+1) if direction < 0 else end
             limit = end if direction < 0 else int(max_frame)
-            capture.set(cv2.CAP_PROP_POS_FRAMES, begin-1)
-            block = []
-            for frame_id in range(begin, limit+1):
-                if stop.is_set():
+            slots = getattr(output, 'reverse_slots', None) if direction < 0 else None
+            reserved = False
+            if slots is not None:
+                while not stop.is_set():
+                    if slots.acquire(timeout=.02):
+                        reserved = True
+                        break
+                if not reserved:
                     return
-                ok, frame = capture.read()
-                if not ok or stop.is_set():
+            try:
+                capture.set(cv2.CAP_PROP_POS_FRAMES, begin-1)
+                block = []
+                for frame_id in range(begin, limit+1):
+                    if stop.is_set():
+                        return
+                    ok, frame = capture.read()
+                    if not ok or stop.is_set():
+                        return
+                    if output is self.decode_queue and hasattr(capture, 'runtime_request'):
+                        self.decoder_runtime_info = (capture.runtime_request, dict(capture.decoder_info))
+                    if direction < 0:
+                        block.append((frame_id, frame))
+                    else:
+                        self.put_decoded_frame(output, stop, frame_id, frame)
+                if direction > 0:
                     return
-                if direction < 0:
-                    block.append((frame_id, frame))
-                else:
-                    self.put_decoded_frame(output, stop, frame_id, frame)
-            if direction > 0:
-                return
-            for frame_id, frame in reversed(block):
-                if stop.is_set():
+                block.reverse()
+                if not self.put_decoded_block(output, stop, block):
                     return
-                self.put_decoded_frame(output, stop, frame_id, frame)
+                reserved = False  # The GUI releases the slot after consuming the block.
+                del block, frame
+            finally:
+                if reserved:
+                    slots.release()
             if begin == 1:
                 return
             end = begin-1
+
+    def put_decoded_block(self, output, stop, block):
+        while not stop.is_set():
+            try:
+                output.put(block, timeout=.02)
+                if output is self.decode_queue:
+                    self.decode_last_frame = block[-1][0]
+                return True
+            except queue.Full:
+                continue
+        return False
 
     def put_decoded_frame(self, output, stop, frame_id, frame):
         while not stop.is_set():
@@ -202,8 +236,8 @@ class Playback_DecodeMixin:
             return
         self.decode_stop = threading.Event()
         frame_bytes = max(1, int(self.session.width or 1)*int(self.session.height or 1)*3)
-        # User queue counts are upper bounds. Full-resolution frames in the
-        # pipeline stay below 256 MiB; one reverse block adds at most 192 MiB.
+        # Forward queues stay below 256 MiB. Reverse uses three blocks of at
+        # most 192 MiB each, including whichever block is being decoded.
         requested_queue = int(getattr(self, 'decode_queue_limit', self.decode_queue.maxsize))
         frames = max(2, min(requested_queue+int(self.decode_buffer_limit), 256*1024*1024//frame_bytes))
         queue_frames = max(1, min(requested_queue, frames//2))
@@ -211,6 +245,13 @@ class Playback_DecodeMixin:
         self.decode_reverse_chunk_frames = max(1, min(128, 192*1024*1024//frame_bytes))
         self.decode_direction = -1 if direction < 0 else 1
         self.decode_queue = queue.Queue(maxsize=queue_frames)
+        if direction < 0:
+            # Three slots include the displayed, ready and currently decoding
+            # blocks. A slow GUI cannot create an unbounded prefetch backlog.
+            self.decode_queue = queue.Queue(maxsize=2)
+            self.decode_queue.reverse_slots = threading.BoundedSemaphore(3)
+            self.decode_queue.reverse_block_active = False
+            self.decode_active_buffer_limit = self.decode_reverse_chunk_frames
         self.decode_start_frame = max(1, int(start_frame))
         self.decode_last_frame = self.decode_start_frame - 1
         self.decode_error_message = ""
@@ -224,6 +265,20 @@ class Playback_DecodeMixin:
         self.decode_thread.start()
 
     def drain_decode_queue(self) -> None:
+        slots = getattr(self.decode_queue, 'reverse_slots', None)
+        if slots is not None:
+            if self.decoded_frame_buffer:
+                return
+            if self.decode_queue.reverse_block_active:
+                self.decode_queue.reverse_block_active = False
+                slots.release()
+            try:
+                block = self.decode_queue.get_nowait()
+            except queue.Empty:
+                return
+            self.decode_queue.reverse_block_active = True
+            self.decoded_frame_buffer.update(block)
+            return
         # Never evict an unpresented frame to make room for speculative future
         # frames. The queue provides backpressure when this buffer is full.
         limit = int(getattr(self, 'decode_active_buffer_limit', self.decode_buffer_limit))
