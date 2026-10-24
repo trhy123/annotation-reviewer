@@ -164,13 +164,13 @@ class DataIdsMixin:
                 frames = frame_values[indices]
                 valid_frames = np.isfinite(frames)
                 frames = frames[valid_frames].astype(int).tolist()
-                class_text = self.compact_values_text(values['class'][indices].tolist()) if 'class' in values else ''
+                class_text = self.compact_values_text(pd.unique(values['class'][indices])) if 'class' in values else ''
                 manual_values: list[Any] = []
                 for manual_col in ["manual_track_name", "manual_identity"]:
                     if manual_col in values:
-                        manual_values.extend(values[manual_col][indices].tolist())
+                        manual_values.extend(pd.unique(values[manual_col][indices]))
                 manual_text = self.compact_values_text(manual_values)
-                raw_text = self.compact_values_text(values["raw_track_id"][indices].tolist(), numeric_ranges=True) if "raw_track_id" in values else ""
+                raw_text = self.compact_values_text(pd.unique(values["raw_track_id"][indices]), numeric_ranges=True) if "raw_track_id" in values else ""
                 row = {
                     "_track_id": int(tid),
                     "class": class_text,
@@ -228,7 +228,8 @@ class DataIdsMixin:
             return
         self.jump_to_ids_row(int(tid))
 
-    def jump_to_ids_row(self, tid):
+    @browse_selection
+    def jump_to_ids_row(self, tid, *, frame=None):
         self.active_track_id = int(tid)
         self.active_uid = None
         self.selected_uids = self.selected_uids_for_frame(self.current_frame)
@@ -239,6 +240,7 @@ class DataIdsMixin:
         target_tid = int(self.active_track_id if self.active_track_id is not None else tid)
         frames = self.session.track_frames(target_tid, kept_only=False)
         target = self.current_frame if self.current_frame in frames else (self.nearest_frame_value(frames, self.current_frame) or self.current_frame)
+        if frame is not None:target = int(frame)
         self.request_selection_indicator(int(target))
         self.sync_video_to_frame(int(target), update_panels=True)
 
@@ -328,6 +330,7 @@ class DataIdsMixin:
             self.statusBar().showMessage(help_message('ids.selection_cancelled'),3000)
         return True
 
+    @browse_selection
     def apply_ids_selection(self, source, ids, *, all_frames=False):
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()

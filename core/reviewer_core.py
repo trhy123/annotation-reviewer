@@ -940,11 +940,15 @@ class AnnotationSession:
 
     def preview_command(self, command: EditCommand) -> str:
         df = self.working_df
-        affected = self._affected_mask(df, command)
-        count = int(affected.sum()) if affected is not None else 0
+        if callable(getattr(self,'affected_index',None)):
+            affected = self.affected_index(command)
+            count = len(affected)
+        else:
+            affected = self._affected_mask(df, command)
+            count = int(affected.sum()) if affected is not None else 0
         frames = []
         if affected is not None and count:
-            frames = list(pd.to_numeric(df.loc[affected, "frame"], errors="coerce").dropna().astype(int))
+            frames = list(pd.to_numeric(df.loc[affected, "frame"], errors="coerce").dropna().astype(int).unique())
         frame_text = ranges_to_text(contiguous_ranges(frames)) if frames else "none"
         if command.params.get("_all_frames_scope") and frame_text != "none":
             frame_text = f"All frame ({frame_text})"
@@ -1758,6 +1762,8 @@ class AnnotationSession:
 
         template = existing.iloc[0].to_dict() if not existing.empty else (out.iloc[0].to_dict() if not out.empty else {col: "" for col in self.original_columns})
         added_rows: list[dict[str, Any]] = []
+        existing_by_frame = {int(frame):group.index for frame,group in existing.groupby("frame",sort=False)}
+        changed_indexes = []
 
         def frame_is_requested(frame: int) -> bool:
             if not gap_ranges:
@@ -1779,22 +1785,22 @@ class AnnotationSession:
                     continue
                 ratio = (frame - left) / float(right - left)
                 box = {col: float(left_box[col] + (right_box[col] - left_box[col]) * ratio) for col in ["x", "y", "w", "h"]}
-                mask = tid_mask & pd.to_numeric(out["frame"], errors="coerce").eq(frame)
-                if mask.any():
+                idx = existing_by_frame.get(frame)
+                if idx is not None and len(idx):
                     if not override_existing:
                         continue
                     for col, value in box.items():
-                        out.loc[mask, col] = value
+                        out.loc[idx, col] = value
                     if "analysis_keep" in out.columns:
-                        out.loc[mask, "analysis_keep"] = 1
+                        out.loc[idx, "analysis_keep"] = 1
                     if "detected" in out.columns:
-                        out.loc[mask, "detected"] = 0
+                        out.loc[idx, "detected"] = 0
                     if "source" in out.columns:
-                        out.loc[mask, "source"] = "manual_interp"
+                        out.loc[idx, "source"] = "manual_interp"
                     if "position_source" in out.columns:
-                        out.loc[mask, "position_source"] = "manual_interp"
+                        out.loc[idx, "position_source"] = "manual_interp"
                     if "state" in out.columns:
-                        out.loc[mask, "state"] = "active"
+                        out.loc[idx, "state"] = "active"
                     for column in list(out.columns):
                         lower = str(column).lower()
                         if lower.startswith("manual_") or lower.startswith("matched") or lower in {
@@ -1808,11 +1814,11 @@ class AnnotationSession:
                                 clear_value = np.nan
                             else:
                                 clear_value = ""
-                            out.loc[mask, column] = clear_value
+                            out.loc[idx, column] = clear_value
                     for column in ["interpolated", "is_interpolated"]:
                         if column in out.columns:
-                            out.loc[mask, column] = 1
-                    self._mark_rows(out, mask, command.created_at, "interpolate", command.note)
+                            out.loc[idx, column] = 1
+                    changed_indexes.extend(idx)
                 else:
                     row = dict(template)
                     for col in self.original_columns + REVIEW_COLUMNS + INTERNAL_COLUMNS:
@@ -1851,7 +1857,11 @@ class AnnotationSession:
                         row["_bind_modified"] = True
                         row["_bind_manual_only"] = True
                     added_rows.append(row)
+        if changed_indexes:
+            mask = pd.Series(out.index.isin(changed_indexes),index=out.index)
+            self._mark_rows(out,mask,command.created_at,"interpolate",command.note)
         if added_rows:
+            if 'state' not in out:out['state'] = 'active'
             out = pd.concat([out, pd.DataFrame(added_rows)], ignore_index=True, sort=False)
         return out
 
@@ -2120,6 +2130,7 @@ class AnnotationSession:
 
 # Consolidated optimized annotation sessions.
 INCREMENTAL_OPS = {
+    "batch_edit",
     "binding_delta",
     "delete",
     "class",
@@ -2305,9 +2316,6 @@ class IndexedAnnotationSession(AnnotationSession):
             if params.get('uid'):
                 mask &= subset['_review_uid'].astype(str).eq(str(params['uid']))
             return out[mask.to_numpy()]
-        frame_idx = self._index_for_ranges(params.get("ranges") or [(self.min_frame, self.max_frame)])
-        if frame_idx.empty:
-            return frame_idx
         if op == "swap_range":
             id_a = safe_int(params.get("id_a"), None)
             id_b = safe_int(params.get("id_b"), None)
@@ -2317,11 +2325,13 @@ class IndexedAnnotationSession(AnnotationSession):
         elif op == "merge":
             track_idx = self._index_for_track(params.get("source_id"))
         elif 'track_ids' in params:
-            tracks = pd.to_numeric(self.working_df.loc[frame_idx,'track_id'],errors='coerce')
-            track_idx = frame_idx[tracks.isin(params['track_ids']).to_numpy()]
+            chunks = [self._index_for_track(tid).to_numpy() for tid in params['track_ids']]
+            track_idx = pd.Index(np.concatenate(chunks)).unique() if chunks else pd.Index([],dtype='int64')
         else:
             track_idx = self._index_for_track(params.get("track_id"))
-        out = frame_idx.intersection(track_idx)
+        if track_idx.empty:return track_idx
+        frames = self.working_df.loc[track_idx,'frame']
+        out = track_idx[mask_for_ranges(frames,params.get('ranges') or [(self.min_frame,self.max_frame)]).to_numpy()].sort_values()
         uid = str(params.get("uid", "") or "")
         if uid:
             uid_idx = self.uid_index.get(uid)
@@ -2509,6 +2519,58 @@ class IndexedAnnotationSession(AnnotationSession):
         self.last_incremental = False
         return command
 
+    def _apply_merge_batch_incremental(self, command: EditCommand) -> bool:
+        """Resolve a UI Merge batch with one deletion/rename and one index rebuild."""
+        data = list(command.params.get('commands',[]) or [])
+        phases = {'delete':0,'merge':1,'interpolate':2}
+        if not data or any(not isinstance(child,dict) or child.get('op') not in phases for child in data):return False
+        if [phases[child['op']] for child in data] != sorted(phases[child['op']] for child in data):return False
+        children = [EditCommand(child['op'],dict(child.get('params',{})),
+                    created_at=child.get('created_at',command.created_at),note=child.get('note','')) for child in data]
+        merges = [child for child in children if child.op=='merge']
+        interpolations = [child for child in children if child.op=='interpolate']
+        if not merges or len(interpolations)>1:return False
+        target = safe_int(merges[0].params.get('target_id'),None)
+        ranges = merges[0].params.get('ranges')
+        sources = {safe_int(child.params.get('source_id'),None) for child in merges}
+        if target is None or None in sources or target in sources:return False
+        if any(child.params.get('target_id')!=target
+               or child.params.get('interpolate_between') or child.params.get('interpolate_anchors')
+               or child.created_at!=command.created_at or child.note!=merges[0].note for child in merges):return False
+        if interpolations and safe_int(interpolations[0].params.get('track_id'),None)!=target:return False
+        dropped = [self.affected_index(child).to_numpy() for child in children if child.op=='delete']
+        drop_idx = pd.Index(np.concatenate(dropped)).unique() if dropped else pd.Index([],dtype='int64')
+        common_ranges=all(child.params.get('ranges')==ranges for child in merges)
+        if not common_ranges and any(child.params.get('ranges') is None for child in merges):return False
+        if common_ranges:
+            source_idx = self.affected_index(EditCommand('set_id',dict(track_ids=sorted(sources),ranges=ranges)))
+        else:
+            indices=[self.affected_index(EditCommand('set_id',dict(track_id=child.params['source_id'],ranges=child.params.get('ranges')))).to_numpy() for child in merges]
+            source_idx=pd.Index(np.concatenate(indices)).unique()
+            ranges=[interval for child in merges for interval in child.params.get('ranges',[])]
+        source_idx = source_idx.difference(drop_idx)
+        target_idx = self.affected_index(EditCommand('set_id',dict(track_id=target,ranges=ranges))).difference(drop_idx)
+        involved = source_idx.union(target_idx)
+        # Leave legacy automatic collision/interpolation policies on their original path.
+        rows = self.working_df.loc[involved,['frame','track_id']]
+        if rows.groupby('frame')['track_id'].nunique().gt(1).any():return False
+        affected = involved.union(drop_idx)
+        frames = self._frames_from_index(affected)
+        tracks = self._tracks_from_index(affected) | sources | {target}
+        if not drop_idx.empty:
+            self._record_deleted_uids(self._uids_at(drop_idx))
+            self.working_df = self.working_df.drop(index=drop_idx).copy()
+        if not source_idx.empty:
+            self.working_df.loc[source_idx,'track_id'] = target
+            self._mark_index(source_idx,command.created_at,'merge',merges[0].note)
+            if '_bind_derived' in self.working_df and '_bind_modified' in self.working_df:
+                derived = self.working_df.loc[source_idx,'_bind_derived'].fillna(False).astype(bool)
+                self.working_df.loc[source_idx[derived.to_numpy()],'_bind_modified'] = True
+        self.rebuild_indexes()
+        self._recompute_partial(affected_frames=frames,affected_tracks=tracks,changed_idx=source_idx)
+        if interpolations:self.apply_incremental(interpolations[0])
+        return True
+
     def apply_incremental(self, command: EditCommand) -> bool:
         metadata_ops = {
             "set_window", "set_capture", "set_hive", "set_scale", "set_scale_calibration",
@@ -2522,6 +2584,7 @@ class IndexedAnnotationSession(AnnotationSession):
             return False
         op = command.op
         params = command.params
+        if op == 'batch_edit':return self._apply_merge_batch_incremental(command)
         if op == "binding_delta":
             remove_uids = {
                 str(value)

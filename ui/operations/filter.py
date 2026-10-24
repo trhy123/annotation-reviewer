@@ -517,7 +517,7 @@ class OperationsFilterMixin:
             return True
         preview = help_message('filter.confirm',operation=operation,rows=len(automatic),manual=manual_count)
         if self.edit_confirmation_required(operation):
-            if QMessageBox.question(self,'Confirm edit',preview+'\n\nApply this command?') != QMessageBox.StandardButton.Yes:
+            if self.ask_confirm_edit(preview) != 'apply':
                 return True
         if not self.prepare_for_annotation_edit(exact_filter=True):
             return True

@@ -12,6 +12,30 @@ from ui.video_canvas import ZoomVideoCanvas
 
 
 class FrameMarkerHudTests(unittest.TestCase):
+    def test_qt_missing_binding_flags_do_not_add_diagonals_or_final_styling(self):
+        canvas=ZoomVideoCanvas();canvas.resize(400,240)
+        canvas.set_image(QImage(400,240,QImage.Format_RGB32))
+        normal=dict(x=100,y=100,w=40,h=40,track_id=1,detected=1,**{'class':'hornet'},
+                    merge_original_preview=float('nan'),merge_final_preview=float('nan'),
+                    _bind_derived=float('nan'),_binding_candidate_preview=float('nan'))
+        final=dict(normal,x=200,track_id=2,merge_original_preview=False,merge_final_preview=False,_bind_derived=True)
+        canvas.set_overlay([normal,final],show_ids=False)
+        image=QImage(canvas.size(),QImage.Format_RGB32);image.fill(0)
+        painter=QPainter(image)
+        try:canvas.draw_vector_annotations(painter)
+        finally:painter.end();canvas.close()
+        for position,expected in (((100,100),(0,0,0)),((80,100),(255,220,0)),((200,100),(255,220,0))):
+            point=canvas.video_to_widget_float(*position)
+            self.assertEqual(image.pixelColor(round(point.x()),round(point.y())).getRgb()[:3],expected)
+        raster=render.render_display_configured_frame(np.zeros((240,400,3),np.uint8),1,
+            {'data':[normal,final]},self.info,{'show_hud':False,'show_ids':False,'marker_mode':'box'})
+        self.assertEqual(tuple(raster[100,100]),(0,0,0))
+        self.assertNotEqual(tuple(raster[100,200]),(0,0,0))
+        from rendering.overlay_data_store import records_to_arrays,FLAG_MATCHED,FLAG_MERGE_FINAL,FLAG_MERGE_ORIGINAL,FLAG_BIND_DERIVED
+        flags=records_to_arrays([normal,final])['flags']
+        self.assertFalse(flags[0] & (FLAG_MATCHED|FLAG_MERGE_FINAL|FLAG_MERGE_ORIGINAL|FLAG_BIND_DERIVED))
+        self.assertTrue(flags[1] & FLAG_MERGE_FINAL)
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

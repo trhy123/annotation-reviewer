@@ -39,6 +39,24 @@ class IncrementalSaveUiTests(unittest.TestCase):
         self.assertEqual(loaded.loc[loaded._review_uid.eq(uid), 'x'].iloc[0], 70)
         self.assertEqual(meta['info_points']['review_notes'], 'saved')
 
+    def test_merge_batch_delta_save_matches_live_result(self):
+        command=EditCommand('batch_edit',dict(commands=[
+            dict(op='delete',params=dict(track_id=1,ranges=[(2,2)])),
+            dict(op='merge',params=dict(source_id=2,target_id=1,ranges=[(1,2)])),
+        ]))
+        self.session.add_command(command)
+        self.assertTrue(self.session.last_incremental)
+        snapshot,token=self.session.prepare_save(self.path)
+        self.assertEqual(snapshot.save_mode,'delta')
+        worker=AnnotationSaveWorker(snapshot,self.path,[],'{}','[]','',{})
+        failures=[];worker.failed.connect(failures.append);worker.run()
+        self.assertEqual(failures,[])
+        loaded,_=load_annotations(self.path)
+        expected=self.session.working_df
+        columns=['frame','track_id','x','y','w','h']
+        self.assertEqual(loaded.set_index('_review_uid')[columns].sort_index().to_dict('index'),
+                         expected.set_index('_review_uid')[columns].sort_index().to_dict('index'))
+
     def test_current_save_skips_chooser_even_with_segment_setting(self):
         from ui.operations.file import OperationsFileMixin
         fake = self.dialog_fake()

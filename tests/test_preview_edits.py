@@ -159,6 +159,21 @@ class EditWindowTests(unittest.TestCase):
         self.assertEqual({r['track_id']:r['x'] for r in lab.source.rows(5)},{7:350,90:105})
         pd.testing.assert_frame_equal(w.session.working_df,self.reviewed)
 
+    def test_identity_proposals_do_not_read_review_rows_while_preview_source_is_active(self):
+        import pandas as pd
+        w,lab=self.window,self.lab
+        lab.focus(lab.source.rows(5)[0])
+        before=lab.source.rows(5)
+        w.swap_mode_combo.setCurrentText('Position')
+        with patch.object(w.identity_review,'calculate') as calculate:
+            w.swap_preview_btn.click()
+            self.assertFalse(w.swap_preview_btn.isChecked())
+            self.assertIn('Load result',w.statusBar().currentMessage())
+            w.merge_auto_btn.click()
+            calculate.assert_not_called()
+        self.assertEqual(lab.source.rows(5),before)
+        pd.testing.assert_frame_equal(w.session.working_df,self.reviewed)
+
     def test_interpolation_uses_isolated_result_session(self):
         import pandas as pd
         from PySide6.QtWidgets import QMessageBox

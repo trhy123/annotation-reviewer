@@ -119,8 +119,8 @@ def bind_label_help(root):
             visit(widget.layout())
 
 WINDOW_HELP = {
-    'seg_first_btn': 'Seek to the first frame of the selected continuous ID segment.',
-    'seg_last_btn': 'Seek to the last frame of the selected continuous ID segment.',
+    'seg_first_btn': 'Seek to the first frame of the selected continuous ID segment. Shortcut: [.',
+    'seg_last_btn': 'Seek to the last frame of the selected continuous ID segment. Shortcut: ].',
     'prev_segment_select_btn': 'Select the preceding continuous segment of this ID.',
     'next_segment_select_btn': 'Select the following continuous segment of this ID.',
     'next_gap_btn': 'Seek to the next missing interval of the selected ID; inspect both bounding frames before interpolation.',
@@ -181,8 +181,6 @@ WINDOW_HELP = {
     'decoder_ffprobe_browse_btn': 'Select the FFprobe executable.',
     'decoder_seek_combo': 'Choose the decoder seek strategy. Annotation frame identities remain decoded-picture ordinals.',
     'render_mode_combo': 'Choose the playback surface. mpv_gl renders video through libmpv; annotation overlay settings are selected separately.',
-    'mpv_path_edit': 'Path to the external mpv player executable for the selected playback mode.',
-    'mpv_path_browse_btn': 'Select the mpv executable.',
     'libmpv_path_edit': 'Path to the libmpv shared library used by mpv_gl playback.',
     'libmpv_path_browse_btn': 'Select the libmpv shared library.',
     'overlay_export_backend_combo': 'Read-only export renderer status. Export follows Preview backend; Qt raster uses QPainter without an OpenGL context.',
@@ -244,7 +242,7 @@ WINDOW_HELP = {
     'id_pair_select_btn': 'Select the target and source IDs to inspect their ranges and overlap.',
     'id_pair_clear_btn': 'Clear both target and source ID fields.',
     'merge_target_edit': 'ID that will remain after the merge.',
-    'merge_source_edit': 'Source IDs to merge into the target ID within the current range.',
+    'merge_source_edit': 'Source IDs to merge into the target ID within the current range. M adds the selected ID; N removes it when it exists at the current frame. Double-click opens a compact ID list; Delete there removes entries from Source only. The text box keeps normal copy/paste.',
     'merge_btn': 'Merge source IDs into the target ID in the requested scope. This is an identity edit, not Match trajectory fusion.',
     'split_new_id_edit': 'Destination ID for changing identity. An empty field lets the operation allocate an available ID.',
     'change_id_btn': 'Change identity over the entire source trajectory rather than only the current interval.',
@@ -253,7 +251,7 @@ WINDOW_HELP = {
     'interpolate_btn': 'With incomplete frame endpoints and one shared automatic ID, fill all bounded gaps of that ID, independently of Range. With both frames supplied, interpolate the specified interval. Existing observations remain unchanged when filling gaps; synthesized positions are estimates.',
     'use_swap_a_btn': 'Store the current frame and any available IDs as the beginning boundary. Missing fields may be completed later; Swap validates the completed interval.',
     'use_swap_b_btn': 'Store the current frame and any available IDs as the ending boundary. Missing fields may be completed later; Swap validates the completed interval.',
-    'swap_btn': 'Exchange the two specified IDs over the selected interval.',
+    'swap_btn': 'Exchange the two specified IDs, or apply the high-confidence result identity corrections from Position preview. Uncertain frames remain unchanged.',
     'point_scale_edit': 'Spatial scale specification. Use a known physical distance to calibrate image pixels.',
     'add_scale_bar_btn': 'Draw a scale bar between two image points with a known physical separation.',
     'apply_point_scale_btn': 'Apply the current calibration changes.',
@@ -334,11 +332,11 @@ WINDOW_HELP = {
     'frame_spin': 'One-based decoded-picture number. Enter a value to seek to that picture.',
     'frame_goto_btn': 'Seek to the picture number in the frame field.',
     'close_bout_btn': 'Close the current bout/session, handling pending unsaved work through the normal close workflow.',
-    'first_btn': 'Seek to the first picture.',
+    'first_btn': 'Seek to the first picture (,).',
     'prev_btn': 'Pause and step backward by one picture.',
     'play_btn': 'Start or pause playback.',
     'next_btn': 'Pause and step forward by one picture.',
-    'last_btn': 'Seek to the last available picture.',
+    'last_btn': 'Seek to the last available picture (.).',
     'loop_check': 'Repeat playback at the end of the active range.',
     'reverse_play_check': 'Play pictures in reverse order. Tracking direction uses its own Reverse control.',
     'speed_combo': 'Playback speed multiplier. Automatic Tracking uses this as its maximum displayed frame rate, not as a guaranteed processing speed.',
@@ -447,10 +445,10 @@ def install_window_help(window):
     for fields in window.swap_field_edits.values():
         for name, widget in fields.items():
             set_help(widget, SWAP_HELP[name])
-    # Swap uses column headers above two endpoint rows, rather than a label before each cell.
+    # Visible Swap fields share frame/identity column headers.
     fields = window.swap_field_edits['begin']
     grid = fields['frame'].parentWidget().layout()
-    for column, name in enumerate(('frame', 'a', 'b'), 1):
+    for name,column in (('frame',2),('ids',3)):
         set_help(grid.itemAtPosition(0, column).widget(), SWAP_HELP[name])
     bind_label_help(window)
 
@@ -514,7 +512,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
         'stash.connect': 'Connect the current frame to the last point recorded in the selected draft. The intervening frames become part of its range. The draft target stays unchanged; no annotations are edited.',
         'stash.add_point': 'Append only the current frame to the selected draft, without filling the gap from its previous point. This frame becomes the starting point for the next Connect operation.',
         'stash.store_selected': 'Replace the selected draft with the chosen input group, or create a draft when none is selected. Custom names are retained. No annotation edit is executed.',
-        'stash.source': 'Focused inputs uses the last focused Edit input group, including related fields. Choose an explicit source to override it. Incomplete Interpolate or Swap inputs can be stored as drafts.',
+        'stash.source': 'Focused inputs stores the last focused operation input group, including related fields. Target / Source and endpoint IDs stay in separate parts. Choose an explicit source to override it.',
         'stash.append': 'Append the chosen input group to the selected draft, or create one. IDs and intervals are combined without filling gaps; endpoint tools retain the outermost available endpoints. Custom names are retained. No annotation edit is executed.',
         'stash.locate': 'Click this arrow to select the draft and seek to its first frame. Start and End can also locate either boundary.',
         'filter.find': 'Find text in the displayed table columns and select the matching row. Rows searches Current frame or the open Selected ID table; IDs searches the ID summary tables. Repeated searches advance and wrap within the current view. Enter in the search box also runs Find. Existing filter restrictions remain in effect.',
@@ -524,7 +522,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
         'operations.interpolate.clear': 'Clear both Interpolate endpoint rows, cached anchor geometry and their timeline labels. Annotation data and the common ID/Range inputs are unchanged.',
         'operations.interpolate.goto': 'Seek to the entered frame if it is valid, and select the existing ID or manual trajectory entered on this row. Missing or invalid entries are skipped independently without a warning.',
         'operations.swap.clear': 'Clear both Swap endpoint rows, cached endpoint identities and their timeline labels. Annotation data and the common ID/Range inputs are unchanged.',
-        'operations.swap.goto': 'Seek to the entered frame if it is valid, and select the existing numeric ID A and ID B entered on this row. Missing or invalid entries are skipped independently without a warning.',
+        'operations.swap.goto': 'Seek to the entered frame if it is valid, and select the existing numeric IDs entered on this row. Missing or invalid entries are skipped independently without a warning.',
         'operations.interpolate.delete_interval': 'Delete annotations for the target recorded in A/B, independently of the common Edit ID, Range and All frames controls. Endpoints are kept unless Include endpoints is selected. The whole operation can be undone.',
         'operations.interpolate.delete_target': 'Select an endpoint target, or enter a numeric ID or an existing manual trajectory name. A/B must identify a target; the common Edit ID field is not used.',
         'operations.interpolate.delete_frames': 'Both endpoint frames must lie within the current video.',
@@ -974,17 +972,18 @@ TEXT.update({
     'weights.background_set': 'Background region set. Recalibration uses this region when it can contain the template.',
     'weights.background_auto': 'Automatic surrounding-background evidence selected.',
     'weights.recalculated': 'Weight calibration completed; review the effective percentages and evidence status.',
-    'stash.open': 'Open the compact operation stash. Drafts are kept separately for each video during this program session; storing or restoring a draft does not edit annotations.',
+    'stash.open': 'Open per-video manual drafts and automatic operation-input history. Records persist under the recovery directory. Storing or restoring inputs does not execute an annotation edit.',
     'stash.store_range': 'Store the current explicit ID/Range settings. The draft does not follow later selection changes.',
     'stash.store_endpoints': 'Store the Interpolate A/B or Swap endpoints, including available IDs and source-image geometry. Both frame numbers are required; other incomplete fields remain drafts.',
     'stash.store_segment': 'Store the continuous segment containing the current frame for the active automatic ID or manual trajectory.',
     'stash.start': 'Seek to the first endpoint of the selected draft without applying an edit.',
     'stash.end': 'Seek to the last endpoint of the selected draft without applying an edit.',
     'stash.use_range': 'Restore the stored ID and Range inputs. This releases an exact Filter edit scope; it does not execute an edit.',
-    'stash.destination': 'Choose the Edit tool that receives this draft, including Delete, Merge ID, class/position/ID changes, range selection and endpoint tools.',
+    'stash.destination': 'Focused outputs sends to the last focused operation input group. Choose an explicit destination to override it. If the destination has fewer input parts, choose which part to fill.',
     'stash.send': 'Restore the draft in the selected Edit tool without executing its action. Review IDs, ranges and any missing geometry, then press the tool’s action button.',
-    'stash.remove': 'Remove only the selected draft from this video’s in-memory stash. Delete does the same when the list has focus; while editing text, Delete only edits that text.',
+    'stash.remove': 'Remove only the selected record from this video’s stash. Delete does the same when the list has focus; while editing text, Delete only edits that text.',
     'stash.edit_target': 'Double-click to edit automatic IDs or manual trajectory names. Changing targets clears cached endpoint geometry and the stored All IDs state.',
+    'stash.choose_part': '{destination} has fewer identity/text inputs than this record. Choose the part to fill; the other parts remain stored.',
     'stash.edit_range': 'Double-click to edit frame intervals, for example 100-140, 200-220. Changing the range clears cached endpoint geometry and the stored All frames state.',
     'stash.invalid_range': 'Enter at least one valid frame or interval within this video.',
     'stash.sent': '{operation} parameters restored. Review the target tool and press its action button to execute.',
@@ -1077,7 +1076,18 @@ TEXT.update({
 TEXT.update({
     'boutlist.external_reload': 'Boutlist changed outside this editor. Reloaded the latest file; requested field updates will continue. Other fields are preserved.',
     'operations.merge.swap_fields': 'Exchange the Target and Source input contents. Target must contain one ID when Merge is applied.',
-    'operations.merge.overlap': 'IDs {first} and {second} overlap on frames {frames}.\n\nYes: keep ID {first}.\nNo: keep ID {second}.\nCancel: cancel this merge.\n\nThe main timeline remains available for preview.',
+    'operations.merge.overlap': 'Overlap {index} / {total} · Frames {frames}',
+    'operations.merge.goto_overlap': 'Go to the first frame of this overlap without changing the confirmed merge range or closing this dialog.',
+    'operations.merge.candidates.direction': 'Follows changes to playback Reverse while this window is open. Choose later frames (Forward) or earlier frames (Backward). Search starts from the selected box at the current frame, using its measured position. Target only controls the final merge destination.',
+    'operations.merge.candidates.gap': 'Maximum missing frames between adjacent fragments. Default: 5 frames; 0 permits touching fragments without a missing frame.',
+    'operations.merge.candidates.distance': 'Continuity: distance between adjacent endpoint centers divided by the mean box diagonal length. Default: 0.4. Duplicates uses the rectangle width / height instead; its Distance column uses the reference box diagonal.',
+    'operations.merge.candidates.area': 'Full rectangle width / height as multiples of the reference box diagonal at each frame. Its center follows that box plus X/Y pixel offsets. Candidate centers must lie inside. This replaces the Continuity distance limit in Duplicates mode.',
+    'operations.merge.candidates.select_rows': 'Select every row in this table, including reference rows. Also selects their IDs in the main window; does not change Use checkboxes.',
+    'operations.merge.candidates.reference': 'Reference ID selected when this search started. Included for navigation and selection; Use matched frames never deletes or merges this reference row into itself.',
+    'operations.merge.candidates.allow_overlap': 'Maximum overlapping frames permitted when proposing an adjacent fragment. The next fragment must extend in the chosen time direction.',
+    'operations.merge.candidates.iou': 'Require this minimum intersection-over-union with the original reference box. Turn off to find nearby boxes that do not overlap it.',
+    'operations.merge.candidates.offset_x': 'Horizontal search-center offset from the reference box center, in source-video pixels. Positive is right. Follows the reference at each frame; distance is measured from this shifted center.',
+    'operations.merge.candidates.offset_y': 'Vertical search-center offset from the reference box center, in source-video pixels. Positive is down. Turn off IoU when finding separate nearby boxes.',
     'operations.merge.changed': 'Annotations changed while choosing overlap rows. Merge was canceled; inspect the updated annotations and try again.',
 })
 
@@ -1101,7 +1111,14 @@ SWAP_HELP = {
     'frame': 'Inclusive endpoint of the identity-swap interval.',
     'a': 'First object identity at this endpoint. Swap exchanges identities without moving boxes.',
     'b': 'Second object identity at this endpoint. Inspect both sides of the interval before applying.',
+    'ids': 'Comma-separated result IDs. Exchange uses exactly two. Position supports multiple IDs and needs correctly identified Begin/End anchors.',
 }
+WINDOW_HELP.update({
+    'merge_auto_btn': 'Find nearby same-class fragments, review adjustable gap/distance/overlap limits, then fill candidate IDs without merging.',
+    'swap_mode_combo': 'Exchange swaps two identities throughout the interval. Position proposes only confident identity corrections using 2D structure and bidirectional motion continuity.',
+    'swap_preview_btn': 'Preview result labels and Changed/Uncertain bands without editing data. Press again to cancel. Uncertain frames are skipped when applying Position.',
+    'swap_anchors_btn': 'Add confirmed intermediate anchors or inspect changed and uncertain frames. Double-click a frame to preview it.',
+})
 WINDOW_HELP.update({
     'decoder_ffmpeg_edit': 'FFmpeg executable for FFmpeg video decoding. A path or an executable available on PATH is accepted.',
     'camera_motion_hud_scale_spin': 'Display scale of the camera-motion control overlay. Stored anchor coordinates are unchanged.',

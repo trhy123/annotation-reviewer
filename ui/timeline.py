@@ -8,10 +8,11 @@ from PySide6.QtGui import QPainter
 from PySide6.QtGui import QPen
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QWidget
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from matching.manual_track_matching import manual_points_by_frame
 from pathlib import Path
 from core.reviewer_core import contiguous_ranges
+from core.reviewer_core import bool_keep_mask
 from core.reviewer_core import safe_int
 from media.video_timeline import UnresolvedPicture
 from media.video_timeline import capture_picture_refs
@@ -355,6 +356,8 @@ class TimelineMixin:
         self.update_slider_marks()
 
     def current_selected_ranges(self) -> list[tuple[int, int]]:
+        if (scope := self.local_box_selection_scope()) is not None:
+            return list(scope['ranges'])
         manual_names = set(self.selected_manual_names())
         if not manual_names:
             return self._selected_auto_ranges(kept_only=True)
@@ -375,6 +378,41 @@ class TimelineMixin:
             cache[kept_only] = entry
             self._selected_auto_ranges_cache = cache
         return list(entry[1])
+
+    @staticmethod
+    def coverage_ranges(counts):
+        result=[]
+        for frame,count in sorted(counts.items()):
+            frame,count=int(frame),min(7,int(count))  # Seven 0.6 layers already round to opaque in 8-bit alpha.
+            if result and result[-1][1]+1==frame and result[-1][2]==count:
+                result[-1]=(result[-1][0],frame,count)
+            else:result.append((frame,frame,count))
+        return result
+
+    def selected_timeline_coverage(self):
+        if (scope:=self.local_box_selection_scope()) is not None:
+            cached=getattr(self,'_timeline_local_coverage',None)
+            if cached is not None and cached[0] is scope and cached[1]==self.session.navigation_revision:return cached[2]
+            indices=[self.session.uid_index[uid] for uid in scope['uids'] if uid in self.session.uid_index]
+            rows=self.session.working_df.loc[indices]
+            rows=rows[bool_keep_mask(rows)][['frame','track_id']].drop_duplicates()
+            result=self.coverage_ranges(rows.groupby('frame',sort=False).size().to_dict())
+            self._timeline_local_coverage=(scope,self.session.navigation_revision,result)
+            return result
+        names=set(self.selected_manual_names())
+        if len(self.selected_track_ids)<=1 and not names:return []
+        data=self._selected_auto_frame_data(kept_only=True)
+        cached=getattr(self,'_timeline_auto_coverage',None)
+        if not names and cached is not None and cached[0] is data:return cached[1]
+        counts=Counter(self._selected_auto_counts_cache[1]) if len(self.selected_track_ids)>1 else Counter(data[0])
+        if names:
+            rows=self.manual_track_rows()
+            if not rows.empty:
+                rows=rows[rows['manual_track_name'].astype(str).isin(names)][['manual_track_name','manual_frame_aligned']].drop_duplicates()
+                counts.update(int(frame) for frame in rows['manual_frame_aligned'].dropna())
+        result=self.coverage_ranges(counts)
+        if not names:self._timeline_auto_coverage=(data,result)
+        return result
 
     def ranges_for_track_id(self, track_id: int | None) -> list[tuple[int, int]]:
         if track_id is None:
@@ -467,6 +505,7 @@ class TimelineMixin:
         target_ranges, source_ranges, overlap_ranges = (
             self._merge_slider_ranges(target_id, source_ids) if show_id_tab_marks else ([], [], [])
         )
+        merge_candidates = self.identity_review.candidate_segments() if hasattr(self,'identity_review') else []
         show_camera_marks = hasattr(self, "camera_tab_widget") and hasattr(self, "command_mode_tabs") and self.command_mode_tabs.currentWidget() is self.camera_tab_widget
         match_auto_ranges, match_manual_ranges, match_overlap_ranges = self.match_comparison_slider_ranges()
         event_ranges = (
@@ -481,12 +520,14 @@ class TimelineMixin:
             for key,row in self.event_type_map().items() if row['enabled'] and int(row['band'])>0}
         self.slider.set_marks(
             id_ranges=self.current_selected_ranges(),
+            id_coverage=self.selected_timeline_coverage(),
             analysis_start=self.session.working_analysis_start_frame,
             analysis_end=self.session.effective_analysis_end(),
             capture_frame=self.session.working_capture_frame,
             target_ranges=target_ranges,
             source_ranges=source_ranges,
             overlap_ranges=overlap_ranges,
+            merge_candidates=merge_candidates,
             camera_keyframes=sorted(self.camera_motion_keyframes) if show_camera_marks else [],
             binding_ranges=self.binding_slider_ranges(),
             review_ranges=self.binding_review_slider_ranges(),

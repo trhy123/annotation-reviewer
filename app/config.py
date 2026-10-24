@@ -537,7 +537,6 @@ def ensure_settings_ini() -> None:
         "playback/random_seek_catchup_frames": "6",
         "playback/max_frame_step": "1",
         "playback/render_mode": "mpv_gl",
-        "playback/mpv_path": "mpv.exe" if sys.platform == "win32" else "mpv",
         "playback/libmpv_path": "libmpv-2.dll" if sys.platform == "win32" else "",
         "playback/mpv_gl_step_wait_s": "0.55",
         "playback/mpv_gl_step_retry_count": "1",

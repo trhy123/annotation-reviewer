@@ -187,6 +187,7 @@ class SettingsRoundtripTests(unittest.TestCase):
     def window(self, path):
         with patch('ui.window.SETTINGS_INI_PATH', path), patch('app.config.SETTINGS_INI_PATH', path):
             window = MainWindow()
+            window.operation_stash.directory=Path(path).parent/'operation_stash'
             try:
                 yield window
             finally:

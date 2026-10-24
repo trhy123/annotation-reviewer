@@ -63,6 +63,7 @@ class DataCurrent_FrameMixin:
     def update_frame_table(self) -> None:
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
+            self._frame_table_data_key = None
             import pandas as pd
             rows = pd.DataFrame(lab.rows(self.current_frame), columns=[
                 'Source', 'Run', 'frame', 'track_id', 'raw_track_id', 'class', 'confidence', 'x', 'y', 'w', 'h', 'detected', 'source', '_review_uid', '_preview_key'])
@@ -78,11 +79,20 @@ class DataCurrent_FrameMixin:
             self.manual_frame_table.blockSignals(blocked)
             self.update_filter_table_header(self.frame_table, len(rows), len(rows))
             return
+        key=(self.session.navigation_revision,self.current_frame,getattr(self,'_filter_revision',0),
+             len(self._continuous_steps),len(self._continuous_redo_steps),tuple(self.session.working_df.columns))
+        if getattr(self,'_frame_table_data_key',None)==key:
+            self._table_updating=True
+            try:self.refresh_table_selection(self.frame_table,selected_by_track=True)
+            finally:self._table_updating=False
+            self.update_manual_frame_table()
+            return
         rows = self.session.frame_rows(self.current_frame, drawable_only=False)
         original_count = len(rows)
         rows = self.filter_rows_for_view(rows)
         self.populate_table(self.frame_table, rows, selected_by_track=True)
         self.update_filter_table_header(self.frame_table,original_count,len(rows))
+        self._frame_table_data_key=key
         self.update_manual_frame_table()
 
     def _build_current_frame_tab(self):

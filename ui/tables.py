@@ -24,6 +24,8 @@ import math
 import pandas as pd
 import re
 import weakref
+from shiboken6 import isValid
+from functools import lru_cache
 
 
 FILEISH_COLUMN_KEYWORDS = (
@@ -49,13 +51,18 @@ TABLE_ROW_PAYLOAD_ROLE = int(Qt.ItemDataRole.UserRole) + 20
 TABLE_DUPLICATE_FRAME_ROLE = int(Qt.ItemDataRole.UserRole) + 21
 
 
-def table_column_is_fileish(column_name: Any) -> bool:
-    text = str(column_name or "").strip().lower()
+@lru_cache(maxsize=256)
+def _fileish_column(text: str) -> bool:
     return any(keyword in text for keyword in FILEISH_COLUMN_KEYWORDS)
+
+
+def table_column_is_fileish(column_name: Any) -> bool:
+    return _fileish_column(str(column_name or "").strip().lower())
 
 
 def value_looks_fileish(value: Any) -> bool:
     text = str(value or "")
+    if '/' not in text and '\\' not in text:return False
     return bool(re.search(r"(^[A-Za-z]:[\\/])|(^\\\\)|([\\/].+\.[A-Za-z0-9]{2,5}$)", text))
 
 
@@ -100,9 +107,19 @@ def configure_table_headers(table: QTableWidget, *, enable_sort: bool = True) ->
         QTimer.singleShot(0, restore_callback)
 
 
+_TABLE_LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+_TABLE_RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+
+
+def id_text_outline(color: QColor, background: QColor) -> QColor | None:
+    brightness=lambda c:(299*c.red()+587*c.green()+114*c.blue())/1000
+    light=brightness(background)
+    if abs(brightness(color)-light)>=110:return None
+    return QColor(0,0,0,180) if light>=128 else QColor(255,255,255,180)
+
+
 def apply_table_item_alignment(item: QTableWidgetItem, column_name: Any = "") -> None:
-    alignment = Qt.AlignmentFlag.AlignRight if (table_column_is_fileish(column_name) or value_looks_fileish(item.text())) else Qt.AlignmentFlag.AlignLeft
-    item.setTextAlignment(alignment | Qt.AlignmentFlag.AlignVCenter)
+    item.setTextAlignment(_TABLE_RIGHT if (table_column_is_fileish(column_name) or value_looks_fileish(item.text())) else _TABLE_LEFT)
 
 
 class DropVideoListWidget(QListWidget):
@@ -441,7 +458,7 @@ class TablesMixin:
         def restore() -> None:
             owner = owner_ref()
             source = table_ref()
-            if owner is not None and source is not None:
+            if owner is not None and source is not None and isValid(owner) and isValid(source):
                 owner.restore_table_column_widths(source)
 
         table._review_restore_widths_callback = restore
@@ -556,6 +573,10 @@ class TablesMixin:
         if table is self.frame_table and self.frame_sort_section is not None and self.frame_sort_section < table.columnCount():
             table.sortItems(self.frame_sort_section, self.frame_sort_order)
         apply_configured_table_sort(table)
+        self.refresh_table_selection(table,selected_by_track=selected_by_track,active_item=active_item)
+        self._table_updating = False
+
+    def refresh_table_selection(self, table, *, selected_by_track=False, active_item=None):
         selected_uids = set(self.selected_uids)
         selected_after_sort: list[int] = []
         for r in range(table.rowCount()):
@@ -571,7 +592,6 @@ class TablesMixin:
         self.select_table_rows(table, selected_after_sort)
         if active_item is not None and len(selected_after_sort) == 1:
             table.scrollToItem(active_item, QTableWidget.ScrollHint.PositionAtCenter)
-        self._table_updating = False
 
     def sort_table(self, table_name: str, section: int) -> None:
         if table_name == "frame":

@@ -14,6 +14,50 @@ import test_settings_roundtrip
 
 
 class EditInteractionFollowupTests(unittest.TestCase):
+    def test_each_search_appends_batches_and_deduplicates_repeated_results(self):
+        w=self.w;review=w.identity_review
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=x,y=20,w=10,h=10,**{'class':'bee'})
+            for tid,start,end,x in ((1,1,3,0),(2,4,6,1),(3,20,22,200),(4,23,25,201)) for f in range(start,end+1)])
+        w.session.rebuild();w.current_frame=3
+        with patch.object(review,'calculate',side_effect=lambda work,done:done(work(lambda:False))):
+            review.show_merge();review.merge_search_btn.click()
+            self.assertEqual({r['id'] for r in review.merge_table.results},{1,2})
+            w.active_track_id=3;w.active_uid=None;w.selected_track_ids={3};w.current_frame=22
+            review.merge_search_btn.click()
+            self.assertEqual({(r['id'],r['batch']) for r in review.merge_table.results},{(1,1),(2,1),(3,2),(4,2)})
+            review.merge_search_btn.click()
+            self.assertEqual(len(review.merge_table.results),4);self.assertEqual(review.merge_batch,3)
+            self.assertIn('No new candidates',review.merge_status.text())
+        review.merge_dialog.close()
+
+    def test_duplicate_candidates_apply_only_each_source_matched_frames(self):
+        from core.reviewer_core import EditCommand
+        w=self.w;review=w.identity_review
+        rows=[dict(frame=f,track_id=tid,x=0 if tid==1 or tid==2 and f in (2,3) or tid==3 and f in (6,7) else 100,
+                   y=20,w=10,h=10,raw_track_id=tid,**{'class':'bee'}) for tid in (1,2,3) for f in range(1,11)]
+        for operation in ('delete','merge'):
+            w.session.commands=[];w.session.base_df=pd.DataFrame(rows);w.session.rebuild()
+            w.active_track_id=1;w.active_uid=None;w.selected_track_ids={1};w.current_frame=1
+            w.id_edit.setText('1');w.range_edit.setText('1-10');w.all_frames_check.setChecked(False)
+            with patch.object(review,'calculate',side_effect=lambda work,done:done(work(lambda:False))),patch.object(w,'show_frame'):
+                review.show_merge();review.merge_mode.setCurrentText('Duplicates');review.merge_search_btn.click()
+                self.assertEqual([(r['id'],r['start'],r['end']) for r in review.merge_table.results],[(1,1,10),(2,2,3),(3,6,7)])
+                self.assertEqual(review.merge_table.checked_ids(),{1})
+                review.merge_table.selectAll();review.merge_matched_frames_btn.click()
+                self.assertEqual(w._local_box_selection['merge_ranges'],{2:[(2,3)],3:[(6,7)]})
+                self.assertEqual(len(w._local_box_selection['uids']),4)
+                if operation=='delete':
+                    command=EditCommand('delete',dict(track_ids=[2,3],ranges=w.current_ranges_quiet()))
+                    w.mark_command_scope(command,all_frames=False);w.session.add_command(command)
+                else:
+                    with patch.object(w,'confirm_partial_merge',return_value='apply'),patch.object(w,'confirm_merge_overlap',return_value=__import__('PySide6.QtWidgets',fromlist=['QMessageBox']).QMessageBox.Yes),patch.object(w,'after_model_changed'):
+                        w.command_merge()
+                result=w.session.working_df
+                self.assertEqual(set(result.loc[result.track_id.eq(2),'frame']),{1,4,5,6,7,8,9,10})
+                self.assertEqual(set(result.loc[result.track_id.eq(3),'frame']),{1,2,3,4,5,8,9,10})
+                self.assertEqual(len(result[result.track_id.eq(1)]),10)
+            review.merge_dialog.close()
+
     def test_position_auto_next_uses_reverse_and_final_submit_stays_put(self):
         w=self.w
         w.change_continuous_check.setChecked(True);w.change_next_frame_check.setChecked(True)
@@ -257,6 +301,528 @@ class EditInteractionFollowupTests(unittest.TestCase):
             self.assertTrue(w.undo_continuous_step(redo=True))
         self.assertIn((20, 20), w.slider.id_ranges)
         self.assertEqual(w.slider.extra_bands[0][0], [(20, 20)])
+
+
+    def test_merge_m_adds_n_removes_and_marks_update_immediately(self):
+        w=self.w
+        with patch.object(w,'refresh_display'),patch.object(w,'show_frame'):
+            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget);w.edit_tabs.setCurrentWidget(w.id_tab_widget)
+            w.active_track_id=2;w.selected_track_ids={2};w.merge_target_edit.setText('1')
+            event=lambda key:QKeyEvent(QEvent.KeyPress,key,Qt.NoModifier)
+            w.keyPressEvent(event(Qt.Key_M))
+            self.assertEqual(w.parse_id_text(w.merge_source_edit.text()),{2})
+            self.assertEqual(w.slider.source_ranges,[(1,10)])
+            w.keyPressEvent(event(Qt.Key_M))
+            self.assertEqual(w.parse_id_text(w.merge_source_edit.text()),{2})
+            w.keyPressEvent(event(Qt.Key_N))
+            self.assertEqual(w.merge_source_edit.text(),'')
+            self.assertEqual(w.slider.source_ranges,[])
+            w.merge_source_edit.setText('2');w.current_frame=20
+            w.keyPressEvent(event(Qt.Key_N))
+            self.assertEqual(w.parse_id_text(w.merge_source_edit.text()),{2})
+
+    def test_reverse_r_toggles_without_repeating(self):
+        w=self.w
+        with patch.object(w,'refresh_display'):
+            event=QKeyEvent(QEvent.KeyPress,Qt.Key_R,Qt.NoModifier)
+            self.assertTrue(w.playback_shortcut(event));self.assertTrue(w.reverse_play_check.isChecked())
+            self.assertTrue(w.playback_shortcut(event));self.assertFalse(w.reverse_play_check.isChecked())
+            repeated=QKeyEvent(QEvent.KeyPress,Qt.Key_R,Qt.NoModifier,'r',True)
+            w.playback_shortcut(repeated);self.assertFalse(w.reverse_play_check.isChecked())
+
+    def test_edge_and_segment_shortcuts_reuse_buttons_and_preserve_input(self):
+        from ui.input import PlaybackFocusFilter
+        w=self.w
+        keys=((Qt.Key_Comma,Qt.NoModifier,',',True),
+              (Qt.Key_Period,Qt.NoModifier,'.',False))
+        with patch.object(w,'jump_edge') as jump:
+            for key,mods,text,first in keys:
+                self.assertTrue(w.playback_shortcut(QKeyEvent(QEvent.KeyPress,key,mods,text)))
+                jump.assert_called_with(first=first)
+            self.assertEqual(jump.call_count,2)
+            self.assertFalse(w.playback_shortcut(QKeyEvent(QEvent.KeyPress,Qt.Key_Less,Qt.ShiftModifier,'<')))
+            self.assertFalse(w.playback_shortcut(QKeyEvent(QEvent.KeyPress,Qt.Key_Greater,Qt.ShiftModifier,'>')))
+            self.assertFalse(w.playback_shortcut(QKeyEvent(QEvent.KeyPress,Qt.Key_Less,Qt.ControlModifier,'<')))
+        with patch.object(w,'jump_segment_edge') as segment:
+            for key,first in ((Qt.Key_BracketLeft,True),(Qt.Key_BracketRight,False)):
+                self.assertTrue(w.playback_shortcut(QKeyEvent(QEvent.KeyPress,key,Qt.NoModifier)))
+                segment.assert_called_with(first=first)
+            w.active_track_id=None;w.selected_track_ids.clear()
+            w.playback_shortcut(QKeyEvent(QEvent.KeyPress,Qt.Key_BracketLeft,Qt.NoModifier))
+            self.assertEqual(segment.call_count,2)
+        focus_filter=PlaybackFocusFilter(w)
+        event=QKeyEvent(QEvent.KeyPress,Qt.Key_BracketLeft,Qt.NoModifier,'[')
+        with patch('ui.input.QApplication.focusWidget',return_value=w.id_edit),patch.object(w,'playback_shortcut') as shortcut:
+            self.assertFalse(focus_filter.eventFilter(w.id_edit,event));shortcut.assert_not_called()
+        dialog=QDialog(w)
+        with patch.object(w,'playback_shortcut') as shortcut:
+            self.assertFalse(focus_filter.eventFilter(dialog,event));shortcut.assert_not_called()
+
+    def test_long_confirmation_scrolls_while_all_action_buttons_remain_visible(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QDialogButtonBox,QLabel,QPlainTextEdit
+        w=self.w
+        message='\n'.join(f'Merge ID {tid} into 3704 on 450.' for tid in range(500))
+        for choice,expected in (('Yes','apply'),('No','cancel'),('Apply on all','all')):
+            errors=[]
+            def inspect():
+                dialog=QApplication.activeModalWidget()
+                try:
+                    text=dialog.findChild(QPlainTextEdit)
+                    buttons=dialog.findChild(QDialogButtonBox)
+                    self.assertEqual(text.toPlainText(),message)
+                    notices=dialog.findChildren(QLabel)
+                    self.assertTrue(any('Apply this command?' in label.text() and not text.isAncestorOf(label) for label in notices))
+                    if choice=='Apply on all':
+                        self.assertTrue(any('Current Range is not All frames.' in label.text() for label in notices))
+                    self.assertTrue(text.isReadOnly())
+                    self.assertGreater(text.verticalScrollBar().maximum(),0)
+                    self.assertLess(dialog.height(),w.screen().availableGeometry().height())
+                    self.assertLessEqual(dialog.width(),400)
+                    default=next(button for button in buttons.buttons() if button.text()=='Apply on all') if choice=='Apply on all' else buttons.button(QDialogButtonBox.Yes)
+                    self.assertIs(dialog.focusWidget(),default);self.assertTrue(default.isDefault())
+                    for button in buttons.buttons():
+                        self.assertTrue(button.isVisible())
+                        self.assertLessEqual(button.mapTo(dialog,button.rect().bottomRight()).y(),dialog.height())
+                    selected=(next(button for button in buttons.buttons() if button.text()=='Apply on all')
+                              if choice=='Apply on all' else buttons.button(QDialogButtonBox.Yes if choice=='Yes' else QDialogButtonBox.No))
+                    selected.click()
+                except BaseException as exc:
+                    errors.append(exc);dialog.reject()
+            QTimer.singleShot(0,inspect)
+            outcome=w.ask_confirm_edit(message,allow_all=choice=='Apply on all')
+            if errors:raise errors[0]
+            self.assertEqual(outcome,expected)
+        self.assertFalse(w.session.commands)
+
+    def test_over_time_rectangle_keeps_only_matched_frames_and_uid_scope(self):
+        from core.reviewer_core import EditCommand
+        w=self.w
+        w.all_frames_check.setChecked(False);w.id_edit.setText('1');w.range_edit.setText('1-10')
+        w.choose_range_over_time_check.setChecked(True)
+        w.choose_range_mode_combo.setCurrentIndex(w.choose_range_mode_combo.findData('center'))
+        w.start_box_range_select()
+        with patch.object(w,'show_frame'):
+            w.select_boxes_in_video_rect(dict(x=50,y=20,w=40,h=10))
+        self.assertFalse(w.all_frames_check.isChecked())
+        self.assertEqual(w.current_ranges(),[(3,7)])
+        self.assertEqual(w.current_selected_ranges(),[(3,7)])
+        self.assertEqual(len(w.selected_uids),5)
+        command=EditCommand('delete',dict(track_id=1,ranges=[(1,10)]))
+        w.mark_command_scope(command)
+        self.assertEqual(len(command.params['target_uids']),5)
+        mask=w.session._affected_mask(w.session.working_df,command)
+        self.assertEqual(set(w.session.working_df.loc[mask,'frame']),set(range(3,8)))
+        old=set(w.selected_uids)
+        w.select_boxes_in_video_rect(dict(x=1000,y=1000,w=20,h=20))
+        self.assertEqual(w.selected_uids,old)
+        self.assertIn('No matching',w.statusBar().currentMessage())
+        w.canvas.boxDrawRejected.emit()
+        self.assertIn('Selection failed',w.statusBar().currentMessage())
+
+    def test_over_time_selection_excludes_deleted_rows(self):
+        from core.reviewer_core import EditCommand
+        w=self.w
+        w.session.add_command(EditCommand('delete',dict(track_id=1,ranges=[(5,5)])))
+        w.all_frames_check.setChecked(False);w.id_edit.setText('1');w.range_edit.setText('1-10')
+        w.choose_range_over_time_check.setChecked(True)
+        w.choose_range_mode_combo.setCurrentIndex(w.choose_range_mode_combo.findData('center'))
+        w.start_box_range_select()
+        with patch.object(w,'show_frame'):w.select_boxes_in_video_rect(dict(x=50,y=20,w=40,h=10))
+        self.assertEqual(w.current_selected_ranges(),[(3,4),(6,7)])
+        self.assertEqual(len(w.selected_uids),4)
+
+    def test_resolved_auto_popup_expands_to_full_labels(self):
+        from ui.widgets import ResolvedComboBox
+        combo=ResolvedComboBox(self.w);combo.addItems(['auto','cuda_auto'])
+        combo.setResolution('cuda_auto','a_long_resolved_decoder_name_for_this_video')
+        combo.resize(65,25);combo.show()
+        combo.showPopup()
+        width=combo.fontMetrics().horizontalAdvance(combo.displayText('cuda_auto'))+48
+        self.assertGreaterEqual(combo.view().minimumWidth(),min(width,combo.screen().availableGeometry().width()-20))
+        self.assertEqual(combo.currentText(),'auto')
+        combo.hidePopup();combo.close()
+
+    def prepare_position_preview(self):
+        from test_identity_review import tracks
+        w=self.w
+        w.session.base_df=tracks([(10,20),(70,20)],permutations={5:[2,1],7:[2,1]})
+        w.session.rebuild()
+        with patch.object(w,'refresh_display'),patch.object(w,'show_frame'):
+            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget);w.edit_tabs.setCurrentWidget(w.swap_tab_widget)
+            w.swap_mode_combo.setCurrentText('Position')
+            for which,frame in (('begin',1),('end',21)):
+                w.swap_field_edits[which]['frame'].setText(str(frame));w.swap_field_edits[which]['ids'].setText('1,2')
+            w.set_widget_value_quietly(w.all_frames_check,False);w.range_edit.setText('1-21')
+        return w.identity_review
+
+    def test_position_preview_cancel_apply_and_undo_preserve_geometry_and_raw_ids(self):
+        review=self.prepare_position_preview();w=self.w
+        before=w.session.working_df.copy(deep=True)
+        with patch.object(review,'calculate',side_effect=lambda work,done:done(work(lambda:False))),patch.object(w,'refresh_display'):
+            w.swap_preview_btn.click()
+            self.assertTrue(w.swap_preview_btn.isChecked());self.assertTrue(w.swap_btn.isEnabled())
+            self.assertEqual(review.plan['changed_frames'],[5,7])
+            from PySide6.QtGui import QPainter
+            image=QImage(400,200,QImage.Format_ARGB32);image.fill(Qt.transparent)
+            painter=QPainter(image)
+            try:review.paint(painter)
+            finally:painter.end()
+            pd.testing.assert_frame_equal(w.session.working_df,before)
+            w.swap_preview_btn.click();self.assertIsNone(review.plan);self.assertFalse(w.swap_btn.isEnabled())
+            w.swap_preview_btn.click()
+            def apply(command):w.session.add_command(command);return True
+            with patch.object(w,'confirm_and_apply',side_effect=apply):w.command_swap_rows()
+        self.assertFalse(w.swap_preview_btn.isChecked());self.assertIsNone(review.plan)
+        self.assertEqual(len(w.session.commands),1)
+        after=w.session.working_df
+        for column in ('x','y','w','h','raw_track_id','class'):
+            self.assertEqual(before.set_index('_review_uid')[column].to_dict(),after.set_index('_review_uid')[column].to_dict())
+        self.assertEqual(after[after.frame.eq(5)].sort_values('x').track_id.tolist(),[1,2])
+        w.session.undo()
+        self.assertEqual(w.session.working_df.set_index('_review_uid').track_id.to_dict(),before.set_index('_review_uid').track_id.to_dict())
+        w.session.redo()
+        self.assertEqual(w.session.working_df[w.session.working_df.frame.eq(7)].sort_values('x').track_id.tolist(),[1,2])
+
+    def test_position_invalid_drafts_do_not_raise_dialogs_and_edits_cancel_preview(self):
+        review=self.prepare_position_preview();w=self.w
+        with patch.object(review,'calculate',side_effect=lambda work,done:done(work(lambda:False))),patch.object(w,'refresh_display'):
+            w.swap_preview_btn.click();self.assertIsNotNone(review.plan)
+            w.swap_field_edits['end']['ids'].setText('1')
+            self.assertFalse(w.swap_preview_btn.isChecked());self.assertIsNone(review.plan)
+            with patch('ui.operations.interpolate.QMessageBox.warning') as warning:w.swap_preview_btn.click()
+            warning.assert_not_called();self.assertFalse(w.swap_preview_btn.isChecked())
+            self.assertIn('same two or more IDs',w.statusBar().currentMessage())
+
+    def test_exchange_can_preview_and_apply_one_frame_without_position_anchors(self):
+        w=self.w;review=w.identity_review
+        with patch.object(w,'refresh_display'):
+            w.swap_mode_combo.setCurrentText('Exchange')
+            for fields in w.swap_field_edits.values():
+                fields['frame'].setText('5');fields['ids'].setText('1,2')
+            review.mid_anchors=[dict(frame='10',ids='3,4')]
+            with patch.object(review,'calculate',side_effect=lambda work,done:done(work(lambda:False))):w.swap_preview_btn.click()
+            self.assertTrue(w.swap_preview_btn.isChecked())
+            self.assertEqual(review.plan['changed_frames'],[5])
+            self.assertEqual(len(review.plan['updates']),2)
+            commands=[]
+            with patch.object(w,'confirm_and_apply',side_effect=lambda command:commands.append(command)):
+                w.command_swap_rows()
+            self.assertEqual(commands[0].params,dict(id_a=1,id_b=2,ranges=[(5,5)]))
+
+    def test_merge_candidate_fill_is_read_only_until_merge(self):
+        w=self.w;review=w.identity_review
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=10+tid,y=20,w=10,h=10,**{'class':'bee'})
+            for tid,frames in ((1,range(1,6)),(2,range(6,11))) for f in frames])
+        w.session.rebuild();w.merge_target_edit.setText('1')
+        before=w.session.working_df.copy(deep=True)
+        with patch.object(review,'calculate',side_effect=lambda work,done:done(work(lambda:False))):
+            review.show_merge()
+            self.assertTrue(review.merge_search_btn.isEnabled())
+            self.assertEqual(review.merge_direction.currentText(),'Forward')
+            self.assertEqual(review.merge_distance.value(),.4)
+            review.merge_direction.setCurrentText('Forward');review.merge_search_btn.click()
+        dialog=review.merge_dialog
+        table=dialog.findChild(__import__('PySide6.QtWidgets',fromlist=['QTableWidget']).QTableWidget)
+        self.assertEqual(len(table.results),2)
+        fill=next(b for b in dialog.findChildren(__import__('PySide6.QtWidgets',fromlist=['QPushButton']).QPushButton) if b.text()=='Fill candidates')
+        fill.click()
+        self.assertEqual(w.parse_id_text(w.merge_source_edit.text()),{2})
+        self.assertEqual(w.session.commands,[])
+        pd.testing.assert_frame_equal(w.session.working_df,before)
+        dialog.close()
+
+    def test_merge_candidate_selection_bands_and_delete_are_draft_only(self):
+        from PySide6.QtCore import QItemSelectionModel
+        w=self.w;review=w.identity_review
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=10+tid,y=20,w=10,h=10,**{'class':'bee'})
+            for tid,frames in ((1,range(1,6)),(2,range(6,11)),(3,range(12,15))) for f in frames])
+        w.session.rebuild();w.merge_target_edit.setText('1');w.current_frame=5
+        w.slider.setRange(1,100)
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget);w.edit_tabs.setCurrentWidget(w.id_tab_widget)
+        before=w.session.working_df.copy(deep=True)
+        with patch.object(review,'calculate',side_effect=lambda work,done:done(work(lambda:False))),patch.object(w,'show_frame'):
+            review.show_merge();review.merge_search_btn.click()
+            table=review.merge_table
+            self.assertEqual([table.horizontalHeaderItem(col).text() for col in range(table.columnCount())],
+                             ['ID','Use','Range','Frames','Gap','Distance','IoU','From ID','Batch'])
+            self.assertEqual(len(w.slider.merge_candidates),3)
+            colors={band.label:band.color.getRgb()[:3] for band in w.slider.band_layout() if band.label}
+            self.assertEqual(colors['002'],next(item[2] for item in w.slider.merge_candidates if item[3]=='002'))
+            first=next(row for row in range(table.rowCount()) if table.candidate(row) and table.candidate(row)['id']==2)
+            second=next(row for row in range(table.rowCount()) if table.candidate(row) and table.candidate(row)['id']==3)
+            self.assertEqual(table.item(first,3).text(),'5')
+            self.assertTrue(table.item(first,0).font().bold())
+            self.assertEqual(table.item(first,0).foreground().color().getRgb()[:3],w.id_rgb(2))
+            self.assertEqual(next(b for b in w.slider.band_layout() if b.label=='002').label_color.getRgb()[:3],w.id_rgb(2))
+            table.setCurrentCell(first,1);table.selectRow(first)
+            with patch.object(w,'sync_video_to_frame') as jump:
+                table.cellClicked.emit(first,1)
+                jump.assert_called_with(6,update_panels=True)
+            self.assertEqual(w.selected_track_ids,{2});self.assertEqual(w.parse_id_text(w.id_edit.text()),{2})
+            table.follow_frame(13)
+            self.assertEqual({table.candidate(index.row())['id'] for index in table.selectionModel().selectedRows()},{2})
+            second=next(row for row in range(table.rowCount()) if table.candidate(row) and table.candidate(row)['id']==3)
+            table.selectionModel().select(table.model().index(second,1),QItemSelectionModel.Select|QItemSelectionModel.Rows)
+            self.assertEqual(w.selected_track_ids,{2,3})
+            table.follow_frame(13)
+            self.assertEqual(len(table.selectionModel().selectedRows()),2)
+            review.merge_select_all.setChecked(False);review.merge_select_all.setChecked(True)
+            self.assertEqual(w.selected_track_ids,{1,2,3})
+            self.assertFalse(table.selected_keys())
+            review.merge_select_rows_btn.click()
+            self.assertEqual(len(table.selected_keys()),3)
+            self.assertTrue(w.trail_ids_for_mode('before') >= {2,3})
+            review.merge_remove_btn.click()
+            self.assertEqual(table.results,[]);self.assertFalse(w.slider.merge_candidates)
+        pd.testing.assert_frame_equal(w.session.working_df,before);self.assertFalse(w.session.commands)
+        review.merge_dialog.close()
+
+    def test_source_mini_table_preserves_text_editing_and_multi_selects_ids(self):
+        from PySide6.QtCore import QItemSelectionModel
+        w=self.w;review=w.identity_review
+        w.merge_source_edit.setText('1, 2');w.merge_source_edit.selectAll()
+        before=w.session.working_df.copy(deep=True)
+        with patch.object(w,'show_frame'),patch.object(w,'sync_video_to_frame') as jump:
+            review.show_source_table();table=review.source_table
+            self.assertTrue(review.source_popup.isVisible())
+            self.assertEqual(w.merge_source_edit.selectedText(),'1, 2')
+            table.setCurrentCell(1,0);table.selectRow(1);table.cellClicked.emit(1,0)
+            self.assertEqual(w.selected_track_ids,{2});self.assertEqual(w.parse_id_text(w.id_edit.text()),{2})
+            jump.assert_called_with(5,update_panels=True)
+            table.selectionModel().select(table.model().index(0,0),QItemSelectionModel.Select|QItemSelectionModel.Rows)
+            self.assertEqual(w.selected_track_ids,{1,2})
+            review.eventFilter(table,QKeyEvent(QEvent.KeyPress,Qt.Key_Delete,Qt.NoModifier))
+            self.assertEqual(w.merge_source_edit.text(),'');self.assertFalse(review.source_popup.isVisible())
+        pd.testing.assert_frame_equal(w.session.working_df,before);self.assertFalse(w.session.commands)
+
+    def test_mini_table_toggles_on_double_click_and_supports_common_id_and_ranges(self):
+        w=self.w;review=w.identity_review
+        event=QEvent(QEvent.MouseButtonDblClick)
+        w.merge_source_edit.setText('1,2')
+        review.eventFilter(w.merge_source_edit,event);self.assertTrue(review.source_popup.isVisible())
+        review.eventFilter(w.merge_source_edit,event);self.assertFalse(review.source_popup.isVisible())
+        w.id_edit.setText('1,2')
+        with patch.object(w,'show_frame'),patch.object(w,'sync_video_to_frame') as jump:
+            review.eventFilter(w.id_edit,event);self.assertTrue(review.source_popup.isVisible())
+            self.assertEqual(review.source_table.rowCount(),2)
+            table=review.source_table;table.selectRow(1);table.cellClicked.emit(1,0)
+            self.assertEqual(w.selected_track_ids,{2});jump.assert_called_with(5,update_panels=True)
+            self.assertEqual(table.rowCount(),2)
+            review.eventFilter(w.id_edit,event);self.assertFalse(review.source_popup.isVisible())
+            w.range_edit.setText('1-3,7-9');review.eventFilter(w.range_edit,event)
+            self.assertEqual(table.horizontalHeaderItem(0).text(),'Range')
+            table.selectRow(1);table.cellClicked.emit(1,0)
+            self.assertEqual(w.range_edit.text(),'7-9');self.assertFalse(w.all_frames_check.isChecked())
+            jump.assert_called_with(7,update_panels=True)
+            self.assertEqual(table.rowCount(),2)
+            review.eventFilter(w.range_edit,event);self.assertFalse(review.source_popup.isVisible())
+        self.assertFalse(w.session.commands)
+
+    def test_candidate_direction_follows_reverse_changes_and_disconnects_on_close(self):
+        w=self.w;review=w.identity_review
+        review.show_merge();w.reverse_play_check.toggled.emit(True)
+        self.assertEqual(review.merge_direction.currentText(),'Backward')
+        w.reverse_play_check.toggled.emit(False)
+        self.assertEqual(review.merge_direction.currentText(),'Forward')
+        review.merge_dialog.close();w.reverse_play_check.toggled.emit(True)
+
+    def test_stash_band_uses_thirty_percent_black(self):
+        w=self.w;w.slider.setRange(1,100);w._stash_preview_ranges=[(2,6)];w.update_tracking_timeline()
+        bands=[band for band in w.slider.band_layout() if band.first==2 and band.last==6 and band.color.getRgb()[:3]==(0,0,0)]
+        self.assertEqual(len(bands),1);self.assertEqual(bands[0].color.alpha(),round(255*.3))
+
+    def test_candidate_direction_defaults_to_reverse_without_starting_a_search(self):
+        w=self.w;w.merge_target_edit.setText('1')
+        w.set_widget_value_quietly(w.reverse_play_check,True)
+        with patch.object(w.identity_review,'calculate') as calculate:
+            w.identity_review.show_merge()
+            self.assertEqual(w.identity_review.merge_direction.currentText(),'Backward')
+            calculate.assert_not_called()
+        w.identity_review.merge_dialog.close()
+
+    def test_candidates_search_from_selected_box_even_when_target_is_old_or_empty(self):
+        w=self.w;review=w.identity_review
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=x,y=20,w=10,h=10,**{'class':'bee'})
+            for tid,frames,x in ((1,range(1,4),0),(2,range(50,54),200),(3,range(54,58),205)) for f in frames])
+        w.session.rebuild();w.current_frame=52;w.active_track_id=2;w.selected_track_ids={2}
+        with patch.object(review,'calculate',side_effect=lambda work,done:done(work(lambda:False))):
+            for target in ('1',''):
+                w.merge_target_edit.setText(target);review.show_merge();review.merge_search_btn.click()
+                self.assertEqual({r['id'] for r in review.merge_table.results},{2,3})
+                review.merge_dialog.close()
+
+    def test_class_multi_selection_applies_one_command_and_skips_unused_preview(self):
+        from core.reviewer_core import EditCommand
+        w=self.w;w.selected_track_ids={1,2};w.id_edit.setText('1,2');w.range_edit.setText('1-10')
+        w.change_confirm_check.setCheckState(Qt.Unchecked)
+        w.class_combo.setCurrentText('hornet')
+        with patch.object(w,'after_model_changed'),patch.object(w.session,'preview_command',side_effect=AssertionError('unused preview')):
+            w.command_class()
+            self.assertEqual(len(w.session.commands),1)
+            self.assertEqual(set(w.session.working_df['class']),{'hornet'})
+            self.assertTrue(w.confirm_and_apply(EditCommand('set_id',dict(track_id=2,new_id=8,ranges=[(1,10)])),confirm=False))
+
+    def test_candidates_branch_choice_continues_and_appends_without_editing(self):
+        w=self.w;review=w.identity_review
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=tid,y=20,w=10,h=10,**{'class':'bee'})
+            for tid,start,end in ((1,1,3),(2,4,6),(3,7,10),(4,7,10),(5,11,14)) for f in range(start,end+1)])
+        w.session.rebuild();w.current_frame=3
+        before=w.session.working_df.copy(deep=True)
+        with patch.object(review,'calculate',side_effect=lambda work,done:done(work(lambda:False))),patch.object(w,'show_frame'):
+            review.show_merge();review.merge_search_btn.click();table=review.merge_table
+            self.assertEqual(table.checked_ids(),{1,2})
+            self.assertEqual({item['id'] for item in table.results if item['branch']},{3,4})
+            self.assertIn('Stopped',review.merge_status.text())
+            review.merge_continue_btn.click()
+            self.assertIn('remove',review.merge_status.text())
+            row=next(row for row in range(table.rowCount()) if table.candidate(row) and table.candidate(row)['id']==4)
+            self.assertEqual(table.item(row,2).foreground().color().getRgb()[:3],(190,30,30))
+            self.assertEqual(table.item(row,0).foreground().color().getRgb()[:3],w.id_rgb(4))
+            table.selectRow(row);self.assertTrue(review.merge_remove_btn.isEnabled())
+            review.merge_use_btn.click();self.assertEqual(table.checked_ids(),{1,2,4})
+            review.merge_unuse_btn.click();self.assertEqual(table.checked_ids(),{1,2})
+            review.merge_remove_btn.click();review.merge_continue_btn.click()
+            self.assertEqual({item['id'] for item in table.results},{1,2,3,5})
+            self.assertEqual(table.checked_ids(),{1,2,3,5})
+            self.assertEqual({item['batch'] for item in table.results},{1,2})
+            review.merge_continue_btn.click();self.assertIn('No new candidates',review.merge_status.text())
+            self.assertEqual(len(table.results),4)
+            review.merge_select_all.setChecked(True)
+            self.assertEqual(w.selected_track_ids,{1,2,3,5})
+            self.assertFalse(table.selected_keys())
+            w.selected_track_ids={1};review.merge_update_controls()
+            self.assertFalse(review.merge_select_all.isChecked())
+        pd.testing.assert_frame_equal(w.session.working_df,before);self.assertFalse(w.session.commands)
+        review.merge_dialog.close()
+
+    def test_candidate_search_displays_busy_empty_status_and_keeps_playback_focus(self):
+        w=self.w;review=w.identity_review;pending=[]
+        with patch.object(review,'calculate',side_effect=lambda work,done:pending.append(done)):
+            review.show_merge();review.merge_search_btn.click()
+        self.assertIn('Searching',review.merge_status.text())
+        self.assertFalse(review.merge_search_btn.isEnabled())
+        self.assertTrue(review.merge_dialog.testAttribute(Qt.WA_ShowWithoutActivating))
+        self.assertNotEqual(review.merge_distance.focusPolicy(),Qt.NoFocus)
+        pending[0]([])
+        self.assertIn('No candidates found.',review.merge_status.text())
+        self.assertTrue(review.merge_search_btn.isEnabled())
+        self.assertFalse(review.merge_continue_btn.isEnabled())
+        self.assertEqual(w.merge_auto_btn.text(),'Find')
+        self.assertLess(w.merge_auto_btn.width(),w.merge_auto_btn.sizeHint().width())
+        review.merge_dialog.close()
+
+    def test_candidate_thresholds_use_resizable_text_fields_and_two_row_layout(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QAbstractSpinBox, QLabel, QLineEdit
+        w=self.w;review=w.identity_review;review.show_merge()
+        try:
+            for field,text,expected in ((review.merge_gap,'17',17),(review.merge_overlap,'3',3),
+                                        (review.merge_distance,'0.725',.725)):
+                self.assertIsInstance(field,QLineEdit);self.assertNotIsInstance(field,QAbstractSpinBox)
+                field.setFocus();field.selectAll();QTest.keyClicks(field,text)
+                self.assertEqual(field.value(),expected)
+                self.assertEqual(field.geometry().center().y(),review.merge_mode.geometry().center().y())
+            review.merge_mode.setCurrentText('Duplicates');self.app.processEvents()
+            self.assertGreater(review.merge_status.geometry().top(),review.merge_mode.geometry().bottom())
+            self.assertEqual(review.merge_search_btn.geometry().center().y(),review.merge_status.geometry().center().y())
+            self.assertEqual(review.merge_same_class.geometry().center().y(),review.merge_status.geometry().center().y())
+            self.assertEqual(review.merge_same_class.geometry().right(),review.merge_table.geometry().right())
+            self.assertTrue(review.merge_direction.isEnabled())
+            for control in (review.merge_area_w,review.merge_area_h):
+                control.setFocus();control.selectAll();QTest.keyClicks(control,'1.375')
+                self.assertEqual(control.value(),1.375)
+            for control,text in ((review.merge_dx,'-24'),(review.merge_dy,'13')):
+                control.setFocus();control.selectAll();QTest.keyClicks(control,text)
+                self.assertEqual(control.value(),int(text));self.assertIsInstance(control.value(),int)
+                control.setText('1.5');self.assertFalse(control.hasAcceptableInput());control.setValue(0)
+            for label in review.merge_dialog.findChildren(QLabel):
+                if label.text() in ('Mode:','Direction:','Max gap frames:','Overlap frames:',
+                                    'Distance (× diagonals):','Area W/H (× diagonal):','x/y offset:'):
+                    self.assertTrue(label.alignment() & Qt.AlignRight,label.text())
+            fields=(review.merge_area_w,review.merge_area_h,review.merge_iou,review.merge_dx,review.merge_dy)
+            widths=[field.width() for field in fields]
+            review.merge_dialog.resize(review.merge_dialog.width()+350,review.merge_dialog.height());self.app.processEvents()
+            self.assertTrue(all(field.width()>width for field,width in zip(fields,widths)))
+            text='Found candidates · '+('long duplicate search status '*12)
+            review.merge_status.setText(text)
+            self.assertEqual(review.merge_status.toolTip(),text)
+            self.assertFalse(review.merge_status.wordWrap())
+        finally:review.merge_dialog.close()
+
+    def test_qt_raster_refresh_retains_decoded_video_and_frame_ownership_after_reverse_pause(self):
+        import numpy as np
+        w=self.w;w.set_widget_value_quietly(w.overlay_preview_backend_combo,'Qt raster')
+        w.set_widget_value_quietly(w.render_mode_combo,'mpv_gl');w.mpv_available=True
+        w.canvas.set_native_video_mode(True)
+        w.set_widget_value_quietly(w.reverse_play_check,True)
+        with patch.object(w.canvas,'set_image',side_effect=AssertionError('Do not discard the native decoded surface')):
+            w.show_frame(5,frame_override=np.zeros((100,200,3),np.uint8))
+            w.show_frame(5,update_panels=True)
+        self.assertTrue(w.canvas.gl_video_enabled);self.assertTrue(w.canvas.gl_video_renderer.has_frame)
+        self.assertTrue(w.canvas.exact_paused_video_active)
+        self.assertEqual(w.current_frame,w.canvas.overlay_frame_id)
+
+    def test_current_frame_table_reuses_cells_for_selection_and_invalidates_on_edits(self):
+        w=self.w
+        with patch.object(w,'populate_table',wraps=w.populate_table) as populate:
+            w.update_frame_table();item=w.frame_table.item(0,0)
+            w.selected_track_ids={2};w.selected_uids=set();w.update_frame_table()
+            self.assertEqual(populate.call_count,1)
+            self.assertIs(w.frame_table.item(0,0),item)
+            self.assertEqual({w.frame_table.item(index.row(),0).data(Qt.UserRole+1)
+                              for index in w.frame_table.selectionModel().selectedRows()},{2})
+            w.current_frame=6;w.update_frame_table();self.assertEqual(populate.call_count,2)
+            w._filter_revision+=1;w.update_frame_table();self.assertEqual(populate.call_count,3)
+            w.session.working_df.loc[w.session.working_df['frame'].eq(6),'x']=123.
+            w._continuous_steps.append({});w.update_frame_table();self.assertEqual(populate.call_count,4)
+            x_column=next(col for col in range(w.frame_table.columnCount()) if w.frame_table.horizontalHeaderItem(col).text()=='x')
+            self.assertEqual(float(w.frame_table.item(0,x_column).text()),123.)
+            w._continuous_steps.pop();w.session.working_df.loc[w.session.working_df['frame'].eq(6),'x']=60.
+            w.update_frame_table();self.assertEqual(populate.call_count,5)
+            self.assertEqual(float(w.frame_table.item(0,x_column).text()),60.)
+
+    def test_merge_candidates_follow_frame_and_gap_without_changing_checkboxes(self):
+        from ui.identity_review import MergeCandidateTable
+        table=MergeCandidateTable();self.addCleanup(table.close)
+        table.resize(700,240);table.show();self.app.processEvents()
+        records=[dict(id=i,start=i*10,end=i*10+3,gap=0,distance=.1,from_id=1,score=.1) for i in range(1,31)]
+        table.set_candidates(records);table.item(5,1).setCheckState(Qt.Unchecked)
+        table.selectRow(12)
+        checked=table.checked_ids()
+        table.follow_frame(122)
+        self.assertEqual(table.candidate(table.frame_row)['id'],12)
+        self.assertEqual(len(table.selectionModel().selectedRows()),1)
+        self.assertIn('255, 230, 0',table.styleSheet())
+        table.follow_frame(115)
+        self.assertEqual(table.gap_row,12)
+        self.assertEqual(table.rowHeight(table.gap_row),4)
+        self.assertEqual(table.item(table.gap_row,0).background().color().getRgb()[:3],(255,230,0))
+        self.assertEqual(table.candidate(table.selectionModel().selectedRows()[0].row())['id'],12)
+        center=table.visualItemRect(table.item(table.gap_row,0)).center().y()
+        self.assertLess(abs(center-table.viewport().height()/2),3)
+        self.assertEqual(table.checked_ids(),checked)
+        table.follow_frame(122)
+        self.assertIsNone(table.gap_row);self.assertEqual(table.rowCount(),32)
+        self.assertEqual(table.candidate(table.frame_row)['id'],12)
+        self.assertEqual(table.checked_ids(),checked)
+        for frame in (0,10,303,1000):
+            table.follow_frame(frame);self.app.processEvents()
+            item=table.item(table.gap_row,0) if table.gap_row is not None else next(table.item(row,1) for row in range(table.rowCount())
+                if table.candidate(row) is not None and table.candidate(row)['start']<=frame<=table.candidate(row)['end'])
+            self.assertLess(abs(table.visualItemRect(item).center().y()-table.viewport().height()/2),3)
+            self.assertEqual(table.checked_ids(),checked)
+        table.set_candidates(records)
+        self.assertTrue(all(table.columnSpan(row,0)==1 for row in range(1,table.rowCount()-1)))
+
+    def test_identity_preview_discards_a_result_from_an_old_document_revision(self):
+        from concurrent.futures import Future
+        from unittest.mock import Mock
+        w=self.w;review=w.identity_review
+        review.future=Future();review.future.set_result({})
+        review.document=w.session,w.session.navigation_revision
+        review.done=Mock();w.session.rebuild()
+        review.poll();review.done.assert_not_called();self.assertIsNone(review.plan)
 
 
 if __name__ == '__main__':

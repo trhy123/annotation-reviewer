@@ -22,6 +22,7 @@ import math
 import pandas as pd
 import numpy as np
 import time
+from collections import Counter
 
 
 class SelectionMixin:
@@ -334,6 +335,7 @@ class SelectionMixin:
         entry = cache.get(kept_only)
         if entry is not None and entry[0] == key:
             return entry[1]
+        counts={}
         if self.session.working_df.empty:
             data = (frozenset(), frozenset())
         elif len(key[1]) > 24:
@@ -347,9 +349,13 @@ class SelectionMixin:
             counts = pairs.groupby('frame', sort=False).size()
             data = (frozenset(int(frame) for frame in counts.index),
                     frozenset(int(frame) for frame in counts.index[counts.eq(len(key[1]))]))
+            if kept_only:counts=counts.to_dict()
         else:
             frame_sets = [frozenset(self.session.track_frames(track_id, kept_only=kept_only))
                           for track_id in key[1]]
+            if kept_only and len(frame_sets)>1:
+                counts=Counter()
+                for frames in frame_sets:counts.update(frames)
             if len(frame_sets) == 1:
                 data = (frame_sets[0], frame_sets[0])
             elif frame_sets:
@@ -358,6 +364,7 @@ class SelectionMixin:
                 data = (frozenset(), frozenset())
         cache[kept_only] = (key, data)
         self._selected_auto_frames_cache = cache
+        if kept_only:self._selected_auto_counts_cache=(key,counts)
         return data
 
     def selected_entity_frame_intersection(self) -> set[int]:

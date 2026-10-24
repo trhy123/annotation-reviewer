@@ -25,6 +25,7 @@ from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 from matching.manual_track_matching import manual_points_by_frame
 from core.reviewer_core import EditCommand
+from core.reviewer_core import bool_keep_mask
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import display_track_id
 from core.reviewer_core import ranges_to_text
@@ -276,6 +277,10 @@ class OperationsEditMixin:
         ms.addWidget(self.merge_btn, 0, 5)
         ms.addWidget(self.merge_target_color_bar, 1, 1, 1, 2)
         ms.addWidget(self.merge_source_color_bar, 1, 3, 1, 2)
+        self.merge_auto_btn = QPushButton('Find')
+        self.merge_auto_btn.setFixedWidth(self.merge_auto_btn.fontMetrics().horizontalAdvance('Find')+18)
+        self.merge_auto_btn.clicked.connect(lambda:self.identity_review.show_merge())
+        ms.addWidget(self.merge_auto_btn, 2, 0, alignment=Qt.AlignRight)
         ms.addWidget(self.id_interpolate_between_check, 2, 1, 1, 2)
         ms.addWidget(self.id_pair_select_btn, 2, 3)
         ms.addWidget(self.id_source_clear_btn, 2, 4)
@@ -340,58 +345,8 @@ class OperationsEditMixin:
         sl.setContentsMargins(4, 3, 4, 3)
         sl.setHorizontalSpacing(5)
         sl.setVerticalSpacing(3)
-        self.swap_field_edits: dict[str, dict[str, QLineEdit]] = {
-            "begin": {
-                "frame": QLineEdit(),
-                "a": QLineEdit(),
-                "b": QLineEdit(),
-            },
-            "end": {
-                "frame": QLineEdit(),
-                "a": QLineEdit(),
-                "b": QLineEdit(),
-            },
-        }
-        for fields in self.swap_field_edits.values():
-            for edit in fields.values():
-                edit.textChanged.connect(lambda _text: self.update_slider_marks())
-                edit.setMinimumWidth(40)
-                edit.setAlignment(Qt.AlignCenter)
-        self.use_swap_a_btn = QPushButton("Selected as Begin")
-        self.use_swap_b_btn = QPushButton("Selected as End")
-        self.swap_btn = QPushButton("Swap A ↔ B")
-        self.clear_swap_btn = QPushButton('Clear')
-        self.clear_swap_btn.clicked.connect(self.clear_swap_fields)
-        set_help(self.clear_swap_btn,help_message('operations.swap.clear'))
-        self.use_swap_a_btn.clicked.connect(lambda: self.set_swap_anchor("begin"))
-        self.use_swap_b_btn.clicked.connect(lambda: self.set_swap_anchor("end"))
-        self.swap_btn.clicked.connect(self.command_swap_rows)
-        sl.addWidget(self.clear_swap_btn, 0, 0, alignment=Qt.AlignLeft)
-        sl.addWidget(QLabel("frame"), 0, 1, alignment=Qt.AlignCenter)
-        sl.addWidget(QLabel("ID A"), 0, 2, alignment=Qt.AlignCenter)
-        sl.addWidget(QLabel("ID B"), 0, 3, alignment=Qt.AlignCenter)
-        sl.addWidget(self.swap_btn, 0, 4)
-        self.swap_jump_buttons = {}
-        for row,which,text in ((1,'begin','Swap Begin:'),(2,'end','Swap End:')):
-            button = QPushButton(text)
-            button.clicked.connect(lambda _checked=False,which=which:self.navigate_edit_endpoint('swap',which))
-            set_help(button,help_message('operations.swap.goto'))
-            self.swap_jump_buttons[which] = button
-            sl.addWidget(button,row,0,alignment=Qt.AlignLeft)
-        for button in (*self.anchor_jump_buttons.values(),*self.swap_jump_buttons.values(), self.merge_source_label_btn):
-            button.setFlat(True)
-            button.setAutoDefault(False)
-            button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.setStyleSheet('QPushButton { border: none; background: transparent; padding: 0px; text-align: left; }')
-            button.setSizePolicy(QSizePolicy.Policy.Minimum,QSizePolicy.Policy.Fixed)
-        sl.addWidget(self.swap_field_edits["begin"]["frame"], 1, 1)
-        sl.addWidget(self.swap_field_edits["begin"]["a"], 1, 2)
-        sl.addWidget(self.swap_field_edits["begin"]["b"], 1, 3)
-        sl.addWidget(self.use_swap_a_btn, 1, 4)
-        sl.addWidget(self.swap_field_edits["end"]["frame"], 2, 1)
-        sl.addWidget(self.swap_field_edits["end"]["a"], 2, 2)
-        sl.addWidget(self.swap_field_edits["end"]["b"], 2, 3)
-        sl.addWidget(self.use_swap_b_btn, 2, 4)
+        from ui.identity_review import build_swap_panel
+        build_swap_panel(self, sl)
         self.swap_tab_widget = swap
         self.edit_tabs.addTab(swap, "Swap")
         self.trajectory_panel = self._build_trajectory_panel()
@@ -846,11 +801,25 @@ class OperationsEditMixin:
     def mark_command_scope(self, command: EditCommand, *, all_frames: bool | None = None) -> None:
         enabled = self.all_frames_check.isChecked() if all_frames is None else bool(all_frames)
         if not enabled:
+            scope = self.local_box_selection_scope()
+            if (scope and not command.params.get('_all_frames_scope')
+                    and command.op in {'delete','class','set_id','update_box'} and 'target_uids' not in command.params):
+                command.params['target_uids'] = list(scope['uids'])
             return
         command.params["_all_frames_scope"] = True
         for child in command.params.get("commands", []) or []:
             if isinstance(child, dict):
                 child.setdefault("params", {})["_all_frames_scope"] = True
+
+    def local_box_selection_scope(self):
+        scope = getattr(self, '_local_box_selection', None)
+        if (scope and not self.all_frames_check.isChecked()
+                and scope['revision'] == self.session.navigation_revision
+                and scope['ids'] == self.selected_track_ids
+                and self.parse_id_text(self.id_edit.text()) == scope['ids']
+                and scope['text'] == self.range_edit.text()):
+            return scope
+        return None
 
     def selected_or_field_id(self) -> int | None:
         ids = self.selected_or_field_ids()
@@ -1018,38 +987,22 @@ class OperationsEditMixin:
             return
         saved_id_text = self.id_edit.text()
         saved_manual_names = set(manual_names)
-        auto_rows_before: dict[int, int] = {}
-        frame_values = pd.to_numeric(
-            self.session.working_df.get("frame", pd.Series(index=self.session.working_df.index, dtype=float)),
-            errors="coerce",
-        )
-        track_values = pd.to_numeric(
-            self.session.working_df.get("track_id", pd.Series(index=self.session.working_df.index, dtype=float)),
-            errors="coerce",
-        )
-        range_mask = pd.Series(False, index=self.session.working_df.index)
-        for start, end in ranges:
-            a, b = sorted((int(start), int(end)))
-            range_mask |= frame_values.between(a, b, inclusive="both")
-        counts = track_values.loc[range_mask & track_values.isin(ids)].value_counts()
-        auto_rows_before = {int(tid): int(counts.get(tid, 0)) for tid in ids}
-        source_uids_before = {
-            str(value).strip()
-            for value in self.session.working_df.loc[
-                range_mask & track_values.isin(sorted(ids)),
-                "_review_uid",
-            ].fillna("").astype(str).tolist()
-            if str(value).strip()
-        } if ids and "_review_uid" in self.session.working_df.columns else set()
+        delete_command = EditCommand("delete", {
+            "ranges":ranges,"track_ids":sorted(ids),
+            **({"track_id":next(iter(ids))} if len(ids)==1 else {}),
+        },note=f"frames={self.edit_scope_text(ranges)}")
+        self.mark_command_scope(delete_command,all_frames=all_scope)
+        indexes = self.session.affected_index(delete_command) if ids else pd.Index([],dtype='int64')
+        columns = [name for name in ('track_id','_review_uid') if name in self.session.working_df]
+        before_rows = self.session.working_df.loc[indexes,columns]
+        counts = before_rows['track_id'].value_counts() if 'track_id' in before_rows else pd.Series(dtype=int)
+        auto_rows_before = {int(tid):int(counts.get(tid,0)) for tid in ids}
+        source_uids_before = set(before_rows.get('_review_uid',pd.Series(dtype=str)).dropna().astype(str))
+        delete_command.params['target_uids'] = sorted(source_uids_before)
         try:
             self.begin_processing()
             changed_manual = self.apply_manual_delete(ranges) if manual_count else 0
             if ids:
-                delete_command = EditCommand("delete", {
-                    "ranges": ranges, "track_ids": sorted(ids), "target_uids": sorted(source_uids_before),
-                    **({"track_id": next(iter(ids))} if len(ids) == 1 else {}),
-                }, note=f"frames={self.edit_scope_text(ranges)}")
-                self.mark_command_scope(delete_command, all_frames=all_scope)
                 self.session.add_command(delete_command)
             if ids or changed_manual:
                 delete_context = EditCommand(
@@ -1153,15 +1106,13 @@ class OperationsEditMixin:
         try:
             self.begin_processing()
             changed_manual = self.apply_manual_class(ranges, new_class) if manual_count else 0
-            class_commands: list[EditCommand] = []
-            for tid in sorted(ids):
+            if ids:
                 class_command = EditCommand(
                     "class",
-                    {"track_id": int(tid), "ranges": ranges, "class": new_class},
+                    {"track_ids": sorted(ids), "ranges": ranges, "class": new_class},
                 )
                 self.mark_command_scope(class_command, all_frames=all_scope)
                 self.session.add_command(class_command)
-                class_commands.append(class_command)
             if ids:
                 context = EditCommand(
                     "class",
@@ -1280,57 +1231,92 @@ class OperationsEditMixin:
             return
         if not getattr(self, '_preview_native_edit', False) and not self.prepare_for_annotation_edit():
             return
-        child_commands: list[dict[str, Any]] = []
-        preview_lines: list[str] = []
         interpolate_enabled = bool(
             getattr(self, "id_interpolate_between_check", None)
             and self.id_interpolate_between_check.isChecked()
         )
         all_scope = bool(force_all or self.all_frames_check.isChecked())
         participating_ids = [int(target_id), *(int(value) for value in source_ids)]
-        merge_ranges = (
-            self.all_frame_edit_ranges(participating_ids)
-            if all_scope
-            else self.current_ranges(default_all=True)
-        )
         revision = (self.session, self._annotation_revision, getattr(self.session, '_document_generation', 0))
+        def ranges_for_scope():
+            return self.all_frame_edit_ranges(participating_ids) if all_scope else self.current_ranges(default_all=True)
+        def summary(ranges):
+            lines = [f'Merge ID {display_track_id(source_id)} into {display_track_id(target_id)} on '
+                     f'{self.edit_scope_text(ranges, all_frames=all_scope)}.' for source_id in source_ids]
+            if interpolate_enabled:lines.append('Interpolate bounded gaps between the merged segments.')
+            return '\n'.join(lines)
+        merge_ranges = ranges_for_scope()
+        decision = self.ask_confirm_edit(summary(merge_ranges)) if all_scope else self.confirm_partial_merge(summary(merge_ranges))
+        if decision == 'cancel':return
+        if decision == 'all':
+            all_scope = True
+            merge_ranges = ranges_for_scope()
+        if revision != (self.session, self._annotation_revision, getattr(self.session, '_document_generation', 0)):
+            self.statusBar().showMessage(help_message('operations.merge.changed'), 8000)
+            return
+        child_commands: list[dict[str, Any]] = []
+        local=self.local_box_selection_scope()
+        source_scopes=(local.get('merge_ranges',{}) if local and not all_scope
+                       and local.get('merge_target')==target_id and set(local.get('merge_ranges',{}))==set(source_ids) else {})
         in_scope = lambda frame: any(a <= frame <= b for a, b in merge_ranges)
-        winners = {int(frame): int(target_id) for frame in self.session.track_frames(target_id, kept_only=False) if in_scope(frame)}
+        frames_by_id = {tid:{int(frame) for frame in self.session.track_frames(tid, kept_only=True) if in_scope(frame)
+                             and any(a<=frame<=b for a,b in source_scopes.get(tid,merge_ranges))}
+                        for tid in participating_ids}
+        winners = {}
+        for tid,frames in frames_by_id.items():
+            for frame in frames:winners.setdefault(frame,tid)
+        from core.identity_review import merge_overlap_intervals
+        overlaps = merge_overlap_intervals(frames_by_id)
+        skipped = []
+        total = sum(len(ids)-1 for _start,_end,ids in overlaps)
+        index = 0
+        for start,end,ids in overlaps:
+            winner = int(target_id) if target_id in ids else ids[0]
+            others = [tid for tid in ids if tid != winner]
+            resolved = []
+            skip = False
+            for other_index,other in enumerate(others):
+                index += 1
+                answer = self.confirm_merge_overlap(winner, other, (start,end), index=index, total=total)
+                if answer not in (QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No, QMessageBox.StandardButton.Ignore):return
+                if revision != (self.session, self._annotation_revision, getattr(self.session, '_document_generation', 0)):
+                    self.statusBar().showMessage(help_message('operations.merge.changed'), 8000)
+                    return
+                if answer == QMessageBox.StandardButton.Ignore:
+                    skipped.append((start,end));skip=True
+                    index+=len(others)-other_index-1
+                    break
+                loser = other if answer == QMessageBox.StandardButton.Yes else winner
+                resolved.append(dict(op='delete',params=dict(track_id=int(loser),ranges=[(start,end)]),note='resolve merge overlap'))
+                if answer == QMessageBox.StandardButton.No:winner = other
+            if skip:continue
+            child_commands.extend(resolved)
+            for frame in range(start,end+1):winners[frame] = winner
+
+        def excluding_skipped(ranges):
+            remaining=[]
+            for start,end in ranges:
+                cursor=start
+                for first,last in skipped:
+                    if last<cursor:continue
+                    if first>end:break
+                    if cursor<first:remaining.append((cursor,first-1))
+                    cursor=max(cursor,last+1)
+                if cursor<=end:remaining.append((cursor,end))
+            return remaining
+
+        effective_ranges=excluding_skipped(merge_ranges)
         for source_id in source_ids:
-            ranges = list(merge_ranges)
-            source_frames = {int(frame) for frame in self.session.track_frames(source_id, kept_only=False) if in_scope(frame)}
-            overlaps = {}
-            for frame in sorted(source_frames & winners.keys()):
-                overlaps.setdefault(winners[frame], []).append(frame)
-            for existing_id, frames in overlaps.items():
-                for interval in contiguous_ranges(frames):
-                    answer = self.confirm_merge_overlap(existing_id, source_id, interval)
-                    if answer not in (QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No):
-                        return
-                    if revision != (self.session, self._annotation_revision, getattr(self.session, '_document_generation', 0)):
-                        self.statusBar().showMessage(help_message('operations.merge.changed'), 8000)
-                        return
-                    keep_existing = answer == QMessageBox.StandardButton.Yes
-                    child_commands.append(dict(op='delete', params=dict(
-                        track_id=int(source_id if keep_existing else target_id), ranges=[interval]), note='resolve merge overlap'))
-                    if not keep_existing:
-                        for frame in range(interval[0], interval[1]+1):
-                            winners[frame] = source_id
-            for frame in source_frames - winners.keys():
-                winners[frame] = source_id
+            if not effective_ranges:break
             params: dict[str, Any] = {
                 "target_id": int(target_id),
                 "source_id": int(source_id),
-                "ranges": ranges,
+                "ranges": excluding_skipped(source_scopes.get(source_id,merge_ranges)),
             }
             child_commands.append({"op": "merge", "params": params})
-            line = (
-                f"Merge ID {display_track_id(source_id)} into "
-                f"{display_track_id(target_id)} on {self.edit_scope_text(ranges, all_frames=all_scope)}"
-            )
-            preview_lines.append(line + ".")
         interpolate_anchors, interpolate_gap_ranges = self.merge_interpolation_plan(
             int(target_id), source_ids, merge_ranges, winners=winners)
+        interpolate_gap_ranges=excluding_skipped(interpolate_gap_ranges)
         if interpolate_enabled and interpolate_anchors and interpolate_gap_ranges:
             child_commands.append(
                 {
@@ -1344,46 +1330,49 @@ class OperationsEditMixin:
                     "note": "interpolate between merged ID segments",
                 }
             )
-            preview_lines.append(
-                "Interpolate merged gaps "
-                + ranges_to_text(interpolate_gap_ranges)
-                + "."
-            )
+        if not child_commands:
+            self.statusBar().showMessage('All overlapping ranges were skipped; annotations unchanged.',6000)
+            return
         command = EditCommand(
             "batch_edit",
             {"commands": child_commands},
-            note=f"Merge {len(source_ids)} source ID(s) into {display_track_id(target_id)}",
+            note=f"Merge {len(source_ids)} source ID(s) into {display_track_id(target_id)}"+(f'; skipped {ranges_to_text(skipped)}' if skipped else ''),
         )
         self.mark_command_scope(command, all_frames=all_scope)
-        preview = "\n".join(preview_lines)
-        if all_scope:
-            self.confirm_and_apply(command, preview_override=preview)
-            return
-        decision = self.confirm_partial_merge(preview)
-        if decision == "all":
-            self.command_merge(force_all=True)
-        elif decision == "apply":
-            self.confirm_and_apply(command, confirm=False, preview_override=preview)
+        self.confirm_and_apply(command, confirm=False, preview_override=summary(merge_ranges))
 
-    def confirm_merge_overlap(self, first_id, second_id, interval):
-        dialog = QMessageBox(self)
+    def confirm_merge_overlap(self, first_id, second_id, interval, *, index=1, total=1):
+        dialog = QDialog(self)
         dialog.setWindowTitle('IDs overlap')
-        dialog.setText(help_message('operations.merge.overlap', first=display_track_id(first_id),
-                                   second=display_track_id(second_id), frames=ranges_to_text([interval])))
-        dialog.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel)
-        dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(help_message('operations.merge.overlap',index=index,total=total,frames=ranges_to_text([interval]))))
+        buttons = QDialogButtonBox()
+        goto = buttons.addButton('Goto range',QDialogButtonBox.ButtonRole.ActionRole)
+        first = dialog.keep_first_btn = buttons.addButton(f'Keep ID {display_track_id(first_id)}',QDialogButtonBox.ButtonRole.ActionRole)
+        second = dialog.keep_second_btn = buttons.addButton(f'Keep ID {display_track_id(second_id)}',QDialogButtonBox.ButtonRole.ActionRole)
+        skip = buttons.addButton('Skip range',QDialogButtonBox.ButtonRole.ActionRole)
+        cancel = buttons.addButton('Cancel merge',QDialogButtonBox.ButtonRole.RejectRole)
+        cancel.setDefault(True);layout.addWidget(buttons)
+        answer = {'value':QMessageBox.StandardButton.Ignore}
+        goto.clicked.connect(lambda:self.seek_frame(interval[0]))
+        set_help(goto,help_message('operations.merge.goto_overlap'))
+        first.clicked.connect(lambda:(answer.update(value=QMessageBox.StandardButton.Yes),dialog.accept()))
+        second.clicked.connect(lambda:(answer.update(value=QMessageBox.StandardButton.No),dialog.accept()))
+        skip.clicked.connect(dialog.accept)
+        cancel.clicked.connect(lambda:(answer.update(value=QMessageBox.StandardButton.Cancel),dialog.reject()))
         dialog.setWindowModality(Qt.WindowModality.NonModal)
         dialog.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         loop = QEventLoop(self)
         dialog.finished.connect(loop.quit)
-        QApplication.instance().aboutToQuit.connect(loop.quit)
+        def abort():answer.update(value=QMessageBox.StandardButton.Cancel);loop.quit()
+        QApplication.instance().aboutToQuit.connect(abort)
         self._merge_overlap_dialog = dialog
         dialog.show()
         try:
             loop.exec()
-            return dialog.standardButton(dialog.clickedButton()) if dialog.clickedButton() is not None else QMessageBox.StandardButton.Cancel
+            return answer['value']
         finally:
-            QApplication.instance().aboutToQuit.disconnect(loop.quit)
+            QApplication.instance().aboutToQuit.disconnect(abort)
             self._merge_overlap_dialog = None
             dialog.deleteLater()
             loop.deleteLater()
@@ -1393,31 +1382,10 @@ class OperationsEditMixin:
             return 'apply'
         if not all_frames:
             return self.confirm_partial_merge(preview)
-        return 'apply' if QMessageBox.question(self, 'Confirm edit', preview+'\n\nApply this command?') == QMessageBox.StandardButton.Yes else 'cancel'
+        return self.ask_confirm_edit(preview)
 
     def confirm_partial_merge(self, preview: str) -> str:
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Confirm edit")
-        layout = QVBoxLayout(dialog)
-        message = QLabel(
-            preview
-            + "\n\nCurrent Range is not All frames."
-            + "\n\nApply this command?"
-        )
-        message.setWordWrap(True)
-        layout.addWidget(message)
-        buttons = QDialogButtonBox()
-        apply_all = buttons.addButton("Apply on all", QDialogButtonBox.ButtonRole.ActionRole)
-        yes = buttons.addButton(QDialogButtonBox.StandardButton.Yes)
-        no = buttons.addButton(QDialogButtonBox.StandardButton.No)
-        buttons.layout().insertWidget(0, apply_all)
-        outcome = {"value": "cancel"}
-        apply_all.clicked.connect(lambda: (outcome.update(value="all"), dialog.accept()))
-        yes.clicked.connect(lambda: (outcome.update(value="apply"), dialog.accept()))
-        no.clicked.connect(dialog.reject)
-        layout.addWidget(buttons)
-        dialog.exec()
-        return str(outcome["value"])
+        return self.ask_confirm_edit(preview, allow_all=True)
 
     def command_split(self) -> None:
         self.command_change_id_with_scope(all_frames=False)
@@ -1451,8 +1419,7 @@ class OperationsEditMixin:
                 QMessageBox.warning(self, "Missing new ID", "Enter the target manual ID/name in the New ID box.")
                 return
             preview = f"Rename {manual_count} manual point(s) to {raw_new}\nframes={self.edit_scope_text(ranges, all_frames=effective_all_frames)}"
-            answer = QMessageBox.question(self, "Confirm edit", preview + "\n\nApply this command?")
-            if answer != QMessageBox.StandardButton.Yes:
+            if self.ask_confirm_edit(preview) != 'apply':
                 return
             if not self.prepare_for_annotation_edit():
                 return
@@ -1484,8 +1451,7 @@ class OperationsEditMixin:
                 f"Change auto IDs {self.format_id_set(ids)} to {display_track_id(new_id)} and rename "
                 f"{manual_count} manual point(s) to {raw_new}\nframes={self.edit_scope_text(ranges, all_frames=effective_all_frames)}"
             )
-            answer = QMessageBox.question(self, "Confirm edit", preview + "\n\nApply this command?")
-            if answer != QMessageBox.StandardButton.Yes:
+            if self.ask_confirm_edit(preview) != 'apply':
                 return
             if not self.prepare_for_annotation_edit():
                 return
@@ -1649,8 +1615,7 @@ class OperationsEditMixin:
                 f"class={self.add_class_combo.currentText()} frames={self.edit_scope_text(ranges)}\n"
                 f"position: x={safe_float(box.get('x'), math.nan):.0f} y={safe_float(box.get('y'), math.nan):.0f}"
             )
-            answer = QMessageBox.question(self, "Confirm edit", preview + "\n\nApply this command?")
-            if answer != QMessageBox.StandardButton.Yes:
+            if self.ask_confirm_edit(preview) != 'apply':
                 return False
             if not self.prepare_for_annotation_edit():
                 return False
@@ -1766,8 +1731,7 @@ class OperationsEditMixin:
             preview_box = full_box if full_box is not None else box
             preview_override = "\n".join(parts) + f"\nbox fields: {self.box_text(preview_box)}"
         if self.edit_confirmation_required("change_position"):
-            answer = QMessageBox.question(self, "Confirm edit", preview_override + "\n\nApply this command?")
-            if answer != QMessageBox.StandardButton.Yes:
+            if self.ask_confirm_edit(preview_override) != 'apply':
                 return False
         if not self.prepare_for_annotation_edit():
             return False
@@ -2466,11 +2430,14 @@ class OperationsEditMixin:
             return
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()
+        previous_scope = self.local_box_selection_scope()
+        previous_ranges = list(previous_scope['ranges']) if previous_scope else []
         x = safe_float(box.get("x"), math.nan)
         y = safe_float(box.get("y"), math.nan)
         w = safe_float(box.get("w"), math.nan)
         h = safe_float(box.get("h"), math.nan)
         if not all(math.isfinite(v) for v in [x, y, w, h]) or w <= 0 or h <= 0:
+            self.statusBar().showMessage('Selection failed: draw a rectangle with a nonzero width and height. Selection unchanged.', 5000)
             return
         left = float(x) - float(w) / 2.0
         right = float(x) + float(w) / 2.0
@@ -2479,7 +2446,8 @@ class OperationsEditMixin:
         over_time = bool(self.choose_range_over_time_check.isChecked())
         mode = str(self.choose_range_mode_combo.currentData() or "contained")
         if over_time:
-            rows = self.session.working_df.copy()
+            rows = self.session.working_df
+            rows = rows[bool_keep_mask(rows)]
             if "_review_keep" in rows.columns:
                 rows = rows[rows["_review_keep"].fillna(False).astype(bool)]
         else:
@@ -2499,28 +2467,25 @@ class OperationsEditMixin:
         active_tid: int | None = None
         active_uid: str | None = None
         active_manual_key: tuple[str, int | None, int | None] | None = None
-        for _, row in rows.iterrows():
-            rx = safe_float(row.get("x"), math.nan)
-            ry = safe_float(row.get("y"), math.nan)
-            rw = safe_float(row.get("w"), math.nan)
-            rh = safe_float(row.get("h"), math.nan)
-            tid = safe_int(row.get("track_id"), None)
-            uid = str(row.get("_review_uid", ""))
-            if tid is None or not uid or not all(math.isfinite(v) for v in [rx, ry, rw, rh]):
-                continue
-            rleft = float(rx) - float(rw) / 2.0
-            rright = float(rx) + float(rw) / 2.0
-            rtop = float(ry) - float(rh) / 2.0
-            rbottom = float(ry) + float(rh) / 2.0
-            contained = rleft >= left and rright <= right and rtop >= top and rbottom <= bottom
-            center_inside = left <= float(rx) <= right and top <= float(ry) <= bottom
-            intersects = rright >= left and rleft <= right and rbottom >= top and rtop <= bottom
-            matched = contained if mode == "contained" else center_inside if mode == "center" else intersects
-            if matched:
-                new_tids.add(int(tid))
-                new_uids.add(uid)
-                active_tid = int(tid)
-                active_uid = uid
+        if not rows.empty:
+            numeric = rows.reindex(columns=['x','y','w','h']).apply(pd.to_numeric, errors='coerce')
+            rx,ry,rw,rh = (numeric[key] for key in ('x','y','w','h'))
+            if mode == 'center':
+                matched = rx.between(left,right) & ry.between(top,bottom)
+            elif mode == 'contained':
+                matched = (rx-rw/2).ge(left) & (rx+rw/2).le(right) & (ry-rh/2).ge(top) & (ry+rh/2).le(bottom)
+            else:
+                matched = (rx+rw/2).ge(left) & (rx-rw/2).le(right) & (ry+rh/2).ge(top) & (ry-rh/2).le(bottom)
+            rows = rows[matched & np.isfinite(numeric).all(axis=1)]
+            tids = pd.to_numeric(rows['track_id'],errors='coerce')
+            uids = rows.get('_review_uid',pd.Series('',index=rows.index)).astype(str)
+            valid = np.isfinite(tids) & uids.ne('')
+            rows = rows[valid]
+            new_tids = set(tids[valid].astype(int))
+            new_uids = set(uids[valid])
+            if not rows.empty:
+                active_tid = int(tids[valid].iloc[-1])
+                active_uid = str(uids[valid].iloc[-1])
         manual_points = (
             [point for frame_points in self.manual_points_by_frame.values() for point in frame_points]
             if over_time
@@ -2543,6 +2508,9 @@ class OperationsEditMixin:
                 name = str(point.get("name", point.get("manual_track_name", ""))).strip()
                 if name:
                     new_manual_names.add(name)
+        if not new_tids and not new_manual_keys:
+            self.statusBar().showMessage('No matching boxes or points in this region. Selection unchanged.', 5000)
+            return
         if not self.choose_range_add_check.isChecked():
             self.selected_track_ids = set()
             self.selected_uids = set()
@@ -2551,7 +2519,7 @@ class OperationsEditMixin:
         self.selected_track_ids.update(new_tids)
         self.selected_uids.update(new_uids)
         self.selected_manual_keys.update(new_manual_keys)
-        if over_time:
+        if over_time and self.all_frames_check.isChecked():
             self.selected_manual_whole_track_names.update(new_manual_names)
         if active_tid is not None:
             self.active_track_id = active_tid
@@ -2563,7 +2531,22 @@ class OperationsEditMixin:
         elif not self.selected_track_ids:
             self.active_track_id = None
             self.active_uid = None
-        if self.selected_track_ids:
+        local_range = over_time and not self.all_frames_check.isChecked()
+        if local_range:
+            frames = set(pd.to_numeric(rows.get('frame',pd.Series(dtype=float)),errors='coerce').dropna().astype(int))
+            frames.update(int(key[1]) for key in new_manual_keys if key[1] is not None)
+            if self.choose_range_add_check.isChecked():
+                for a,b in previous_ranges:
+                    frames.update(range(a,b+1))
+            self._box_selected_ranges = contiguous_ranges(frames)
+            self.sync_tracking_selection()
+            self.set_selection_id_edit_text()
+            self._range_guard=True
+            self.range_edit.setText(ranges_to_text(self._box_selected_ranges))
+            self._range_guard=False
+            self._local_box_selection = dict(revision=self.session.navigation_revision,ids=set(self.selected_track_ids),
+                text=self.range_edit.text(),ranges=list(self._box_selected_ranges),uids=set(self.selected_uids))
+        elif self.selected_track_ids:
             self.selection_indicator_prefer_manual = False
             self.sync_range_after_id_selection(preserve_all_frames=True)
         elif self.selected_manual_keys:

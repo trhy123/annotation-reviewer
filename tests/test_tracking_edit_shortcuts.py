@@ -18,6 +18,27 @@ import test_edit_interaction_followup as fixtures
 
 
 class TrackingEditShortcutTests(unittest.TestCase):
+    def test_reverse_keeps_native_view_properties_synchronized_without_publishing_native_frames(self):
+        from types import SimpleNamespace
+        w=self.w;properties={}
+        w.set_widget_value_quietly(w.render_mode_combo,'mpv_gl')
+        w.mpv_available=True;w.mpv_gl_renderer=SimpleNamespace(set_double_property=lambda name,value:properties.update({name:value}))
+        try:
+            w.set_widget_value_quietly(w.reverse_play_check,True)
+            w.canvas.zoom=2.;w.canvas.pan=QPoint(30,-12)
+            with patch.object(w.canvas,'request_mpv_direct_render_once') as publish:
+                w.sync_player_view_to_canvas();publish.assert_not_called()
+                self.assertAlmostEqual(properties['video-zoom'],1.)
+                before=(w.canvas.zoom,QPoint(w.canvas.pan))
+                w.set_widget_value_quietly(w.reverse_play_check,False)
+                with patch.object(w,'native_set_paused'):
+                    w.reverse_playback_changed(0)
+                publish.assert_called_once()
+                self.assertEqual((w.canvas.zoom,w.canvas.pan),before)
+                expected=w.canvas_view_values_for_mpv()
+                self.assertEqual(tuple(properties[key] for key in ('video-zoom','video-pan-x','video-pan-y')),expected)
+        finally:w.mpv_gl_renderer=None;w.mpv_available=False
+
     setUpClass = fixtures.EditInteractionFollowupTests.__dict__['setUpClass']
     setUp = fixtures.EditInteractionFollowupTests.setUp
 
@@ -100,10 +121,8 @@ class TrackingEditShortcutTests(unittest.TestCase):
         dialog=QDialog(w);layout=QVBoxLayout(dialog);button=QPushButton('Confirm');layout.addWidget(button)
         clicked=QSignalSpy(button.clicked);dialog.show();button.setFocus();QTest.keyClick(button,Qt.Key_Space)
         self.assertEqual(clicked.count(),1);dialog.close()
-        host=w.ensure_native_video_host();w.canvas_is_native_overlay=True
-        with patch.object(host,'setFocus') as focus,patch('ui.input.QApplication.focusWidget',return_value=w.id_edit):
+        with patch.object(w.canvas,'setFocus') as focus,patch('ui.input.QApplication.focusWidget',return_value=w.id_edit):
             w.focus_playback()
-        w.canvas_is_native_overlay=False
         focus.assert_called_once()
 
     def wheel(self, delta, modifiers=Qt.NoModifier, buttons=Qt.NoButton):
@@ -129,7 +148,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
             w.keyPressEvent(self.key(Qt.Key_D))
             step.assert_called_once_with(-1)
 
-    def test_wheel_is_clamped_and_alt_steps_five_in_canvas_and_native_video(self):
+    def test_wheel_is_clamped_and_shift_steps_ten_in_canvas(self):
         w = self.w
         spy = QSignalSpy(w.canvas.wheelFrame)
         for delta, modifiers in ((720, Qt.NoModifier), (-720, Qt.NoModifier), (720, Qt.AltModifier), (-720, Qt.AltModifier),
@@ -140,21 +159,12 @@ class TrackingEditShortcutTests(unittest.TestCase):
             w.canvas.wheelEvent(self.wheel(120, Qt.ControlModifier))
         zoom.assert_called_once()
         self.assertEqual(spy.count(), 6)
-        with patch.object(w, 'step_frame') as step:
-            w.handle_native_video_event(self.wheel(-720, Qt.AltModifier))
-        step.assert_called_once_with(1)
-        with patch.object(w,'step_frame') as step:
-            w.handle_native_video_event(self.wheel(720,Qt.ShiftModifier))
-        step.assert_called_once_with(-10)
 
     def test_horizontal_alt_wheel_is_not_lost(self):
         event=QWheelEvent(QPointF(10,10),QPointF(10,10),QPoint(),QPoint(120,0),Qt.NoButton,Qt.AltModifier,Qt.NoScrollPhase,False)
         spy=QSignalSpy(self.w.canvas.wheelFrame)
         self.w.canvas.wheelEvent(event)
         self.assertEqual(spy.at(0)[0],-1)
-        with patch.object(self.w,'step_frame') as step:
-            self.w.handle_native_video_event(event)
-        step.assert_called_once_with(-1)
 
     def test_middle_drag_consumes_mouse_and_wheel_events_without_seeking(self):
         canvas=self.w.canvas
@@ -175,25 +185,13 @@ class TrackingEditShortcutTests(unittest.TestCase):
         self.assertEqual(frame_spy.count(),0)
         canvas.wheelEvent(self.wheel(-120))
         self.assertEqual(frame_spy.at(0)[0],1)
-        with patch.object(self.w,'step_frame') as step:
-            self.w.handle_native_video_event(press)
-            for _ in range(24):
-                self.w.handle_native_video_event(self.wheel(120))
-            self.w.handle_native_video_event(release)
-            self.w.handle_native_video_event(self.wheel(120,buttons=Qt.MiddleButton))
-            step.assert_not_called()
-            self.w.handle_native_video_event(self.wheel(-120))
-            step.assert_called_once_with(1)
 
-    def test_pixel_only_wheel_momentum_packets_reach_canvas_and_native_video(self):
+    def test_pixel_only_wheel_momentum_packets_reach_canvas(self):
         event=QWheelEvent(QPointF(10,10),QPointF(10,10),QPoint(0,-5),QPoint(),
                           Qt.NoButton,Qt.NoModifier,Qt.ScrollMomentum,False)
         spy=QSignalSpy(self.w.canvas.wheelFrame)
         self.w.canvas.wheelEvent(event)
         self.assertEqual(spy.count(),1);self.assertEqual(spy.at(0)[0],1)
-        with patch.object(self.w,'step_frame') as step:
-            self.w.handle_native_video_event(event)
-        step.assert_called_once_with(1)
 
     def test_timeline_non_left_mouse_buttons_never_reach_native_slider_actions(self):
         from PySide6.QtWidgets import QSlider
@@ -546,7 +544,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
     def test_merge_cancel_preserves_all_rows_and_source_conflicts_have_red_bands(self):
         w = self.merge_rows()
         self.assertEqual(w._merge_slider_ranges(1, [2, 3])[2], [(2, 3), (5, 5)])
-        with patch.object(w, 'confirm_merge_overlap', side_effect=[QMessageBox.Yes, QMessageBox.Cancel]):
+        with patch.object(w,'ask_confirm_edit',return_value='apply'),patch.object(w, 'confirm_merge_overlap', side_effect=[QMessageBox.Yes, QMessageBox.Cancel]):
             w.command_merge()
         self.assertEqual(len(w.session.commands), 0)
         w.merge_source_label_btn.click()
@@ -562,8 +560,97 @@ class TrackingEditShortcutTests(unittest.TestCase):
             self.assertEqual(box.windowModality(), Qt.NonModal)
             self.assertTrue(box.testAttribute(Qt.WA_ShowWithoutActivating))
             w.slider.seekRequested.emit(6)
-            box.button(QMessageBox.Yes).click()
+            box.keep_first_btn.click()
         with patch.object(w, 'sync_video_to_frame'):
             QTimer.singleShot(0, choose)
             self.assertEqual(w.confirm_merge_overlap(2, 3, (4, 6)), QMessageBox.Yes)
         self.assertEqual(frames, [6])
+
+    def test_merge_all_scope_is_confirmed_before_conflicts_and_never_repeats_them(self):
+        w=self.merge_rows();w.all_frames_check.setChecked(False);w.range_edit.setText('5')
+        events=[]
+        def scope(_preview):events.append('scope');return 'all'
+        def choose(*args,**kwargs):events.append((args,kwargs));return QMessageBox.Yes
+        with patch.object(w,'confirm_partial_merge',side_effect=scope) as confirm, \
+             patch.object(w,'confirm_merge_overlap',side_effect=choose), \
+             patch.object(w,'ask_confirm_edit') as extra,patch.object(w,'after_model_changed'):
+            w.command_merge()
+        confirm.assert_called_once();extra.assert_not_called()
+        self.assertEqual(events[0],'scope')
+        self.assertEqual(len(events),4)
+        self.assertEqual([item[1]['index'] for item in events[1:]],[1,2,3])
+        self.assertEqual([item[1]['total'] for item in events[1:]],[3,3,3])
+        self.assertEqual(len(w.session.commands),1)
+        self.assertEqual(w.range_edit.text(),'5');self.assertFalse(w.all_frames_check.isChecked())
+
+    def test_three_way_merge_can_keep_a_source_without_reasking_a_deleted_id(self):
+        w=self.w
+        w.session.base_df=pd.DataFrame([dict(frame=5,track_id=tid,x=tid*10,y=20,w=5,h=5,**{'class':'bee'}) for tid in (1,2,9)])
+        w.session.rebuild();w.merge_target_edit.setText('9');w.merge_source_edit.setText('1,2')
+        w.id_interpolate_between_check.setChecked(False);w.all_frames_check.setChecked(True)
+        with patch.object(w,'ask_confirm_edit',return_value='apply'), \
+             patch.object(w,'confirm_merge_overlap',side_effect=[QMessageBox.No,QMessageBox.No]) as choose, \
+             patch.object(w,'after_model_changed'):
+            w.command_merge()
+        self.assertEqual([call.args for call in choose.call_args_list],[(9,1,(5,5)),(1,2,(5,5))])
+        kept=w.session.frame_rows(5,drawable_only=True)
+        self.assertEqual(kept[['track_id','x']].values.tolist(),[[9,20]])
+        self.assertEqual(len(w.session.commands),1)
+        w.session.undo();self.assertEqual(len(w.session.frame_rows(5,drawable_only=True)),3)
+
+    def test_overlap_skip_preserves_the_interval_and_continues_other_conflicts(self):
+        w=self.merge_rows()
+        before=w.session.working_df.copy(deep=True)
+        with patch.object(w,'ask_confirm_edit',return_value='apply'), \
+             patch.object(w,'confirm_merge_overlap',side_effect=[QMessageBox.Ignore,QMessageBox.No,QMessageBox.Yes]), \
+             patch.object(w,'after_model_changed'):
+            w.command_merge()
+        kept=w.session.working_df[w.session.working_df.analysis_keep.eq(1)]
+        self.assertEqual(set(kept[kept.frame.eq(2)].track_id),{1,2})
+        self.assertEqual(kept[kept.frame.ne(2)].groupby('frame').size().max(),1)
+        self.assertEqual(set(kept[kept.frame.ne(2)].track_id),{1})
+        self.assertIn('skipped 2',w.session.commands[-1].note)
+        w.session.undo();pd.testing.assert_frame_equal(w.session.working_df,before)
+        w.session.redo();self.assertEqual(set(w.session.frame_rows(2,drawable_only=True).track_id),{1,2})
+
+    def test_skip_discards_prior_choices_in_the_same_three_way_interval(self):
+        w=self.w
+        w.session.base_df=pd.DataFrame([dict(frame=5,track_id=tid,x=tid*10,y=20,w=5,h=5,analysis_keep=1,**{'class':'bee'}) for tid in (1,2,3)])
+        w.session.rebuild();w.merge_target_edit.setText('1');w.merge_source_edit.setText('2,3')
+        w.id_interpolate_between_check.setChecked(False);w.all_frames_check.setChecked(True)
+        before=w.session.working_df.copy(deep=True)
+        with patch.object(w,'ask_confirm_edit',return_value='apply'), \
+             patch.object(w,'confirm_merge_overlap',side_effect=[QMessageBox.Yes,QMessageBox.Ignore]), \
+             patch.object(w,'after_model_changed'):
+            w.command_merge()
+        pd.testing.assert_frame_equal(w.session.working_df,before);self.assertFalse(w.session.commands)
+
+    def test_overlap_skip_button_and_close_skip_but_cancel_aborts(self):
+        from PySide6.QtWidgets import QPushButton
+        w=self.w
+        for choice,expected in (('Skip range',QMessageBox.Ignore),('close',QMessageBox.Ignore),('Cancel merge',QMessageBox.Cancel)):
+            def choose(choice=choice):
+                box=w._merge_overlap_dialog
+                if choice=='close':box.close()
+                else:next(button for button in box.findChildren(QPushButton) if button.text()==choice).click()
+            QTimer.singleShot(0,choose)
+            self.assertEqual(w.confirm_merge_overlap(2,3,(4,6)),expected)
+
+    def test_overlap_goto_stays_open_and_buttons_identify_the_actual_ids(self):
+        from PySide6.QtWidgets import QLabel,QPushButton
+        w=self.w;w.range_edit.setText('2-8');errors=[]
+        def inspect():
+            box=w._merge_overlap_dialog
+            try:
+                buttons={button.text():button for button in box.findChildren(QPushButton)}
+                self.assertEqual(set(buttons),{'Goto range','Keep ID 002','Keep ID 003','Skip range','Cancel merge'})
+                self.assertTrue(any('2 / 4' in label.text() for label in box.findChildren(QLabel)))
+                buttons['Goto range'].click();self.assertTrue(box.isVisible())
+                self.assertEqual(w.range_edit.text(),'2-8')
+                buttons['Keep ID 003'].click()
+            except BaseException as exc:errors.append(exc);box.reject()
+        with patch.object(w,'seek_frame') as seek:
+            QTimer.singleShot(0,inspect)
+            answer=w.confirm_merge_overlap(2,3,(4,6),index=2,total=4)
+        if errors:raise errors[0]
+        self.assertEqual(answer,QMessageBox.No);seek.assert_called_once_with(4)

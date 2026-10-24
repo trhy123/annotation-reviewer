@@ -1020,16 +1020,9 @@ class OperationsFileMixin:
         if path:
             self.decoder_ffprobe_edit.setText(path)
 
-    def choose_mpv_path(self) -> None:
-        current = self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else "mpv"
-        file_filter = "Executable (*.exe);;All files (*.*)" if os.name == "nt" else "All files (*)"
-        path, _ = get_open_file_name(self, "Choose mpv executable", current, file_filter)
-        if path:
-            self.mpv_path_edit.setText(path)
-
     def choose_libmpv_path(self) -> None:
         current = self.libmpv_path_edit.text().strip() if hasattr(self, "libmpv_path_edit") else ""
-        start = current or self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else ""
+        start = current
         if sys.platform == "win32":
             title, file_filter = "Choose libmpv DLL", "libmpv DLL (*.dll);;All files (*.*)"
         elif sys.platform == "darwin":
@@ -1344,6 +1337,9 @@ class OperationsFileMixin:
         return Path(choice) if ok and choice else None
 
     def clear_file_visual_state(self):
+        if hasattr(self,'identity_review'):self.identity_review.reset()
+        self._local_box_selection = None
+        self._box_selected_ranges = []
         if hasattr(self,'filter_controller'):
             self.filter_controller.reset_document()
         self.axis_origin_x_px = self.axis_origin_y_px = None
@@ -1371,6 +1367,8 @@ class OperationsFileMixin:
 
     def reset_loaded_bout_state(self, *, refresh_ui: bool = True, preserve_browse: bool = False, clear_drafts: bool = False) -> None:
         """Clear every Bout-owned state without changing application settings."""
+        if hasattr(self,'operation_input_history'):
+            self.operation_input_history.flush();self.operation_input_history.before.clear()
         if not self.finish_tracking():
             return
         active=getattr(self,'_active_document_load',None)
@@ -1401,13 +1399,10 @@ class OperationsFileMixin:
         self._pending_boutlist_document = None
         self.cancel_pending_modes()
         self.cancel_scale_edit()
-        if clear_drafts and hasattr(self,'operation_stash'):
-            self.operation_stash.videos.pop(self.operation_stash.video_key(self.session.video_path),None)
         self.reset_export_selection()
         self.detection_ui.clear_cache()
         self.stop_decode_worker()
         self.stop_mpv_gl_player()
-        self.stop_native_player()
         for proc in (self.detection_process,self.detection_ui.replay_process):
             if proc is not None:
                 proc.setProperty('review_document_closed',True)
@@ -1590,7 +1585,6 @@ class OperationsFileMixin:
                 return
             self.stop_decode_worker()
             self.stop_mpv_gl_player()
-            self.stop_native_player()
             if self.cap is not None:
                 self.cap.release()
             from workers.document_load import DocumentLoadJob

@@ -1,12 +1,10 @@
 from __future__ import annotations
-from PySide6.QtCore import QPoint
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QMessageBox
 from pathlib import Path
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
-from typing import Any
 from media.video_pts_index import VideoPtsIndex
 from media.video_pts_index import request_video_pts_index
 from media.video_timeline import begin_video_timeline
@@ -14,14 +12,9 @@ from media.video_timeline import get_video_timeline
 from media.video_timeline import session_has_picture_refs
 from media.video_frame_reader import OrdinalVideoCapture
 import cv2
-import json
 import math
-import os
-import shutil
-import subprocess
 import time
 from app.config import expand_portable_path
-from app.paths import bundled_candidate
 from media.decoding import hidden_subprocess_kwargs, resolve_ffprobe_executable
 from media.mpv import LibMpvOpenGLRenderer, PlaybackState, resolve_libmpv_library
 from ui.browse_history import browse_navigation
@@ -242,7 +235,7 @@ class PlaybackMixin:
         return str(self.settings.value("playback/render_mode", "mpv_gl")).strip().lower()
 
     def native_playback_enabled(self) -> bool:
-        return self.render_mode() in {"mpv_native", "mpv_gl"} and not self.reverse_playback_active()
+        return self.mpv_gl_playback_enabled() and not self.reverse_playback_active()
 
     def playback_frame_policy(self) -> str:
         if hasattr(self, "playback_no_drop_check"):
@@ -265,8 +258,6 @@ class PlaybackMixin:
             except Exception as exc:
                 self.statusBar().showMessage(f"mpv_gl frame policy failed: {exc}", 4000)
             return
-        if self.mpv_native_window_enabled() and self.mpv_available:
-            self.mpv_command(["set_property", "framedrop", value], tries=1)
 
     def ensure_mpv_gl_correct_speed_video_surface(self, *, force: bool = False) -> bool:
         """Repair a stale retained/exact surface while native playback is live."""
@@ -381,11 +372,7 @@ class PlaybackMixin:
         self.mpv_gl_resume_after_seek = False
         if self.reverse_playback_active():
             self.canvas.set_mpv_direct_render(False)
-            if self.mpv_native_window_enabled():
-                self.canvas.set_native_video_mode(False)
-                self.show_canvas_surface()
-        elif self.mpv_native_window_enabled():
-            self.apply_render_mode()
+        if not self.reverse_playback_active():self.sync_player_view_to_canvas()
         if running:
             self.set_playback_state(PlaybackState.PLAYING)
             self.play_start_time = time.perf_counter()
@@ -395,12 +382,10 @@ class PlaybackMixin:
             if self.reverse_playback_active():
                 self.start_decode_worker(max(1, int(self.current_frame)-1), direction=-1)
             elif self.native_playback_enabled():
-                if not self.mpv_available and self.session.video_path is not None:
-                    self.start_native_player(Path(self.session.video_path))
-                self.native_seek_frame(int(self.current_frame))
-                self.canvas.set_mpv_direct_render(not self.playback_preserves_every_frame())
-                self.native_set_paused(self.playback_preserves_every_frame())
-                self.set_playback_state(PlaybackState.PLAYING)
+                # Reuse the normal exact-texture/native handoff and warmup.
+                self.set_playback_state(PlaybackState.PAUSED)
+                self.toggle_play()
+                return
             else:
                 self.start_decode_worker(int(self.current_frame) + 1)
             self.timer.start()
@@ -408,38 +393,9 @@ class PlaybackMixin:
     def mpv_gl_playback_enabled(self) -> bool:
         return self.render_mode() == "mpv_gl"
 
-    def mpv_native_window_enabled(self) -> bool:
-        return self.render_mode() == "mpv_native"
-
-    def resolve_mpv_executable(self) -> str | None:
-        text = self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else str(self.settings.value("playback/mpv_path", "mpv"))
-        if not text:
-            text = "mpv"
-        path = bundled_candidate(expand_portable_path(text))
-        if path.suffix.lower() in {".dll", ".dylib", ".so"}:
-            return None
-        if path.is_file():
-            return str(path)
-        found = shutil.which(text) if Path(text).name == text else None
-        return found or None
-
     def resolve_libmpv_path(self) -> str | None:
         text = self.libmpv_path_edit.text().strip() if hasattr(self, "libmpv_path_edit") else str(self.settings.value("playback/libmpv_path", ""))
-        mpv_text = self.mpv_path_edit.text().strip() if hasattr(self, "mpv_path_edit") else str(self.settings.value("playback/mpv_path", "mpv"))
-        return resolve_libmpv_library(expand_portable_path(text), expand_portable_path(mpv_text))
-
-    def mpv_command(self, command: list[Any], *, tries: int = 5) -> bool:
-        if not self.mpv_pipe_path:
-            return False
-        payload = json.dumps({"command": command}, ensure_ascii=False) + "\n"
-        for _ in range(max(1, tries)):
-            try:
-                with open(self.mpv_pipe_path, "w", encoding="utf-8", buffering=1) as pipe:
-                    pipe.write(payload)
-                return True
-            except Exception:
-                time.sleep(0.04)
-        return False
+        return resolve_libmpv_library(expand_portable_path(text))
 
     def stop_mpv_gl_player(self) -> None:
         if hasattr(self, "exact_paused_generation"):
@@ -495,13 +451,11 @@ class PlaybackMixin:
                 self,
                 "libmpv not found",
                 "Render=mpv_gl needs the native libmpv shared library for this platform.\n\n"
-                "Set playback/libmpv_path in settings.ini or choose the library in Settings. "
-                "The standalone mpv executable alone cannot provide embedded libmpv rendering.",
+                "Set playback/libmpv_path in settings.ini or choose the library in Settings.",
             )
             return False
         try:
             self.stop_decode_worker()
-            self.stop_native_player()
             renderer = LibMpvOpenGLRenderer(dll_path)
             self.mpv_gl_renderer = renderer
             self.mpv_available = True
@@ -521,70 +475,8 @@ class PlaybackMixin:
             QMessageBox.warning(self, "libmpv failed", f"Could not start mpv_gl playback:\n{exc}")
             return False
 
-    def sync_native_overlay_geometry(self) -> None:
-        if not getattr(self, "canvas_is_native_overlay", False):
-            return
-        host = getattr(self, "native_video_host", None)
-        if host is None and self.mpv_native_window_enabled():
-            host = self.ensure_native_video_host()
-        if host is not None:
-            self.native_video_host.show()
-            self.video_stack.setCurrentWidget(self.native_video_host)
-        if not self.native_playback_enabled() or not self.isVisible() or self.isMinimized():
-            self.canvas.hide()
-            return
-        if not self.video_container.isVisible():
-            self.canvas.hide()
-            return
-        top_left = self.video_container.mapToGlobal(QPoint(0, 0))
-        size = self.video_container.size()
-        if size.width() <= 0 or size.height() <= 0:
-            self.canvas.hide()
-            return
-        self.canvas.setGeometry(top_left.x(), top_left.y(), size.width(), size.height())
-        self.canvas.show()
-        self.canvas.raise_()
-        self.canvas.update()
-
-    def use_canvas_as_native_overlay(self) -> None:
-        if getattr(self, "canvas_is_native_overlay", False):
-            self.sync_native_overlay_geometry()
-            return
-        if self.video_stack.indexOf(self.canvas) >= 0:
-            self.video_stack.removeWidget(self.canvas)
-        self.canvas.hide()
-        flags = (
-            Qt.WindowType.Tool
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowDoesNotAcceptFocus
-        )
-        self.canvas.setParent(self, flags)
-        self.canvas.set_native_video_mode(True)
-        self.canvas_is_native_overlay = True
-        self.sync_native_overlay_geometry()
-
-    def restore_canvas_from_native_overlay(self) -> None:
-        if not getattr(self, "canvas_is_native_overlay", False):
-            self.canvas.set_native_video_mode(False)
-            self.show_canvas_surface()
-            return
-        self.canvas.hide()
-        self.canvas.set_native_video_mode(False)
-        self.canvas.setParent(self.video_container)
-        self.canvas.setWindowFlags(Qt.WindowType.Widget)
-        if self.video_stack.indexOf(self.canvas) < 0:
-            self.video_stack.addWidget(self.canvas)
-        self.video_stack.setCurrentWidget(self.canvas)
-        self.canvas_is_native_overlay = False
-        self.canvas.show()
-        self.canvas.raise_()
-        self.canvas.update()
-
     def show_canvas_surface(self) -> None:
         if not hasattr(self, "canvas") or not hasattr(self, "video_stack"):
-            return
-        if getattr(self, "canvas_is_native_overlay", False):
-            self.restore_canvas_from_native_overlay()
             return
         if self.canvas.parent() is not self.video_container:
             self.canvas.hide()
@@ -592,125 +484,17 @@ class PlaybackMixin:
             self.canvas.setWindowFlags(Qt.WindowType.Widget)
         if self.video_stack.indexOf(self.canvas) < 0:
             self.video_stack.addWidget(self.canvas)
-        host = getattr(self, "native_video_host", None)
-        if host is not None:
-            host.hide()
-            host.lower()
         self.video_stack.setCurrentWidget(self.canvas)
         self.canvas.show()
         self.canvas.raise_()
         self.video_container.update()
         self.canvas.update()
 
-    def stop_native_player(self) -> None:
-        proc = self.mpv_process
-        self.mpv_process = None
-        self.mpv_pipe_path = ""
-        self.mpv_available = False
-        if proc is not None:
-            try:
-                if proc.poll() is None:
-                    proc.terminate()
-                    proc.wait(timeout=1.5)
-            except Exception:
-                pass
-            try:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait(timeout=1.5)
-            except Exception:
-                pass
-        host = getattr(self, "native_video_host", None)
-        if host is not None:
-            host.hide()
-            host.lower()
-            self.video_container.update()
-        if hasattr(self, "canvas"):
-            self.restore_canvas_from_native_overlay()
-            if not self.mpv_native_window_enabled():
-                self.show_canvas_surface()
-        if not self.mpv_native_window_enabled():
-            self.destroy_native_video_host()
-            QApplication.processEvents()
-            self.show_canvas_surface()
-
-    def start_native_player(self, path: Path) -> bool:
-        if self.mpv_gl_playback_enabled():
-            return self.start_mpv_gl_player(path)
-        mpv = self.resolve_mpv_executable()
-        if not mpv:
-            if not self.mpv_error_reported:
-                self.mpv_error_reported = True
-                QMessageBox.warning(self, "mpv not found", "mpv_native render mode needs mpv.exe. Set the mpv path or switch Render to cpu_frames.")
-            return False
-        self.stop_decode_worker()
-        self.ensure_native_video_host()
-        if self.mpv_process is not None and self.mpv_process.poll() is None:
-            self.native_video_host.show()
-            self.video_stack.setCurrentWidget(self.native_video_host)
-            self.canvas.hide()
-            self.native_video_host.setFocus()
-            self.mpv_command(["loadfile", str(path), "replace"], tries=1)
-            self.mpv_command(["set_property", "pause", True], tries=1)
-            self.native_video_zoom_value, self.native_video_pan_x, self.native_video_pan_y = self.canvas_view_values_for_mpv(native_window=True)
-            self._native_middle_drag = False
-            self.mpv_command(["set_property", "video-zoom", float(self.native_video_zoom_value)], tries=1)
-            self.mpv_command(["set_property", "video-pan-x", float(self.native_video_pan_x)], tries=1)
-            self.mpv_command(["set_property", "video-pan-y", float(self.native_video_pan_y)], tries=1)
-            self.apply_native_playback_policy()
-            return True
-        pipe_name = f"annotation_reviewer_v19_{os.getpid()}_{int(time.time() * 1000)}"
-        self.mpv_pipe_path = rf"\\.\pipe\{pipe_name}"
-        self.native_video_host.show()
-        self.video_stack.setCurrentWidget(self.native_video_host)
-        self.canvas.hide()
-        self.native_video_host.setFocus()
-        self.native_video_zoom_value, self.native_video_pan_x, self.native_video_pan_y = self.canvas_view_values_for_mpv(native_window=True)
-        self._native_middle_drag = False
-        wid = int(self.native_video_host.winId())
-        cmd = [
-            mpv,
-            "--no-terminal",
-            "--really-quiet",
-            "--idle=yes",
-            "--force-window=yes",
-            "--keep-open=yes",
-            "--pause=yes",
-            "--no-osc",
-            "--osd-level=0",
-            "--osd-on-seek=no",
-            "--cursor-autohide=always",
-            "--hr-seek=yes",
-            "--hr-seek-framedrop=no",
-            "--demuxer-thread=yes",
-            "--vd-lavc-threads=0",
-            "--hwdec=auto-safe",
-            f"--wid={wid}",
-            f"--input-ipc-server={self.mpv_pipe_path}",
-            str(path),
-        ]
-        try:
-            self.sync_native_overlay_geometry()
-            self.mpv_process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **hidden_subprocess_kwargs())
-            self.mpv_available = True
-            self.mpv_error_reported = False
-            self.mpv_command(["set_property", "pause", True])
-            self.mpv_command(["set_property", "video-zoom", float(self.native_video_zoom_value)], tries=1)
-            self.mpv_command(["set_property", "video-pan-x", float(self.native_video_pan_x)], tries=1)
-            self.mpv_command(["set_property", "video-pan-y", float(self.native_video_pan_y)], tries=1)
-            self.apply_native_playback_policy()
-            return True
-        except Exception as exc:
-            self.stop_native_player()
-            QMessageBox.warning(self, "mpv failed", f"Could not start mpv native playback:\n{exc}")
-            return False
-
     def apply_render_mode(self, *, restart: bool = False) -> None:
         if not hasattr(self, "canvas"):
             return
         self.sync_reverse_playback_state()
         if self.mpv_gl_playback_enabled():
-            self.stop_native_player()
             self.canvas.set_video_dimensions(int(self.session.width or 1), int(self.session.height or 1))
             self.canvas.set_native_video_mode(self.mpv_gl_renderer is not None)
             if self.mpv_gl_renderer is not None:
@@ -720,21 +504,9 @@ class PlaybackMixin:
                 if self.start_mpv_gl_player(Path(self.session.video_path)):
                     self.schedule_mpv_gl_post_load_seek(int(self.current_frame), update_panels=False)
             return
-        if self.mpv_native_window_enabled():
-            self.stop_mpv_gl_player()
-            self.canvas.set_video_dimensions(int(self.session.width or 1), int(self.session.height or 1))
-            self.ensure_native_video_host()
-            self.native_video_host.show()
-            self.video_stack.setCurrentWidget(self.native_video_host)
-            self.canvas.hide()
-            self.native_video_host.setFocus()
-            if self.session.video_path is not None and (restart or self.mpv_process is None or self.mpv_process.poll() is not None):
-                if self.start_native_player(Path(self.session.video_path)):
-                    self.native_seek_frame(int(self.current_frame))
         else:
             self.clear_mpv_gl_pending_seek()
             self.stop_mpv_gl_player()
-            self.stop_native_player()
             self.canvas.set_native_video_mode(False)
             self.show_canvas_surface()
             if restart and self.session.video_path is not None:
@@ -1080,11 +852,12 @@ class PlaybackMixin:
             self.clear_mpv_gl_pending_seek()
             if self.session.video_path is None:
                 return
-            if not self.mpv_available and not self.start_native_player(Path(self.session.video_path)):
+            if not self.mpv_available and not self.start_mpv_gl_player(Path(self.session.video_path)):
                 return
             self.native_set_speed()
             self.apply_native_playback_policy()
             self.native_set_paused(True)
+            self.sync_player_view_to_canvas()
         self.play_start_time = time.perf_counter()
         self.play_start_frame = play_from_frame
         self.play_last_target = play_from_frame
@@ -1223,6 +996,7 @@ class PlaybackMixin:
         preserve_playback: bool | None = None,
         browse: bool = True,
     ) -> None:
+        if self._closing:return
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None:
             lab.navigated(frame)

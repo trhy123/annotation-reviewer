@@ -515,7 +515,7 @@ class Frame_PresenterMixin:
                     ),
                 )
             elif frame is not None:
-                if self.opengl_video_requested() or force_gl_video:
+                if self.opengl_video_requested() or force_gl_video or self.canvas.native_video_mode:
                     self.canvas.set_frame_bgr(
                         frame,
                         source_to_output=camera_canvas_matrix if expanded_gl_video else None,
@@ -527,6 +527,10 @@ class Frame_PresenterMixin:
                     )
                 else:
                     self.canvas.set_image(bgr_to_qimage(frame))
+            if frame is not None and self.canvas.native_video_mode:
+                # Decoded pixels and their Qt/GL annotations own the same surface,
+                # including refreshes while native playback is paused or reversed.
+                self.canvas.set_exact_paused_video_active(True, request_update=False)
             profile_mark("canvas")
         if self.slider.value() != frame_id:
             self.slider.blockSignals(True)

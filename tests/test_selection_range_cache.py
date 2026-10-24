@@ -73,8 +73,34 @@ class SelectionHarness(SelectionMixin, TimelineMixin):
     def normalized_info_events(self):
         return self.events
 
+    def local_box_selection_scope(self):
+        return None
+
+    def event_type_map(self):
+        return {}
+
 
 class SelectionRangeCacheTests(unittest.TestCase):
+    def test_yellow_coverage_preserves_overlap_counts_and_reuses_cached_result(self):
+        ui=self.ui;ui.selected_track_ids={1,2}
+        expected=[(1,1,1),(2,3,2),(4,4,1),(8,8,1)]
+        self.assertEqual(ui.selected_timeline_coverage(),expected)
+        with patch.object(self.session,'track_frames',side_effect=AssertionError('repeat query')):
+            for _ in range(5):self.assertEqual(ui.selected_timeline_coverage(),expected)
+        ui.selected_track_ids={2};self.assertEqual(ui.selected_timeline_coverage(),[])
+        ui.selected_track_ids={1,2};self.assertEqual(ui.selected_timeline_coverage(),expected)
+        ui.selected_track_ids=set(range(1,27));self.assertEqual(ui.selected_timeline_coverage(),expected)
+        ui.selected_track_ids={1,2};ui.selected_manual_keys={('manual',2,0)}
+        ui.manual_rows=pd.DataFrame(dict(manual_track_name=['manual']*3,manual_frame_aligned=[2,3,6]))
+        self.assertEqual(ui.selected_timeline_coverage(),[(1,1,1),(2,3,3),(4,4,1),(6,6,1),(8,8,1)])
+        rows=self.session.working_df
+        scope=dict(uids=set(rows.loc[rows.frame.eq(2)|(rows.frame.eq(3)&rows.track_id.eq(2)),'_review_uid']))
+        with patch.object(ui,'local_box_selection_scope',return_value=scope):
+            self.assertEqual(ui.selected_timeline_coverage(),[(2,2,2),(3,3,1)])
+            with patch('ui.timeline.bool_keep_mask',side_effect=AssertionError('repeat scoped query')):
+                self.assertEqual(ui.selected_timeline_coverage(),[(2,2,2),(3,3,1)])
+        self.assertEqual(ui.coverage_ranges({1:8,2:7,3:9}),[(1,3,7)])
+
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)

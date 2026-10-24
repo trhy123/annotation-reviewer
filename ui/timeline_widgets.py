@@ -5,11 +5,12 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QPixmap, QPalette
 from PySide6.QtWidgets import QSlider, QStyle, QStyleOptionSlider, QWidget
 
 from core.reviewer_core import safe_int
 from ui.help_text import help_message
+from ui.tables import id_text_outline
 
 
 @dataclass
@@ -22,6 +23,7 @@ class _Band:
     color: QColor
     width: int
     label: str
+    label_color: QColor | None = None
 
 
 @dataclass
@@ -45,9 +47,11 @@ class SeekSlider(QSlider):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(Qt.Orientation.Horizontal, parent)
         self.id_ranges: list[tuple[int, int]] = []
+        self.id_coverage=[]
         self.target_ranges: list[tuple[int, int]] = []
         self.source_ranges: list[tuple[int, int]] = []
         self.overlap_ranges: list[tuple[int, int]] = []
+        self.merge_candidates = []
         self.binding_ranges: list[tuple[int, int, tuple[int, int, int], str]] = []
         self.review_ranges: list[tuple[int, int, tuple[int, int, int]]] = []
         self.match_auto_ranges: list[tuple[int, int]] = []
@@ -81,12 +85,14 @@ class SeekSlider(QSlider):
         self,
         *,
         id_ranges: list[tuple[int, int]],
+        id_coverage: list[tuple[int,int,int]] | None = None,
         analysis_start: int | None,
         analysis_end: int | None,
         capture_frame: int | None,
         target_ranges: list[tuple[int, int]] | None = None,
         source_ranges: list[tuple[int, int]] | None = None,
         overlap_ranges: list[tuple[int, int]] | None = None,
+        merge_candidates: list | None = None,
         camera_keyframes: Iterable[int] | None = None,
         binding_ranges: list[tuple[int, int, tuple[int, int, int], str]] | None = None,
         review_ranges: list[tuple[int, int, tuple[int, int, int]]] | None = None,
@@ -98,9 +104,11 @@ class SeekSlider(QSlider):
         swap_anchors: list[tuple[int, str, str]] | None = None,
     ) -> None:
         self.id_ranges = list(id_ranges)
+        self.id_coverage=list(id_coverage or [])
         self.target_ranges = list(target_ranges or [])
         self.source_ranges = list(source_ranges or [])
         self.overlap_ranges = list(overlap_ranges or [])
+        self.merge_candidates = list(merge_candidates or [])
         self.binding_ranges = list(binding_ranges or [])
         self.review_ranges = list(review_ranges or [])
         self.match_auto_ranges = list(match_auto_ranges or [])
@@ -166,9 +174,11 @@ class SeekSlider(QSlider):
 
     def band_layout(self) -> list[_Band]:
         key = (self.axis_bounds(), self.minimum(), self.maximum(), self.height(),
+               tuple(self.id_coverage),
                *(tuple(ranges) for ranges in (self.id_ranges, self.binding_ranges, self.review_ranges,
                    self.target_ranges, self.source_ranges, self.overlap_ranges, self.match_auto_ranges,
                    self.match_manual_ranges, self.match_overlap_ranges, self.event_ranges)),
+               tuple(self.merge_candidates),
                tuple((tuple(ranges), rgb, offset) for ranges, rgb, offset in self.extra_bands),
                tuple(self.event_styles.items()))
         if key == self._band_key:
@@ -179,8 +189,9 @@ class SeekSlider(QSlider):
         left, right = self.axis_bounds()
         scale = (right-left)/max(1, maximum_frame-minimum_frame)
 
-        def add(ranges, rgb, offset, width=5, minimum=0):
+        def add(ranges, rgb, offset, width=5, minimum=0, label_rgb=None, alpha=255):
             color = QColor(*rgb)
+            color.setAlpha(min(color.alpha(),alpha))
             for values in ranges:
                 first, last = sorted((int(values[0]), int(values[1])))
                 first, last = max(minimum_frame, first), min(maximum_frame, last)
@@ -191,16 +202,26 @@ class SeekSlider(QSlider):
                     mid = (x1+x2)/2
                     x1, x2 = mid-minimum, mid+minimum
                 label = str(values[3]) if len(values) > 3 else ''
-                bands.append(_Band(first, last, x1, x2, center+offset, color, width, label))
+                bands.append(_Band(first, last, x1, x2, center+offset, color, width, label,
+                                   QColor(*label_rgb) if label_rgb is not None else None))
 
-        add(self.id_ranges, (255, 225, 0), 3, width=4, minimum=3)
+        lane_ends = [float('-inf')]*3
+        for candidate in self.merge_candidates:
+            lane = next((index for index,end in enumerate(lane_ends) if end<candidate[0]),2)
+            lane_ends[lane] = candidate[1]
+            add([candidate],candidate[2],10+lane*5,minimum=2,label_rgb=candidate[4])
+        coverage=getattr(self,'id_coverage',())
+        if coverage:
+            for first,last,count in coverage:add([(first,last)],(255,225,0),3,width=4,minimum=3,alpha=round(255*(1-.4**count)))
+        else:add(self.id_ranges, (255, 225, 0), 3, width=4, minimum=3,alpha=153)
         for binding in self.binding_ranges:
             add([binding], binding[2], 3, minimum=4)
         for review in self.review_ranges:
             add([review], review[2], -1, width=4)
-        add(self.target_ranges, (70, 140, 255), 10)
-        add(self.source_ranges, (40, 210, 80), 15)
-        add(self.overlap_ranges, (255, 40, 40), 20, minimum=5)
+        if not self.merge_candidates:
+            add(self.target_ranges, (70, 140, 255), 10)
+            add(self.source_ranges, (40, 210, 80), 15)
+            add(self.overlap_ranges, (255, 40, 40), 20, minimum=5)
         add(self.match_auto_ranges, (150, 180, 220), 10)
         add(self.match_manual_ranges, (150, 220, 150), 15)
         add(self.match_overlap_ranges, (220, 180, 180), 20, minimum=5)
@@ -208,6 +229,10 @@ class SeekSlider(QSlider):
             add([event for event in self.event_ranges if event[2] == event_type], rgb, offset)
         for ranges, rgb, offset in self.extra_bands:
             add(ranges, rgb, offset, minimum=1)
+        if self.merge_candidates:
+            add(self.target_ranges, (70, 140, 255), 10, alpha=170)
+            add(self.source_ranges, (40, 210, 80), 15, alpha=170)
+            add(self.overlap_ranges, (255, 40, 40), 20, minimum=5, alpha=170)
         self._band_key, self._bands = key, bands
         return bands
 
@@ -380,36 +405,35 @@ class SeekSlider(QSlider):
         painter.restore()
         if self.maximum() <= self.minimum():
             return
-        if self.property('labPreview'):
-            self.paint_marks(painter, [], [])
-            for first, last, color, offset in self.property('labBands') or []:
-                painter.setPen(QPen(QColor(*color), 5))
-                x1,x2 = self.x_for_frame(first),self.x_for_frame(last)
-                if x2-x1 < 2:
-                    x1,x2 = x1-1,x2+1
-                painter.drawLine(QPointF(x1, self.height()//2+offset), QPointF(x2, self.height()//2+offset))
-            return
         bands, symbols = self.band_layout(), self.symbol_layout()
+        lab=tuple(self.property('labBands') or [])
+        preview=bool(self.property('labPreview'))
         dpr = self.devicePixelRatioF()
         key = (id(bands), id(symbols), self.size(), self.font().toString(), dpr,
-               self.minimum(), self.maximum())
+               self.minimum(), self.maximum(),lab,preview)
         if key != self._marks_key:
             layer = QPixmap(math.ceil(self.width()*dpr), math.ceil(self.height()*dpr))
             layer.setDevicePixelRatio(dpr)
             layer.fill(Qt.GlobalColor.transparent)
             layer_painter = QPainter(layer)
             layer_painter.setFont(self.font())
-            self.paint_marks(layer_painter, bands, symbols)
+            drawn=[] if preview else list(bands)
+            for first,last,rgb,offset in lab:
+                x1,x2=self.x_for_frame(first),self.x_for_frame(last)
+                if x2-x1<2:x1,x2=x1-1,x2+1
+                color=QColor(*rgb)
+                if color.getRgb()[:3] in ((255,225,0),(255,230,0)):color.setAlpha(153)
+                drawn.append(_Band(first,last,x1,x2,self.height()//2+offset,color,5,''))
+            self.paint_marks(layer_painter, drawn, [] if preview else symbols)
             layer_painter.end()
             self._marks_pixmap, self._marks_key = layer, key
             self._painted_layout = (bands, symbols)  # Keep identities valid until the next layer is built.
         painter.drawPixmap(0, 0, self._marks_pixmap)
-        for first, last, color, offset in self.property('labBands') or []:
-            painter.setPen(QPen(QColor(*color), 5))
-            painter.drawLine(QPointF(self.x_for_frame(first), self.height()//2+offset),
-                             QPointF(self.x_for_frame(last), self.height()//2+offset))
 
     def paint_marks(self, painter, bands, symbols) -> None:
+        for band in bands:
+            painter.setPen(QPen(band.color, band.width))
+            painter.drawLine(QPointF(band.x1, band.y), QPointF(band.x2, band.y))
         span = max(1, self.maximum()-self.minimum())
         raw_major = max(1, span//5)
         magnitude = 10**int(math.floor(math.log10(raw_major)))
@@ -426,24 +450,28 @@ class SeekSlider(QSlider):
             painter.drawLine(x, 2 if major else 8, x, 14)
             painter.setFont(major_font if major else base_font)
             painter.drawText(x-16, 23, str(frame))
-        for symbol in symbols:
-            painter.setFont(symbol.font)
-            painter.setPen(QPen(symbol.color, 2))
-            for origin in symbol.origins:
-                painter.drawText(origin, symbol.text)
         binding_font = QFont(base_font)
         binding_font.setBold(False)
         binding_font.setPointSize(max(6, base_font.pointSize()-1))
         metrics = QFontMetrics(binding_font)
-        label_right = -100000
-        for band in bands:
-            painter.setPen(QPen(band.color, band.width))
-            painter.drawLine(QPointF(band.x1, band.y), QPointF(band.x2, band.y))
+        labels=[]
+        for band in reversed(bands):
             if band.label:
                 width = metrics.horizontalAdvance(band.label)
                 left = (band.x1+band.x2-width)/2
-                if left >= label_right+3:
-                    painter.setFont(binding_font)
-                    painter.setPen(QPen(QColor(0, 0, 0), 1))
-                    painter.drawText(QPointF(left, self.height()//2-1), band.label)
-                    label_right = left+width
+                origin=QPointF(left,band.y-4 if band.label_color is not None else self.height()//2-1)
+                bounds=QRectF(left-2,origin.y()-metrics.ascent(),width+4,metrics.height())
+                if not any(bounds.intersects(old[2]) for old in labels):labels.append((band,origin,bounds))
+        for band,origin,_bounds in reversed(labels):
+            painter.setFont(binding_font)
+            if band.label_color is not None:
+                path=QPainterPath();path.addText(origin,binding_font,band.label)
+                outline=id_text_outline(band.label_color,self.palette().color(QPalette.Window))
+                painter.setPen(QPen(outline,.6) if outline is not None else Qt.NoPen)
+                painter.setBrush(band.label_color);painter.drawPath(path)
+            else:
+                painter.setPen(QPen(QColor(0,0,0),1));painter.drawText(origin,band.label)
+        for symbol in symbols:
+            painter.setFont(symbol.font)
+            painter.setPen(QPen(symbol.color, 2))
+            for origin in symbol.origins:painter.drawText(origin, symbol.text)

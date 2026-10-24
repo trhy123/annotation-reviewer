@@ -1025,9 +1025,6 @@ class Playback_SeekMixin:
     def native_seek_frame(self, frame: int, *, delayed_retry: bool = True) -> None:
         if not self.native_playback_enabled() or not self.mpv_available:
             return
-        fps = safe_float(self.session.fps, 25.0)
-        if not math.isfinite(fps) or fps <= 0:
-            fps = 25.0
         if self.mpv_gl_playback_enabled() and self.mpv_gl_renderer is not None:
             try:
                 self.mpv_gl_renderer.seek_pts(
@@ -1037,10 +1034,6 @@ class Playback_SeekMixin:
             except Exception as exc:
                 self.statusBar().showMessage(f"mpv_gl seek failed: {exc}")
             return
-        seconds = self.frame_to_video_pts(int(frame))
-        self.mpv_command(["seek", float(seconds), "absolute+exact"], tries=2)
-        if delayed_retry:
-            self.queue_native_seek_retries(int(frame))
 
     def native_set_paused(self, paused: bool) -> None:
         if self.mpv_gl_playback_enabled() and self.mpv_gl_renderer is not None and self.mpv_available:
@@ -1050,8 +1043,6 @@ class Playback_SeekMixin:
             except Exception as exc:
                 self.statusBar().showMessage(f"mpv_gl pause failed: {exc}")
             return
-        if self.mpv_native_window_enabled() and self.mpv_available:
-            self.mpv_command(["set_property", "pause", bool(paused)], tries=2)
 
     def native_set_speed(self) -> None:
         if self.mpv_gl_playback_enabled() and self.mpv_gl_renderer is not None and self.mpv_available:
@@ -1061,5 +1052,3 @@ class Playback_SeekMixin:
             except Exception as exc:
                 self.statusBar().showMessage(f"mpv_gl speed failed: {exc}")
             return
-        if self.mpv_native_window_enabled() and self.mpv_available:
-            self.mpv_command(["set_property", "speed", float(self.playback_speed())], tries=2)

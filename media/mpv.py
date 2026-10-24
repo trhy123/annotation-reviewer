@@ -6,12 +6,11 @@ import ctypes
 import ctypes.util
 import locale
 import math
-import shutil
 import sys
 from app.paths import bundled_candidate
 
 
-def resolve_libmpv_library(path_text: str = "", mpv_path: str = "") -> str | None:
+def resolve_libmpv_library(path_text: str = "") -> str | None:
     """Explicit user path, portable runtime, then system loader search."""
     if sys.platform == "win32":
         names = ("mpv-2.dll", "libmpv-2.dll", "mpv.dll", "libmpv.dll")
@@ -29,11 +28,6 @@ def resolve_libmpv_library(path_text: str = "", mpv_path: str = "") -> str | Non
             candidates.extend(configured / name for name in names)
         else:
             candidates.append(configured)
-    if mpv_path:
-        executable = bundled_candidate(mpv_path)
-        found = shutil.which(mpv_path) if not executable.exists() and Path(mpv_path).name == mpv_path else None
-        root = executable if executable.is_dir() else Path(found or executable).parent
-        candidates.extend(root / name for name in names)
     candidates.extend(bundled_candidate(runtime_dir + "/" + name) for name in names)
     for candidate in candidates:
         if candidate.is_file():

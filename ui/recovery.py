@@ -137,6 +137,11 @@ class RecoveryMixin:
         if hasattr(self, "recovery_dir_edit") and self.recovery_dir_edit.text().strip() != portable_directory:
             self.recovery_dir_edit.setText(portable_directory)
         if directory != self.recovery_store.directory:
+            if hasattr(self,'operation_stash'):
+                from core.operation_stash import OperationStash
+                self.operation_input_history.flush();self.operation_stash.close()
+                self.operation_stash=OperationStash(directory/'operation_stash')
+                self.operation_input_history.last.clear();self.operation_input_history.before.clear()
             old_store = self.recovery_store
             self.recovery_store = SessionRecoveryStore(directory)
             self._recovery_unclean_session = self.recovery_store.begin_session() if enabled else False

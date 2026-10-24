@@ -185,7 +185,7 @@ class ApplicationPathsTest(unittest.TestCase):
                     self.assertEqual(mpv.resolve_libmpv_library('missing/custom.so'), str(tool))
                     sibling = custom.parent/tool.name
                     sibling.write_bytes(b'custom libmpv')
-                    self.assertEqual(mpv.resolve_libmpv_library('', str(custom.parent)), str(sibling))
+                    self.assertEqual(mpv.resolve_libmpv_library(str(custom.parent)), str(sibling))
 
     def test_mpv_only_changes_numeric_locale_and_keeps_it_for_playback(self):
         from media import mpv

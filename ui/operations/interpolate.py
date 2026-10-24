@@ -27,6 +27,7 @@ class OperationsInterpolateMixin:
         self.update_slider_marks()
 
     def clear_swap_fields(self) -> None:
+        if hasattr(self,'identity_review'):self.identity_review.reset()
         self.swap_a = self.swap_b = None
         for fields in self.swap_field_edits.values():
             for edit in fields.values():
@@ -43,7 +44,9 @@ class OperationsInterpolateMixin:
             frame = None
         if frame is not None and not 1 <= frame <= self.session.total_frames:
             frame = None
-        identities = [fields[key].text().strip() for key in (('id',) if page == 'interpolate' else ('a','b'))]
+        identities = ([fields['id'].text().strip()] if page == 'interpolate'
+                      else [fields['a'].text().strip(),fields['b'].text().strip(),
+                            *[str(tid) for tid in sorted(self.parse_id_text(fields['ids'].text()))]])
         available = self.all_track_ids()
         ids,names = [],set()
         for text in identities:
@@ -324,34 +327,7 @@ class OperationsInterpolateMixin:
         return [row for _, row in selected.iterrows()]
 
     def set_swap_anchor(self, which: str) -> None:
-        rows = self.current_swap_selection_rows()
-        fields = self.swap_field_edits[which]
-        anchor = {'frame': int(self.current_frame),
-                  'id_a': safe_int(fields['a'].text(), None),
-                  'id_b': safe_int(fields['b'].text(), None)}
-        if rows and rows[0].get('_preview_key'):
-            anchor['_preview_key'] = rows[0]['_preview_key']
-        ids = list(dict.fromkeys(safe_int(row.get('track_id'), None) for row in rows))
-        if not ids:
-            ids = sorted(self.selected_track_ids or self.selected_or_field_ids())
-        ids = [tid for tid in ids if tid is not None]
-        if len(ids) == 2:
-            anchor.update(id_a=ids[0], id_b=ids[1])
-        elif len(ids) == 1 and ids[0] not in (anchor['id_a'], anchor['id_b']):
-            anchor['id_a' if anchor['id_a'] is None else 'id_b'] = ids[0]
-        if which == "begin":
-            self.swap_a = anchor
-        else:
-            self.swap_b = anchor
-        self.write_swap_anchor_fields(which, anchor)
-        if (self.swap_a and self.swap_b and all(
-                item.get(key) is not None for item in (self.swap_a, self.swap_b)
-                for key in ('frame', 'id_a', 'id_b'))):
-            start, end = sorted((int(self.swap_a['frame']), int(self.swap_b['frame'])))
-            self._range_guard = True
-            self.all_frames_check.setChecked(False)
-            self.range_edit.setText(f'{start}-{end}')
-            self._range_guard = False
+        self.identity_review.record_anchor(which)
 
     def command_delete_interpolation_interval(self) -> None:
         from ui.preview_editing import editor
@@ -416,22 +392,28 @@ class OperationsInterpolateMixin:
             "frame": safe_int(anchor.get("frame"), None),
             "a": display_track_id(anchor.get("id_a")) if safe_int(anchor.get("id_a"), None) is not None else "",
             "b": display_track_id(anchor.get("id_b")) if safe_int(anchor.get("id_b"), None) is not None else "",
+            "ids": ', '.join(display_track_id(tid) for tid in anchor.get('ids',[]) or [anchor.get(key) for key in ('id_a','id_b') if anchor.get(key) is not None]),
         }
         for key, edit in fields.items():
             value = values.get(key)
-            edit.setText("" if value is None else str(value))
+            with QSignalBlocker(edit):edit.setText("" if value is None else str(value))
+        self.identity_review.fields_changed(which,'ids')
 
     def read_swap_anchor_fields(self, which: str) -> dict[str, int] | None:
         fields = self.swap_field_edits.get(which, {}) if hasattr(self, "swap_field_edits") else {}
         frame = safe_int(fields.get("frame").text(), None) if fields else None
-        id_a = safe_int(fields.get("a").text(), None) if fields else None
-        id_b = safe_int(fields.get("b").text(), None) if fields else None
+        ids = sorted(self.parse_id_text(fields['ids'].text())) if fields else []
+        id_a = ids[0] if len(ids) == 2 else None
+        id_b = ids[1] if len(ids) == 2 else None
         if frame is None or id_a is None or id_b is None or id_a == id_b:
             QMessageBox.warning(self, "Invalid swap anchor", f"Swap {which.title()} needs one frame and two different numeric IDs.")
             return None
         return {"frame": int(frame), "id_a": int(id_a), "id_b": int(id_b)}
 
     def command_swap_rows(self) -> None:
+        if self.swap_mode_combo.currentText() == 'Position':
+            self.identity_review.apply_position()
+            return
         from ui.preview_editing import editor
         if (preview := editor(self)) is not None:
             return preview.native_command('command_swap_rows')

@@ -8,7 +8,6 @@ class VideoAreaMixin:
         self.video_stack = QStackedLayout(self.video_container)
         self.video_stack.setStackingMode(QStackedLayout.StackingMode.StackAll)
         self.video_stack.setContentsMargins(0, 0, 0, 0)
-        self.native_video_host = self.create_native_video_host()
         self.canvas = ZoomVideoCanvas()
         self.canvas.mouseVideoMoved.connect(self.update_mouse_coord)
         self.canvas.mouseVideoClicked.connect(self.handle_canvas_click)
@@ -18,6 +17,9 @@ class VideoAreaMixin:
         self.canvas.wheelFrame.connect(self.step_frame)
         self.canvas.frameSwapped.connect(self.note_video_presented)
         self.canvas.boxDrawn.connect(self.handle_drawn_box)
+        self.canvas.boxDrawRejected.connect(lambda:self.statusBar().showMessage(
+            'Selection failed: rectangle too small. Selection unchanged.',5000)
+            if self.pending_draw_context == 'select_range' else None)
         self.canvas.boxAdjusted.connect(self.handle_adjusted_box)
         self.canvas.cameraAnchorSelected.connect(self.select_camera_anchor)
         self.canvas.cameraAnchorDragStarted.connect(
@@ -38,7 +40,5 @@ class VideoAreaMixin:
         self.canvas.glOverlayMetrics.connect(self.handle_gl_overlay_metrics)
         self.canvas.glVideoFailed.connect(self.handle_gl_video_failure)
         self.canvas.glVideoMetrics.connect(self.handle_gl_video_metrics)
-        self.video_stack.addWidget(self.native_video_host)
         self.video_stack.addWidget(self.canvas)
         self.video_container.installEventFilter(self)
-        self.native_video_host.hide()

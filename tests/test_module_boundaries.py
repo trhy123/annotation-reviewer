@@ -36,6 +36,7 @@ class ModuleHelpTests(unittest.TestCase):
                 for name,widget in vars(owner).items():
                     if not isinstance(widget,(QAbstractButton,QLineEdit,QComboBox,QAbstractSpinBox,QSlider)):continue
                     value=widget.currentText() if isinstance(widget,QComboBox) else widget.text() if hasattr(widget,'text') else ''
+                    if isinstance(widget,QComboBox) and hasattr(widget,'displayText'):value=widget.displayText(value)
                     if isinstance(widget, (ContentEdit, ContentCombo)) and not widget.property('helpText'):
                         self.assertEqual(widget.toolTip(), value, scope+'.'+name)
                         continue

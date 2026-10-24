@@ -122,6 +122,16 @@ class ResolvedComboBox(QComboBox):
         size.setWidth(max(size.width(), self.fontMetrics().horizontalAdvance(self.displayText(self.currentText())) + 30))
         return size
 
+    def showPopup(self):
+        width = max((self.fontMetrics().horizontalAdvance(self.displayText(self.itemText(i)))
+                     for i in range(self.count())), default=0) + 48
+        screen = self.screen().availableGeometry()
+        self.view().setMinimumWidth(min(max(self.width(), width), screen.width() - 20))
+        super().showPopup()
+        popup = self.view().window()
+        if popup.x() + popup.width() > screen.right() + 1:
+            popup.move(max(screen.left(), screen.right() + 1 - popup.width()), popup.y())
+
     def _sync_content_tooltip(self, text):
         super()._sync_content_tooltip(self.displayText(text))
 

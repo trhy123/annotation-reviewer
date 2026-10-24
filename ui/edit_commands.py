@@ -3,6 +3,7 @@ from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QVBoxLayout
 from core.reviewer_core import EditCommand
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
@@ -10,6 +11,40 @@ import math
 
 
 class Edit_CommandsMixin:
+    def ask_confirm_edit(self, message: str, *, allow_all: bool = False) -> str:
+        explanation = ('Current Range is not All frames.\n' if allow_all else '') + 'Apply this command?'
+        if not allow_all and message.count('\n') < 12 and len(message) < 1600:
+            answer = QMessageBox.question(self, 'Confirm edit', message+'\n\n'+explanation)
+            return 'apply' if answer == QMessageBox.StandardButton.Yes else 'cancel'
+        dialog = QDialog(self)
+        dialog.setWindowTitle('Confirm edit')
+        layout = QVBoxLayout(dialog)
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setPlainText(message)
+        text.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        layout.addWidget(text, 1)
+        notice = QLabel(explanation);notice.setWordWrap(True);layout.addWidget(notice)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Yes | QDialogButtonBox.StandardButton.No)
+        result = {'value': 'cancel'}
+        if allow_all:
+            apply_all = buttons.addButton('Apply on all', QDialogButtonBox.ButtonRole.ActionRole)
+            buttons.layout().insertWidget(0, apply_all)
+            apply_all.clicked.connect(lambda: (result.update(value='all'), dialog.accept()))
+        yes = buttons.button(QDialogButtonBox.StandardButton.Yes)
+        yes.clicked.connect(lambda: (result.update(value='apply'), dialog.accept()))
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        available = self.screen().availableGeometry()
+        body_height = max(90, min(360, (message.count('\n') + 2) * text.fontMetrics().lineSpacing()))
+        dialog.resize(min(360, available.width() - 60), min(body_height + buttons.sizeHint().height() + notice.sizeHint().height() + 48, available.height() - 80))
+        default = apply_all if allow_all else yes
+        default.setDefault(True)
+        default.setFocus()
+        dialog.exec()
+        dialog.deleteLater()
+        return result['value']
+
     def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True, preview_override: str | None = None) -> bool:
         if getattr(self,'_preview_native_edit',False):
             if confirm and QMessageBox.question(self,'Edit preview',command.describe()+'\nApply to this preview source only?') != QMessageBox.StandardButton.Yes:
@@ -23,14 +58,13 @@ class Edit_CommandsMixin:
             self.statusBar().showMessage('This review-only operation requires Load result. Box and ID edits can use the preview layer.', 4000)
             return False
         self.mark_command_scope(command)
-        try:
-            preview = preview_override if preview_override is not None else self.session.preview_command(command)
-        except Exception as exc:
-            QMessageBox.critical(self, "Preview failed", str(exc))
-            return False
         if confirm:
-            answer = QMessageBox.question(self, "Confirm edit", preview + "\n\nApply this command?")
-            if answer != QMessageBox.StandardButton.Yes:
+            try:
+                preview = preview_override if preview_override is not None else self.session.preview_command(command)
+            except Exception as exc:
+                QMessageBox.critical(self, "Preview failed", str(exc))
+                return False
+            if self.ask_confirm_edit(preview) != 'apply':
                 return False
         if not self.prepare_for_annotation_edit():
             return False

@@ -677,17 +677,20 @@ class DataSelected_IdMixin:
                 self.track_table.setRowHeight(r, 18)
                 self._track_table_gap_items.append((item, segment))
                 continue
+            uid=str(row.get('_review_uid'))
+            tid=safe_int(row.get('track_id'),None)
+            frame=safe_int(row.get('frame'),None)
+            duplicate=frame in duplicate_frames
             for c, col in enumerate(columns):
                 item = QTableWidgetItem("" if pd.isna(row.get(col)) else str(row.get(col)))
-                item.setData(Qt.ItemDataRole.UserRole, str(row.get("_review_uid")))
-                item.setData(Qt.ItemDataRole.UserRole + 1, safe_int(row.get("track_id"), None))
-                item.setData(Qt.ItemDataRole.UserRole + 2, safe_int(row.get("frame"), None))
-                if safe_int(row.get("frame"), None) in duplicate_frames:
+                item.setData(Qt.ItemDataRole.UserRole, uid)
+                item.setData(Qt.ItemDataRole.UserRole + 1, tid)
+                item.setData(Qt.ItemDataRole.UserRole + 2, frame)
+                if duplicate:
                     item.setBackground(QColor(255, 220, 220))
                     item.setData(TABLE_DUPLICATE_FRAME_ROLE, True)
                 apply_table_item_alignment(item, col)
                 self.track_table.setItem(r, c, item)
-            frame = safe_int(row.get("frame"), None)
             if frame is not None and columns:
                 self._track_table_frame_items.setdefault(frame, []).append(self.track_table.item(r, 0))
         self._track_table_refresh_key = key

@@ -91,7 +91,6 @@ class TransportLayoutTests(unittest.TestCase):
 
     def test_play_follows_video_center_when_side_panel_width_changes(self):
         controls = self.controls
-        controls.sync_native_overlay_geometry = lambda: None
         host_layout = QVBoxLayout(controls)
         host_layout.setContentsMargins(0, 0, 0, 0)
         splitter = QSplitter(Qt.Orientation.Horizontal)

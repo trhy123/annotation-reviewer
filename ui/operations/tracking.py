@@ -1141,7 +1141,9 @@ class OperationsTrackingMixin:
                 if ranges:
                     bands.append((ranges, (255, 40, 40), 20))
         self.refresh_operation_stash_video()
+        if hasattr(self,'identity_review') and self.command_mode_tabs.currentWidget() is self.edit_tab_widget:
+            bands.extend(self.identity_review.bands())
         if getattr(self,'_stash_preview_ranges',[]):
-            bands.append((list(self._stash_preview_ranges),(165,85,210),20))
+            bands.append((list(self._stash_preview_ranges),(0,0,0,round(255*.3)),20))
         self.slider.set_extra_bands(bands)
         marker.raise_();marker.update();self.slider.update()

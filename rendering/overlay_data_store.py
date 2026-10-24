@@ -1,4 +1,5 @@
 from __future__ import annotations
+from core.reviewer_core import safe_int
 
 import hashlib
 import math
@@ -1258,18 +1259,18 @@ def records_to_arrays(items: Sequence[Mapping[str, Any]]) -> dict[str, np.ndarra
         status = str(item.get("manual_match_status", "") or "").strip().lower()
         binding_state = str(item.get("manual_binding_state", "") or "").strip().lower()
         if (
-            bool(item.get("_binding_candidate_preview", False))
+            bool((safe_int(item.get("_binding_candidate_preview"), 0) == 1))
             or status == "matched_preview"
             or status == "manual_hornet"
         ):
             flags[index] |= FLAG_MATCHED
-        if bool(item.get("merge_original_preview", False)):
+        if bool((safe_int(item.get("merge_original_preview"), 0) == 1)):
             flags[index] |= FLAG_MERGE_ORIGINAL
-        if bool(item.get("merge_final_preview", False)):
+        if bool((safe_int(item.get("merge_final_preview"), 0) == 1)):
             flags[index] |= FLAG_MERGE_FINAL
         if binding_state == "final" or status == "matched_final":
             flags[index] |= FLAG_MATCHED | FLAG_MERGE_FINAL
-        if bool(item.get("_bind_derived", False)):
+        if bool((safe_int(item.get("_bind_derived"), 0) == 1)):
             flags[index] |= (
                 FLAG_MATCHED | FLAG_MERGE_FINAL | FLAG_BIND_DERIVED
             )

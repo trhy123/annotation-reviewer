@@ -65,6 +65,7 @@ class PlaybackFocusFilter(QObject):
 
 class InputMixin:
     def focus_playback(self):
+        if getattr(self,'_closing',False) or not isValid(self):return
         if QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None:
             for popup_name,edit_name in (('scale_segment_editor','scale_segment_length_edit'),('scale_angle_editor','scale_angle_edit')):
                 popup=getattr(self,popup_name,None)
@@ -73,14 +74,23 @@ class InputMixin:
                     return
             focus=QApplication.focusWidget()
             if focus is None or focus.window() in (self,self.canvas):
-                host=getattr(self,'native_video_host',None)
-                target=host if getattr(self,'canvas_is_native_overlay',False) and host is not None else self.canvas
-                target.setFocus(Qt.FocusReason.MouseFocusReason)
+                self.canvas.setFocus(Qt.FocusReason.MouseFocusReason)
 
     def playback_shortcut(self,event):
         if playback_input_popup(QApplication.focusWidget()):
             return False
         key,mods=event.key(),event.modifiers()
+        if mods == Qt.KeyboardModifier.NoModifier:
+            if key == Qt.Key.Key_Comma:
+                self.first_btn.click()
+                return True
+            if key == Qt.Key.Key_Period:
+                self.last_btn.click()
+                return True
+        if not mods and key in (Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
+            if self.active_track_id is not None:
+                (self.seg_first_btn if key == Qt.Key.Key_BracketLeft else self.seg_last_btn).click()
+            return True
         ctrl=self.tracking_controller
         tracking_page=self.command_mode_tabs.currentWidget() is ctrl.panel
         if mods==Qt.KeyboardModifier.NoModifier and key==Qt.Key.Key_Space:
@@ -89,6 +99,10 @@ class InputMixin:
                     ctrl.start_auto(from_keyboard=True)
                 else:
                     self.toggle_play()
+            return True
+        if not mods and key == Qt.Key.Key_R:
+            if not event.isAutoRepeat():
+                self.reverse_play_check.setChecked(not self.reverse_play_check.isChecked())
             return True
         if (not mods and key in (Qt.Key.Key_Return,Qt.Key.Key_Enter)
                 and tracking_page and ctrl.curve_preview is None):
@@ -112,59 +126,6 @@ class InputMixin:
                     self.command_class()
             return True
         return False
-
-    def create_native_video_host(self) -> QWidget:
-        host = QWidget()
-        host.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-        host.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, False)
-        host.setMouseTracking(True)
-        host.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        host.setStyleSheet("background: black;")
-        host.installEventFilter(self)
-        return host
-
-    def recreate_native_video_host(self) -> None:
-        self.destroy_native_video_host()
-        self.ensure_native_video_host()
-        if hasattr(self, "canvas"):
-            self.show_canvas_surface()
-
-    def destroy_native_video_host(self) -> None:
-        if not hasattr(self, "video_stack"):
-            return
-        old = getattr(self, "native_video_host", None)
-        if old is not None:
-            try:
-                old.removeEventFilter(self)
-            except Exception:
-                pass
-            try:
-                if self.video_stack.indexOf(old) >= 0:
-                    self.video_stack.removeWidget(old)
-            except Exception:
-                pass
-            try:
-                old.hide()
-                old.setParent(None)
-                old.deleteLater()
-            except Exception:
-                pass
-        self.native_video_host = None
-
-    def ensure_native_video_host(self) -> QWidget:
-        host = getattr(self, "native_video_host", None)
-        if host is not None:
-            try:
-                if self.video_stack.indexOf(host) >= 0:
-                    return host
-            except Exception:
-                pass
-            self.destroy_native_video_host()
-        host = self.create_native_video_host()
-        host.hide()
-        self.native_video_host = host
-        self.video_stack.insertWidget(0, host)
-        return host
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape and self.cancel_ids_selection():
@@ -190,16 +151,6 @@ class InputMixin:
                 self._undo_focus_snapshots[obj] = (kind, self.undo_widget_text(obj), snapshot)
             elif event.type() == QEvent.Type.FocusOut:
                 self.commit_focus_undo_if_changed(obj)
-        if obj is getattr(self, "native_video_host", None) and self.mpv_native_window_enabled():
-            if self.handle_native_video_event(event):
-                return True
-        if obj is getattr(self, "video_container", None) and event.type() in {
-            QEvent.Type.Resize,
-            QEvent.Type.Move,
-            QEvent.Type.Show,
-            QEvent.Type.Hide,
-        }:
-            QTimer.singleShot(0, self.sync_native_overlay_geometry)
         return super().eventFilter(obj, event)
 
     def undo_widget_text(self, widget: QWidget) -> str:
@@ -294,71 +245,21 @@ class InputMixin:
                 return label
         return widget.objectName() or widget.__class__.__name__
 
-    def handle_native_video_event(self, event) -> bool:
-        etype = event.type()
-        if etype == QEvent.Type.Wheel:
-            if (getattr(self, "_native_middle_drag", False)
-                    or event.buttons() & Qt.MouseButton.MiddleButton):
-                return True
-            delta = (event.angleDelta().y() or event.angleDelta().x()
-                     or event.pixelDelta().y() or event.pixelDelta().x())
-            if delta == 0:
-                return True
-            if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-                direction = 1 if delta > 0 else -1
-                self.native_video_zoom_value = max(-4.0, min(4.0, float(self.native_video_zoom_value) + 0.12 * direction))
-                self.mpv_command(["set_property", "video-zoom", float(self.native_video_zoom_value)], tries=2)
-                self.canvas.zoom = math.pow(2.0, float(self.native_video_zoom_value))
-                self.canvas.update()
-            else:
-                step = 10 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
-                self.step_frame(step if delta < 0 else -step)
-            return True
-        if etype == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.MiddleButton:
-            self._native_middle_drag = True
-            self._native_last_mouse = event.position().toPoint()
-            return True
-        if etype == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.MiddleButton:
-            self._native_middle_drag = False
-            return True
-        if etype == QEvent.Type.MouseMove and getattr(self, "_native_middle_drag", False):
-            pos = event.position().toPoint()
-            last = getattr(self, "_native_last_mouse", pos)
-            delta = pos - last
-            self._native_last_mouse = pos
-            w = max(1, self.native_video_host.width())
-            h = max(1, self.native_video_host.height())
-            pan_gain = 0.8
-            self.native_video_pan_x = max(-3.0, min(3.0, float(self.native_video_pan_x) + float(delta.x()) / float(w) * pan_gain))
-            self.native_video_pan_y = max(-3.0, min(3.0, float(self.native_video_pan_y) + float(delta.y()) / float(h) * pan_gain))
-            self.mpv_command(["set_property", "video-pan-x", float(self.native_video_pan_x)], tries=1)
-            self.mpv_command(["set_property", "video-pan-y", float(self.native_video_pan_y)], tries=1)
-            self.canvas.pan += delta
-            return True
-        return False
-
-    def canvas_view_values_for_mpv(self, *, native_window: bool = False) -> tuple[float, float, float]:
+    def canvas_view_values_for_mpv(self) -> tuple[float, float, float]:
         zoom_value = max(-4.0, min(4.0, math.log(max(0.05, float(self.canvas.zoom)), 2.0)))
         self.canvas._update_rects()
-        if native_window:
-            pan_x = float(self.canvas.pan.x()) / float(max(1, self.canvas.width())) * 1.6
-            pan_y = float(self.canvas.pan.y()) / float(max(1, self.canvas.height())) * 1.6
-        else:
-            draw_w = max(1.0, float(self.canvas._draw_rect.width() or self.canvas.width() or 1))
-            draw_h = max(1.0, float(self.canvas._draw_rect.height() or self.canvas.height() or 1))
-            pan_x = float(self.canvas.pan.x()) / draw_w
-            pan_y = float(self.canvas.pan.y()) / draw_h
+        draw_w = max(1.0, float(self.canvas._draw_rect.width() or self.canvas.width() or 1))
+        draw_h = max(1.0, float(self.canvas._draw_rect.height() or self.canvas.height() or 1))
+        pan_x = float(self.canvas.pan.x()) / draw_w
+        pan_y = float(self.canvas.pan.y()) / draw_h
         pan_x = max(-3.0, min(3.0, pan_x))
         pan_y = max(-3.0, min(3.0, pan_y))
         return zoom_value, pan_x, pan_y
 
     def sync_player_view_to_canvas(self) -> None:
-        if not self.native_playback_enabled() or not self.mpv_available:
+        if not self.mpv_gl_playback_enabled() or not self.mpv_available:
             return
-        zoom_value, pan_x, pan_y = self.canvas_view_values_for_mpv(native_window=self.mpv_native_window_enabled())
-        self.native_video_zoom_value = zoom_value
-        self.native_video_pan_x = pan_x
-        self.native_video_pan_y = pan_y
+        zoom_value, pan_x, pan_y = self.canvas_view_values_for_mpv()
         if self.mpv_gl_playback_enabled() and self.mpv_gl_renderer is not None:
             try:
                 self.mpv_gl_renderer.set_double_property("video-zoom", zoom_value)
@@ -367,14 +268,10 @@ class InputMixin:
                 # Apply all mpv view properties before requesting a single
                 # shared video/overlay paint. Rendering a staging FBO before
                 # these properties arrived made the overlay visibly lead pan.
-                self.canvas.request_mpv_direct_render_once()
+                if not self.reverse_playback_active():self.canvas.request_mpv_direct_render_once()
             except Exception as exc:
                 self.statusBar().showMessage(f"mpv_gl view sync failed: {exc}")
             return
-        if self.mpv_native_window_enabled():
-            self.mpv_command(["set_property", "video-zoom", float(zoom_value)], tries=1)
-            self.mpv_command(["set_property", "video-pan-x", float(pan_x)], tries=1)
-            self.mpv_command(["set_property", "video-pan-y", float(pan_y)], tries=1)
 
     def position_play_button(self) -> None:
         panel = getattr(self, '_transport_panel', None)
@@ -669,15 +566,17 @@ class InputMixin:
         if key == Qt.Key.Key_Delete and (self.active_track_id is not None or self.id_edit.text().strip()):
             self.command_delete()
             return
-        if key == Qt.Key.Key_M and self.active_track_id is not None and self.id_edit_page_active():
-            if not self.merge_target_edit.text().strip():
-                self.merge_target_edit.setText(str(self.active_track_id))
-            else:
-                source_ids = self.parse_id_text(self.merge_source_edit.text())
-                if int(self.active_track_id) != safe_int(self.merge_target_edit.text(), None):
-                    source_ids.add(int(self.active_track_id))
-                    self.merge_source_edit.setText(
-                        ", ".join(display_track_id(value) for value in sorted(source_ids))
-                    )
+        if key in (Qt.Key.Key_M,Qt.Key.Key_N) and self.active_track_id is not None and self.id_edit_page_active():
+            if not mods and not event.isAutoRepeat():
+                tid = int(self.active_track_id)
+                sources = self.parse_id_text(self.merge_source_edit.text())
+                rows = self.session.frame_rows(self.current_frame)
+                present = not rows.empty and pd.to_numeric(rows['track_id'],errors='coerce').eq(tid).any()
+                if key == Qt.Key.Key_N and tid in sources and tid in self.selected_track_ids and present:
+                    sources.remove(tid)
+                    self.merge_source_edit.setText(', '.join(display_track_id(value) for value in sorted(sources)))
+                    self.update_slider_marks()
+                elif key == Qt.Key.Key_M:
+                    self.fill_id_pair_pick(tid, int(self.current_frame))
             return
         super().keyPressEvent(event)

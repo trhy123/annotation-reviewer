@@ -2466,8 +2466,8 @@ def _display_class_color_bgr(item: dict[str, Any]) -> tuple[int, int, int]:
     manual_status = str(item.get("manual_match_status", "")).strip().lower()
     binding_state = str(item.get("manual_binding_state", "")).strip().lower()
     if bool(
-        item.get("merge_final_preview", False)
-        or item.get("_bind_derived", False)
+        (safe_int(item.get("merge_final_preview"), 0) == 1)
+        or (safe_int(item.get("_bind_derived"), 0) == 1)
         or binding_state == "final"
         or manual_status == "matched_final"
     ):
@@ -2499,7 +2499,7 @@ def _display_id_color_bgr(track_id: Any, id_colors: dict[Any, Any] | None = None
 def _manual_match_for_display(item: dict[str, Any]) -> bool:
     status = str(item.get("manual_match_status", "")).strip().lower()
     return bool(
-        item.get("_binding_candidate_preview", False)
+        (safe_int(item.get("_binding_candidate_preview"), 0) == 1)
         or status in {"manual_hornet", "matched_preview"}
     )
 
@@ -3031,10 +3031,10 @@ def render_display_configured_frame(
         color = _display_class_color_bgr(item)
         id_color = _display_id_color_bgr(item.get("track_id"), id_colors)
         manual_matched = _manual_match_for_display(item)
-        merge_original = bool(item.get("merge_original_preview", False))
+        merge_original = bool((safe_int(item.get("merge_original_preview"), 0) == 1))
         merge_final = bool(
-            item.get("merge_final_preview", False)
-            or item.get("_bind_derived", False)
+            (safe_int(item.get("merge_final_preview"), 0) == 1)
+            or (safe_int(item.get("_bind_derived"), 0) == 1)
             or str(item.get("manual_binding_state", "")).strip().lower() == "final"
             or str(item.get("manual_match_status", "")).strip().lower() == "matched_final"
         )

@@ -4,7 +4,6 @@ from app.constants import application_title
 from ui.help_text import help_message
 from PySide6.QtCore import QEvent
 from PySide6.QtCore import QObject
-from PySide6.QtCore import QPoint
 from PySide6.QtCore import QProcess
 from PySide6.QtCore import QSettings
 from PySide6.QtCore import QThread
@@ -56,7 +55,6 @@ import cv2
 import numpy as np
 import pandas as pd
 import queue
-import subprocess
 import threading
 import weakref
 from app.config import DEFAULT_COMMAND_PANEL_HEIGHT, DEFAULT_DETECTION_OUTPUT_CONFIG, DETECTION_RESULTS_DIR, SETTINGS_INI_PATH, collapse_portable_path, ensure_settings_ini, resolve_config_path
@@ -168,16 +166,8 @@ class MainWindow(
         self.setAcceptDrops(True)
         self.session = V5AnnotationSession()
         self.cap: cv2.VideoCapture | None = None
-        self.mpv_process: subprocess.Popen | None = None
         self.mpv_gl_renderer: LibMpvOpenGLRenderer | None = None
-        self.mpv_pipe_path = ""
         self.mpv_available = False
-        self.mpv_error_reported = False
-        self.native_video_zoom_value = 0.0
-        self.native_video_pan_x = 0.0
-        self.native_video_pan_y = 0.0
-        self._native_middle_drag = False
-        self._native_last_mouse = QPoint()
         self.current_frame = 1
         self.last_cap_frame = 0
         self.frame_cache: OrderedDict[int, np.ndarray] = OrderedDict()
@@ -560,7 +550,6 @@ class MainWindow(
         self.manual_id_color_overrides: dict[str, tuple[int, int, int]] = {}
         self.last_id_color_button_color: QColor | None = None
         self.history_expanded_rows: set[int] = set()
-        self.canvas_is_native_overlay = False
         self._range_guard = False
         self._loading_depth = 0
         self._registered_table_widgets: dict[str, weakref.ReferenceType[QTableWidget]] = {}
@@ -632,6 +621,7 @@ class MainWindow(
         from ui.help_text import install_window_help
         install_window_help(self)
         self.initialize_settings_save_state()
+        self.initialize_operation_inputs()
 
     def _build_ui(self) -> None:
         self._build_video_area()
@@ -694,13 +684,8 @@ class MainWindow(
             self.loading_label.hide()
             QApplication.processEvents()
 
-    def moveEvent(self, event) -> None:  # noqa: N802
-        super().moveEvent(event)
-        self.sync_native_overlay_geometry()
-
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        self.sync_native_overlay_geometry()
         self.update_loading_label_geometry()
 
     def changeEvent(self, event) -> None:  # noqa: N802
@@ -727,7 +712,6 @@ class MainWindow(
         if hasattr(self, "canvas"):
             self.canvas.updateGeometry()
             self.canvas.update()
-        self.sync_native_overlay_geometry()
         self.update_loading_label_geometry()
 
     def _build_right_panel(self) -> QWidget:
@@ -960,6 +944,8 @@ class MainWindow(
         QApplication.instance().removeEventFilter(self.point_picking_filter)
         QApplication.instance().removeEventFilter(self.playback_focus_filter)
         QApplication.instance().removeEventFilter(self.export_crop_controller)
+        self.operation_input_history.flush()
+        self.operation_stash.close()
         self._closing = True
         if hasattr(self,'seek_thumbnail'):
             self.seek_thumbnail.close()
@@ -982,7 +968,6 @@ class MainWindow(
         self.overlay_snapshot_generation += 1
         self.stop_decode_worker()
         self.stop_mpv_gl_player()
-        self.stop_native_player()
         if hasattr(self, "exact_paused_decoder"):
             if hasattr(self, "tracking_controller"):
                 self.tracking_controller.shutdown()

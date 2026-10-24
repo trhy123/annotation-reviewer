@@ -48,6 +48,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
     confirmRequested = Signal()
     wheelFrame = Signal(int)
     boxDrawn = Signal(dict)
+    boxDrawRejected = Signal()
     boxAdjusted = Signal(dict)
     cameraAnchorSelected = Signal(int)
     cameraAnchorDragStarted = Signal(int)
@@ -1423,8 +1424,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
         manual_status = str(item.get("manual_match_status", "")).strip().lower()
         binding_state = str(item.get("manual_binding_state", "")).strip().lower()
         if bool(
-            item.get("merge_final_preview", False)
-            or item.get("_bind_derived", False)
+            (safe_int(item.get("merge_final_preview"), 0) == 1)
+            or (safe_int(item.get("_bind_derived"), 0) == 1)
             or binding_state == "final"
             or manual_status == "matched_final"
         ):
@@ -1465,10 +1466,10 @@ class ZoomVideoCanvas(QOpenGLWidget):
     def draw_marker_symbol(self, painter: QPainter, item: dict[str, Any], rect: QRectF, selected: bool) -> None:
         cls = str(item.get("class", "")).strip().lower()
         center = rect.center()
-        merge_original = bool(item.get("merge_original_preview", False))
+        merge_original = (safe_int(item.get("merge_original_preview"), 0) == 1)
         merge_final = bool(
-            item.get("merge_final_preview", False)
-            or item.get("_bind_derived", False)
+            (safe_int(item.get("merge_final_preview"), 0) == 1)
+            or (safe_int(item.get("_bind_derived"), 0) == 1)
             or str(item.get("manual_binding_state", "")).strip().lower() == "final"
             or str(item.get("manual_match_status", "")).strip().lower() == "matched_final"
         )
@@ -1482,7 +1483,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
         manual_status = str(item.get("manual_match_status", "")).strip().lower()
         manual_matched = bool(
             manual_status in {"manual_hornet", "matched_preview"}
-            or item.get("_binding_candidate_preview", False)
+            or (safe_int(item.get("_binding_candidate_preview"), 0) == 1)
         )
         if manual_matched and not merge_final:
             painter.setPen(QPen(self.manual_identity_color(item, outline), max(1.0, self.overlay_box_thickness + 1.5)))
@@ -1808,7 +1809,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
             if self.overlay_marker_mode == "point":
                 if selected or not self.overlay_geometry_rasterized:
                     self.draw_marker_symbol(painter, item, rect, selected)
-                if bool(item.get("merge_original_preview", False)):
+                if (safe_int(item.get("merge_original_preview"), 0) == 1):
                     if self.overlay_show_ids:
                         self.draw_outlined_text(
                             painter,
@@ -1859,10 +1860,10 @@ class ZoomVideoCanvas(QOpenGLWidget):
                         italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
                     )
                 continue
-            merge_original = bool(item.get("merge_original_preview", False))
+            merge_original = (safe_int(item.get("merge_original_preview"), 0) == 1)
             merge_final = bool(
-                item.get("merge_final_preview", False)
-                or item.get("_bind_derived", False)
+                (safe_int(item.get("merge_final_preview"), 0) == 1)
+                or (safe_int(item.get("_bind_derived"), 0) == 1)
                 or str(item.get("manual_binding_state", "")).strip().lower() == "final"
                 or str(item.get("manual_match_status", "")).strip().lower() == "matched_final"
             )
@@ -1925,7 +1926,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     merge_final
                     or manual_status == "manual_hornet"
                     or manual_status == "matched_preview"
-                    or item.get("_binding_candidate_preview", False)
+                    or (safe_int(item.get("_binding_candidate_preview"), 0) == 1)
                 )
                 display_thickness = self.overlay_box_thickness * (2.0 if manual_matched else 1.0)
                 painter.setPen(QPen(color, display_thickness))
@@ -2516,6 +2517,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 self.tracking_overlay(painter)
             if hasattr(self, 'export_crop_controller'):
                 self.export_crop_controller.paint(painter)
+            if hasattr(self, 'identity_review_paint'):
+                self.identity_review_paint(painter)
         finally:
             painter.end()
 
@@ -2703,7 +2706,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
             return
         if event.button() == Qt.MouseButton.LeftButton and self._drawing and self._draw_start_video and self._draw_current_video:
             x1, y1 = self._draw_start_video
-            x2, y2 = self._draw_current_video
+            x2, y2 = self.widget_to_video(event.position().toPoint(), allow_outside=True)
             left, right = sorted([x1, x2])
             top, bottom = sorted([y1, y2])
             if abs(right - left) >= 2 and abs(bottom - top) >= 2:
@@ -2715,6 +2718,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
                         "h": abs(bottom - top),
                     }
                 )
+            else:
+                self.boxDrawRejected.emit()
             self._drawing = False
             self._draw_start_video = None
             self._draw_current_video = None

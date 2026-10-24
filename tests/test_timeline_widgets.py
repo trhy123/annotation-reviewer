@@ -4,13 +4,57 @@ import unittest
 from unittest.mock import patch
 
 from PySide6.QtCore import QEvent, QPointF, Qt
-from PySide6.QtGui import QFont, QMouseEvent
+from PySide6.QtGui import QColor, QFont, QImage, QMouseEvent, QPainter
 from PySide6.QtWidgets import QApplication, QStyle, QStyleFactory
 
 from ui.timeline_widgets import SeekSlider
 
 
 class SeekSliderReviewRangeTests(unittest.TestCase):
+    def test_all_band_lines_precede_text_and_point_symbols(self):
+        class Recorder(QPainter):
+            def drawLine(self,*args):
+                events.append('band' if len(args)==2 else 'tick');return super().drawLine(*args)
+            def drawText(self,*args):
+                events.append('text');return super().drawText(*args)
+            def drawPath(self,*args):
+                events.append('text');return super().drawPath(*args)
+        slider=SeekSlider();slider.resize(600,70);slider.setRange(1,100)
+        slider.set_marks(id_ranges=[(20,80)],analysis_start=20,analysis_end=80,capture_frame=50,
+            merge_candidates=[(20,80,(20,130,200),'02',(255,255,255))],overlap_ranges=[(20,80)])
+        image=QImage(600,70,QImage.Format_ARGB32);image.fill(Qt.transparent);events=[]
+        painter=Recorder(image)
+        slider.paint_marks(painter,slider.band_layout(),slider.symbol_layout());painter.end()
+        self.assertTrue('band' in events and 'text' in events)
+        self.assertLess(max(index for index,value in enumerate(events) if value=='band'),events.index('text'))
+
+    def test_yellow_coverage_uses_sixty_percent_alpha_and_compounds_overlaps(self):
+        slider=SeekSlider();slider.setRange(1,30)
+        slider.set_marks(id_ranges=[(1,8)],id_coverage=[(1,1,1),(2,3,2),(4,8,1)],
+            analysis_start=None,analysis_end=None,capture_frame=None)
+        self.assertEqual([band.color.alpha() for band in slider.band_layout()],[153,214,153])
+        slider.set_marks(id_ranges=[(2,4)],analysis_start=None,analysis_end=None,capture_frame=None)
+        self.assertEqual(slider.band_layout()[0].color.alpha(),153)
+
+    def test_find_bands_are_opaque_below_translucent_merge_overlap(self):
+        slider=SeekSlider();slider.setRange(1,30)
+        slider.set_marks(id_ranges=[],analysis_start=None,analysis_end=None,capture_frame=None,
+            merge_candidates=[(2,20,(200,150,100),'2',(40,40,40))],
+            target_ranges=[(2,20)],source_ranges=[(3,20)],overlap_ranges=[(3,20)])
+        bands=slider.band_layout()
+        self.assertEqual(bands[0].label,'2');self.assertEqual(bands[0].color.alpha(),255)
+        self.assertEqual([band.color.alpha() for band in bands[-3:]],[170]*3)
+        self.assertEqual(bands[-1].color.getRgb()[:3],(255,40,40))
+        slider.merge_candidates=[]
+        self.assertTrue(all(band.color.alpha()==255 for band in slider.band_layout()))
+
+    def test_id_text_outline_is_simple_background_contrast_in_light_and_dark_themes(self):
+        from ui.tables import id_text_outline
+        self.assertEqual(id_text_outline(QColor(230,220,180),QColor('white')).red(),0)
+        self.assertEqual(id_text_outline(QColor(25,30,40),QColor(35,35,35)).red(),255)
+        self.assertIsNone(id_text_outline(QColor('black'),QColor('white')))
+        self.assertIsNone(id_text_outline(QColor('white'),QColor('black')))
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.app = QApplication.instance() or QApplication([])

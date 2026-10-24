@@ -400,9 +400,6 @@ class DataDisplayMixin:
         self.render_mode_combo.currentTextChanged.connect(lambda _text: self.apply_render_mode(restart=True))
         self.render_mode_combo.currentTextChanged.connect(lambda _text: self.sync_display_control_states())
         self.decoder_backend_combo.currentTextChanged.connect(lambda _text: self.sync_display_control_states())
-        self.mpv_path_edit = QLineEdit(str(self.settings.value("playback/mpv_path", "mpv")))
-        self.mpv_path_browse_btn = QPushButton("Browse")
-        self.mpv_path_browse_btn.clicked.connect(self.choose_mpv_path)
         self.libmpv_path_edit = QLineEdit(str(self.settings.value("playback/libmpv_path", "")))
         self.libmpv_path_browse_btn = QPushButton("Browse")
         self.libmpv_path_browse_btn.clicked.connect(self.choose_libmpv_path)
@@ -427,9 +424,6 @@ class DataDisplayMixin:
         decoder.addWidget(QLabel("libmpv library:"), 5, 0)
         decoder.addWidget(self.libmpv_path_edit, 5, 1, 1, 3)
         decoder.addWidget(self.libmpv_path_browse_btn, 5, 4)
-        decoder.addWidget(QLabel("mpv executable:"), 6, 0)
-        decoder.addWidget(self.mpv_path_edit, 6, 1, 1, 3)
-        decoder.addWidget(self.mpv_path_browse_btn, 6, 4)
 
         canvas_group = QGroupBox("Camera canvas")
         canvas_layout = QGridLayout(canvas_group)
@@ -1394,7 +1388,6 @@ class DataDisplayMixin:
                 (self.after_far_hsv_v_edit, "display/trail_after_far_hsv_v", "0"),
                 (self.decoder_ffmpeg_edit, "decoder/ffmpeg_path", "ffmpeg.exe" if os.name == "nt" else "ffmpeg"),
                 (self.decoder_ffprobe_edit, "decoder/ffprobe_path", "ffprobe.exe" if os.name == "nt" else "ffprobe"),
-                (self.mpv_path_edit, "playback/mpv_path", "mpv"),
                 (self.libmpv_path_edit, "playback/libmpv_path", ""),
                 (self.default_boutlist_edit, "paths/default_boutlist", DEFAULT_BOUTLIST_CONFIG),
                 (self.recovery_dir_edit, "paths/recovery_dir", collapse_portable_path(DEFAULT_RECOVERY_DIR)),
@@ -1615,7 +1608,6 @@ class DataDisplayMixin:
             "playback/loop": int(self.loop_check.isChecked()),
             "playback/reverse": int(self.reverse_play_check.isChecked()),
             "playback/default_speed": self.speed_combo.currentText().strip() or "1",
-            "playback/mpv_path": self.mpv_path_edit.text().strip() or "mpv",
             "playback/libmpv_path": config_path_value(self.libmpv_path_edit.text().strip()),
             "paths/default_boutlist": config_path_value(self.default_boutlist_edit.text()),
             "paths/auto_open_video": int(self.auto_open_video_check.isChecked()),
@@ -2057,7 +2049,6 @@ class DataDisplayMixin:
             self.render_mode_combo.setEnabled(not expanded_canvas)
         render_mode = self.render_mode_combo.currentText().strip().lower() if hasattr(self, "render_mode_combo") else "cpu_frames"
         cpu_frames = render_mode == "cpu_frames"
-        mpv_native = render_mode == "mpv_native"
         mpv_gl = render_mode == "mpv_gl"
         backend = self.decoder_backend_combo.currentText().strip().lower() if hasattr(self, "decoder_backend_combo") else "opencv"
         ffmpeg_backend = cpu_frames and backend == "ffmpeg"
@@ -2068,8 +2059,6 @@ class DataDisplayMixin:
         self.decoder_seek_combo.setEnabled(ffmpeg_backend)
         self.decoder_ffmpeg_edit.setEnabled(ffmpeg_backend)
         self.decoder_ffmpeg_browse_btn.setEnabled(ffmpeg_backend)
-        self.mpv_path_edit.setEnabled(mpv_native)
-        self.mpv_path_browse_btn.setEnabled(mpv_native)
         self.libmpv_path_edit.setEnabled(mpv_gl)
         self.libmpv_path_browse_btn.setEnabled(mpv_gl)
         self.sync_reverse_playback_state()
@@ -2121,7 +2110,6 @@ class DataDisplayMixin:
                     return
                 self._expanded_previous_renderer = current_mode
             self.stop_mpv_gl_player()
-            self.stop_native_player()
             if hasattr(self, "render_mode_combo"):
                 self.render_mode_combo.blockSignals(True)
                 self.render_mode_combo.setCurrentText("cpu_frames")

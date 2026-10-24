@@ -58,7 +58,7 @@ class EndpointControlsTests(unittest.TestCase):
         w.swap_a = w.swap_b = dict(frame=3, id_a=1, id_b=2)
         self.assertTrue(w.slider.swap_anchors)
         grid = w.swap_tab_widget.layout()
-        self.assertEqual(grid.getItemPosition(grid.indexOf(w.clear_swap_btn)), (0, 0, 1, 1))
+        self.assertEqual(grid.getItemPosition(grid.indexOf(w.clear_swap_btn)), (2, 0, 1, 1))
         w.clear_swap_btn.click()
         self.assertIsNone(w.swap_a)
         self.assertIsNone(w.swap_b)
