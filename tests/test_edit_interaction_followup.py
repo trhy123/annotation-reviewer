@@ -14,6 +14,39 @@ import test_settings_roundtrip
 
 
 class EditInteractionFollowupTests(unittest.TestCase):
+    def test_background_repaint_cannot_replace_pending_review_navigation(self):
+        from unittest.mock import Mock
+        from media.video_frame_reader import OrdinalVideoCapture
+        w=self.w;w.cap=Mock(spec=OrdinalVideoCapture);w.frame_cache.clear();w.exact_paused_pending_frame=9
+        with patch.object(w,'native_playback_enabled',return_value=False),patch.object(w,'request_exact_paused_frame') as request:
+            w.show_frame(w.current_frame,update_panels=False);request.assert_not_called()
+            self.assertEqual(w.exact_paused_pending_frame,9)
+            w.show_frame(9,update_panels=True);self.assertEqual(request.call_args.args[0],9)
+        w.exact_paused_pending_frame=None;w.cap=None
+
+    def test_all_frame_confirmation_can_apply_only_visible_range_for_edit_commands(self):
+        from PySide6.QtWidgets import QMessageBox
+        w=self.w
+        for operation in ('class','delete','set_id','merge'):
+            w.session.commands=[];w.session.redo_commands=[];w.session.rebuild()
+            w.active_track_id=1;w.selected_track_ids={1};w.id_edit.setText('1')
+            w.all_frames_check.setChecked(True);w.range_edit.setText('5')
+            w.class_combo.setCurrentText('hornet');w.split_new_id_edit.setText('7')
+            w.merge_target_edit.setText('2');w.merge_source_edit.setText('1');w.id_interpolate_between_check.setChecked(False)
+            with patch.object(w,'ask_confirm_edit',return_value='range') as ask,patch.object(w,'after_model_changed'), \
+                    patch.object(w,'edit_confirmation_required',return_value=True), \
+                    patch.object(w,'confirm_merge_overlap',return_value=QMessageBox.Yes):
+                if operation=='merge':w.command_merge()
+                elif operation=='set_id':w.command_change_id()
+                else:getattr(w,'command_'+operation)()
+            self.assertTrue(ask.call_args.kwargs.get('allow_range'))
+            self.assertFalse(w.all_frames_check.isChecked())
+            rows=w.session.working_df
+            if operation=='delete':self.assertTrue(rows[rows.track_id.eq(1)&rows.frame.eq(5)].empty)
+            elif operation=='class':self.assertEqual(rows.loc[rows.track_id.eq(1)&rows.frame.eq(5),'class'].iloc[0],'hornet')
+            else:self.assertEqual(rows.loc[rows.frame.eq(5)&rows.track_id.eq(7 if operation=='set_id' else 2)].shape[0],1)
+            self.assertTrue(rows.loc[rows.frame.ne(5)&rows.track_id.eq(1),'class'].eq('bee').all())
+
     def test_each_search_appends_batches_and_deduplicates_repeated_results(self):
         w=self.w;review=w.identity_review
         w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=x,y=20,w=10,h=10,**{'class':'bee'})
@@ -363,7 +396,7 @@ class EditInteractionFollowupTests(unittest.TestCase):
         from PySide6.QtWidgets import QDialogButtonBox,QLabel,QPlainTextEdit
         w=self.w
         message='\n'.join(f'Merge ID {tid} into 3704 on 450.' for tid in range(500))
-        for choice,expected in (('Yes','apply'),('No','cancel'),('Apply on all','all')):
+        for choice,expected in (('Yes','apply'),('No','cancel'),('Apply on all','all'),('Apply on Range','range')):
             errors=[]
             def inspect():
                 dialog=QApplication.activeModalWidget()
@@ -385,12 +418,13 @@ class EditInteractionFollowupTests(unittest.TestCase):
                         self.assertTrue(button.isVisible())
                         self.assertLessEqual(button.mapTo(dialog,button.rect().bottomRight()).y(),dialog.height())
                     selected=(next(button for button in buttons.buttons() if button.text()=='Apply on all')
-                              if choice=='Apply on all' else buttons.button(QDialogButtonBox.Yes if choice=='Yes' else QDialogButtonBox.No))
+                              if choice=='Apply on all' else next(button for button in buttons.buttons() if button.text()=='Apply on Range')
+                              if choice=='Apply on Range' else buttons.button(QDialogButtonBox.Yes if choice=='Yes' else QDialogButtonBox.No))
                     selected.click()
                 except BaseException as exc:
                     errors.append(exc);dialog.reject()
             QTimer.singleShot(0,inspect)
-            outcome=w.ask_confirm_edit(message,allow_all=choice=='Apply on all')
+            outcome=w.ask_confirm_edit(message,allow_all=choice=='Apply on all',allow_range=choice=='Apply on Range')
             if errors:raise errors[0]
             self.assertEqual(outcome,expected)
         self.assertFalse(w.session.commands)

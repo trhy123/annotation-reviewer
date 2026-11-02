@@ -1,0 +1,168 @@
+"""Review queue dock and navigation through the normal document loaders."""
+from pathlib import Path
+import csv
+import os
+import tempfile
+from PySide6.QtCore import Qt, QTimer, QSignalBlocker
+from PySide6.QtWidgets import (QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
+    QMessageBox, QSizePolicy, QTableWidget, QTableWidgetItem, QAbstractItemView, QScrollArea, QSplitter)
+from core.review_queue import read_queue, target_ids, STATUS_TEXT, PHASE_TEXT
+
+DEFAULT_QUEUE_WIDTH = 320
+
+
+def navigate_target(window, row):
+    """Load through Reviewer, then select the target IDs and its exact review range."""
+    path=Path(row['detection_file'])
+    if not path.is_file():raise FileNotFoundError(path)
+    video=row.get('origin_video_file','')
+    if video and not Path(video).is_file():raise FileNotFoundError(video)
+    if window.playback_is_running():window.toggle_play()
+    current=window.session.csv_path
+    if current is None or Path(current).resolve()!=path:
+        if not window.confirm_save_if_dirty('opening the next review item'):return False
+        window.load_csv(path,metadata_override={},preserve_manual=False,auto_open_video=False)
+        if window.session.csv_path is None or Path(window.session.csv_path).resolve()!=path:
+            raise RuntimeError('Annotation loading did not complete; location was not changed.')
+        if not video:window.auto_open_annotation_video(path,{})
+    elif not window.finish_tracking():return False
+    if video and (window.session.video_path is None or Path(window.session.video_path).resolve()!=Path(video)):
+        window.load_video(Path(video),refresh=False,auto_open_csv=False)
+        if window.session.video_path is None or Path(window.session.video_path).resolve()!=Path(video):
+            raise RuntimeError('Video loading did not complete; location was not changed.')
+    limit=max(1,window.session.total_frames,window.session.max_frame)
+    frame=max(1,min(int(row['start_frame']),limit))
+    end=max(frame,min(int(row['end_frame']),limit))
+    ids=[tid for tid in target_ids(row) if tid in window.all_track_ids()]
+    window.release_binding_table_field_source();window.release_id_input_user_ownership()
+    window._local_box_selection=None
+    with QSignalBlocker(window.all_ids_check):window.all_ids_check.setChecked(False)
+    with QSignalBlocker(window.all_frames_check):window.all_frames_check.setChecked(False)
+    window.selected_track_ids=set(ids);window.active_track_id=ids[0] if ids else None
+    window.selected_uids=window.selected_uids_for_frame(frame)
+    selected=window.session.frame_rows(frame,drawable_only=False)
+    selected=selected[selected.track_id.eq(window.active_track_id)] if len(selected) else selected
+    window.active_uid=str(selected.iloc[0]['_review_uid']) if len(selected) else None
+    window.selected_manual_whole_track_names=set();window.selected_manual_keys=set()
+    window.active_manual_track_name=None;window.active_manual_frame=None
+    window.selection_indicator_prefer_manual=False;window.hive_selected=False;window.hive_btn.setChecked(False)
+    window.set_selection_id_edit_text(force=True)
+    window.range_edit.setText(str(frame) if frame==end else f'{frame}-{end}')
+    window.range_text_edited()
+    window.request_selection_indicator(frame);window.seek_frame(frame)
+    window.update_slider_marks()
+    return True
+
+
+class ReviewQueue(QDockWidget):
+    def __init__(self,window,path,index=0):
+        super().__init__('Review queue',window)
+        self.setObjectName('externalReviewQueue');self.host=window;self.path=Path(path).resolve()
+        self.rows=read_queue(self.path);self.index=max(0,min(index,len(self.rows)-1));self.busy=False
+        self.setMinimumWidth(180)
+        widget=QWidget();layout=QVBoxLayout(widget);layout.setContentsMargins(6,6,6,6);layout.setSpacing(4)
+        self.table=QTableWidget(len(self.rows),9)
+        self.table.setHorizontalHeaderLabels(['Bout ID','Frames','Kind','Reason','Status','Phase','IDs','Annotation file','Video file'])
+        self.table.verticalHeader().hide()
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setWordWrap(False);self.table.setMinimumSize(0,90)
+        self.table.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Expanding)
+        for i,row in enumerate(self.rows):
+            values=[row.get('trial_id') or row.get('bout_id',''),f"{row['start_frame']}–{row['end_frame']}",
+                row.get('kind',''),row.get('reason',''),STATUS_TEXT.get(row.get('status'),row.get('status','pending')),
+                PHASE_TEXT.get(row.get('phase'),row.get('phase','')),', '.join(map(str,target_ids(row))),
+                row['detection_file'],row.get('origin_video_file','')]
+            for j,value in enumerate(values):
+                item=QTableWidgetItem(str(value));item.setToolTip(str(value));self.table.setItem(i,j,item)
+        for j,width in enumerate([125,95,110,260,75,65,90,300,300]):self.table.setColumnWidth(j,width)
+        self.table.currentCellChanged.connect(lambda row,*_:self.go(row) if row>=0 else None)
+        self.label=QLabel();self.label.setWordWrap(True)
+        self.label.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
+        self.label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.label.setAlignment(Qt.AlignmentFlag.AlignTop)
+        info=QScrollArea();info.setWidgetResizable(True);info.setWidget(self.label);info.setMinimumSize(0,80)
+        self.content_splitter=QSplitter(Qt.Orientation.Vertical)
+        self.content_splitter.addWidget(self.table);self.content_splitter.addWidget(info)
+        self.content_splitter.setSizes([320,180]);layout.addWidget(self.content_splitter,1)
+        controls=QHBoxLayout();layout.addLayout(controls)
+        controls.setSpacing(3)
+        for text,callback in [('Prev',lambda:self.go(self.index-1)),('Start',lambda:self.go(self.index)),('End',self.seek_end),('Next',lambda:self.go(self.index+1))]:
+            button=QPushButton(text);button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(text)+14)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+            button.clicked.connect(callback);controls.addWidget(button)
+        decisions=QHBoxLayout();layout.addLayout(decisions)
+        decisions.setSpacing(3)
+        for text,status in [('Normal','normal'),('Fixed','corrected'),('Pending','pending')]:
+            button=QPushButton(text);button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(text)+14)
+            button.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
+            button.clicked.connect(lambda checked=False,s=status:self.mark(s));decisions.addWidget(button)
+        self.setWidget(widget);window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,self)
+        window.resizeDocks([self],[DEFAULT_QUEUE_WIDTH],Qt.Orientation.Horizontal)
+        self.initial_jump=QTimer(self);self.initial_jump.setSingleShot(True)
+        self.initial_jump.timeout.connect(lambda:self.go(self.index));self.initial_jump.start(0)
+
+    def select_current_row(self):
+        blocked=self.table.blockSignals(True)
+        if self.rows:
+            self.table.setCurrentCell(self.index,0);self.table.selectRow(self.index)
+        self.table.blockSignals(blocked)
+
+    def seek_end(self):
+        if self.rows and not self.busy:
+            self.host.seek_frame(min(int(self.rows[self.index]['end_frame']),
+                max(self.host.session.total_frames,self.host.session.max_frame)))
+
+    def mark(self,status):
+        if not self.rows or self.busy:return
+        if status=='corrected' and self.host.session.dirty:
+            self.label.setText('Save annotations in Reviewer before marking this item Fixed.');return
+        rows=[dict(row) for row in self.rows];rows[self.index]['status']=status
+        fields=list(dict.fromkeys(key for row in rows for key in row));temp=None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8-sig',newline='',dir=self.path.parent,
+                    prefix=self.path.name+'.',suffix='.tmp',delete=False) as stream:
+                temp=Path(stream.name)
+                writer=csv.DictWriter(stream,fieldnames=fields);writer.writeheader();writer.writerows(rows)
+            os.replace(temp,self.path)
+        except OSError as exc:
+            QMessageBox.warning(self.host,'Cannot save review status',str(exc));return
+        finally:
+            if temp is not None:temp.unlink(missing_ok=True)
+        self.rows=rows
+        self.table.item(self.index,4).setText(STATUS_TEXT.get(status,status))
+        self.table.item(self.index,4).setToolTip(STATUS_TEXT.get(status,status))
+        self.go(self.index+1)
+
+    def go(self,index):
+        if self.busy:return
+        self.initial_jump.stop()
+        if not self.rows:self.label.setText('No review items.');return
+        index=max(0,min(index,len(self.rows)-1));row=self.rows[index];window=self.host
+        self.busy=True
+        try:
+            if not navigate_target(window,row):return
+            ids=sorted(window.selected_track_ids)
+            self.index=index
+            self.label.setText(f"{index+1}/{len(self.rows)}  {row.get('trial_id') or row.get('bout_id','')}  {PHASE_TEXT.get(row.get('phase'),row.get('phase',''))}\n"
+                f"Frames {row['start_frame']}–{row['end_frame']}\nIDs: {', '.join(map(str,ids)) or 'none'}\n"
+                f"{row.get('kind','')}\n{row.get('reason','')}\nStatus: {STATUS_TEXT.get(row.get('status'),row.get('status','pending'))}")
+        except Exception as exc:
+            QMessageBox.warning(window,'Review navigation failed',str(exc))
+        finally:self.busy=False;self.select_current_row()
+
+
+def open_review_queue(window,path,index=0):
+    """Public API: attach a queue to an existing MainWindow and navigate to index."""
+    # Read first so an invalid replacement does not close a working queue.
+    read_queue(path)
+    previous=getattr(window,'external_review_queue',None)
+    if previous is not None:
+        previous.initial_jump.stop()
+        window.removeDockWidget(previous);previous.deleteLater()
+    window.external_review_queue=ReviewQueue(window,path,index)
+    return window.external_review_queue

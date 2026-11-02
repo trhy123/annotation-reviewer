@@ -128,6 +128,8 @@ class InputMixin:
         return False
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
+        if obj is getattr(self, 'main_splitter', None) and event.type() == QEvent.Type.Resize:
+            QTimer.singleShot(0, self.apply_right_panel_width)
         if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape and self.cancel_ids_selection():
             return True
         if (isinstance(obj, QTableWidget) and event.type() == QEvent.Type.KeyPress

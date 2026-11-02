@@ -826,8 +826,9 @@ class DataDisplayMixin:
         self.sync_ui_geometry_btn.clicked.connect(self.sync_ui_geometry_controls)
         self.save_display_settings_btn = QPushButton("Save settings")
         self.save_display_settings_btn.clicked.connect(self.save_display_settings)
-        for widget in [self.ui_window_width_spin, self.ui_window_height_spin, self.ui_right_width_spin, self.ui_info_height_spin]:
+        for widget in [self.ui_window_width_spin, self.ui_window_height_spin, self.ui_info_height_spin]:
             widget.valueChanged.connect(self.apply_ui_geometry_from_controls)
+        self.ui_right_width_spin.valueChanged.connect(self.apply_right_panel_width)
         others.addWidget(QLabel("UI size:"), 0, 0)
         others.addWidget(QLabel("Right panel W:"), 0, 1, alignment=Qt.AlignRight)
         others.addWidget(self.ui_right_width_spin, 0, 2)
@@ -1808,6 +1809,21 @@ class DataDisplayMixin:
         self.refresh_settings_dirty_state()
         self.statusBar().showMessage(f'{scope} settings saved to {settings_path_text(self.settings)}', 5000)
 
+    def apply_right_panel_width(self, *_args) -> None:
+        if getattr(self, '_closing', False) or not hasattr(self, 'main_splitter'):
+            return
+        right_w = max(80, int(self.ui_right_width_spin.value()))
+        available = self.main_splitter.contentsRect().width() - self.main_splitter.handleWidth()
+        self.main_splitter.setSizes([max(0, available - right_w), right_w])
+
+    def remember_right_panel_width(self, *_args) -> None:
+        if not hasattr(self, 'ui_right_width_spin'):
+            return
+        field = self.ui_right_width_spin
+        blocked = field.blockSignals(True)
+        field.setValue(max(80, self.main_splitter.sizes()[1]))
+        field.blockSignals(blocked)
+
     def apply_ui_geometry_from_controls(self, *_args) -> None:
         if getattr(self, "_ui_geometry_guard", False):
             return
@@ -1817,8 +1833,7 @@ class DataDisplayMixin:
         try:
             self.resize(int(self.ui_window_width_spin.value()), int(self.ui_window_height_spin.value()))
             if hasattr(self, "main_splitter"):
-                right_w = int(self.ui_right_width_spin.value())
-                self.main_splitter.setSizes([max(200, self.width() - right_w), max(80, right_w)])
+                self.apply_right_panel_width()
             if hasattr(self, "right_vertical_splitter"):
                 info_h = int(self.ui_info_height_spin.value())
                 self.right_vertical_splitter.setSizes([max(60, info_h), max(200, self.height() - info_h - 120)])

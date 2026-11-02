@@ -1,0 +1,172 @@
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import os
+import pandas as pd
+
+os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
+from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QCoreApplication, QEvent
+from app.review_launch import open_review_queue, open_review_target, queue_from_args
+from core.review_queue import read_queue, target_ids
+from ui.review_queue import ReviewQueue, DEFAULT_QUEUE_WIDTH
+from core.annotation_store import ResultStore
+
+
+class ReviewLaunchTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
+
+    def test_relative_queue_and_multiple_ids(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p=Path(folder)/'queue.csv'
+            p.write_text('detection_file,start_frame,end_frame,track_id,other_track_id\ndata.sqlite,10,20,4,5.0\n',encoding='utf-8-sig')
+            rows=read_queue(p)
+            self.assertEqual(Path(rows[0]['detection_file']),(Path(folder)/'data.sqlite').resolve())
+            self.assertEqual(target_ids(rows[0]),[4,5])
+
+    def test_invalid_queue_does_not_replace_existing_panel(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'bad.csv';previous=Mock();window=SimpleNamespace(external_review_queue=previous)
+            for body in ('wrong_header\nx\n','detection_file,start_frame\nx.sqlite,1.5\n',
+                         'detection_file,start_frame,end_frame\nx.sqlite,8,2\n',
+                         'detection_file,target_ids\nx.sqlite,nan\n'):
+                path.write_text(body,encoding='utf-8')
+                with self.assertRaises(ValueError):open_review_queue(window,path)
+                previous.initial_jump.stop.assert_not_called()
+
+    def test_default_queue_and_explicit_override_in_source_and_packaged_layout(self):
+        import sys
+        from app.paths import application_data_root
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve()
+            with patch('app.review_launch.application_data_root',return_value=root):
+                self.assertEqual(queue_from_args([]),(None,0))
+                default=root/'review_queue.csv';default.touch()
+                self.assertEqual(queue_from_args([]),(default,0))
+                self.assertEqual(queue_from_args(['--review-queue','explicit.csv','--review-index','1']),
+                                 (Path('explicit.csv'),1))
+            with patch.object(sys,'frozen',True,create=True),patch.object(sys,'executable',str(root/'AnnotationReviewer.exe')):
+                self.assertEqual(application_data_root(),root)
+                self.assertEqual(queue_from_args([]),(root/'review_queue.csv',0))
+
+    def test_real_window_load_seek_select_and_progress(self):
+        from ui.window import MainWindow
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);source=root/'data.sqlite';queue=root/'queue.csv'
+            rows=pd.DataFrame([dict(frame=f,track_id=tid,x=30+tid*20,y=50,w=10,h=10,detected=1,confidence=.9,
+                _review_uid=f'{tid}-{f}',**{'class':'bee'}) for f in range(1,21) for tid in (4,5)])
+            with ResultStore(source) as store:store.save(rows)
+            queue.write_text('detection_file,start_frame,end_frame,track_id,other_track_id,trial_id,kind,reason\n'
+                'data.sqlite,10,15,4,5,bout1,身份重连,检查间隙前后是否为同一只蜜蜂\n'
+                'data.sqlite,3,8,5,,bout2,短暂漏框,检查蜜蜂是否在画面中可见\n',encoding='utf-8-sig')
+            with patch('ui.window.SETTINGS_INI_PATH',root/'settings.ini'), \
+                 patch('app.config.SETTINGS_INI_PATH',root/'settings.ini'), \
+                 patch('ui.window.DEFAULT_RECOVERY_DIR',root/'recovery'), \
+                 patch('ui.recovery.DEFAULT_RECOVERY_DIR',root/'recovery'):
+                window=MainWindow()
+                try:
+                    with patch.object(window,'auto_open_annotation_video'), \
+                         patch.object(window,'schedule_recovery_snapshot'), \
+                         patch('ui.review_queue.QMessageBox.warning') as failed, \
+                         patch('ui.operations.file.QMessageBox.critical') as load_failed:
+                        dock=open_review_queue(window,queue);dock.go(0)
+                        load_failed.assert_not_called();failed.assert_not_called()
+                        self.assertEqual(window.session.csv_path.resolve(),source.resolve())
+                        self.assertEqual(window.current_frame,10)
+                        self.assertEqual(window.range_edit.text(),'10-15')
+                        self.assertFalse(window.all_frames_check.isChecked())
+                        self.assertEqual(window.selected_track_ids,{4,5})
+                        self.assertEqual(dock.table.rowCount(),2)
+                        self.assertEqual(dock.table.currentRow(),0)
+                        self.assertEqual(dock.table.item(0,2).text(),'身份重连')
+                        window.all_ids_check.setChecked(True);window.all_frames_check.setChecked(True)
+                        self.assertTrue(open_review_target(window,dict(detection_file=source,start_frame=7,end_frame=9,track_id=4)))
+                        self.assertEqual(window.selected_track_ids,{4});self.assertEqual(window.range_edit.text(),'7-9')
+                        self.assertFalse(window.all_ids_check.isChecked());self.assertFalse(window.all_frames_check.isChecked())
+                        dock.table.setCurrentCell(1,0)
+                        self.assertEqual(window.current_frame,3)
+                        self.assertEqual(window.selected_track_ids,{5})
+                        self.assertEqual(dock.index,1)
+                        dock.table.setCurrentCell(0,0)
+                        self.assertEqual(window.current_frame,10)
+                        dock.seek_end();self.assertEqual(window.current_frame,15)
+                        dock.mark('normal');self.assertEqual(read_queue(queue)[0]['status'],'normal')
+                        self.assertEqual(dock.table.item(0,4).text(),'正常')
+                        self.assertEqual(dock.table.currentRow(),1)
+                        window.session.dirty=True;dock.mark('corrected')
+                        self.assertEqual(read_queue(queue)[0]['status'],'normal')
+                        self.assertEqual(read_queue(queue)[1]['status'],'pending')
+                        with patch('ui.review_queue.os.replace',side_effect=PermissionError('locked')):
+                            dock.mark('normal')
+                        self.assertEqual(dock.index,1);self.assertEqual(dock.rows[1]['status'],'pending')
+                        self.assertEqual(read_queue(queue)[1]['status'],'pending')
+                        failed.assert_called_once();failed.reset_mock()
+                        dock.rows[0]['detection_file']=str(root/'different.sqlite')
+                        with patch.object(window,'confirm_save_if_dirty',return_value=False):
+                            dock.table.setCurrentCell(0,0)
+                        self.assertEqual(dock.index,1)
+                        self.assertEqual(dock.table.currentRow(),1)
+                        self.assertEqual(window.session.csv_path.resolve(),source.resolve())
+                        self.app.processEvents()
+                finally:
+                    window.session.dirty=False;window.close();window.deleteLater()
+                    QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete);self.app.processEvents()
+
+    def test_dock_keeps_right_panel_width_and_allows_more_than_half_window(self):
+        from ui.window import MainWindow
+        from PySide6.QtCore import Qt
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);queue=root/'queue.csv'
+            queue.write_text('detection_file,start_frame,end_frame\n',encoding='utf-8-sig')
+            with patch('ui.window.SETTINGS_INI_PATH',root/'settings.ini'), \
+                 patch('app.config.SETTINGS_INI_PATH',root/'settings.ini'), \
+                 patch('ui.window.DEFAULT_RECOVERY_DIR',root/'recovery'), \
+                 patch('ui.recovery.DEFAULT_RECOVERY_DIR',root/'recovery'):
+                window=MainWindow()
+                try:
+                    window.ui_window_width_spin.setValue(1400)
+                    window.ui_window_height_spin.setValue(900)
+                    window.ui_right_width_spin.setValue(550)
+                    window.show()
+                    for _ in range(4):self.app.processEvents()
+                    self.assertEqual(window.main_splitter.sizes()[1],550)
+                    video_width=window.main_splitter.sizes()[0]
+                    dock=open_review_queue(window,queue)
+                    for _ in range(4):self.app.processEvents()
+                    self.assertEqual(window.dockWidgetArea(dock),Qt.DockWidgetArea.RightDockWidgetArea)
+                    self.assertGreaterEqual(dock.width(),220)
+                    self.assertGreater(dock.maximumWidth(),1000)
+                    self.assertEqual(window.main_splitter.sizes()[1],550)
+                    self.assertLess(window.main_splitter.sizes()[0],video_width)
+                    from PySide6.QtWidgets import QPushButton
+                    from PySide6.QtCore import QPoint
+                    button=next(b for b in dock.findChildren(QPushButton) if b.text()=='Pending')
+                    for control in dock.findChildren(QPushButton):
+                        self.assertGreaterEqual(control.width(),control.fontMetrics().horizontalAdvance(control.text())+14)
+                    bottom=lambda:dock.widget().height()-(button.mapTo(dock.widget(),QPoint(0,0)).y()+button.height())
+                    self.assertLessEqual(bottom(),8)
+                    window.ui_right_width_spin.setValue(900)
+                    for _ in range(4):self.app.processEvents()
+                    self.assertEqual(window.main_splitter.sizes()[1],900)
+                    self.assertGreater(900,window.width()/2)
+                    window.resize(1600,900)
+                    for _ in range(4):self.app.processEvents()
+                    self.assertEqual(window.main_splitter.sizes()[1],900)
+                    window.ui_right_width_spin.setValue(1000)
+                    for _ in range(4):self.app.processEvents()
+                    self.assertEqual(window.width(),1600)
+                    self.assertEqual(window.main_splitter.sizes()[1],1000)
+                    self.assertLessEqual(bottom(),8)
+                    dock.close()
+                    for _ in range(4):self.app.processEvents()
+                    self.assertEqual(window.main_splitter.sizes()[1],1000)
+                finally:
+                    window.close();window.deleteLater()
+                    QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete);self.app.processEvents()
+
+
+if __name__=='__main__':unittest.main()

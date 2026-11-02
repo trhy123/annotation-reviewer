@@ -284,7 +284,7 @@ class RoiGuiTests(QtWait, unittest.TestCase):
         self.window.session.undo()
         self.assertTrue(self.window.session.working_df.empty)
         self.window.session.redo()
-        self.assertEqual(self.window.session.frame_rows(1).iloc[0]["w"], 14)
+        self.assertEqual(self.window.session.frame_rows(1).iloc[0]["w"], self.panel.manual_width.value())
 
     def test_no_detection_or_error_keeps_fixed_box(self):
         request = self.click()

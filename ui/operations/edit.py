@@ -981,6 +981,9 @@ class OperationsEditMixin:
         decision = 'apply' if force_all else self.confirm_edit_scope(preview, 'delete', all_scope)
         if decision == 'all':
             return self.command_delete(force_all=True)
+        if decision == 'range':
+            ranges=self.use_range_scope();all_scope=False;decision='apply'
+            manual_count=self.manual_selected_row_count(ranges)
         if decision != 'apply':
             return
         if not self.prepare_for_annotation_edit():
@@ -1094,6 +1097,9 @@ class OperationsEditMixin:
         decision = 'apply' if force_all else self.confirm_edit_scope(preview, 'class', all_scope)
         if decision == 'all':
             return self.command_class(force_all=True)
+        if decision == 'range':
+            ranges=self.use_range_scope();all_scope=False;decision='apply'
+            manual_count=self.manual_selected_row_count(ranges)
         if decision != 'apply':
             return
         if len(ids) == 1 and not manual_count:
@@ -1246,11 +1252,13 @@ class OperationsEditMixin:
             if interpolate_enabled:lines.append('Interpolate bounded gaps between the merged segments.')
             return '\n'.join(lines)
         merge_ranges = ranges_for_scope()
-        decision = self.ask_confirm_edit(summary(merge_ranges)) if all_scope else self.confirm_partial_merge(summary(merge_ranges))
+        decision = self.ask_confirm_edit(summary(merge_ranges),allow_range=True) if all_scope else self.confirm_partial_merge(summary(merge_ranges))
         if decision == 'cancel':return
         if decision == 'all':
             all_scope = True
             merge_ranges = ranges_for_scope()
+        if decision == 'range':
+            merge_ranges=self.use_range_scope();all_scope=False
         if revision != (self.session, self._annotation_revision, getattr(self.session, '_document_generation', 0)):
             self.statusBar().showMessage(help_message('operations.merge.changed'), 8000)
             return
@@ -1382,7 +1390,7 @@ class OperationsEditMixin:
             return 'apply'
         if not all_frames:
             return self.confirm_partial_merge(preview)
-        return self.ask_confirm_edit(preview)
+        return self.ask_confirm_edit(preview,allow_range=True)
 
     def confirm_partial_merge(self, preview: str) -> str:
         return self.ask_confirm_edit(preview, allow_all=True)
@@ -1419,7 +1427,9 @@ class OperationsEditMixin:
                 QMessageBox.warning(self, "Missing new ID", "Enter the target manual ID/name in the New ID box.")
                 return
             preview = f"Rename {manual_count} manual point(s) to {raw_new}\nframes={self.edit_scope_text(ranges, all_frames=effective_all_frames)}"
-            if self.ask_confirm_edit(preview) != 'apply':
+            decision=self.ask_confirm_edit(preview,allow_range=effective_all_frames)
+            if decision=='range':ranges=self.use_range_scope();effective_all_frames=False
+            elif decision != 'apply':
                 return
             if not self.prepare_for_annotation_edit():
                 return
@@ -1451,7 +1461,9 @@ class OperationsEditMixin:
                 f"Change auto IDs {self.format_id_set(ids)} to {display_track_id(new_id)} and rename "
                 f"{manual_count} manual point(s) to {raw_new}\nframes={self.edit_scope_text(ranges, all_frames=effective_all_frames)}"
             )
-            if self.ask_confirm_edit(preview) != 'apply':
+            decision=self.ask_confirm_edit(preview,allow_range=effective_all_frames)
+            if decision=='range':ranges=self.use_range_scope();effective_all_frames=False
+            elif decision != 'apply':
                 return
             if not self.prepare_for_annotation_edit():
                 return
@@ -1615,7 +1627,9 @@ class OperationsEditMixin:
                 f"class={self.add_class_combo.currentText()} frames={self.edit_scope_text(ranges)}\n"
                 f"position: x={safe_float(box.get('x'), math.nan):.0f} y={safe_float(box.get('y'), math.nan):.0f}"
             )
-            if self.ask_confirm_edit(preview) != 'apply':
+            decision=self.ask_confirm_edit(preview,allow_range=self.all_frames_check.isChecked())
+            if decision=='range':ranges=self.use_range_scope()
+            elif decision != 'apply':
                 return False
             if not self.prepare_for_annotation_edit():
                 return False
@@ -1843,6 +1857,7 @@ class OperationsEditMixin:
                         applied = self.session.stage_position_index(
                             stage_index,
                             command.params.get("box", {}),
+                            command=command,
                         )
                     else:
                         applied = (
@@ -2111,6 +2126,7 @@ class OperationsEditMixin:
         if auto_target:
             index = self.session.affected_index(EditCommand('update_box',
                 dict(track_id=track_id, ranges=ranges, box={})))
+            index=self.session.linear_edit_index(index)
             rows = self.session.working_df.loc[index].copy()
         manual = []
         if self.manual_bundle is not None:

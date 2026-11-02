@@ -1,5 +1,5 @@
 from __future__ import annotations
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer, QSignalBlocker
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QMessageBox
@@ -11,9 +11,9 @@ import math
 
 
 class Edit_CommandsMixin:
-    def ask_confirm_edit(self, message: str, *, allow_all: bool = False) -> str:
-        explanation = ('Current Range is not All frames.\n' if allow_all else '') + 'Apply this command?'
-        if not allow_all and message.count('\n') < 12 and len(message) < 1600:
+    def ask_confirm_edit(self, message: str, *, allow_all: bool = False, allow_range: bool = False) -> str:
+        explanation = ('Current Range is not All frames.\n' if allow_all else 'Current scope is All frames.\n' if allow_range else '') + 'Apply this command?'
+        if not (allow_all or allow_range) and message.count('\n') < 12 and len(message) < 1600:
             answer = QMessageBox.question(self, 'Confirm edit', message+'\n\n'+explanation)
             return 'apply' if answer == QMessageBox.StandardButton.Yes else 'cancel'
         dialog = QDialog(self)
@@ -31,6 +31,10 @@ class Edit_CommandsMixin:
             apply_all = buttons.addButton('Apply on all', QDialogButtonBox.ButtonRole.ActionRole)
             buttons.layout().insertWidget(0, apply_all)
             apply_all.clicked.connect(lambda: (result.update(value='all'), dialog.accept()))
+        if allow_range:
+            apply_range = buttons.addButton('Apply on Range', QDialogButtonBox.ButtonRole.ActionRole)
+            buttons.layout().insertWidget(0, apply_range)
+            apply_range.clicked.connect(lambda: (result.update(value='range'), dialog.accept()))
         yes = buttons.button(QDialogButtonBox.StandardButton.Yes)
         yes.clicked.connect(lambda: (result.update(value='apply'), dialog.accept()))
         buttons.rejected.connect(dialog.reject)
@@ -44,6 +48,17 @@ class Edit_CommandsMixin:
         dialog.exec()
         dialog.deleteLater()
         return result['value']
+
+    def use_range_scope(self, command=None):
+        with QSignalBlocker(self.all_frames_check):self.all_frames_check.setChecked(False)
+        ranges=self.current_ranges(default_all=False)
+        def narrow(params):
+            params.pop('_all_frames_scope',None)
+            params['ranges']=ranges
+            for child in params.get('commands',[]):narrow(child.setdefault('params',{}))
+        if command is not None:narrow(command.params)
+        self.update_slider_marks()
+        return ranges
 
     def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True, preview_override: str | None = None) -> bool:
         if getattr(self,'_preview_native_edit',False):
@@ -64,7 +79,11 @@ class Edit_CommandsMixin:
             except Exception as exc:
                 QMessageBox.critical(self, "Preview failed", str(exc))
                 return False
-            if self.ask_confirm_edit(preview) != 'apply':
+            all_scope=command.params.get('_all_frames_scope',False)
+            decision=self.ask_confirm_edit(preview,allow_range=bool(all_scope and command.op in
+                {'delete','class','merge','split','set_id','update_box','add','swap_range','batch_edit','change_position'}))
+            if decision=='range':self.use_range_scope(command)
+            elif decision != 'apply':
                 return False
         if not self.prepare_for_annotation_edit():
             return False
@@ -90,15 +109,26 @@ class Edit_CommandsMixin:
                     include_empty=command.op in ('set_window', 'set_capture', 'set_hive', 'set_info_points'))
         return applied
 
-    def begin_processing(self) -> None:
-        self.processing_label.show()
-        self.processing_bar.show()
-        self.statusBar().showMessage("Processing edit...")
+    def set_background_progress(self, key, text=None):
+        jobs=getattr(self,'_processing_jobs',None)
+        if jobs is None:jobs=self._processing_jobs={}
+        if text:jobs[key]=text
+        else:jobs.pop(key,None)
+        visible=bool(jobs)
+        if visible:
+            message=next(reversed(jobs.values()))
+            self.processing_label.setText(message);self.processing_label.setToolTip('\n'.join(jobs.values()))
+        self.processing_label.setVisible(visible);self.processing_bar.setVisible(visible)
+
+    def begin_processing(self, text="Processing edit...") -> None:
+        self._processing_depth=getattr(self,'_processing_depth',0)+1
+        self.set_background_progress('edit',text)
+        self.statusBar().showMessage(text)
         QApplication.processEvents()
 
     def end_processing(self) -> None:
-        self.processing_label.hide()
-        self.processing_bar.hide()
+        self._processing_depth=max(0,getattr(self,'_processing_depth',0)-1)
+        if not self._processing_depth:self.set_background_progress('edit')
         QApplication.processEvents()
 
     def after_model_changed(

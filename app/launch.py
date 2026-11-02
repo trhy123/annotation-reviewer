@@ -89,6 +89,8 @@ def main() -> int:
         if not app_icon.isNull():
             window.setWindowIcon(app_icon)
         window.show()
+        from app.review_launch import install
+        install(window, sys.argv[1:])
         return app.exec()
     except BaseException as exc:
         log_path = write_startup_error_log(exc)

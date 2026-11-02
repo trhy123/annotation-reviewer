@@ -135,7 +135,7 @@ class EditWindowTests(unittest.TestCase):
             PreviewEditing(lab).command('add',confirm=False)
         w.merge_target_edit.setText('90');w.merge_source_edit.setText('7')
         w.id_interpolate_between_check.setChecked(True)
-        with patch.object(w, 'confirm_merge_overlap', return_value=QMessageBox.StandardButton.Yes), patch.object(
+        with patch.object(w,'ask_confirm_edit',return_value='apply'), patch.object(w, 'confirm_merge_overlap', return_value=QMessageBox.StandardButton.Yes), patch.object(
                 QMessageBox,'question',return_value=QMessageBox.StandardButton.Yes), patch.object(QMessageBox,'warning') as warning:
             w.command_merge(force_all=True)
         self.assertFalse(warning.called,warning.call_args)

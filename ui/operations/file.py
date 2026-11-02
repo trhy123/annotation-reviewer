@@ -1150,7 +1150,7 @@ class OperationsFileMixin:
             active.cancel()
             self._document_load_generation=getattr(self,'_document_load_generation',0)+1
         generation=getattr(self,'_document_load_generation',0)
-        self.begin_loading("Loading annotations...")
+        self.begin_loading("Loading annotations...",prominent=True)
         try:
             if generation!=getattr(self,'_document_load_generation',0):
                 return
@@ -1377,10 +1377,10 @@ class OperationsFileMixin:
             self._document_load_generation=getattr(self,'_document_load_generation',0)+1
         if self.manual_worker_running() and not getattr(self,'_manual_loading_released',False):
             self._manual_loading_released=True
-            self._loading_depth=max(0,self._loading_depth-1)
+            self.end_loading()
         if self._manual_local_match_loading:
             self._manual_local_match_loading=False
-            self._loading_depth=max(0,self._loading_depth-1)
+            self.end_loading()
         if not self._loading_depth:
             self.loading_label.hide()
         self.timer.stop()
@@ -1579,7 +1579,7 @@ class OperationsFileMixin:
             active.cancel()
             self._document_load_generation=getattr(self,'_document_load_generation',0)+1
         generation=getattr(self,'_document_load_generation',0)
-        self.begin_loading("Loading video...")
+        self.begin_loading("Loading video...",prominent=True)
         try:
             if generation!=getattr(self,'_document_load_generation',0):
                 return
@@ -1752,7 +1752,7 @@ class OperationsFileMixin:
             job.cancel()
             self._active_document_load=None
         if loading:
-            self.loading_label.hide()
+            self._loading_depth=0;self._loading_messages=[];self.refresh_loading_progress()
         selection=(getattr(self,'selected_boutlist_path',None),getattr(self,'selected_boutlist_row_index',None),
                    getattr(self,'selected_boutlist_row_snapshot',None))
         if loading:
@@ -2009,7 +2009,7 @@ class OperationsFileMixin:
         # its debounce timeout compete with the explicit CSV save.
         if hasattr(self, "recovery_debounce_timer"):
             self.recovery_debounce_timer.stop()
-        self.begin_loading("Preparing annotation save...")
+        self.begin_loading("Preparing annotation save...",prominent=True)
         QApplication.processEvents()
         try:
             compact_metadata_text = json.dumps(

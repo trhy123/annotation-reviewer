@@ -506,7 +506,7 @@ class RecoveryMixin:
         if not isinstance(restored_session, V5AnnotationSession):
             QMessageBox.warning(self, "Recovery failed", "The snapshot does not contain a valid annotation session.")
             return
-        self.begin_loading("Restoring recovery snapshot...")
+        self.begin_loading("Restoring recovery snapshot...",prominent=True)
         self._recovery_restoring = True
         restored_ok = False
         try:

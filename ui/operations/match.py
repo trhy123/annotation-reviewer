@@ -899,7 +899,7 @@ class OperationsMatchMixin:
         if self.manual_worker_running():
             QMessageBox.information(self, "Manual task running", "Wait for the current manual track task to finish first.")
             return
-        self.begin_loading("Loading manual track...")
+        self.begin_loading("Loading manual track...",prominent=True)
         worker = ManualPrepareWorker(
             Path(path),
             self.session.working_df.copy(),

@@ -528,7 +528,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
     def test_merge_checks_source_source_overlap_and_keeps_each_selected_segment(self):
         w = self.merge_rows()
         with (patch.object(w, 'confirm_merge_overlap', side_effect=[QMessageBox.Yes, QMessageBox.No, QMessageBox.Yes]) as choose,
-              patch('ui.operations.edit.QMessageBox.question', return_value=QMessageBox.Yes),
+              patch.object(w,'ask_confirm_edit',return_value='apply'),
               patch.object(w, 'prepare_for_annotation_edit', return_value=True), patch.object(w, 'after_model_changed')):
             w.command_merge()
         self.assertEqual([call.args for call in choose.call_args_list], [(1, 2, (2, 2)), (2, 3, (3, 3)), (2, 3, (5, 5))])

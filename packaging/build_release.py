@@ -31,6 +31,9 @@ PACKAGING_ROOT = Path(__file__).resolve().parent
 ROOT = PACKAGING_ROOT.parent
 APP_ICON = PACKAGING_ROOT / "AnnotationReviewerIcon.ico"
 GUI_INTERNAL_MODULES = (
+    "app.review_launch",
+    "core.review_queue",
+    "ui.review_queue",
     "matching.manual_binding_model",
     "matching.manual_track_matching",
     "rendering.overlay_data_store",

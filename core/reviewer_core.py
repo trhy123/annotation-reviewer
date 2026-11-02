@@ -1319,6 +1319,9 @@ class AnnotationSession:
             rows = list(params.get("added_rows", [])) + list(params.get("modified_rows", []))
             if rows:
                 out = pd.concat([out, pd.DataFrame(rows)], ignore_index=True, sort=False)
+            modified={str(row['_review_uid']) for row in params.get('modified_rows',[])}
+            if modified and '_review_uid' in out:
+                self._refresh_linear_neighbors(out,out.index[out['_review_uid'].astype(str).isin(modified)],command)
             return out.reset_index(drop=True)
         if op == "binding_delta":
             remove_uids = {
@@ -1406,6 +1409,7 @@ class AnnotationSession:
                     if col in box and safe_float(box[col], math.nan) == safe_float(box[col], math.nan):
                         out.loc[mask, col] = float(box[col])
                 self._mark_rows(out, mask, edit_time, "update_box", command.note)
+                self._refresh_linear_neighbors(out,out.index[mask],command)
             return out
         if op == "add":
             return self._apply_add(out, command)
@@ -1485,6 +1489,58 @@ class AnnotationSession:
         state = str(row.get("state", "")).strip().lower()
         position_source = str(row.get("position_source", "")).strip().lower()
         return any(numeric_flags) or "interp" in source or "interp" in state or "interp" in position_source
+
+    def _linear_edit_segments(self, df, index):
+        """Only contiguous interpolated neighbors bounded by retained anchor rows."""
+        if len(index)==0:return []
+        pieces=[];edited=set(index)
+        for tid in df.loc[index,'track_id'].dropna().unique():
+            track_index=(self._index_for_track(tid) if df is getattr(self,'working_df',None)
+                         and hasattr(self,'_index_for_track') else df.index[df.track_id.eq(tid)])
+            rows=df.loc[track_index].sort_values('frame',kind='stable')
+            frames=rows.frame.to_numpy(dtype=int)
+            flags=np.zeros(len(rows),dtype=bool)
+            for key in ('interpolated','is_interpolated'):
+                if key in rows:flags|=pd.to_numeric(rows[key],errors='coerce').fillna(0).to_numpy()!=0
+            for key in ('source','state','position_source','association_route'):
+                if key in rows:flags|=rows[key].astype(str).str.contains('interp',case=False,regex=False).to_numpy()
+            if 'review_edit_op' in rows:flags|=rows.review_edit_op.eq('interpolate').fillna(False).to_numpy(dtype=bool)
+            chosen=np.array([idx in edited for idx in rows.index]);flags[chosen]=False
+            boundaries=np.r_[0,np.flatnonzero(np.diff(frames)!=1)+1,len(rows)]
+            for first,last in zip(boundaries[:-1],boundaries[1:]):
+                anchors=np.flatnonzero(~flags[first:last])+first
+                anchors=np.unique(np.r_[first,anchors,last-1])
+                for left,right in zip(anchors[:-1],anchors[1:]):
+                    if right>left+1 and (chosen[left] or chosen[right]):
+                        pieces.append((rows.index[left],rows.index[right],rows.index[left+1:right]))
+        return pieces
+
+    def linear_edit_index(self, index):
+        result=pd.Index(index)
+        for _left,_right,inside in self._linear_edit_segments(self.working_df,index):result=result.union(inside)
+        return result
+
+    def _refresh_linear_neighbors(self, df, index, command, *, mark_review=True):
+        pieces=self._linear_edit_segments(df,index);changed=pd.Index(index)
+        for key in ('interpolated','is_interpolated'):
+            if key in df:df.loc[index,key]=0
+        for key in ('source','position_source','association_route','state'):
+            if key in df:
+                mask=df.loc[index,key].astype(str).str.contains('interp',case=False,regex=False)
+                df.loc[index[mask],key]='active' if key=='state' else 'manual_point'
+        columns=['review_edit_status','review_edit_time','review_edit_op','review_edit_note']
+        if mark_review:df.loc[index,columns]=['edited',command.created_at,command.op,command.note]
+        elif 'review_edit_op' in df:
+            previous=df.loc[index,'review_edit_op'].eq('interpolate')
+            df.loc[index[previous],'review_edit_op']=''
+        for left,right,inside in pieces:
+            ratio=(df.loc[inside,'frame'].to_numpy(dtype=float)-float(df.at[left,'frame']))/float(df.at[right,'frame']-df.at[left,'frame'])
+            for key in ('x','y','w','h'):
+                a,b=safe_float(df.at[left,key],math.nan),safe_float(df.at[right,key],math.nan)
+                if math.isfinite(a) and math.isfinite(b):df.loc[inside,key]=a+(b-a)*ratio
+            if mark_review:df.loc[inside,columns]=['edited',command.created_at,'interpolate',command.note]
+            changed=changed.union(inside)
+        return changed
 
     def _apply_merge(self, df: pd.DataFrame, command: EditCommand) -> pd.DataFrame:
         """Merge IDs with identical collision handling in live and replay paths."""
@@ -2439,6 +2495,7 @@ class IndexedAnnotationSession(AnnotationSession):
             self.working_df.loc[idx, column] = float(value)
             changed = True
         if changed:
+            idx=self._refresh_linear_neighbors(self.working_df,idx,command,mark_review=False)
             self.dirty = True
             self._record_dirty_index(idx)
         return True
@@ -2447,6 +2504,7 @@ class IndexedAnnotationSession(AnnotationSession):
         self,
         index: pd.Index,
         box: dict[str, Any],
+        command: EditCommand | None = None,
     ) -> bool:
         """Apply a staged position update to an index resolved by the caller.
 
@@ -2467,6 +2525,7 @@ class IndexedAnnotationSession(AnnotationSession):
             self.working_df.loc[idx, column] = float(value)
             changed = True
         if changed:
+            idx=self._refresh_linear_neighbors(self.working_df,idx,command or EditCommand('update_box',{}),mark_review=False)
             self.dirty = True
             self._record_dirty_index(idx)
         return True
@@ -2485,24 +2544,12 @@ class IndexedAnnotationSession(AnnotationSession):
             idx = self.affected_index(command)
             if idx.empty:
                 continue
-            changed_idx = changed_idx.union(idx)
             affected_frames.update(self._frames_from_index(idx))
+            idx=self._refresh_linear_neighbors(self.working_df,idx,command)
+            changed_idx = changed_idx.union(idx)
             affected_tracks.update(self._tracks_from_index(idx))
         if changed_idx.empty:
             return
-        materialized = [
-            command
-            for command in commands
-            if command.op == "update_box"
-        ]
-        if materialized:
-            last_command = materialized[-1]
-            self._mark_index(
-                changed_idx,
-                last_command.created_at,
-                "update_box",
-                last_command.note,
-            )
         self._recompute_partial(
             affected_frames=affected_frames,
             affected_tracks=affected_tracks,
@@ -2756,6 +2803,7 @@ class IndexedAnnotationSession(AnnotationSession):
                         if math.isfinite(value):
                             self.working_df.loc[idx, col] = float(value)
                 self._mark_index(idx, command.created_at, "update_box", command.note)
+                changed_idx=self._refresh_linear_neighbors(self.working_df,idx,command)
                 self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=changed_idx)
             return True
         if op == "merge":

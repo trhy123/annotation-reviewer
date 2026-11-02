@@ -1,0 +1,50 @@
+"""CSV targets for optional review navigation; no GUI or inference dependencies."""
+from pathlib import Path
+import csv
+import math
+import re
+
+STATUS_TEXT={'normal':'正常','corrected':'已修正','pending':'待核验','deferred':'保留未改'}
+PHASE_TEXT={'baseline':'对照','stimulus':'实验'}
+
+
+def integer(value, name, minimum=0):
+    number=float(value)
+    if not math.isfinite(number) or not number.is_integer() or number<minimum:
+        raise ValueError(f'{name} must be an integer >= {minimum}: {value}')
+    return int(number)
+
+
+def target_ids(row):
+    values=[]
+    for field in ('track_id','other_track_id','target_ids'):
+        for value in re.split(r'[,;\s]+',str(row.get(field) or '').strip()):
+            if not value:continue
+            number=integer(value,field)
+            if number not in values:values.append(number)
+    return values
+
+
+def normalize_target(target, base):
+    row=dict(target)
+    source=row.get('detection_file') or row.get('annotation_file')
+    if not source:raise ValueError('Review target requires detection_file.')
+    for field,value in (('detection_file',source),('origin_video_file',row.get('origin_video_file'))):
+        if value:
+            path=Path(str(value)).expanduser()
+            row[field]=str((path if path.is_absolute() else base/path).resolve())
+    row['start_frame']=str(integer(row.get('start_frame') or row.get('frame') or 1,'start_frame',1))
+    row['end_frame']=str(integer(row.get('end_frame') or row['start_frame'],'end_frame',1))
+    if int(row['end_frame'])<int(row['start_frame']):raise ValueError('end_frame precedes start_frame.')
+    row['status']=row.get('status') or 'pending'
+    target_ids(row)
+    return row
+
+
+def read_queue(path):
+    path=Path(path).resolve()
+    with path.open(encoding='utf-8-sig',newline='') as stream:
+        reader=csv.DictReader(stream)
+        if not {'detection_file','annotation_file'}.intersection(reader.fieldnames or []):
+            raise ValueError('Review queue requires a detection_file or annotation_file column.')
+        return [normalize_target(row,path.parent) for row in reader if any(row.values())]

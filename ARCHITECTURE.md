@@ -36,6 +36,7 @@
 | 修改目标 | 首先阅读 | 关联代码 |
 | --- | --- | --- |
 | 窗口装配/共享状态 | `ui/window.py` | `app/launch.py`, `ui/widgets.py` |
+| 核验队列/外部跳转 | `app/review_launch.py` | `core/review_queue.py`, `ui/review_queue.py`；源码与打包版共用启动参数、数据校验和正常加载流程 |
 | 播放区域/手势 | `ui/video_area.py`, `ui/video_canvas.py` | `ui/input.py`, `ui/selection.py` |
 | 底部播放控制 | `ui/transport.py` | `ui/playback.py` |
 | 帧号、seek、进度条与条带 | `ui/timeline.py`, `ui/timeline_widgets.py` | `media/video_timeline.py`, `media/video_pts_index.py` |

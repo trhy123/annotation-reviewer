@@ -7,6 +7,7 @@ from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signa
 class YoloROIClient(QObject):
     completed = Signal(object)
     status = Signal(str)
+    busyChanged = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -53,16 +54,19 @@ class YoloROIClient(QObject):
         proc.errorOccurred.connect(self.process_error)
         self.timeout.start(120000)
         self.status.emit("YOLO loading in DetectionWorker; manual clicks remain available.")
+        self.busyChanged.emit(True)
         proc.start()
 
     def submit(self, request):
         self.serial += 1
         self.pending = dict(request, request_id=self.serial)
+        self.busyChanged.emit(True)
         self.send_latest()
 
     def cancel_pending(self):
         self.serial += 1
         self.pending = None
+        self.busyChanged.emit(self.process is not None and not self.ready and not self.stopping)
 
     def send_latest(self):
         if not self.ready or self.stopping or self.inflight is not None or self.pending is None:
@@ -72,6 +76,7 @@ class YoloROIClient(QObject):
         if self.classes is not None and request["class_name"].strip().casefold() not in self.classes:
             self.inflight = None
             self.completed.emit(dict(request, box=None, error="Selected class is not present in the Detection model"))
+            self.busyChanged.emit(False)
             return
         payload = {key: request[key] for key in ("action", "path", "frame", "box", "class_name", "request_id")}
         if 'picture_seconds' in request:
@@ -100,6 +105,7 @@ class YoloROIClient(QObject):
                 self.classes = {str(name).casefold() for name in payload["classes"]} if "classes" in payload else None
                 self.status.emit(f"YOLO ready ({payload.get('device', 'worker device')}). Click targets to refine boxes asynchronously.")
                 self.send_latest()
+                self.busyChanged.emit(self.inflight is not None or self.pending is not None)
             elif event == "roi_result" and self.inflight is not None:
                 if payload.get("request_id") != self.inflight["request_id"]:
                     continue
@@ -108,6 +114,7 @@ class YoloROIClient(QObject):
                 if request["request_id"] == self.serial:
                     self.completed.emit(dict(request, box=payload.get("box"), error=payload.get("error")))
                 self.send_latest()
+                self.busyChanged.emit(self.inflight is not None or self.pending is not None)
             elif event == "error":
                 self.fail(str(payload.get("error", "DetectionWorker failed")))
                 return
@@ -135,6 +142,7 @@ class YoloROIClient(QObject):
         if callback is not None:
             self.callbacks.append(callback)
         self.stopping = True
+        self.busyChanged.emit(False)
         if self.process is None or self.process.state() == QProcess.ProcessState.NotRunning:
             self.exited()
         else:
@@ -149,6 +157,7 @@ class YoloROIClient(QObject):
         self.ready = False
         self.pending = self.inflight = None
         self.stopping = False
+        self.busyChanged.emit(False)
         if proc is not None:
             proc.deleteLater()
             if not expected:

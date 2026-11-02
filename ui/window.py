@@ -625,6 +625,9 @@ class MainWindow(
 
     def _build_ui(self) -> None:
         self._build_video_area()
+        # The requested right-panel width may leave only a narrow video area.
+        self.canvas.setMinimumWidth(0)
+        self.video_container.setMinimumWidth(0)
 
         right = self._build_right_panel()
         right.setMinimumWidth(80)
@@ -633,14 +636,18 @@ class MainWindow(
         splitter.addWidget(self.video_container)
         splitter.addWidget(right)
         self.main_splitter = splitter
+        splitter.installEventFilter(self)
+        splitter.splitterMoved.connect(self.remember_right_panel_width)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 0)
         splitter.setCollapsible(1, False)
         splitter.setHandleWidth(2)
         right_width = max(80, safe_int(self.settings.value("ui/right_panel_width", "550"), 550) or 550)
-        splitter.setSizes([max(600, self.width() - right_width), right_width])
+        splitter.setSizes([max(0, self.width() - right_width - splitter.handleWidth()), right_width])
+        QTimer.singleShot(0, self.apply_right_panel_width)
 
         central = QWidget()
+        central.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -669,20 +676,27 @@ class MainWindow(
         if self.loading_label.isVisible():
             self.loading_label.raise_()
 
-    def begin_loading(self, text: str = "Loading...") -> None:
+    def begin_loading(self, text: str = "Loading...", *, prominent=False) -> None:
         self._loading_depth += 1
-        if hasattr(self, "loading_label"):
-            self.loading_label.setText(text)
-            self.update_loading_label_geometry()
-            self.loading_label.show()
-            self.loading_label.raise_()
-            QApplication.processEvents()
+        if not hasattr(self,'_loading_messages'):self._loading_messages=[]
+        self._loading_messages.append((text,prominent))
+        self.refresh_loading_progress()
+        QApplication.processEvents()
 
     def end_loading(self) -> None:
         self._loading_depth = max(0, int(self._loading_depth) - 1)
-        if self._loading_depth == 0 and hasattr(self, "loading_label"):
-            self.loading_label.hide()
-            QApplication.processEvents()
+        if getattr(self,'_loading_messages',[]):self._loading_messages.pop()
+        self.refresh_loading_progress()
+        QApplication.processEvents()
+
+    def refresh_loading_progress(self):
+        messages=getattr(self,'_loading_messages',[])
+        self.set_background_progress('loading',messages[-1][0] if messages else None)
+        prominent=[text for text,show in messages if show]
+        if hasattr(self,'loading_label'):
+            self.loading_label.setVisible(bool(prominent))
+            if prominent:
+                self.loading_label.setText(prominent[-1]);self.update_loading_label_geometry();self.loading_label.raise_()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)

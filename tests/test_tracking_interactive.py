@@ -179,6 +179,36 @@ class TrackingInteractiveTests(unittest.TestCase):
             box=dict(x=92., y=70., w=32., h=24.), match=Match(92, 70, .95, .2, .75),
             stop=False, image=scene(pattern()))
 
+    def test_fixed_box_changes_live_without_changing_recognition_template_or_following_scale(self):
+        self.panel.manual_width.setValue(20);self.panel.manual_height.setValue(10)
+        self.ctrl.running=True
+        with patch.object(self.ctrl,'tick'),patch.object(self.ctrl,'submit_assist'),patch.object(self.window,'schedule_recovery_snapshot'):
+            result=self.result();result['match']=replace(result['match'],rotation=90.,scale=2.,width=64,height=48)
+            self.ctrl.accept(result,paced=True)
+        row=self.ctrl.buffer.rows[2]
+        self.assertAlmostEqual(row['w'],10);self.assertAlmostEqual(row['h'],20)
+        self.assertEqual((self.panel.manual_width.value(),self.panel.manual_height.value()),(20,10))
+        self.panel.manual_width.setValue(30)
+        self.assertAlmostEqual(row['w'],10);self.assertAlmostEqual(row['h'],30)
+        self.assertEqual((self.ctrl.engine.original.shape[1],self.ctrl.engine.original.shape[0]),(32,24))
+
+    def test_progress_covers_template_refinement_cancel_and_independent_loading_jobs(self):
+        w=self.window
+        with patch.object(self.ctrl.worker,'submit'):
+            self.ctrl.request('keyframe',1,box=self.ctrl.template_box)
+            self.assertFalse(w.processing_bar.isHidden());self.assertTrue(w.loading_label.isHidden())
+            w.begin_loading('Important load',prominent=True)
+            self.ctrl.pause()
+            self.assertFalse(w.processing_bar.isHidden());self.assertFalse(w.loading_label.isHidden())
+            w.end_loading();self.assertTrue(w.processing_bar.isHidden());self.assertTrue(w.loading_label.isHidden())
+        with patch.object(self.ctrl.refiner,'submit'):
+            self.panel.assist.setCurrentText('Edge')
+            row=self.ctrl.buffer.put(1,dict(x=40.,y=50.,w=9.,h=9.),'manual_point')
+            self.ctrl.submit_assist(1,row)
+            self.assertFalse(w.processing_bar.isHidden())
+            self.ctrl.accept_refine(dict(generation=self.ctrl.generation,assist='Edge',error='test'))
+            self.assertTrue(w.processing_bar.isHidden())
+
     def test_collision_pauses_before_request_and_resume_asks(self):
         self.ctrl.buffer.put(2, dict(x=40., y=50., w=9., h=9.), 'manual_point')
         with patch.object(self.ctrl.worker, 'submit') as submit:

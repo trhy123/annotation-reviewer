@@ -291,16 +291,8 @@ class PostprocessLabController(QObject):
         return self.a if self.view == 'A' else self.b
 
     def loading_notice(self, text=''):
-        if getattr(self.main, '_loading_depth', 0) or not hasattr(self.main, 'loading_label'):
-            return
-        label = self.main.loading_label
-        if text:
-            label.setText(text)
-            self.main.update_loading_label_geometry()
-            label.show()
-            label.raise_()
-        elif label.text().startswith('Updating preview'):
-            label.hide()
+        progress=getattr(self.main,'set_background_progress',None)
+        if progress is not None:progress('detection-preview',text or None)
 
     def set_option(self, name, value, persist=True):
         tracking = getattr(self.main, 'tracking_controller', None)

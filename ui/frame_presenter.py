@@ -52,6 +52,9 @@ class Frame_PresenterMixin:
                 and frame_id not in self.frame_cache
                 and (frame_id != self.last_cap_frame+1 or not self.playback_is_running())
                 and not sequential_skip):
+            # A queued repaint of the old picture must not replace a newer
+            # navigation request while its decoder result is still pending.
+            if not update_panels and self.exact_paused_pending_frame not in (None,frame_id):return
             self.request_exact_paused_frame(frame_id,update_panels=update_panels,step_seek=False,
                 source='ordinal-navigation',sync_native=False,
                 return_state=PlaybackState.PLAYING if self.playback_is_running() else PlaybackState.PAUSED)

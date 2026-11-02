@@ -10,6 +10,53 @@ from core.reviewer_core import EditCommand, V5AnnotationSession
 
 
 class AnnotationDirtyTests(unittest.TestCase):
+    def linear_track(self):
+        rows=pd.DataFrame([dict(frame=f,track_id=1,x=float(f),y=20.,w=6.,h=6.,detected=1,
+            confidence=95,**{'class':'bee'},_review_uid=f'linear:{f}') for f in (1,9)])
+        with ResultStore(self.path) as store:store.save(rows)
+        self.session=V5AnnotationSession();self.session.load_csv(self.path)
+        self.session.add_command(EditCommand('interpolate',dict(track_id=1,anchors=[
+            dict(frame=1,x=1.,y=20.,w=6.,h=6.),dict(frame=9,x=9.,y=20.,w=6.,h=6.)])))
+
+    def test_edit_splits_linear_span_and_survives_undo_redo_and_sparse_save(self):
+        self.linear_track();self.edit(frame=5,x=25.)
+        def geometry():return self.session.track_rows(1).sort_values('frame')['x'].tolist()
+        expected=[1.,7.,13.,19.,25.,21.,17.,13.,9.]
+        self.assertEqual(geometry(),expected)
+        self.session.undo();self.assertEqual(geometry(),[float(f) for f in range(1,10)])
+        self.session.redo();self.assertEqual(geometry(),expected)
+        self.session.save_edited_as(self.path)
+        self.session=V5AnnotationSession();self.session.load_csv(self.path)
+        self.edit(frame=3,x=21.);self.edit(frame=7,x=31.)
+        self.assertEqual(geometry(),[1.,11.,21.,23.,25.,28.,31.,20.,9.])
+        snapshot,_=self.session.prepare_save(self.path)
+        self.assertEqual(snapshot.save_mode,'delta')
+        self.assertEqual(set(snapshot.working_df.frame),{2,3,4,6,7,8})
+        self.session.save_edited_as(self.path)
+        saved,_=load_annotations(self.path)
+        self.assertEqual(saved.sort_values('frame').x.tolist(),geometry())
+
+    def test_staged_linear_edit_captures_neighbors_and_matches_replay(self):
+        self.linear_track()
+        command=EditCommand('update_box',dict(track_id=1,ranges=[(5,5)],box={'x':25.}))
+        idx=self.session.affected_index(command)
+        self.assertEqual(set(self.session.working_df.loc[self.session.linear_edit_index(idx),'frame']),set(range(2,9)))
+        self.session.stage_position_index(idx,command.params['box'],command=command)
+        self.session.finalize_staged_position_commands([command])
+        self.session.commit_materialized_command(EditCommand('change_position',dict(commands=[
+            dict(op=command.op,params=command.params,created_at=command.created_at)])))
+        live=self.session.track_rows(1).sort_values('frame')[['x','y','w','h','review_edit_op']].reset_index(drop=True)
+        self.session.rebuild()
+        pd.testing.assert_frame_equal(live,self.session.track_rows(1).sort_values('frame')[live.columns].reset_index(drop=True))
+
+    def test_manual_tracking_correction_updates_linear_neighbors_without_touching_raw_ids(self):
+        from tracking.tracking_models import TrackingBuffer
+        self.linear_track();self.session.set_video_info('test.mp4',fps=25,total_frames=9,width=100,height=100)
+        buffer=TrackingBuffer(self.session,1,'bee','Manual')
+        buffer.put(5,dict(x=25.,y=20.,w=6.,h=6.),'manual_point')
+        self.session.add_command(buffer.command())
+        self.assertEqual(self.session.track_rows(1).sort_values('frame').x.tolist(),[1.,7.,13.,19.,25.,21.,17.,13.,9.])
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
