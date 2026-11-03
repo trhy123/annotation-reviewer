@@ -40,6 +40,20 @@ class PresetHelpTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
+    def test_gui_bundles_its_platform_settings_template(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for target in ('windows','linux','macos'):
+                build=Path(folder)/target
+                def create_bundle(args,**kwargs):
+                    dist=Path(args[args.index('--distpath')+1])
+                    (dist/(builder.APP_NAME+('.app' if target=='macos' else ''))).mkdir()
+                with self.subTest(target=target),patch.object(builder,'host_os',return_value=target), \
+                        patch.object(builder,'run',side_effect=create_bundle) as run:
+                    builder.pyinstaller_gui(Path(sys.executable),build)
+                    command=run.call_args.args[0]
+                    self.assertIn(f'{ROOT / ("settings."+target+".ini")}{os.pathsep}.',command)
+                    self.assertTrue((ROOT/f'settings.{target}.ini').is_file())
+
     def test_suite_validation_checks_real_imports_worker_json_and_clean_linux_env(self):
         with tempfile.TemporaryDirectory() as folder:
             suite = Path(folder).resolve()

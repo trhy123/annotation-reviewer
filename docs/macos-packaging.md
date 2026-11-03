@@ -13,6 +13,8 @@
 
 同级配置优先于已有的用户目录配置。显式配置的缓存路径优先；未指定时，系统模式使用 `~/Library/Caches/AnnotationReviewer/`。启动错误日志在绿色版目录内；系统模式使用 `~/Library/Logs/AnnotationReviewer/`。程序只按需建立模型或结果的目标目录，不附带模型权重和研究数据。
 
+找不到或无法读取有效配置时，GUI 在创建主窗口之前提示查找 INI，显示目标路径，并将用户选定的配置复制到该处；也可明确选择当前平台默认模板或取消启动。GUI 和嵌套 DetectionWorker 的类别读取共用上述目录，并从 `Contents/Resources/settings.macos.ini` 回退，不再在 `Contents/MacOS` 或 Windows 模板中寻找类别定义。调用文件与核验参数见[基础操作](01_基础操作说明.md#135-核验列表与跳转接口)。
+
 外部可编辑预设与 Bundle 内只读 Schema 分开。GUI 和嵌套 Worker 使用同一模式，不受启动工作目录影响。路径测试覆盖整目录搬迁、单独移动 `.app`、同级配置优先，以及 Windows/Linux 绿色版和 Nuitka standalone 路径；macOS Bundle 路径逻辑不用于其他平台。
 
 未来安装版可把 `.app` 安装到 `/Applications` 并使用用户目录；当前绿色版未引入安装器或新的安装策略。

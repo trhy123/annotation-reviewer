@@ -10,7 +10,8 @@ from app.paths import (application_data_root, bundled_binary_root, bundled_candi
                        bundled_resources_root, cache_data_root, is_packaged, macos_bundle)
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QComboBox
+from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QComboBox, QFileDialog, QMessageBox
+from PySide6.QtCore import QTimer
 from app.constants import application_title
 from ui.window import MainWindow
 
@@ -63,6 +64,51 @@ class HelpResourceTests(unittest.TestCase):
 
 
 class ApplicationPathsTest(unittest.TestCase):
+    def test_missing_settings_locates_copies_defaults_or_cancels_before_gui_load(self):
+        from app import config
+        from core.class_catalog import load_class_catalog
+        app=QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);template=root/'template.ini';selected=root/'selected.ini'
+            template.write_text('[classes]\n0=bee\n1=hornet\n',encoding='utf-8')
+            custom='[classes]\n7=ant\n9=wasp\n[id_groups]\n1=ant\n2=wasp\n[decoder]\nthreads=3\n'
+            selected.write_text(custom,encoding='utf-8')
+            for choice in ('Locate settings.ini…','Use defaults','Cancel'):
+                target=root/choice.replace('…','')/'settings.ini';errors=[]
+                def click():
+                    box=app.activeModalWidget()
+                    try:
+                        self.assertIn(str(target),box.informativeText())
+                        next(button for button in box.buttons() if button.text().replace('&','')==choice).click()
+                    except BaseException as exc:errors.append(exc);box.reject()
+                QTimer.singleShot(0,click)
+                with self.subTest(choice=choice),patch.object(config,'SETTINGS_INI_PATH',target), \
+                        patch.object(config,'PROJECT_DIR',root),patch.object(config,'platform_settings_template_path',return_value=template), \
+                        patch.object(QFileDialog,'getOpenFileName',return_value=(str(selected),'INI files (*.ini)')):
+                    result=config.ensure_startup_settings()
+                if errors:raise errors[0]
+                self.assertEqual(result,choice!='Cancel')
+                self.assertEqual(target.exists(),choice!='Cancel')
+                if choice=='Locate settings.ini…':
+                    self.assertEqual(target.read_text(encoding='utf-8'),custom)
+                    self.assertEqual(load_class_catalog(target)[0],{7:'ant',9:'wasp'})
+                elif choice=='Use defaults':self.assertEqual(load_class_catalog(target)[0],{0:'bee',1:'hornet'})
+                self.assertEqual(selected.read_text(encoding='utf-8'),custom)
+
+    def test_existing_settings_are_used_without_a_location_prompt(self):
+        from app import config
+        with tempfile.TemporaryDirectory() as folder:
+            ini=Path(folder)/'settings.ini';ini.write_text('[classes]\n3=ant\n',encoding='utf-8')
+            with patch.object(config,'SETTINGS_INI_PATH',ini),patch.object(QMessageBox,'exec',side_effect=AssertionError('Unexpected dialog')):
+                self.assertTrue(config.ensure_startup_settings())
+
+    def test_cancelled_settings_prompt_prevents_constructing_main_window(self):
+        from app import launch
+        with patch.object(sys,'argv',['Reviewer']),patch('app.config.ensure_startup_settings',return_value=False), \
+                patch.object(launch,'QApplication'),patch('ui.window.MainWindow') as window:
+            self.assertEqual(launch.main(),0)
+        window.assert_not_called()
+
     def test_explicit_worker_overrides_the_development_worker(self):
         from PySide6.QtCore import QSettings
         from ui.operations import detection
@@ -108,6 +154,22 @@ class ApplicationPathsTest(unittest.TestCase):
                         self.assertEqual(bundled_candidate('runtime/bin/ffmpeg'+suffix), suite/'runtime/bin'/('ffmpeg'+suffix))
                         self.assertEqual(bundled_candidate(custom), custom)
                         self.assertEqual(detection_config._schema_path(), suite/'presets_detection/postprocess_schema.json')
+
+    def test_packaged_settings_template_remains_available_without_editable_ini(self):
+        from app.paths import settings_template_path
+        from core.class_catalog import class_settings_path, load_class_catalog
+        with tempfile.TemporaryDirectory() as folder:
+            suite=Path(folder).resolve();internal=suite/'_internal';internal.mkdir()
+            for platform,name,suffix in (('win32','windows','.exe'),('linux','linux','')):
+                template=internal/f'settings.{name}.ini'
+                template.write_text('[classes]\n3=ant\n',encoding='utf-8')
+                for relative in ('Reviewer'+suffix,'DetectionWorker/DetectionWorker'+suffix):
+                    with self.subTest(platform=platform,executable=relative), \
+                            patch.object(sys,'platform',platform),patch.object(sys,'frozen',True,create=True), \
+                            patch.object(sys,'executable',str(suite/relative)):
+                        self.assertEqual(class_settings_path(),suite/'settings.ini')
+                        self.assertEqual(settings_template_path(),template)
+                        self.assertEqual(load_class_catalog()[0],{3:'ant'})
 
     def test_relative_recovery_and_explicit_pts_cache_ignore_cwd(self):
         from core import session_recovery

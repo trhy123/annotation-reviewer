@@ -8,28 +8,41 @@ from PySide6.QtWidgets import (QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, Q
     QMessageBox, QSizePolicy, QTableWidget, QTableWidgetItem, QAbstractItemView, QScrollArea, QSplitter)
 from core.review_queue import read_queue, target_ids, STATUS_TEXT, PHASE_TEXT
 
-DEFAULT_QUEUE_WIDTH = 320
+DEFAULT_QUEUE_WIDTH = 250
 
 
-def navigate_target(window, row):
-    """Load through Reviewer, then select the target IDs and its exact review range."""
-    path=Path(row['detection_file'])
-    if not path.is_file():raise FileNotFoundError(path)
-    video=row.get('origin_video_file','')
-    if video and not Path(video).is_file():raise FileNotFoundError(video)
+def open_documents(window, annotation=None, video=None, *, refresh=True):
+    """Explicit file pairs bypass Boutlist lookup and preserve normal load/save prompts."""
+    if annotation is None and video is None:raise ValueError('Specify an annotation or video file.')
+    path=Path(annotation).expanduser().resolve() if annotation is not None else None
+    video=Path(video).expanduser().resolve() if video else None
+    for file in (path,video):
+        if file is not None and not file.is_file():raise FileNotFoundError(file)
     if window.playback_is_running():window.toggle_play()
+    if path is None:
+        if not window.confirm_save_if_dirty('opening another video'):return False
+        window.load_video(video,refresh=refresh,replace_bout=True)
+        if window.session.video_path is None or Path(window.session.video_path).resolve()!=video:
+            raise RuntimeError('Video loading did not complete; location was not changed.')
+        return True
     current=window.session.csv_path
-    if current is None or Path(current).resolve()!=path:
-        if not window.confirm_save_if_dirty('opening the next review item'):return False
+    if path is not None and (current is None or Path(current).resolve()!=path):
+        if not window.confirm_save_if_dirty('opening another annotation file'):return False
         window.load_csv(path,metadata_override={},preserve_manual=False,auto_open_video=False)
         if window.session.csv_path is None or Path(window.session.csv_path).resolve()!=path:
             raise RuntimeError('Annotation loading did not complete; location was not changed.')
         if not video:window.auto_open_annotation_video(path,{})
     elif not window.finish_tracking():return False
-    if video and (window.session.video_path is None or Path(window.session.video_path).resolve()!=Path(video)):
-        window.load_video(Path(video),refresh=False,auto_open_csv=False)
-        if window.session.video_path is None or Path(window.session.video_path).resolve()!=Path(video):
+    if video and (window.session.video_path is None or Path(window.session.video_path).resolve()!=video):
+        window.load_video(video,refresh=refresh,auto_open_csv=path is None)
+        if window.session.video_path is None or Path(window.session.video_path).resolve()!=video:
             raise RuntimeError('Video loading did not complete; location was not changed.')
+    return True
+
+
+def navigate_target(window, row):
+    """Load through Reviewer, then select the target IDs and its exact review range."""
+    if not open_documents(window,row['detection_file'],row.get('origin_video_file'),refresh=False):return False
     limit=max(1,window.session.total_frames,window.session.max_frame)
     frame=max(1,min(int(row['start_frame']),limit))
     end=max(frame,min(int(row['end_frame']),limit))
@@ -55,10 +68,11 @@ def navigate_target(window, row):
 
 
 class ReviewQueue(QDockWidget):
-    def __init__(self,window,path,index=0):
+    def __init__(self,window,path,index=0,*,target=None):
         super().__init__('Review queue',window)
-        self.setObjectName('externalReviewQueue');self.host=window;self.path=Path(path).resolve()
-        self.rows=read_queue(self.path);self.index=max(0,min(index,len(self.rows)-1));self.busy=False
+        self.setObjectName('externalReviewQueue');self.host=window;self.path=Path(path).resolve() if path is not None else None
+        self.rows=read_queue(self.path) if self.path is not None else [target]
+        self.index=max(0,min(index,len(self.rows)-1));self.busy=False
         self.setMinimumWidth(180)
         widget=QWidget();layout=QVBoxLayout(widget);layout.setContentsMargins(6,6,6,6);layout.setSpacing(4)
         self.table=QTableWidget(len(self.rows),9)
@@ -122,17 +136,18 @@ class ReviewQueue(QDockWidget):
         if status=='corrected' and self.host.session.dirty:
             self.label.setText('Save annotations in Reviewer before marking this item Fixed.');return
         rows=[dict(row) for row in self.rows];rows[self.index]['status']=status
-        fields=list(dict.fromkeys(key for row in rows for key in row));temp=None
-        try:
-            with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8-sig',newline='',dir=self.path.parent,
-                    prefix=self.path.name+'.',suffix='.tmp',delete=False) as stream:
-                temp=Path(stream.name)
-                writer=csv.DictWriter(stream,fieldnames=fields);writer.writeheader();writer.writerows(rows)
-            os.replace(temp,self.path)
-        except OSError as exc:
-            QMessageBox.warning(self.host,'Cannot save review status',str(exc));return
-        finally:
-            if temp is not None:temp.unlink(missing_ok=True)
+        if self.path is not None:
+            fields=list(dict.fromkeys(key for row in rows for key in row));temp=None
+            try:
+                with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8-sig',newline='',dir=self.path.parent,
+                        prefix=self.path.name+'.',suffix='.tmp',delete=False) as stream:
+                    temp=Path(stream.name)
+                    writer=csv.DictWriter(stream,fieldnames=fields);writer.writeheader();writer.writerows(rows)
+                os.replace(temp,self.path)
+            except OSError as exc:
+                QMessageBox.warning(self.host,'Cannot save review status',str(exc));return
+            finally:
+                if temp is not None:temp.unlink(missing_ok=True)
         self.rows=rows
         self.table.item(self.index,4).setText(STATUS_TEXT.get(status,status))
         self.table.item(self.index,4).setToolTip(STATUS_TEXT.get(status,status))
@@ -150,19 +165,21 @@ class ReviewQueue(QDockWidget):
             self.index=index
             self.label.setText(f"{index+1}/{len(self.rows)}  {row.get('trial_id') or row.get('bout_id','')}  {PHASE_TEXT.get(row.get('phase'),row.get('phase',''))}\n"
                 f"Frames {row['start_frame']}–{row['end_frame']}\nIDs: {', '.join(map(str,ids)) or 'none'}\n"
-                f"{row.get('kind','')}\n{row.get('reason','')}\nStatus: {STATUS_TEXT.get(row.get('status'),row.get('status','pending'))}")
+                f"{row.get('kind','')}\n{row.get('reason','')}\nStatus: {STATUS_TEXT.get(row.get('status'),row.get('status','pending'))}"
+                + ('\nSession only; no queue CSV.' if self.path is None else ''))
         except Exception as exc:
             QMessageBox.warning(window,'Review navigation failed',str(exc))
         finally:self.busy=False;self.select_current_row()
 
 
-def open_review_queue(window,path,index=0):
+def open_review_queue(window,path,index=0,*,target=None):
     """Public API: attach a queue to an existing MainWindow and navigate to index."""
     # Read first so an invalid replacement does not close a working queue.
-    read_queue(path)
+    if path is not None:read_queue(path)
+    elif target is None:raise ValueError('Specify a review queue or a review target.')
     previous=getattr(window,'external_review_queue',None)
     if previous is not None:
         previous.initial_jump.stop()
         window.removeDockWidget(previous);previous.deleteLater()
-    window.external_review_queue=ReviewQueue(window,path,index)
+    window.external_review_queue=ReviewQueue(window,path,index,target=target)
     return window.external_review_queue

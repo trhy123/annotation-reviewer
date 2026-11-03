@@ -175,6 +175,7 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
         "--additional-hooks-dir", PACKAGING_ROOT / "hooks",
         "--runtime-hook", PACKAGING_ROOT / "hooks" / "runtime-gui.py",
         "--add-data", f"{APP_ICON}{os.pathsep}packaging",
+        "--add-data", f"{ROOT / ('settings.'+host_os()+'.ini')}{os.pathsep}.",
         "--collect-submodules", "detection",
         "--hidden-import", "PySide6.QtOpenGL", "--hidden-import", "PySide6.QtOpenGLWidgets",
         "--exclude-module", "torch", "--exclude-module", "torchvision",

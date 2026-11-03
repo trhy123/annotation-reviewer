@@ -79,6 +79,8 @@ def main() -> int:
             return 0
         set_windows_app_user_model_id()
         app = QApplication(sys.argv)
+        from app.config import ensure_startup_settings
+        if not ensure_startup_settings():return 0
         app_icon = QIcon()
         icon_path = application_icon_path()
         if icon_path is not None:
@@ -90,7 +92,7 @@ def main() -> int:
             window.setWindowIcon(app_icon)
         window.show()
         from app.review_launch import install
-        install(window, sys.argv[1:])
+        install(window, app.arguments()[1:])
         return app.exec()
     except BaseException as exc:
         log_path = write_startup_error_log(exc)

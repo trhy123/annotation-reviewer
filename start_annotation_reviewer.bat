@@ -1,5 +1,6 @@
 @echo off
 setlocal
+set "ANNOTATION_REVIEWER_LAUNCH_CWD=%CD%"
 cd /d "%~dp0"
 set "PYTHONPYCACHEPREFIX=..\.pycache"
 set QT_LOGGING_RULES=qt.gui.imageio.warning=false;*.debug=false

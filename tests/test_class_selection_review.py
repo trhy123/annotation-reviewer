@@ -2,6 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+import sys
 from unittest.mock import patch
 
 import numpy as np
@@ -21,6 +22,29 @@ CUSTOM = '[classes]\n2=ant\n5=wasp\n8=fly\n\n[id_groups]\n1=ant\n2=wasp, fly\n'
 
 
 class ClassConfigurationTests(unittest.TestCase):
+    def test_macos_bundle_gui_and_worker_share_external_settings_and_bundled_class_template(self):
+        from core.class_catalog import class_settings_path
+        with tempfile.TemporaryDirectory() as folder:
+            suite=Path(folder).resolve();bundle=suite/'Reviewer.APP'
+            resources=bundle/'Contents/Resources';resources.mkdir(parents=True)
+            (bundle/'Contents/Info.plist').write_text('test',encoding='utf-8')
+            (resources/'settings.macos.ini').write_text('[classes]\n6=ant\n',encoding='utf-8')
+            worker=bundle/'Contents/Helpers/DetectionWorker.app/Contents/MacOS/DetectionWorker'
+            worker.parent.mkdir(parents=True);(worker.parent.parent/'Info.plist').write_text('test',encoding='utf-8')
+            home=suite/'home';user_ini=home/'Library/Application Support/AnnotationReviewer/settings.ini'
+            user_ini.parent.mkdir(parents=True);user_ini.write_text('[classes]\n8=wasp\n',encoding='utf-8')
+            for executable in (bundle/'Contents/MacOS/Reviewer',worker):
+                with self.subTest(executable=executable),patch.object(sys,'platform','darwin'), \
+                        patch.object(sys,'frozen',True,create=True),patch.object(sys,'executable',str(executable)), \
+                        patch.object(Path,'home',return_value=home):
+                    self.assertEqual(class_settings_path(),user_ini)
+                    self.assertEqual(load_class_catalog()[0],{8:'wasp'})
+                    sibling=suite/'settings.ini';sibling.write_text(CUSTOM,encoding='utf-8')
+                    self.assertEqual(class_settings_path(),sibling)
+                    self.assertEqual(load_class_catalog()[0],{2:'ant',5:'wasp',8:'fly'})
+                    sibling.unlink()
+                    self.assertEqual(load_class_catalog(suite/'missing.ini')[0],{6:'ant'})
+
     def test_numeric_mapping_group_order_and_multiple_classes(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'settings.ini'

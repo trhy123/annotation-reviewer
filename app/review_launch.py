@@ -1,7 +1,14 @@
-"""Optional review navigation, shared by source and packaged startup."""
+"""File opening and optional review navigation for source and packaged startup."""
 from pathlib import Path
 import argparse
+import os
 from app.paths import application_data_root
+
+
+def open_documents(window, annotation=None, video=None):
+    """Open explicit annotation/video files normally, without requiring a Boutlist."""
+    from ui.review_queue import open_documents as open_files
+    return open_files(window,annotation,video)
 
 
 def open_review_queue(window, path, index=0):
@@ -26,12 +33,54 @@ def queue_from_args(argv):
     return args.review_queue or (default if default.is_file() else None),args.review_index
 
 
+def launch_args(argv):
+    parser=argparse.ArgumentParser(add_help=False,exit_on_error=False)
+    parser.add_argument('files',nargs='*',type=Path)
+    parser.add_argument('--annotation',type=Path)
+    parser.add_argument('--video',type=Path)
+    parser.add_argument('--review',action='store_true')
+    parser.add_argument('--review-queue',type=Path)
+    parser.add_argument('--review-index',type=int,default=0)
+    parser.add_argument('--start','--start-frame',dest='start',type=int)
+    parser.add_argument('--end','--end-frame',dest='end',type=int)
+    parser.add_argument('--ids')
+    args,_=parser.parse_known_intermixed_args(argv)
+    from core.reviewer_core import VIDEO_EXTENSIONS
+    if len(args.files)>2:raise ValueError('Specify at most one annotation file and one video file.')
+    for path in args.files:
+        kind='video' if path.suffix.lower() in VIDEO_EXTENSIONS else 'annotation'
+        if getattr(args,kind) is not None:raise ValueError(f'Specify only one {kind} file.')
+        setattr(args,kind,path)
+    targeted=args.review or any(value is not None for value in (args.start,args.end,args.ids))
+    if args.review_queue is not None and (targeted or args.annotation is not None or args.video is not None):
+        raise ValueError('Use either --review-queue or individual files and target options.')
+    if targeted and args.annotation is None:raise ValueError('Review navigation requires an annotation file.')
+    args.review=targeted
+    base=Path(os.environ.get('ANNOTATION_REVIEWER_LAUNCH_CWD') or Path.cwd())
+    for name in ('annotation','video','review_queue'):
+        path=getattr(args,name)
+        if path is not None:
+            path=path.expanduser()
+            setattr(args,name,(path if path.is_absolute() else base/path).resolve())
+    return args
+
+
 def install(window, argv):
-    path,index=queue_from_args(argv)
-    if path is not None:
-        try:
+    try:
+        args=launch_args(argv)
+        if args.review:
+            from core.review_queue import normalize_target
+            from ui.review_queue import open_review_queue as attach
+            target=normalize_target(dict(detection_file=args.annotation,origin_video_file=args.video,
+                start_frame=args.start,end_frame=args.end,target_ids=args.ids),Path.cwd())
+            return attach(window,None,target=target)
+        if args.annotation is not None or args.video is not None:
+            return open_documents(window,args.annotation,args.video)
+        path,index=queue_from_args(argv)
+        if path is not None:
+            if args.review_queue is not None:path=args.review_queue
             return open_review_queue(window,path,index)
-        except (OSError, ValueError) as exc:
-            from PySide6.QtWidgets import QMessageBox
-            QMessageBox.warning(window,'Cannot read review queue',str(exc))
+    except (OSError, ValueError, RuntimeError, argparse.ArgumentError) as exc:
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.warning(window,'Cannot open startup files',str(exc))
     return None

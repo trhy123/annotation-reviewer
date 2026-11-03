@@ -15,7 +15,7 @@ import re
 import shutil
 import sys
 from app.constants import SCALE_CALIBRATION_COLUMN, PERFORMANCE_DEFAULTS
-from app.paths import application_data_root, bundled_binary_root, bundled_candidate, bundled_resources_root, macos_bundle, macos_legacy_suite_root
+from app.paths import application_data_root, bundled_binary_root, bundled_candidate, bundled_resources_root, macos_bundle, macos_legacy_suite_root, settings_template_path
 
 
 def boutlist_text_value(value: Any) -> str:
@@ -420,14 +420,67 @@ def config_path_value(path_text: Any) -> str:
 
 
 def platform_settings_template_path() -> Path:
-    if sys.platform == "win32":
-        name = "settings.windows.ini"
-    elif sys.platform == "darwin":
-        name = "settings.macos.ini"
-    else:
-        name = "settings.linux.ini"
-    candidate = bundled_resources_root() / name
-    return candidate if candidate.is_file() else PROJECT_DIR / name
+    return settings_template_path()
+
+
+def ensure_startup_settings(parent=None) -> bool:
+    """Locate a missing/unreadable INI before constructing the GUI class catalog."""
+    import configparser
+    import tempfile
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from core.class_catalog import load_class_catalog
+
+    def read_problem(path):
+        try:
+            with path.open('rb') as stream:stream.read()
+            settings=QSettings(str(path),QSettings.Format.IniFormat)
+            settings.allKeys()
+            if settings.status()!=QSettings.Status.NoError:return 'The INI file cannot be parsed.'
+        except OSError as exc:return str(exc)
+        return ''
+
+    problem=read_problem(SETTINGS_INI_PATH)
+    if not problem:
+        try:load_class_catalog(SETTINGS_INI_PATH,fallback=platform_settings_template_path())
+        except (OSError,ValueError,configparser.Error) as exc:problem=str(exc)
+    while problem:
+        box=QMessageBox(parent);box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle('Settings file unavailable')
+        box.setText('Locate your settings.ini before opening Reviewer.')
+        box.setInformativeText(f'Expected location:\n{SETTINGS_INI_PATH}\n\n{problem}\n\n'
+            'The selected INI will be copied here. Use defaults creates a new configuration.')
+        locate=box.addButton('Locate settings.ini…',QMessageBox.ButtonRole.ActionRole)
+        defaults=box.addButton('Use defaults',QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Cancel);box.setDefaultButton(locate)
+        defaults.setEnabled(platform_settings_template_path().is_file())
+        box.exec();choice=box.clickedButton()
+        if choice not in (locate,defaults):return False
+        temporary=None
+        try:
+            if choice is locate:
+                selected,_=QFileDialog.getOpenFileName(parent,'Locate settings.ini',str(PROJECT_DIR),
+                    'INI files (*.ini);;All files (*.*)')
+                if not selected:continue
+                source=Path(selected).expanduser().resolve()
+            else:source=platform_settings_template_path()
+            error=read_problem(source)
+            if error:raise ValueError(error)
+            load_class_catalog(source,fallback=platform_settings_template_path())
+            SETTINGS_INI_PATH.parent.mkdir(parents=True,exist_ok=True)
+            if source!=SETTINGS_INI_PATH.resolve():
+                if SETTINGS_INI_PATH.is_file():
+                    with tempfile.NamedTemporaryFile(dir=SETTINGS_INI_PATH.parent,prefix='settings-backup-',suffix='.ini',delete=False) as stream:
+                        stream.write(SETTINGS_INI_PATH.read_bytes())
+                with tempfile.NamedTemporaryFile(dir=SETTINGS_INI_PATH.parent,prefix='.settings-',suffix='.ini',delete=False) as stream:
+                    temporary=Path(stream.name)
+                shutil.copyfile(source,temporary)
+                os.replace(temporary,SETTINGS_INI_PATH)
+        except (OSError,ValueError,configparser.Error) as exc:
+            QMessageBox.warning(parent,'Cannot use settings file',str(exc));continue
+        finally:
+            if temporary is not None:temporary.unlink(missing_ok=True)
+        problem=read_problem(SETTINGS_INI_PATH)
+    return True
 
 
 def _initialize_macos_user_files() -> None:

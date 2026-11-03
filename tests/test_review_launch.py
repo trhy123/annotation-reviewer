@@ -8,7 +8,7 @@ import pandas as pd
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QCoreApplication, QEvent
-from app.review_launch import open_review_queue, open_review_target, queue_from_args
+from app.review_launch import open_review_queue, open_review_target, queue_from_args, launch_args, install
 from core.review_queue import read_queue, target_ids
 from ui.review_queue import ReviewQueue, DEFAULT_QUEUE_WIDTH
 from core.annotation_store import ResultStore
@@ -26,6 +26,21 @@ class ReviewLaunchTests(unittest.TestCase):
             self.assertEqual(Path(rows[0]['detection_file']),(Path(folder)/'data.sqlite').resolve())
             self.assertEqual(target_ids(rows[0]),[4,5])
 
+    def test_direct_files_and_target_flags_work_in_either_order_with_relative_paths(self):
+        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'ANNOTATION_REVIEWER_LAUNCH_CWD':folder}):
+            root=Path(folder).resolve()
+            for argv in (['标注 数据.sqlite','视频 1.mp4'],['视频 1.mp4','标注 数据.sqlite'],
+                         ['--annotation','标注 数据.sqlite','--video','视频 1.mp4']):
+                args=launch_args(argv)
+                self.assertEqual(args.annotation,root/'标注 数据.sqlite');self.assertEqual(args.video,root/'视频 1.mp4')
+                self.assertFalse(args.review)
+            args=launch_args(['视频 1.mp4','--review','--ids','4,5','标注 数据.sqlite','--start','10','--end-frame','20'])
+            self.assertTrue(args.review);self.assertEqual((args.start,args.end,args.ids),(10,20,'4,5'))
+            self.assertEqual(args.annotation,root/'标注 数据.sqlite');self.assertEqual(args.video,root/'视频 1.mp4')
+            self.assertTrue(launch_args(['标注 数据.sqlite','--start-frame','10']).review)
+            with self.assertRaises(ValueError):launch_args(['--review-queue','queue.csv','标注 数据.sqlite'])
+            with self.assertRaises(ValueError):launch_args(['--review','视频 1.mp4'])
+
     def test_invalid_queue_does_not_replace_existing_panel(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -37,6 +52,12 @@ class ReviewLaunchTests(unittest.TestCase):
                 path.write_text(body,encoding='utf-8')
                 with self.assertRaises(ValueError):open_review_queue(window,path)
                 previous.initial_jump.stop.assert_not_called()
+
+    def test_unsuccessful_direct_open_reports_error_and_keeps_gui_running(self):
+        with patch('app.review_launch.open_documents',side_effect=RuntimeError('Video loading did not complete.')), \
+                patch('PySide6.QtWidgets.QMessageBox.warning') as warning:
+            self.assertIsNone(install(None,['data.sqlite','video.mp4']))
+            warning.assert_called_once_with(None,'Cannot open startup files','Video loading did not complete.')
 
     def test_default_queue_and_explicit_override_in_source_and_packaged_layout(self):
         import sys
@@ -112,6 +133,25 @@ class ReviewLaunchTests(unittest.TestCase):
                         self.assertEqual(dock.table.currentRow(),1)
                         self.assertEqual(window.session.csv_path.resolve(),source.resolve())
                         self.app.processEvents()
+                        window.session.dirty=False;dock.close()
+                        other=root/'other.sqlite';video=root/'explicit.mp4';video.write_bytes(b'test video')
+                        with ResultStore(other) as store:store.save(rows)
+                        (root/'review_queue.csv').write_bytes(queue.read_bytes())
+                        def load_video(path,**kwargs):window.session.set_video_info(path,fps=25,total_frames=20,width=200,height=100)
+                        with patch('app.review_launch.application_data_root',return_value=root), \
+                                patch.object(window,'read_mapped_boutlist',side_effect=AssertionError('Explicit pairs do not need Boutlist')), \
+                                patch.object(window,'auto_open_annotation_video',side_effect=AssertionError('Video is explicit')), \
+                                patch.object(window,'load_video',side_effect=load_video):
+                            self.assertTrue(install(window,[str(other),str(video)]))
+                            self.assertEqual(window.session.csv_path.resolve(),other.resolve())
+                            self.assertFalse(dock.isVisible());self.assertFalse(window.selected_track_ids)
+                            target=install(window,[str(other),str(video),'--review','--start','6','--end','9','--ids','4'])
+                            target.go(0)
+                            self.assertIsNone(target.path);self.assertEqual(window.current_frame,6)
+                            self.assertEqual(window.range_edit.text(),'6-9');self.assertEqual(window.selected_track_ids,{4})
+                            target.mark('normal');self.assertEqual(target.rows[0]['status'],'normal')
+                            self.assertIn('Session only',target.label.text())
+                            target.close()
                 finally:
                     window.session.dirty=False;window.close();window.deleteLater()
                     QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete);self.app.processEvents()

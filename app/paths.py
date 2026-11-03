@@ -26,7 +26,7 @@ def macos_bundle() -> Path | None:
     executable = packaged_executable()
     bundles = [
         parent for parent in executable.parents
-        if parent.suffix == ".app" and (parent / "Contents" / "Info.plist").is_file()
+        if parent.suffix.casefold() == ".app" and (parent / "Contents" / "Info.plist").is_file()
     ]
     # The nested Worker has its own .app but must always resolve the outer
     # GUI bundle, even when the user has renamed the outer application.
@@ -74,6 +74,15 @@ def cache_data_root() -> Path:
             return bundle.parent / "cache"
         return Path.home() / "Library" / "Caches" / "AnnotationReviewer"
     return application_data_root() / "cache"
+
+
+def settings_template_path() -> Path:
+    platform = 'windows' if sys.platform == 'win32' else 'macos' if sys.platform == 'darwin' else 'linux'
+    name = f'settings.{platform}.ini'
+    resources = bundled_resources_root()
+    for candidate in (resources/name, resources/'_internal'/name):
+        if candidate.is_file():return candidate
+    return application_data_root() / name
 
 
 def bundled_candidate(value: str | Path) -> Path:

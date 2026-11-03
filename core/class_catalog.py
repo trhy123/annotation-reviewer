@@ -1,19 +1,16 @@
 """Configured annotation classes and ID-table groups; no GUI dependencies."""
 import configparser
 from pathlib import Path
-import sys
+from app.paths import application_data_root, settings_template_path
 
 
 def class_settings_path():
-    root = Path(sys.executable).resolve().parent if getattr(sys, 'frozen', False) else Path(__file__).resolve().parent.parent
-    if root.name == 'DetectionWorker':
-        root = root.parent
-    return root/'settings.ini'
+    return application_data_root()/'settings.ini'
 
 
 def load_class_catalog(path=None, *, fallback=None):
     path = Path(path or class_settings_path())
-    fallback = Path(fallback or Path(__file__).resolve().parent.parent/'settings.windows.ini')
+    fallback = Path(fallback or settings_template_path())
     config = configparser.ConfigParser(interpolation=None)
     config.optionxform = str
     if path.is_file():
@@ -23,6 +20,8 @@ def load_class_catalog(path=None, *, fallback=None):
     if fallback.is_file():
         defaults.read(fallback, encoding='utf-8-sig')
     source = config if config.has_section('classes') else defaults
+    if not source.has_section('classes'):
+        raise ValueError(f'No [classes] definitions found in {path} or {fallback}.')
     classes = {}
     for key, value in source.items('classes'):
         number, name = int(key), value.strip().strip('"').strip()
