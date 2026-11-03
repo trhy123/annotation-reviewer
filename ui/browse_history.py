@@ -1,11 +1,13 @@
 """Transient navigation history; it never changes annotation History or data."""
+from app.i18n import tr
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import wraps
 import time
 
 from PySide6.QtCore import QEvent, QObject, Qt
-from PySide6.QtWidgets import QApplication, QAbstractSpinBox, QComboBox, QLineEdit, QPlainTextEdit, QTextEdit, QWidget
+from PySide6.QtWidgets import QApplication, QAbstractSpinBox, QLineEdit, QPlainTextEdit, QTextEdit, QWidget
+from ui.widgets import QComboBox
 
 from media.mpv import PlaybackState
 from media.video_timeline import get_video_timeline, UnresolvedPicture

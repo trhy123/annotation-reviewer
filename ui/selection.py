@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from ui.browse_history import browse_selection
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
@@ -1268,7 +1269,7 @@ class SelectionMixin:
         self.class_combo.setEditText(self.class_combo.itemText(index) if index >= 0 else text)
 
     def update_mouse_coord(self, x: int, y: int) -> None:
-        self.mouse_label.setText(f"x_px: {x}, y_px: {y}")
+        self.mouse_label.setText(tr('x_px: {v0}, y_px: {v1}', v0=(x), v1=(y)))
         if self.setting_hive and not getattr(self, '_hive_preview_fixed', False):
             self._hive_preview_cursor = (x, y)
             self.refresh_hive_axis_preview()
@@ -1338,7 +1339,7 @@ class SelectionMixin:
             if frame is not None and 0 <= int(y) < frame.shape[0] and 0 <= int(x) < frame.shape[1]:
                 b, g, r = frame[int(y), int(x)].tolist()
                 self.append_avoid_color((int(r), int(g), int(b)))
-                self.statusBar().showMessage(f"Added avoided color rgb({int(r)}, {int(g)}, {int(b)}).")
+                self.statusBar().showMessage(tr('Added avoided color rgb({v0}, {v1}, {v2}).', v0=(int(r)), v1=(int(g)), v2=(int(b))))
             return
         if self.handle_scale_left_click(float(x), float(y), ctrl=bool(ctrl)):
             return
@@ -1383,7 +1384,7 @@ class SelectionMixin:
             self.x_edit.setText(str(int(x)))
             self.y_edit.setText(str(int(y)))
             self.update_change_preview()
-            self.statusBar().showMessage("Box x/y captured. Press Apply to update the selected range.")
+            self.statusBar().showMessage(tr("Box x/y captured. Press Apply to update the selected range."))
             return
         if (self.tracking_input.tracking_input_active() or
                 self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked()):
@@ -1431,8 +1432,7 @@ class SelectionMixin:
             source_text = self.merge_source_edit.text().strip() or "-"
             self.update_slider_marks()
             self.statusBar().showMessage(
-                f"ID Select: target={display_track_id(target_id) if target_id is not None else '-'}, "
-                f"source={source_text}."
+                tr('ID Select: target={v0}, source={v1}.', v0=(display_track_id(target_id) if target_id is not None else '-'), v1=(source_text))
             )
             return
         if shift and self.active_track_id is not None:

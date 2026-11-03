@@ -1,4 +1,5 @@
 """Route existing Edit controls to their selected preview source, not review data."""
+from app.i18n import tr
 import json
 import math
 import sqlite3
@@ -128,7 +129,7 @@ class PreviewEditing:
                 self.lab._selected_keys = {identity}
                 w.id_edit.setText(str(target))
         except (OSError,ValueError,KeyError,sqlite3.Error) as exc:
-            QMessageBox.warning(w,'Preview edit',str(exc))
+            QMessageBox.warning(w,tr('Preview edit'),tr(str(exc)))
         finally:
             w.session,w.selected_track_ids,w.active_track_id,w.active_uid = saved
             w._preview_native_edit = False
@@ -187,9 +188,8 @@ class PreviewEditing:
                         matches = df[(df.frame == self.lab.focus_key[2]) & (df.raw_det_index == self.lab.focus_key[3])]
                         p['uid'] = matches.iloc[0]['_review_uid'] if len(matches) else '__absent__'
                     commands.append(EditCommand(op,p))
-            if confirm and QMessageBox.question(w,'Edit preview',
-                    f"{op}: {'Raw cache' if token is None else 'postprocess result only'}\n"
-                    f"Frames: {ranges_to_text(contiguous_ranges(frames))}\nApply this edit?") != QMessageBox.StandardButton.Yes:
+            if confirm and QMessageBox.question(w,tr('Edit preview'),
+                    tr('{v0}: {v1}\nFrames: {v2}\nApply this edit?', v0=(op), v1=('Raw cache' if token is None else 'postprocess result only'), v2=(ranges_to_text(contiguous_ranges(frames))))) != QMessageBox.StandardButton.Yes:
                 return False
             for command in commands:
                 df = session._apply_command(df,command)
@@ -205,7 +205,7 @@ class PreviewEditing:
             self.refresh(f'Edited {len(changed)} frame(s). Raw changes require manual Reprocess range.')
             return True
         except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
-            QMessageBox.warning(w,'Preview edit',str(exc))
+            QMessageBox.warning(w,tr('Preview edit'),tr(str(exc)))
             return False
 
     def undo(self, redo=False):
@@ -214,7 +214,7 @@ class PreviewEditing:
             self.source.edits.undo(redo)
             self.refresh('Redo preview edit' if redo else 'Undo preview edit')
         except (OSError, ValueError, sqlite3.Error) as exc:
-            QMessageBox.warning(self.window,'Preview history',str(exc))
+            QMessageBox.warning(self.window,tr('Preview history'),tr(str(exc)))
 
     def next_id(self, token):
         table,column = ('raw_detections','raw_track_id') if token is None else ('preview_rows','track_id')
@@ -230,8 +230,8 @@ class PreviewEditing:
             if self.lab.active_id is not None:
                 raise ValueError('Wait for calculation to finish, or Stop to save the previous completed result.')
             if path is None:
-                path, _ = QFileDialog.getSaveFileName(self.window,'Save preview as annotations',
-                    str(Path(self.window.detect_output_edit.text())/'preview-edited.sqlite'), 'Annotation database (*.sqlite)')
+                path, _ = QFileDialog.getSaveFileName(self.window,tr('Save preview as annotations'),
+                    str(Path(self.window.detect_output_edit.text())/'preview-edited.sqlite'), tr('Annotation database (*.sqlite)'))
             if not path:
                 return
             target = Path(path).resolve().with_suffix('.sqlite')
@@ -240,8 +240,8 @@ class PreviewEditing:
                 protected.add(Path(self.window.session.csv_path).resolve())
             if target in protected:
                 raise ValueError('Choose a new result file; do not overwrite Raw or the open review file.')
-            if target.exists() and QMessageBox.question(self.window,'Replace saved preview',
-                    f'Replace this existing result?\n{target}') != QMessageBox.StandardButton.Yes:
+            if target.exists() and QMessageBox.question(self.window,tr('Replace saved preview'),
+                    tr('Replace this existing result?\n{v0}', v0=(target))) != QMessageBox.StandardButton.Yes:
                 return
             if target.suffix.lower() != '.sqlite':
                 target = target.with_suffix('.sqlite')
@@ -287,7 +287,7 @@ class PreviewEditing:
             self.refresh(f'Saved preview annotations: {target.name}. Load result to review normally.')
             return target
         except (OSError, ValueError, sqlite3.Error) as exc:
-            QMessageBox.warning(self.window,'Save preview',str(exc))
+            QMessageBox.warning(self.window,tr('Save preview'),tr(str(exc)))
 
     def apply_to_raw(self, confirm=True):
         """Apply manual result deltas only; stable-ID renumbering is not a Raw edit."""
@@ -318,8 +318,8 @@ class PreviewEditing:
                                     if r.get('origin_result') == token and (f,r.get('origin_uid')) not in additions)
             if not changes and not additions and not removed_additions:
                 raise ValueError('No manual box/class edits, additions or deletions to apply.')
-            if confirm and QMessageBox.question(self.window,'Apply to Raw',
-                    f'Apply {len(changes)} edits/deletions, {len(additions)} added positions and {removed_additions} removed additions to Raw?\nStable ID renumbering is not copied.') != QMessageBox.StandardButton.Yes:
+            if confirm and QMessageBox.question(self.window,tr('Apply to Raw'),
+                    tr('Apply {v0} edits/deletions, {v1} added positions and {v2} removed additions to Raw?\nStable ID renumbering is not copied.', v0=(len(changes)), v1=(len(additions)), v2=(removed_additions))) != QMessageBox.StandardButton.Yes:
                 return
             for (frame,index),r in changes.items():
                 if r is None:
@@ -350,4 +350,4 @@ class PreviewEditing:
             self.source.edits.replace(None,frames,'Apply to Raw')
             self.refresh('Applied manual result edits to Raw. Reprocess range when ready.')
         except (ValueError, sqlite3.Error) as exc:
-            QMessageBox.warning(self.window,'Apply to Raw',str(exc))
+            QMessageBox.warning(self.window,tr('Apply to Raw'),tr(str(exc)))

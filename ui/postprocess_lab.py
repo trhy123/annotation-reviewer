@@ -1,5 +1,6 @@
 """Interactive postprocess controller with source-scoped preview editing."""
 from __future__ import annotations
+from app.i18n import tr
 
 import copy
 import json
@@ -181,7 +182,7 @@ class PostprocessLabController(QObject):
         self.processed_through = None
         self.compute_range = None
         self.stale = False
-        self.status = 'Select a raw cache. Local = approximate; Full = exact within cached scope.'
+        self.status = tr('Select a raw cache. Local = approximate; Full = exact within cached scope.')
         self.client = LabClient(self.main)
         self.client.event.connect(self.handle_event)
         self.debounce = QTimer(self)
@@ -220,10 +221,10 @@ class PostprocessLabController(QObject):
             self.view = 'Raw'
             self.enabled = True
             self.stale = False
-            self.status = f'Raw preview · cached frames 1–{self.last}'
+            self.status = tr('Raw preview · cached frames 1–{v0}', v0=(self.last))
         else:
             self.enabled = False
-            self.status = 'Select a raw cache for this video.'
+            self.status = tr('Select a raw cache for this video.')
         self.refresh()
         self.changed.emit()
 
@@ -245,12 +246,12 @@ class PostprocessLabController(QObject):
         from PySide6.QtWidgets import QMessageBox
         jobs = [(a,b,t) for a,b,t in self.source.parts if any(a <= f <= b for f in self.source.edits.dirty_frames)]
         if not jobs:
-            self.status = 'No directly edited Raw frames in loaded postprocess ranges.'
+            self.status = tr('No directly edited Raw frames in loaded postprocess ranges.')
             self.changed.emit()
             return
         if any(self.source.readers[t].result.get('editable_copy') for _,_,t in jobs):
-            if QMessageBox.question(self.main, 'Reprocess edited results',
-                    'Reprocessing replaces manual result edits in these ranges. Save preview or Apply to Raw first if needed. Continue?') != QMessageBox.StandardButton.Yes:
+            if QMessageBox.question(self.main, tr('Reprocess edited results'),
+                    tr('Reprocessing replaces manual result edits in these ranges. Save preview or Apply to Raw first if needed. Continue?')) != QMessageBox.StandardButton.Yes:
                 return
         self.cancel()
         self._reprocess_queue = jobs
@@ -298,7 +299,7 @@ class PostprocessLabController(QObject):
         tracking = getattr(self.main, 'tracking_controller', None)
         if name == 'enabled' and value and (getattr(tracking, 'buffer', None) is not None
                                             or getattr(tracking, 'curve_preview', None) is not None):
-            self.status = 'Finish or cancel the active manual track edit before enabling the lab.'
+            self.status = tr('Finish or cancel the active manual track edit before enabling the lab.')
             self.changed.emit()
             return
         setattr(self, name, value)
@@ -318,7 +319,7 @@ class PostprocessLabController(QObject):
                 return
             self.stale = True
             self.cancel()
-            self.status = 'Settings changed. Click Center here / Update to calculate.'
+            self.status = tr('Settings changed. Click Center here / Update to calculate.')
             self.refresh()
             self.changed.emit()
 
@@ -333,7 +334,7 @@ class PostprocessLabController(QObject):
             self.client.send({'op': 'cancel', 'request_id': self.active_id})
             self.active_id = None
             self.stale = True
-            self.status = 'Cancelled; previous layer is stale.'
+            self.status = tr('Cancelled; previous layer is stale.')
         self.changed.emit()
 
     def restore_pending(self):
@@ -347,7 +348,7 @@ class PostprocessLabController(QObject):
 
     def update(self, mode='local', *, reprocess=None):
         if not self.active():
-            self.status = 'Enable the lab and select a raw cache for the current video.'
+            self.status = tr('Enable the lab and select a raw cache for the current video.')
             self.changed.emit()
             return
         try:
@@ -385,7 +386,7 @@ class PostprocessLabController(QObject):
                         self.detection.result_path = Path(result.get('result') or result['csv'])
                         self.detection.result_video = result['video']
                     self.stale = False
-                    self.status = f"Cached {mode} preview · frames {result['start']}–{result['end']}"
+                    self.status = tr('Cached {v0} preview · frames {v1}–{v2}', v0=(mode), v1=(result['start']), v2=(result['end']))
                     self.refresh()
                     self.changed.emit()
                     return
@@ -399,7 +400,7 @@ class PostprocessLabController(QObject):
             self.processed_through = None
             self.view = 'Changes' if self.view == 'Changes' else 'Mixed'
             self.stale = True
-            self.status = f'{"Full exact" if mode == "full" else "Local approximate"} running; previous layer is stale.'
+            self.status = tr('{v0} running; previous layer is stale.', v0=tr("Full exact" if mode == "full" else "Local approximate"))
             self.refresh()
             self.loading_notice('Updating preview…')
             self.client.send(dict(op='run', request_id=self.active_id,
@@ -409,7 +410,7 @@ class PostprocessLabController(QObject):
         except (OSError, ValueError, sqlite3.Error) as exc:
             self.active_id = None
             self.loading_notice()
-            self.status = f'Error: {exc}; previous layer is stale.'
+            self.status = tr('Error: {v0}; previous layer is stale.', v0=(exc))
         self.changed.emit()
 
     def handle_event(self, payload):
@@ -428,7 +429,7 @@ class PostprocessLabController(QObject):
             self.restore_pending()
         if event == 'result':
             if not self.same_video(payload.get('video')):
-                self.status = 'Result belongs to another video; previous layer is stale.'
+                self.status = tr('Result belongs to another video; previous layer is stale.')
                 self.active_id = None
             else:
                 try:
@@ -449,8 +450,7 @@ class PostprocessLabController(QObject):
                     self.history = [copy.deepcopy(payload), *self.history][:5]
                     self.active_id = None
                     self.stale = False
-                    self.status = (f"{'Full exact' if payload['mode'] == 'full' else 'Local approximate'} "
-                                   f"frames {payload['start']}–{payload['end']} · {payload.get('row_count', '?')} rows")
+                    self.status = (tr('{v0} frames {v1}–{v2} · {v3} rows', v0=tr('Full exact' if payload['mode'] == 'full' else 'Local approximate'), v1=(payload['start']), v2=(payload['end']), v3=(payload.get('row_count', '?'))))
                     if payload.get('result') or payload.get('csv'):
                         self.detection.result_path = Path(payload.get('result') or payload['csv'])
                         self.detection.result_video = payload['video']
@@ -459,13 +459,13 @@ class PostprocessLabController(QObject):
                         QTimer.singleShot(0, self._next_reprocess)
                 except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
                     self.active_id = None
-                    self.status = f'Invalid result: {exc}; previous layer is stale.'
+                    self.status = tr('Invalid result: {v0}; previous layer is stale.', v0=(exc))
         elif event in ('error', 'cancelled'):
             self._reprocess_queue = []
             self._reprocess_current = None
             self.active_id = None
             self.stale = True
-            self.status = f"{payload.get('error', event)}; previous layer is stale."
+            self.status = tr('{v0}; previous layer is stale.', v0=(payload.get('error', event)))
             if hasattr(self.detection, 'set_status'):
                 self.detection.set_status(self.status)
         elif event == 'progress':
@@ -473,7 +473,7 @@ class PostprocessLabController(QObject):
             first = int(payload.get('compute_start', 1))
             percent = max(0, min(100, 100*(int(payload.get('frame', 0))-first+1)//max(1, int(payload.get('total', 1))-first+1)))
             self.loading_notice(f'Updating preview… {percent}%')
-            self.status = f"Processing {payload.get('frame', '')}/{payload.get('total', '')}; previous layer is stale."
+            self.status = tr('Processing {v0}/{v1}; previous layer is stale.', v0=(payload.get('frame', '')), v1=(payload.get('total', '')))
             if payload.get('preview_path') and payload.get('end',0) >= payload.get('start',1):
                 if self._pending_parts is None:
                     self._pending_parts = list(self.source.parts)
@@ -500,7 +500,7 @@ class PostprocessLabController(QObject):
                 self.focus_key = self.focus_anchor = None
                 self.isolate_focus = False
                 self.stale = False
-                self.status = f"Recalled {result['mode']} frames {result['start']}–{result['end']}"
+                self.status = tr('Recalled {v0} frames {v1}–{v2}', v0=(result['mode']), v1=(result['start']), v2=(result['end']))
                 self.refresh()
                 self.changed.emit()
 
@@ -513,7 +513,7 @@ class PostprocessLabController(QObject):
                 rows = [row for row in rows if row['_preview_key'] == self.focus_key]
             return rows
         except (OSError, ValueError, sqlite3.Error) as exc:
-            self.status = f'Cannot read preview: {exc}'
+            self.status = tr('Cannot read preview: {v0}', v0=(exc))
             if hasattr(self.detection, 'set_status'):
                 self.detection.set_status(self.status)
             self.changed.emit()
@@ -651,7 +651,7 @@ class PostprocessLabController(QObject):
         reader = self.source.readers.get(self.focus_key[1]) if self.focus_key and self.focus_key[0] == 'post' else None
         track = self.focused_id()
         if reader is None or track is None or self.view == 'Raw':
-            self.status = 'Click an observed postprocessed box to focus a track first.'
+            self.status = tr('Click an observed postprocessed box to focus a track first.')
         else:
             operator, order = ('>', 'ASC') if direction > 0 else ('<', 'DESC')
             frames = reader._query(
@@ -661,7 +661,7 @@ class PostprocessLabController(QObject):
             if frames:
                 self.main.sync_video_to_frame(int(frames[0][0]))
             else:
-                self.status = 'No more events for this track in this result.'
+                self.status = tr('No more events for this track in this result.')
         self.changed.emit()
 
     @staticmethod
@@ -747,15 +747,15 @@ class PostprocessLabController(QObject):
         if active and self._preview_widgets is not None:
             for i, text in enumerate(self._preview_widgets):
                 part = self.source.segment(self.main.current_frame)
-                suffix = (' (Raw)' if part and part[2] is None else ' (Preview)') if text in ('Current frame', 'IDs', 'Selected ID', 'History') else ' (Review)'
-                tabs.setTabText(i, text if text == 'Display' else text + suffix)
-                if text == 'Manual traj':
+                suffix = (' (Raw)' if part and part[2] is None else ' (Preview)') if text in tuple(tr(label) for label in ('Current frame', 'IDs', 'Selected ID', 'History')) else ' (Review)'
+                tabs.setTabText(i, text if text == tr('Display') else text + tr(suffix))
+                if text == tr('Manual traj'):
                     tabs.setTabEnabled(i, False)
-                    tabs.setTabToolTip(i, 'Manual trajectories belong to the review layer. Preview uses Raw/postprocessed detections.')
+                    tabs.setTabToolTip(i, tr('Manual trajectories belong to the review layer. Preview uses Raw/postprocessed detections.'))
         elif not active and self._preview_widgets is not None:
             for i, text in enumerate(self._preview_widgets):
-                tabs.setTabText(i, text)
-                if text in ('Manual traj', 'History'):
+                tabs.setTabText(i, tr(text))
+                if text in (tr('Manual traj'), tr('History')):
                     tabs.setTabEnabled(i, True)
                     tabs.setTabToolTip(i, '')
             self._preview_widgets = None
@@ -774,27 +774,27 @@ class PostprocessLabController(QObject):
                 frame = self.main.current_frame
                 part = self.source.segment(frame)
                 reader = self.source.readers.get(part[2]) if part else None
-                label = (self.view.upper() + ' · ' if self.view in ('Mixed','Changes') else '') + ('POSTPROCESS' if reader else 'RAW · tracker IDs')
+                label = (tr(self.view).upper() + ' · ' if self.view in ('Mixed','Changes') else '') + tr('POSTPROCESS' if reader else 'RAW · tracker IDs')
                 if reader:
                     result = reader.result
                     if result.get('provisional'):
-                        label += ' · Updating (before final cleanup)'
-                    label += f" · Run {result.get('request_id', '?')} · {result.get('mode', '')} · {str(result.get('config_hash', ''))[:10]}"
-                if self.status.startswith('Cannot read preview:'):
-                    label += ' · Read error — see Detection status'
+                        label += tr(' · Updating (before final cleanup)')
+                    label += tr(' · Run {run} · {mode} · {hash}',run=result.get('request_id','?'),mode=result.get('mode',''),hash=str(result.get('config_hash',''))[:10])
+                if self.status.startswith(tr('Cannot read preview:')):
+                    label += tr(' · Read error — see Detection status')
                 elif self.view == 'Raw' and not 1 <= frame <= self.last:
-                    label += ' · Outside cached range'
+                    label += tr(' · Outside cached range')
                 elif self.view not in ('Raw', 'Mixed', 'Changes') and reader is None:
-                    label += ' · ' + (self.status if 'error' in self.status.lower() or 'exited' in self.status.lower()
-                                      else 'No result — click Center here / Update')
+                    label += ' · ' + (self.status if any(word in self.status.lower() for word in ('error','exited',tr('Error').lower(),tr('exited').lower()))
+                                      else tr('No result — click Center here / Update'))
                 elif reader and not reader.result['start'] <= frame <= reader.result['end']:
-                    label += ' · Outside preview range'
+                    label += tr(' · Outside preview range')
                 elif self.view != 'Raw' and self.stale:
-                    label += ' · Previous result (stale)'
+                    label += tr(' · Previous result (stale)')
                 if self.focus_anchor is not None:
-                    label += f' · Selected ID {self.focused_id()}'
-                label += ' · SINGLE ONLY — double-click empty space to exit' if self.isolate_focus else ' · All boxes'
-                self.hud.setText(label)
+                    label += tr(' · Selected ID {id}',id=self.focused_id())
+                label += tr(' · SINGLE ONLY — double-click empty space to exit' if self.isolate_focus else ' · All boxes')
+                self.hud.setText(tr(label))
                 self.hud.adjustSize()
                 self.hud.show()
                 self.hud.raise_()

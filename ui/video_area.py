@@ -1,3 +1,4 @@
+from app.i18n import tr
 from PySide6.QtWidgets import QWidget, QStackedLayout
 from ui.video_canvas import ZoomVideoCanvas
 
@@ -18,7 +19,7 @@ class VideoAreaMixin:
         self.canvas.frameSwapped.connect(self.note_video_presented)
         self.canvas.boxDrawn.connect(self.handle_drawn_box)
         self.canvas.boxDrawRejected.connect(lambda:self.statusBar().showMessage(
-            'Selection failed: rectangle too small. Selection unchanged.',5000)
+            tr('Selection failed: rectangle too small. Selection unchanged.'),5000)
             if self.pending_draw_context == 'select_range' else None)
         self.canvas.boxAdjusted.connect(self.handle_adjusted_box)
         self.canvas.cameraAnchorSelected.connect(self.select_camera_anchor)

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QItemSelectionModel
 from PySide6.QtCore import Qt
@@ -38,10 +39,10 @@ class OperationsMetadataMixin:
     def sync_points_to_boutlist(self) -> None:
         path = self.configured_boutlist_path()
         if path is None:
-            QMessageBox.information(self, "Boutlist unavailable", "Set an existing default boutlist in Display > Boutlist fields first.")
+            QMessageBox.information(self, tr("Boutlist unavailable"), tr("Set an existing default boutlist in Display > Boutlist fields first."))
             return
         if self.scale_edit_active:
-            QMessageBox.information(self, "Scale edit pending", "Apply or cancel the current Scale calibration changes before syncing to the boutlist.")
+            QMessageBox.information(self, tr("Scale edit pending"), tr("Apply or cancel the current Scale calibration changes before syncing to the boutlist."))
             return
         fields = self.current_point_boutlist_fields()
         self.prompt_update_boutlist_fields(
@@ -54,16 +55,16 @@ class OperationsMetadataMixin:
     def sync_points_from_boutlist(self) -> None:
         path = getattr(self, "selected_boutlist_path", None) or self.configured_boutlist_path()
         if path is None:
-            QMessageBox.information(self, "Boutlist unavailable", "Set an existing default boutlist in Display > Boutlist fields first.")
+            QMessageBox.information(self, tr("Boutlist unavailable"), tr("Set an existing default boutlist in Display > Boutlist fields first."))
             return
         try:
             table = self.read_mapped_boutlist(path)
         except Exception as exc:
-            QMessageBox.critical(self, "Boutlist read failed", str(exc))
+            QMessageBox.critical(self, tr("Boutlist read failed"), tr(str(exc)))
             return
         row_idx = self.locate_or_choose_current_boutlist_row(table)
         if row_idx is None:
-            QMessageBox.information(self, "Bout not found", "The current video/CSV could not be located in the configured boutlist.")
+            QMessageBox.information(self, tr("Bout not found"), tr("The current video/CSV could not be located in the configured boutlist."))
             return
 
         row = table.loc[row_idx]
@@ -127,12 +128,12 @@ class OperationsMetadataMixin:
             for key, value in changes.items()
         ]
         if not lines:
-            self.statusBar().showMessage("Points information already matches the boutlist.", 4000)
+            self.statusBar().showMessage(tr("Points information already matches the boutlist."), 4000)
             return
         answer = QMessageBox.question(
             self,
-            "Update from boutlist?",
-            "Overwrite the current Points values with these boutlist values?\n\n" + "\n".join(lines),
+            tr("Update from boutlist?"),
+            tr("Overwrite the current Points values with these boutlist values?\n\n") + tr("\n".join(lines)),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -204,7 +205,7 @@ class OperationsMetadataMixin:
             self.after_model_changed("Synced Points information from boutlist")
             self.update_point_buttons()
         except Exception as exc:
-            QMessageBox.critical(self, "Boutlist sync failed", str(exc))
+            QMessageBox.critical(self, tr("Boutlist sync failed"), tr(str(exc)))
         finally:
             self.end_processing()
 
@@ -258,7 +259,7 @@ class OperationsMetadataMixin:
 
     def sync_manual_metadata_to_boutlist(self) -> None:
         if self.manual_bundle is None and self.manual_track_path is None:
-            QMessageBox.information(self, "No manual track", "Load a manual track file first.")
+            QMessageBox.information(self, tr("No manual track"), tr("Load a manual track file first."))
             return
         self.manual_metadata = self.manual_metadata_from_controls({**dict(self.session.metadata), **dict(self.manual_metadata)})
         self.prompt_update_boutlist_fields(
@@ -272,21 +273,21 @@ class OperationsMetadataMixin:
         if path is None:
             QMessageBox.information(
                 self,
-                "Boutlist unavailable",
-                "Set an existing default boutlist in Display > Boutlist fields first.",
+                tr("Boutlist unavailable"),
+                tr("Set an existing default boutlist in Display > Boutlist fields first."),
             )
             return
         try:
             table = self.read_mapped_boutlist(path)
         except Exception as exc:
-            QMessageBox.critical(self, "Boutlist read failed", str(exc))
+            QMessageBox.critical(self, tr("Boutlist read failed"), tr(str(exc)))
             return
         row_idx = self.locate_or_choose_current_boutlist_row(table)
         if row_idx is None:
             QMessageBox.information(
                 self,
-                "Bout not found",
-                "The current video/CSV could not be located in the configured boutlist.",
+                tr("Bout not found"),
+                tr("The current video/CSV could not be located in the configured boutlist."),
             )
             return
         row = table.loc[row_idx]
@@ -313,15 +314,15 @@ class OperationsMetadataMixin:
         ]
         if not lines:
             self.statusBar().showMessage(
-                "Manual-track alignment already matches the boutlist.",
+                tr("Manual-track alignment already matches the boutlist."),
                 4000,
             )
             return
         answer = QMessageBox.question(
             self,
-            "Update from boutlist?",
-            "Overwrite the current Alignment values with these boutlist "
-            "values?\n\n" + "\n".join(lines),
+            tr("Update from boutlist?"),
+            tr("Overwrite the current Alignment values with these boutlist "
+            "values?\n\n") + tr("\n".join(lines)),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -345,7 +346,7 @@ class OperationsMetadataMixin:
             self.preview_manual_alignment_from_controls()
         else:
             self.statusBar().showMessage(
-                "Loaded manual-track Alignment values from boutlist.",
+                tr("Loaded manual-track Alignment values from boutlist."),
                 5000,
             )
 
@@ -731,8 +732,8 @@ class OperationsMetadataMixin:
             lines = "\n".join(f"{key}: Annotation={csv_value}, boutlist={bout_value}" for key, csv_value, bout_value in conflicts)
             answer = QMessageBox.question(
                 self,
-                "Metadata conflict",
-                f"Annotation metadata and boutlist metadata differ.\n\n{lines}\n\nUse boutlist values? Choose No to keep annotation values.",
+                tr("Metadata conflict"),
+                tr('Annotation metadata and boutlist metadata differ.\n\n{v0}\n\nUse boutlist values? Choose No to keep annotation values.', v0=(lines)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -779,7 +780,7 @@ class OperationsMetadataMixin:
         if hasattr(self, "apply_point_scale_btn"):
             self.apply_point_scale_btn.blockSignals(True)
             self.apply_point_scale_btn.setChecked(bool(self.scale_edit_active))
-            self.apply_point_scale_btn.setText("Apply" if self.scale_edit_active else "Changes")
+            self.apply_point_scale_btn.setText(tr("Apply" if self.scale_edit_active else "Changes"))
             self.apply_point_scale_btn.blockSignals(False)
         if hasattr(self, "add_scale_bar_btn"):
             self.add_scale_bar_btn.setEnabled(bool(self.scale_edit_active))
@@ -807,25 +808,25 @@ class OperationsMetadataMixin:
                     return f"{int(round(source_point[0]))}, {int(round(source_point[1]))}"
             return f"{int(round(hx))}, {int(round(hy))}"
 
-        self.set_start_btn.setText(frame_text(self.session.working_analysis_start_frame))
-        self.set_end_btn.setText(frame_text(self.session.working_analysis_end_frame))
-        self.capture_btn.setText(frame_text(self.session.working_capture_frame))
+        self.set_start_btn.setText(tr(frame_text(self.session.working_analysis_start_frame)))
+        self.set_end_btn.setText(tr(frame_text(self.session.working_analysis_end_frame)))
+        self.capture_btn.setText(tr(frame_text(self.session.working_capture_frame)))
         points = dict(getattr(self.session, "working_info_points", {}) or {})
         identity_key = getattr(self, 'setting_identity_point', None)
         if identity_key:
             points[identity_key] = getattr(self, '_identity_point_draft', None)
         self.captor_point_btn.setText(
-            display_track_id(points.get('captor_id_at_capture')) if safe_int(points.get('captor_id_at_capture'), None) is not None else '-'
+            tr(display_track_id(points.get('captor_id_at_capture')) if safe_int(points.get('captor_id_at_capture'), None) is not None else '-')
         )
         self.victim_point_btn.setText(
-            display_track_id(points.get('victim_id_at_capture')) if safe_int(points.get('victim_id_at_capture'), None) is not None else '-'
+            tr(display_track_id(points.get('victim_id_at_capture')) if safe_int(points.get('victim_id_at_capture'), None) is not None else '-')
         )
         if hasattr(self, "review_notes_edit") and not self.review_notes_edit.hasFocus():
             self.review_notes_edit.setText(str(points.get("review_notes", "") or ""))
-        self.hive_btn.setText(hive_text())
+        self.hive_btn.setText(tr(hive_text()))
         for name in self.point_value_labels:
             button = getattr(self, name)
-            button.setToolTip(button.text())
+            button.setToolTip(tr(button.text()))
             button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text()) + 12)
         blocked = self.save_target_only_check.blockSignals(True)
         self.save_target_only_check.setChecked(bool(self.save_target_only))
@@ -883,17 +884,17 @@ class OperationsMetadataMixin:
         button.blockSignals(False)
         track_id = safe_int(getattr(self.session, "working_info_points", {}).get(key), None)
         if track_id is None:
-            QMessageBox.information(self, "Point not set", f"{key} is not set.")
+            QMessageBox.information(self, tr("Point not set"), tr('{v0} is not set.', v0=(key)))
             return
         self.id_edit.setText(display_track_id(track_id))
         self.jump_select_id()
 
     def confirm_point_edit(self, command, clear_command) -> bool:
         box = QMessageBox(self)
-        box.setWindowTitle('Confirm edit')
-        box.setText(self.session.preview_command(command)+'\n\nApply this command?')
+        box.setWindowTitle(tr('Confirm edit'))
+        box.setText(self.session.preview_command(command,translate=tr) + tr('\n\nApply this command?'))
         box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        clear = box.addButton('Clear', QMessageBox.ButtonRole.DestructiveRole)
+        clear = box.addButton(tr('Clear'), QMessageBox.ButtonRole.DestructiveRole)
         set_help(clear, help_message('points.clear'))
         box.setDefaultButton(QMessageBox.StandardButton.Yes)
         box.exec()
@@ -1148,25 +1149,25 @@ class OperationsMetadataMixin:
 
     def show_review_verification_dialog(self) -> bool:
         dialog = QDialog(self)
-        dialog.setWindowTitle("Verify review status")
+        dialog.setWindowTitle(tr("Verify review status"))
         layout = QVBoxLayout(dialog)
         items = [(row['key'],row['question']) for row in self.verification_types if row['enabled']]
         if items:
-            layout.addWidget(QLabel("Check whether the following items have been verified:"))
+            layout.addWidget(QLabel(tr("Check whether the following items have been verified:")))
         current = dict(getattr(self.session, "working_info_points", {}) or {})
         checks: dict[str, QCheckBox] = {}
         for key, text in items:
-            check = QCheckBox(text)
+            check = QCheckBox(tr(text))
             set_help(check, text)
             check.setChecked(bool(current.get(key, False)))
             checks[key] = check
             layout.addWidget(check)
         buttons = QDialogButtonBox()
-        confirm = buttons.addButton("Confirm", QDialogButtonBox.ButtonRole.AcceptRole)
+        confirm = buttons.addButton(tr("Confirm"), QDialogButtonBox.ButtonRole.AcceptRole)
         confirm.clicked.connect(dialog.accept)
         confirm.setDefault(True)
         confirm.setFocus(Qt.FocusReason.OtherFocusReason)
-        buttons.addButton("Back", QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(dialog.reject)
+        buttons.addButton(tr("Back"), QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(dialog.reject)
         layout.addWidget(buttons)
         from PySide6.QtCore import QTimer
         QTimer.singleShot(0,confirm,lambda: confirm.setFocus(Qt.FocusReason.OtherFocusReason))

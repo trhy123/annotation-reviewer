@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtCore import QTimer, Qt
 from ui.help_text import help_message, set_help
 from PySide6.QtGui import QColor
@@ -176,12 +177,12 @@ class OperationsScaleMixin:
             f"Affine {ar}/3{' ✓' if ar >= 3 else ''} | "
             f"Homography {hr}/5{' ✓' if hr >= 5 else ''} | Selected: {typ}"
         )
-        self.scale_metric_status_label.setText(metric)
+        self.scale_metric_status_label.setText(tr(metric))
         n_lines = safe_int(diag.get("line_count"), 0) or 0
         n_lengths = safe_int(diag.get("length_count"), 0) or 0
         n_angles = safe_int(diag.get("angle_count"), 0) or 0
         condition = str(diag.get("condition", "—") or "—")
-        self.scale_condition_label.setText(f"Condition: {condition}")
+        self.scale_condition_label.setText(tr('Condition: {v0}', v0=(condition)))
         if not absolute:
             need = "add an absolute segment length"
         elif typ == "projective_1d":
@@ -198,7 +199,7 @@ class OperationsScaleMixin:
         else:
             need = "none; metric definition complete"
         self.scale_need_label.setText(
-            f"Inputs: {n_lines} lines · {n_lengths} lengths · {n_angles} angles | Need: {need}"
+            tr('Inputs: {v0} lines · {v1} lengths · {v2} angles | Need: {v3}', v0=(n_lines), v1=(n_lengths), v2=(n_angles), v3=tr(need))
         )
         details = [
             help_message('operations.scale.diagnostic', v0=typ),
@@ -255,13 +256,13 @@ class OperationsScaleMixin:
         if hasattr(self, "apply_point_scale_btn"):
             self.apply_point_scale_btn.blockSignals(True)
             self.apply_point_scale_btn.setChecked(True)
-            self.apply_point_scale_btn.setText("Apply")
+            self.apply_point_scale_btn.setText(tr("Apply"))
             self.apply_point_scale_btn.blockSignals(False)
         if hasattr(self, "add_scale_bar_btn"):
             self.add_scale_bar_btn.setEnabled(True)
         self.refresh_scale_bar_overlay()
         self.update_scale_status_labels()
-        self.statusBar().showMessage("Scale calibration edit mode: Apply commits all changes as one History operation.")
+        self.statusBar().showMessage(tr("Scale calibration edit mode: Apply commits all changes as one History operation."))
 
     def finish_scale_edit_ui(self) -> None:
         self.close_scale_segment_editor()
@@ -279,7 +280,7 @@ class OperationsScaleMixin:
         if hasattr(self, "apply_point_scale_btn"):
             self.apply_point_scale_btn.blockSignals(True)
             self.apply_point_scale_btn.setChecked(False)
-            self.apply_point_scale_btn.setText("Changes")
+            self.apply_point_scale_btn.setText(tr("Changes"))
             self.apply_point_scale_btn.blockSignals(False)
         if hasattr(self, "add_scale_bar_btn"):
             self.add_scale_bar_btn.setEnabled(False)
@@ -290,7 +291,7 @@ class OperationsScaleMixin:
         if not self.scale_edit_active:
             return
         self.finish_scale_edit_ui()
-        self.statusBar().showMessage("Scale calibration changes cancelled.", 4000)
+        self.statusBar().showMessage(tr("Scale calibration changes cancelled."), 4000)
 
     def apply_scale_edit(self) -> bool:
         if not self.scale_edit_active:
@@ -300,16 +301,16 @@ class OperationsScaleMixin:
             if not math.isfinite(value) or value <= 0:
                 QMessageBox.warning(
                     self,
-                    "Invalid scale",
-                    "Scale must be a positive number in pixels per centimetre. "
-                    "A variable Scale range cannot be edited directly; edit its scale bar instead.",
+                    tr("Invalid scale"),
+                    tr("Scale must be a positive number in pixels per centimetre. "
+                    "A variable Scale range cannot be edited directly; edit its scale bar instead."),
                 )
                 return False
             if self.scale_pending_bars or self.scale_pending_constraints:
                 answer = QMessageBox.question(
                     self,
-                    "Replace scale calibration?",
-                    "Setting a single numeric Scale will remove all Scale lines and real-angle constraints. Continue?",
+                    tr("Replace scale calibration?"),
+                    tr("Setting a single numeric Scale will remove all Scale lines and real-angle constraints. Continue?"),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No,
                 )
@@ -330,7 +331,7 @@ class OperationsScaleMixin:
         )
         mean = calibration_mean_scale(calibration, math.nan)
         if calibration is None or not math.isfinite(mean) or mean <= 0:
-            QMessageBox.warning(self, "Invalid scale", "The current Scale calibration does not define a valid positive px/cm scale.")
+            QMessageBox.warning(self, tr("Invalid scale"), tr("The current Scale calibration does not define a valid positive px/cm scale."))
             return False
         new_payload = calibration_to_json_value(calibration, mean)
         old_payload = calibration_to_json_value(
@@ -339,7 +340,7 @@ class OperationsScaleMixin:
         )
         if compact_scale_json(new_payload) == compact_scale_json(old_payload):
             self.finish_scale_edit_ui()
-            self.statusBar().showMessage("Scale calibration unchanged.", 3000)
+            self.statusBar().showMessage(tr("Scale calibration unchanged."), 3000)
             return True
         command = EditCommand(
             "set_scale_calibration",
@@ -787,7 +788,7 @@ class OperationsScaleMixin:
         set_help(line_edit, help_message("scale.segment_length"))
         line_edit.setValidator(QDoubleValidator(0.000001, 1000000.0, 6, line_edit))
         if segment_index in lengths:
-            line_edit.setText(f"{float(lengths[segment_index]):g}")
+            line_edit.setText(('{v0:g}').format(v0=float(lengths[segment_index])))
         else:
             # For a newly added second/subsequent line, suggest the real length
             # implied by the calibration already available at this location.
@@ -799,11 +800,11 @@ class OperationsScaleMixin:
             current_cal = self.scale_pending_calibration()
             local_scale = calibration_local_scale(current_cal, float(mid[0]), float(mid[1]), math.nan)
             if math.isfinite(local_scale) and local_scale > 0 and pix_len > 0:
-                line_edit.setText(f"{pix_len / local_scale:.6g}")
+                line_edit.setText(('{v0:.6g}').format(v0=pix_len / local_scale))
             else:
-                line_edit.setPlaceholderText("cm")
+                line_edit.setPlaceholderText(tr("cm"))
         line_edit.setFixedWidth(76)
-        confirm = QPushButton("✓", editor)
+        confirm = QPushButton(tr("✓"), editor)
         set_help(confirm, help_message("scale.segment_length"))
         confirm.setFixedWidth(28)
         layout.addWidget(line_edit)
@@ -842,7 +843,7 @@ class OperationsScaleMixin:
         else:
             value = safe_float(text, math.nan)
             if not math.isfinite(value) or value <= 0:
-                QMessageBox.warning(self, "Invalid length", "Scale-bar segment length must be a positive value in centimetres, or blank to clear it.")
+                QMessageBox.warning(self, tr("Invalid length"), tr("Scale-bar segment length must be a positive value in centimetres, or blank to clear it."))
                 return
             lengths[int(segment_index)] = float(value)
         self.write_scale_length_map(line, lengths)
@@ -924,22 +925,22 @@ class OperationsScaleMixin:
         layout.setContentsMargins(4, 2, 4, 2)
         layout.setSpacing(4)
         image_label = QLabel(editor)
-        real_label = QLabel("Real:", editor)
+        real_label = QLabel(tr("Real:"), editor)
         set_help(real_label, help_message("scale.real_angle"))
         angle_edit = QLineEdit(editor)
         set_help(angle_edit, help_message("scale.real_angle"))
         angle_edit.setValidator(QDoubleValidator(0.0001, 179.9999, 6, angle_edit))
         angle_edit.setFixedWidth(70)
         angle_edit.setText(current_text)
-        branch_btn = QPushButton("↔", editor)
+        branch_btn = QPushButton(tr("↔"), editor)
         set_help(branch_btn, help_message("scale.angle_branch"))
         branch_btn.setFixedWidth(30)
-        confirm = QPushButton("✓", editor)
+        confirm = QPushButton(tr("✓"), editor)
         confirm.setFixedWidth(28)
         layout.addWidget(image_label)
         layout.addWidget(real_label)
         layout.addWidget(angle_edit)
-        layout.addWidget(QLabel("°", editor))
+        layout.addWidget(QLabel(tr("°"), editor))
         layout.addWidget(branch_btn)
         layout.addWidget(confirm)
         self.scale_angle_editor = editor
@@ -948,7 +949,7 @@ class OperationsScaleMixin:
 
         def refresh_image_label() -> None:
             value = self.scale_image_angle_deg(first, second, self.scale_angle_branch)
-            image_label.setText(f"Image: {value:.2f}°" if math.isfinite(value) else "Image: —")
+            image_label.setText(tr(f"Image: {value:.2f}°" if math.isfinite(value) else "Image: —"))
             self.refresh_scale_bar_overlay()
 
         def toggle_branch() -> None:
@@ -991,7 +992,7 @@ class OperationsScaleMixin:
         else:
             deg = safe_float(text, math.nan)
             if not math.isfinite(deg) or not (0.0 < deg < 180.0):
-                QMessageBox.warning(self, "Invalid angle", "Real angle must be between 0 and 180 degrees, or blank to clear the constraint.")
+                QMessageBox.warning(self, tr("Invalid angle"), tr("Real angle must be between 0 and 180 degrees, or blank to clear the constraint."))
                 return
             con = {
                 "type": "angle",

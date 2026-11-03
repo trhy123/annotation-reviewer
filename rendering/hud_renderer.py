@@ -86,15 +86,15 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
     for block in blocks:
         name = block['name']
         if name == 'frame':
-            add_text(block, f'Frame {frame}/{total}')
+            add_text(block, block['style'].get('text','Frame {frame}/{total}').format(frame=frame,total=total))
         elif name == 'counts':
-            add_text(block, f'Bee: {counts[0]}    Hornet: {counts[1]}')
+            add_text(block, block['style'].get('text','Bee: {bee}    Hornet: {hornet}').format(bee=counts[0],hornet=counts[1]))
         elif name == 'events' and labels:
             add_text(block, ', '.join(labels))
         elif name == 'scale' and math.isfinite(scale) and scale > 0:
             cm = min((.5, 1, 2, 5, 10, 20, 50, 100), key=lambda v: abs(v*scale-100))
             length = max(8, round(cm*scale))
-            baseline = add_text(block, f'{cm:g} cm', x=length+8)
+            baseline = add_text(block, block['style'].get('text','{cm:g} cm').format(cm=cm), x=length+8)
             block['bar'] = (QPointF(2, baseline-5), QPointF(length+2, baseline-5))
         elif name == 'camera':
             motion = camera or {}
@@ -104,7 +104,7 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
             dx, dy = float(motion.get('dx', 0)), float(motion.get('dy', 0))
             magnitude = math.hypot(dx, dy)
             if motion.get('active') and math.isfinite(magnitude) and magnitude > 0:
-                add_text(block, 'Cam', top=block['height']+4, factor=.4, weight=500)
+                add_text(block, block['style'].get('text','Cam'), top=block['height']+4, factor=.4, weight=500)
                 length = max(24, min(max(36, width/10), 18+float(motion.get('scale', 3))*magnitude))
                 block['width'] = max(block['width'], length+24)
                 center = QPointF(block['width']/2, block['height']+12+length/2)

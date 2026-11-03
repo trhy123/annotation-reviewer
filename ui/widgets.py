@@ -12,6 +12,8 @@ from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QTabWidget
 from PySide6.QtWidgets import QWidget
 from PySide6.QtWidgets import QStyledItemDelegate, QStyle, QStyleOptionComboBox, QStylePainter
+from PySide6.QtWidgets import QTableWidget as _QtTableWidget, QTableView as _QtTableView
+from app.i18n import tr
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from typing import Any
@@ -47,6 +49,8 @@ class QLineEdit(_QtQLineEdit):
 class QComboBox(_QtQComboBox):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        from ui.localized_views import ChoiceDelegate
+        self.setItemDelegate(ChoiceDelegate(self))
         from ui.help_text import combo_content_tips
         combo_content_tips(self)
         self.currentTextChanged.connect(self._sync_content_tooltip)
@@ -70,10 +74,25 @@ class QComboBox(_QtQComboBox):
 
     @Slot(str)
     def _sync_content_tooltip(self, text: str) -> None:
-        super().setToolTip(str(text))
+        super().setToolTip(self.displayText(str(text)))
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         event.ignore()
+
+    def displayText(self,value):
+        return value if self.property('translateChoices') is False else tr(value)
+
+    def paintEvent(self,event):
+        option=QStyleOptionComboBox();self.initStyleOption(option)
+        option.currentText=self.displayText(option.currentText)
+        painter=QStylePainter(self)
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox,option)
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel,option)
+
+    def showPopup(self):
+        width=max((self.fontMetrics().horizontalAdvance(self.displayText(self.itemText(i))) for i in range(self.count())),default=0)+48
+        self.view().setMinimumWidth(min(max(self.width(),width),self.screen().availableGeometry().width()-20))
+        super().showPopup()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() in {
@@ -102,7 +121,7 @@ class ResolvedComboBox(QComboBox):
 
     def displayText(self, value):
         detail = self._resolutions.get(value.lower(), '')
-        return f'{value} ({detail})' if detail else value
+        return f'{tr(value)} ({detail})' if detail else tr(value)
 
     def setResolution(self, value, detail):
         key = value.lower()
@@ -142,6 +161,22 @@ class ResolvedComboBox(QComboBox):
         painter = QStylePainter(self)
         painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
         painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+
+
+class _LocalizedHeaders:
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        from ui.localized_views import HeaderView
+        self.setHorizontalHeader(HeaderView(Qt.Orientation.Horizontal,self))
+        self.setVerticalHeader(HeaderView(Qt.Orientation.Vertical,self))
+
+
+class QTableWidget(_LocalizedHeaders,_QtTableWidget):
+    pass
+
+
+class QTableView(_LocalizedHeaders,_QtTableView):
+    pass
 
 
 class CyclicTriStateCheckBox(QCheckBox):

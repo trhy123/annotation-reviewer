@@ -1,4 +1,5 @@
 """Read-only table projections of the layer currently displayed by the lab."""
+from app.i18n import tr
 import pandas as pd
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -66,7 +67,7 @@ def update_track(window, lab):
             if item is not None:
                 item.setData(Qt.ItemDataRole.UserRole + 2, int(frame))
         window._preview_track_key = key
-    window.track_current_id_label.setText(f'ID: {lab.focused_id() if lab.focused_id() is not None else "-"} ({"Raw" if lab.focus_key and lab.focus_key[0] != "post" else "Preview"})')
+    window.track_current_id_label.setText(tr('ID: {v0} ({v1})', v0=(lab.focused_id() if lab.focused_id() is not None else "-"), v1=("Raw" if lab.focus_key and lab.focus_key[0] != "post" else "Preview")))
     window.select_table_rows(window.track_table, [i for i, frame in enumerate(rows.frame) if frame == window.current_frame])
     window._track_table_refresh_key = None
 

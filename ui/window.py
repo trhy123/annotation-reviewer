@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from app.constants import PERFORMANCE_DEFAULTS
 from app.constants import application_title
 from ui.help_text import help_message
@@ -26,7 +27,7 @@ from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QSplitter
 from PySide6.QtWidgets import QStackedLayout
 from PySide6.QtWidgets import QTabWidget
-from PySide6.QtWidgets import QTableWidget
+from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTextEdit
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
@@ -271,7 +272,7 @@ class MainWindow(
         self.overlay_scheduler.packetReady.connect(self.accept_overlay_packet)
         self.overlay_scheduler.packetFailed.connect(self.handle_overlay_packet_failure)
         self.overlay_scheduler.metricsReady.connect(self.handle_overlay_scheduler_metrics)
-        self.setWindowTitle(application_title())
+        self.setWindowTitle(tr(application_title()))
         self.resize(
             max(900, safe_int(self.settings.value("ui/window_width", "1660"), 1660) or 1660),
             max(600, safe_int(self.settings.value("ui/window_height", "980"), 980) or 980),
@@ -410,8 +411,8 @@ class MainWindow(
         self._ui_geometry_guard = False
         self.swap_a: dict[str, Any] | None = None
         self.swap_b: dict[str, Any] | None = None
-        self.operation_label = QLabel("No edits")
-        self.processing_label = QLabel("Processing...")
+        self.operation_label = QLabel(tr("No edits"))
+        self.processing_label = QLabel(tr("Processing..."))
         self.processing_bar = QProgressBar()
         self.processing_bar.setRange(0, 0)
         self.processing_bar.setFixedWidth(120)
@@ -654,13 +655,13 @@ class MainWindow(
         layout.addWidget(splitter, 1)
         layout.addWidget(self._build_controls())
         self.setCentralWidget(central)
-        self.loading_label = QLabel("Loading...", self)
+        self.loading_label = QLabel(tr("Loading..."), self)
         self.loading_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.loading_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.loading_label.setStyleSheet("background: rgba(0, 0, 0, 210); color: white; font-size: 24px; font-weight: 700; padding: 8px 24px; border-radius: 4px;")
         self.loading_label.hide()
         self.update_loading_label_geometry()
-        self.statusBar().showMessage("Ready")
+        self.statusBar().showMessage(tr("Ready"))
         self.statusBar().setContentsMargins(8, 0, 8, 0)
         self.statusBar().addPermanentWidget(self.processing_label)
         self.statusBar().addPermanentWidget(self.processing_bar)
@@ -691,12 +692,12 @@ class MainWindow(
 
     def refresh_loading_progress(self):
         messages=getattr(self,'_loading_messages',[])
-        self.set_background_progress('loading',messages[-1][0] if messages else None)
+        self.set_background_progress('loading',((messages[-1][0] if messages else None)))
         prominent=[text for text,show in messages if show]
         if hasattr(self,'loading_label'):
             self.loading_label.setVisible(bool(prominent))
             if prominent:
-                self.loading_label.setText(prominent[-1]);self.update_loading_label_geometry();self.loading_label.raise_()
+                self.loading_label.setText(tr(prominent[-1]));self.update_loading_label_geometry();self.loading_label.raise_()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -743,12 +744,12 @@ class MainWindow(
         self._build_selected_id_tab()
         self._build_ids_tab()
         self.manual_table_widget = self._build_manual_traj_tab()
-        self.tabs.addTab(self.current_frame_splitter, "Current frame")
-        self.tabs.addTab(self.ids_table_widget, "IDs")
-        self.tabs.addTab(self.track_table_widget, "Selected ID")
-        self.tabs.addTab(self.manual_table_widget, "Manual traj")
-        self.tabs.addTab(self._build_display_settings_tab(), "Display")
-        self.tabs.addTab(self._build_history_tab(), "History")
+        self.tabs.addTab(self.current_frame_splitter, tr("Current frame"))
+        self.tabs.addTab(self.ids_table_widget, tr("IDs"))
+        self.tabs.addTab(self.track_table_widget, tr("Selected ID"))
+        self.tabs.addTab(self.manual_table_widget, tr("Manual traj"))
+        self.tabs.addTab(self._build_display_settings_tab(), tr("Display"))
+        self.tabs.addTab(self._build_history_tab(), tr("History"))
         self.tabs.currentChanged.connect(self.tab_changed)
         lower_panel = QWidget()
         lower_layout = QVBoxLayout(lower_panel)
@@ -767,19 +768,19 @@ class MainWindow(
         self.command_mode_tabs = tabs
         tabs.currentChanged.connect(self.command_mode_changed)
         self.edit_tab_widget = self._build_edit_panel()
-        tabs.addTab(self.edit_tab_widget, "Edit")
+        tabs.addTab(self.edit_tab_widget, tr("Edit"))
         self.filter_tab_widget = self._build_filter_panel()
-        tabs.addTab(self.filter_tab_widget, "Filter")
+        tabs.addTab(self.filter_tab_widget, tr("Filter"))
         from ui.tracking_controller import TrackingController
         self.tracking_controller = TrackingController(self, self._build_tracking_panel())
         self.tracking_input = TrackingCanvasInteraction(self)
         self.connect_tracking_controls()
-        tabs.addTab(self.tracking_controller.panel, "Tracking")
-        tabs.addTab(self._build_detection_panel(), "Detection")
+        tabs.addTab(self.tracking_controller.panel, tr("Tracking"))
+        tabs.addTab(self._build_detection_panel(), tr("Detection"))
         self.match_tab_widget = self._build_match_panel()
-        tabs.addTab(self.match_tab_widget, "Match")
+        tabs.addTab(self.match_tab_widget, tr("Match"))
         self.camera_tab_widget = self._build_camera_motion_panel()
-        tabs.addTab(self.camera_tab_widget, "Camera")
+        tabs.addTab(self.camera_tab_widget, tr("Camera"))
         for control in [
             self.camera_motion_enable_check,
             self.camera_motion_marker_check,
@@ -787,8 +788,8 @@ class MainWindow(
         ]:
             control.toggled.connect(lambda _checked=False: self.update_file_panel())
         self.file_tab_widget = self._build_file_panel()
-        tabs.addTab(self.file_tab_widget, "File")
-        tabs.addTab(self._build_profiler_panel(), "Profiler")
+        tabs.addTab(self.file_tab_widget, tr("File"))
+        tabs.addTab(self._build_profiler_panel(), tr("Profiler"))
         from ui.filter_controller import FilterController
         self.filter_controller = FilterController(self)
         try:
@@ -808,13 +809,14 @@ class MainWindow(
             ("Undo", "Ctrl+Z", self.undo),
             ("Redo", "Ctrl+Y", self.redo),
         ]:
-            action = QAction(text, self)
+            action = QAction(tr(text), self)
             action.setShortcut(QKeySequence(shortcut))
             action.triggered.connect(callback)
             self.addAction(action)
 
     def install_button_focus_fix(self) -> None:
-        from PySide6.QtWidgets import QAbstractButton, QComboBox
+        from PySide6.QtWidgets import QAbstractButton
+        from ui.widgets import QComboBox
         from ui.input import PlaybackFocusFilter
         for button in self.findChildren(QAbstractButton):
             if button.window() is self:
@@ -898,14 +900,14 @@ class MainWindow(
             return
         batch = getattr(self, "batch_dialog", None)
         if batch is not None and batch.active_processes:
-            QMessageBox.information(self, "Batch still running", "Stop or finish active batch tasks before exiting. Closing the batch window only hides it; tasks continue.")
+            QMessageBox.information(self, tr("Batch still running"), tr("Stop or finish active batch tasks before exiting. Closing the batch window only hides it; tasks continue."))
             event.ignore()
             return
         if self.csv_save_thread is not None and self.csv_save_thread.isRunning():
             QMessageBox.information(
                 self,
-                "Save running",
-                "Wait for the annotation database save to finish before closing.",
+                tr("Save running"),
+                tr("Wait for the annotation database save to finish before closing."),
             )
             event.ignore()
             return
@@ -916,9 +918,9 @@ class MainWindow(
         if self.session.dirty:
             answer = QMessageBox.question(
                 self,
-                "Unsaved edits",
-                help_message('file.missing_before_close', path=saved_path) if missing_saved_file else
-                "There are unsaved annotation edits. Save before exiting?",
+                tr("Unsaved edits"),
+                tr(help_message('file.missing_before_close', path=saved_path) if missing_saved_file else
+                "There are unsaved annotation edits. Save before exiting?"),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Yes,
             )

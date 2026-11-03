@@ -32,6 +32,7 @@ ROOT = PACKAGING_ROOT.parent
 APP_ICON = PACKAGING_ROOT / "AnnotationReviewerIcon.ico"
 GUI_INTERNAL_MODULES = (
     "app.review_launch",
+    "app.detection_launch", "app.i18n", "ui.class_catalog", "ui.localized_views",
     "core.review_queue",
     "ui.review_queue",
     "matching.manual_binding_model",
@@ -176,6 +177,7 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
         "--runtime-hook", PACKAGING_ROOT / "hooks" / "runtime-gui.py",
         "--add-data", f"{APP_ICON}{os.pathsep}packaging",
         "--add-data", f"{ROOT / ('settings.'+host_os()+'.ini')}{os.pathsep}.",
+        "--add-data", f"{ROOT / 'translations'}{os.pathsep}translations",
         "--collect-submodules", "detection",
         "--hidden-import", "PySide6.QtOpenGL", "--hidden-import", "PySide6.QtOpenGLWidgets",
         "--exclude-module", "torch", "--exclude-module", "torchvision",

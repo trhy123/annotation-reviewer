@@ -513,7 +513,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             self.window._continuous_change_commands[0].params,
         )
 
-    def test_continuous_change_without_auto_next_stages_multiple_frames_once(self) -> None:
+    def test_continuous_change_without_auto_next_stages_multiple_frames_with_local_refresh(self) -> None:
         self.window.session.base_df = pd.DataFrame(
             {
                 "frame": [1, 2],
@@ -556,11 +556,9 @@ class ReviewerInputStateTests(unittest.TestCase):
             patch.object(
                 self.window,
                 "show_frame",
-                side_effect=AssertionError(
-                    "Continuous staging must not perform a full frame refresh."
-                ),
-            ),
-            patch.object(self.window.overlay_data_store, "invalidate") as invalidate,
+                wraps=self.window.show_frame,
+            ) as refresh,
+            patch.object(self.window.overlay_data_store, "invalidate",wraps=self.window.overlay_data_store.invalidate) as invalidate,
         ):
             self.window.current_frame = 1
             self.window.x_edit.setText("100")
@@ -572,7 +570,9 @@ class ReviewerInputStateTests(unittest.TestCase):
             self.assertTrue(self.window.submit_change_edit("right"))
             self.assertEqual(len(self.window.session.commands), 0)
             self.assertEqual(self.window._annotation_revision, revision_before)
-            invalidate.assert_not_called()
+            self.assertTrue(refresh.called)
+            self.assertTrue(all(call.kwargs.get('update_panels') is False for call in refresh.call_args_list))
+            self.assertTrue(all(call.args==('trail',) for call in invalidate.call_args_list))
 
         with patch.object(self.window, "after_model_changed"):
             self.window.finalize_continuous_change()
@@ -672,12 +672,12 @@ class ReviewerInputStateTests(unittest.TestCase):
             patch.object(
                 self.window,
                 "show_frame",
-                side_effect=AssertionError(
-                    "Continuous Draw staging must not perform a full frame refresh."
-                ),
-            ),
+                wraps=self.window.show_frame,
+            ) as redraw,
         ):
             self.assertTrue(self.window.command_apply_change())
+        self.assertTrue(redraw.called)
+        self.assertTrue(all(call.kwargs.get('update_panels') is False for call in redraw.call_args_list))
 
         self.assertEqual(self.window._continuous_draw_preview_by_frame[3], expected)
         self.window.current_frame = 4

@@ -938,7 +938,8 @@ class AnnotationSession:
         self.working_df = self.recompute_derived(df).reset_index(drop=True)
         self.dirty = bool(self.commands) or self._save_generation > self._saved_generation
 
-    def preview_command(self, command: EditCommand) -> str:
+    def preview_command(self, command: EditCommand, translate=None) -> str:
+        translate=translate or (lambda source,**values:source.format(**values))
         df = self.working_df
         if callable(getattr(self,'affected_index',None)):
             affected = self.affected_index(command)
@@ -951,52 +952,52 @@ class AnnotationSession:
             frames = list(pd.to_numeric(df.loc[affected, "frame"], errors="coerce").dropna().astype(int).unique())
         frame_text = ranges_to_text(contiguous_ranges(frames)) if frames else "none"
         if command.params.get("_all_frames_scope") and frame_text != "none":
-            frame_text = f"All frame ({frame_text})"
+            frame_text = translate('All frame ({v0})', v0=frame_text)
         if command.op == "set_window":
-            changes = [f"{name}={command.params[key]}" if command.params[key] is not None else f"clear {name}"
+            changes = [f"{translate(name)}={command.params[key]}" if command.params[key] is not None else translate('clear {v0}', v0=translate(name))
                        for key, name in (("start_frame", "Start"), ("end_frame", "End")) if key in command.params]
-            return "Analysis window: " + "; ".join(changes) + "."
+            return translate("Analysis window: {changes}.",changes="; ".join(changes))
         if command.op == "set_capture":
-            return f"Set capture frame to {command.params.get('capture_frame')}."
+            return translate('Set capture frame to {v0}.', v0=command.params.get('capture_frame'))
         if command.op == "set_hive":
-            return f"Set hive point to x={command.params.get('x')} y={command.params.get('y')}."
+            return translate('Set hive point to x={v0} y={v1}.', v0=command.params.get('x'), v1=command.params.get('y'))
         if command.op == "set_scale":
-            return f"Set scale to {safe_float(command.params.get('scale_px_per_cm'), 0.0):g} px/cm."
+            return translate('Set scale to {v0:g} px/cm.', v0=safe_float(command.params.get('scale_px_per_cm'), 0.0))
         if command.op == "set_scale_calibration":
             scale = safe_float(command.params.get("scale_px_per_cm"), math.nan)
             kind = str(command.params.get("scale_type", "calibration") or "calibration")
             display = str(command.params.get("display", "") or "").strip()
-            suffix = display if display else (f"{scale:g} px/cm" if math.isfinite(scale) else kind)
-            return f"Scale calibration: {suffix}."
+            suffix = display if display else (translate('{v0:g} px/cm', v0=scale) if math.isfinite(scale) else kind)
+            return translate('Scale calibration: {v0}.', v0=suffix)
         if command.op == "set_info_points":
             keys = ", ".join(sorted(str(key) for key in command.params.get("values", {})))
-            return f"Update information points: {keys or 'none'}."
+            return translate('Update information points: {v0}.', v0=keys or 'none')
         if command.op == "set_info_events":
-            return f"Update information events ({len(command.params.get('events', []) or [])})."
+            return translate('Update information events ({v0}).', v0=len(command.params.get('events', []) or []))
         if command.op == "interpolate":
             anchors = command.params.get("anchors", [])
             frames = [safe_int(a.get("frame"), None) for a in anchors]
             frames = [f for f in frames if f is not None]
             gap_ranges = command.params.get("gap_ranges", [])
             if gap_ranges:
-                return f"Interpolate ID {command.params.get('track_id')} across gaps {ranges_to_text(gap_ranges)}."
-            return f"Interpolate ID {command.params.get('track_id')} across frames {min(frames) if frames else '?'}-{max(frames) if frames else '?'}."
+                return translate('Interpolate ID {v0} across gaps {v1}.', v0=command.params.get('track_id'), v1=ranges_to_text(gap_ranges))
+            return translate('Interpolate ID {v0} across frames {v1}-{v2}.', v0=command.params.get('track_id'), v1=min(frames) if frames else '?', v2=max(frames) if frames else '?')
         if command.op == "swap_range":
             ranges = command.params.get("ranges", [])
             id_a = command.params.get("id_a")
             id_b = command.params.get("id_b")
             scope = ranges_to_text(ranges)
             if command.params.get("_all_frames_scope"):
-                scope = f"All frame ({scope})"
-            return f"Swap IDs {id_a} and {id_b} on frames {scope}; {count} row(s) will change."
+                scope = translate('All frame ({v0})', v0=scope)
+            return translate('Swap IDs {v0} and {v1} on frames {v2}; {v3} row(s) will change.', v0=id_a, v1=id_b, v2=scope, v3=count)
         if command.op == "add":
             ranges = command.params.get("ranges", [])
             new_count = sum((int(e) - int(s) + 1) for s, e in ranges)
             scope = ranges_to_text(ranges)
             if command.params.get("_all_frames_scope"):
-                scope = f"All frame ({scope})"
-            return f"Add {new_count} row(s) on frames {scope}."
-        return f"{command.op} will affect {count} row(s), frames: {frame_text}."
+                scope = translate('All frame ({v0})', v0=scope)
+            return translate('Add {v0} row(s) on frames {v1}.', v0=new_count, v1=scope)
+        return translate('{v0} will affect {v1} row(s), frames: {v2}.', v0=translate(command.op), v1=count, v2=translate(frame_text))
 
     def add_command(self, command: EditCommand) -> None:
         from media.video_timeline import capture_command_pictures
@@ -3106,8 +3107,8 @@ class V5AnnotationSession(IndexedAnnotationSession):
                 out.loc[mask_b, "class"] = class_a
         return out
 
-    def preview_command(self, command: EditCommand) -> str:
-        text = super().preview_command(command)
+    def preview_command(self, command: EditCommand, translate=None) -> str:
+        text = super().preview_command(command,translate=translate)
         if command.op == "swap_range":
             return text.replace("Swap IDs", "Swap IDs/classes")
         return text

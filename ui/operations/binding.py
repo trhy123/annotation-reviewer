@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QMessageBox
@@ -82,9 +83,9 @@ class OperationsBindingMixin:
             ]
             states = [state for state in states if state is not None]
         self.ignore_manual_btn.setText(
-            "Restore"
+            tr("Restore"
             if states and all(state.ignored for state in states)
-            else "Ignore"
+            else "Ignore")
         )
         match_ready = bool(
             self.manual_bundle is not None
@@ -135,7 +136,7 @@ class OperationsBindingMixin:
             f"Includes full auto ID range: {'yes' if full_auto else 'no'}\n\n"
             f"Confirm {action_label}?"
         )
-        return QMessageBox.question(self, "Confirm manual binding", message) == QMessageBox.StandardButton.Yes
+        return QMessageBox.question(self, tr("Confirm manual binding"), tr(message)) == QMessageBox.StandardButton.Yes
 
     @staticmethod
     def binding_delta_from_frames(
@@ -372,7 +373,7 @@ class OperationsBindingMixin:
             self._manual_binding_table_signature = None
             self.update_manual_binding_table(force_rebuild=True)
             self.refresh_manual_binding_audit_dialog()
-            self.statusBar().showMessage("Binding table refreshed.", 3000)
+            self.statusBar().showMessage(tr("Binding table refreshed."), 3000)
         finally:
             self._binding_table_selection_active = previous_selection_guard
             self._table_updating = previous_table_guard
@@ -725,7 +726,7 @@ class OperationsBindingMixin:
                     )
                     while len(self.manual_undo_stack) > batch_undo_size:
                         self.manual_undo_stack.pop()
-                QMessageBox.critical(self, "Bind failed", str(exc))
+                QMessageBox.critical(self, tr("Bind failed"), tr(str(exc)))
             finally:
                 deferred = bool(getattr(self, "_binding_ui_refresh_deferred", False))
                 self._binding_ui_refresh_deferred = False
@@ -798,7 +799,7 @@ class OperationsBindingMixin:
         if self.manual_bundle is None:
             return
         if self.manual_match_df.empty:
-            QMessageBox.information(self, "Run match first", "Preview match first, then bind one manual track to one automatic ID.")
+            QMessageBox.information(self, tr("Run match first"), tr("Preview match first, then bind one manual track to one automatic ID."))
             return
         override = getattr(self, "_binding_action_requests_override", None)
         request = dict(override[0]) if override else None
@@ -817,12 +818,12 @@ class OperationsBindingMixin:
         if len(involved_auto) > 1:
             QMessageBox.information(
                 self,
-                "Specify binding IDs",
+                tr("Specify binding IDs"),
                 (
-                    "Involved ID may contain at most one automatic ID. "
+                    tr("Involved ID may contain at most one automatic ID. "
                     "The manual track is selected by the Manual track list. "
                     "Leave the automatic ID out to use the "
-                    "computed candidate or create Manual-only Final rows."
+                    "computed candidate or create Manual-only Final rows.")
                 ),
             )
             return
@@ -833,7 +834,7 @@ class OperationsBindingMixin:
             else self.current_manual_binding_track_name()
         )
         if not track_name:
-            QMessageBox.information(self, "No manual track", "Select one manual track first.")
+            QMessageBox.information(self, tr("No manual track"), tr("Select one manual track first."))
             return
         rows_cache = getattr(self, "_binding_batch_manual_rows_cache", {})
         classes_cache = getattr(
@@ -886,9 +887,8 @@ class OperationsBindingMixin:
         if auto_id is not None and manual_classes and auto_classes and manual_classes.isdisjoint(auto_classes):
             QMessageBox.warning(
                 self,
-                "Class mismatch",
-                f"Cannot bind manual {', '.join(sorted(manual_classes))} track {track_name} "
-                f"to automatic {', '.join(sorted(auto_classes))} ID {display_track_id(auto_id)}.",
+                tr("Class mismatch"),
+                tr('Cannot bind manual {v0} track {v1} to automatic {v2} ID {v3}.', v0=(', '.join(sorted(manual_classes))), v1=(track_name), v2=(', '.join(sorted(auto_classes))), v3=(display_track_id(auto_id))),
             )
             return
         keys = (
@@ -933,7 +933,7 @@ class OperationsBindingMixin:
         ]
         if not keys:
             self.statusBar().showMessage(
-                "Bind skipped: all requested frames are already Confirmed.",
+                tr("Bind skipped: all requested frames are already Confirmed."),
                 4000,
             )
             return
@@ -1104,7 +1104,7 @@ class OperationsBindingMixin:
                 self.manual_undo_stack.pop()
             if batch_active:
                 raise
-            QMessageBox.critical(self, "Bind failed", str(exc))
+            QMessageBox.critical(self, tr("Bind failed"), tr(str(exc)))
         finally:
             if started_loading:
                 self.end_loading()
@@ -1528,7 +1528,7 @@ class OperationsBindingMixin:
         if action not in {"reject", "unbind", "ignore", "restore"}:
             raise ValueError(f"Unsupported binding action: {action}")
         if self.manual_match_df.empty:
-            QMessageBox.information(self, "Run match first", "Preview match first, then edit binding overrides.")
+            QMessageBox.information(self, tr("Run match first"), tr("Preview match first, then edit binding overrides."))
             return
         override = getattr(self, "_binding_action_requests_override", None)
         request = dict(override[0]) if override else None
@@ -1539,7 +1539,7 @@ class OperationsBindingMixin:
             else self.current_manual_binding_track_name()
         )
         if not track_name:
-            QMessageBox.information(self, "No manual track", "Select one manual track first.")
+            QMessageBox.information(self, tr("No manual track"), tr("Select one manual track first."))
             return
         keys = (
             [
@@ -1553,7 +1553,7 @@ class OperationsBindingMixin:
         if not keys:
             if request is not None:
                 return
-            QMessageBox.information(self, "No manual point", "Select one row in Manual traj first.")
+            QMessageBox.information(self, tr("No manual point"), tr("Select one row in Manual traj first."))
             return
         label = {
             "reject": "rejecting",
@@ -1682,12 +1682,9 @@ class OperationsBindingMixin:
                 if edited_transactions:
                     confirm = QMessageBox.question(
                         self,
-                        "Unbind edited Final rows?",
+                        tr("Unbind edited Final rows?"),
                         (
-                            f"{len(edited_transactions)} affected binding transaction(s) contain "
-                            "Final rows changed after binding.\n"
-                            "Unbinding restores the consumed source rows and removes those later "
-                            "Final-row edits in the selected range. Continue?"
+                            tr('{v0} affected binding transaction(s) contain Final rows changed after binding.\nUnbinding restores the consumed source rows and removes those later Final-row edits in the selected range. Continue?', v0=(len(edited_transactions)))
                         ),
                     )
                     if confirm != QMessageBox.StandardButton.Yes:
@@ -1841,7 +1838,7 @@ class OperationsBindingMixin:
                 self.manual_undo_stack.pop()
             if bool(getattr(self, "_binding_batch_confirmed", False)):
                 raise
-            QMessageBox.critical(self, "Binding update failed", str(exc))
+            QMessageBox.critical(self, tr("Binding update failed"), tr(str(exc)))
         finally:
             if started_loading:
                 self.end_loading()

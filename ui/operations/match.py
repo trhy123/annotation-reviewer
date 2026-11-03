@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QThread
 from PySide6.QtCore import QTimer
@@ -15,7 +16,7 @@ from PySide6.QtWidgets import QLabel
 from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtWidgets import QTabWidget
-from PySide6.QtWidgets import QTableWidget
+from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
@@ -60,8 +61,8 @@ class OperationsMatchMixin:
         binding_layout.setContentsMargins(3, 2, 3, 2)
         binding_layout.setHorizontalSpacing(5)
         binding_layout.setVerticalSpacing(3)
-        self.match_subtabs.addTab(alignment_page, "Alignment")
-        self.match_subtabs.addTab(binding_page, "Binding")
+        self.match_subtabs.addTab(alignment_page, tr("Alignment"))
+        self.match_subtabs.addTab(binding_page, tr("Binding"))
         outer.addWidget(self.match_subtabs)
         outer.addSpacing(5)
 
@@ -77,7 +78,7 @@ class OperationsMatchMixin:
         self.match_trk_fps_spin.setDecimals(3)
         self.match_trk_fps_spin.setSingleStep(1.0)
         self.match_trk_fps_spin.setBaseMinimumWidth(54)
-        self.match_trk_reverse_check = QCheckBox("reversed")
+        self.match_trk_reverse_check = QCheckBox(tr("reversed"))
         self.match_capture_spin.editingFinished.connect(self.match_capture_frame_edited)
 
         self.match_shift_spin = SimpleIntEdit()
@@ -88,31 +89,31 @@ class OperationsMatchMixin:
             widget.setRange(-100000, 100000)
             widget.setSingleStep(1)
 
-        self.match_reprepare_btn = QPushButton("Auto set offset")
-        self.match_apply_offset_btn = QPushButton("Preview points")
-        self.match_run_btn = QPushButton("Match")
+        self.match_reprepare_btn = QPushButton(tr("Auto set offset"))
+        self.match_apply_offset_btn = QPushButton(tr("Preview points"))
+        self.match_run_btn = QPushButton(tr("Match"))
         self.match_run_btn.setCheckable(True)
-        self.match_confirm_btn = QPushButton("Finalize")
+        self.match_confirm_btn = QPushButton(tr("Finalize"))
         self.match_confirm_btn.setCheckable(True)
-        self.match_reopen_btn = QPushButton("Reopen")
+        self.match_reopen_btn = QPushButton(tr("Reopen"))
         self.match_finalize_track_combo = QComboBox()
-        self.match_finalize_track_combo.setPlaceholderText("Manual track")
+        self.match_finalize_track_combo.setPlaceholderText(tr("Manual track"))
         self.match_finalize_track_combo.currentTextChanged.connect(
             self.finalize_track_combo_changed
         )
-        self.match_sync_from_boutlist_btn = QPushButton("Sync from")
-        self.match_sync_to_boutlist_btn = QPushButton("Sync to")
-        self.match_summary_label = QLabel("No manual track loaded")
-        self.match_binding_label = QLabel("Binding: automatic nearest-box path matching plus editable frame/segment overrides")
+        self.match_sync_from_boutlist_btn = QPushButton(tr("Sync from"))
+        self.match_sync_to_boutlist_btn = QPushButton(tr("Sync to"))
+        self.match_summary_label = QLabel(tr("No manual track loaded"))
+        self.match_binding_label = QLabel(tr("Binding: automatic nearest-box path matching plus editable frame/segment overrides"))
         self.match_bind_ids_edit = QLineEdit()
         self.match_bind_range_edit = QLineEdit()
-        self.match_bind_range_edit.setPlaceholderText("current frame")
+        self.match_bind_range_edit.setPlaceholderText(tr("current frame"))
         self.match_bind_ids_edit.textEdited.connect(self.release_binding_table_field_source)
         self.match_bind_range_edit.textEdited.connect(self.release_binding_table_field_source)
-        self.bind_frame_btn = QPushButton("Bind")
-        self.reject_manual_btn = QPushButton("Reject")
-        self.unbind_manual_btn = QPushButton("Unbind")
-        self.ignore_manual_btn = QPushButton("Ignore")
+        self.bind_frame_btn = QPushButton(tr("Bind"))
+        self.reject_manual_btn = QPushButton(tr("Reject"))
+        self.unbind_manual_btn = QPushButton(tr("Unbind"))
+        self.ignore_manual_btn = QPushButton(tr("Ignore"))
         self.match_position_source_combo = QComboBox()
         self.match_position_source_combo.addItem("Detected", "auto")
         self.match_position_source_combo.addItem("Mix", "mix")
@@ -146,32 +147,32 @@ class OperationsMatchMixin:
         self.match_bind_range_edit.editingFinished.connect(self.invalidate_trail_preview_cache)
         self.match_confirm_btn.setEnabled(False)
         self.match_run_btn.setEnabled(False)
-        self.match_link_selection_check = QCheckBox("Link selection")
+        self.match_link_selection_check = QCheckBox(tr("Link selection"))
         self.match_link_selection_check.setChecked(
             self.edit_link_selection_check.isChecked()
         )
         self.match_link_selection_check.toggled.connect(self.match_link_selection_changed)
 
-        alignment_layout.addWidget(QLabel("Info of trk:"), 0, 0)
-        alignment_layout.addWidget(QLabel("Start-End range in trk:"), 0, 1, 1, 2)
+        alignment_layout.addWidget(QLabel(tr("Info of trk:")), 0, 0)
+        alignment_layout.addWidget(QLabel(tr("Start-End range in trk:")), 0, 1, 1, 2)
         alignment_layout.addWidget(self.match_trk_first_spin, 0, 3)
         alignment_layout.addWidget(self.match_trk_last_spin, 0, 4)
-        alignment_layout.addWidget(QLabel("Fps of trk:"), 0, 5, alignment=Qt.AlignRight)
+        alignment_layout.addWidget(QLabel(tr("Fps of trk:")), 0, 5, alignment=Qt.AlignRight)
         alignment_layout.addWidget(self.match_trk_fps_spin, 0, 6)
 
-        alignment_layout.addWidget(QLabel("Calibration frame (capture) in trk:"), 1, 0, 1, 3)
+        alignment_layout.addWidget(QLabel(tr("Calibration frame (capture) in trk:")), 1, 0, 1, 3)
         alignment_layout.addWidget(self.match_trk_capture_spin, 1, 3)
-        alignment_layout.addWidget(QLabel("align to video"), 1, 4, alignment=Qt.AlignCenter)
+        alignment_layout.addWidget(QLabel(tr("align to video")), 1, 4, alignment=Qt.AlignCenter)
         alignment_layout.addWidget(self.match_capture_spin, 1, 5)
         alignment_layout.addWidget(self.match_trk_reverse_check, 1, 6)
 
-        alignment_layout.addWidget(QLabel("x/y offset:"), 2, 0)
+        alignment_layout.addWidget(QLabel(tr("x/y offset:")), 2, 0)
         alignment_layout.addWidget(self.match_dx_spin, 2, 1)
         alignment_layout.addWidget(self.match_dy_spin, 2, 2)
-        alignment_layout.addWidget(QLabel("Frame offset:"), 2, 3, alignment=Qt.AlignRight)
+        alignment_layout.addWidget(QLabel(tr("Frame offset:")), 2, 3, alignment=Qt.AlignRight)
         alignment_layout.addWidget(self.match_shift_spin, 2, 4)
         alignment_layout.addWidget(self.match_apply_offset_btn, 2, 5, 1, 2)
-        alignment_layout.addWidget(QLabel("Boutlist:"), 3, 0)
+        alignment_layout.addWidget(QLabel(tr("Boutlist:")), 3, 0)
         alignment_layout.addWidget(self.match_sync_from_boutlist_btn, 3, 1)
         alignment_layout.addWidget(self.match_sync_to_boutlist_btn, 3, 2)
         alignment_layout.addWidget(self.match_reprepare_btn, 3, 3, 1, 2)
@@ -182,9 +183,9 @@ class OperationsMatchMixin:
         binding_layout.addWidget(self.match_confirm_btn, 0, 4)
         binding_layout.addWidget(self.match_reopen_btn, 0, 5)
 
-        binding_layout.addWidget(QLabel("Involved:  ID:"), 1, 0)
+        binding_layout.addWidget(QLabel(tr("Involved:  ID:")), 1, 0)
         binding_layout.addWidget(self.match_bind_ids_edit, 1, 1, 1, 2)
-        binding_layout.addWidget(QLabel("Range:"), 1, 3, alignment=Qt.AlignCenter)
+        binding_layout.addWidget(QLabel(tr("Range:")), 1, 3, alignment=Qt.AlignCenter)
         binding_layout.addWidget(self.match_bind_range_edit, 1, 4, 1, 2)
 
         binding_layout.addWidget(self.bind_frame_btn, 2, 0)
@@ -193,11 +194,11 @@ class OperationsMatchMixin:
         binding_layout.addWidget(self.ignore_manual_btn, 2, 3)
         binding_layout.addWidget(self.match_link_selection_check, 2, 4, 1, 2)
 
-        binding_layout.addWidget(QLabel("Position when conflicting:"), 3, 0, 1, 2)
+        binding_layout.addWidget(QLabel(tr("Position when conflicting:")), 3, 0, 1, 2)
         binding_layout.addWidget(self.match_position_source_combo, 3, 2)
-        binding_layout.addWidget(QLabel("Transition:"), 3, 3, 1, 1, alignment=Qt.AlignRight)
+        binding_layout.addWidget(QLabel(tr("Transition:")), 3, 3, 1, 1, alignment=Qt.AlignRight)
         binding_layout.addWidget(self.match_transition_frames_spin, 3, 4)
-        binding_layout.addWidget(QLabel("frames."), 3, 5)
+        binding_layout.addWidget(QLabel(tr("frames.")), 3, 5)
 
         binding_layout.setColumnStretch(5, 1)
         outer.addWidget(self.match_binding_label)
@@ -402,7 +403,7 @@ class OperationsMatchMixin:
             )
         self.match_confirm_btn.setChecked(locked)
         self.match_confirm_btn.setText(
-            "Recheck" if modified else ("Finalized" if locked else "Finalize")
+            tr("Recheck" if modified else ("Finalized" if locked else "Finalize"))
         )
         self.match_confirm_btn.setEnabled(
             bool(track_name and ((locked and modified) or (not locked and has_match and not busy)))
@@ -414,11 +415,11 @@ class OperationsMatchMixin:
             self.manual_binding_model.is_track_finalized(name) for name in names
         )
         if names and finalized_count == len(names):
-            self.match_binding_label.setText("All tracks finalized")
+            self.match_binding_label.setText(tr("All tracks finalized"))
         else:
             self.match_binding_label.setText(
-                "Binding: automatic nearest-box path matching plus editable "
-                "frame/range overrides"
+                tr("Binding: automatic nearest-box path matching plus editable "
+                "frame/range overrides")
             )
 
         for widget in [
@@ -449,7 +450,7 @@ class OperationsMatchMixin:
             if alignment_locked:
                 set_help(widget, help_message('operations.match.widget'))
             else:
-                widget.setToolTip("")
+                widget.setToolTip(tr(""))
         self.update_match_binding_action_state()
 
     def manual_track_names(self) -> list[str]:
@@ -870,8 +871,7 @@ class OperationsMatchMixin:
         self.refresh_display()
         self.refresh_manual_binding_audit_dialog()
         self.statusBar().showMessage(
-            f"Refreshed Match candidates for {len(names)} manual track(s), "
-            f"{len(frames)} nearby frame(s).",
+            tr('Refreshed Match candidates for {v0} manual track(s), {v1} nearby frame(s).', v0=(len(names)), v1=(len(frames))),
             4000,
         )
 
@@ -880,7 +880,7 @@ class OperationsMatchMixin:
         if int(generation) != self._manual_local_match_generation:
             return
         self.statusBar().showMessage(
-            f"Local Match refresh failed; affected candidates remain Stale: {message}",
+            tr('Local Match refresh failed; affected candidates remain Stale: {v0}', v0=(message)),
             8000,
         )
 
@@ -897,7 +897,7 @@ class OperationsMatchMixin:
 
     def start_manual_prepare_worker(self, path: Path, meta: dict[str, Any], *, update_alignment: bool, quiet: bool) -> None:
         if self.manual_worker_running():
-            QMessageBox.information(self, "Manual task running", "Wait for the current manual track task to finish first.")
+            QMessageBox.information(self, tr("Manual task running"), tr("Wait for the current manual track task to finish first."))
             return
         self.begin_loading("Loading manual track...",prominent=True)
         worker = ManualPrepareWorker(
@@ -938,7 +938,7 @@ class OperationsMatchMixin:
         if self._manual_prepare_context is None:
             return
         self._manual_prepare_context = None
-        QMessageBox.critical(self, "Manual track load failed", str(message))
+        QMessageBox.critical(self, tr("Manual track load failed"), tr(str(message)))
 
     def finish_manual_prepare(self, path: Path, meta: dict[str, Any], bundle: ManualTrackBundle, *, quiet: bool, update_alignment: bool) -> None:
         effective_alignment = self.manual_alignment_with_metadata_overrides(bundle.alignment, meta)
@@ -989,15 +989,15 @@ class OperationsMatchMixin:
             f"Loaded manual tracks: {Path(path).name}; "
             f"raw points shown; shift={bundle.alignment.frame_shift}, dx={bundle.alignment.dx_px:.1f}, dy={bundle.alignment.dy_px:.1f}. Run Match to bind boxes."
         )
-        self.statusBar().showMessage(msg)
+        self.statusBar().showMessage(tr(msg))
         QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("manual-loaded"))
 
     def start_manual_match_worker(self, meta: dict[str, Any], alignment: ManualAlignment, *, bundle: ManualTrackBundle | None = None) -> None:
         if self.manual_worker_running():
-            QMessageBox.information(self, "Manual task running", "Wait for the current manual track task to finish first.")
+            QMessageBox.information(self, tr("Manual task running"), tr("Wait for the current manual track task to finish first."))
             return
         if self.manual_track_path is None:
-            QMessageBox.information(self, "No manual track", "Load a manual track file first.")
+            QMessageBox.information(self, tr("No manual track"), tr("Load a manual track file first."))
             return
         self.begin_loading("Matching manual track...")
         self._manual_local_match_generation += 1
@@ -1039,7 +1039,7 @@ class OperationsMatchMixin:
         if source_revision != self._annotation_revision:
             self.manual_match_enabled = False
             self.statusBar().showMessage(
-                "Match result discarded because annotations changed while matching. Run Preview matches again.",
+                tr("Match result discarded because annotations changed while matching. Run Preview matches again."),
                 8000,
             )
             self.clear_manual_match_preview_index()
@@ -1054,7 +1054,7 @@ class OperationsMatchMixin:
         self._manual_match_context = None
         self.manual_match_enabled = False
         self.sync_manual_match_button_state()
-        QMessageBox.critical(self, "Manual match failed", str(message))
+        QMessageBox.critical(self, tr("Manual match failed"), tr(str(message)))
 
     def finish_manual_match(self, meta: dict[str, Any], bundle: ManualTrackBundle, match_df: pd.DataFrame, points: dict[int, list[dict[str, Any]]]) -> None:
         show_diagnostics = bool(
@@ -1136,7 +1136,7 @@ class OperationsMatchMixin:
                 detection_fps=float(self.session.fps or 25.0),
             )
         except Exception as exc:
-            QMessageBox.critical(self, "Manual track reload failed", str(exc))
+            QMessageBox.critical(self, tr("Manual track reload failed"), tr(str(exc)))
             return False
         self.manual_metadata = meta
         self.manual_bundle = bundle
@@ -1148,7 +1148,7 @@ class OperationsMatchMixin:
 
     def manual_prepare_metadata_from_controls(self) -> dict[str, Any] | None:
         if self.manual_track_path is None:
-            QMessageBox.information(self, "No manual track", "Load a manual track file first.")
+            QMessageBox.information(self, tr("No manual track"), tr("Load a manual track file first."))
             return None
         meta = dict(self.session.metadata)
         meta.update(self.manual_metadata)
@@ -1161,8 +1161,8 @@ class OperationsMatchMixin:
             return
         answer = QMessageBox.question(
             self,
-            "Auto-align manual tracks",
-            "Auto-alignment will reload the manual track timing metadata and replace the currently frame/x/y offset.\n\nContinue?",
+            tr("Auto-align manual tracks"),
+            tr("Auto-alignment will reload the manual track timing metadata and replace the currently frame/x/y offset.\n\nContinue?"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -1197,13 +1197,13 @@ class OperationsMatchMixin:
             self.apply_manual_spatial_metadata(meta)
             self.start_manual_prepare_worker(Path(path), meta, update_alignment=True, quiet=quiet)
         except Exception as exc:
-            QMessageBox.critical(self, "Manual track load failed", str(exc))
+            QMessageBox.critical(self, tr("Manual track load failed"), tr(str(exc)))
 
     def update_manual_match_summary(self) -> None:
         if not hasattr(self, "match_summary_label"):
             return
         if self.manual_bundle is None:
-            self.match_summary_label.setText("No manual track loaded")
+            self.match_summary_label.setText(tr("No manual track loaded"))
             self.update_match_binding_action_state()
             return
         n_tracks = len(self.manual_bundle.tracks)
@@ -1212,9 +1212,7 @@ class OperationsMatchMixin:
         n_total = int(len(self.manual_match_df))
         align = self.current_manual_alignment()
         self.match_summary_label.setText(
-            f"{self.manual_track_path.name if self.manual_track_path else 'manual tracks'} | "
-            f"tracks={n_tracks}, raw points={n_rows}, matched={n_matched}/{n_total}, "
-            f"shift={align.frame_shift}, dx={align.dx_px:.2f}, dy={align.dy_px:.2f}"
+            tr('{v0} | tracks={v1}, raw points={v2}, matched={v3}/{v4}, shift={v5}, dx={v6:.2f}, dy={v7:.2f}', v0=(self.manual_track_path.name if self.manual_track_path else 'manual tracks'), v1=(n_tracks), v2=(n_rows), v3=(n_matched), v4=(n_total), v5=(align.frame_shift), v6=(align.dx_px), v7=(align.dy_px))
         )
         self.update_match_binding_action_state()
 
@@ -1497,7 +1495,7 @@ class OperationsMatchMixin:
         if self.manual_bundle is None:
             self.manual_match_enabled = False
             self.sync_manual_match_button_state()
-            QMessageBox.information(self, "No manual track", "Load a manual track file first.")
+            QMessageBox.information(self, tr("No manual track"), tr("Load a manual track file first."))
             return
         if self.manual_track_path is None or self.session.working_df.empty:
             self.manual_match_enabled = False
@@ -1626,7 +1624,7 @@ class OperationsMatchMixin:
                 default_end=int(frame),
             )
         except ValueError as exc:
-            QMessageBox.warning(self, "Invalid Match Range", f"{exc}\n\nUsing current manual frame only.")
+            QMessageBox.warning(self, tr("Invalid Match Range"), tr('{v0}\n\nUsing current manual frame only.', v0=(exc)))
             return [(track_name, int(frame))]
         frames: list[int] = []
         for start, end in ranges:
@@ -1655,7 +1653,7 @@ class OperationsMatchMixin:
 
     def preview_manual_alignment_from_controls(self) -> None:
         if self.manual_bundle is None:
-            QMessageBox.information(self, "No manual track", "Load a manual track file first.")
+            QMessageBox.information(self, tr("No manual track"), tr("Load a manual track file first."))
             return
         self.begin_loading("Updating manual preview...")
         QApplication.processEvents()
@@ -1686,7 +1684,7 @@ class OperationsMatchMixin:
                 frames="manual",
             )
             self.statusBar().showMessage(
-                f"Manual preview offset applied: shift={alignment.frame_shift}, dx={alignment.dx_px:.1f}, dy={alignment.dy_px:.1f}."
+                tr('Manual preview offset applied: shift={v0}, dx={v1:.1f}, dy={v2:.1f}.', v0=(alignment.frame_shift), v1=(alignment.dx_px), v2=(alignment.dy_px))
             )
         finally:
             self.end_loading()
@@ -1758,18 +1756,18 @@ class OperationsMatchMixin:
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         dialog.setWindowModality(Qt.WindowModality.NonModal)
         dialog.setWindowFlag(Qt.WindowType.Window, True)
-        dialog.setWindowTitle(title)
+        dialog.setWindowTitle(tr(title))
         dialog.resize(900, 420)
         layout = QVBoxLayout(dialog)
         track_row = QHBoxLayout()
-        track_row.addWidget(QLabel("Manual track:"))
+        track_row.addWidget(QLabel(tr("Manual track:")))
         track_combo = QComboBox(dialog)
         track_combo.addItems(self.manual_track_names())
         current_track = self.current_finalize_track_name()
         if current_track:
             track_combo.setCurrentText(current_track)
         track_row.addWidget(track_combo, 1)
-        refresh_btn = QPushButton("Refresh", dialog)
+        refresh_btn = QPushButton(tr("Refresh"), dialog)
         track_row.addWidget(refresh_btn)
         layout.addLayout(track_row)
         summary = QLabel(dialog)
@@ -1783,10 +1781,10 @@ class OperationsMatchMixin:
         table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(table)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, parent=dialog)
-        jump_btn = buttons.addButton("Jump", QDialogButtonBox.ButtonRole.ActionRole)
-        bind_btn = buttons.addButton("Bind", QDialogButtonBox.ButtonRole.ActionRole)
-        reject_btn = buttons.addButton("Reject", QDialogButtonBox.ButtonRole.ActionRole)
-        ignore_btn = buttons.addButton("Ignore", QDialogButtonBox.ButtonRole.ActionRole)
+        jump_btn = buttons.addButton(tr("Jump"), QDialogButtonBox.ButtonRole.ActionRole)
+        bind_btn = buttons.addButton(tr("Bind"), QDialogButtonBox.ButtonRole.ActionRole)
+        reject_btn = buttons.addButton(tr("Reject"), QDialogButtonBox.ButtonRole.ActionRole)
+        ignore_btn = buttons.addButton(tr("Ignore"), QDialogButtonBox.ButtonRole.ActionRole)
 
         def sorted_issues(values: list[Any]) -> list[Any]:
             return sorted(
@@ -1847,7 +1845,7 @@ class OperationsMatchMixin:
                     table.setItem(row_index, column_index, item)
             table.resizeColumnsToContents()
             summary.setText(
-                f"{len(current_issues)} issue(s) for {name or 'the selected track'}."
+                tr('{v0} issue(s) for {v1}.', v0=(len(current_issues)), v1=(name or 'the selected track'))
             )
             update_action_state()
 
@@ -2023,13 +2021,12 @@ class OperationsMatchMixin:
                 self.sync_manual_match_button_state()
             except Exception:
                 pass
-            self.statusBar().showMessage(f"Finalize failed: {exc}")
+            self.statusBar().showMessage(tr('Finalize failed: {v0}', v0=(exc)))
             QMessageBox.critical(
                 self,
-                "Finalize failed",
+                tr("Finalize failed"),
                 (
-                    f"{exc}\n\n"
-                    "The track was not finalized. No review state was locked."
+                    tr('{v0}\n\nThe track was not finalized. No review state was locked.', v0=(exc))
                 ),
             )
             traceback.print_exc()
@@ -2042,12 +2039,12 @@ class OperationsMatchMixin:
         # not the transient state applied by the click itself.
         self.sync_manual_match_button_state()
         if self.manual_bundle is None:
-            QMessageBox.information(self, "No manual track", "Load a manual track file first.")
+            QMessageBox.information(self, tr("No manual track"), tr("Load a manual track file first."))
             return
         track_name = self.current_finalize_track_name()
         if not track_name:
             QMessageBox.information(
-                self, "No manual track", "Choose one manual track to finalize."
+                self, tr("No manual track"), tr("Choose one manual track to finalize.")
             )
             return
         if self.manual_binding_model.is_track_finalized(track_name):
@@ -2082,14 +2079,14 @@ class OperationsMatchMixin:
                 self.refresh_manual_binding_audit_dialog()
                 QMessageBox.information(
                     self,
-                    "Track rechecked",
-                    f"{track_name} passed the binding audit and is finalized.",
+                    tr("Track rechecked"),
+                    tr('{v0} passed the binding audit and is finalized.', v0=(track_name)),
                 )
                 return
             QMessageBox.information(
                 self,
-                "Track already finalized",
-                f"{track_name} is already finalized and has no newer edits.",
+                tr("Track already finalized"),
+                tr('{v0} is already finalized and has no newer edits.', v0=(track_name)),
             )
             return
         issues = self.manual_binding_audit_issues(track_name)
@@ -2141,8 +2138,8 @@ class OperationsMatchMixin:
         self.refresh_manual_binding_audit_dialog()
         QMessageBox.information(
             self,
-            "Track finalized",
-            f"{track_name} passed the binding audit and is now finalized.",
+            tr("Track finalized"),
+            tr('{v0} passed the binding audit and is now finalized.', v0=(track_name)),
         )
 
     def reopen_manual_binding_review(self) -> None:
@@ -2151,10 +2148,9 @@ class OperationsMatchMixin:
             return
         answer = QMessageBox.question(
             self,
-            "Reopen binding review?",
+            tr("Reopen binding review?"),
             (
-                f"Reopen {track_name} for Match, Bind, Reject, Unbind and Ignore?\n\n"
-                "Existing Final IDs and binding transactions will be preserved."
+                tr('Reopen {v0} for Match, Bind, Reject, Unbind and Ignore?\n\nExisting Final IDs and binding transactions will be preserved.', v0=(track_name))
             ),
         )
         if answer != QMessageBox.StandardButton.Yes:

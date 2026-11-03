@@ -62,6 +62,10 @@ def write_startup_error_log(exc: BaseException) -> Path:
 
 
 def main() -> int:
+    mp.freeze_support()
+    if len(sys.argv)>1 and sys.argv[1]=='detect':
+        from app.detection_launch import main as detect
+        return detect(sys.argv[2:])
     # CI's cheap smoke test must not silently count as full GUI validation.
     if "--smoke-test" in sys.argv:
         return 0
@@ -70,7 +74,6 @@ def main() -> int:
         return diagnose()
     app = None
     try:
-        mp.freeze_support()
         from ui.window import MainWindow
         if "--verify-gui-imports" in sys.argv:
             # Checks the real startup import chain (including packaged
@@ -79,8 +82,11 @@ def main() -> int:
             return 0
         set_windows_app_user_model_id()
         app = QApplication(sys.argv)
+        from app.i18n import install as install_language
+        install_language(app)
         from app.config import ensure_startup_settings
         if not ensure_startup_settings():return 0
+        install_language(app)
         app_icon = QIcon()
         icon_path = application_icon_path()
         if icon_path is not None:

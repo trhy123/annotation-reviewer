@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtCore import QTimer, QSignalBlocker
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
@@ -14,25 +15,25 @@ class Edit_CommandsMixin:
     def ask_confirm_edit(self, message: str, *, allow_all: bool = False, allow_range: bool = False) -> str:
         explanation = ('Current Range is not All frames.\n' if allow_all else 'Current scope is All frames.\n' if allow_range else '') + 'Apply this command?'
         if not (allow_all or allow_range) and message.count('\n') < 12 and len(message) < 1600:
-            answer = QMessageBox.question(self, 'Confirm edit', message+'\n\n'+explanation)
+            answer = QMessageBox.question(self, tr('Confirm edit'), tr(message) + tr('\n\n') + tr(explanation))
             return 'apply' if answer == QMessageBox.StandardButton.Yes else 'cancel'
         dialog = QDialog(self)
-        dialog.setWindowTitle('Confirm edit')
+        dialog.setWindowTitle(tr('Confirm edit'))
         layout = QVBoxLayout(dialog)
         text = QPlainTextEdit()
         text.setReadOnly(True)
-        text.setPlainText(message)
+        text.setPlainText(tr(message))
         text.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         layout.addWidget(text, 1)
-        notice = QLabel(explanation);notice.setWordWrap(True);layout.addWidget(notice)
+        notice = QLabel(tr(explanation));notice.setWordWrap(True);layout.addWidget(notice)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Yes | QDialogButtonBox.StandardButton.No)
         result = {'value': 'cancel'}
         if allow_all:
-            apply_all = buttons.addButton('Apply on all', QDialogButtonBox.ButtonRole.ActionRole)
+            apply_all = buttons.addButton(tr('Apply on all'), QDialogButtonBox.ButtonRole.ActionRole)
             buttons.layout().insertWidget(0, apply_all)
             apply_all.clicked.connect(lambda: (result.update(value='all'), dialog.accept()))
         if allow_range:
-            apply_range = buttons.addButton('Apply on Range', QDialogButtonBox.ButtonRole.ActionRole)
+            apply_range = buttons.addButton(tr('Apply on Range'), QDialogButtonBox.ButtonRole.ActionRole)
             buttons.layout().insertWidget(0, apply_range)
             apply_range.clicked.connect(lambda: (result.update(value='range'), dialog.accept()))
         yes = buttons.button(QDialogButtonBox.StandardButton.Yes)
@@ -62,7 +63,7 @@ class Edit_CommandsMixin:
 
     def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True, preview_override: str | None = None) -> bool:
         if getattr(self,'_preview_native_edit',False):
-            if confirm and QMessageBox.question(self,'Edit preview',command.describe()+'\nApply to this preview source only?') != QMessageBox.StandardButton.Yes:
+            if confirm and QMessageBox.question(self,tr('Edit preview'),tr(command.describe()) + tr('\nApply to this preview source only?')) != QMessageBox.StandardButton.Yes:
                 return False
             self.session.working_df = self.session._apply_command(self.session.working_df,command)
             return True
@@ -70,14 +71,14 @@ class Edit_CommandsMixin:
             return False
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
-            self.statusBar().showMessage('This review-only operation requires Load result. Box and ID edits can use the preview layer.', 4000)
+            self.statusBar().showMessage(tr('This review-only operation requires Load result. Box and ID edits can use the preview layer.'), 4000)
             return False
         self.mark_command_scope(command)
         if confirm:
             try:
-                preview = preview_override if preview_override is not None else self.session.preview_command(command)
+                preview = preview_override if preview_override is not None else self.session.preview_command(command,translate=tr)
             except Exception as exc:
-                QMessageBox.critical(self, "Preview failed", str(exc))
+                QMessageBox.critical(self, tr("Preview failed"), tr(str(exc)))
                 return False
             all_scope=command.params.get('_all_frames_scope',False)
             decision=self.ask_confirm_edit(preview,allow_range=bool(all_scope and command.op in
@@ -98,7 +99,7 @@ class Edit_CommandsMixin:
             )
             applied = True
         except Exception as exc:
-            QMessageBox.critical(self, "Edit failed", str(exc))
+            QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
             return False
         finally:
             self.end_processing()
@@ -117,13 +118,13 @@ class Edit_CommandsMixin:
         visible=bool(jobs)
         if visible:
             message=next(reversed(jobs.values()))
-            self.processing_label.setText(message);self.processing_label.setToolTip('\n'.join(jobs.values()))
+            self.processing_label.setText(tr(message));self.processing_label.setToolTip(tr('\n'.join(jobs.values())))
         self.processing_label.setVisible(visible);self.processing_bar.setVisible(visible)
 
     def begin_processing(self, text="Processing edit...") -> None:
         self._processing_depth=getattr(self,'_processing_depth',0)+1
         self.set_background_progress('edit',text)
-        self.statusBar().showMessage(text)
+        self.statusBar().showMessage(tr(text))
         QApplication.processEvents()
 
     def end_processing(self) -> None:
@@ -271,8 +272,8 @@ class Edit_CommandsMixin:
         if self.timer.isActive():
             self.timer.stop()
             self.stop_decode_worker()
-            self.play_btn.setText("▷")
-        self.operation_label.setText(message)
+            self.play_btn.setText(tr("▷"))
+        self.operation_label.setText(tr(message))
         self.refresh_bounds()
         self.restore_edit_selection_state(edit_selection_state, id_remap=selection_remap)
         changed_layers: list[str] | None = None
@@ -295,7 +296,7 @@ class Edit_CommandsMixin:
         self.refresh_display()
         self.update_history_table()
         self.update_window_title()
-        self.statusBar().showMessage(message)
+        self.statusBar().showMessage(tr(message))
         QTimer.singleShot(400, lambda: self.schedule_recovery_snapshot("model"))
 
     def after_lightweight_metadata_changed(self, message: str, command: EditCommand) -> None:
@@ -303,7 +304,7 @@ class Edit_CommandsMixin:
         self._annotation_revision += 1
         if hasattr(self,'filter_controller'):
             self.filter_controller.invalidate()
-        self.operation_label.setText(message)
+        self.operation_label.setText(tr(message))
         if command.op == "set_info_events":
             self.update_info_events_table()
             self.refresh_active_info_event_hud()
@@ -318,7 +319,7 @@ class Edit_CommandsMixin:
         ):
             self.update_history_table()
         self.update_window_title()
-        self.statusBar().showMessage(message)
+        self.statusBar().showMessage(tr(message))
         self.schedule_recovery_snapshot("metadata")
 
     def edit_confirmation_required(self, operation: str) -> bool:

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import display_track_id
 from core.reviewer_core import safe_int

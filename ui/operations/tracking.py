@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QItemSelectionModel
 from PySide6.QtCore import QProcess
@@ -46,20 +47,21 @@ class OperationsTrackingMixin:
         layout.setSpacing(2)
         common = QGridLayout()
         panel.track_id = QLineEdit()
-        panel.target_label = QLabel("Track ID:")
-        panel.track_id.setPlaceholderText("Auto ID")
-        panel.confirm_id = QPushButton("Use ID")
-        panel.new_id = QPushButton("New")
+        panel.target_label = QLabel(tr("Track ID:"))
+        panel.track_id.setPlaceholderText(tr("Auto ID"))
+        panel.confirm_id = QPushButton(tr("Use ID"))
+        panel.new_id = QPushButton(tr("New"))
         for button in (panel.confirm_id, panel.new_id):
             button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text()) + 14)
         panel.class_name = QComboBox()
+        panel.class_name.setProperty('translateChoices',False)
         panel.class_name.setEditable(True)
         panel.class_name.addItems(self.class_names)
         panel.assist = QComboBox()
         panel.assist.addItems(["None", "Edge", "YOLO"])
         set_help(panel.assist, help_message('operations.tracking.assist'))
-        for widget, column in ((panel.target_label, 0), (panel.track_id, 1), (panel.confirm_id, 2), (panel.new_id, 3), (QLabel("Class:"), 4), (panel.class_name, 5), (QLabel("Assist:"), 6), (panel.assist, 7)):
+        for widget, column in ((panel.target_label, 0), (panel.track_id, 1), (panel.confirm_id, 2), (panel.new_id, 3), (QLabel(tr("Class:")), 4), (panel.class_name, 5), (QLabel(tr("Assist:")), 6), (panel.assist, 7)):
             common.addWidget(widget, 0, column)
         panel.identity = [panel.track_id, panel.confirm_id, panel.new_id, panel.class_name]
         panel.box_mode = QComboBox()
@@ -68,24 +70,24 @@ class OperationsTrackingMixin:
         for edit in (panel.manual_width, panel.manual_height):
             edit.setRange(1, 65535)
             edit.setValue(9)
-        panel.auto_next = QCheckBox("Auto next")
+        panel.auto_next = QCheckBox(tr("Auto next"))
         panel.auto_next.setChecked(True)
         set_help(panel.auto_next, help_message('operations.tracking.auto_next'))
-        panel.overwrite = QCheckBox("Overwrite")
+        panel.overwrite = QCheckBox(tr("Overwrite"))
         set_help(panel.overwrite, help_message('operations.tracking.overwrite'))
-        panel.show_trail = QCheckBox("Show trail")
+        panel.show_trail = QCheckBox(tr("Show trail"))
         panel.show_trail.setChecked(self.trail_before_check.isChecked())
         common.addWidget(panel.box_mode, 1, 0, 1, 2)
-        common.addWidget(QLabel("Box W/H:"), 1, 2)
+        common.addWidget(QLabel(tr("Box W/H:")), 1, 2)
         common.addWidget(panel.manual_width, 1, 3)
         common.addWidget(panel.manual_height, 1, 4)
         common.addWidget(panel.auto_next, 1, 5)
         common.addWidget(panel.overwrite, 1, 6, 1, 2)
-        panel.status = QLabel("Select a box to reuse its ID/size, or enter an ID. Alt+click adds points.")
+        panel.status = QLabel(tr("Select a box to reuse its ID/size, or enter an ID. Alt+click adds points."))
         panel.status.setWordWrap(False)
         panel.status.setMinimumWidth(0)
         panel.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        panel.status.setToolTip(panel.status.text())
+        panel.status.setToolTip(tr(panel.status.text()))
         common.addWidget(panel.status, 2, 0, 1, 8)
         layout.addLayout(common)
         layout.addSpacing(12)
@@ -96,7 +98,7 @@ class OperationsTrackingMixin:
         buttons = QHBoxLayout(corner)
         buttons.setContentsMargins(0, 0, 0, 0)
         buttons.setSpacing(3)
-        panel.cancel, panel.finish, panel.auto_start = QPushButton("Cancel"), QPushButton("Finish"), QPushButton("Start")
+        panel.cancel, panel.finish, panel.auto_start = QPushButton(tr("Cancel")), QPushButton(tr("Finish")), QPushButton(tr("Start"))
         panel.auto_start.setCheckable(True)
         set_help(panel.cancel, help_message('operations.tracking.cancel'))
         set_help(panel.finish, help_message('operations.tracking.finish'))
@@ -113,61 +115,61 @@ class OperationsTrackingMixin:
 
         auto = QWidget()
         ag = QGridLayout(auto)
-        panel.keyframe = QPushButton("Add Template")
+        panel.keyframe = QPushButton(tr("Add Template"))
         panel.keyframe.setCheckable(True)
         set_help(panel.keyframe, help_message('operations.tracking.keyframe'))
-        panel.edit_template, panel.edit_search = QPushButton("Template area"), QPushButton("Search area")
+        panel.edit_template, panel.edit_search = QPushButton(tr("Template area")), QPushButton(tr("Search area"))
         panel.edit_template.setCheckable(True)
         panel.edit_search.setCheckable(True)
-        panel.mark_offset = QPushButton("Mark offset")
+        panel.mark_offset = QPushButton(tr("Mark offset"))
         panel.mark_offset.setCheckable(True)
         set_help(panel.mark_offset, help_message('operations.tracking.mark_offset'))
-        ag.addWidget(QLabel("Template:"), 0, 0)
+        ag.addWidget(QLabel(tr("Template:")), 0, 0)
         ag.addWidget(panel.keyframe, 0, 1, 1, 2)
         ag.addWidget(panel.edit_template, 0, 3, 1, 2)
         ag.addWidget(panel.edit_search, 0, 5, 1, 2)
         ag.addWidget(panel.mark_offset, 0, 7, 1, 2)
         panel.search_mode = QComboBox()
         panel.search_mode.addItems(["Predict", "Follow", "Fixed", "Cursor"])
-        panel.rate_label = QLabel("0.00x")
+        panel.rate_label = QLabel(tr("0.00x"))
         set_help(panel.rate_label, help_message('operations.tracking.rate_label'))
-        ag.addWidget(QLabel("Search:"), 1, 0)
+        ag.addWidget(QLabel(tr("Search:")), 1, 0)
         ag.addWidget(panel.search_mode, 1, 1, 1, 2)
-        panel.reverse = QCheckBox("Reverse")
+        panel.reverse = QCheckBox(tr("Reverse"))
         set_help(panel.reverse, help_message('operations.tracking.reverse'))
-        panel.guided = QCheckBox("Mouse guided")
+        panel.guided = QCheckBox(tr("Mouse guided"))
         set_help(panel.guided, help_message('operations.tracking.guided'))
         ag.addWidget(panel.reverse, 1, 3, 1, 1, alignment=Qt.AlignRight)
         ag.addWidget(panel.guided, 1, 4, 1, 2, alignment=Qt.AlignRight)
-        ag.addWidget(QLabel("Rate:"), 1, 6, alignment=Qt.AlignRight)
+        ag.addWidget(QLabel(tr("Rate:")), 1, 6, alignment=Qt.AlignRight)
         ag.addWidget(panel.rate_label, 1, 7, 1, 2)
         panel.threshold, panel.margin = SimpleFloatEdit(), SimpleFloatEdit()
-        panel.score_value, panel.margin_value = QLabel("Score:  00.0%"), QLabel("Margin: 0.0%")
+        panel.score_value, panel.margin_value = QLabel(tr("Score:  00.0%")), QLabel(tr("Margin: 0.0%"))
         set_help(panel.score_value, help_message('operations.tracking.score_value'))
         set_help(panel.margin_value, help_message('operations.tracking.margin_value'))
         ag.addWidget(panel.score_value, 2, 0, 1, 1)
-        ag.addWidget(QLabel("≥%:"), 2, 1, alignment=Qt.AlignRight)
+        ag.addWidget(QLabel(tr("≥%:")), 2, 1, alignment=Qt.AlignRight)
         ag.addWidget(panel.threshold, 2, 2)
         ag.addWidget(panel.margin_value, 3, 0, 1, 1)
-        ag.addWidget(QLabel("≥%:"), 3, 1, alignment=Qt.AlignRight)
+        ag.addWidget(QLabel(tr("≥%:")), 3, 1, alignment=Qt.AlignRight)
         ag.addWidget(panel.margin, 3, 2)
         panel.evolution, panel.tether = SimpleFloatEdit(), SimpleFloatEdit()
         set_help(panel.evolution, help_message('operations.tracking.evolution'))
         set_help(panel.tether, help_message('operations.tracking.tether'))
         panel.stop_mode = QComboBox()
         panel.stop_mode.addItems(["Poor match", "No match", "Never"])
-        ag.addWidget(QLabel("Stop due to:"), 2, 3, alignment=Qt.AlignRight)
+        ag.addWidget(QLabel(tr("Stop due to:")), 2, 3, alignment=Qt.AlignRight)
         ag.addWidget(panel.stop_mode, 2, 4, 1, 3)
         ag.addWidget(panel.show_trail, 2, 7, 1, 2)
-        ag.addWidget(QLabel("Evolution %:"), 3, 3, alignment=Qt.AlignRight)
+        ag.addWidget(QLabel(tr("Evolution %:")), 3, 3, alignment=Qt.AlignRight)
         ag.addWidget(panel.evolution, 3, 4)
-        ag.addWidget(QLabel("Tether %:"), 3, 5, alignment=Qt.AlignRight)
+        ag.addWidget(QLabel(tr("Tether %:")), 3, 5, alignment=Qt.AlignRight)
         ag.addWidget(panel.tether, 3, 6)
-        panel.delete_range=QPushButton('Delete')
+        panel.delete_range=QPushButton(tr('Delete'))
         set_help(panel.delete_range, help_message('operations.tracking.delete_range'))
         ag.addWidget(panel.delete_range,3, 7, 1, 2)
         ag.setAlignment(Qt.AlignmentFlag.AlignTop)
-        panel.subtabs.addTab(auto, "Track Motion")
+        panel.subtabs.addTab(auto, tr("Track Motion"))
 
         templates = QWidget()
         tg = QGridLayout(templates)
@@ -180,16 +182,16 @@ class OperationsTrackingMixin:
         panel.template_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         panel.template_preview.setMinimumSize(0, 0)
         panel.template_preview.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
-        panel.remove_template = QPushButton("Remove selected")
-        panel.only_templates = QPushButton("Use selected only")
-        panel.enable_templates = QPushButton("Enable all")
+        panel.remove_template = QPushButton(tr("Remove selected"))
+        panel.only_templates = QPushButton(tr("Use selected only"))
+        panel.enable_templates = QPushButton(tr("Enable all"))
         tg.addWidget(panel.remove_template, 0, 0, 1, 3)
         tg.addWidget(panel.only_templates, 0, 3, 1, 3)
         tg.addWidget(panel.enable_templates, 0, 6, 1, 2)
         tg.addWidget(panel.template_list, 1, 0, 2, 5)
         tg.addWidget(panel.template_preview, 1, 5, 2, 3)
         tg.setRowStretch(0, 1)
-        panel.subtabs.addTab(templates, "Templates")
+        panel.subtabs.addTab(templates, tr("Templates"))
 
         weights = QWidget()
         wg = QGridLayout(weights)
@@ -200,20 +202,20 @@ class OperationsTrackingMixin:
             edit.setValue(value)
             panel.weights.append(edit)
             setattr(panel, name+"_weight", edit)
-            wg.addWidget(QLabel(label), index//4, (index%4)*2, alignment=Qt.AlignRight)
+            wg.addWidget(QLabel(tr(label)), index//4, (index%4)*2, alignment=Qt.AlignRight)
             wg.addWidget(edit, index//4, (index%4)*2+1)
         panel.weight_mode = QComboBox()
         panel.weight_mode.addItems(['Fixed','Calibrated','Adaptive'])
         mode = str(self.settings.value('tracking/weight_mode','Calibrated'))
         panel.weight_mode.setCurrentText(mode if mode in ('Fixed','Calibrated','Adaptive') else 'Calibrated')
-        panel.recalculate_weights = QPushButton('Recalculate')
-        panel.background = QPushButton('Background')
+        panel.recalculate_weights = QPushButton(tr('Recalculate'))
+        panel.background = QPushButton(tr('Background'))
         panel.background.setCheckable(True)
         panel.background.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        panel.weight_status = QLabel('')
+        panel.weight_status = QLabel(tr(''))
         panel.weight_status.setMinimumWidth(0)
         panel.weight_status.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
-        label = QLabel('Allocation:')
+        label = QLabel(tr('Allocation:'))
         set_help(label,help_message('weights.mode'))
         set_help(panel.weight_mode,help_message('weights.mode'))
         set_help(panel.recalculate_weights,help_message('weights.recalculate'))
@@ -232,7 +234,7 @@ class OperationsTrackingMixin:
         panel.fixed_weights = tuple(float(value)/100 for value in priors)
         for edit,value in zip(panel.weights,priors):
             edit.setValue(value)
-        panel.rotation_search, panel.scale_search = QCheckBox("Rotate ±°:"), QCheckBox("Scale ±%:")
+        panel.rotation_search, panel.scale_search = QCheckBox(tr("Rotate ±°:")), QCheckBox(tr("Scale ±%:"))
         panel.rotation_range, panel.scale_range = SimpleFloatEdit(), SimpleFloatEdit()
         panel.rotation_range.setRange(0, 180)
         panel.rotation_range.setValue(90)
@@ -247,11 +249,11 @@ class OperationsTrackingMixin:
         for edit in (panel.offset_x, panel.offset_y):
             edit.setRange(-65535, 65535)
             set_help(edit, help_message('operations.tracking.edit'))
-        wg.addWidget(QLabel("Offset X:"), 2, 4, alignment=Qt.AlignRight)
+        wg.addWidget(QLabel(tr("Offset X:")), 2, 4, alignment=Qt.AlignRight)
         wg.addWidget(panel.offset_x, 2, 5)
-        wg.addWidget(QLabel("Offset Y:"), 2, 6, alignment=Qt.AlignRight)
+        wg.addWidget(QLabel(tr("Offset Y:")), 2, 6, alignment=Qt.AlignRight)
         wg.addWidget(panel.offset_y, 2, 7)
-        panel.prefetch = QCheckBox('Decode ahead')
+        panel.prefetch = QCheckBox(tr('Decode ahead'))
         panel.prefetch.setChecked(str(self.settings.value('tracking/prefetch','1')).lower() not in ('0','false'))
         set_help(panel.prefetch, help_message('operations.tracking.prefetch'))
         panel.match_workers = SimpleIntEdit()
@@ -259,11 +261,11 @@ class OperationsTrackingMixin:
         panel.match_workers.setValue(int(self.settings.value('tracking/match_workers',4)))
         set_help(panel.match_workers, help_message('operations.tracking.match_workers'))
         wg.addWidget(panel.prefetch, 3, 0, 1, 2)
-        wg.addWidget(QLabel('Match workers:'), 3, 2, 1, 1, alignment=Qt.AlignRight)
+        wg.addWidget(QLabel(tr('Match workers:')), 3, 2, 1, 1, alignment=Qt.AlignRight)
         wg.addWidget(panel.match_workers, 3, 3)
         panel.prefetch.toggled.connect(lambda value:self.settings.setValue('tracking/prefetch',int(value)))
         panel.match_workers.valueChanged.connect(lambda value:self.settings.setValue('tracking/match_workers',int(value)))
-        panel.subtabs.addTab(weights, "Weights")
+        panel.subtabs.addTab(weights, tr("Weights"))
         panel.advanced_page = QScrollArea()
         panel.advanced_page.setWidgetResizable(True)
         panel.advanced_page.setFrameShape(QFrame.Shape.NoFrame)
@@ -288,7 +290,7 @@ class OperationsTrackingMixin:
             control.setRange(minimum,maximum)
             control.setValue(safe_float(self.settings.value('tracking/'+name,default),default))
             set_help(control,help_message('tracking.advanced.'+name))
-        panel.guard_update = QCheckBox('Guard template updates')
+        panel.guard_update = QCheckBox(tr('Guard template updates'))
         panel.guard_update.setChecked(str(self.settings.value('tracking/guard_update','0')).lower() in ('1','true','yes'))
         set_help(panel.guard_update,help_message('tracking.advanced.guard_update'))
         panel.update_labels = []
@@ -299,19 +301,19 @@ class OperationsTrackingMixin:
                 ('Score ≥%:','update_score',2,0,1,panel.update_score,1),
                 ('Margin ≥%:','update_margin',2,2,1,panel.update_margin,1),
                 ('Reliable matches:','update_streak',2,4,2,panel.update_streak,2)):
-            label = QLabel(text)
+            label = QLabel(tr(text))
             set_help(label,help_message('tracking.advanced.'+key))
             advanced_grid.addWidget(label,row,column,1,label_span,alignment=Qt.AlignmentFlag.AlignRight)
             advanced_grid.addWidget(control,row,column+label_span,1,span)
             if key.startswith('update_'):
                 panel.update_labels.append(label)
         advanced_grid.addWidget(panel.guard_update,1,0,1,4)
-        panel.update_state = QLabel('')
+        panel.update_state = QLabel(tr(''))
         panel.update_state.setMinimumWidth(0)
         panel.update_state.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
         advanced_grid.addWidget(panel.update_state,1,4,1,4)
         panel.advanced_page.setWidget(advanced)
-        panel.subtabs.addTab(panel.advanced_page,'Advanced')
+        panel.subtabs.addTab(panel.advanced_page,tr('Advanced'))
         for edit, value in ((panel.threshold, 72), (panel.margin, 6), (panel.evolution, 5), (panel.tether, 10)):
             edit.setRange(0, 100)
             edit.setValue(value)
@@ -500,11 +502,11 @@ class OperationsTrackingMixin:
                 edit.blockSignals(False)
         reason = 'fixed' if fixed else state.reason if state else 'waiting'
         text = help_message('weights.'+reason)
-        if panel.weight_status.text() != text:
-            panel.weight_status.setText(text)
+        if panel.weight_status.text() != tr(text):
+            panel.weight_status.setText(tr(text))
         tip = text+'\n'+help_message('weights.effective',values=', '.join(f'{value*100:.1f}%' for value in values))
         if panel.weight_status.toolTip() != tip:
-            panel.weight_status.setToolTip(tip)
+            panel.weight_status.setToolTip(tr(tip))
         panel.recalculate_weights.setEnabled(not fixed and ctrl.buffer is not None and ctrl.engine is not None and not ctrl.busy)
 
     def recalculate_tracking_weights(self):
@@ -579,7 +581,7 @@ class OperationsTrackingMixin:
     def select_tracking_template(self):
         ctrl = self.tracking_controller
         if ctrl.curve_preview is not None:
-            ctrl.status("Apply or discard the curve preview first.")
+            ctrl.status(tr("Apply or discard the curve preview first."))
             return
         self.sync_tracking_selection()
         self.command_mode_tabs.setCurrentWidget(ctrl.panel)
@@ -616,11 +618,11 @@ class OperationsTrackingMixin:
 
     def start_camera_anchor_tracking(self):
         if not self.camera_motion_enable_check.isChecked():
-            self.statusBar().showMessage("Enable Camera compensation first.")
+            self.statusBar().showMessage(tr("Enable Camera compensation first."))
             return
         index=self.selected_camera_anchor_index
         if index is None:
-            self.statusBar().showMessage("Select a Camera Anchor first.")
+            self.statusBar().showMessage(tr("Select a Camera Anchor first."))
             return
         self.tracking_controller.start_camera(index)
 
@@ -629,7 +631,7 @@ class OperationsTrackingMixin:
         item = panel.template_list.currentItem()
         if not ctrl.engine or item is None:
             panel.template_preview.clear()
-            panel.template_preview.setText('No template')
+            panel.template_preview.setText(tr('No template'))
             return
         sample = ctrl.engine.templates[item.data(Qt.ItemDataRole.UserRole)]
         rgb = cv2.cvtColor(sample['original'], cv2.COLOR_BGR2RGB)
@@ -677,29 +679,29 @@ class OperationsTrackingMixin:
             ctrl.engine.correct_position(marked['x'], marked['y'], ctrl.engine.predictor.frame)
             ctrl.template_box = dict(ctrl.engine.box)
             ctrl.engine.rebuild_weights()
-        ctrl.status('Selected templates removed; annotation points retained.')
+        ctrl.status(tr('Selected templates removed; annotation points retained.'))
 
     def show_tracking_match(self, match):
         self._tracking_last_match = match
         panel = self.tracking_controller.panel
         for label, name, value, limit in ((panel.score_value, 'Score', match.best_score if match else None, panel.threshold.value()), (panel.margin_value, 'Margin', match.margin if match else None, panel.margin.value())):
-            label.setText(f'{name}: {value*100:.1f}%' if value is not None else f'{name}: -')
+            label.setText(tr(f'{name}: {value*100:.1f}%' if value is not None else f'{name}: -'))
             label.setStyleSheet('color: #18843b;' if value is not None and value*100 >= limit else 'color: #d33838;' if value is not None else '')
             set_help(label, help_message('operations.tracking.label', v0=name, v1=limit))
 
     def tracking_yolo_launch_spec(self):
         for proc in self.findChildren(QProcess):
             if proc.property("detection_job") and (proc.property("launch_pending") or proc.state() != QProcess.ProcessState.NotRunning):
-                self.tracking_controller.status("YOLO assist unavailable during full-video detection; fixed boxes retained.")
+                self.tracking_controller.status(tr("YOLO assist unavailable during full-video detection; fixed boxes retained."))
                 return None
         model = resolve_config_path(self.detect_model_edit.text().strip(), DEFAULT_MODEL_PATH)
         if not model.is_file():
-            self.tracking_controller.status("Choose an existing model in Detection before using YOLO assist; fixed boxes retained.")
+            self.tracking_controller.status(tr("Choose an existing model in Detection before using YOLO assist; fixed boxes retained."))
             return None
         try:
             program, prefix = self.detection_worker_command()
         except Exception as exc:
-            self.tracking_controller.status(f"YOLO assist unavailable: {exc}")
+            self.tracking_controller.status(tr('YOLO assist unavailable: {v0}', v0=(exc)))
             return None
         args = [*prefix, "--roi-server", "--model", str(model), "--device", self.detect_device_combo.currentText()]
         args += ["--class-names",json.dumps(self.model_class_names,ensure_ascii=True,separators=(',',':'))]
@@ -712,17 +714,18 @@ class OperationsTrackingMixin:
             self.sync_tracking_selection()
         panel = self.tracking_controller.panel
         dialog = QDialog(self)
-        dialog.setWindowTitle('Start tracking')
+        dialog.setWindowTitle(tr('Start tracking'))
         grid = QGridLayout(dialog)
         hint = QLabel(help_message('tracking.setup_hint'))
         hint.setWordWrap(True)
         grid.addWidget(hint, 0, 0, 1, 3)
         track_id = QLineEdit(panel.track_id.text())
-        track_id.setPlaceholderText(panel.track_id.placeholderText())
-        new_id = QPushButton('New')
+        track_id.setPlaceholderText(tr(panel.track_id.placeholderText()))
+        new_id = QPushButton(tr('New'))
         set_help(new_id, str(panel.new_id.property('helpText') or ''))
         new_id.clicked.connect(lambda: track_id.setText(str(max(0, self.session.max_numeric_track_id) + 1)))
         class_name = QComboBox()
+        class_name.setProperty('translateChoices',False)
         class_name.setEditable(True)
         class_name.addItems([panel.class_name.itemText(i) for i in range(panel.class_name.count())])
         class_name.setCurrentText(panel.class_name.currentText())
@@ -737,7 +740,7 @@ class OperationsTrackingMixin:
                                                    ('Class:', class_name, panel.class_name),
                                                    ('Box W/H:', width, panel.manual_width),
                                                    ('Assist:', assist, panel.assist)), 1):
-            label = QLabel(text)
+            label = QLabel(tr(text))
             set_help(label, str(source.property('helpText') or ''))
             grid.addWidget(label, row, 0)
             grid.addWidget(edit, row, 1, 1, 1 if edit in (track_id, width) else 2)
@@ -747,7 +750,7 @@ class OperationsTrackingMixin:
         note.setWordWrap(True)
         grid.addWidget(note, 5, 0, 1, 3)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText('Start')
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr('Start'))
         set_help(buttons.button(QDialogButtonBox.StandardButton.Ok), help_message('tracking.setup_start'))
         set_help(buttons.button(QDialogButtonBox.StandardButton.Cancel), help_message('tracking.setup_cancel'))
         grid.addWidget(buttons, 6, 0, 1, 3)
@@ -759,7 +762,7 @@ class OperationsTrackingMixin:
             valid = (not text or text.isdecimal() and int(text) <= 9007199254740991) and bool(class_name.currentText().strip())
             buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(valid)
             exists = valid and bool(text) and int(text) in self.session.track_index
-            note.setText(help_message('tracking.setup_existing') if exists else '')
+            note.setText(tr(help_message('tracking.setup_existing') if exists else ''))
 
         track_id.textChanged.connect(validate)
         class_name.currentTextChanged.connect(validate)
@@ -787,24 +790,22 @@ class OperationsTrackingMixin:
             self.tracking_controller.new_id()
             text = panel.track_id.text()
         if not text.isdecimal():
-            self.tracking_controller.status("Enter a non-negative integer Track ID.")
+            self.tracking_controller.status(tr("Enter a non-negative integer Track ID."))
             return None
         track_id = int(text)
         if track_id > 9007199254740991:
-            self.tracking_controller.status("Track ID exceeds the exact integer range supported by the annotation data.")
+            self.tracking_controller.status(tr("Track ID exceeds the exact integer range supported by the annotation data."))
             return None
         signature = (id(self.session), int(self._annotation_revision), track_id)
         if confirm_existing and self._tracking_approved_id != signature and track_id in self.session.track_index:
-            answer = QMessageBox.question(self, "Existing Track ID",
-                f"Track ID {track_id} already exists.\n\nContinue tracking this ID? "
-                "Manual corrections replace its boxes on overlapping frames. Auto pauses before existing positions unless Overwrite is enabled. "
-                "One Undo restores the previous boxes.\n\nChoose No to clear the ID field and enter another ID.",
+            answer = QMessageBox.question(self, tr("Existing Track ID"),
+                tr('Track ID {v0} already exists.\n\nContinue tracking this ID? Manual corrections replace its boxes on overlapping frames. Auto pauses before existing positions unless Overwrite is enabled. One Undo restores the previous boxes.\n\nChoose No to clear the ID field and enter another ID.', v0=(track_id)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
                 panel.track_id.clear()
                 return None
         self._tracking_approved_id = signature
-        self.tracking_controller.status(f"Track ID {track_id} ready.")
+        self.tracking_controller.status(tr('Track ID {v0} ready.', v0=(track_id)))
         return track_id
 
     def tracking_settings(self):
@@ -835,13 +836,13 @@ class OperationsTrackingMixin:
             control.setEnabled(panel.guard_update.isChecked())
         reason = getattr(ctrl.engine,'template_update_reason','waiting') if ctrl.engine else 'waiting'
         text = help_message('tracking.update.'+reason)
-        panel.update_state.setText(text)
-        panel.update_state.setToolTip(text+'\n'+help_message('tracking.advanced.guard_update'))
+        panel.update_state.setText(tr(text))
+        panel.update_state.setToolTip(tr(text) + tr('\n') + help_message('tracking.advanced.guard_update'))
         if not self.session.video_path and hasattr(self,'_tracking_delete_dialog') and self._tracking_delete_dialog.isVisible():
             self._tracking_delete_dialog.reject()
         panel.keyframe.setChecked(ctrl.armed)
         panel.auto_start.setChecked(ctrl.running or (ctrl.engine is None and ctrl.manual_active))
-        panel.auto_start.setText('Pause' if ctrl.running or ctrl.rapid_manual or (ctrl.engine is None and ctrl.manual_active) else 'Resume' if ctrl.buffer is not None and not ctrl.armed else 'Run Auto' if ctrl.engine else 'Start')
+        panel.auto_start.setText(tr('Pause' if ctrl.running or ctrl.rapid_manual or (ctrl.engine is None and ctrl.manual_active) else 'Resume' if ctrl.buffer is not None and not ctrl.armed else 'Run Auto' if ctrl.engine else 'Start'))
         corner = panel.subtabs.cornerWidget()
         margins = corner.layout().contentsMargins()
         for button in (panel.cancel, panel.finish, panel.auto_start):
@@ -853,8 +854,8 @@ class OperationsTrackingMixin:
             panel.subtabs.setCornerWidget(corner, Qt.Corner.TopRightCorner)
             corner.show()
         camera = ctrl.camera_anchor is not None
-        panel.target_label.setText("Target:" if camera else "Track ID:")
-        panel.confirm_id.setText("Correct" if camera else "Use ID")
+        panel.target_label.setText(tr("Target:" if camera else "Track ID:"))
+        panel.confirm_id.setText(tr("Correct" if camera else "Use ID"))
         panel.confirm_id.setEnabled(camera or ctrl.buffer is None)
         panel.assist.setEnabled(not camera)
         if hasattr(self, 'camera_track_anchor_btn'):
@@ -908,7 +909,7 @@ class OperationsTrackingMixin:
             button.blockSignals(True)
             button.setChecked(checked)
             button.blockSignals(False)
-        panel.edit_curve.setText('Discard' if preview is not None else 'Preview')
+        panel.edit_curve.setText(tr('Discard' if preview is not None else 'Preview'))
         tp.whole_curve.setEnabled(True)
         tp.pick_center.setEnabled(preview is not None)
         for widget in (panel.curve_mode, tp.fill_gaps):
@@ -949,8 +950,8 @@ class OperationsTrackingMixin:
     def confirm_tracking_overwrite(self, frame):
         ctrl = self.tracking_controller
         track_id = f"Camera Anchor {ctrl.camera_anchor+1}" if ctrl.camera_anchor is not None else ctrl.buffer.track_id
-        return QMessageBox.question(self, "Overwrite existing positions",
-            f"Track ID {track_id} already has a position at frame {frame}.\n\nAllow this Auto run to replace existing positions? Pausing ends this permission. Other IDs are unaffected; Undo restores previous positions.\n\nEnable Overwrite to allow this without asking on future runs.",
+        return QMessageBox.question(self, tr("Overwrite existing positions"),
+            tr('Track ID {v0} already has a position at frame {v1}.\n\nAllow this Auto run to replace existing positions? Pausing ends this permission. Other IDs are unaffected; Undo restores previous positions.\n\nEnable Overwrite to allow this without asking on future runs.', v0=(track_id), v1=(frame)),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
 
     def tracking_box_mode_changed(self, kind: str, checked: bool) -> None:
@@ -1069,18 +1070,18 @@ class OperationsTrackingMixin:
         if ctrl.curve_preview is not None:return
         self.sync_tracking_selection()
         if not self.session.video_path:
-            ctrl.status('Open a video first.')
+            ctrl.status(tr('Open a video first.'))
             return
         ctrl.pause()
         if not hasattr(self,'_tracking_delete_dialog'):
             dialog=QDialog(self,Qt.WindowType.Tool)
-            dialog.setWindowTitle('Delete track range')
+            dialog.setWindowTitle(tr('Delete track range'))
             row=QHBoxLayout(dialog)
-            row.addWidget(QLabel('Frames:'))
+            row.addWidget(QLabel(tr('Frames:')))
             self._tracking_delete_edit=QLineEdit()
             set_help(self._tracking_delete_edit, help_message('operations.tracking._tracking_delete_edit'))
             row.addWidget(self._tracking_delete_edit)
-            self._tracking_delete_apply=QPushButton('Delete')
+            self._tracking_delete_apply=QPushButton(tr('Delete'))
             row.addWidget(self._tracking_delete_apply)
             self._tracking_delete_apply.clicked.connect(self.apply_tracking_delete_range)
             self._tracking_delete_edit.textChanged.connect(self.update_tracking_timeline)
@@ -1126,7 +1127,7 @@ class OperationsTrackingMixin:
                 bounds = self.trajectory_range()
                 bands=[([bounds],(255,130,40),10)] if bounds else []
         elif (self.command_mode_tabs.currentWidget() is self.edit_tab_widget
-              and (self.edit_tabs.tabText(self.edit_tabs.currentIndex()) == 'Box'
+              and (self.edit_tabs.tabText(self.edit_tabs.currentIndex()) == tr('Box')
                    or self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked())):
             steps = getattr(self, '_continuous_steps', [])
             continuous = self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked()

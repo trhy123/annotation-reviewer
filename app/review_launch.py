@@ -85,5 +85,6 @@ def install(window, argv):
             return open_review_queue(window,path,index)
     except (OSError, ValueError, RuntimeError, argparse.ArgumentError) as exc:
         from PySide6.QtWidgets import QMessageBox
-        QMessageBox.warning(window,'Cannot open startup files',str(exc))
+        from app.i18n import tr
+        QMessageBox.warning(window,tr('Cannot open startup files'),tr(str(exc)))
     return None

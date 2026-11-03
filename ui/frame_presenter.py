@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from rendering.overlay_data_store import FrameOverlayPacket
 from core.reviewer_core import safe_int
 from typing import Any
@@ -307,7 +308,7 @@ class Frame_PresenterMixin:
                     frame, rasterized_trails = self.preview_rasterize_trails(frame, trails)
                 except Exception as exc:
                     rasterized_trails = False
-                    self.statusBar().showMessage(f"Trail raster overlay failed; using vector overlay: {exc}", 6000)
+                    self.statusBar().showMessage(tr('Trail raster overlay failed; using vector overlay: {v0}', v0=(exc)), 6000)
             profile_mark("trail")
             geometry_rasterized = False
             if not gl_path and frame is not None:
@@ -322,7 +323,7 @@ class Frame_PresenterMixin:
                     )
                 except Exception as exc:
                     geometry_rasterized = False
-                    self.statusBar().showMessage(f"Geometry GPU overlay failed; using vector overlay: {exc}", 6000)
+                    self.statusBar().showMessage(tr('Geometry GPU overlay failed; using vector overlay: {v0}', v0=(exc)), 6000)
             profile_mark("geometry")
             overlay_trails = [] if gl_path or rasterized_trails else trails
             overlay_manual_points = [] if gl_path else manual_points
@@ -439,7 +440,7 @@ class Frame_PresenterMixin:
                     self.overlay_packet_requested_frame = int(frame_id)
                 except Exception as exc:
                     self.statusBar().showMessage(
-                        f"Overlay packet failed at frame {frame_id}: {exc}",
+                        tr('Overlay packet failed at frame {v0}: {v1}', v0=(frame_id), v1=(exc)),
                         8000,
                     )
                 profile_mark("packet")

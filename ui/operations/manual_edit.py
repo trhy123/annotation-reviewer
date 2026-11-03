@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from matching.manual_track_matching import manual_points_by_frame
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import ranges_to_text
@@ -142,7 +143,7 @@ class OperationsManual_EditMixin:
         self.update_manual_tables()
         self.update_slider_marks()
         self.refresh_display()
-        self.statusBar().showMessage(message)
+        self.statusBar().showMessage(tr(message))
 
     def apply_manual_delete(self, ranges: list[tuple[int, int]], *, names: set[str] | None = None) -> int:
         if self.manual_bundle is None:

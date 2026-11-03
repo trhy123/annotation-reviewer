@@ -145,7 +145,7 @@ class FilePickerTests(unittest.TestCase):
     def test_relative_config_start_resolves_from_application_not_cwd(self):
         project = self.directory/'application'
         project.mkdir()
-        with patch('app.config.PROJECT_DIR', project), patch('ui.file_picker.PROJECT_DIR', project), chdir(self.directory):
+        with patch('app.paths.application_data_root',return_value=project), patch('ui.file_picker.PROJECT_DIR', project), chdir(self.directory):
             QTimer.singleShot(50, lambda: QApplication.activeModalWidget().accept())
             selected, _ = get_open_file_name(None, 'Select', '../' + self.target.name, 'SQLite (*.sqlite)')
         self.assertEqual(Path(selected), self.target)

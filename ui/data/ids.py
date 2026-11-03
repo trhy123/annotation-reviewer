@@ -1,11 +1,13 @@
 from __future__ import annotations
+from app.i18n import tr
 from ui.browse_history import browse_selection
-from PySide6.QtWidgets import QSplitter, QTextEdit, QTableWidget, QAbstractScrollArea, QHeaderView, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QPushButton, QSizePolicy, QStackedLayout
+from PySide6.QtWidgets import QSplitter, QTextEdit, QAbstractScrollArea, QHeaderView, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QPushButton, QSizePolicy, QStackedLayout
+from ui.widgets import QTableWidget
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
-from PySide6.QtWidgets import QTableWidget
+from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import display_track_id
@@ -363,6 +365,14 @@ class DataIdsMixin:
         ids_layout = QVBoxLayout(self.ids_table_widget)
         ids_layout.setContentsMargins(4, 4, 4, 4)
         self.ids_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.rebuild_ids_class_tables()
+        ids_layout.addWidget(self.ids_splitter)
+
+    def rebuild_ids_class_tables(self):
+        rebuilding=bool(getattr(self,'ids_tables',None))
+        if rebuilding:self.cancel_ids_selection()
+        while self.ids_splitter.count():
+            group=self.ids_splitter.widget(0);group.setParent(None);group.deleteLater()
         self.ids_tables = {}
         for index,(bucket,names) in enumerate((*self.id_class_groups,('other',('Other',)))):
             group,table = self.create_ids_section(', '.join(names)+' IDs')
@@ -372,6 +382,9 @@ class DataIdsMixin:
                 setattr(self,'ids_'+bucket+'_group',group)
             self.ids_splitter.addWidget(group)
             self.ids_splitter.setStretchFactor(index,1)
+            if hasattr(self,'_registered_table_widgets'):self.register_table_widget(table,'ids_'+bucket)
         self.ids_table = next(iter(self.ids_tables.values()))
         self.ids_other_group.setVisible(False)
-        ids_layout.addWidget(self.ids_splitter)
+        for name in ('_ids_table_refresh_key','_ids_table_data_key','_ids_summary_key'):
+            setattr(self,name,None)
+        if rebuilding:self.update_ids_table()

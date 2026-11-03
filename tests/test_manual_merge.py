@@ -12,9 +12,9 @@ class ManualMergeTests(unittest.TestCase):
     def test_real_manual_merges_in_order_with_unique_anchors(self):
         with tempfile.TemporaryDirectory() as folder:
             output=Path(folder)/'manual.md'
-            count,_=builder.merge_manual(ROOT/'docs',output)
+            count,_=builder.merge_manual(ROOT/'docs/zh',output)
             text=output.read_text(encoding='utf-8')
-            files=sorted(path for path in (ROOT/'docs').iterdir() if builder.CHAPTER.match(path.name))
+            files=sorted(path for path in (ROOT/'docs/zh').iterdir() if builder.CHAPTER.match(path.name))
             self.assertEqual(count,len(files))
             import re
             anchors=[]

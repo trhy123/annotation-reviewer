@@ -4,8 +4,8 @@ import csv
 import math
 import re
 
-STATUS_TEXT={'normal':'正常','corrected':'已修正','pending':'待核验','deferred':'保留未改'}
-PHASE_TEXT={'baseline':'对照','stimulus':'实验'}
+STATUS_TEXT={'normal':'Normal','corrected':'Fixed','pending':'Pending','deferred':'Deferred'}
+PHASE_TEXT={'baseline':'Baseline','stimulus':'Stimulus'}
 
 
 def integer(value, name, minimum=0):

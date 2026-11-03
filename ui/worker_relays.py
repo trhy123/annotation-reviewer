@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtCore import QObject
 from PySide6.QtCore import Signal
 from PySide6.QtCore import Slot

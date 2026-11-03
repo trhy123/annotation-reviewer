@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from ui.browse_history import browse_selection
 from PySide6.QtCore import QEvent, QObject
 from PySide6.QtCore import QTimer
@@ -10,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QCheckBox
 from PySide6.QtWidgets import QGroupBox
 from PySide6.QtWidgets import QHeaderView
-from PySide6.QtWidgets import QTableWidget
+from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 from shiboken6 import isValid
@@ -272,7 +273,7 @@ class InputMixin:
                 # these properties arrived made the overlay visibly lead pan.
                 if not self.reverse_playback_active():self.canvas.request_mpv_direct_render_once()
             except Exception as exc:
-                self.statusBar().showMessage(f"mpv_gl view sync failed: {exc}")
+                self.statusBar().showMessage(tr('mpv_gl view sync failed: {v0}', v0=(exc)))
             return
 
     def position_play_button(self) -> None:
@@ -300,7 +301,7 @@ class InputMixin:
                 row.setStretch(index, width)
 
     def create_ids_section(self, title: str) -> tuple[QGroupBox, QTableWidget]:
-        group = QGroupBox("")
+        group = QGroupBox(tr(""))
         group.setObjectName(f"ids_section_{title.lower().replace(' ', '_')}")
         group.setStyleSheet("QGroupBox { border: 0px; margin-top: 0px; } QGroupBox::title { height: 0px; }")
         layout = QVBoxLayout(group)
@@ -355,7 +356,7 @@ class InputMixin:
         if hasattr(self, "apply_change_btn"):
             self.apply_change_btn.blockSignals(True)
             self.apply_change_btn.setChecked(False)
-            self.apply_change_btn.setText("Change")
+            self.apply_change_btn.setText(tr("Change"))
             self.apply_change_btn.blockSignals(False)
         if hasattr(self, "choose_range_btn"):
             self.choose_range_btn.blockSignals(True)
@@ -363,7 +364,7 @@ class InputMixin:
             self.choose_range_btn.blockSignals(False)
         self.clear_pending_draw()
         self.sync_box_edit_modes()
-        self.statusBar().showMessage("Operation canceled.")
+        self.statusBar().showMessage(tr("Operation canceled."))
 
     def apply_current_pending_operation(self) -> None:
         if self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked():
@@ -377,9 +378,9 @@ class InputMixin:
             return
         if self.pending_draw_context == "select_range":
             self.exit_box_range_select()
-            self.statusBar().showMessage("Range selection canceled.")
+            self.statusBar().showMessage(tr("Range selection canceled."))
             return
-        if self.edit_tabs.currentWidget() is not None and self.edit_tabs.tabText(self.edit_tabs.currentIndex()) == "Box":
+        if self.edit_tabs.currentWidget() is not None and self.edit_tabs.tabText(self.edit_tabs.currentIndex()) == tr("Box"):
             if hasattr(self, "apply_change_btn") and self.apply_change_btn.isChecked():
                 self.submit_change_edit("enter")
 
@@ -400,7 +401,7 @@ class InputMixin:
                 next_frame = keyframes[(current_pos + 1) % len(keyframes)]
                 self.sync_video_to_frame(int(next_frame), update_panels=True)
             else:
-                self.statusBar().showMessage("No other camera keyframe is available.")
+                self.statusBar().showMessage(tr("No other camera keyframe is available."))
             return
         self.apply_current_pending_operation()
 
@@ -517,7 +518,7 @@ class InputMixin:
         if self.selected_camera_anchor_index is not None and key in {Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down} and not (mods & Qt.KeyboardModifier.ControlModifier):
             points = self.normalise_camera_points(self.camera_motion_keyframes.get(int(self.current_frame)) or self.interpolated_camera_anchors(int(self.current_frame)))
             if not points or int(self.selected_camera_anchor_index) >= len(points):
-                self.statusBar().showMessage("Set this camera anchor with a canvas click before moving it.")
+                self.statusBar().showMessage(tr("Set this camera anchor with a canvas click before moving it."))
                 return
             idx = max(0, min(int(self.selected_camera_anchor_index), len(points) - 1))
             dx = -1 if key == Qt.Key.Key_Left else (1 if key == Qt.Key.Key_Right else 0)

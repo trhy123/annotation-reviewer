@@ -1,5 +1,6 @@
 """Detection controls and cache replay UI. No inference libraries are imported here."""
 from __future__ import annotations
+from app.i18n import tr
 from ui.file_picker import get_open_file_name
 from ui.help_text import help_message, set_help
 
@@ -12,11 +13,8 @@ from pathlib import Path
 from shiboken6 import isValid
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QEvent, Qt, QTimer
-from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFileDialog,
-    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QScrollArea,
-    QSizePolicy, QWidget, QAbstractSpinBox,
-)
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QScrollArea, QSizePolicy, QWidget, QAbstractSpinBox
+from ui.widgets import QComboBox
 
 
 MODES = (("Raw only", "raw-only"), ("Raw + Postprocess", "raw-postprocess"), ("Replay", "replay"))
@@ -55,11 +53,11 @@ def update_value_tip(widget):
         text = widget.text()
     else:
         return
-    QWidget.setToolTip(widget, str(text) or '--')
+    QWidget.setToolTip(widget, tr(str(text) or '--'))
 
 
 def input_label(text, widget):
-    label = QLabel(text)
+    label = QLabel(tr(text))
     set_help(label, str(widget.property('helpText') or widget.toolTip() or '--'))
     widget.setProperty('detectionValueTip', True)
     return label
@@ -220,7 +218,7 @@ class DetectionUIController(QObject):
     def schedule_model_info(self, *_):
         self.model_info = {}
         self.main.detect_training_btn.setEnabled(False)
-        self.main.detect_model_info_label.setText("Model family: — · Training imgsz: —")
+        self.main.detect_model_info_label.setText(tr("Model family: — · Training imgsz: —"))
         self.model_info_timer.start()
         self.sync_nms_ui()
 
@@ -240,12 +238,12 @@ class DetectionUIController(QObject):
             return resolve_config_path(text, DEFAULT_MODEL_PATH).resolve() if text else None
         path = selected_path()
         if path is None or not path.is_file():
-            self.main.detect_model_info_label.setText("Model info unavailable")
+            self.main.detect_model_info_label.setText(tr("Model info unavailable"))
             set_help(self.main.detect_model_info_label, help_message('model.none') if path is None else
                      help_message('model.missing', path=path))
             return
         request_path = str(path)
-        self.main.detect_model_info_label.setText("Reading model metadata…")
+        self.main.detect_model_info_label.setText(tr("Reading model metadata…"))
         process = QProcess(self)
         self.model_info_process = process
         watchdog = QTimer(process)
@@ -274,8 +272,8 @@ class DetectionUIController(QObject):
                 if not payload and not error:
                     error = bytes(process.readAllStandardError()).decode('utf-8', errors='replace').strip() or help_message('model.no_metadata')
                 self.main.detect_model_info_label.setText(
-                    "Model info unavailable" if error or not payload else
-                    f"Model family: {payload.get('family', 'Unknown')} · Training imgsz: {payload.get('training_imgsz') or 'Unknown'}")
+                    tr("Model info unavailable" if error or not payload else
+                    f"Model family: {payload.get('family', 'Unknown')} · Training imgsz: {payload.get('training_imgsz') or 'Unknown'}"))
                 set_help(self.main.detect_model_info_label, str(error or help_message('detection_controller.main_detect_model_info_label')))
                 self.main.detect_training_btn.setEnabled(bool(payload) and not error)
                 self.sync_nms_ui()
@@ -339,7 +337,7 @@ class DetectionUIController(QObject):
         try:
             self.dialog = self.dialog_type(self)
         except (ImportError, ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self.main, "Detection settings unavailable", str(exc))
+            QMessageBox.warning(self.main, tr("Detection settings unavailable"), tr(str(exc)))
             return
         self.dialog.show()
 
@@ -352,7 +350,7 @@ class DetectionUIController(QObject):
         project = session.last_saved_path or session.csv_path
         if has_embedded_raw(project):
             answer = QMessageBox.question(
-                self.main, "Embedded raw detections", help_message('detection.embedded_raw', path=project),
+                self.main, tr("Embedded raw detections"), help_message('detection.embedded_raw', path=project),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Yes)
             if answer == QMessageBox.StandardButton.Yes:
@@ -362,7 +360,7 @@ class DetectionUIController(QObject):
             if answer == QMessageBox.StandardButton.Cancel:
                 self.cache_btn.setChecked(self.raw_cache is not None)
                 return
-        path, _ = get_open_file_name(self.main, "Choose upstream raw detection cache", str(self.raw_cache or ""), CACHE_FILTER)
+        path, _ = get_open_file_name(self.main, tr("Choose upstream raw detection cache"), str(self.raw_cache or ""), CACHE_FILTER)
         if path:
             self.mount_cache(path)
         self.cache_btn.setChecked(self.raw_cache is not None)
@@ -396,7 +394,7 @@ class DetectionUIController(QObject):
             self.show_cache(metadata)
             return True
         except (OSError, ValueError, sqlite3.Error) as exc:
-            QMessageBox.warning(self.main, "Invalid raw cache", str(exc))
+            QMessageBox.warning(self.main, tr("Invalid raw cache"), tr(str(exc)))
             return False
 
     def clear_cache(self):
@@ -442,12 +440,12 @@ class DetectionUIController(QObject):
                     batch.jobs[batch.current_index]["cached_prefix"] = metadata.get("state") != "complete"
             return Path(video), run_dir, args, mode
         except Exception as exc:
-            QMessageBox.warning(self.main, "Detection cannot start", str(exc))
+            QMessageBox.warning(self.main, tr("Detection cannot start"), tr(str(exc)))
             return None
 
     def start_replay(self, *, preview=False):
         if self.replay_process is not None:
-            self.set_status("A replay is already running.")
+            self.set_status(tr("A replay is already running."))
             return None
         try:
             if not self.raw_cache:
@@ -494,11 +492,11 @@ class DetectionUIController(QObject):
             self.replay_process = proc
             self.result_path = None
             self.load_btn.setEnabled(False)
-            self.set_status(f"Starting {'preview' if preview else 'replay'} ({proc.property('worker_backend')}) · {proc.property('scope_label')}")
+            self.set_status(tr('Starting {v0} ({v1}) · {v2}', v0=('preview' if preview else 'replay'), v1=(proc.property('worker_backend')), v2=(proc.property('scope_label'))))
             proc.start()
             return proc
         except Exception as exc:
-            QMessageBox.warning(self.main, "Replay cannot start", str(exc))
+            QMessageBox.warning(self.main, tr("Replay cannot start"), tr(str(exc)))
             return None
 
     def set_status(self, text):
@@ -507,8 +505,8 @@ class DetectionUIController(QObject):
             self.detail = self.detail.replace(" · ", "\n", 1)
         lines = self.detail.splitlines()
         self.detail = "\n".join([lines[0], " · ".join(lines[1:])]) if len(lines) > 1 else self.detail
-        self.main.detect_status_label.setText(self.detail)
-        self.main.detect_status_label.setToolTip(self.detail)
+        self.main.detect_status_label.setText(tr(self.detail))
+        self.main.detect_status_label.setToolTip(tr(self.detail))
         if self.dialog:
             self.dialog.refresh_state()
 
@@ -527,12 +525,12 @@ class DetectionUIController(QObject):
                 self.handle_event(payload, proc=proc)
 
     def replay_error(self, proc, error):
-        self.set_status(f"Replay error ({proc.property('worker_backend')}): {proc.errorString()}")
+        self.set_status(tr('Replay error ({v0}): {v1}', v0=(proc.property('worker_backend')), v1=(proc.errorString())))
         if error == QProcess.ProcessError.FailedToStart:
             self.replay_finished(proc, -1)
 
     def worker_error(self, proc, error):
-        self.set_status(f"Detection error ({proc.property('worker_backend')}): {proc.errorString()}")
+        self.set_status(tr('Detection error ({v0}): {v1}', v0=(proc.property('worker_backend')), v1=(proc.errorString())))
         if error == QProcess.ProcessError.FailedToStart:
             proc.setProperty("launch_pending", False)
             self.main.detection_finished(proc, -1, QProcess.ExitStatus.NormalExit)
@@ -543,7 +541,7 @@ class DetectionUIController(QObject):
             return
         self.replay_process = None
         if code != 0 or not proc.property("worker_done"):
-            self.set_status(f"Replay stopped or failed ({proc.property('worker_backend')}, exit {code}). {self.detail}")
+            self.set_status(tr('Replay stopped or failed ({v0}, exit {v1}). {v2}', v0=(proc.property('worker_backend')), v1=(code), v2=(self.detail)))
         control = Path(proc.property("control_file"))
         control.unlink(missing_ok=True)
         config = proc.property('config_file')
@@ -555,7 +553,7 @@ class DetectionUIController(QObject):
     def stop_replay(self):
         if self.replay_process is not None:
             Path(self.replay_process.property("control_file")).write_text("stop", encoding="utf-8")
-            self.set_status("Stopping replay…")
+            self.set_status(tr("Stopping replay…"))
 
     def close(self):
         if self.dialog is not None:
@@ -625,17 +623,17 @@ class DetectionUIController(QObject):
             suffix = f" · {payload['rows']} rows" if "rows" in payload else ""
             result = str(csv_path or payload.get("raw_cache") or "")
             scope = f" · {proc.property('scope_label')}" if proc.property("scope_label") else ""
-            self.set_status(f"{event.title()} ({backend}){suffix}{scope} · {result}" + (" · Load result… to review" if csv_path else ""))
+            self.set_status(tr('{v0} ({v1}){v2}{v3} · {v4}', v0=(event.title()), v1=(backend), v2=(suffix), v3=(scope), v4=(result)) + (tr(" · Load result… to review") if csv_path else tr("")))
             if (event == "done" and csv_path and same_video and proc.property("auto_load_empty")
                     and self.session_is_empty()):
                 if self.load_result(confirm=False):
-                    self.set_status(f"Done ({backend}){suffix}{scope} · Loaded for review · {result}")
+                    self.set_status(tr('Done ({v0}){v1}{v2} · Loaded for review · {v3}', v0=(backend), v1=(suffix), v2=(scope), v3=(result)))
             elif (event == "done" and csv_path and same_video and not proc.property("is_preview")
                   and not proc.property("result_prompted")):
                 proc.setProperty("result_prompted", True)
-                if QMessageBox.question(self.main, "Detection complete",
-                        "The final detection result is ready. Load it now?\n\n"
-                        "Existing unsaved annotations must be saved before replacement.",
+                if QMessageBox.question(self.main, tr("Detection complete"),
+                        tr("The final detection result is ready. Load it now?\n\n"
+                        "Existing unsaved annotations must be saved before replacement."),
                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                         QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
                     self.load_result(confirm=False)
@@ -645,14 +643,14 @@ class DetectionUIController(QObject):
             self.main.detect_progress.setValue(max(0, min(100, frame * 100 // total)))
             rate = payload.get("rate")
             rate_text = f" ({float(rate):.2f}x)" if rate is not None else ""
-            self.set_status(f"Detection {payload.get('device', 'cpu')} ({backend}): frame {frame}/{total}{rate_text}")
+            self.set_status(tr('Detection {v0} ({v1}): frame {v2}/{v3}{v4}', v0=(payload.get('device', 'cpu')), v1=(backend), v2=(frame), v3=(total), v4=(rate_text)))
             if (proc is not self.replay_process and same_video and self.main.detect_show_frame_check.isChecked()
                     and proc.property("detection_mode") == "raw-only"):
                 self.main.sync_video_to_frame(frame, update_panels=False, browse=False)
             # Separate replay must never replace the raw inference overlay or control state.
             return proc is self.replay_process or proc.property("detection_mode") == "raw-only"
         if event in {"started", "error", "fallback"}:
-            self.set_status(f"{event.title()} ({backend}) · {payload.get('error') or payload.get('video') or ''}")
+            self.set_status(tr('{v0} ({v1}) · {v2}', v0=(event.title()), v1=(backend), v2=(payload.get('error') or payload.get('video') or '')))
             return True
         return False
 
@@ -667,11 +665,11 @@ class DetectionUIController(QObject):
         if not self.main.finish_tracking():
             return
         if not self.result_path.is_file():
-            QMessageBox.warning(self.main, "Result missing", str(self.result_path))
+            QMessageBox.warning(self.main, tr("Result missing"), tr(str(self.result_path)))
             return
         if self.main.session.dirty:
-            answer = QMessageBox.question(self.main, "Unsaved reviewed edits",
-                "The review layer has unsaved changes. Save preview does not save the review layer.\nSave it, discard and load the new result, or cancel?",
+            answer = QMessageBox.question(self.main, tr("Unsaved reviewed edits"),
+                tr("The review layer has unsaved changes. Save preview does not save the review layer.\nSave it, discard and load the new result, or cancel?"),
                 QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel)
             if answer == QMessageBox.StandardButton.Cancel:
@@ -684,9 +682,9 @@ class DetectionUIController(QObject):
                 finally:
                     self.lab.enabled = enabled
                 if self.main.session.dirty:
-                    self.set_status("Review save pending or cancelled. After saving finishes, click Load result again.")
+                    self.set_status(tr("Review save pending or cancelled. After saving finishes, click Load result again."))
                     return
-        if confirm and QMessageBox.question(self.main, "Load detection result", f"Replace the currently displayed annotations with:\n{self.result_path}\n\nExisting saved result files will remain unchanged.",
+        if confirm and QMessageBox.question(self.main, tr("Load detection result"), tr('Replace the currently displayed annotations with:\n{v0}\n\nExisting saved result files will remain unchanged.', v0=(self.result_path)),
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
@@ -708,12 +706,12 @@ def install_batch_controls(dialog):
         dialog.main.settings.setValue("detection/batch_mode", dialog.mode_combo.currentData())
         dialog.main.settings.sync()
     dialog.mode_combo.currentIndexChanged.connect(save_mode)
-    row.addWidget(QLabel("Mode:"))
+    row.addWidget(QLabel(tr("Mode:")))
     row.addWidget(dialog.mode_combo)
-    row.addWidget(QLabel("Replay reads video paths from cache metadata."), 1)
+    row.addWidget(QLabel(tr("Replay reads video paths from cache metadata.")), 1)
     dialog.layout().insertLayout(0, row)
-    dialog.mode_combo.currentIndexChanged.connect(lambda: dialog.add_btn.setText("Add caches" if dialog.mode_combo.currentData() == "replay" else "Add videos"))
-    dialog.add_btn.setText("Add caches" if dialog.mode_combo.currentData() == "replay" else "Add videos")
+    dialog.mode_combo.currentIndexChanged.connect(lambda: dialog.add_btn.setText(tr("Add caches" if dialog.mode_combo.currentData() == "replay" else "Add videos")))
+    dialog.add_btn.setText(tr("Add caches" if dialog.mode_combo.currentData() == "replay" else "Add videos"))
     protect_inputs(dialog)
     dialog.out_dir_edit.editingFinished.connect(lambda: (
         dialog.main.settings.setValue("detection/output_dir", dialog.out_dir_edit.text()),
@@ -722,7 +720,7 @@ def install_batch_controls(dialog):
 
 def add_batch_caches(dialog, paths=None):
     if paths is None:
-        paths, _ = QFileDialog.getOpenFileNames(dialog, "Add upstream raw caches", "", CACHE_FILTER)
+        paths, _ = QFileDialog.getOpenFileNames(dialog, tr("Add upstream raw caches"), "", tr(CACHE_FILTER))
     existing = {str(Path(job["raw_cache"]).resolve()) for job in dialog.jobs if job.get("raw_cache") and not job.get("removed")}
     errors = []
     for path in paths:
@@ -739,7 +737,7 @@ def add_batch_caches(dialog, paths=None):
             errors.append(f"{Path(path).name}: {exc}")
     dialog.refresh_table()
     if errors:
-        QMessageBox.warning(dialog, "Invalid raw caches", "\n".join(errors))
+        QMessageBox.warning(dialog, tr("Invalid raw caches"), tr("\n".join(errors)))
 
 
 def prepare_batch(dialog, indices=None):
@@ -760,5 +758,5 @@ def prepare_batch(dialog, indices=None):
         dialog.run_config = dialog.main.detection_ui.effective_config()
         return True
     except Exception as exc:
-        QMessageBox.warning(dialog, "Batch cannot start", str(exc))
+        QMessageBox.warning(dialog, tr("Batch cannot start"), tr(str(exc)))
         return False

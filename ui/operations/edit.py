@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from ui.help_text import help_message, set_help, WINDOW_HELP
 from PySide6.QtCore import QPoint, QEventLoop
 from PySide6.QtCore import QTimer
@@ -19,7 +20,7 @@ from PySide6.QtWidgets import QLabel
 from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtWidgets import QSizePolicy
-from PySide6.QtWidgets import QTableWidget
+from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTextEdit
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
@@ -67,31 +68,31 @@ class OperationsEditMixin:
         self.id_edit.returnPressed.connect(self.jump_select_id)
         self.id_edit.textEdited.connect(self.id_text_edited)
         self.id_edit.editingFinished.connect(self.normalize_id_edit_text)
-        self.id_jump_btn = QPushButton("S")
+        self.id_jump_btn = QPushButton(tr("S"))
         self.id_jump_btn.clicked.connect(self.jump_select_id)
-        self.clear_id_btn = QPushButton("C")
+        self.clear_id_btn = QPushButton(tr("C"))
         set_help(self.clear_id_btn, help_message('operations.edit.clear_id_btn'))
         self.clear_id_btn.clicked.connect(self.clear_selection)
         set_help(self.id_jump_btn, help_message('operations.edit.id_jump_btn'))
-        self.all_ids_check = QCheckBox("All IDs")
+        self.all_ids_check = QCheckBox(tr("All IDs"))
         self.all_ids_check.stateChanged.connect(self.all_ids_changed)
         self.range_edit = QLineEdit()
         self.range_edit.setMinimumWidth(80)
         self.range_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.range_edit.textEdited.connect(self.range_text_edited)
-        self.all_frames_check = QCheckBox("All frames")
+        self.all_frames_check = QCheckBox(tr("All frames"))
         self.all_frames_check.stateChanged.connect(self.all_frames_changed)
-        grid.addWidget(QLabel("ID:"), 0, 0)
+        grid.addWidget(QLabel(tr("ID:")), 0, 0)
         grid.addWidget(self.id_edit, 0, 1, 1, 2)
         grid.addWidget(self.all_ids_check, 0, 3)
-        grid.addWidget(QLabel("Range:"), 1, 0)
+        grid.addWidget(QLabel(tr("Range:")), 1, 0)
         grid.addWidget(self.range_edit, 1, 1, 1, 2)
         grid.addWidget(self.all_frames_check, 1, 3)
 
-        self.up_btn = QPushButton("↑")
-        self.left_btn = QPushButton("←")
-        self.right_btn = QPushButton("→")
-        self.down_btn = QPushButton("↓")
+        self.up_btn = QPushButton(tr("↑"))
+        self.left_btn = QPushButton(tr("←"))
+        self.right_btn = QPushButton(tr("→"))
+        self.down_btn = QPushButton(tr("↓"))
         for btn in [self.clear_id_btn, self.up_btn, self.left_btn, self.id_jump_btn, self.right_btn, self.down_btn]:
             btn.setFixedSize(24, 24)
         self.up_btn.clicked.connect(lambda: self.move_selection("up"))
@@ -100,7 +101,7 @@ class OperationsEditMixin:
         self.down_btn.clicked.connect(lambda: self.move_selection("down"))
         grid.addWidget(self.clear_id_btn, 0, 4)
         grid.addWidget(self.up_btn, 0, 5)
-        self.edit_delete_btn = QPushButton("D")
+        self.edit_delete_btn = QPushButton(tr("D"))
         self.edit_delete_btn.setFixedSize(24, 24)
         self.edit_delete_btn.clicked.connect(self.command_delete)
         set_help(self.edit_delete_btn, help_message('operations.edit.quick_delete'))
@@ -109,7 +110,7 @@ class OperationsEditMixin:
         grid.addWidget(self.id_jump_btn, 1, 5)
         grid.addWidget(self.right_btn, 1, 6)
         grid.addWidget(self.down_btn, 2, 5)
-        self.operation_stash_btn = QPushButton('R')
+        self.operation_stash_btn = QPushButton(tr('R'))
         self.operation_stash_btn.setFixedSize(24,24)
         self.operation_stash_btn.clicked.connect(self.open_operation_stash)
         set_help(self.operation_stash_btn,help_message('stash.open'))
@@ -130,15 +131,15 @@ class OperationsEditMixin:
                 lambda: self.submit_change_edit("enter")
             )
         for label, widget in [("x", self.x_edit), ("  y", self.y_edit), ("  w", self.w_edit), ("  h", self.h_edit)]:
-            xywh_row.addWidget(QLabel(label))
+            xywh_row.addWidget(QLabel(tr(label)))
             xywh_row.addWidget(widget)
-        self.clear_xywh_btn = QPushButton("Clear")
+        self.clear_xywh_btn = QPushButton(tr("Clear"))
         self.clear_xywh_btn.clicked.connect(self.clear_box_value_fields)
         self.clear_xywh_btn.setFixedWidth(50)
         xywh_row.addWidget(self.clear_xywh_btn)
         xywh_row.addStretch(1)
         grid.addWidget(xywh_widget, 2, 0, 1, 3)
-        self.edit_link_selection_check = QCheckBox("Link selection")
+        self.edit_link_selection_check = QCheckBox(tr("Link selection"))
         self.edit_link_selection_check.setChecked(True)
         self.edit_link_selection_check.toggled.connect(
             self.match_link_selection_changed
@@ -158,10 +159,10 @@ class OperationsEditMixin:
         bg.setContentsMargins(4, 3, 4, 3)
         bg.setHorizontalSpacing(5)
         bg.setVerticalSpacing(3)
-        self.change_xy_check = QCheckBox("X/Y")
-        self.change_wh_check = QCheckBox("W/H")
-        self.change_xywh_check = QCheckBox("X/Y/W/H")
-        self.change_draw_check = QCheckBox("Draw")
+        self.change_xy_check = QCheckBox(tr("X/Y"))
+        self.change_wh_check = QCheckBox(tr("W/H"))
+        self.change_xywh_check = QCheckBox(tr("X/Y/W/H"))
+        self.change_draw_check = QCheckBox(tr("Draw"))
         for widget in [self.change_xy_check, self.change_wh_check, self.change_xywh_check, self.change_draw_check]:
             widget.hide()
         self.change_mode_combo = QComboBox()
@@ -170,39 +171,40 @@ class OperationsEditMixin:
         self.change_mode_combo.addItem("X/Y", "xy")
         self.change_mode_combo.addItem("W/H", "wh")
         self.change_mode_combo.currentIndexChanged.connect(self.change_mode_combo_changed)
-        self.apply_change_btn = QPushButton("Change")
+        self.apply_change_btn = QPushButton(tr("Change"))
         self.apply_change_btn.setCheckable(True)
         for name, widget in [("xy", self.change_xy_check), ("wh", self.change_wh_check), ("xywh", self.change_xywh_check), ("draw_change", self.change_draw_check)]:
             widget.stateChanged.connect(lambda _state, mode=name: self.change_mode_changed(mode))
         self.apply_change_btn.clicked.connect(self.toggle_change_edit_mode)
-        self.change_continuous_check = QCheckBox("Continuous")
+        self.change_continuous_check = QCheckBox(tr("Continuous"))
         self.change_continuous_check.setChecked(False)
         self.change_continuous_check.toggled.connect(self.change_continuous_toggled)
-        self.change_next_frame_check = QCheckBox("Auto next")
+        self.change_next_frame_check = QCheckBox(tr("Auto next"))
         self.change_next_frame_check.setChecked(False)
         self.change_next_frame_check.setEnabled(False)
-        self.change_confirm_check = CyclicTriStateCheckBox("Confirm")
+        self.change_confirm_check = CyclicTriStateCheckBox(tr("Confirm"))
         self.change_confirm_check.setCheckState(Qt.CheckState.PartiallyChecked)
         set_help(self.change_confirm_check, help_message('operations.edit.change_confirm_check'))
-        self.add_draw_check = QCheckBox("Draw")
+        self.add_draw_check = QCheckBox(tr("Draw"))
         self.add_draw_check.hide()
-        self.add_apply_btn = QPushButton("Apply")
+        self.add_apply_btn = QPushButton(tr("Apply"))
         self.add_apply_btn.setEnabled(False)
         self.add_apply_btn.hide()
         self.add_draw_check.stateChanged.connect(self.add_draw_mode_changed)
         self.add_apply_btn.clicked.connect(self.command_add)
         self.add_class_combo = QComboBox()
+        self.add_class_combo.setProperty('translateChoices',False)
         self.add_class_combo.setEditable(True)
         self.add_class_combo.lineEdit().setReadOnly(True)
         self.add_class_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.add_class_combo.addItems(self.class_names)
         set_help(self.add_class_combo, help_message('operations.edit.add_class_combo'))
         self.class_combo = self.add_class_combo
-        self.delete_btn = QPushButton("Delete")
-        self.class_btn = QPushButton("Change")
+        self.delete_btn = QPushButton(tr("Delete"))
+        self.class_btn = QPushButton(tr("Change"))
         self.delete_btn.clicked.connect(self.command_delete)
         self.class_btn.clicked.connect(self.command_class)
-        self.choose_range_btn = QPushButton("Select")
+        self.choose_range_btn = QPushButton(tr("Select"))
         self.choose_range_btn.setCheckable(True)
         set_help(self.choose_range_btn, help_message('operations.edit.choose_range_btn'))
         self.choose_range_btn.clicked.connect(self.start_box_range_select)
@@ -210,39 +212,39 @@ class OperationsEditMixin:
         self.choose_range_mode_combo.addItem("Center", "center")
         self.choose_range_mode_combo.addItem("Contained", "contained")
         self.choose_range_mode_combo.addItem("Intersects", "intersects")
-        self.choose_range_add_check = QCheckBox("Accumulate")
-        self.choose_range_over_time_check = QCheckBox("Over time")
-        bg.addWidget(QLabel("Choose range:"), 0, 0)
+        self.choose_range_add_check = QCheckBox(tr("Accumulate"))
+        self.choose_range_over_time_check = QCheckBox(tr("Over time"))
+        bg.addWidget(QLabel(tr("Choose range:")), 0, 0)
         bg.addWidget(self.choose_range_mode_combo, 0, 1)
         bg.addWidget(self.choose_range_btn, 0, 2)
         bg.addWidget(self.choose_range_add_check, 0, 3)
         bg.addWidget(self.choose_range_over_time_check, 0, 4)
-        bg.addWidget(QLabel("Change position:"), 1, 0)
+        bg.addWidget(QLabel(tr("Change position:")), 1, 0)
         bg.addWidget(self.change_mode_combo, 1, 1)
         bg.addWidget(self.apply_change_btn, 1, 2)
         bg.addWidget(self.change_continuous_check, 1, 3)
         bg.addWidget(self.change_next_frame_check, 1, 4)
-        bg.addWidget(QLabel("Change class:"), 2, 0)
+        bg.addWidget(QLabel(tr("Change class:")), 2, 0)
         bg.addWidget(self.class_combo, 2, 1)
         bg.addWidget(self.class_btn, 2, 2)
         bg.addWidget(self.change_confirm_check, 2, 3)
         bg.addWidget(self.delete_btn, 2, 4)
         set_help(self.apply_change_btn, help_message('operations.edit.apply_change_btn'))
         set_help(self.add_apply_btn, help_message('operations.edit.add_apply_btn'))
-        self.edit_tabs.addTab(box_group, "Box")
+        self.edit_tabs.addTab(box_group, tr("Box"))
 
         merge_split = QWidget()
         ms = QGridLayout(merge_split)
         ms.setContentsMargins(4, 3, 4, 3)
         ms.setHorizontalSpacing(5)
         ms.setVerticalSpacing(3)
-        self.id_interpolate_between_check = QCheckBox("Interpolate between")
+        self.id_interpolate_between_check = QCheckBox(tr("Interpolate between"))
         self.id_interpolate_between_check.setChecked(True)
-        self.id_source_clear_btn = QPushButton("Clear")
+        self.id_source_clear_btn = QPushButton(tr("Clear"))
         self.id_source_clear_btn.clicked.connect(self.clear_merge_source_field)
-        self.id_pair_select_btn = QPushButton("Select")
+        self.id_pair_select_btn = QPushButton(tr("Select"))
         self.id_pair_select_btn.clicked.connect(self.start_id_pair_select)
-        self.id_pair_clear_btn = QPushButton("Clear all")
+        self.id_pair_clear_btn = QPushButton(tr("Clear all"))
         self.id_pair_clear_btn.clicked.connect(self.clear_id_pair_fields)
         self.merge_target_edit = QLineEdit()
         self.merge_source_edit = QLineEdit()
@@ -254,22 +256,22 @@ class OperationsEditMixin:
         self.merge_source_color_bar = QFrame()
         self.merge_source_color_bar.setFixedHeight(3)
         self.merge_source_color_bar.setStyleSheet("background: rgb(40, 190, 80);")
-        self.merge_btn = QPushButton("Merge")
+        self.merge_btn = QPushButton(tr("Merge"))
         self.merge_btn.clicked.connect(self.command_merge)
         self.split_new_id_edit = QLineEdit()
-        self.split_btn = QPushButton("Change range")
+        self.split_btn = QPushButton(tr("Change range"))
         set_help(self.split_btn, help_message('operations.edit.split_btn'))
         self.split_btn.clicked.connect(self.command_split)
-        self.change_id_btn = QPushButton("Change entire")
+        self.change_id_btn = QPushButton(tr("Change entire"))
         self.change_id_btn.clicked.connect(self.command_change_id)
-        self.find_duplicate_id_btn = QPushButton("Find")
+        self.find_duplicate_id_btn = QPushButton(tr("Find"))
         self.find_duplicate_id_btn.clicked.connect(self.show_duplicate_ids)
         set_help(self.find_duplicate_id_btn, help_message('operations.edit.find_duplicate_id_btn'))
         self.id_tab_widget = merge_split
-        ms.addWidget(QLabel("Merge ID:"), 0, 0)
-        ms.addWidget(QLabel("Target: "), 0, 1, alignment=Qt.AlignCenter)
+        ms.addWidget(QLabel(tr("Merge ID:")), 0, 0)
+        ms.addWidget(QLabel(tr("Target: ")), 0, 1, alignment=Qt.AlignCenter)
         ms.addWidget(self.merge_target_edit, 0, 2)
-        self.merge_source_label_btn = QPushButton('Source:')
+        self.merge_source_label_btn = QPushButton(tr('Source:'))
         self.merge_source_label_btn.clicked.connect(self.swap_merge_fields)
         set_help(self.merge_source_label_btn, help_message('operations.merge.swap_fields'))
         ms.addWidget(self.merge_source_label_btn, 0, 3, alignment=Qt.AlignCenter)
@@ -277,7 +279,7 @@ class OperationsEditMixin:
         ms.addWidget(self.merge_btn, 0, 5)
         ms.addWidget(self.merge_target_color_bar, 1, 1, 1, 2)
         ms.addWidget(self.merge_source_color_bar, 1, 3, 1, 2)
-        self.merge_auto_btn = QPushButton('Find')
+        self.merge_auto_btn = QPushButton(tr('Find'))
         self.merge_auto_btn.setFixedWidth(self.merge_auto_btn.fontMetrics().horizontalAdvance('Find')+18)
         self.merge_auto_btn.clicked.connect(lambda:self.identity_review.show_merge())
         ms.addWidget(self.merge_auto_btn, 2, 0, alignment=Qt.AlignRight)
@@ -285,13 +287,13 @@ class OperationsEditMixin:
         ms.addWidget(self.id_pair_select_btn, 2, 3)
         ms.addWidget(self.id_source_clear_btn, 2, 4)
         ms.addWidget(self.id_pair_clear_btn, 2, 5)
-        ms.addWidget(QLabel("Change ID:"), 3, 0)
+        ms.addWidget(QLabel(tr("Change ID:")), 3, 0)
         ms.addWidget(self.split_new_id_edit, 3, 1)
         ms.addWidget(self.change_id_btn, 3, 2, 1, 1)
         ms.addWidget(self.split_btn, 3, 3, 1, 1)
-        ms.addWidget(QLabel("Duplicate ID:"), 3, 4, alignment=Qt.AlignRight)
+        ms.addWidget(QLabel(tr("Duplicate ID:")), 3, 4, alignment=Qt.AlignRight)
         ms.addWidget(self.find_duplicate_id_btn, 3, 5)
-        self.edit_tabs.addTab(merge_split, "ID")
+        self.edit_tabs.addTab(merge_split, tr("ID"))
 
         interp = QWidget()
         il = QGridLayout(interp)
@@ -307,14 +309,14 @@ class OperationsEditMixin:
                 fields[key] = edit
             self.anchor_field_edits[which] = fields
             fields["frame"].textChanged.connect(lambda _text: self.update_slider_marks())
-        self.use_a_btn = QPushButton("Selected as A")
-        self.use_b_btn = QPushButton("Selected as B")
-        self.clear_interpolate_btn = QPushButton('C')
+        self.use_a_btn = QPushButton(tr("Selected as A"))
+        self.use_b_btn = QPushButton(tr("Selected as B"))
+        self.clear_interpolate_btn = QPushButton(tr('C'))
         self.clear_interpolate_btn.setFixedSize(24,24)
         self.clear_interpolate_btn.clicked.connect(self.clear_interpolation_fields)
         set_help(self.clear_interpolate_btn,help_message('operations.interpolate.clear'))
-        self.interpolate_btn = QPushButton("Interpolate interval")
-        self.interpolate_delete_btn = QPushButton("Delete")
+        self.interpolate_btn = QPushButton(tr("Interpolate interval"))
+        self.interpolate_delete_btn = QPushButton(tr("Delete"))
         self.interpolate_delete_btn.clicked.connect(self.command_delete_interpolation_interval)
         set_help(self.interpolate_delete_btn, help_message('operations.interpolate.delete_interval'))
         self.use_a_btn.clicked.connect(lambda: self.set_anchor("a"))
@@ -322,14 +324,14 @@ class OperationsEditMixin:
         self.interpolate_btn.clicked.connect(self.command_interpolate)
         self.anchor_jump_buttons = {}
         for row, which in enumerate(("a", "b")):
-            button = QPushButton(f"{which.upper()}:")
+            button = QPushButton(tr('{v0}:', v0=(which.upper())))
             button.clicked.connect(lambda _checked=False,which=which:self.navigate_edit_endpoint('interpolate',which))
             set_help(button,help_message('operations.interpolate.goto'))
             self.anchor_jump_buttons[which] = button
             il.addWidget(button, row, 0, alignment=Qt.AlignCenter)
             column = 1
             for key in ("frame", "id", "x", "y", "w", "h"):
-                il.addWidget(QLabel(f"{key}:"), row, column, alignment=Qt.AlignRight)
+                il.addWidget(QLabel(tr('{v0}:', v0=(key))), row, column, alignment=Qt.AlignRight)
                 il.addWidget(self.anchor_field_edits[which][key], row, column + 1)
                 column += 2
         il.addWidget(self.clear_interpolate_btn, 2, 0, 1, 1)
@@ -338,7 +340,7 @@ class OperationsEditMixin:
         il.addWidget(self.interpolate_btn, 2, 7, 1, 4)
         il.addWidget(self.interpolate_delete_btn, 2, 11, 1, 2)
         self.interpolate_tab_widget = interp
-        self.edit_tabs.addTab(interp, "Interpolate")
+        self.edit_tabs.addTab(interp, tr("Interpolate"))
 
         swap = QWidget()
         sl = QGridLayout(swap)
@@ -348,9 +350,9 @@ class OperationsEditMixin:
         from ui.identity_review import build_swap_panel
         build_swap_panel(self, sl)
         self.swap_tab_widget = swap
-        self.edit_tabs.addTab(swap, "Swap")
+        self.edit_tabs.addTab(swap, tr("Swap"))
         self.trajectory_panel = self._build_trajectory_panel()
-        self.edit_tabs.addTab(self.trajectory_panel, "Trajectory")
+        self.edit_tabs.addTab(self.trajectory_panel, tr("Trajectory"))
         self.edit_tabs.optional_page = self.trajectory_panel
 
         # Dedicated Scale page.  It is placed immediately to the left of
@@ -366,19 +368,19 @@ class OperationsEditMixin:
         self.point_scale_edit.setValidator(QDoubleValidator(0.001, 1000000000.0, 12, self.point_scale_edit))
         self.point_scale_edit.setReadOnly(True)
         self.point_scale_edit.textEdited.connect(self.scale_text_edited)
-        self.add_scale_bar_btn = QPushButton("Add bar")
+        self.add_scale_bar_btn = QPushButton(tr("Add bar"))
         self.add_scale_bar_btn.setEnabled(False)
         self.add_scale_bar_btn.clicked.connect(self.add_scale_bar)
-        self.apply_point_scale_btn = QPushButton("Changes")
+        self.apply_point_scale_btn = QPushButton(tr("Changes"))
         self.apply_point_scale_btn.setCheckable(True)
         self.apply_point_scale_btn.clicked.connect(self.apply_point_scale)
-        self.scale_condition_label = QLabel("Condition: —")
+        self.scale_condition_label = QLabel(tr("Condition: —"))
         self.scale_condition_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.scale_metric_status_label = QLabel("Scale metric: —")
+        self.scale_metric_status_label = QLabel(tr("Scale metric: —"))
         self.scale_metric_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.scale_need_label = QLabel("Inputs: 0 lines · 0 lengths · 0 angles | Need: add an absolute length")
+        self.scale_need_label = QLabel(tr("Inputs: 0 lines · 0 lengths · 0 angles | Need: add an absolute length"))
         self.scale_need_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        scl.addWidget(QLabel("Scale (px/cm):"), 0, 0, alignment=Qt.AlignRight)
+        scl.addWidget(QLabel(tr("Scale (px/cm):")), 0, 0, alignment=Qt.AlignRight)
         scl.addWidget(self.point_scale_edit, 0, 1)
         scl.addWidget(self.add_scale_bar_btn, 0, 2)
         scl.addWidget(self.apply_point_scale_btn, 0, 3)
@@ -387,15 +389,15 @@ class OperationsEditMixin:
         scl.addWidget(self.scale_need_label, 2, 0, 1, 6)
         scl.setColumnStretch(5, 1)
         self.scale_tab_widget = scale_page
-        self.edit_tabs.addTab(scale_page, "Scale")
+        self.edit_tabs.addTab(scale_page, tr("Scale"))
 
         points = QWidget()
         pl = QGridLayout(points)
         pl.setContentsMargins(4, 3, 4, 3)
         pl.setHorizontalSpacing(5)
         pl.setVerticalSpacing(3)
-        self.goto_point_check = QCheckBox("goto point")
-        self.set_point_check = QCheckBox("set point")
+        self.goto_point_check = QCheckBox(tr("goto point"))
+        self.set_point_check = QCheckBox(tr("set point"))
         self.point_mode_group = QButtonGroup(self)
         self.point_mode_group.setExclusive(True)
         self.point_mode_group.addButton(self.goto_point_check)
@@ -403,17 +405,17 @@ class OperationsEditMixin:
         self.goto_point_check.setChecked(True)
         self.goto_point_check.toggled.connect(lambda _checked: self.update_point_buttons())
         self.set_point_check.toggled.connect(lambda _checked: self.update_point_buttons())
-        self.sync_points_to_boutlist_btn = QPushButton("Sync to Boutlist")
-        self.sync_points_from_boutlist_btn = QPushButton("Sync from Boutlist")
+        self.sync_points_to_boutlist_btn = QPushButton(tr("Sync to Boutlist"))
+        self.sync_points_from_boutlist_btn = QPushButton(tr("Sync from Boutlist"))
         self.sync_points_from_boutlist_btn.clicked.connect(self.sync_points_from_boutlist)
         self.sync_points_to_boutlist_btn.clicked.connect(self.sync_points_to_boutlist)
-        self.set_start_btn = QPushButton("Start【")
-        self.set_end_btn = QPushButton("End 】")
-        self.capture_btn = QPushButton("Capture ↑")
-        self.hive_btn = QPushButton("Hive▲")
+        self.set_start_btn = QPushButton(tr("Start【"))
+        self.set_end_btn = QPushButton(tr("End 】"))
+        self.capture_btn = QPushButton(tr("Capture ↑"))
+        self.hive_btn = QPushButton(tr("Hive▲"))
         self.hive_btn.setCheckable(True)
-        self.captor_point_btn = QPushButton("Captor")
-        self.victim_point_btn = QPushButton("Victim")
+        self.captor_point_btn = QPushButton(tr("Captor"))
+        self.victim_point_btn = QPushButton(tr("Victim"))
         self.captor_point_btn.setCheckable(True)
         self.victim_point_btn.setCheckable(True)
         self.set_start_btn.clicked.connect(lambda: self.handle_named_point("start"))
@@ -430,7 +432,7 @@ class OperationsEditMixin:
 
         def point_field(name, text, row, column):
             button = getattr(self, name)
-            label = QLabel(text)
+            label = QLabel(tr(text))
             label.setBuddy(button)
             set_help(label, WINDOW_HELP[name])
             button.setProperty('valueTooltip', True)
@@ -451,17 +453,17 @@ class OperationsEditMixin:
         point_field('hive_btn', 'Hive▲:', 1, 6)
         point_field('captor_point_btn', 'Captor:', 0, 8)
         point_field('victim_point_btn', 'Victim:', 1, 8)
-        self.save_target_only_check = QCheckBox('Save only the target segment')
+        self.save_target_only_check = QCheckBox(tr('Save only the target segment'))
         self.save_target_only_check.setChecked(bool(self.save_target_only))
         set_help(self.save_target_only_check, help_message('operations.metadata.target_only'))
         self.save_target_only_check.toggled.connect(lambda checked: setattr(self, 'save_target_only', bool(checked)))
         pl.addWidget(self.save_target_only_check, 2, 0, 1, 4)
         self.review_notes_edit = QLineEdit()
-        self.review_notes_edit.setPlaceholderText("Optional review notes")
+        self.review_notes_edit.setPlaceholderText(tr("Optional review notes"))
         self.review_notes_edit.editingFinished.connect(self.commit_review_notes)
-        pl.addWidget(QLabel("Notes:"), 2, 4, alignment=Qt.AlignRight)
+        pl.addWidget(QLabel(tr("Notes:")), 2, 4, alignment=Qt.AlignRight)
         pl.addWidget(self.review_notes_edit, 2, 5, 1, 3)
-        self.info_event_verify_btn = QPushButton('Verify')
+        self.info_event_verify_btn = QPushButton(tr('Verify'))
         set_help(self.info_event_verify_btn, help_message('types.verify'))
         self.info_event_verify_btn.clicked.connect(self.show_review_verification_dialog)
         pl.addWidget(self.info_event_verify_btn, 2, 8, 1, 2)
@@ -470,7 +472,7 @@ class OperationsEditMixin:
         self.point_scale_edit.setMinimumWidth(95)
         self.points_tab_widget = points
         self.update_point_buttons()
-        self.edit_tabs.addTab(points, "Points")
+        self.edit_tabs.addTab(points, tr("Points"))
 
         events = QWidget()
         el = QGridLayout(events)
@@ -483,12 +485,12 @@ class OperationsEditMixin:
                 self.info_event_type_combo.addItem(definition['name'], definition['key'])
                 self.info_event_type_combo.setItemData(self.info_event_type_combo.count()-1, QColor(definition['color']), Qt.ItemDataRole.ForegroundRole)
         self.info_event_type_combo.currentIndexChanged.connect(self.info_event_type_changed)
-        self.info_event_start_btn = QPushButton("Start")
-        self.info_event_end_btn = QPushButton("End")
+        self.info_event_start_btn = QPushButton(tr("Start"))
+        self.info_event_end_btn = QPushButton(tr("End"))
         self.info_event_start_btn.setEnabled(self.info_event_type_combo.count()>0)
         self.info_event_end_btn.setEnabled(self.info_event_type_combo.count()>0)
-        self.info_event_delete_btn = QPushButton("Delete")
-        self.info_event_types_btn = QPushButton('Types')
+        self.info_event_delete_btn = QPushButton(tr("Delete"))
+        self.info_event_types_btn = QPushButton(tr('Types'))
         set_help(self.info_event_types_btn, help_message('types.event_types'))
         self.info_event_types_btn.clicked.connect(lambda: show_event_types(self))
         self.info_event_start_btn.clicked.connect(lambda: self.set_selected_info_event_boundary("start"))
@@ -530,7 +532,7 @@ class OperationsEditMixin:
         el.addWidget(self.info_events_table, 0, 2, 3, 6)
         el.setColumnStretch(2, 1)
         self.events_tab_widget = events
-        self.edit_tabs.addTab(events, "Events")
+        self.edit_tabs.addTab(events, tr("Events"))
         self.update_info_events_table()
         QApplication.instance().focusChanged.connect(self.remember_stash_source)
 
@@ -544,14 +546,14 @@ class OperationsEditMixin:
         self.id_pick_mode = False
         self.id_pick_first = None
         self.update_slider_marks()
-        self.statusBar().showMessage("Merge ID Select cleared.")
+        self.statusBar().showMessage(tr("Merge ID Select cleared."))
 
     def clear_merge_source_field(self) -> None:
         self.merge_source_edit.clear()
         self.id_pick_mode = False
         self.id_pick_first = None
         self.update_slider_marks()
-        self.statusBar().showMessage("Merge source ID Select cleared.")
+        self.statusBar().showMessage(tr("Merge source ID Select cleared."))
 
     def swap_merge_fields(self):
         target, source = self.merge_target_edit.text(), self.merge_source_edit.text()
@@ -567,11 +569,11 @@ class OperationsEditMixin:
             for track_id in selected_ids:
                 self.fill_id_pair_pick(track_id, int(self.current_frame))
             self.id_pick_mode = False
-            self.statusBar().showMessage("ID Select: selected IDs appended to Target/Source.")
+            self.statusBar().showMessage(tr("ID Select: selected IDs appended to Target/Source."))
             return
         self.id_pick_mode = True
         self.id_pick_first = None
-        self.statusBar().showMessage("ID Select: click a target/source box.")
+        self.statusBar().showMessage(tr("ID Select: click a target/source box."))
 
     def fill_id_pair_pick(self, track_id: int, frame_id: int) -> None:
         target_id = safe_int(self.merge_target_edit.text(), None)
@@ -774,7 +776,7 @@ class OperationsEditMixin:
         try:
             return self.session.make_ranges(self.range_edit.text(), current_frame=self.current_frame, default_all=default_all)
         except ValueError as exc:
-            QMessageBox.warning(self, "Invalid Range", f"{exc}\n\nUsing current frame only.")
+            QMessageBox.warning(self, tr("Invalid Range"), tr('{v0}\n\nUsing current frame only.', v0=(exc)))
             self.set_range_to_current()
             return [(self.current_frame, self.current_frame)]
 
@@ -796,7 +798,7 @@ class OperationsEditMixin:
     def edit_scope_text(self, ranges: Iterable[tuple[int, int]], *, all_frames: bool | None = None) -> str:
         text = ranges_to_text(list(ranges))
         enabled = self.all_frames_check.isChecked() if all_frames is None else bool(all_frames)
-        return f"All frame ({text})" if enabled else text
+        return tr('All frame ({v0})',v0=text) if enabled else text
 
     def mark_command_scope(self, command: EditCommand, *, all_frames: bool | None = None) -> None:
         enabled = self.all_frames_check.isChecked() if all_frames is None else bool(all_frames)
@@ -967,17 +969,17 @@ class OperationsEditMixin:
         manual_names = sorted(self.manual_selection_names_for_edit())
         manual_count = self.manual_selected_row_count(ranges)
         if not ids and not manual_count:
-            QMessageBox.warning(self, "Missing ID", "Select a box or enter an ID.")
+            QMessageBox.warning(self, tr("Missing ID"), tr("Select a box or enter an ID."))
             return
         parts = []
         if ids:
-            parts.append(f"{len(ids)} auto ID(s): {self.format_id_set(ids)}")
+            parts.append(tr('{count} auto ID(s): {ids}',count=len(ids),ids=self.format_id_set(ids)))
         if manual_count:
             parts.append(
-                f"{manual_count} manual point(s) from "
-                + (", ".join(manual_names) if manual_names else "the selected manual track")
+                tr('{count} manual point(s) from {names}',count=manual_count,
+                   names=", ".join(manual_names) if manual_names else tr("the selected manual track"))
             )
-        preview = f"Delete {'; '.join(parts)}\nframes={self.edit_scope_text(ranges)}"
+        preview = tr('Delete {v0}\nframes={v1}', v0=('; '.join(parts)), v1=(self.edit_scope_text(ranges)))
         decision = 'apply' if force_all else self.confirm_edit_scope(preview, 'delete', all_scope)
         if decision == 'all':
             return self.command_delete(force_all=True)
@@ -1058,11 +1060,11 @@ class OperationsEditMixin:
                     f"manual IDs={', '.join(manual_names) or '-'} ({changed_manual} point(s))"
                 )
             self.statusBar().showMessage(
-                f"delete: {'; '.join(status_parts)} frames={self.edit_scope_text(ranges)}",
+                tr('delete: {v0} frames={v1}', v0=('; '.join(status_parts)), v1=(self.edit_scope_text(ranges))),
                 8000,
             )
         except Exception as exc:
-            QMessageBox.critical(self, "Edit failed", str(exc))
+            QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
         finally:
             self.end_processing()
 
@@ -1073,7 +1075,7 @@ class OperationsEditMixin:
         if getattr(self,'filter_edit_rows',None) is not None:
             new_class = self.class_combo.currentText()
             if new_class not in self.class_names:
-                QMessageBox.warning(self,'Choose class','Choose a single class before applying.')
+                QMessageBox.warning(self,tr('Choose class'),tr('Choose a single class before applying.'))
                 return
             self.apply_filter_edit('class',class_name=new_class)
             return
@@ -1082,18 +1084,18 @@ class OperationsEditMixin:
         ids = self.selected_or_field_ids()
         manual_count = self.manual_selected_row_count(ranges)
         if not ids and not manual_count:
-            QMessageBox.warning(self, "Missing ID", "Select a box or enter an ID.")
+            QMessageBox.warning(self, tr("Missing ID"), tr("Select a box or enter an ID."))
             return
         new_class = self.class_combo.currentText()
         if new_class not in self.class_names:
-            QMessageBox.warning(self, "Choose class", "Choose a configured class before applying.")
+            QMessageBox.warning(self, tr("Choose class"), tr("Choose a configured class before applying."))
             return
         parts = []
         if ids:
-            parts.append(f"{len(ids)} auto ID(s): {self.format_id_set(ids)}")
+            parts.append(tr('{count} auto ID(s): {ids}',count=len(ids),ids=self.format_id_set(ids)))
         if manual_count:
-            parts.append(f"{manual_count} manual point(s)")
-        preview = f"Change class for {'; '.join(parts)}\nclass={new_class}\nframes={self.edit_scope_text(ranges)}"
+            parts.append(tr('{count} manual point(s)',count=manual_count))
+        preview = tr('Change class for {v0}\nclass={v1}\nframes={v2}', v0=('; '.join(parts)), v1=(new_class), v2=(self.edit_scope_text(ranges)))
         decision = 'apply' if force_all else self.confirm_edit_scope(preview, 'class', all_scope)
         if decision == 'all':
             return self.command_class(force_all=True)
@@ -1138,7 +1140,7 @@ class OperationsEditMixin:
                 self.update_slider_marks()
                 self.show_frame(self.current_frame, update_panels=True)
         except Exception as exc:
-            QMessageBox.critical(self, "Edit failed", str(exc))
+            QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
         finally:
             self.end_processing()
 
@@ -1169,8 +1171,8 @@ class OperationsEditMixin:
                                frames=ranges_to_text(contiguous_ranges(overlap_frames)))
         answer = QMessageBox.question(
             self,
-            "New ID already exists",
-            message,
+            tr("New ID already exists"),
+            tr(message),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -1201,17 +1203,17 @@ class OperationsEditMixin:
     def show_duplicate_ids(self) -> None:
         duplicates = self.duplicate_id_frames()
         if not duplicates:
-            QMessageBox.information(self, "Duplicate ID", "No duplicate IDs were found.")
+            QMessageBox.information(self, tr("Duplicate ID"), tr("No duplicate IDs were found."))
             return
         lines = [
             f"{display_track_id(track_id)} ({ranges_to_text(contiguous_ranges(frames))})"
             for track_id, frames in duplicates.items()
         ]
         dialog = QDialog(self)
-        dialog.setWindowTitle("Duplicate ID")
+        dialog.setWindowTitle(tr("Duplicate ID"))
         dialog.resize(520, 420)
         layout = QVBoxLayout(dialog)
-        note = QLabel("IDs appearing more than once in a single frame:")
+        note = QLabel(tr("IDs appearing more than once in a single frame:"))
         layout.addWidget(note)
         output = QTextEdit()
         output.setReadOnly(True)
@@ -1233,7 +1235,7 @@ class OperationsEditMixin:
         source_ids = sorted(self.parse_id_text(self.merge_source_edit.text()))
         source_ids = [source_id for source_id in source_ids if source_id != target_id]
         if target_id is None or not source_ids:
-            QMessageBox.warning(self, "Missing IDs", "Enter both merge target and source IDs.")
+            QMessageBox.warning(self, tr("Missing IDs"), tr("Enter both merge target and source IDs."))
             return
         if not getattr(self, '_preview_native_edit', False) and not self.prepare_for_annotation_edit():
             return
@@ -1247,9 +1249,8 @@ class OperationsEditMixin:
         def ranges_for_scope():
             return self.all_frame_edit_ranges(participating_ids) if all_scope else self.current_ranges(default_all=True)
         def summary(ranges):
-            lines = [f'Merge ID {display_track_id(source_id)} into {display_track_id(target_id)} on '
-                     f'{self.edit_scope_text(ranges, all_frames=all_scope)}.' for source_id in source_ids]
-            if interpolate_enabled:lines.append('Interpolate bounded gaps between the merged segments.')
+            lines = [tr('Merge ID {v0} into {v1} on {v2}.', v0=(display_track_id(source_id)), v1=(display_track_id(target_id)), v2=(self.edit_scope_text(ranges, all_frames=all_scope))) for source_id in source_ids]
+            if interpolate_enabled:lines.append(tr('Interpolate bounded gaps between the merged segments.'))
             return '\n'.join(lines)
         merge_ranges = ranges_for_scope()
         decision = self.ask_confirm_edit(summary(merge_ranges),allow_range=True) if all_scope else self.confirm_partial_merge(summary(merge_ranges))
@@ -1339,7 +1340,7 @@ class OperationsEditMixin:
                 }
             )
         if not child_commands:
-            self.statusBar().showMessage('All overlapping ranges were skipped; annotations unchanged.',6000)
+            self.statusBar().showMessage(tr('All overlapping ranges were skipped; annotations unchanged.'),6000)
             return
         command = EditCommand(
             "batch_edit",
@@ -1351,15 +1352,15 @@ class OperationsEditMixin:
 
     def confirm_merge_overlap(self, first_id, second_id, interval, *, index=1, total=1):
         dialog = QDialog(self)
-        dialog.setWindowTitle('IDs overlap')
+        dialog.setWindowTitle(tr('IDs overlap'))
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(help_message('operations.merge.overlap',index=index,total=total,frames=ranges_to_text([interval]))))
         buttons = QDialogButtonBox()
-        goto = buttons.addButton('Goto range',QDialogButtonBox.ButtonRole.ActionRole)
-        first = dialog.keep_first_btn = buttons.addButton(f'Keep ID {display_track_id(first_id)}',QDialogButtonBox.ButtonRole.ActionRole)
-        second = dialog.keep_second_btn = buttons.addButton(f'Keep ID {display_track_id(second_id)}',QDialogButtonBox.ButtonRole.ActionRole)
-        skip = buttons.addButton('Skip range',QDialogButtonBox.ButtonRole.ActionRole)
-        cancel = buttons.addButton('Cancel merge',QDialogButtonBox.ButtonRole.RejectRole)
+        goto = buttons.addButton(tr('Goto range'),QDialogButtonBox.ButtonRole.ActionRole)
+        first = dialog.keep_first_btn = buttons.addButton(tr('Keep ID {v0}', v0=(display_track_id(first_id))),QDialogButtonBox.ButtonRole.ActionRole)
+        second = dialog.keep_second_btn = buttons.addButton(tr('Keep ID {v0}', v0=(display_track_id(second_id))),QDialogButtonBox.ButtonRole.ActionRole)
+        skip = buttons.addButton(tr('Skip range'),QDialogButtonBox.ButtonRole.ActionRole)
+        cancel = buttons.addButton(tr('Cancel merge'),QDialogButtonBox.ButtonRole.RejectRole)
         cancel.setDefault(True);layout.addWidget(buttons)
         answer = {'value':QMessageBox.StandardButton.Ignore}
         goto.clicked.connect(lambda:self.seek_frame(interval[0]))
@@ -1424,9 +1425,9 @@ class OperationsEditMixin:
         manual_count = self.manual_selected_row_count(ranges)
         if manual_count and not ids:
             if not raw_new:
-                QMessageBox.warning(self, "Missing new ID", "Enter the target manual ID/name in the New ID box.")
+                QMessageBox.warning(self, tr("Missing new ID"), tr("Enter the target manual ID/name in the New ID box."))
                 return
-            preview = f"Rename {manual_count} manual point(s) to {raw_new}\nframes={self.edit_scope_text(ranges, all_frames=effective_all_frames)}"
+            preview = tr('Rename {v0} manual point(s) to {v1}\nframes={v2}', v0=(manual_count), v1=(raw_new), v2=(self.edit_scope_text(ranges, all_frames=effective_all_frames)))
             decision=self.ask_confirm_edit(preview,allow_range=effective_all_frames)
             if decision=='range':ranges=self.use_range_scope();effective_all_frames=False
             elif decision != 'apply':
@@ -1442,24 +1443,23 @@ class OperationsEditMixin:
                 self.end_processing()
             return
         if not ids:
-            QMessageBox.warning(self, "Missing ID", "Select the ID to change first.")
+            QMessageBox.warning(self, tr("Missing ID"), tr("Select the ID to change first."))
             return
         if new_id is None:
             if raw_new:
-                QMessageBox.warning(self, "Invalid new ID", "New ID must be numeric.")
+                QMessageBox.warning(self, tr("Invalid new ID"), tr("New ID must be numeric."))
                 return
             new_id = self.session.next_available_track_id()
             raw_new = str(int(new_id))
         if ids == {int(new_id)}:
-            QMessageBox.information(self, "No ID change", "New ID is the same as the current ID.")
+            QMessageBox.information(self, tr("No ID change"), tr("New ID is the same as the current ID."))
             return
         if not self.confirm_new_id_reuse(ids, int(new_id), ranges):
             return
         scope = {'track_id':tid} if tid is not None else {'track_ids':sorted(ids)}
         if manual_count:
             preview = (
-                f"Change auto IDs {self.format_id_set(ids)} to {display_track_id(new_id)} and rename "
-                f"{manual_count} manual point(s) to {raw_new}\nframes={self.edit_scope_text(ranges, all_frames=effective_all_frames)}"
+                tr('Change auto IDs {v0} to {v1} and rename {v2} manual point(s) to {v3}\nframes={v4}', v0=(self.format_id_set(ids)), v1=(display_track_id(new_id)), v2=(manual_count), v3=(raw_new), v4=(self.edit_scope_text(ranges, all_frames=effective_all_frames)))
             )
             decision=self.ask_confirm_edit(preview,allow_range=effective_all_frames)
             if decision=='range':ranges=self.use_range_scope();effective_all_frames=False
@@ -1482,7 +1482,7 @@ class OperationsEditMixin:
                     selection_remap={int(source): int(new_id) for source in ids},
                 )
             except Exception as exc:
-                QMessageBox.critical(self, "Edit failed", str(exc))
+                QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
             finally:
                 self.end_processing()
             return
@@ -1504,7 +1504,7 @@ class OperationsEditMixin:
         for key in keys:
             value = safe_float(widgets[key].text(), math.nan)
             if not math.isfinite(value):
-                QMessageBox.warning(self, "Invalid box", f"{key} must be numeric.")
+                QMessageBox.warning(self, tr("Invalid box"), tr('{v0} must be numeric.', v0=(key)))
                 return None
             values[key] = value
         return values
@@ -1691,9 +1691,7 @@ class OperationsEditMixin:
             name = sorted(manual_names)[0]
             frame_count = sum(int(end) - int(start) + 1 for start, end in ranges)
             preview = (
-                f"Add {frame_count} manual point(s) to {name} "
-                f"class={self.add_class_combo.currentText()} frames={self.edit_scope_text(ranges)}\n"
-                f"position: x={safe_float(box.get('x'), math.nan):.0f} y={safe_float(box.get('y'), math.nan):.0f}"
+                tr('Add {v0} manual point(s) to {v1} class={v2} frames={v3}\nposition: x={v4:.0f} y={v5:.0f}', v0=(frame_count), v1=(name), v2=(self.add_class_combo.currentText()), v3=(self.edit_scope_text(ranges)), v4=(safe_float(box.get('x'), math.nan)), v5=(safe_float(box.get('y'), math.nan)))
             )
             decision=self.ask_confirm_edit(preview,allow_range=self.all_frames_check.isChecked())
             if decision=='range':ranges=self.use_range_scope()
@@ -1716,9 +1714,7 @@ class OperationsEditMixin:
             tid = self.session.next_available_track_id()
         frame_count = sum(int(end) - int(start) + 1 for start, end in ranges)
         preview = (
-            f"Add {frame_count} row(s) as ID {display_track_id(tid)} "
-            f"class={self.add_class_combo.currentText()} frames={self.edit_scope_text(ranges)}\n"
-            f"box: {self.box_text(box)}"
+            tr('Add {v0} row(s) as ID {v1} class={v2} frames={v3}\nbox: {v4}', v0=(frame_count), v1=(display_track_id(tid)), v2=(self.add_class_combo.currentText()), v3=(self.edit_scope_text(ranges)), v4=(self.box_text(box)))
         )
         ok = self.confirm_and_apply(
             EditCommand("add", {"track_id": tid, "ranges": ranges, "class": self.add_class_combo.currentText(), "box": box}),
@@ -1746,7 +1742,7 @@ class OperationsEditMixin:
                 and not math.isfinite(safe_float(widget.text(), math.nan))
             ]
             detail = ", ".join(missing) if missing else "/".join(keys)
-            self.statusBar().showMessage(f"No position change: numeric {detail} required.", 5000)
+            self.statusBar().showMessage(tr('No position change: numeric {v0} required.', v0=(detail)), 5000)
             return False
         # Change position is intentionally frame-local. All frames controls the
         # other Edit operations, but must never replicate one box position over
@@ -1761,7 +1757,7 @@ class OperationsEditMixin:
             tid = self._continuous_change_track_id
         auto_target = tid is not None or not manual_count
         if manual_count and not manual_xy_keys and not auto_target:
-            self.statusBar().showMessage("No position change: manual points only store x/y; w/h were ignored.", 5000)
+            self.statusBar().showMessage(tr("No position change: manual points only store x/y; w/h were ignored."), 5000)
             return False
         if tid is None and auto_target:
             tid = self.session.next_available_track_id()
@@ -1790,7 +1786,7 @@ class OperationsEditMixin:
                     value = 30.0
                 if not math.isfinite(safe_float(value, math.nan)):
                     self.statusBar().showMessage(
-                        f"No position change: {key} is required to add a box in missing frame(s) {ranges_to_text(contiguous_ranges(missing_frames) or ranges)}.",
+                        tr('No position change: {v0} is required to add a box in missing frame(s) {v1}.', v0=(key), v1=(ranges_to_text(contiguous_ranges(missing_frames) or ranges))),
                         6000,
                     )
                     return False
@@ -1806,13 +1802,12 @@ class OperationsEditMixin:
             parts = []
             if auto_target:
                 parts.append(
-                    f"Apply box as ID {display_track_id(tid)} frames={self.edit_scope_text(ranges, all_frames=False)}\n"
-                    f"update existing rows: {len(existing_frames)} frame(s); add missing rows: {len(missing_frames)} frame(s)"
+                    tr('Apply box as ID {v0} frames={v1}\nupdate existing rows: {v2} frame(s); add missing rows: {v3} frame(s)', v0=(display_track_id(tid)), v1=(self.edit_scope_text(ranges, all_frames=False)), v2=(len(existing_frames)), v3=(len(missing_frames)))
                 )
             if manual_count and manual_xy_keys:
-                parts.append(f"Update {manual_count} manual point(s): {', '.join(manual_xy_keys)}")
+                parts.append(tr('Update {v0} manual point(s): {v1}', v0=(manual_count), v1=(', '.join(manual_xy_keys))))
             preview_box = full_box if full_box is not None else box
-            preview_override = "\n".join(parts) + f"\nbox fields: {self.box_text(preview_box)}"
+            preview_override = "\n".join(parts) + tr('\nbox fields: {v0}', v0=(self.box_text(preview_box)))
         if self.edit_confirmation_required("change_position"):
             if self.ask_confirm_edit(preview_override) != 'apply':
                 return False
@@ -2031,12 +2026,12 @@ class OperationsEditMixin:
                     )
                     self._change_added_revision = self._annotation_revision
                     self.update_slider_marks()
-                self.statusBar().showMessage(" | ".join(status_parts), 8000)
+                self.statusBar().showMessage(tr(" | ".join(status_parts)), 8000)
                 return True
-            self.statusBar().showMessage("No position change: no selected annotation was affected.", 5000)
+            self.statusBar().showMessage(tr("No position change: no selected annotation was affected."), 5000)
             return False
         except Exception as exc:
-            QMessageBox.critical(self, "Edit failed", str(exc))
+            QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
             return False
         finally:
             if not continuous_batch:
@@ -2250,7 +2245,7 @@ class OperationsEditMixin:
         # Rendering/navigation is deferred; the coordinate journal itself is tiny.
         self.update_slider_marks()
         QTimer.singleShot(0, lambda: self.seek_frame(step['frame'], browse=False))
-        self.statusBar().showMessage('Redo position step' if redo else 'Undo position step', 3000)
+        self.statusBar().showMessage(tr('Redo position step' if redo else 'Undo position step'), 3000)
         return True
 
     def finalize_continuous_change(self) -> None:
@@ -2318,7 +2313,7 @@ class OperationsEditMixin:
         if commands or manual_changed:
             self.after_model_changed(message, command=combined)
         else:
-            self.statusBar().showMessage(message, 8000)
+            self.statusBar().showMessage(tr(message), 8000)
 
     def change_continuous_toggled(self, checked: bool) -> None:
         if hasattr(self, "apply_change_btn") and self.apply_change_btn.isChecked():
@@ -2350,7 +2345,7 @@ class OperationsEditMixin:
             widget.blockSignals(False)
         self.apply_change_btn.blockSignals(True)
         self.apply_change_btn.setChecked(bool(active))
-        self.apply_change_btn.setText("Apply" if active else "Change")
+        self.apply_change_btn.setText(tr("Apply" if active else "Change"))
         self.apply_change_btn.blockSignals(False)
         self.sync_box_edit_modes()
 
@@ -2365,7 +2360,7 @@ class OperationsEditMixin:
         continuous = bool(self.change_continuous_check.isChecked())
         if not self.change_edit_has_input():
             mode = str(self.change_mode_combo.currentText() or "position")
-            self.statusBar().showMessage(f"No position change: {mode} input is incomplete.", 5000)
+            self.statusBar().showMessage(tr('No position change: {v0} input is incomplete.', v0=(mode)), 5000)
             if trigger_name == "apply" or not continuous:
                 self.set_change_edit_active(False)
             return False
@@ -2477,7 +2472,7 @@ class OperationsEditMixin:
     def start_box_range_select(self, *_args) -> None:
         if self.pending_draw_context == "select_range" and not self.choose_range_btn.isChecked():
             self.exit_box_range_select()
-            self.statusBar().showMessage("Range selection canceled.")
+            self.statusBar().showMessage(tr("Range selection canceled."))
             return
         self.choose_range_btn.setChecked(True)
         self.set_change_edit_active(False)
@@ -2495,7 +2490,7 @@ class OperationsEditMixin:
                 parsed = parse_frame_ranges(self.range_edit.text(), min_frame=1, max_frame=self.session.max_frame,
                     default_start=self.current_frame, default_end=self.current_frame)
             except ValueError as exc:
-                QMessageBox.warning(self, 'Invalid range', str(exc))
+                QMessageBox.warning(self, tr('Invalid range'), tr(str(exc)))
                 self.exit_box_range_select()
                 return
             if any(a != b for a,b in parsed):
@@ -2509,7 +2504,7 @@ class OperationsEditMixin:
         scope = (ranges_to_text(frames) if frames else 'all frames') if self.choose_range_over_time_check.isChecked() else 'the current frame'
         if restricted:
             scope += '; targets=' + ', '.join([self.format_id_set(ids), *sorted(names)]).strip(', ')
-        self.statusBar().showMessage(f"Draw a selection rectangle; mode={mode}, scope={scope}.")
+        self.statusBar().showMessage(tr('Draw a selection rectangle; mode={v0}, scope={v1}.', v0=(mode), v1=(scope)))
 
     def select_boxes_in_video_rect(self, box: dict[str, Any]) -> None:
         from ui.preview_editing import editor
@@ -2525,7 +2520,7 @@ class OperationsEditMixin:
         w = safe_float(box.get("w"), math.nan)
         h = safe_float(box.get("h"), math.nan)
         if not all(math.isfinite(v) for v in [x, y, w, h]) or w <= 0 or h <= 0:
-            self.statusBar().showMessage('Selection failed: draw a rectangle with a nonzero width and height. Selection unchanged.', 5000)
+            self.statusBar().showMessage(tr('Selection failed: draw a rectangle with a nonzero width and height. Selection unchanged.'), 5000)
             return
         left = float(x) - float(w) / 2.0
         right = float(x) + float(w) / 2.0
@@ -2597,7 +2592,7 @@ class OperationsEditMixin:
                 if name:
                     new_manual_names.add(name)
         if not new_tids and not new_manual_keys:
-            self.statusBar().showMessage('No matching boxes or points in this region. Selection unchanged.', 5000)
+            self.statusBar().showMessage(tr('No matching boxes or points in this region. Selection unchanged.'), 5000)
             return
         if not self.choose_range_add_check.isChecked():
             self.selected_track_ids = set()
@@ -2652,26 +2647,24 @@ class OperationsEditMixin:
         self.request_selection_indicator(self.current_frame, target=indicator_target)
         self.show_frame(self.current_frame, update_panels=True)
         manual_count_text = f"{len(new_manual_names)} manual ID(s)" if over_time else f"{len(new_manual_keys)} manual point(s)"
-        self.statusBar().showMessage(f"Range selected {len(new_tids)} auto ID(s), {manual_count_text}.")
+        self.statusBar().showMessage(tr('Range selected {v0} auto ID(s), {v1}.', v0=(len(new_tids)), v1=(manual_count_text)))
 
     def command_apply_change(self) -> bool:
         keys = ["x", "y", "w", "h"] if self.change_draw_check.isChecked() else self.active_change_keys()
         if not keys:
-            self.statusBar().showMessage("No position change: no edit mode is active.", 5000)
+            self.statusBar().showMessage(tr("No position change: no edit mode is active."), 5000)
             return False
         preview = None
         row = self.current_active_row()
         if self.change_draw_check.isChecked():
             if self.pending_draw_box is None:
-                self.statusBar().showMessage("No position change: draw a replacement box first.", 5000)
+                self.statusBar().showMessage(tr("No position change: draw a replacement box first."), 5000)
                 return False
             if row is not None:
                 old_box = {key: safe_float(row.get(key), math.nan) for key in ["x", "y", "w", "h"]}
                 tid = safe_int(row.get("track_id"), self.selected_or_field_id())
                 preview = (
-                    f"Update ID {display_track_id(tid)} frames={int(self.current_frame)}\n"
-                    f"old box: {self.box_text(old_box)}\n"
-                    f"new box: {self.box_text(self.pending_draw_box)}"
+                    tr('Update ID {v0} frames={v1}\nold box: {v2}\nnew box: {v3}', v0=(display_track_id(tid)), v1=(int(self.current_frame)), v2=(self.box_text(old_box)), v3=(self.box_text(self.pending_draw_box)))
                 )
             drawn_box = dict(self.pending_draw_box)
         else:
@@ -2749,7 +2742,7 @@ class OperationsEditMixin:
         color = QColor(255, 230, 0)
         self.canvas.set_pending_box(self.pending_draw_box, color=color, handles=(context == "change"), resize_mode="xywh")
         if context == 'change':self.queue_linear_change_preview(self.pending_draw_box)
-        self.statusBar().showMessage("Drawn box captured. Press Apply to confirm.")
+        self.statusBar().showMessage(tr("Drawn box captured. Press Apply to confirm."))
 
     def start_set_hive(self) -> None:
         self.setting_identity_point = None
@@ -2771,7 +2764,7 @@ class OperationsEditMixin:
         self.canvas.pan += QPoint(int(center.x() - target.x()), int(center.y() - target.y()))
         self.canvas.viewChanged.emit()
         self.canvas.update()
-        self.statusBar().showMessage(f"Centered view on x={float(x):.1f}, y={float(y):.1f}.")
+        self.statusBar().showMessage(tr('Centered view on x={v0:.1f}, y={v1:.1f}.', v0=(float(x)), v1=(float(y))))
 
     def handle_named_point(self, point: str) -> None:
         if self.set_point_check.isChecked():
@@ -2796,7 +2789,7 @@ class OperationsEditMixin:
         else:
             target = self.session.working_capture_frame
         if target is None:
-            QMessageBox.information(self, "Point not set", f"{point} is not set.")
+            QMessageBox.information(self, tr("Point not set"), tr('{v0} is not set.', v0=(point)))
             return
         self.sync_video_to_frame(int(target), update_panels=True)
 
@@ -2821,7 +2814,7 @@ class OperationsEditMixin:
             hy = safe_float(self.session.working_hive_y_px, math.nan)
             self.hive_btn.setChecked(False)
             if not (math.isfinite(hx) and math.isfinite(hy)):
-                QMessageBox.information(self, "Hive not set", "Hive point is not set yet. Enable Set point, then click Hive and choose a point.")
+                QMessageBox.information(self, tr("Hive not set"), tr("Hive point is not set yet. Enable Set point, then click Hive and choose a point."))
                 return
             self.center_view_on_video_point(float(hx), float(hy))
             return

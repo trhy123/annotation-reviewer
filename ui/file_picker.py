@@ -1,4 +1,5 @@
 """File pickers that visibly select an existing starting file."""
+from app.i18n import tr
 from pathlib import Path
 
 from PySide6.QtCore import QDir, QEvent, QItemSelectionModel, QTimer
@@ -13,7 +14,7 @@ class _FileSelectionDialog(QFileDialog):
         # The native Windows picker pre-fills the filename but exposes no Qt
         # API for selecting its file-list row. Use Qt only for this case.
         self.setOption(QFileDialog.Option.DontUseNativeDialog)
-        self.setWindowTitle(title)
+        self.setWindowTitle(tr(title))
         self.setFileMode(QFileDialog.FileMode.ExistingFile)
         self.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
         self.setNameFilters(file_filter.split(';;'))
@@ -93,7 +94,7 @@ def get_open_file_name(parent, title, initial='', file_filter='All files (*)'):
     """Keep native directory browsing; visibly select a known existing file."""
     initial_file = resolve_config_path(initial, PROJECT_DIR) if str(initial).strip() else None
     if initial_file is None or not initial_file.is_file():
-        return QFileDialog.getOpenFileName(parent, title, initial, file_filter)
+        return QFileDialog.getOpenFileName(parent, tr(title), initial, tr(file_filter))
     dialog = _FileSelectionDialog(parent, title, initial_file, file_filter)
     try:
         if dialog.exec() == QDialog.DialogCode.Accepted:

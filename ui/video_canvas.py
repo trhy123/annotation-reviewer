@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtCore import QPoint
 from PySide6.QtCore import QPointF
 from PySide6.QtCore import QRectF
@@ -2426,7 +2427,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 painter.drawText(
                     self.rect(),
                     Qt.AlignmentFlag.AlignCenter,
-                    f"mpv_gl render failed:\n{native_render_error}",
+                    tr('mpv_gl render failed:\n{error}',error=native_render_error),
                 )
             elif not self.native_video_mode or display_exact_video:
                 painter.fillRect(self.rect(), QColor(18, 18, 18))
@@ -2435,7 +2436,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
 
             if self._image is None:
                 painter.setPen(QPen(QColor(180, 180, 180)))
-                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Open a video and annotations")
+                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, tr("Open a video and annotations"))
                 return
 
             self._update_rects()

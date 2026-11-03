@@ -1,3 +1,4 @@
+from app.i18n import tr
 from ui.help_text import help_message, set_help
 import copy
 import math
@@ -49,7 +50,7 @@ class TrackingController(QObject):
         self.yolo.completed.connect(self.accept_refine)
         self.yolo.status.connect(self.status)
         self.yolo.busyChanged.connect(lambda busy:self.window.set_background_progress('tracking-yolo',
-            ('Refining with YOLO...' if self.yolo.ready else 'Loading YOLO model...') if busy else None))
+            (((tr('Refining with YOLO...') if self.yolo.ready else tr('Loading YOLO model...')) if busy else None))))
         self.timer = QTimer(self)
         self.timer.setInterval(5)
         self.timer.timeout.connect(self.tick)
@@ -80,13 +81,14 @@ class TrackingController(QObject):
         self.curve_worker.completed.connect(self.accept_curve)
 
     def status(self, text):
-        self.window.set_background_progress('tracking-curve',text if self.curve_busy else None)
+        text=tr(text)
+        self.window.set_background_progress('tracking-curve',((text if self.curve_busy else None)))
         count = len(self.buffer.rows) + len(self.buffer.deleted) if self.buffer else 0
-        self.panel.status.setText(f"{text}  Pending: {count}")
-        self.panel.status.setToolTip(self.panel.status.text())
-        self.window.trajectory_panel.setToolTip(self.panel.status.text())
+        self.panel.status.setText(tr('{v0}  Pending: {v1}', v0=(text), v1=(count)))
+        self.panel.status.setToolTip(tr(self.panel.status.text()))
+        self.window.trajectory_panel.setToolTip(tr(self.panel.status.text()))
         if self.window.command_mode_tabs.currentWidget() is self.window.edit_tab_widget:
-            self.window.statusBar().showMessage(self.panel.status.text())
+            self.window.statusBar().showMessage(tr(self.panel.status.text()))
         self.window.update_tracking_controls()
 
     def refresh_choices(self):
@@ -148,7 +150,7 @@ class TrackingController(QObject):
             return False
         window = self.window
         if not window.session.video_path or window.session.width <= 0 or window.session.height <= 0:
-            self.status("Open a video first.")
+            self.status(tr("Open a video first."))
             return False
         track_id = 0 if self.camera_anchor is not None else window.confirm_tracking_id(
             setup=mode in ('Manual', 'Auto'), confirm_existing=mode != 'Delete')
@@ -162,7 +164,7 @@ class TrackingController(QObject):
             window.toggle_play()
         window.cancel_exact_paused_request(clear_visible=False)
         window.clear_mpv_gl_pending_seek()
-        window.begin_processing('Preparing tracking...')
+        window.begin_processing(tr('Preparing tracking...'))
         try:
             if track_id < 0:
                 raise ValueError("Track ID must be non-negative")
@@ -191,16 +193,16 @@ class TrackingController(QObject):
         if self.buffer and self.buffer.mode == "Manual" and self.manual_active:
             self.manual_active = False
             self.pause()
-            self.status("Manual paused. Resume continues adding points.")
+            self.status(tr("Manual paused. Resume continues adding points."))
             return
         if self.curve_preview is not None:
-            self.status("Apply or discard the curve preview first.")
+            self.status(tr("Apply or discard the curve preview first."))
             return
         if self.begin("Manual"):
             self.pause()
             self.window.reset_tracking_canvas_tools()
             self.manual_active = True
-            self.status("Click target centers. Finish commits the whole session.")
+            self.status(tr("Click target centers. Finish commits the whole session."))
             if self.panel.assist.currentText() == "YOLO":
                 self.prepare_yolo()
         self.window.update_tracking_controls()
@@ -223,12 +225,12 @@ class TrackingController(QObject):
 
     def arm_keyframe(self):
         if self.curve_preview is not None:
-            self.status("Apply or discard the curve preview first.")
+            self.status(tr("Apply or discard the curve preview first."))
             return
         if self.armed:
             self.armed = False
             self.template_ready = self.engine is not None
-            self.status("Template selection canceled.")
+            self.status(tr("Template selection canceled."))
             return
         if self.begin("Auto"):
             self.pause()
@@ -236,7 +238,7 @@ class TrackingController(QObject):
             self.armed = True
             self.template_ready = False
             self.manual_active = False
-            self.status("Click target center to set template and fixed search center.")
+            self.status(tr("Click target center to set template and fixed search center."))
         self.window.update_tracking_controls()
 
     @property
@@ -248,7 +250,7 @@ class TrackingController(QObject):
         self.manual_recovery_frame = None
         self.blocked_frame = None
         self.resume_current = False
-        self.status("Reverse selected: track toward frame 1." if self.direction < 0 else "Forward selected: track toward the end.")
+        self.status(((tr("Reverse selected: track toward frame 1.") if self.direction < 0 else tr("Forward selected: track toward the end."))))
         self.window.canvas.update()
 
     def start_auto(self, *, from_keyboard=False):
@@ -257,10 +259,10 @@ class TrackingController(QObject):
             return
         if self.running:
             self.pause()
-            self.status("Auto paused. Resume continues from the current frame.")
+            self.status(tr("Auto paused. Resume continues from the current frame."))
             return
         if self.curve_preview is not None:
-            self.status("Apply or discard the curve preview before running Auto.")
+            self.status(tr("Apply or discard the curve preview before running Auto."))
             return
         if self.buffer is None and not self.begin('Auto'):
             return
@@ -270,10 +272,10 @@ class TrackingController(QObject):
             self.start_manual()
             return
         if not any(sample.get("enabled", True) for sample in self.engine.templates):
-            self.status("Enable at least one template in Templates.")
+            self.status(tr("Enable at least one template in Templates."))
             return
         if not self.buffer:
-            self.status("Set a template first.")
+            self.status(tr("Set a template first."))
             return
         self.confirm_candidate()
         self.manual_recovery_frame = None
@@ -306,7 +308,7 @@ class TrackingController(QObject):
         if from_keyboard and self.panel.guided.isChecked() and self.cursor is not None:
             self.held = self.guided_keyboard = True
         if self.panel.guided.isChecked() and not self.held:
-            self.status("Hold left mouse button near target inside video.")
+            self.status(tr("Hold left mouse button near target inside video."))
             return
         self.auto_paused = False
         self.running = True
@@ -314,7 +316,7 @@ class TrackingController(QObject):
         self.rate_points.clear()
         self.rate_points.append((self.last_display_time, self.window.current_frame))
         self.timer.start()
-        self.status("Auto running in reverse." if self.direction < 0 else "Auto running.")
+        self.status(((tr("Auto running in reverse.") if self.direction < 0 else tr("Auto running."))))
         self.tick()
 
     def pause(self):
@@ -368,12 +370,12 @@ class TrackingController(QObject):
         if not 1 <= target <= self.window.session.total_frames:
             self.running = self.held = False
             self.timer.stop()
-            self.status("Start of video. Finish to commit." if target < 1 else "End of video. Finish to commit.")
+            self.status(((tr("Start of video. Finish to commit.") if target < 1 else tr("End of video. Finish to commit."))))
             return
         if target not in self.buffer.deleted and (target in self.buffer.original or target in self.buffer.rows) and not (self.panel.overwrite.isChecked() or self.overwrite_run):
             self.pause()
             self.blocked_frame = target
-            self.status(f"Frame {target} already has this ID. Run Auto to confirm overwriting, or enable Overwrite.")
+            self.status(tr('Frame {v0} already has this ID. Run Auto to confirm overwriting, or enable Overwrite.', v0=(target)))
             return
         self.resume_current = False
         self.request("match", target, cursor=self.cursor if self.panel.guided.isChecked() else None)
@@ -506,13 +508,13 @@ class TrackingController(QObject):
         self.auto_paused = self.engine is not None
         self.window.schedule_recovery_snapshot("tracking-pending")
         self.window.schedule_tracking_overlay_refresh()
-        self.status(f"Marked frame {frame}. Space toggles tracking; right-click/Enter finishes.")
+        self.status(tr('Marked frame {v0}. Space toggles tracking; right-click/Enter finishes.', v0=(frame)))
         next_frame = frame + self.direction
         auto_next = self.panel.auto_next.isChecked() if advance is None else advance
         if retry_engine is not None:
             advance_frame=next_frame if auto_next and 1<=next_frame<=self.session.total_frames else None
             self.request('match',frame,engine=retry_engine,recovery=dict(box),advance_after=advance_frame)
-            self.status('Manual correction recorded; retrying near the clicked position...')
+            self.status(tr('Manual correction recorded; retrying near the clicked position...'))
         elif auto_next and 1 <= next_frame <= self.session.total_frames:
             self.request("decode", next_frame)
         self.submit_assist(frame, row, anchor=(x, y))
@@ -538,7 +540,7 @@ class TrackingController(QObject):
         if self.rapid_manual:
             self.rapid_manual = False
             self.rapid_timer.stop()
-            self.status('Continuous manual input paused; pending points retained.')
+            self.status(tr('Continuous manual input paused; pending points retained.'))
 
     def rapid_tick(self):
         if not self.rapid_manual:
@@ -610,7 +612,7 @@ class TrackingController(QObject):
             if self.prepare_yolo():
                 self.yolo.submit(refine)
         elif assist == "Edge":
-            self.window.set_background_progress('tracking-refine','Refining box edges...')
+            self.window.set_background_progress('tracking-refine',tr('Refining box edges...'))
             self.refiner.submit(refine)
 
     def valid(self, result):
@@ -623,7 +625,7 @@ class TrackingController(QObject):
             return
         self.window.set_background_progress('tracking-refine')
         if result.get("error"):
-            self.status(f"{result['assist']} assist: {result['error']}; fixed box retained.")
+            self.status(tr('{v0} assist: {v1}; fixed box retained.', v0=(result['assist']), v1=(result['error'])))
             return
         if not result.get("box"):
             return
@@ -709,7 +711,7 @@ class TrackingController(QObject):
             self.template_ready = True
             row = self.buffer.put(frame, self.output_box(result["box"]), "manual_box")
             self.submit_assist(frame, row)
-            self.status(f"Template F{frame} ready ({len(self.engine.templates)} total). Run Auto or hold in Guided mode.")
+            self.status(tr('Template F{v0} ready ({v1} total). Run Auto or hold in Guided mode.', v0=(frame), v1=(len(self.engine.templates))))
         elif action == "match":
             recovery=result.get('recovery')
             near=True
@@ -761,12 +763,12 @@ class TrackingController(QObject):
                 self.template_box=dict(candidate)
                 reason='Candidate is outside the manual box.' if not near else scores
                 confirm = ' Resume confirms this candidate.' if match is not None and near else ''
-                self.status(f"Paused at {frame}: {reason}.{confirm} Alt+click to correct; Add Template updates appearance.")
+                self.status(tr('Paused at {v0}: {v1}.{v2} Alt+click to correct; Add Template updates appearance.', v0=(frame), v1=(reason), v2=(confirm)))
             else:
                 detail = (' · manual position confirmed; mark the next frame to verify recovery.'
                     if recovery and self.manual_recovery_frame is not None else
                     " · rejected, no row" if not result["box"] else "")
-                self.status(f"Frame {frame}: {scores}" + detail)
+                self.status(tr('Frame {v0}: {v1}', v0=(frame), v1=(scores)) + detail)
         self.window.schedule_recovery_snapshot("tracking-pending")
         self.display(frame, result["image"])
         if action == "match":
@@ -777,7 +779,7 @@ class TrackingController(QObject):
                 self.rate_points.popleft()
             first_time, first_frame = self.rate_points[0]
             speed = abs(frame-first_frame)/max(.001, now-first_time)/max(1., self.session.fps)
-            self.panel.rate_label.setText(f"{speed:.2f}x" + (f" (limit {self.window.playback_speed():g}x)" if self.rate_limited else ""))
+            self.panel.rate_label.setText(tr('{v0:.2f}x', v0=(speed)) + tr(f" (limit {self.window.playback_speed():g}x)" if self.rate_limited else ""))
             set_help(self.panel.rate_label, help_message('tracking_controller.rate_label', v0=result.get('decode_wait_ms',0), v1=result.get('compute_ms',0)))
             if result.get('advance_after') is not None:
                 self.request('decode',result['advance_after'],resume_match=self.running)
@@ -824,7 +826,7 @@ class TrackingController(QObject):
     def quick_correct(self, x, y):
         """Manual takeover uses exactly the normal manual insertion path."""
         if self.curve_preview is not None:
-            self.status("Apply or discard the curve preview first.")
+            self.status(tr("Apply or discard the curve preview first."))
             return
         if self.buffer is None and not self.begin("Manual"):
             return
@@ -878,10 +880,10 @@ class TrackingController(QObject):
             self.template_box = dict(self.engine.box) if self.engine else None
             self.manual_active = state['manual']
             self.window.schedule_tracking_overlay_refresh()
-            self.status('Temporary corrections canceled; earlier pending points retained.')
+            self.status(tr('Temporary corrections canceled; earlier pending points retained.'))
         elif state['new']:
             self.manual_active = True
-            self.status('Manual marking active; Finish commits the pending session.')
+            self.status(tr('Manual marking active; Finish commits the pending session.'))
         else:
             self.manual_active = state['manual'] or state['running']
             self.overwrite_run = state['overwrite']
@@ -889,7 +891,7 @@ class TrackingController(QObject):
                 self.start_auto(from_keyboard=state.get('guided', False))
             else:
                 self.manual_active = True
-                self.status('Manual takeover ended; pending points retained.')
+                self.status(tr('Manual takeover ended; pending points retained.'))
 
     def undo_point(self, redo=False):
         if self.buffer is None:
@@ -901,7 +903,7 @@ class TrackingController(QObject):
             self.curve_preview.end_edit()
             changed = self.curve_preview.undo(redo=redo)
             self.window.canvas.update()
-            self.status(("Preview redo." if redo else "Preview undo.") if changed else "No more preview steps.")
+            self.status((((tr("Preview redo.") if redo else tr("Preview undo.")) if changed else tr("No more preview steps."))))
             return True
         if getattr(self, 'curve_applied', False) and not self.buffer.undo_steps and not self.buffer.redo_steps:
             return False
@@ -918,21 +920,21 @@ class TrackingController(QObject):
             buffer = self.buffer
             QTimer.singleShot(0, lambda: self.window.seek_frame(frame, browse=False) if self.buffer is buffer else None)
             self.window.schedule_tracking_overlay_refresh()
-        self.status("Local redo." if redo else "Local undo." if frame is not None else "No more pending steps to undo.")
+        self.status(((tr("Local redo.") if redo else (tr("Local undo.") if frame is not None else tr("No more pending steps to undo.")))))
         return True
 
     def delete_point(self):
         if self.buffer is None:
             return False
         if self.curve_preview is not None:
-            self.status("Apply or discard the curve preview before deleting a point.")
+            self.status(tr("Apply or discard the curve preview before deleting a point."))
             return True
         self.pause()
         self.buffer.delete(self.window.current_frame)
         self.refresh_camera_preview()
         self.window.schedule_recovery_snapshot("tracking-local-delete")
         self.window.schedule_tracking_overlay_refresh()
-        self.status("Deleted this frame's point. Undo restores it.")
+        self.status(tr("Deleted this frame's point. Undo restores it."))
         return True
 
     def delete_ranges(self,ranges):
@@ -943,7 +945,7 @@ class TrackingController(QObject):
         self.refresh_camera_preview()
         self.window.schedule_recovery_snapshot('tracking-delete-range')
         self.window.schedule_tracking_overlay_refresh()
-        self.status(f'Deleted {count} pending/existing positions. Ctrl+Z restores this range; Finish commits.')
+        self.status(tr('Deleted {v0} pending/existing positions. Ctrl+Z restores this range; Finish commits.', v0=(count)))
         return True
 
     def offset_changed(self):
@@ -962,7 +964,7 @@ class TrackingController(QObject):
         if not self.engine:
             return
         if self.engine.predictor.frame != self.window.current_frame:
-            self.status("Set a template on this frame before marking its target offset.")
+            self.status(tr("Set a template on this frame before marking its target offset."))
             return
         self.pause()
         dx, dy = x-self.engine.box["x"], y-self.engine.box["y"]
@@ -979,7 +981,7 @@ class TrackingController(QObject):
             self.buffer.put(self.window.current_frame, self.marked_box(), "manual_box")
             self.refresh_camera_preview()
             self.window.schedule_recovery_snapshot("tracking-offset")
-        self.status("Target offset updated for this template.")
+        self.status(tr("Target offset updated for this template."))
         self.window.canvas.update()
 
     def marked_box(self):
@@ -994,7 +996,7 @@ class TrackingController(QObject):
         if not self.finish():
             return False
         if not self.window.session.video_path:
-            self.status("Open a video first.")
+            self.status(tr("Open a video first."))
             return False
         self.camera_anchor = int(slot)
         self.camera_snapshot = self.window.camera_state_snapshot(include_session_df=False)
@@ -1002,13 +1004,13 @@ class TrackingController(QObject):
         if not self.begin("Camera anchor"):
             self.camera_anchor = None
             return False
-        self.panel.track_id.setText(f"Anchor {slot+1}")
+        self.panel.track_id.setText(('Anchor {v0}').format(v0=slot+1))
         self.panel.class_name.setCurrentText("camera anchor")
         self.panel.assist.setCurrentText("None")
         self.window.command_mode_tabs.setCurrentWidget(self.panel)
         self.panel.subtabs.setCurrentIndex(0)
         self.arm_keyframe()
-        self.status(f"Camera Anchor {slot+1}: select its background template. Finish applies Camera changes.")
+        self.status(tr('Camera Anchor {v0}: select its background template. Finish applies Camera changes.', v0=(slot+1)))
         return True
 
     def correct_camera(self):
@@ -1018,7 +1020,7 @@ class TrackingController(QObject):
         self.window.reset_tracking_canvas_tools()
         self.armed = False
         self.manual_active = True
-        self.status(f"Click to correct Camera Anchor {self.camera_anchor+1}; Resume continues.")
+        self.status(tr('Click to correct Camera Anchor {v0}; Resume continues.', v0=(self.camera_anchor+1)))
 
     def refresh_camera_preview(self):
         if self.camera_anchor is None or self.buffer is None:
@@ -1048,18 +1050,18 @@ class TrackingController(QObject):
         self.panel.assist.setCurrentText(assist)
         window.selected_track_ids, window.active_track_id = self.previous_selection
         window.refresh_display()
-        self.status("Camera tracking applied as one Undo." if commit and changed else "Camera preview discarded." if not commit else "Camera positions unchanged.")
+        self.status(((tr("Camera tracking applied as one Undo.") if commit and changed else (tr("Camera preview discarded.") if not commit else tr("Camera positions unchanged.")))))
         return True
 
     def start_curve(self):
         from tracking.trajectory_edit import CurvePreview
         panel = self.window.trajectory_panel
         if self.camera_anchor is not None:
-            self.status("Finish or cancel Camera tracking before editing an object trajectory.")
+            self.status(tr("Finish or cancel Camera tracking before editing an object trajectory."))
             return
         bounds = self.window.trajectory_range()
         if bounds is None:
-            self.status("Set A and B, or enable the frame window / All frames before Preview.")
+            self.status(tr("Set A and B, or enable the frame window / All frames before Preview."))
             return
         own_buffer = self.buffer is None
         if own_buffer and not self.begin("Curve"):
@@ -1087,7 +1089,7 @@ class TrackingController(QObject):
                 self.clear()
             self.status(str(exc))
             return
-        self.status("Preview preserves the original path. Drag a point or segment; Apply writes one Undo.")
+        self.status(tr("Preview preserves the original path. Drag a point or segment; Apply writes one Undo."))
         self.window.canvas.update()
 
     def curve_anchor(self, remove=False):
@@ -1118,23 +1120,23 @@ class TrackingController(QObject):
         if getattr(self,'curve_fit_revision',None)!=(id(preview),preview.revision):
             self.curve_fit_source=preview.edit_positions()
         if len(preview.edit_frames)<2:
-            self.status("The current window needs at least two trajectory positions.")
+            self.status(tr("The current window needs at least two trajectory positions."))
             return
         xy=self.curve_fit_source.copy()
         matrices=None
         if panel.stabilized.isChecked():
             if not self.window.camera_motion_enable_check.isChecked():
-                self.status("Enable Camera compensation before smoothing in stabilized coordinates.")
+                self.status(tr("Enable Camera compensation before smoothing in stabilized coordinates."))
                 return
             matrices=np.array([self.window.camera_motion_matrix_for_frame(f) for f in preview.edit_frames])
             try:
                 inverses=np.linalg.inv(matrices)
             except np.linalg.LinAlgError:
-                self.status("Camera transform is singular; correct anchors before smoothing.")
+                self.status(tr("Camera transform is singular; correct anchors before smoothing."))
                 return
             hom=np.einsum('nij,nj->ni',inverses,np.column_stack((xy,np.ones(len(xy)))))
             if np.any(np.abs(hom[:,2])<1e-9):
-                self.status("Camera transform cannot map this trajectory.")
+                self.status(tr("Camera transform cannot map this trajectory."))
                 return
             xy=hom[:,:2]/hom[:,2,None]
         settings=dict(frames=preview.edit_frames,xy=xy,method=panel.algorithm.currentText(),
@@ -1144,7 +1146,7 @@ class TrackingController(QObject):
             locked=[i for i,f in enumerate(preview.edit_frames) if f in preview.anchors and preview.anchors[f]['locked']])
         self.curve_worker.submit(dict(preview_id=id(preview),revision=preview.revision,settings=settings,matrices=matrices))
         self.curve_busy=True
-        self.status("Computing trajectory preview in the background...")
+        self.status(tr("Computing trajectory preview in the background..."))
 
     def transform_curve(self):
         import numpy as np
@@ -1152,7 +1154,7 @@ class TrackingController(QObject):
         preview=self.curve_preview
         if preview is None:return
         if len(preview.edit_frames)<2:
-            self.status("The current window needs at least two trajectory positions.")
+            self.status(tr("The current window needs at least two trajectory positions."))
             return
         panel=self.window.trajectory_panel
         if getattr(self,'transform_revision',None)!=(id(preview),preview.revision):
@@ -1167,7 +1169,7 @@ class TrackingController(QObject):
             rotation=panel.transform_rotation.value())
         self.curve_worker.submit(dict(kind='transform',preview_id=id(preview),revision=preview.revision,settings=settings,matrices=None))
         self.curve_busy=True
-        self.status('Computing transform preview; source centers only, box sizes retained.')
+        self.status(tr('Computing transform preview; source centers only, box sizes retained.'))
 
     def accept_curve(self,result):
         import numpy as np
@@ -1186,18 +1188,18 @@ class TrackingController(QObject):
         if result["matrices"] is not None:
             hom=np.einsum('nij,nj->ni',result["matrices"],np.column_stack((xy,np.ones(len(xy)))))
             if np.any(np.abs(hom[:,2])<1e-9):
-                self.status("Camera inverse mapping failed; preview unchanged.")
+                self.status(tr("Camera inverse mapping failed; preview unchanged."))
                 return
             xy=hom[:,:2]/hom[:,2,None]
         if not np.isfinite(xy).all():
-            self.status("Fit produced invalid coordinates; preview unchanged.")
+            self.status(tr("Fit produced invalid coordinates; preview unchanged."))
             return
         preview.set_positions(xy,result.get("control_tolerance",result["settings"].get("tolerance",1.)))
         if result.get('kind')=='transform':self.transform_revision=(id(preview),preview.revision)
         elif result.get('kind')=='redistribute':self.redistribute_revision=(id(preview),preview.revision)
         else:self.curve_fit_revision=(id(preview),preview.revision)
         delta=np.linalg.norm(xy-preview.original[preview.edit_indices],axis=1)
-        self.status(f"Preview: {len(preview.frames)} frames, {len(preview.anchors)} controls; max {delta.max():.2f} px, RMS {np.sqrt(np.mean(delta**2)):.2f} px. Apply to commit.")
+        self.status(tr('Preview: {v0} frames, {v1} controls; max {v2:.2f} px, RMS {v3:.2f} px. Apply to commit.', v0=(len(preview.frames)), v1=(len(preview.anchors)), v2=(delta.max()), v3=(np.sqrt(np.mean(delta**2)))))
         self.window.canvas.update()
 
     def redistribute_curve(self):
@@ -1211,7 +1213,7 @@ class TrackingController(QObject):
         if getattr(self, 'redistribute_revision', None) != (id(preview), preview.revision):
             self.redistribute_source = preview.edit_positions()
         if len(preview.edit_frames)<2:
-            self.status("The current window needs at least two trajectory positions.")
+            self.status(tr("The current window needs at least two trajectory positions."))
             return
         settings = dict(frames=preview.edit_frames, xy=self.redistribute_source.copy(),
             preset=panel.redistribute_preset.currentText(), influence=panel.influence.value()/100,
@@ -1221,7 +1223,7 @@ class TrackingController(QObject):
         self.curve_worker.submit(dict(kind='redistribute', preview_id=id(preview), revision=preview.revision,
             settings=settings, matrices=None))
         self.curve_busy = True
-        self.status('Redistributing picture positions along the current path...')
+        self.status(tr('Redistributing picture positions along the current path...'))
 
     def draw_curve(self, stroke):
         import numpy as np
@@ -1236,7 +1238,7 @@ class TrackingController(QObject):
         self.curve_worker.submit(dict(kind='draw', preview_id=id(preview), revision=preview.revision,
             settings=settings, matrices=None, control_tolerance=panel.draw_tolerance.value()))
         self.curve_busy = True
-        self.status('Fitting the drawn path; mouse speed does not change frame timing.')
+        self.status(tr('Fitting the drawn path; mouse speed does not change frame timing.'))
 
     def discard_curve(self):
         self.window._trajectory_smooth_timer.stop()
@@ -1247,7 +1249,7 @@ class TrackingController(QObject):
         self.window.tracking_input.set_preview_hover(None)
         if self.buffer is not None and self.buffer.mode == 'Curve' and not self.buffer.rows and not self.buffer.deleted:
             self.clear()
-        self.status("Curve preview discarded; positions unchanged.")
+        self.status(tr("Curve preview discarded; positions unchanged."))
         self.window.canvas.update()
 
     def apply_curve(self):
@@ -1257,7 +1259,7 @@ class TrackingController(QObject):
         if preview is None:
             return
         if self.curve_busy:
-            self.status("Wait for the preview, or Discard it.")
+            self.status(tr("Wait for the preview, or Discard it."))
             return
         positions=preview.changed_positions()
         if not positions:
@@ -1288,7 +1290,7 @@ class TrackingController(QObject):
             self.template_ready=engine is not None
             for widget in self.panel.identity: widget.setEnabled(False)
         self.window.tracking_input.set_preview_hover(None)
-        self.status(f"Applied {len(positions)} curve positions. One Undo restores the segment.")
+        self.status(tr('Applied {v0} curve positions. One Undo restores the segment.', v0=(len(positions))))
         self.window.canvas.update()
 
 
@@ -1300,11 +1302,11 @@ class TrackingController(QObject):
             self.pause()
             self.armed = False
             self.window.tracking_input.cancel_drag()
-            self.status("Navigation paused tracking; pending rows retained.")
+            self.status(tr("Navigation paused tracking; pending rows retained."))
 
     def finish(self):
         if self.curve_preview is not None:
-            self.status("Apply or discard the curve preview before finishing/saving.")
+            self.status(tr("Apply or discard the curve preview before finishing/saving."))
             return False
         if self.buffer is None:
             return True
@@ -1316,7 +1318,7 @@ class TrackingController(QObject):
             try:
                 self.session.add_command(command)
             except Exception as exc:
-                self.status(f"Commit failed; pending data retained: {exc}")
+                self.status(tr('Commit failed; pending data retained: {v0}', v0=(exc)))
                 return False
             if self.buffer.mode in ('Manual', 'Auto'):
                 self.completed_track_id = self.buffer.track_id
@@ -1358,7 +1360,7 @@ class TrackingController(QObject):
             widget.setEnabled(True)
         self.sync_idle_templates()
         self.window.schedule_tracking_overlay_refresh()
-        self.status("Session finished.")
+        self.status(tr("Session finished."))
 
     def cancel(self):
         if self.camera_anchor is not None and self.buffer is not None:
@@ -1370,7 +1372,7 @@ class TrackingController(QObject):
             self.window.selected_track_ids, self.window.active_track_id = self.previous_selection
             self.window.invalidate_manual_overlay_caches()
             self.window.refresh_display()
-        self.status("Pending session discarded.")
+        self.status(tr("Pending session discarded."))
 
     def shutdown(self):
         self.curve_worker.close()

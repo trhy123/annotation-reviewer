@@ -63,7 +63,7 @@ def tracked_files(folder, ref, *paths):
 
 def public_path(name):
     # Accept the previously published architecture document so the next sync can remove it.
-    return (name in PUBLIC_FILES or name == 'ARCHITECTURE.md' or name.startswith('docs/') or
+    return (name in PUBLIC_FILES or name in ('ARCHITECTURE.md','translations/ui_text.csv','translations/zh_CN.json') or name.startswith('docs/') or
             (name.startswith('packaging/') and PurePosixPath(name).suffix.lower() in ('.ico', '.png')))
 
 
@@ -80,7 +80,7 @@ def description(source_description):
 
 def documents(source, commit, ref, tag, source_description):
     files = {}
-    for name, blob in tracked_files(source, commit, 'docs', 'README.md', 'packaging'):
+    for name, blob in tracked_files(source, commit, 'docs', 'README.md', 'packaging','translations/ui_text.csv','translations/zh_CN.json'):
         if name.startswith('packaging/') and PurePosixPath(name).suffix.lower() not in ('.ico', '.png'):
             continue
         content = git(source, 'cat-file', 'blob', blob).stdout
@@ -88,12 +88,13 @@ def documents(source, commit, ref, tag, source_description):
             raise ValueError(f'Document is too large for Git; attach it to a Release: {name}')
         files[name] = content
     source_readme = files.pop('README.md', None)
-    if source_readme is None or 'docs/00_操作手册.md' not in files:
+    manual_path=next((name for name in ('docs/zh/00_操作手册.md','docs/00_操作手册.md') if name in files),None)
+    if source_readme is None or manual_path is None:
         raise ValueError('The selected source revision needs a README and manual.')
     readme = f'''{description(source_description)}。
 
 - [下载程序](https://github.com/{PUBLIC_REPOSITORY}/releases)
-- [查看用户操作手册](docs/00_操作手册.md)
+- [查看用户操作手册]({manual_path})
 
 请在 Releases 中选择版本和平台下载。离线用户文档 PDF 也在 Release 的附件中。
 使用同一版本的 `SHA256SUMS.txt` 校验平台压缩包；分卷包请同时下载该版本的重组说明。
@@ -267,12 +268,13 @@ def sync(source, public, tag='', docs_ref='main'):
         if tag:
             if not public_release:
                 notes = temp / 'release-notes.md'
+                manual_path=next(name for name in files if name.endswith('/00_操作手册.md'))
                 notes.write_text(f'''Annotation Reviewer {tag} trial release.
 
 Choose the platform archive for your operating system and verify it with SHA256SUMS.txt.
 For split archives (if present), download all parts and follow REASSEMBLE_SPLIT_ARCHIVES.txt.
 
-The version-specific [user manual](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/docs/00_操作手册.md) is stored in the matching documentation tag.
+The version-specific [user manual](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/{manual_path}) is stored in the matching documentation tag.
 ''', encoding='utf-8')
                 args = ['release', 'create', tag, '--repo', PUBLIC_REPOSITORY, '--verify-tag', '--draft',
                         '--title', source_release['name'] or f'Annotation Reviewer {tag}',

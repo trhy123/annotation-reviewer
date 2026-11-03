@@ -14,6 +14,70 @@ from ui.review_queue import ReviewQueue, DEFAULT_QUEUE_WIDTH
 from core.annotation_store import ResultStore
 
 
+class DetectionLaunchTests(unittest.TestCase):
+    def test_main_command_validates_all_inputs_before_starting_worker(self):
+        import json
+        from app import detection_launch as cli
+        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'ANNOTATION_REVIEWER_LAUNCH_CWD':folder}):
+            root=Path(folder);(root/'one.mp4').touch();(root/'model.pt').touch()
+            with patch.object(cli,'SETTINGS_INI_PATH',root/'settings.ini'),patch.object(cli.subprocess,'Popen') as started:
+                code=cli.main(['--video','one.mp4','--video','missing.mp4','--model','model.pt','--report','report.json'])
+                self.assertEqual(code,1);started.assert_not_called()
+                report=json.loads((root/'report.json').read_text(encoding='utf-8'))
+                self.assertFalse(report['ok']);self.assertEqual(report['jobs'],[])
+                self.assertIn('missing.mp4',report['error'])
+                self.assertEqual(cli.main(['--video','one.mp4','--model','missing.pt']),1)
+                started.assert_not_called()
+
+    def test_batch_reuses_worker_settings_and_relative_list_with_deduplication(self):
+        import json
+        from unittest.mock import MagicMock
+        from app import detection_launch as cli
+        from PySide6.QtCore import QSettings
+        from app.settings import write_postprocess_settings
+        from detection.detection_config import load_config,default_preset
+        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'ANNOTATION_REVIEWER_LAUNCH_CWD':folder}):
+            root=Path(folder);(root/'lists').mkdir()
+            for name in ('one.mp4','two.mp4','model.pt'):(root/name).touch()
+            (root/'lists/videos.txt').write_text('../two.mp4\n../one.mp4\n',encoding='utf-8-sig')
+            settings=QSettings(str(root/'settings.ini'),QSettings.IniFormat)
+            settings.setValue('detection/model_path',str(root/'model.pt'))
+            settings.setValue('detection/device','cpu');settings.setValue('detection/yolo_batch_size',3)
+            settings.setValue('detection/decode_backend','opencv')
+            config=load_config(default_preset());write_postprocess_settings(settings,config);settings.sync()
+            worker=MagicMock();worker.__enter__.return_value=worker;worker.stdout=['started\n'];worker.wait.return_value=0
+            with patch.object(cli,'SETTINGS_INI_PATH',root/'settings.ini'), \
+                    patch.object(cli,'worker_command',return_value=('Worker',[])), \
+                    patch.object(cli,'load_class_catalog',return_value=({4:'ant',7:'fly'},())), \
+                    patch.object(cli.subprocess,'Popen',return_value=worker) as started:
+                code=cli.main(['--video','one.mp4','--input-list','lists/videos.txt','--output-dir','results','--report','report.json'])
+            self.assertEqual(code,0);self.assertEqual(started.call_count,2)
+            for call in started.call_args_list:
+                command=call.args[0]
+                self.assertEqual(command[command.index('--device')+1],'cpu')
+                self.assertEqual(command[command.index('--yolo-batch-size')+1],'3')
+                self.assertEqual(json.loads(command[command.index('--class-names')+1]),{'4':'ant','7':'fly'})
+                saved=Path(command[command.index('--postprocess-config')+1])
+                self.assertEqual(json.loads(saved.read_text(encoding='utf-8')),config)
+            report=json.loads((root/'report.json').read_text(encoding='utf-8'))
+            self.assertTrue(report['ok']);self.assertEqual(len(report['jobs']),2)
+            self.assertTrue(all(Path(job['output']).is_relative_to((root/'results').resolve()) for job in report['jobs']))
+
+    def test_detect_dispatch_has_no_gui_or_inference_import(self):
+        import subprocess,sys
+        code="""import sys
+from app.launch import main
+sys.argv=['Reviewer','detect','--help']
+try:main()
+except SystemExit as result:assert result.code==0
+assert 'ui.window' not in sys.modules
+assert 'torch' not in sys.modules
+assert 'ultralytics' not in sys.modules
+"""
+        result=subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,timeout=30)
+        self.assertEqual(result.returncode,0,result.stderr);self.assertIn('--input-list',result.stdout)
+
+
 class ReviewLaunchTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
@@ -156,7 +220,7 @@ class ReviewLaunchTests(unittest.TestCase):
                         self.assertEqual(window.current_frame,10)
                         dock.seek_end();self.assertEqual(window.current_frame,15)
                         dock.mark('normal');self.assertEqual(read_queue(queue)[0]['status'],'normal')
-                        self.assertEqual(dock.table.item(0,4).text(),'正常')
+                        self.assertEqual(dock.table.item(0,4).text(),'Normal')
                         self.assertEqual(dock.table.currentRow(),1)
                         window.session.dirty=True;dock.mark('corrected')
                         self.assertEqual(read_queue(queue)[0]['status'],'normal')

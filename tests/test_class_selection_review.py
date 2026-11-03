@@ -117,6 +117,52 @@ class ClassSelectionReviewTests(unittest.TestCase):
     setUpClass = fixtures.EditInteractionFollowupTests.__dict__['setUpClass']
     setUp = fixtures.EditInteractionFollowupTests.setUp
 
+    def test_class_editor_applies_mapping_and_rebuilds_shared_controls(self):
+        from PySide6.QtWidgets import QTableWidgetItem, QMessageBox
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'settings.ini';path.write_text(CUSTOM,encoding='utf-8')
+            with settings_fixtures.SettingsRoundtripTests.window(self,path) as w:
+                editor=w.class_catalog_editor
+                self.assertEqual(editor.table.rowCount(),2)
+                self.assertEqual(editor.table.item(1,1).text(),'wasp')
+                editor.edit.click();editor.add.click()
+                column=editor.table.columnCount()-1
+                editor.table.setItem(0,column,QTableWidgetItem('11'))
+                editor.table.setItem(1,column,QTableWidgetItem('gnat'))
+                editor.edit.click()
+                self.assertEqual(load_class_catalog(path)[0],{2:'ant',5:'wasp',8:'fly',11:'gnat'})
+                self.assertEqual(w.id_class_groups[1][1],('wasp','fly'))
+                self.assertIn('gnat',w.ids_tables)
+                for combo in (w.class_combo,w.tracking_controller.panel.class_name):
+                    self.assertEqual([combo.itemText(i) for i in range(combo.count())],['ant','wasp','fly','gnat'])
+                editor.edit.click();editor.table.item(0,1).setText('2')
+                with patch('ui.class_catalog.QMessageBox.warning') as invalid:editor.edit.click()
+                invalid.assert_called_once();self.assertTrue(editor.edit.isChecked())
+                self.assertEqual(load_class_catalog(path)[0],{2:'ant',5:'wasp',8:'fly',11:'gnat'})
+
+    def test_csv_and_sqlite_classes_are_checked_once_after_reading(self):
+        from core.annotation_store import ResultStore
+        from PySide6.QtWidgets import QMessageBox
+        for suffix,answer in (('.csv',QMessageBox.Yes),('.sqlite',QMessageBox.No)):
+            with self.subTest(suffix=suffix),tempfile.TemporaryDirectory() as folder:
+                path=Path(folder)/'settings.ini';path.write_text(CUSTOM,encoding='utf-8')
+                source=Path(folder)/('data'+suffix)
+                rows=pd.DataFrame([dict(frame=1,track_id=1,x=10,y=12,w=5,h=6,detected=1,confidence=.9,**{'class':'gnat'})])
+                if suffix=='.csv':rows.to_csv(source,index=False)
+                else:
+                    with ResultStore(source) as store:store.save(rows)
+                with settings_fixtures.SettingsRoundtripTests.window(self,path) as w:
+                    with patch('ui.operations.file.QMessageBox.question',return_value=answer) as asked, \
+                            patch('ui.operations.file.QMessageBox.critical') as failed:
+                        w.load_csv(source,metadata_override={},auto_open_video=False)
+                    failed.assert_not_called();asked.assert_called_once()
+                    self.assertEqual(list(w.session.working_df['class']),['gnat'])
+                    self.assertEqual('gnat' in w.class_names,answer==QMessageBox.Yes)
+                    if answer==QMessageBox.Yes:
+                        with patch('ui.operations.file.QMessageBox.question') as asked:
+                            w.load_csv(source,metadata_override={},auto_open_video=False)
+                        asked.assert_not_called()
+
     def ids(self,count=30):
         w = self.w
         w.session.base_df = pd.DataFrame([dict(frame=5,track_id=i,x=i,y=30,w=5,h=5,

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from app.constants import PERFORMANCE_DEFAULTS
 from ui.file_picker import get_open_file_name
 from ui.help_text import help_message, set_help
@@ -59,9 +60,9 @@ class OperationsDetectionMixin:
         self.detect_tabs = QTabWidget()
         outer.addWidget(self.detect_tabs)
         controls, inference = QWidget(), QWidget()
-        self.detect_tabs.addTab(controls, "Control")
-        self.detect_tabs.addTab(inference, "Inference")
-        self.detect_monitor_btn = QPushButton("Monitor")
+        self.detect_tabs.addTab(controls, tr("Control"))
+        self.detect_tabs.addTab(inference, tr("Inference"))
+        self.detect_monitor_btn = QPushButton(tr("Monitor"))
         self.detect_monitor_btn.setCheckable(True)
         set_help(self.detect_monitor_btn, help_message('monitor.open'))
         self.detect_monitor_btn.toggled.connect(self.toggle_performance_monitor)
@@ -73,7 +74,7 @@ class OperationsDetectionMixin:
         dl.setHorizontalSpacing(5)
         dl.setVerticalSpacing(3)
         self.detect_model_edit = QLineEdit(str(resolve_config_path(self.settings.value("detection/model_path", DEFAULT_MODEL_CONFIG), DEFAULT_MODEL_PATH)))
-        self.detect_model_browse_btn = QPushButton("Browse")
+        self.detect_model_browse_btn = QPushButton(tr("Browse"))
         self.detect_model_browse_btn.clicked.connect(self.choose_detection_model_file)
         self.detect_output_edit = QLineEdit(str(self.detection_output_dir))
         self.detect_device_combo = ResolvedComboBox()
@@ -91,9 +92,9 @@ class OperationsDetectionMixin:
         pipeline = str(self.settings.value("detection/pipeline", "track_batch"))
         if pipeline in {"track_batch", "predict_integrator", "process_integrator"}:
             self.detect_pipeline_combo.setCurrentText(pipeline)
-        self.detect_half_check = QCheckBox("half")
+        self.detect_half_check = QCheckBox(tr("half"))
         self.detect_half_check.setChecked(str(self.settings.value("detection/half", "0")).lower() not in {"0", "false", "no"})
-        self.detect_show_frame_check = QCheckBox("Follow progress")
+        self.detect_show_frame_check = QCheckBox(tr("Follow progress"))
         self.detect_show_frame_check.setChecked(str(self.settings.value("detection/show_frame", "0")).lower() not in {"0", "false", "no"})
         self.detect_batch_size_spin = SimpleIntEdit()
         self.detect_batch_size_spin.setRange(1, 65536)
@@ -109,10 +110,10 @@ class OperationsDetectionMixin:
         self.detect_predict_workers_spin.setRange(1, 64)
         self.detect_predict_workers_spin.setValue(max(1, safe_int(self.settings.value("detection/predict_workers", PERFORMANCE_DEFAULTS["detection/predict_workers"]), PERFORMANCE_DEFAULTS["detection/predict_workers"]) or PERFORMANCE_DEFAULTS["detection/predict_workers"]))
         set_help(self.detect_predict_workers_spin, help_message('operations.detection.detect_predict_workers_spin'))
-        self.detect_batch_btn = QPushButton("Batch")
-        self.detect_start_btn = QPushButton("Start")
-        self.detect_pause_btn = QPushButton("Pause")
-        self.detect_stop_btn = QPushButton("Stop")
+        self.detect_batch_btn = QPushButton(tr("Batch"))
+        self.detect_start_btn = QPushButton(tr("Start"))
+        self.detect_pause_btn = QPushButton(tr("Pause"))
+        self.detect_stop_btn = QPushButton(tr("Stop"))
         self.detect_pause_btn.setEnabled(False)
         self.detect_stop_btn.setEnabled(False)
         self.detect_batch_btn.clicked.connect(self.open_batch_detection_dialog)
@@ -122,13 +123,13 @@ class OperationsDetectionMixin:
         self.detect_pipeline_combo.currentTextChanged.connect(self.sync_detection_pipeline_controls)
         self.detect_progress = QProgressBar()
         self.detect_progress.setRange(0, 100)
-        self.detect_status_label = QLabel("No detection running")
-        il.addWidget(QLabel("Model:"), 0, 0)
+        self.detect_status_label = QLabel(tr("No detection running"))
+        il.addWidget(QLabel(tr("Model:")), 0, 0)
         il.addWidget(self.detect_model_edit, 0, 1, 1, 4)
         il.addWidget(self.detect_model_browse_btn, 0, 5)
-        self.detect_model_info_label = QLabel("Model family: — · Training imgsz: —")
+        self.detect_model_info_label = QLabel(tr("Model family: — · Training imgsz: —"))
         set_help(self.detect_model_info_label, help_message('operations.detection.detect_model_info_label'))
-        self.detect_training_btn = QPushButton("Training info")
+        self.detect_training_btn = QPushButton(tr("Training info"))
         self.detect_training_btn.setEnabled(False)
         il.addWidget(self.detect_model_info_label, 1, 0, 1, 3)
         il.addWidget(self.detect_training_btn, 1, 4, 1, 2)
@@ -163,59 +164,59 @@ class OperationsDetectionMixin:
         self.detect_yolo_nms.addItem("False", "false")
         self.detect_yolo_nms.setCurrentIndex(max(0, self.detect_yolo_nms.findData(str(self.settings.value('detection/yolo_nms', 'auto')))))
         set_help(self.detect_yolo_nms, help_message('operations.detection.detect_yolo_nms'))
-        self.detect_yolo_augment = QCheckBox("Augment")
+        self.detect_yolo_augment = QCheckBox(tr("Augment"))
         self.detect_yolo_augment.setChecked(str(self.settings.value('detection/yolo_augment', 'false')).lower() in ('true', '1'))
         set_help(self.detect_yolo_augment, help_message('operations.detection.detect_yolo_augment'))
-        self.detect_yolo_agnostic_nms = QCheckBox("Agnostic NMS")
+        self.detect_yolo_agnostic_nms = QCheckBox(tr("Agnostic NMS"))
         self.detect_yolo_agnostic_nms.setChecked(str(self.settings.value('detection/yolo_agnostic_nms', 'false')).lower() in ('true', '1'))
         set_help(self.detect_yolo_agnostic_nms, help_message('operations.detection.detect_yolo_agnostic_nms'))
-        il.addWidget(input_label("Image size:", self.detect_yolo_imgsz), 2, 0, alignment=Qt.AlignRight)
+        il.addWidget(input_label(tr("Image size:"), self.detect_yolo_imgsz), 2, 0, alignment=Qt.AlignRight)
         il.addWidget(self.detect_yolo_imgsz, 2, 1)
-        il.addWidget(input_label("Max det:", self.detect_yolo_max_det), 2, 2, alignment=Qt.AlignRight)
+        il.addWidget(input_label(tr("Max det:"), self.detect_yolo_max_det), 2, 2, alignment=Qt.AlignRight)
         il.addWidget(self.detect_yolo_max_det, 2, 3)
-        il.addWidget(input_label("Conf floor:", self.detect_yolo_conf), 3, 0, alignment=Qt.AlignRight)
+        il.addWidget(input_label(tr("Conf floor:"), self.detect_yolo_conf), 3, 0, alignment=Qt.AlignRight)
         il.addWidget(self.detect_yolo_conf, 3, 1)
-        il.addWidget(input_label("Conf main:", self.detect_main_conf), 3, 2, alignment=Qt.AlignRight)
+        il.addWidget(input_label(tr("Conf main:"), self.detect_main_conf), 3, 2, alignment=Qt.AlignRight)
         il.addWidget(self.detect_main_conf, 3, 3)
-        il.addWidget(input_label("IoU:", self.detect_yolo_iou), 3, 4, alignment=Qt.AlignRight)
+        il.addWidget(input_label(tr("IoU:"), self.detect_yolo_iou), 3, 4, alignment=Qt.AlignRight)
         il.addWidget(self.detect_yolo_iou, 3, 5)
-        il.addWidget(input_label("NMS:", self.detect_yolo_nms), 4, 0, alignment=Qt.AlignRight)
+        il.addWidget(input_label(tr("NMS:"), self.detect_yolo_nms), 4, 0, alignment=Qt.AlignRight)
         il.addWidget(self.detect_yolo_nms, 4, 1)
         il.addWidget(self.detect_yolo_agnostic_nms, 4, 2, 1, 2, alignment=Qt.AlignCenter)
         il.addWidget(self.detect_yolo_augment, 4, 4, 1, 2, alignment=Qt.AlignCenter)
         il.setRowStretch(5, 1)
-        dl.addWidget(QLabel("CSV export:"), 1, 0)
+        dl.addWidget(QLabel(tr("CSV export:")), 1, 0)
         dl.addWidget(self.detect_output_edit, 1, 1, 1, 5)
-        browse_out = QPushButton("...")
+        browse_out = QPushButton(tr("..."))
         browse_out.clicked.connect(self.choose_detection_output_dir)
         dl.addWidget(browse_out, 1, 6)
-        dl.addWidget(QLabel("Device:"), 2, 0)
+        dl.addWidget(QLabel(tr("Device:")), 2, 0)
         dl.addWidget(self.detect_device_combo, 2, 1)
         dl.addWidget(self.detect_half_check, 2, 2, alignment=Qt.AlignRight)
-        dl.addWidget(QLabel("Batch:"), 2, 3, alignment=Qt.AlignRight)
+        dl.addWidget(QLabel(tr("Batch:")), 2, 3, alignment=Qt.AlignRight)
         dl.addWidget(self.detect_batch_size_spin, 2, 4)
         dl.addWidget(self.detect_show_frame_check, 2, 5, 1, 2, alignment=Qt.AlignCenter)
-        dl.addWidget(QLabel("Pipeline:"), 3, 0)
+        dl.addWidget(QLabel(tr("Pipeline:")), 3, 0)
         dl.addWidget(self.detect_pipeline_combo, 3, 1, 1, 2)
-        dl.addWidget(QLabel("Batch wait s:"), 3, 3, alignment=Qt.AlignRight)
+        dl.addWidget(QLabel(tr("Batch wait s:")), 3, 3, alignment=Qt.AlignRight)
         dl.addWidget(self.detect_batch_wait_spin, 3, 4)
-        dl.addWidget(QLabel("Workers:"), 3, 5, alignment=Qt.AlignRight)
+        dl.addWidget(QLabel(tr("Workers:")), 3, 5, alignment=Qt.AlignRight)
         dl.addWidget(self.detect_predict_workers_spin, 3, 6)
         dl.setRowStretch(4, 1)
         self.detection_ui = DetectionUIController(self, DetectionSettingsDialog)
         controller = self.detection_ui
         self.detect_mode_combo = mode_combo(self, str(self.settings.value("detection/mode", "raw-postprocess")))
-        self.detect_settings_btn = QPushButton("Settings")
+        self.detect_settings_btn = QPushButton(tr("Settings"))
         set_help(self.detect_settings_btn, help_message('operations.detection.detect_settings_btn'))
         self.detect_settings_btn.clicked.connect(controller.open_settings)
-        controller.cache_btn = QPushButton("Choose raw")
+        controller.cache_btn = QPushButton(tr("Choose raw"))
         controller.cache_btn.setCheckable(True)
         controller.cache_btn.clicked.connect(controller.choose_cache)
-        controller.load_btn = QPushButton("Load")
+        controller.load_btn = QPushButton(tr("Load"))
         controller.load_btn.setEnabled(False)
         set_help(controller.load_btn, help_message('operations.detection.controller_load_btn'))
         controller.load_btn.clicked.connect(controller.load_result)
-        dl.addWidget(QLabel("Detection:"), 4, 0)
+        dl.addWidget(QLabel(tr("Detection:")), 4, 0)
         dl.addWidget(self.detect_mode_combo, 4, 1, 1, 2)
         dl.addWidget(self.detect_settings_btn, 4, 3)
         dl.addWidget(controller.cache_btn, 4, 4, 1, 2)
@@ -267,7 +268,7 @@ class OperationsDetectionMixin:
         start_dir = str(current if current.is_file() else current.parent if current.parent.exists() else resolve_config_path(self.settings.value("paths/last_model_dir", "models"), DEFAULT_MODEL_PATH.parent))
         path, _ = get_open_file_name(
             self,
-            "Choose detection model",
+            tr("Choose detection model"),
             start_dir,
             "Model files (*.pt *.pth *.onnx *.engine);;All files (*.*)",
         )
@@ -278,7 +279,7 @@ class OperationsDetectionMixin:
             self.settings.sync()
 
     def choose_detection_output_dir(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Choose detection output folder", self.detect_output_edit.text())
+        path = QFileDialog.getExistingDirectory(self, tr("Choose detection output folder"), self.detect_output_edit.text())
         if path:
             self.detect_output_edit.setText(path)
             self.detection_output_dir = Path(path)
@@ -286,35 +287,8 @@ class OperationsDetectionMixin:
             self.remember_dir("paths/last_save_dir", path)
 
     def detection_worker_command(self) -> tuple[str, list[str]]:
-        """Return the external compiled worker command (or source worker in development)."""
-        configured = str(self.settings.value("detection/worker_path", "") or "").strip()
-        configured_python = str(self.settings.value("detection/python_executable", "") or "").strip()
-        candidates: list[Path] = []
-        if configured:
-            candidates.append(resolve_config_path(configured, PROJECT_DIR / "DetectionWorker"))
-        if not is_packaged():
-            candidates.append(PROJECT_DIR / "detection" / "detection_worker.py")
-        executable_name = "DetectionWorker.exe" if sys.platform == "win32" else "DetectionWorker"
-        candidates += [
-            bundled_candidate("DetectionWorker/" + executable_name),
-            bundled_binary_root() / "DetectionWorker" / executable_name,
-            PROJECT_DIR / "DetectionWorker" / executable_name,
-            PROJECT_DIR / executable_name,
-        ]
-
-        for worker_path in candidates:
-            if not worker_path.exists():
-                continue
-            if worker_path.suffix.lower() == ".py":
-                python_program = configured_python or sys.executable or shutil.which("python") or shutil.which("python3") or ""
-                if python_program:
-                    return str(python_program), [str(worker_path)]
-                continue
-            return str(worker_path), []
-        raise RuntimeError(
-            "External DetectionWorker was not found. Set detection/worker_path in settings.ini "
-            "or place the compiled worker in the DetectionWorker subfolder."
-        )
+        from app.detection_launch import worker_command
+        return worker_command(self.settings, PROJECT_DIR, packaged=is_packaged())
 
     def probe_detection_worker_device(self, requested: str, timeout_s: float = 30.0) -> tuple[bool, str, str]:
         try:
@@ -349,12 +323,12 @@ class OperationsDetectionMixin:
             return resolved or requested
         if requested == "auto":
             # A correctly built worker resolves auto to CPU when no accelerator is available.
-            QMessageBox.critical(self, "Detection worker unavailable", detail)
+            QMessageBox.critical(self, tr("Detection worker unavailable"), tr(detail))
             return None
         answer = QMessageBox.question(
             self,
-            "Requested detection device unavailable",
-            f"DetectionWorker cannot use {requested}:\n{detail}\n\nFall back to CPU for this run?",
+            tr("Requested detection device unavailable"),
+            tr('DetectionWorker cannot use {v0}:\n{v1}\n\nFall back to CPU for this run?', v0=(requested), v1=(detail)),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -362,7 +336,7 @@ class OperationsDetectionMixin:
             return None
         ok, resolved, cpu_detail = self.probe_detection_worker_device("cpu")
         if not ok:
-            QMessageBox.critical(self, "CPU worker unavailable", cpu_detail)
+            QMessageBox.critical(self, tr("CPU worker unavailable"), tr(cpu_detail))
             return None
         if hasattr(self, "detect_device_combo"):
             self.detect_device_combo.setCurrentText("cpu")
@@ -374,14 +348,14 @@ class OperationsDetectionMixin:
             self.detection_ui.start_replay()
             return
         if self.session.video_path is None:
-            QMessageBox.information(self, "No video", "Open a video before starting detection.")
+            QMessageBox.information(self, tr("No video"), tr("Open a video before starting detection."))
             return
         output_dir = Path(self.detect_output_edit.text().strip() or str(DETECTION_RESULTS_DIR))
         self.start_detection_process(Path(self.session.video_path), output_dir)
 
     def start_detection_process(self, video_path: Path, output_dir: Path, *, batch_dialog: BatchDetectionDialog | None = None) -> QProcess | None:
         if batch_dialog is None and self.detection_process is not None and (self.detection_process.property("launch_pending") or self.detection_process.state() != QProcess.ProcessState.NotRunning):
-            QMessageBox.information(self, "Detection running", "Stop the current detection process first.")
+            QMessageBox.information(self, tr("Detection running"), tr("Stop the current detection process first."))
             return self.detection_process
         prepared = self.detection_ui.prepare_launch(video_path, output_dir, batch_dialog)
         if prepared is None:
@@ -424,7 +398,7 @@ class OperationsDetectionMixin:
         except Exception as exc:
             proc.setProperty("launch_pending", False)
             proc.deleteLater()
-            QMessageBox.critical(self, "Detection worker unavailable", str(exc))
+            QMessageBox.critical(self, tr("Detection worker unavailable"), tr(str(exc)))
             return None
         proc.setProgram(worker_program)
         proc.setProperty("worker_backend", "source" if worker_prefix_args else "compiled")
@@ -505,7 +479,7 @@ class OperationsDetectionMixin:
             self.detect_start_btn.setEnabled(False)
             self.detect_pause_btn.setEnabled(True)
             self.detect_stop_btn.setEnabled(True)
-            self.detect_status_label.setText(f"Starting detection ({proc.property('worker_backend')}): {video_path.name}")
+            self.detect_status_label.setText(tr('Starting detection ({v0}): {v1}', v0=(proc.property('worker_backend')), v1=(video_path.name)))
             self.detect_progress.setValue(0)
         def launch_after_roi_release():
             proc.setProperty("launch_pending", False)
@@ -550,10 +524,10 @@ class OperationsDetectionMixin:
         event = str(payload.get("event", ""))
         if event == "started":
             if hasattr(self, "detect_status_label"):
-                self.detect_status_label.setText(f"Detection started on {payload.get('device')} ({Path(str(payload.get('video', ''))).name})")
+                self.detect_status_label.setText(tr('Detection started on {v0} ({v1})', v0=(payload.get('device')), v1=(Path(str(payload.get('video', ''))).name)))
         elif event == "fallback":
             if hasattr(self, "detect_status_label"):
-                self.detect_status_label.setText(f"GPU failed, fallback to CPU: {payload.get('error', '')}")
+                self.detect_status_label.setText(tr('GPU failed, fallback to CPU: {v0}', v0=(payload.get('error', ''))))
         elif event == "progress":
             frame = safe_int(payload.get("frame"), 0) or 0
             total = safe_int(payload.get("total"), 1) or 1
@@ -565,7 +539,7 @@ class OperationsDetectionMixin:
             if hasattr(self, "detect_progress"):
                 self.detect_progress.setValue(max(0, min(100, int(frame * 100 / max(1, total)))))
                 rate_text = f" ({float(payload['rate']):.2f}x)" if payload.get("rate") is not None else ""
-                self.detection_ui.set_status(f"Detection {payload.get('device')} ({proc.property('worker_backend') if proc else 'worker'}): frame {frame}/{total}{rate_text}")
+                self.detection_ui.set_status(tr('Detection {v0} ({v1}): frame {v2}/{v3}{v4}', v0=(payload.get('device')), v1=(proc.property('worker_backend') if proc else 'worker'), v2=(frame), v3=(total), v4=(rate_text)))
             show_detection_frame = hasattr(self, "detect_show_frame_check") and self.detect_show_frame_check.isChecked()
             same_video = (self.session.video_path is not None and
                           (proc is None or not proc.property("video_path") or
@@ -580,7 +554,7 @@ class OperationsDetectionMixin:
             if csv_text:
                 self.latest_detection_partial_csv = Path(csv_text)
             if hasattr(self, "detect_status_label"):
-                self.detect_status_label.setText(f"Detection partial {reason}: frame {payload.get('frame', '')}, rows {payload.get('rows', '')}")
+                self.detect_status_label.setText(tr('Detection partial {v0}: frame {v1}, rows {v2}', v0=(reason), v1=(payload.get('frame', '')), v2=(payload.get('rows', ''))))
             current_csv = Path(self.session.csv_path) if self.session.csv_path is not None else None
             if not batch and reason in {"paused", "stopped"} and self.latest_detection_partial_csv and self.latest_detection_partial_csv.exists() and current_csv != self.latest_detection_partial_csv:
                 self.load_detection_result_csv(self.latest_detection_partial_csv)
@@ -592,13 +566,13 @@ class OperationsDetectionMixin:
                 if not batch and self.latest_detection_partial_csv.exists() and current_csv != self.latest_detection_partial_csv:
                     self.load_detection_result_csv(self.latest_detection_partial_csv)
             if hasattr(self, "detect_status_label"):
-                self.detect_status_label.setText(f"Detection paused at frame {payload.get('frame', '')}")
+                self.detect_status_label.setText(tr('Detection paused at frame {v0}', v0=(payload.get('frame', ''))))
         elif event == "done":
             rows_done = safe_int(payload.get("rows"), 0) or 0
             if rows_done <= 0:
                 if hasattr(self, "detect_status_label"):
                     self.detect_status_label.setText(
-                        "Detection finished with 0 rows. Check Decoder HW/Codec; use codec=auto for H264/HEVC mixed videos."
+                        tr("Detection finished with 0 rows. Check Decoder HW/Codec; use codec=auto for H264/HEVC mixed videos.")
                     )
                     self.detect_progress.setValue(0)
                 return
@@ -606,13 +580,13 @@ class OperationsDetectionMixin:
                 started = safe_float(proc.property("started_at") if proc is not None else None, math.nan)
                 elapsed = time.perf_counter() - started if math.isfinite(started) else math.nan
                 elapsed_text = f"{elapsed / 60.0:.1f} min" if math.isfinite(elapsed) and elapsed >= 90 else (f"{elapsed:.1f} s" if math.isfinite(elapsed) else "?")
-                self.detect_status_label.setText(f"Detection finished in {elapsed_text}: {payload.get('csv', '')} ({rows_done} rows)")
+                self.detect_status_label.setText(tr('Detection finished in {v0}: {v1} ({v2} rows)', v0=(elapsed_text), v1=(payload.get('csv', '')), v2=(rows_done)))
                 self.detect_progress.setValue(100)
             if not batch and payload.get("csv"):
                 self.load_detection_result_csv(Path(str(payload.get("csv"))))
         elif event in {"error", "stopped"}:
             if hasattr(self, "detect_status_label"):
-                self.detect_status_label.setText(f"{event}: {payload.get('error', '')}")
+                self.detect_status_label.setText(tr('{v0}: {v1}', v0=(event), v1=(payload.get('error', ''))))
             csv_text = str(payload.get("csv", "")).strip()
             if csv_text:
                 self.latest_detection_partial_csv = Path(csv_text)
@@ -628,7 +602,7 @@ class OperationsDetectionMixin:
             self.detect_start_btn.setEnabled(True)
             self.detect_pause_btn.setEnabled(False)
             self.detect_stop_btn.setEnabled(False)
-            self.detect_pause_btn.setText("Pause")
+            self.detect_pause_btn.setText(tr("Pause"))
         try:
             for key in ('control_file', 'config_file'):
                 value = proc.property(key)
@@ -643,9 +617,9 @@ class OperationsDetectionMixin:
     def toggle_detection_pause(self) -> None:
         if self.detection_control_file is None:
             return
-        paused = self.detect_pause_btn.text().lower().startswith("resume")
+        paused = self.detect_pause_btn.text().casefold().startswith(tr("Resume").casefold())
         self.detection_control_file.write_text("run" if paused else "pause", encoding="utf-8")
-        self.detect_pause_btn.setText("Pause" if paused else "Resume")
+        self.detect_pause_btn.setText(tr("Pause" if paused else "Resume"))
 
     def stop_detection_process(self) -> None:
         if self.detection_control_file is not None:
@@ -656,12 +630,12 @@ class OperationsDetectionMixin:
         if self.detection_process is not None and self.detection_process.state() != QProcess.ProcessState.NotRunning:
             proc = self.detection_process
             if hasattr(self, "detect_status_label"):
-                self.detect_status_label.setText("Stopping detection and saving partial CSV...")
+                self.detect_status_label.setText(tr("Stopping detection and saving partial CSV..."))
 
             def terminate_if_running(p=proc):
                 if p.state() != QProcess.ProcessState.NotRunning:
                     if hasattr(self, "detect_status_label"):
-                        self.detect_status_label.setText("Detection did not stop cleanly; terminating worker...")
+                        self.detect_status_label.setText(tr("Detection did not stop cleanly; terminating worker..."))
                     try:
                         p.terminate()
                     except Exception:
@@ -670,7 +644,7 @@ class OperationsDetectionMixin:
             def kill_if_running(p=proc):
                 if p.state() != QProcess.ProcessState.NotRunning:
                     if hasattr(self, "detect_status_label"):
-                        self.detect_status_label.setText("Detection worker is stuck; force killing it.")
+                        self.detect_status_label.setText(tr("Detection worker is stuck; force killing it."))
                     try:
                         p.kill()
                     except Exception:

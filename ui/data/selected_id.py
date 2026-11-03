@@ -1,9 +1,11 @@
 from __future__ import annotations
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QSizePolicy, QTableWidget, QHeaderView, QAbstractScrollArea
+from app.i18n import tr
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QSizePolicy, QHeaderView, QAbstractScrollArea
+from ui.widgets import QTableWidget
 from PySide6.QtCore import QItemSelection, QItemSelectionModel
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QTableWidget
+from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from ui.match_helpers import actual_data_segment_position
 from core.reviewer_core import contiguous_ranges
@@ -333,15 +335,15 @@ class DataSelected_IdMixin:
             return
         segments = list(segments or [])
         if not segments:
-            self.segment_position_label.setText("0/0")
+            self.segment_position_label.setText(tr("0/0"))
             self.segment_position_label.adjustSize()
             return
         data_index, data_total = actual_data_segment_position(segments, self.current_frame)
         if data_index is None or data_total <= 0:
-            self.segment_position_label.setText("0/0")
+            self.segment_position_label.setText(tr("0/0"))
             self.segment_position_label.adjustSize()
             return
-        self.segment_position_label.setText(f"{data_index + 1}/{data_total}")
+        self.segment_position_label.setText(tr('{v0}/{v1}', v0=(data_index + 1), v1=(data_total)))
         self.segment_position_label.adjustSize()
 
     def navigable_gap_segments(self) -> list[dict[str, Any]]:
@@ -399,7 +401,7 @@ class DataSelected_IdMixin:
     def update_track_table_manual(self) -> None:
         name = str(self.active_manual_track_name or "").strip()
         if hasattr(self, "track_current_id_label"):
-            self.track_current_id_label.setText(f"Manual: {name or '-'}")
+            self.track_current_id_label.setText(tr('Manual: {v0}', v0=(name or '-')))
         rows = self.manual_track_rows(name) if name else pd.DataFrame()
         original_count = len(rows)
         rows = self.filter_rows_for_view(rows,manual=True)
@@ -598,7 +600,7 @@ class DataSelected_IdMixin:
                 self._table_updating = False
                 return
             if hasattr(self, "track_current_id_label"):
-                self.track_current_id_label.setText("ID: -")
+                self.track_current_id_label.setText(tr("ID: -"))
             self.update_filter_table_header(self.track_table,0,0)
             self.update_segment_position_label([], None)
             self.update_gap_navigation_button()
@@ -610,7 +612,7 @@ class DataSelected_IdMixin:
         if rows.empty:
             self.update_filter_table_header(self.track_table,0,0)
             if hasattr(self, "track_current_id_label"):
-                self.track_current_id_label.setText(f"ID: {display_track_id(self.active_track_id)}")
+                self.track_current_id_label.setText(tr('ID: {v0}', v0=(display_track_id(self.active_track_id))))
             self.update_segment_position_label([], None)
             self.update_gap_navigation_button()
             self.track_table.setRowCount(0)
@@ -621,7 +623,7 @@ class DataSelected_IdMixin:
         rows = self.filter_rows_for_view(rows)
         self.update_filter_table_header(self.track_table,original_count,len(rows))
         if hasattr(self, "track_current_id_label"):
-            self.track_current_id_label.setText(f"ID: {display_track_id(self.active_track_id)}")
+            self.track_current_id_label.setText(tr('ID: {v0}', v0=(display_track_id(self.active_track_id))))
         from core.annotation_store import row_video_columns
         video_columns = set(row_video_columns(rows.columns))
         columns = [col for col in rows.columns if not str(col).startswith("_") and col not in video_columns]
@@ -702,21 +704,21 @@ class DataSelected_IdMixin:
         self.track_table_widget = QWidget()
         track_layout = QVBoxLayout(self.track_table_widget)
         jump_row = QHBoxLayout()
-        self.seg_first_btn = QPushButton("|◁ Seg")
-        self.seg_last_btn = QPushButton("Seg ▷|")
-        self.prev_segment_select_btn = QPushButton("Select <<")
-        self.next_segment_select_btn = QPushButton(">> Select")
+        self.seg_first_btn = QPushButton(tr("|◁ Seg"))
+        self.seg_last_btn = QPushButton(tr("Seg ▷|"))
+        self.prev_segment_select_btn = QPushButton(tr("Select <<"))
+        self.next_segment_select_btn = QPushButton(tr(">> Select"))
         self.seg_first_btn.clicked.connect(lambda: self.jump_segment_edge(first=True))
         self.seg_last_btn.clicked.connect(lambda: self.jump_segment_edge(first=False))
         self.prev_segment_select_btn.clicked.connect(lambda: self.select_adjacent_segment(-1))
         self.next_segment_select_btn.clicked.connect(lambda: self.select_adjacent_segment(1))
-        self.segment_position_label = QLabel("0/0")
+        self.segment_position_label = QLabel(tr("0/0"))
         self.segment_position_label.setMinimumWidth(0)
         self.segment_position_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.segment_position_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.next_gap_btn = QPushButton(">>  GAP")
+        self.next_gap_btn = QPushButton(tr(">>  GAP"))
         self.next_gap_btn.clicked.connect(self.jump_next_gap)
-        self.track_current_id_label = QLabel("ID: -")
+        self.track_current_id_label = QLabel(tr("ID: -"))
         self.track_current_id_label.setMinimumWidth(100)
         jump_row.addWidget(self.prev_segment_select_btn)
         jump_row.addWidget(self.seg_first_btn)

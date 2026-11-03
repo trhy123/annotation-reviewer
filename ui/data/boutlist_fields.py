@@ -1,4 +1,5 @@
 """Bout-list field preferences, shown between Playback and Others."""
+from app.i18n import tr
 from ui.help_text import help_message, set_help
 from PySide6.QtWidgets import QGroupBox, QGridLayout, QLabel, QSizePolicy, QCheckBox
 from core.boutlist_fields import BOUTLIST_FIELDS, DEFAULT_MAPPING, validate_mapping
@@ -8,9 +9,9 @@ from ui.widgets import QLineEdit
 
 class BoutlistFieldsMixin:
     def _build_boutlist_fields_group(self):
-        group = QGroupBox('Boutlist fields')
+        group = QGroupBox(tr('Boutlist fields'))
         layout = QGridLayout(group)
-        layout.addWidget(QLabel('Boutlist:'), 0, 0)
+        layout.addWidget(QLabel(tr('Boutlist:')), 0, 0)
         layout.addWidget(self.default_boutlist_edit, 0, 1, 1, 2)
         layout.addWidget(self.default_boutlist_browse_btn, 0, 3)
         layout.addWidget(self.auto_open_video_check, 1, 1, 1, 3)
@@ -21,7 +22,7 @@ class BoutlistFieldsMixin:
         verification = {row['key']:row for row in self.verification_types}
         ordinary = [key for key in BOUTLIST_FIELDS if key not in verification]
         for index, key in enumerate(ordinary):
-            label = QLabel(('camera motion enable' if key == 'camera_motion' else key.replace('_', ' ')) + ':')
+            label = QLabel(tr('camera motion enable' if key == 'camera_motion' else key.replace('_', ' ')) + tr(':'))
             label.setWordWrap(True)
             label.setMinimumWidth(0)
             label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -39,7 +40,7 @@ class BoutlistFieldsMixin:
             layout.addWidget(edit, row, col*2+1)
             self.boutlist_field_edits[key] = edit
         row = 2+(len(ordinary)+1)//2
-        self.verify_before_save_check = QCheckBox('Verify review status before saving')
+        self.verify_before_save_check = QCheckBox(tr('Verify review status before saving'))
         self.verify_before_save_check.setChecked(str(self.settings.value('review/verify_before_save','1')).lower() in ('1','true'))
         set_help(self.verify_before_save_check, help_message('review.before_save'))
         layout.addWidget(self.verify_before_save_check,row,0,1,4)

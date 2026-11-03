@@ -42,6 +42,7 @@ class HelpResourceTests(unittest.TestCase):
                     if not field.property('helpText'):
                         continue
                     expected = field.currentText() if isinstance(field, QComboBox) else field.text()
+                    if isinstance(field,QComboBox) and hasattr(field,'displayText'):expected=field.displayText(expected)
                     self.assertEqual(field.toolTip(), expected, field.objectName())
             finally:
                 window.session.video_path = None

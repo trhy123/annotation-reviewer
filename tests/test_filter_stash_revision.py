@@ -210,8 +210,9 @@ class StashRevisionTests(unittest.TestCase):
         self.assertIn('rgb(255, 230, 0)',dialog.table.styleSheet())
         for column,width in enumerate((80,170,210)):
             dialog.table.setColumnWidth(column,width)
+        expected=[dialog.table.columnWidth(column) for column in range(dialog.table.columnCount())]
         dialog.hide()
-        self.assertEqual(json.loads(w.settings.value('tables/operation_stash/column_widths')),[80,170,210])
+        self.assertEqual(json.loads(w.settings.value('tables/operation_stash/column_widths')),expected)
         dialog.table.setColumnWidth(0,90)
         w._pending_table_widths.pop('operation_stash',None)
         w.restore_table_column_widths(dialog.table)

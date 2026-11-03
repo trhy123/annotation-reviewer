@@ -1,4 +1,5 @@
 """Draft point picking; clicks outside the video clear the active draft."""
+from app.i18n import tr
 from PySide6.QtCore import QObject, QEvent, Qt
 from PySide6.QtWidgets import QApplication, QWidget
 

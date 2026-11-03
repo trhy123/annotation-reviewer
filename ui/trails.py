@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtGui import QColor
 from bisect import bisect_left
 from bisect import bisect_right
@@ -749,7 +750,7 @@ class TrailsMixin:
             except Exception as exc:
                 self._vector_trail_prefetch_queue.clear()
                 self.trail_prefetch_timer.stop()
-                self.statusBar().showMessage(f"Trail prefetch stopped: {exc}", 6000)
+                self.statusBar().showMessage(tr('Trail prefetch stopped: {v0}', v0=(exc)), 6000)
                 return
             processed += 1
         if not self._vector_trail_prefetch_queue:
@@ -947,9 +948,7 @@ class TrailsMixin:
                     hasattr(self, "gpu_trail_raster_check") and self.gpu_trail_raster_check.isChecked()
                 ) else "CPU trail rasterization plus GPU blending"
                 self.statusBar().showMessage(
-                    f"GPU overlay export uses {raster_mode} for "
-                    + ", ".join(dynamic_modes)
-                    + ".",
+                    tr('GPU overlay export uses {v0} for ', v0=(raster_mode)) + tr(", ".join(dynamic_modes)) + tr("."),
                     7000,
                 )
         return {

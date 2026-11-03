@@ -1,4 +1,5 @@
 """Versioned background queries; playback only projects the accepted UID set."""
+from app.i18n import tr
 from concurrent.futures import ThreadPoolExecutor
 import copy
 import json

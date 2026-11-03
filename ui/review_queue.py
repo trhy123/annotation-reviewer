@@ -1,11 +1,12 @@
 """Review queue dock and navigation through the normal document loaders."""
+from app.i18n import tr
 from pathlib import Path
 import csv
 import os
 import tempfile
 from PySide6.QtCore import Qt, QTimer, QSignalBlocker
-from PySide6.QtWidgets import (QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-    QMessageBox, QSizePolicy, QTableWidget, QTableWidgetItem, QAbstractItemView, QScrollArea, QSplitter)
+from PySide6.QtWidgets import QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QMessageBox, QSizePolicy, QTableWidgetItem, QAbstractItemView, QScrollArea, QSplitter
+from ui.widgets import QTableWidget
 from core.review_queue import read_queue, target_ids, STATUS_TEXT, PHASE_TEXT
 
 DEFAULT_QUEUE_WIDTH = 250
@@ -76,7 +77,7 @@ def navigate_target(window, row):
 
 class ReviewQueue(QDockWidget):
     def __init__(self,window,path,index=0,*,target=None):
-        super().__init__('Review queue',window)
+        super().__init__(tr('Review queue'),window)
         self.setObjectName('externalReviewQueue');self.host=window;self.path=Path(path).resolve() if path is not None else None
         self.rows=read_queue(self.path) if self.path is not None else [target]
         self.index=max(0,min(index,len(self.rows)-1));self.busy=False
@@ -92,8 +93,8 @@ class ReviewQueue(QDockWidget):
         self.table.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Expanding)
         for i,row in enumerate(self.rows):
             values=[row.get('trial_id') or row.get('bout_id',''),f"{row['start_frame']}–{row['end_frame']}",
-                row.get('kind',''),row.get('reason',''),STATUS_TEXT.get(row.get('status'),row.get('status','pending')),
-                PHASE_TEXT.get(row.get('phase'),row.get('phase','')),', '.join(map(str,target_ids(row))),
+                row.get('kind',''),row.get('reason',''),tr(STATUS_TEXT.get(row.get('status'),row.get('status','pending')),context='Review'),
+                tr(PHASE_TEXT.get(row.get('phase'),row.get('phase',''))),', '.join(map(str,target_ids(row))),
                 row['detection_file'],row.get('origin_video_file','')]
             for j,value in enumerate(values):
                 item=QTableWidgetItem(str(value));item.setToolTip(str(value));self.table.setItem(i,j,item)
@@ -111,15 +112,15 @@ class ReviewQueue(QDockWidget):
         controls=QHBoxLayout();layout.addLayout(controls)
         controls.setSpacing(3)
         for text,callback in [('Prev',lambda:self.go(self.index-1)),('Start',lambda:self.go(self.index)),('End',self.seek_end),('Next',lambda:self.go(self.index+1))]:
-            button=QPushButton(text);button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(text)+14)
+            button=QPushButton(tr(text));button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text())+14)
             button.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
             button.clicked.connect(callback);controls.addWidget(button)
         decisions=QHBoxLayout();layout.addLayout(decisions)
         decisions.setSpacing(3)
         for text,status in [('Normal','normal'),('Fixed','corrected'),('Pending','pending')]:
-            button=QPushButton(text);button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(text)+14)
+            button=QPushButton(tr(text,context='Review'));button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text())+14)
             button.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
             button.clicked.connect(lambda checked=False,s=status:self.mark(s));decisions.addWidget(button)
         self.setWidget(widget);window.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea,self)
@@ -141,7 +142,7 @@ class ReviewQueue(QDockWidget):
     def mark(self,status):
         if not self.rows or self.busy:return
         if status=='corrected' and self.host.session.dirty:
-            self.label.setText('Save annotations in Reviewer before marking this item Fixed.');return
+            self.label.setText(tr('Save annotations in Reviewer before marking this item Fixed.'));return
         rows=[dict(row) for row in self.rows];rows[self.index]['status']=status
         if self.path is not None:
             fields=list(dict.fromkeys(key for row in rows for key in row));temp=None
@@ -152,30 +153,27 @@ class ReviewQueue(QDockWidget):
                     writer=csv.DictWriter(stream,fieldnames=fields);writer.writeheader();writer.writerows(rows)
                 os.replace(temp,self.path)
             except OSError as exc:
-                QMessageBox.warning(self.host,'Cannot save review status',str(exc));return
+                QMessageBox.warning(self.host,tr('Cannot save review status'),tr(str(exc)));return
             finally:
                 if temp is not None:temp.unlink(missing_ok=True)
         self.rows=rows
-        self.table.item(self.index,4).setText(STATUS_TEXT.get(status,status))
-        self.table.item(self.index,4).setToolTip(STATUS_TEXT.get(status,status))
+        self.table.item(self.index,4).setText(tr(STATUS_TEXT.get(status,status),context='Review'))
+        self.table.item(self.index,4).setToolTip(tr(STATUS_TEXT.get(status,status),context='Review'))
         self.go(self.index+1)
 
     def go(self,index):
         if self.busy:return
         self.initial_jump.stop()
-        if not self.rows:self.label.setText('No review items.');return
+        if not self.rows:self.label.setText(tr('No review items.'));return
         index=max(0,min(index,len(self.rows)-1));row=self.rows[index];window=self.host
         self.busy=True
         try:
             if not navigate_target(window,row):return
             ids=sorted(window.selected_track_ids)
             self.index=index
-            self.label.setText(f"{index+1}/{len(self.rows)}  {row.get('trial_id') or row.get('bout_id','')}  {PHASE_TEXT.get(row.get('phase'),row.get('phase',''))}\n"
-                f"Frames {row['start_frame']}–{row['end_frame']}\nIDs: {', '.join(map(str,ids)) or 'none'}\n"
-                f"{row.get('kind','')}\n{row.get('reason','')}\nStatus: {STATUS_TEXT.get(row.get('status'),row.get('status','pending'))}"
-                + ('\nSession only; no queue CSV.' if self.path is None else ''))
+            self.label.setText(tr('{v0}/{v1}  {v2}  {v3}\nFrames {v4}–{v5}\nIDs: {v6}\n{v7}\n{v8}\nStatus: {v9}', v0=(index+1), v1=(len(self.rows)), v2=(row.get('trial_id') or row.get('bout_id','')), v3=tr(PHASE_TEXT.get(row.get('phase'),row.get('phase',''))), v4=(row['start_frame']), v5=(row['end_frame']), v6=(', '.join(map(str,ids)) or tr('none')), v7=(row.get('kind','')), v8=(row.get('reason','')), v9=tr(STATUS_TEXT.get(row.get('status'),row.get('status','pending')),context='Review')) + tr('\nSession only; no queue CSV.' if self.path is None else ''))
         except Exception as exc:
-            QMessageBox.warning(window,'Review navigation failed',str(exc))
+            QMessageBox.warning(window,tr('Review navigation failed'),tr(str(exc)))
         finally:self.busy=False;self.select_current_row()
 
 

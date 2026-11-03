@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import Slot
 from PySide6.QtWidgets import QApplication
@@ -18,22 +19,22 @@ class OperationsProfilerMixin:
         layout.setContentsMargins(4, 1, 2, 0)
         layout.setHorizontalSpacing(5)
         layout.setVerticalSpacing(3)
-        self.profiler_enable_check = QCheckBox("Enable frame profiler")
+        self.profiler_enable_check = QCheckBox(tr("Enable frame profiler"))
         set_help(self.profiler_enable_check, help_message('operations.profiler.profiler_enable_check'))
         self.profiler_enable_check.toggled.connect(self.set_profiler_enabled)
-        self.profiler_clear_btn = QPushButton("Clear")
-        self.profiler_copy_btn = QPushButton("Copy")
+        self.profiler_clear_btn = QPushButton(tr("Clear"))
+        self.profiler_copy_btn = QPushButton(tr("Copy"))
         self.profiler_clear_btn.clicked.connect(self.clear_profiler_records)
         self.profiler_copy_btn.clicked.connect(self.copy_profiler_records)
         self.profiler_output = QTextEdit()
         self.profiler_output.setReadOnly(True)
-        self.profiler_output.setPlaceholderText("Profiler is off. Enable it, then play/seek to collect frame timing samples.")
+        self.profiler_output.setPlaceholderText(tr("Profiler is off. Enable it, then play/seek to collect frame timing samples."))
         self.profiler_output.setMaximumHeight(190)
         self.profiler_records: deque[str] = deque(maxlen=240)
         layout.addWidget(self.profiler_enable_check, 0, 0)
         layout.addWidget(self.profiler_clear_btn, 0, 1)
         layout.addWidget(self.profiler_copy_btn, 0, 2)
-        layout.addWidget(QLabel("Offline batch parameter tests."), 0, 3, 1, 3)
+        layout.addWidget(QLabel(tr("Offline batch parameter tests.")), 0, 3, 1, 3)
         layout.addWidget(self.profiler_output, 1, 0, 1, 6)
         layout.setColumnStretch(5, 1)
         return panel
@@ -91,4 +92,4 @@ class OperationsProfilerMixin:
     def copy_profiler_records(self) -> None:
         text = "\n".join(getattr(self, "profiler_records", []))
         QApplication.clipboard().setText(text)
-        self.statusBar().showMessage("Profiler records copied.", 3000)
+        self.statusBar().showMessage(tr("Profiler records copied."), 3000)

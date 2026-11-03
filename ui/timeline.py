@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtCore import QEvent
 from PySide6.QtCore import QPointF
 from PySide6.QtCore import QTimer
@@ -309,13 +310,13 @@ class TimelineMixin:
             message = help_message('timeline.index_error', v0=exc)
             if message != getattr(self, '_timeline_index_error', ''):
                 self._timeline_index_error = message
-                self.statusBar().showMessage(message, 10000)
+                self.statusBar().showMessage(tr(message), 10000)
             return
         self.video_pts_future = None
         self.video_pts_poll_timer.stop()
         self._timeline_index_error = ''
         if getattr(self, "_video_count_warning", ""):
-            self.statusBar().showMessage(self._video_count_warning, 12000)
+            self.statusBar().showMessage(tr(self._video_count_warning), 12000)
         self._pending_boutlist_updates = []
         self._pending_boutlist_document = None
         generation = self.video_pts_generation
@@ -338,20 +339,20 @@ class TimelineMixin:
     def navigation_frame(self, frame):
         target = max(1, min(int(frame), self.session.max_frame))
         if target != int(frame):
-            self.statusBar().showMessage(f"Frame {frame} is outside the video; showing frame {target}. CSV rows are retained.", 8000)
+            self.statusBar().showMessage(tr('Frame {v0} is outside the video; showing frame {v1}. CSV rows are retained.', v0=(frame), v1=(target)), 8000)
         return target
 
     def refresh_bounds(self) -> None:
         max_frame = max(1, int(self.session.max_frame))
         self.slider.setRange(1, max_frame)
         self.frame_spin.setRange(1, max_frame)
-        self.frame_count_label.setText(f"/ {max_frame}")
+        self.frame_count_label.setText(tr('/ {v0}', v0=(max_frame)))
         last = int(pd.to_numeric(self.session.working_df['frame'], errors='coerce').max()) if not self.session.working_df.empty else 0
         mismatch = getattr(self.session, 'video_frame_count_verified', False) and last > max_frame
         message = help_message('timeline.frame_count_mismatch', v0=last, v1=max_frame) if mismatch else ''
         set_help(self.frame_count_label, message or help_message('transport.frame_count', v0=max_frame))
         if message and message != getattr(self, '_video_count_warning', ''):
-            self.statusBar().showMessage(message, 12000)
+            self.statusBar().showMessage(tr(message), 12000)
         self._video_count_warning = message
         self.update_slider_marks()
 

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from app.constants import PERFORMANCE_DEFAULTS
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import Qt, QTimer
@@ -99,17 +100,17 @@ class DataDisplayMixin:
             widget.valueChanged.connect(self.refresh_display)
             return widget
 
-        box_group = QGroupBox("Box")
+        box_group = QGroupBox(tr("Box"))
         box = QGridLayout(box_group)
         box.setContentsMargins(6, 5, 6, 5)
         box.setHorizontalSpacing(5)
         box.setVerticalSpacing(4)
-        self.ids_check = QCheckBox("IDs")
+        self.ids_check = QCheckBox(tr("IDs"))
         self.ids_check.setChecked(True)
-        self.ids_while_playing_check = QCheckBox("IDs while playing")
+        self.ids_while_playing_check = QCheckBox(tr("IDs while playing"))
         self.ids_while_playing_check.setChecked(True)
-        self.confidence_check = QCheckBox("Confidence")
-        self.confidence_while_playing_check = QCheckBox("Conf while playing")
+        self.confidence_check = QCheckBox(tr("Confidence"))
+        self.confidence_while_playing_check = QCheckBox(tr("Conf while playing"))
         for widget in [self.ids_check, self.ids_while_playing_check, self.confidence_check, self.confidence_while_playing_check]:
             widget.stateChanged.connect(self.refresh_display)
         box.addWidget(self.ids_check, 0, 0)
@@ -118,33 +119,33 @@ class DataDisplayMixin:
         box.addWidget(self.confidence_while_playing_check, 0, 3)
 
         self.box_thickness_spin = dspin(1.0, 0.0, 10.0)
-        self.box_shape_check = QCheckBox("Box")
-        self.point_shape_check = QCheckBox("Point")
+        self.box_shape_check = QCheckBox(tr("Box"))
+        self.point_shape_check = QCheckBox(tr("Point"))
         self.box_shape_check.setChecked(True)
         self.box_shape_check.stateChanged.connect(lambda _state: self.marker_mode_changed("box"))
         self.point_shape_check.stateChanged.connect(lambda _state: self.marker_mode_changed("point"))
-        box.addWidget(QLabel("Box line:"), 1, 0)
+        box.addWidget(QLabel(tr("Box line:")), 1, 0)
         box.addWidget(self.box_thickness_spin, 1, 1)
         box.addWidget(self.box_shape_check, 1, 2)
         box.addWidget(self.point_shape_check, 1, 3)
 
         self.point_size_spin = dspin(6.0, 0.5, 80.0)
-        self.point_fill_check = QCheckBox("Fill points")
+        self.point_fill_check = QCheckBox(tr("Fill points"))
         self.point_fill_check.setChecked(True)
         self.point_fill_check.stateChanged.connect(self.refresh_display)
-        self.point_fill_use_id_check = QCheckBox("Fill ID colors")
+        self.point_fill_use_id_check = QCheckBox(tr("Fill ID colors"))
         self.point_fill_use_id_check.setChecked(True)
         self.point_fill_use_id_check.stateChanged.connect(self.refresh_display)
         self.point_fill_color = QColor(255, 255, 0)
-        self.point_fill_color_btn = QPushButton("Fill unique color")
+        self.point_fill_color_btn = QPushButton(tr("Fill unique color"))
         self.point_fill_color_btn.clicked.connect(lambda: self.pick_plain_color("point_fill"))
         self.update_color_button(self.point_fill_color_btn, self.point_fill_color)
         self.point_fill_alpha_spin = spin(150, 0, 255)
-        box.addWidget(QLabel("Point size:"), 2, 0)
+        box.addWidget(QLabel(tr("Point size:")), 2, 0)
         box.addWidget(self.point_size_spin, 2, 1)
         box.addWidget(self.point_fill_check, 2, 2)
         box.addWidget(self.point_fill_use_id_check, 2, 3)
-        box.addWidget(QLabel("alpha:"), 3, 0)
+        box.addWidget(QLabel(tr("alpha:")), 3, 0)
         box.addWidget(self.point_fill_alpha_spin, 3, 1)
         box.addWidget(self.point_fill_color_btn, 3, 2, 1, 2)
 
@@ -152,25 +153,25 @@ class DataDisplayMixin:
         self.id_font_weight_spin = spin(500, 100, 999, 70)
         self.id_outline_width_spin = dspin(0.5, 0.0, 8.0)
         self.id_outline_color = QColor(0, 0, 0)
-        self.id_outline_color_btn = QPushButton("Outline color")
+        self.id_outline_color_btn = QPushButton(tr("Outline color"))
         self.id_outline_color_btn.clicked.connect(lambda: self.pick_plain_color("id_outline"))
         self.update_color_button(self.id_outline_color_btn, self.id_outline_color)
-        box.addWidget(QLabel("ID size:"), 4, 0)
+        box.addWidget(QLabel(tr("ID size:")), 4, 0)
         box.addWidget(self.id_font_size_spin, 4, 1)
-        box.addWidget(QLabel("weight:"), 4, 2, alignment=Qt.AlignRight)
+        box.addWidget(QLabel(tr("weight:")), 4, 2, alignment=Qt.AlignRight)
         box.addWidget(self.id_font_weight_spin, 4, 3)
-        box.addWidget(QLabel("outline:"), 5, 0)
+        box.addWidget(QLabel(tr("outline:")), 5, 0)
         box.addWidget(self.id_outline_width_spin, 5, 1)
         box.addWidget(self.id_outline_color_btn, 5, 2, 1, 2)
 
-        self.change_id_color_btn = QPushButton("ID color")
+        self.change_id_color_btn = QPushButton(tr("ID color"))
         self.change_id_color_btn.clicked.connect(self.change_selected_id_color)
-        self.assign_colors_btn = QPushButton("Assign ID colors")
+        self.assign_colors_btn = QPushButton(tr("Assign ID colors"))
         self.assign_colors_btn.clicked.connect(self.assign_id_colors)
-        self.avoid_colors_check = QCheckBox("Avoid colors below")
+        self.avoid_colors_check = QCheckBox(tr("Avoid colors below"))
         self.avoid_colors_edit = QLineEdit()
-        self.avoid_colors_edit.setPlaceholderText("#ffffff; 255,255,255")
-        self.pick_avoid_color_btn = QPushButton("Pick from video")
+        self.avoid_colors_edit.setPlaceholderText(tr("#ffffff; 255,255,255"))
+        self.pick_avoid_color_btn = QPushButton(tr("Pick from video"))
         self.pick_avoid_color_btn.clicked.connect(self.start_pick_avoid_color)
         box.addWidget(self.change_id_color_btn, 6, 0, 1, 2)
         box.addWidget(self.assign_colors_btn, 6, 2, 1, 1)
@@ -179,24 +180,24 @@ class DataDisplayMixin:
         box.addWidget(self.pick_avoid_color_btn, 7, 3, 1, 1)
         outer.addWidget(box_group)
 
-        axis_group = QGroupBox("Axis")
+        axis_group = QGroupBox(tr("Axis"))
         axis = QGridLayout(axis_group)
         axis.setContentsMargins(6, 5, 6, 5)
         axis.setHorizontalSpacing(5)
         axis.setVerticalSpacing(4)
-        self.axis_check = QCheckBox("Axis")
+        self.axis_check = QCheckBox(tr("Axis"))
         self.axis_check.stateChanged.connect(self.refresh_display)
         self.axis_origin_edit = QLineEdit()
         self.axis_origin_edit.setReadOnly(True)
-        self.set_axis_origin_btn = QPushButton("Set")
+        self.set_axis_origin_btn = QPushButton(tr("Set"))
         self.set_axis_origin_btn.clicked.connect(self.start_set_axis_origin)
         axis.addWidget(self.axis_check, 0, 0)
-        axis.addWidget(QLabel("Origin:"), 1, 0)
+        axis.addWidget(QLabel(tr("Origin:")), 1, 0)
         axis.addWidget(self.axis_origin_edit, 1, 1, 1, 4)
         axis.addWidget(self.set_axis_origin_btn, 1, 5)
         self.axis_width_spin = dspin(3.0, 0.0, 12.0)
         self.axis_color = QColor(255, 255, 255)
-        self.axis_color_btn = QPushButton("Axis color")
+        self.axis_color_btn = QPushButton(tr("Axis color"))
         self.axis_color_btn.clicked.connect(lambda: self.pick_plain_color("axis"))
         self.update_color_button(self.axis_color_btn, self.axis_color)
         self.axis_outline_width_spin = dspin(1.0, 0.0, 8.0)
@@ -205,37 +206,37 @@ class DataDisplayMixin:
         self.axis_tick_min_spacing_spin = dspin(55.0, 1.0, 300.0)
         self.axis_label_font_spin = dspin(10.0, 1.0, 32.0)
         self.axis_label_color = QColor(255, 255, 255)
-        self.axis_label_color_btn = QPushButton("Tick text color")
+        self.axis_label_color_btn = QPushButton(tr("Tick text color"))
         self.axis_label_color_btn.clicked.connect(lambda: self.pick_plain_color("axis_label"))
         self.update_color_button(self.axis_label_color_btn, self.axis_label_color)
         self.axis_label_outline_spin = dspin(0.5, 0.0, 8.0)
         axis.addWidget(self.axis_color_btn, 0, 1, 1, 2)
         axis.addWidget(self.axis_label_color_btn, 0, 3, 1, 3)
-        axis.addWidget(QLabel("Width:"), 2, 0, alignment=Qt.AlignRight)
+        axis.addWidget(QLabel(tr("Width:")), 2, 0, alignment=Qt.AlignRight)
         axis.addWidget(self.axis_width_spin, 2, 1)
-        axis.addWidget(QLabel("Alpha:"), 2, 2, alignment=Qt.AlignRight)
+        axis.addWidget(QLabel(tr("Alpha:")), 2, 2, alignment=Qt.AlignRight)
         axis.addWidget(self.axis_alpha_spin, 2, 3)
-        axis.addWidget(QLabel("Axis outline:"), 2, 4, alignment=Qt.AlignRight)
+        axis.addWidget(QLabel(tr("Axis outline:")), 2, 4, alignment=Qt.AlignRight)
         axis.addWidget(self.axis_outline_width_spin, 2, 5)
-        axis.addWidget(QLabel("Tick gap:"), 3, 0, alignment=Qt.AlignRight)
+        axis.addWidget(QLabel(tr("Tick gap:")), 3, 0, alignment=Qt.AlignRight)
         axis.addWidget(self.axis_tick_min_spacing_spin, 3, 1)
-        axis.addWidget(QLabel("Tick len:"), 3, 2, alignment=Qt.AlignRight)
+        axis.addWidget(QLabel(tr("Tick len:")), 3, 2, alignment=Qt.AlignRight)
         axis.addWidget(self.axis_tick_len_spin, 3, 3)
-        axis.addWidget(QLabel("Text size:"), 4, 0, alignment=Qt.AlignRight)
+        axis.addWidget(QLabel(tr("Text size:")), 4, 0, alignment=Qt.AlignRight)
         axis.addWidget(self.axis_label_font_spin, 4, 1)
-        axis.addWidget(QLabel("Text outline:"), 4, 2, alignment=Qt.AlignRight)
+        axis.addWidget(QLabel(tr("Text outline:")), 4, 2, alignment=Qt.AlignRight)
         axis.addWidget(self.axis_label_outline_spin, 4, 3)
         outer.addWidget(axis_group)
 
-        metric_grid_group = QGroupBox("Metric grid")
+        metric_grid_group = QGroupBox(tr("Metric grid"))
         mg = QGridLayout(metric_grid_group)
         mg.setContentsMargins(6, 5, 6, 5)
         mg.setHorizontalSpacing(5)
         mg.setVerticalSpacing(4)
-        self.metric_grid_check = QCheckBox("Grid")
+        self.metric_grid_check = QCheckBox(tr("Grid"))
         self.metric_grid_check.stateChanged.connect(self.refresh_display)
         self.metric_grid_color = QColor(255, 255, 255)
-        self.metric_grid_color_btn = QPushButton("Grid color")
+        self.metric_grid_color_btn = QPushButton(tr("Grid color"))
         self.metric_grid_color_btn.clicked.connect(lambda: self.pick_plain_color("metric_grid"))
         self.update_color_button(self.metric_grid_color_btn, self.metric_grid_color)
         self.metric_grid_width_spin = dspin(1.0, 0.1, 12.0)
@@ -249,15 +250,15 @@ class DataDisplayMixin:
             widget.valueChanged.connect(self.refresh_display)
         mg.addWidget(self.metric_grid_check, 0, 0)
         mg.addWidget(self.metric_grid_color_btn, 0, 1)
-        mg.addWidget(QLabel("Width:"), 0, 2, alignment=Qt.AlignRight)
+        mg.addWidget(QLabel(tr("Width:")), 0, 2, alignment=Qt.AlignRight)
         mg.addWidget(self.metric_grid_width_spin, 0, 3)
-        mg.addWidget(QLabel("Alpha:"), 0, 4, alignment=Qt.AlignRight)
+        mg.addWidget(QLabel(tr("Alpha:")), 0, 4, alignment=Qt.AlignRight)
         mg.addWidget(self.metric_grid_alpha_spin, 0, 5)
-        mg.addWidget(QLabel("Size (cm):"), 1, 0, alignment=Qt.AlignRight)
+        mg.addWidget(QLabel(tr("Size (cm):")), 1, 0, alignment=Qt.AlignRight)
         mg.addWidget(self.metric_grid_size_spin, 1, 1)
-        mg.addWidget(QLabel("Style:"), 1, 2, alignment=Qt.AlignRight)
+        mg.addWidget(QLabel(tr("Style:")), 1, 2, alignment=Qt.AlignRight)
         mg.addWidget(self.metric_grid_style_combo, 1, 3)
-        mg.addWidget(QLabel("Outline:"), 1, 4, alignment=Qt.AlignRight)
+        mg.addWidget(QLabel(tr("Outline:")), 1, 4, alignment=Qt.AlignRight)
         mg.addWidget(self.metric_grid_outline_spin, 1, 5)
         outer.addWidget(metric_grid_group)
 
@@ -269,16 +270,16 @@ class DataDisplayMixin:
         self.persistent_after_trail_ids: set[int] = set()
         self.persistent_before_trail_manual_names: set[str] = set()
         self.persistent_after_trail_manual_names: set[str] = set()
-        self.pick_trail_check = QCheckBox("Pick trail")
+        self.pick_trail_check = QCheckBox(tr("Pick trail"))
         self.pick_trail_check.setChecked(str(self.settings.value('display/pick_trail', '1')).lower() not in ('0', 'false'))
         set_help(self.pick_trail_check, help_message('data.display.pick_trail_check'))
         outer.addWidget(self._build_trail_group("before"))
         outer.addWidget(self._build_trail_group("after"))
-        self.trajectory_pick_group = QGroupBox("Trajectory picking")
+        self.trajectory_pick_group = QGroupBox(tr("Trajectory picking"))
         picking = QHBoxLayout(self.trajectory_pick_group)
         picking.setContentsMargins(6, 5, 6, 5)
         picking.setSpacing(5)
-        self.pick_progress_check = QCheckBox("Pick progress bar")
+        self.pick_progress_check = QCheckBox(tr("Pick progress bar"))
         self.pick_progress_check.setChecked(str(self.settings.value('display/pick_progress', '0')).lower() in ('1', 'true'))
         set_help(self.pick_progress_check, help_message('data.display.pick_progress_check'))
         self.pick_before_edit, self.pick_after_edit = SimpleIntEdit(), SimpleIntEdit()
@@ -288,16 +289,16 @@ class DataDisplayMixin:
             field.setAutoMinimumWidth(False)
             field.setPreferredWidth(50)
             set_help(field, help_message('data.display.field') + side + help_message('data.display.field_2'))
-        self.pick_all_check = QCheckBox("All")
+        self.pick_all_check = QCheckBox(tr("All"))
         self.pick_all_check.setChecked(str(self.settings.value('display/pick_all', '0')).lower() in ('1', 'true'))
-        for widget in (self.pick_trail_check, self.pick_progress_check, QLabel("Before:"), self.pick_before_edit, QLabel("After:"), self.pick_after_edit, self.pick_all_check):
+        for widget in (self.pick_trail_check, self.pick_progress_check, QLabel(tr("Before:")), self.pick_before_edit, QLabel(tr("After:")), self.pick_after_edit, self.pick_all_check):
             picking.addWidget(widget)
         picking.addStretch(1)
         outer.addWidget(self.trajectory_pick_group)
         for field in (self.pick_before_edit, self.pick_after_edit):
             self.pick_all_check.toggled.connect(lambda value, field=field: field.setEnabled(not value))
             field.setEnabled(not self.pick_all_check.isChecked())
-        self.hud_group = QGroupBox("HUD")
+        self.hud_group = QGroupBox(tr("HUD"))
         hud = QGridLayout(self.hud_group)
         hud.setContentsMargins(6, 5, 6, 5)
         hud.setHorizontalSpacing(5)
@@ -321,13 +322,13 @@ class DataDisplayMixin:
             for field in (font_size, outline_width):
                 field.setAutoMinimumWidth(False)
                 field.setPreferredWidth(45)
-            color_btn, outline_color_btn = QPushButton('Font'), QPushButton('Outline')
+            color_btn, outline_color_btn = QPushButton(tr('Font')), QPushButton(tr('Outline'))
             color_btn.clicked.connect(lambda _checked=False, name=name: self.pick_hud_color(name))
             outline_color_btn.clicked.connect(lambda _checked=False, name=name: self.pick_hud_color(name, outline=True))
             for button, key in ((color_btn, 'color'), (outline_color_btn, 'outline_color')):
                 button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
                 set_help(button, help_message('display.hud.'+key))
-            size_label, outline_label = QLabel('Size:'), QLabel('Outline:')
+            size_label, outline_label = QLabel(tr('Size:')), QLabel(tr('Outline:'))
             set_help(size_label, help_message('display.hud.font_size'))
             set_help(outline_label, help_message('display.hud.outline_width'))
             self.hud_controls[name] = dict(position=position, font=font_size, outline=outline_width,
@@ -340,7 +341,7 @@ class DataDisplayMixin:
         hud.setColumnStretch(4, 1)
         hud.setColumnStretch(7, 1)
         outer.addWidget(self.hud_group)
-        decoder_group = QGroupBox("Decoder")
+        decoder_group = QGroupBox(tr("Decoder"))
         decoder = QGridLayout(decoder_group)
         decoder.setContentsMargins(6, 5, 6, 5)
         decoder.setHorizontalSpacing(5)
@@ -371,10 +372,10 @@ class DataDisplayMixin:
         self.decoder_threads_spin.setRange(0, 128)
         self.decoder_threads_spin.setValue(max(0, safe_int(self.settings.value("decoder/threads", PERFORMANCE_DEFAULTS["decoder/threads"]), PERFORMANCE_DEFAULTS["decoder/threads"]) or 0))
         self.decoder_ffmpeg_edit = QLineEdit(str(self.settings.value("decoder/ffmpeg_path", "ffmpeg")))
-        self.decoder_ffmpeg_browse_btn = QPushButton("Browse")
+        self.decoder_ffmpeg_browse_btn = QPushButton(tr("Browse"))
         self.decoder_ffmpeg_browse_btn.clicked.connect(self.choose_ffmpeg_path)
         self.decoder_ffprobe_edit = QLineEdit(str(self.settings.value("decoder/ffprobe_path", "ffprobe.exe" if os.name == "nt" else "ffprobe")))
-        self.decoder_ffprobe_browse_btn = QPushButton("Browse")
+        self.decoder_ffprobe_browse_btn = QPushButton(tr("Browse"))
         self.decoder_ffprobe_browse_btn.clicked.connect(self.choose_ffprobe_path)
         self.decoder_seek_combo = QComboBox()
         self.decoder_seek_combo.addItems(["fast", "accurate"])
@@ -401,42 +402,42 @@ class DataDisplayMixin:
         self.render_mode_combo.currentTextChanged.connect(lambda _text: self.sync_display_control_states())
         self.decoder_backend_combo.currentTextChanged.connect(lambda _text: self.sync_display_control_states())
         self.libmpv_path_edit = QLineEdit(str(self.settings.value("playback/libmpv_path", "")))
-        self.libmpv_path_browse_btn = QPushButton("Browse")
+        self.libmpv_path_browse_btn = QPushButton(tr("Browse"))
         self.libmpv_path_browse_btn.clicked.connect(self.choose_libmpv_path)
-        decoder.addWidget(QLabel("Render:"), 0, 0)
+        decoder.addWidget(QLabel(tr("Render:")), 0, 0)
         decoder.addWidget(self.render_mode_combo, 0, 1)
-        decoder.addWidget(QLabel("Backend:"), 0, 2)
+        decoder.addWidget(QLabel(tr("Backend:")), 0, 2)
         decoder.addWidget(self.decoder_backend_combo, 0, 3)
-        decoder.addWidget(QLabel("HW accel:"), 1, 0)
+        decoder.addWidget(QLabel(tr("HW accel:")), 1, 0)
         decoder.addWidget(self.decoder_hwaccel_combo, 1, 1)
-        decoder.addWidget(QLabel("Codec:"), 1, 2)
+        decoder.addWidget(QLabel(tr("Codec:")), 1, 2)
         decoder.addWidget(self.decoder_codec_combo, 1, 3)
-        decoder.addWidget(QLabel("Threads:"),2, 0)
+        decoder.addWidget(QLabel(tr("Threads:")),2, 0)
         decoder.addWidget(self.decoder_threads_spin, 2, 1)
-        decoder.addWidget(QLabel("Seek:"), 2, 2)
+        decoder.addWidget(QLabel(tr("Seek:")), 2, 2)
         decoder.addWidget(self.decoder_seek_combo, 2, 3)
-        decoder.addWidget(QLabel("FFmpeg:"), 3, 0)
+        decoder.addWidget(QLabel(tr("FFmpeg:")), 3, 0)
         decoder.addWidget(self.decoder_ffmpeg_edit, 3, 1, 1, 3)
         decoder.addWidget(self.decoder_ffmpeg_browse_btn, 3, 4)
-        decoder.addWidget(QLabel("FFprobe:"), 4, 0)
+        decoder.addWidget(QLabel(tr("FFprobe:")), 4, 0)
         decoder.addWidget(self.decoder_ffprobe_edit, 4, 1, 1, 3)
         decoder.addWidget(self.decoder_ffprobe_browse_btn, 4, 4)
-        decoder.addWidget(QLabel("libmpv library:"), 5, 0)
+        decoder.addWidget(QLabel(tr("libmpv library:")), 5, 0)
         decoder.addWidget(self.libmpv_path_edit, 5, 1, 1, 3)
         decoder.addWidget(self.libmpv_path_browse_btn, 5, 4)
 
-        canvas_group = QGroupBox("Camera canvas")
+        canvas_group = QGroupBox(tr("Camera canvas"))
         canvas_layout = QGridLayout(canvas_group)
         canvas_layout.setContentsMargins(6, 5, 6, 5)
         canvas_layout.setHorizontalSpacing(5)
         canvas_layout.setVerticalSpacing(4)
-        self.camera_canvas_expand_check = QCheckBox("Expanded motion canvas")
+        self.camera_canvas_expand_check = QCheckBox(tr("Expanded motion canvas"))
         set_help(self.camera_canvas_expand_check, help_message('data.display.camera_canvas_expand_check'))
         self.camera_canvas_expand_check.stateChanged.connect(self.camera_canvas_expand_changed)
         canvas_layout.addWidget(self.camera_canvas_expand_check, 0, 0, 1, 2)
-        canvas_layout.addWidget(QLabel("Uses Camera keyframes/motion; Warp mode same as overlay."), 1, 0, 1, 4)
+        canvas_layout.addWidget(QLabel(tr("Uses Camera keyframes/motion; Warp mode same as overlay.")), 1, 0, 1, 4)
 
-        overlay_group = QGroupBox("Overlay renderer")
+        overlay_group = QGroupBox(tr("Overlay renderer"))
         overlay = QGridLayout(overlay_group)
         overlay.setContentsMargins(6, 5, 6, 5)
         overlay.setHorizontalSpacing(6)
@@ -522,17 +523,17 @@ class DataDisplayMixin:
         )
         self.overlay_packet_cache_mib_spin.setPreferredWidth(52)
         set_help(self.overlay_packet_cache_mib_spin, help_message('data.display.overlay_packet_cache_mib_spin'))
-        self.overlay_gpu_geometry_check = QCheckBox("Geometry")
+        self.overlay_gpu_geometry_check = QCheckBox(tr("Geometry"))
         self.overlay_gpu_geometry_check.setChecked(
             self.setting_bool("display/overlay_gpu_geometry", True)
         )
         self.overlay_gpu_geometry_check.toggled.connect(lambda _checked: self.refresh_display())
-        self.overlay_gpu_text_check = QCheckBox("Text sprites")
+        self.overlay_gpu_text_check = QCheckBox(tr("Text sprites"))
         self.overlay_gpu_text_check.setChecked(
             self.setting_bool("display/overlay_gpu_text", True)
         )
         self.overlay_gpu_text_check.toggled.connect(lambda _checked: self.refresh_display())
-        self.overlay_gpu_trail_check = QCheckBox("Trail")
+        self.overlay_gpu_trail_check = QCheckBox(tr("Trail"))
         self.overlay_gpu_trail_check.setChecked(
             self.setting_bool("display/overlay_gpu_trail", True)
         )
@@ -545,26 +546,26 @@ class DataDisplayMixin:
         self.overlay_render_mode_combo.setCurrentText("CPU")
         set_help(self.overlay_render_mode_combo, help_message('data.display.overlay_render_mode_combo'))
         self.overlay_render_mode_combo.setVisible(False)
-        self.gpu_overlay_check = QCheckBox("GPU overlay")
+        self.gpu_overlay_check = QCheckBox(tr("GPU overlay"))
         self.gpu_overlay_check.setChecked(False)
         self.gpu_overlay_check.setEnabled(False)
         self.gpu_overlay_check.setVisible(False)
-        self.gpu_tf32_check = QCheckBox("TF32")
+        self.gpu_tf32_check = QCheckBox(tr("TF32"))
         self.gpu_tf32_check.setChecked(str(self.settings.value("display/gpu_allow_tf32", "1")).strip().lower() not in {"0", "false", "no", "off"})
         set_help(self.gpu_tf32_check, help_message('data.display.gpu_tf32_check'))
         self.gpu_tf32_check.toggled.connect(lambda _checked: self.apply_gpu_runtime_settings())
         self.gpu_tf32_check.setVisible(False)
-        self.gpu_trail_raster_check = QCheckBox("Trails")
+        self.gpu_trail_raster_check = QCheckBox(tr("Trails"))
         self.gpu_trail_raster_check.setChecked(False)
         set_help(self.gpu_trail_raster_check, help_message('data.display.gpu_trail_raster_check'))
         self.gpu_trail_raster_check.toggled.connect(lambda _checked: self.invalidate_trail_preview_cache())
         self.gpu_trail_raster_check.setVisible(False)
-        self.gpu_geometry_check = QCheckBox("Boxes/points")
+        self.gpu_geometry_check = QCheckBox(tr("Boxes/points"))
         self.gpu_geometry_check.setChecked(False)
         set_help(self.gpu_geometry_check, help_message('data.display.gpu_geometry_check'))
         self.gpu_geometry_check.toggled.connect(lambda _checked: self.refresh_display())
         self.gpu_geometry_check.setVisible(False)
-        self.gpu_canvas_warp_check = QCheckBox("Expanded canvas")
+        self.gpu_canvas_warp_check = QCheckBox(tr("Expanded canvas"))
         self.gpu_canvas_warp_check.setChecked(False)
         set_help(self.gpu_canvas_warp_check, help_message('data.display.gpu_canvas_warp_check'))
         self.gpu_canvas_warp_check.toggled.connect(lambda _checked: self.refresh_display())
@@ -623,57 +624,57 @@ class DataDisplayMixin:
         self.overlay_prefetch_frames_spin.setValue(max(0, min(512, safe_int(self.settings.value("display/overlay_prefetch_frames", "0"), 0) or 0)))
         self.overlay_prefetch_frames_spin.setPreferredWidth(42)
         set_help(self.overlay_prefetch_frames_spin, help_message('data.display.overlay_prefetch_frames_spin'))
-        self.overlay_cache_layers_check = QCheckBox("Cache trail layers")
+        self.overlay_cache_layers_check = QCheckBox(tr("Cache trail layers"))
         self.overlay_cache_layers_check.setChecked(str(self.settings.value("display/overlay_cache_layers", "1")).strip().lower() not in {"0", "false", "no", "off"})
         set_help(self.overlay_cache_layers_check, help_message('data.display.overlay_cache_layers_check'))
         self.overlay_cache_layers_check.toggled.connect(lambda _checked: self.invalidate_trail_preview_cache())
-        overlay.addWidget(QLabel("Preview backend:"), 0, 0)
+        overlay.addWidget(QLabel(tr("Preview backend:")), 0, 0)
         overlay.addWidget(self.overlay_preview_backend_combo, 0, 1)
-        overlay.addWidget(QLabel("Packet workers:"), 0, 2)
+        overlay.addWidget(QLabel(tr("Packet workers:")), 0, 2)
         overlay.addWidget(self.overlay_packet_workers_spin, 0, 3)
-        overlay.addWidget(QLabel("OpenGL layers:"), 1, 0)
+        overlay.addWidget(QLabel(tr("OpenGL layers:")), 1, 0)
         overlay.addWidget(self.overlay_gpu_geometry_check, 1, 1)
         overlay.addWidget(self.overlay_gpu_text_check, 1, 2)
         overlay.addWidget(self.overlay_gpu_trail_check, 1, 3)
-        overlay.addWidget(QLabel("Packet prefetch:"), 2, 0)
+        overlay.addWidget(QLabel(tr("Packet prefetch:")), 2, 0)
         overlay.addWidget(self.overlay_packet_prefetch_frames_spin, 2, 1)
-        overlay.addWidget(QLabel("Packet cache MiB:"), 2, 2)
+        overlay.addWidget(QLabel(tr("Packet cache MiB:")), 2, 2)
         overlay.addWidget(self.overlay_packet_cache_mib_spin, 2, 3)
-        overlay.addWidget(QLabel("Export backend:"), 3, 0)
+        overlay.addWidget(QLabel(tr("Export backend:")), 3, 0)
         overlay.addWidget(self.overlay_export_backend_combo, 3, 1)
-        overlay.addWidget(QLabel("Export workers:"), 3, 2)
+        overlay.addWidget(QLabel(tr("Export workers:")), 3, 2)
         overlay.addWidget(self.overlay_export_workers_spin, 3, 3)
-        overlay.addWidget(QLabel("Export batch:"), 4, 0)
+        overlay.addWidget(QLabel(tr("Export batch:")), 4, 0)
         overlay.addWidget(self.overlay_export_batch_spin, 4, 1)
-        overlay.addWidget(QLabel("Export queue:"), 4, 2)
+        overlay.addWidget(QLabel(tr("Export queue:")), 4, 2)
         overlay.addWidget(self.overlay_export_decode_queue_spin, 4, 3)
-        self.overlay_legacy_acceleration_label = QLabel("Qt raster backend:")
+        self.overlay_legacy_acceleration_label = QLabel(tr("Qt raster backend:"))
         self.overlay_legacy_acceleration_label.setVisible(False)
         overlay.addWidget(self.overlay_legacy_acceleration_label, 5, 0)
         overlay.addWidget(self.overlay_render_mode_combo, 5, 1)
         overlay.addWidget(self.gpu_tf32_check, 5, 2)
-        self.overlay_cuda_usage_label = QLabel("Use CUDA for:")
+        self.overlay_cuda_usage_label = QLabel(tr("Use CUDA for:"))
         self.overlay_cuda_usage_label.setVisible(False)
         overlay.addWidget(self.overlay_cuda_usage_label, 6, 0)
         overlay.addWidget(self.gpu_canvas_warp_check, 6, 1)
         overlay.addWidget(self.gpu_geometry_check, 6, 2)
         overlay.addWidget(self.gpu_trail_raster_check, 6, 3)
-        self.overlay_preview_workers_label = QLabel("Preview workers:")
+        self.overlay_preview_workers_label = QLabel(tr("Preview workers:"))
         overlay.addWidget(self.overlay_preview_workers_label, 7, 0)
         overlay.addWidget(self.overlay_preview_workers_spin, 7, 1)
-        self.overlay_preview_batch_label = QLabel("Preview batch:")
+        self.overlay_preview_batch_label = QLabel(tr("Preview batch:"))
         overlay.addWidget(self.overlay_preview_batch_label, 7, 2)
         overlay.addWidget(self.overlay_preview_batch_spin, 7, 3)
-        self.overlay_trail_prefetch_label = QLabel("Trail prefetch:")
+        self.overlay_trail_prefetch_label = QLabel(tr("Trail prefetch:"))
         overlay.addWidget(self.overlay_trail_prefetch_label, 8, 0)
         overlay.addWidget(self.overlay_prefetch_frames_spin, 8, 1)
         #self.overlay_cache_layers_label = QLabel("Cache trail layers:")
         #overlay.addWidget(self.overlay_cache_layers_label, 9, 0)
         overlay.addWidget(self.overlay_cache_layers_check, 8, 2, 1, 2)
-        self.trail_shader_check = QCheckBox('Gradient shader')
+        self.trail_shader_check = QCheckBox(tr('Gradient shader'))
         self.trail_shader_check.setChecked(str(self.settings.value('display/trail_shader','1')).lower() not in ('0','false','no'))
         set_help(self.trail_shader_check, help_message('data.display.trail_shader_check'))
-        self.trail_shader_status = QLabel('Shader: ready')
+        self.trail_shader_status = QLabel(tr('Shader: ready'))
         self.trail_shader_status.setMinimumWidth(0)
         self.trail_shader_status.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
         overlay.addWidget(self.trail_shader_status,9,0,1,2)
@@ -685,15 +686,15 @@ class DataDisplayMixin:
         self.trail_before_check.toggled.connect(self.trail_shader_changed)
         self.trail_after_check.toggled.connect(self.trail_shader_changed)
 
-        self.overlay_gpu_layer_cache_limit_label = QLabel("GPU layer cache limit:")
+        self.overlay_gpu_layer_cache_limit_label = QLabel(tr("GPU layer cache limit:"))
         self.overlay_gpu_layer_cache_limit_label.setVisible(False)
         self.gpu_layer_cache_limit_spin.setVisible(False)
         overlay.addWidget(self.overlay_gpu_layer_cache_limit_label, 9, 2)
         overlay.addWidget(self.gpu_layer_cache_limit_spin, 9, 3)
-        self.overlay_trail_alpha_bucket_label = QLabel("Trail alpha bucket:")
+        self.overlay_trail_alpha_bucket_label = QLabel(tr("Trail alpha bucket:"))
         overlay.addWidget(self.overlay_trail_alpha_bucket_label, 10, 0)
         overlay.addWidget(self.trail_alpha_bucket_spin, 10, 1)
-        self.overlay_trail_color_bucket_label = QLabel("Trail color bucket:")
+        self.overlay_trail_color_bucket_label = QLabel(tr("Trail color bucket:"))
         overlay.addWidget(self.overlay_trail_color_bucket_label, 10, 2)
         overlay.addWidget(self.trail_color_bucket_spin, 10, 3)
         outer.addWidget(overlay_group)
@@ -701,14 +702,14 @@ class DataDisplayMixin:
         self.apply_trail_color_bucket_setting(refresh=False)
         self.apply_gpu_layer_cache_limit_setting(refresh=False)
 
-        playback_group = QGroupBox("Playback")
+        playback_group = QGroupBox(tr("Playback"))
         playback_layout = QHBoxLayout(playback_group)
         playback_layout.setContentsMargins(6, 5, 6, 5)
         playback_layout.setSpacing(12)
         self.playback_policy_group = QButtonGroup(self)
         self.playback_policy_group.setExclusive(True)
-        self.playback_no_drop_check = QCheckBox("No frame drop")
-        self.playback_correct_speed_check = QCheckBox("Correct speed")
+        self.playback_no_drop_check = QCheckBox(tr("No frame drop"))
+        self.playback_correct_speed_check = QCheckBox(tr("Correct speed"))
         self.playback_policy_group.addButton(self.playback_no_drop_check)
         self.playback_policy_group.addButton(self.playback_correct_speed_check)
         playback_policy = str(
@@ -743,13 +744,13 @@ class DataDisplayMixin:
         outer.addWidget(decoder_group)
         outer.addWidget(canvas_group)
         self.default_boutlist_edit = QLineEdit(str(resolve_config_path(self.settings.value("paths/default_boutlist", DEFAULT_BOUTLIST_CONFIG), DEFAULT_BOUTLIST_PATH)))
-        self.auto_open_video_check = QCheckBox("Auto open corresponding file")
+        self.auto_open_video_check = QCheckBox(tr("Auto open corresponding file"))
         self.auto_open_video_check.setChecked(str(self.settings.value("paths/auto_open_video", "1")).lower() not in {"0", "false", "no"})
-        self.default_boutlist_browse_btn = QPushButton("Browse")
+        self.default_boutlist_browse_btn = QPushButton(tr("Browse"))
         self.default_boutlist_browse_btn.clicked.connect(self.choose_default_boutlist)
         outer.addWidget(self._build_boutlist_fields_group())
 
-        others_group = QGroupBox("Others")
+        others_group = QGroupBox(tr("Others"))
         others = QGridLayout(others_group)
         others.setContentsMargins(6, 5, 6, 5)
         self.ui_window_width_spin = SimpleIntEdit()
@@ -767,49 +768,49 @@ class DataDisplayMixin:
             default_width = max(24, int(widget.sizeHint().width() * 0.25))
             widget.setPreferredWidth(default_width)
             widget.setAutoMinimumWidth(False)
-        self.selection_arrow_check = QCheckBox("Point to Selection")
+        self.selection_arrow_check = QCheckBox(tr("Point to Selection"))
         self.selection_arrow_check.setChecked(str(self.settings.value("display/selection_arrow", "1")).lower() not in {"0", "false", "no"})
         self.selection_arrow_check.toggled.connect(self.selection_arrow_options_changed)
-        self.selection_arrow_always_check = QCheckBox("Keep arrow visible")
+        self.selection_arrow_always_check = QCheckBox(tr("Keep arrow visible"))
         self.selection_arrow_always_check.setChecked(str(self.settings.value("display/selection_arrow_always", "0")).lower() not in {"0", "false", "no"})
         self.selection_arrow_always_check.toggled.connect(self.selection_arrow_options_changed)
-        self.seek_preview_check=QCheckBox('Seek preview')
+        self.seek_preview_check=QCheckBox(tr('Seek preview'))
         self.seek_preview_check.setChecked(self.setting_bool('display/seek_preview_enabled',True))
         self.seek_preview_width=SimpleIntEdit()
         self.seek_preview_width.setRange(80,640)
         self.seek_preview_width.setValue(safe_int(self.settings.value('display/seek_preview_width','240'),240) or 240)
         self.seek_preview_width.setPreferredWidth(50)
-        self.seek_preview_width_label=QLabel('Width px:')
+        self.seek_preview_width_label=QLabel(tr('Width px:'))
         set_help(self.seek_preview_check,help_message('display.seek_preview'))
         set_help(self.seek_preview_width_label,help_message('display.seek_preview_width'))
         self.seek_preview_check.toggled.connect(self.seek_preview_options_changed)
         self.seek_preview_width.valueChanged.connect(self.seek_preview_options_changed)
-        self.recovery_enabled_check = QCheckBox("Recovery")
+        self.recovery_enabled_check = QCheckBox(tr("Recovery"))
         self.recovery_enabled_check.setChecked(self._recovery_enabled)
         self.recovery_enabled_check.toggled.connect(self.recovery_settings_changed)
         self.recovery_dir_edit = QLineEdit(
             str(self.settings.value("paths/recovery_dir", collapse_portable_path(DEFAULT_RECOVERY_DIR)))
         )
         self.recovery_dir_edit.editingFinished.connect(self.recovery_settings_changed)
-        self.recovery_dir_browse_btn = QPushButton("Browse")
+        self.recovery_dir_browse_btn = QPushButton(tr("Browse"))
         self.recovery_dir_browse_btn.clicked.connect(lambda: self.choose_runtime_directory("recovery"))
-        self.recovery_snapshot_btn = QPushButton("Snapshot")
+        self.recovery_snapshot_btn = QPushButton(tr("Snapshot"))
         set_help(self.recovery_snapshot_btn, help_message('data.display.recovery_snapshot_btn'))
         self.recovery_snapshot_btn.clicked.connect(lambda: self.schedule_recovery_snapshot("manual"))
-        self.recovery_save_as_btn = QPushButton("Save as...")
+        self.recovery_save_as_btn = QPushButton(tr("Save as..."))
         set_help(self.recovery_save_as_btn, help_message('data.display.recovery_save_as_btn'))
         self.recovery_save_as_btn.clicked.connect(self.save_recovery_snapshot_as)
-        self.recovery_open_btn = QPushButton("Open...")
+        self.recovery_open_btn = QPushButton(tr("Open..."))
         set_help(self.recovery_open_btn, help_message('data.display.recovery_open_btn'))
         self.recovery_open_btn.clicked.connect(self.open_recovery_snapshot)
-        self.idle_layer_cache_check = QCheckBox("Idle layer cache")
+        self.idle_layer_cache_check = QCheckBox(tr("Idle layer cache"))
         self.idle_layer_cache_check.setChecked(str(self.settings.value("display/idle_layer_cache", "1")).strip().lower() not in {"0", "false", "no", "off"})
         self.idle_layer_cache_check.toggled.connect(self.idle_layer_cache_settings_changed)
         self.overlay_cache_dir_edit = QLineEdit(
             str(self.settings.value("paths/overlay_cache_dir", collapse_portable_path(DEFAULT_LAYER_CACHE_DIR)))
         )
         self.overlay_cache_dir_edit.editingFinished.connect(self.idle_layer_cache_settings_changed)
-        self.overlay_cache_dir_browse_btn = QPushButton("Browse")
+        self.overlay_cache_dir_browse_btn = QPushButton(tr("Browse"))
         self.overlay_cache_dir_browse_btn.clicked.connect(lambda: self.choose_runtime_directory("overlay_cache"))
         self.idle_layer_cache_frames_spin = SimpleIntEdit()
         self.idle_layer_cache_frames_spin.setRange(0, 64)
@@ -819,26 +820,26 @@ class DataDisplayMixin:
         self.idle_layer_cache_mb_spin.setRange(32, 16384)
         self.idle_layer_cache_mb_spin.setValue(max(32, safe_int(self.settings.value("display/idle_layer_cache_mb", PERFORMANCE_DEFAULTS["display/idle_layer_cache_mb"]), PERFORMANCE_DEFAULTS["display/idle_layer_cache_mb"]) or 32))
         self.idle_layer_cache_mb_spin.valueChanged.connect(self.idle_layer_cache_settings_changed)
-        self.clear_layer_cache_btn = QPushButton("Clear cache")
+        self.clear_layer_cache_btn = QPushButton(tr("Clear cache"))
         self.clear_layer_cache_btn.clicked.connect(self.clear_idle_layer_cache)
 
-        self.sync_ui_geometry_btn = QPushButton("Sync")
+        self.sync_ui_geometry_btn = QPushButton(tr("Sync"))
         self.sync_ui_geometry_btn.clicked.connect(self.sync_ui_geometry_controls)
-        self.save_display_settings_btn = QPushButton("Save settings")
+        self.save_display_settings_btn = QPushButton(tr("Save settings"))
         self.save_display_settings_btn.clicked.connect(self.save_display_settings)
         for widget in [self.ui_window_width_spin, self.ui_window_height_spin, self.ui_info_height_spin]:
             widget.valueChanged.connect(self.apply_ui_geometry_from_controls)
         self.ui_right_width_spin.valueChanged.connect(self.apply_right_panel_width)
-        others.addWidget(QLabel("UI size:"), 0, 0)
-        others.addWidget(QLabel("Right panel W:"), 0, 1, alignment=Qt.AlignRight)
+        others.addWidget(QLabel(tr("UI size:")), 0, 0)
+        others.addWidget(QLabel(tr("Right panel W:")), 0, 1, alignment=Qt.AlignRight)
         others.addWidget(self.ui_right_width_spin, 0, 2)
-        others.addWidget(QLabel("Info panel H:"), 0, 3, alignment=Qt.AlignRight)
+        others.addWidget(QLabel(tr("Info panel H:")), 0, 3, alignment=Qt.AlignRight)
         others.addWidget(self.ui_info_height_spin, 0, 4)
-        others.addWidget(QLabel("Window W/H:"), 1, 1, alignment=Qt.AlignRight)
+        others.addWidget(QLabel(tr("Window W/H:")), 1, 1, alignment=Qt.AlignRight)
         others.addWidget(self.ui_window_width_spin, 1, 2)
         others.addWidget(self.ui_window_height_spin, 1, 3)
         others.addWidget(self.sync_ui_geometry_btn, 1, 4)
-        others.addWidget(QLabel("Accessibility:"), 2, 0)
+        others.addWidget(QLabel(tr("Accessibility:")), 2, 0)
         others.addWidget(self.selection_arrow_check, 2, 1, 1, 2)
         others.addWidget(self.selection_arrow_always_check, 2, 3, 1, 2)
         others.addWidget(self.seek_preview_check,3,1,1,2)
@@ -847,21 +848,31 @@ class DataDisplayMixin:
         others.addWidget(self.idle_layer_cache_check, 4, 0)
         others.addWidget(self.overlay_cache_dir_edit, 4, 1, 1, 3)
         others.addWidget(self.overlay_cache_dir_browse_btn, 4, 4)
-        others.addWidget(QLabel("Idle frames:"), 5, 0)
+        others.addWidget(QLabel(tr("Idle frames:")), 5, 0)
         others.addWidget(self.idle_layer_cache_frames_spin, 5, 1)
-        others.addWidget(QLabel("Cache MB:"), 5, 2, alignment=Qt.AlignRight)
+        others.addWidget(QLabel(tr("Cache MB:")), 5, 2, alignment=Qt.AlignRight)
         others.addWidget(self.idle_layer_cache_mb_spin, 5, 3)
         others.addWidget(self.clear_layer_cache_btn, 5, 4)
         others.addWidget(self.recovery_enabled_check, 6, 0)
         others.addWidget(self.recovery_dir_edit, 6, 1, 1, 2)
         others.addWidget(self.recovery_dir_browse_btn, 6, 3)
         others.addWidget(self.recovery_snapshot_btn, 6, 4)
-        others.addWidget(QLabel("Manual snapshot:"), 7, 1, 1, 2, alignment=Qt.AlignRight)
+        others.addWidget(QLabel(tr("Manual snapshot:")), 7, 1, 1, 2, alignment=Qt.AlignRight)
         others.addWidget(self.recovery_save_as_btn, 7, 3)
         others.addWidget(self.recovery_open_btn, 7, 4)
+        from ui.class_catalog import ClassCatalogEditor
+        self.class_catalog_editor=ClassCatalogEditor(self)
+        others.addWidget(QLabel(tr('Classes:')),8,0,alignment=Qt.AlignRight|Qt.AlignTop)
+        others.addWidget(self.class_catalog_editor,8,1,1,4)
+        self.language_combo=QComboBox()
+        self.language_combo.addItem('English','en');self.language_combo.addItem('简体中文','zh_CN')
+        self.language_combo.setCurrentIndex(max(0,self.language_combo.findData(str(self.settings.value('ui/language','en')))))
+        others.addWidget(QLabel(tr('Language:')),9,0,alignment=Qt.AlignRight)
+        others.addWidget(self.language_combo,9,1,1,2)
+        others.addWidget(QLabel(tr('Restart to apply')),9,3,1,2)
         outer.addWidget(others_group)
         save_row = QHBoxLayout()
-        self.unsaved_settings_label = QLabel('Unsaved: None')
+        self.unsaved_settings_label = QLabel(tr('Unsaved: None'))
         self.unsaved_settings_label.setMinimumWidth(0)
         self.unsaved_settings_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.settings_scope_combo = QComboBox()
@@ -904,27 +915,27 @@ class DataDisplayMixin:
 
     def _build_trail_group(self, which: str) -> QGroupBox:
         title = "Trail before" if which == "before" else "Trail after"
-        group = QGroupBox(title)
+        group = QGroupBox(tr(title))
         layout = QGridLayout(group)
         layout.setContentsMargins(6, 5, 6, 5)
         layout.setHorizontalSpacing(5)
         layout.setVerticalSpacing(4)
 
-        enable = QCheckBox("Enable")
+        enable = QCheckBox(tr("Enable"))
         style = QComboBox()
         style.addItems(["solid", "dot", "dash", "dashdot", "wave"])
         style.setCurrentText("solid" if which == "before" else "dot")
         style.setFixedWidth(76)
-        apply_all = QCheckBox("Unique color")
-        start_color_btn = QPushButton("near color")
-        end_color_btn = QPushButton("far color")
+        apply_all = QCheckBox(tr("Unique color"))
+        start_color_btn = QPushButton(tr("near color"))
+        end_color_btn = QPushButton(tr("far color"))
         start_alpha = SimpleIntEdit()
         end_alpha = SimpleIntEdit()
         start_width = SimpleFloatEdit()
         end_width = SimpleFloatEdit()
         frames_spin = SimpleIntEdit()
-        frames_all = QCheckBox("all")
-        simple_check = QCheckBox("simple")
+        frames_all = QCheckBox(tr("all"))
+        simple_check = QCheckBox(tr("simple"))
         far_hsv_s = QLineEdit("0")
         far_hsv_v = QLineEdit("0")
         for edit in [start_alpha, end_alpha, start_width, end_width, frames_spin]:
@@ -951,14 +962,14 @@ class DataDisplayMixin:
             widget.valueChanged.connect(self.refresh_display)
         ids_edit = QLineEdit()
         range_edit = QLineEdit(str(self.settings.value(f'display/trail_{which}_frame_ranges', '') or ''))
-        range_edit.setPlaceholderText('All frames, or 100-300, 500-800')
+        range_edit.setPlaceholderText(tr('All frames, or 100-300, 500-800'))
         set_help(range_edit, help_message('data.display.trail_frame_ranges'))
         range_edit.editingFinished.connect(self.invalidate_trail_preview_cache)
         setattr(self, which+'_trail_range_edit', range_edit)
-        ids_edit.setPlaceholderText("IDs, e.g. 12, 107, 200-203")
-        all_btn = QCheckBox("All IDs")
-        pin_btn = QPushButton("Pin selected")
-        clear_btn = QPushButton("Clear selected")
+        ids_edit.setPlaceholderText(tr("IDs, e.g. 12, 107, 200-203"))
+        all_btn = QCheckBox(tr("All IDs"))
+        pin_btn = QPushButton(tr("Pin selected"))
+        clear_btn = QPushButton(tr("Clear selected"))
 
         enable.stateChanged.connect(self.refresh_display)
         apply_all.stateChanged.connect(lambda _state, mode=which: self.sync_trail_control_states(mode))
@@ -1017,31 +1028,31 @@ class DataDisplayMixin:
         self.update_color_button(end_color_btn, self.before_end_color if which == "before" else self.after_end_color)
 
         layout.addWidget(enable, 0, 0)
-        layout.addWidget(QLabel("Style:"), 0, 1, alignment=Qt.AlignRight)
+        layout.addWidget(QLabel(tr("Style:")), 0, 1, alignment=Qt.AlignRight)
         layout.addWidget(style, 0, 2)
         layout.addWidget(apply_all, 0, 3, 1, 2, alignment=Qt.AlignRight)
         layout.addWidget(simple_check, 1, 0)
-        layout.addWidget(QLabel("Frames:"), 1, 1, alignment=Qt.AlignRight)
+        layout.addWidget(QLabel(tr("Frames:")), 1, 1, alignment=Qt.AlignRight)
         layout.addWidget(frames_spin, 1, 2)
         layout.addWidget(frames_all, 1, 3, 1, 2, alignment=Qt.AlignCenter)
         layout.addWidget(start_color_btn, 2, 0)
-        layout.addWidget(QLabel("alpha:"), 2, 1, alignment=Qt.AlignRight)
+        layout.addWidget(QLabel(tr("alpha:")), 2, 1, alignment=Qt.AlignRight)
         layout.addWidget(start_alpha, 2, 2)
-        layout.addWidget(QLabel("width:"), 2, 3, alignment=Qt.AlignRight)
+        layout.addWidget(QLabel(tr("width:")), 2, 3, alignment=Qt.AlignRight)
         layout.addWidget(start_width, 2, 4)
         layout.addWidget(end_color_btn, 3, 0)
-        layout.addWidget(QLabel("alpha:"), 3, 1, alignment=Qt.AlignRight)
+        layout.addWidget(QLabel(tr("alpha:")), 3, 1, alignment=Qt.AlignRight)
         layout.addWidget(end_alpha, 3, 2)
-        layout.addWidget(QLabel("width:"), 3, 3, alignment=Qt.AlignRight)
+        layout.addWidget(QLabel(tr("width:")), 3, 3, alignment=Qt.AlignRight)
         layout.addWidget(end_width, 3, 4)
-        layout.addWidget(QLabel("far HSV:"), 4, 0)
-        layout.addWidget(QLabel("Saturation:"), 4, 1, alignment=Qt.AlignRight)
+        layout.addWidget(QLabel(tr("far HSV:")), 4, 0)
+        layout.addWidget(QLabel(tr("Saturation:")), 4, 1, alignment=Qt.AlignRight)
         layout.addWidget(far_hsv_s, 4, 2)
-        layout.addWidget(QLabel("Value:"), 4, 3, alignment=Qt.AlignRight)
+        layout.addWidget(QLabel(tr("Value:")), 4, 3, alignment=Qt.AlignRight)
         layout.addWidget(far_hsv_v, 4, 4)
-        layout.addWidget(QLabel("Always trail IDs:"), 5, 0)
+        layout.addWidget(QLabel(tr("Always trail IDs:")), 5, 0)
         layout.addWidget(ids_edit, 5, 1, 1, 4)
-        range_label = QLabel('Frame range:')
+        range_label = QLabel(tr('Frame range:'))
         set_help(range_label, help_message('data.display.trail_frame_ranges'))
         layout.addWidget(range_label, 6, 0)
         layout.addWidget(range_edit, 6, 1, 1, 4)
@@ -1167,21 +1178,21 @@ class DataDisplayMixin:
         finally:
             self.end_loading()
         if ok:
-            self.statusBar().showMessage(f"GPU overlay enabled: {reason}", 5000)
+            self.statusBar().showMessage(tr('GPU overlay enabled: {v0}', v0=(reason)), 5000)
             self.refresh_display()
             return
         answer = QMessageBox.question(
             self,
-            "CUDA overlay unavailable",
-            f"{reason}\n\nFall back to CPU overlay and disable GPU overlay?",
+            tr("CUDA overlay unavailable"),
+            tr('{v0}\n\nFall back to CPU overlay and disable GPU overlay?', v0=(reason)),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
         self.set_overlay_render_mode_cpu()
         if answer == QMessageBox.StandardButton.Yes:
-            self.statusBar().showMessage("GPU overlay disabled; CPU overlay will be used.", 5000)
+            self.statusBar().showMessage(tr("GPU overlay disabled; CPU overlay will be used."), 5000)
         else:
-            QMessageBox.information(self, "GPU overlay disabled", "GPU overlay remains disabled because the requested GPU path is unavailable.")
+            QMessageBox.information(self, tr("GPU overlay disabled"), tr("GPU overlay remains disabled because the requested GPU path is unavailable."))
         self.refresh_display()
 
     def gpu_overlay_enabled_strict(self, *, prompt: bool = True) -> bool:
@@ -1193,8 +1204,8 @@ class DataDisplayMixin:
         if prompt:
             answer = QMessageBox.question(
                 self,
-                "CUDA overlay unavailable",
-                f"{reason}\n\nUse CPU overlay for this operation?",
+                tr("CUDA overlay unavailable"),
+                tr('{v0}\n\nUse CPU overlay for this operation?', v0=(reason)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )
@@ -1218,14 +1229,14 @@ class DataDisplayMixin:
             self._gpu_preview_error_reported = True
             answer = QMessageBox.question(
                 self,
-                "CUDA overlay unavailable",
-                f"{reason}\n\nFall back to CPU overlay for preview?",
+                tr("CUDA overlay unavailable"),
+                tr('{v0}\n\nFall back to CPU overlay for preview?', v0=(reason)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )
             if answer != QMessageBox.StandardButton.Yes:
                 raise RuntimeError(f"GPU overlay is enabled but unavailable: {reason}")
-            self.statusBar().showMessage(f"GPU overlay disabled for preview: {reason}", 8000)
+            self.statusBar().showMessage(tr('GPU overlay disabled for preview: {v0}', v0=(reason)), 8000)
             self.set_overlay_render_mode_cpu()
         return False
 
@@ -1268,6 +1279,7 @@ class DataDisplayMixin:
         self._loading_display_settings = True
         s = self.settings
         try:
+            self.language_combo.setCurrentIndex(max(0,self.language_combo.findData(str(s.value('ui/language','en')))))
             bool_items = [
                 (self.ids_check, "display/show_ids", True),
                 (self.ids_while_playing_check, "display/ids_while_playing", True),
@@ -1496,10 +1508,14 @@ class DataDisplayMixin:
         self.sync_display_control_states()
 
     def hud_settings(self) -> dict:
-        return {name: dict(enabled=self.hud_checks[name].isChecked(), position=self.hud_positions[name],
+        result = {name: dict(enabled=self.hud_checks[name].isChecked(), position=self.hud_positions[name],
                            font_size=controls['font'].value(), outline_width=controls['outline'].value(),
                            color=self.color_tuple(self.hud_colors[name]), outline_color=self.color_tuple(self.hud_outline_colors[name]))
                 for name, controls in self.hud_controls.items()}
+        for name,text in {'frame':'Frame {frame}/{total}', 'counts':'Bee: {bee}    Hornet: {hornet}',
+                          'scale':'{cm:g} cm', 'camera':'Cam'}.items():
+            result[name]['text']=tr(text)
+        return result
 
     def hud_position_changed(self, name, *, finish=False):
         field = self.hud_controls[name]['position']
@@ -1653,6 +1669,7 @@ class DataDisplayMixin:
             ),
             "recovery/enabled": int(self.recovery_enabled_check.isChecked()),
             "ui/window_width": int(self.ui_window_width_spin.value()),
+            "ui/language": self.language_combo.currentData(),
             "ui/window_height": int(self.ui_window_height_spin.value()),
             "ui/right_panel_width": int(self.ui_right_width_spin.value()),
             "ui/info_panel_height": int(self.ui_info_height_spin.value()),
@@ -1707,9 +1724,9 @@ class DataDisplayMixin:
         changed = {display_settings_group(key) for key in current.keys() | self._saved_display_values.keys()
                    if current.get(key) != self._saved_display_values.get(key)}
         self.unsaved_settings_groups = [group for group in DISPLAY_SETTINGS_GROUPS if group in changed]
-        text = 'Unsaved: ' + (', '.join(self.unsaved_settings_groups) or 'None')
-        self.unsaved_settings_label.setText(text)
-        self.unsaved_settings_label.setToolTip(text)
+        text = tr('Unsaved: {groups}',groups=', '.join(tr(group) for group in self.unsaved_settings_groups) or tr('None'))
+        self.unsaved_settings_label.setText(tr(text))
+        self.unsaved_settings_label.setToolTip(tr(text))
 
     def save_type_settings(self):
         previous=self.settings_scope_combo.currentText()
@@ -1737,7 +1754,7 @@ class DataDisplayMixin:
         scope = self.settings_scope_combo.currentText()
         for mode in ('before', 'after'):
             if scope in ('All', 'Trail '+mode) and self.trail_allowed_frame_ranges(mode) == ((0, 0),):
-                QMessageBox.warning(self, 'Invalid trail frame range', help_message('data.display.trail_frame_ranges'))
+                QMessageBox.warning(self, tr('Invalid trail frame range'), help_message('data.display.trail_frame_ranges'))
                 return
         values = {key: value for key, value in self.display_settings_values().items()
                   if scope == 'All' or display_settings_group(key) == scope}
@@ -1753,14 +1770,14 @@ class DataDisplayMixin:
             if scope in ('All','Boutlist fields'):
                 verification=validate_catalog(self.verify_types_table.definitions(),'verify_types')
         except (ValueError,TypeError) as exc:
-            QMessageBox.warning(self,'Invalid type settings',str(exc))
+            QMessageBox.warning(self,tr('Invalid type settings'),tr(str(exc)))
             return
         mapping = None
         if scope in ('All', 'Boutlist fields'):
             try:
                 mapping = validate_mapping({**{key: edit.text() for key, edit in self.boutlist_field_edits.items()}, **{row['key']:row['column'] if row['enabled'] and row['sync'] else '' for row in verification}})
             except ValueError as exc:
-                QMessageBox.warning(self, 'Invalid boutlist fields', str(exc))
+                QMessageBox.warning(self, tr('Invalid boutlist fields'), tr(str(exc)))
                 return
         if verification is not None:
             from core.boutlist_fields import BOUTLIST_FIELDS
@@ -1783,7 +1800,7 @@ class DataDisplayMixin:
             self.save_registered_table_column_widths()
         self.settings.sync()
         if self.settings.status() != self.settings.Status.NoError:
-            QMessageBox.warning(self, 'Settings save failed', settings_path_text(self.settings))
+            QMessageBox.warning(self, tr('Settings save failed'), tr(settings_path_text(self.settings)))
             return
         if events is not None:
             self.event_types=events
@@ -1807,7 +1824,7 @@ class DataDisplayMixin:
                 del self._saved_display_values[key]
         self._saved_display_values.update(values)
         self.refresh_settings_dirty_state()
-        self.statusBar().showMessage(f'{scope} settings saved to {settings_path_text(self.settings)}', 5000)
+        self.statusBar().showMessage(tr('{v0} settings saved to {v1}', v0=(scope), v1=(settings_path_text(self.settings))), 5000)
 
     def apply_right_panel_width(self, *_args) -> None:
         if getattr(self, '_closing', False) or not hasattr(self, 'main_splitter'):
@@ -1857,7 +1874,7 @@ class DataDisplayMixin:
                     self.ui_info_height_spin.setValue(max(80, int(sizes[0])))
         finally:
             self._ui_geometry_guard = False
-        self.statusBar().showMessage("Window geometry synced into Display controls.", 3000)
+        self.statusBar().showMessage(tr("Window geometry synced into Display controls."), 3000)
 
     def trail_frames_all_changed(self, mode: str) -> None:
         if mode == "before":
@@ -2111,9 +2128,9 @@ class DataDisplayMixin:
             if current_mode != "cpu_frames" and not loading:
                 answer = QMessageBox.question(
                     self,
-                    "Expanded canvas requires cpu_frames",
-                    "Expanded motion canvas cannot share mpv's native video surface.\n\n"
-                    "Switch the renderer to cpu_frames and use the OpenGL PBO/warp path?",
+                    tr("Expanded canvas requires cpu_frames"),
+                    tr("Expanded motion canvas cannot share mpv's native video surface.\n\n"
+                    "Switch the renderer to cpu_frames and use the OpenGL PBO/warp path?"),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
                 )
@@ -2138,9 +2155,9 @@ class DataDisplayMixin:
                     and not self.reverse_play_check.isChecked()):
                 answer = QMessageBox.question(
                     self,
-                    "Keep cpu_frames renderer?",
-                    "Expanded motion canvas is disabled.\n\n"
-                    "Keep using the cpu_frames renderer?",
+                    tr("Keep cpu_frames renderer?"),
+                    tr("Expanded motion canvas is disabled.\n\n"
+                    "Keep using the cpu_frames renderer?"),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
                 )
@@ -2193,7 +2210,7 @@ class DataDisplayMixin:
             "metric_grid": self.metric_grid_color,
             "point_fill": self.point_fill_color,
         }.get(which, QColor(255, 255, 255))
-        color = QColorDialog.getColor(current, self, f"Pick {which} color")
+        color = QColorDialog.getColor(current, self, tr('Pick {which} color',which=tr(which)))
         if not color.isValid():
             return
         if which == "id_outline":
@@ -2216,7 +2233,7 @@ class DataDisplayMixin:
 
     def pick_hud_color(self, name, *, outline=False):
         colors = self.hud_outline_colors if outline else self.hud_colors
-        color = QColorDialog.getColor(colors[name], self, 'Pick '+name+(' outline' if outline else ' font')+' color')
+        color = QColorDialog.getColor(colors[name], self, tr('Pick {name} {part} color',name=tr(name),part=tr('outline' if outline else 'font')))
         if color.isValid():
             colors[name] = QColor(color)
             self.update_color_button(self.hud_controls[name]['outline_color_btn' if outline else 'color_btn'], color)
@@ -2226,7 +2243,7 @@ class DataDisplayMixin:
         attr = f"{which}_{'end' if end else 'start'}_color"
         btn = getattr(self, f"{which}_{'end' if end else 'start'}_color_btn")
         current = getattr(self, attr)
-        color = QColorDialog.getColor(current, self, f"Pick {which} {'end' if end else 'start'} trail color")
+        color = QColorDialog.getColor(current, self, tr('Pick {which} {part} trail color',which=tr(which),part=tr('end' if end else 'start')))
         if not color.isValid():
             return
         setattr(self, attr, QColor(color))
@@ -2265,7 +2282,7 @@ class DataDisplayMixin:
             all_check, edit = self.trail_mode_widgets(mode)
             checked = all_check.isChecked()
             edit.setEnabled(not checked)
-            edit.setPlaceholderText("All IDs" if checked else "IDs, e.g. 12, 107, 200-203")
+            edit.setPlaceholderText(tr("All IDs" if checked else "IDs, e.g. 12, 107, 200-203"))
             if checked:
                 edit.blockSignals(True)
                 edit.clear()
@@ -2316,11 +2333,11 @@ class DataDisplayMixin:
 
     def pin_selected_trails(self, which: str | None = None) -> None:
         if not (self.trail_before_check.isChecked() or self.trail_after_check.isChecked()):
-            QMessageBox.information(self, "Trail is off", "Enable Trail before or Trail after first.")
+            QMessageBox.information(self, tr("Trail is off"), tr("Enable Trail before or Trail after first."))
             return
         selected_manual_names = set(self.selected_manual_names())
         if not self.selected_track_ids and not selected_manual_names:
-            QMessageBox.information(self, "No selected ID", "Select one or more boxes first.")
+            QMessageBox.information(self, tr("No selected ID"), tr("Select one or more boxes first."))
             return
         target_ids = {int(tid) for tid in self.selected_track_ids}
         modes = [which] if which in {"before", "after"} else []
@@ -2505,7 +2522,7 @@ class DataDisplayMixin:
             first_name = next(iter(sorted(manual_names)))
             current_tuple = self.manual_name_rgb(first_name)
         current = QColor(*current_tuple)
-        color = QColorDialog.getColor(current, self, "Choose ID color")
+        color = QColorDialog.getColor(current, self, tr("Choose ID color"))
         if not color.isValid():
             return
         rgb = self.color_tuple(color)
@@ -2546,21 +2563,21 @@ class DataDisplayMixin:
                 label = f"ID {next(iter(sorted(manual_names)))} color"
             else:
                 label = f"{total} ID colors"
-            self.change_id_color_btn.setText(label)
+            self.change_id_color_btn.setText(tr(label))
             if uniform:
                 self.update_color_button(self.change_id_color_btn, QColor(*first_rgb))
             else:
                 self.change_id_color_btn.setStyleSheet("")
         elif self.last_id_color_button_color is not None:
-            self.change_id_color_btn.setText("ID color")
+            self.change_id_color_btn.setText(tr("ID color"))
             self.update_color_button(self.change_id_color_btn, self.last_id_color_button_color)
         else:
-            self.change_id_color_btn.setText("ID color")
+            self.change_id_color_btn.setText(tr("ID color"))
             self.change_id_color_btn.setStyleSheet("")
 
     def start_pick_avoid_color(self) -> None:
         self.picking_avoid_color = True
-        self.statusBar().showMessage("Click a video pixel to append an avoided RGB color.")
+        self.statusBar().showMessage(tr("Click a video pixel to append an avoided RGB color."))
 
     def append_avoid_color(self, rgb: tuple[int, int, int]) -> None:
         text = self.avoid_colors_edit.text().strip()
@@ -2580,15 +2597,15 @@ class DataDisplayMixin:
         if not hasattr(self, "axis_origin_edit"):
             return
         if self.axis_origin_x_px is None or self.axis_origin_y_px is None:
-            self.axis_origin_edit.setText("not set")
+            self.axis_origin_edit.setText(tr("not set"))
             return
         hx = safe_float(self.session.working_hive_x_px, math.nan)
         hy = safe_float(self.session.working_hive_y_px, math.nan)
         is_hive = math.isfinite(hx) and math.isfinite(hy) and abs(float(hx) - self.axis_origin_x_px) < 0.5 and abs(float(hy) - self.axis_origin_y_px) < 0.5
         suffix = " (hive)" if is_hive else ""
-        self.axis_origin_edit.setText(f"x={self.axis_origin_x_px:.1f}, y={self.axis_origin_y_px:.1f}{suffix}")
+        self.axis_origin_edit.setText(tr('x={v0:.1f}, y={v1:.1f}{v2}', v0=(self.axis_origin_x_px), v1=(self.axis_origin_y_px), v2=(suffix)))
 
     def start_set_axis_origin(self) -> None:
         self.setting_axis_origin = True
         self.canvas.allow_outside_click = True
-        self.statusBar().showMessage("Click the axis origin in or outside the video image.")
+        self.statusBar().showMessage(tr("Click the axis origin in or outside the video image."))

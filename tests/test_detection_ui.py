@@ -327,11 +327,15 @@ class DetectionUITests(unittest.TestCase):
         self.assertGreater(self.main.detect_status_scroll.horizontalScrollBar().maximum(), 0)
         self.assertLess(self.main.detect_status_scroll.height(), 70)
 
-    def test_source_worker_precedes_existing_configured_executable(self):
+    def test_configured_worker_precedes_source_and_source_remains_available(self):
         compiled = self.directory / "DetectionWorker.exe"
         compiled.touch()
         self.main.settings.setValue("detection/worker_path", str(compiled))
         program, prefix = self.main.detection_worker_command()
+        self.assertEqual(Path(program),compiled)
+        self.assertEqual(prefix,[])
+        self.main.settings.remove('detection/worker_path')
+        program,prefix=self.main.detection_worker_command()
         self.assertEqual(Path(prefix[0]).name, "detection_worker.py")
         self.assertEqual(program, sys.executable)
 

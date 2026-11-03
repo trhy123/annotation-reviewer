@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from app.constants import PERFORMANCE_DEFAULTS
 from ui.file_picker import get_open_file_name
 from PySide6.QtCore import QProcess
@@ -55,7 +56,7 @@ class RecoveryMixin:
             edit = self.overlay_cache_dir_edit
             title = "Overlay layer cache directory"
         initial = expand_portable_path(edit.text().strip()) or str(Path(tempfile.gettempdir()))
-        chosen = QFileDialog.getExistingDirectory(self, title, initial)
+        chosen = QFileDialog.getExistingDirectory(self, tr(title), initial)
         if not chosen:
             return
         edit.setText(collapse_portable_path(chosen))
@@ -71,9 +72,9 @@ class RecoveryMixin:
         default_name = f"annotation_reviewer_{bout_id}_{time.strftime('%Y%m%d_%H%M%S')}.pkl"
         chosen, _filter = QFileDialog.getSaveFileName(
             self,
-            "Save recovery snapshot",
+            tr("Save recovery snapshot"),
             str(initial_dir / default_name),
-            "Recovery snapshots (*.pkl *.pickle)",
+            tr("Recovery snapshots (*.pkl *.pickle)"),
         )
         if not chosen:
             return
@@ -88,9 +89,9 @@ class RecoveryMixin:
             try:
                 target = future.result()
             except Exception as exc:
-                QMessageBox.critical(self, "Snapshot save failed", str(exc))
+                QMessageBox.critical(self, tr("Snapshot save failed"), tr(str(exc)))
                 return
-            QMessageBox.information(self, "Snapshot saved", f"Recovery snapshot saved:\n{target}")
+            QMessageBox.information(self, tr("Snapshot saved"), tr('Recovery snapshot saved:\n{v0}', v0=(target)))
 
         QTimer.singleShot(100, finish_when_ready)
 
@@ -99,7 +100,7 @@ class RecoveryMixin:
         initial_dir.mkdir(parents=True, exist_ok=True)
         chosen, _filter = get_open_file_name(
             self,
-            "Open recovery snapshot",
+            tr("Open recovery snapshot"),
             str(initial_dir),
             "Recovery snapshots (*.manifest.json *.pkl *.pickle);;"
             "Incremental manifests (*.manifest.json);;"
@@ -110,15 +111,15 @@ class RecoveryMixin:
         try:
             payload = self.recovery_store.load(Path(chosen))
         except Exception as exc:
-            QMessageBox.critical(self, "Snapshot open failed", str(exc))
+            QMessageBox.critical(self, tr("Snapshot open failed"), tr(str(exc)))
             return
         if payload is None:
-            QMessageBox.warning(self, "Snapshot open failed", "The selected snapshot is empty or unavailable.")
+            QMessageBox.warning(self, tr("Snapshot open failed"), tr("The selected snapshot is empty or unavailable."))
             return
         answer = QMessageBox.question(
             self,
-            "Open recovery snapshot?",
-            "Replace the current in-memory session with the selected snapshot? Unsaved current changes will be replaced.",
+            tr("Open recovery snapshot?"),
+            tr("Replace the current in-memory session with the selected snapshot? Unsaved current changes will be replaced."),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -182,7 +183,7 @@ class RecoveryMixin:
     def clear_idle_layer_cache(self) -> None:
         self.cancel_idle_layer_cache(clear_memory=True)
         self.idle_layer_cache.clear_disk()
-        self.statusBar().showMessage("Cleared idle overlay layer cache.", 4000)
+        self.statusBar().showMessage(tr("Cleared idle overlay layer cache."), 4000)
 
     def idle_layer_cache_enabled(self) -> bool:
         return bool(
@@ -238,7 +239,7 @@ class RecoveryMixin:
                     cache_key, layers = result
                     self.idle_layer_cache.put(cache_key, layers, persist=True)
             except Exception as exc:
-                self.statusBar().showMessage(f"Idle overlay cache skipped: {exc}", 4000)
+                self.statusBar().showMessage(tr('Idle overlay cache skipped: {v0}', v0=(exc)), 4000)
         if self.timer.isActive() or not self.idle_layer_cache_enabled():
             self.idle_layer_timer.stop()
             return
@@ -380,7 +381,7 @@ class RecoveryMixin:
             self._recovery_scheduled_generation = generation
             self._recovery_snapshot_pending = True
         except Exception as exc:
-            self.statusBar().showMessage(f"Recovery snapshot skipped: {exc}", 5000)
+            self.statusBar().showMessage(tr('Recovery snapshot skipped: {v0}', v0=(exc)), 5000)
 
     @staticmethod
     def recovery_snapshot_label(path: Path) -> str:
@@ -413,13 +414,13 @@ class RecoveryMixin:
             return
 
         dialog = QDialog(self)
-        dialog.setWindowTitle("Recover previous session")
+        dialog.setWindowTitle(tr("Recover previous session"))
         dialog.setModal(True)
         dialog.resize(760, 180)
         layout = QVBoxLayout(dialog)
         message = QLabel(
-            "A previous Annotation Reviewer session did not close normally. "
-            "Choose a recovery snapshot to restore."
+            tr("A previous Annotation Reviewer session did not close normally. "
+            "Choose a recovery snapshot to restore.")
         )
         message.setWordWrap(True)
         layout.addWidget(message)
@@ -431,9 +432,9 @@ class RecoveryMixin:
         layout.addWidget(path_label)
 
         button_row = QHBoxLayout()
-        yes_button = QPushButton("Yes", dialog)
-        delete_button = QPushButton("Delete", dialog)
-        no_button = QPushButton("No", dialog)
+        yes_button = QPushButton(tr("Yes"), dialog)
+        delete_button = QPushButton(tr("Delete"), dialog)
+        no_button = QPushButton(tr("No"), dialog)
         button_row.addStretch(1)
         button_row.addWidget(yes_button)
         button_row.addWidget(delete_button)
@@ -446,7 +447,7 @@ class RecoveryMixin:
 
         def update_path_label() -> None:
             path = selected_path()
-            path_label.setText(str(path) if path is not None else "No recovery snapshots remain.")
+            path_label.setText(tr(str(path) if path is not None else "No recovery snapshots remain."))
 
         def repopulate(preferred: Path | None = None) -> None:
             current = preferred or selected_path()
@@ -473,7 +474,7 @@ class RecoveryMixin:
             try:
                 self.recovery_store.delete_snapshot(path)
             except Exception as exc:
-                QMessageBox.warning(dialog, "Delete recovery snapshot failed", str(exc))
+                QMessageBox.warning(dialog, tr("Delete recovery snapshot failed"), tr(str(exc)))
                 return
             repopulate()
 
@@ -491,7 +492,7 @@ class RecoveryMixin:
         try:
             payload = self.recovery_store.load(path)
         except Exception as exc:
-            QMessageBox.warning(self, "Recovery snapshot unavailable", str(exc))
+            QMessageBox.warning(self, tr("Recovery snapshot unavailable"), tr(str(exc)))
             return
         if payload is not None:
             self.restore_recovery_payload(payload, discard_source=path)
@@ -504,7 +505,7 @@ class RecoveryMixin:
     ) -> None:
         restored_session = payload.get("session")
         if not isinstance(restored_session, V5AnnotationSession):
-            QMessageBox.warning(self, "Recovery failed", "The snapshot does not contain a valid annotation session.")
+            QMessageBox.warning(self, tr("Recovery failed"), tr("The snapshot does not contain a valid annotation session."))
             return
         self.begin_loading("Restoring recovery snapshot...",prominent=True)
         self._recovery_restoring = True
@@ -652,10 +653,10 @@ class RecoveryMixin:
             self.update_file_panel()
             self.update_window_title()
             recovery_message = "Recovered the previous unclean session. Save the CSV to persist it."
-            self.statusBar().showMessage(recovery_message, 12000)
+            self.statusBar().showMessage(tr(recovery_message), 12000)
             restored_ok = True
         except Exception as exc:
-            QMessageBox.critical(self, "Recovery failed", str(exc))
+            QMessageBox.critical(self, tr("Recovery failed"), tr(str(exc)))
         finally:
             self._recovery_restoring = False
             self.end_loading()

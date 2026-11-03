@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Slot
 from pathlib import Path
@@ -403,7 +404,7 @@ class Playback_SeekMixin:
             source="seek-timeout",
         )
         self.statusBar().showMessage(
-            f"{message}; retained complete frame {fallback}.",
+            tr('{v0}; retained complete frame {v1}.', v0=(message), v1=(fallback)),
             6000,
         )
         self.set_playback_state(PlaybackState.PAUSED)
@@ -414,7 +415,7 @@ class Playback_SeekMixin:
             self.timer.stop()
             self.stop_decode_worker()
             self.native_set_paused(True)
-            self.play_btn.setText("▷")
+            self.play_btn.setText(tr("▷"))
 
     def resume_mpv_playback_after_seek(self) -> None:
         if not self.mpv_gl_resume_after_seek:
@@ -512,7 +513,7 @@ class Playback_SeekMixin:
         if self.timer.isActive():
             self.timer.stop()
         self.mpv_gl_correct_speed_session_primed = bool(generation_is_primed)
-        self.play_btn.setText("||")
+        self.play_btn.setText(tr("||"))
         if timeout_ms <= 0:
             self.finish_mpv_gl_correct_speed_warmup()
         else:
@@ -622,7 +623,7 @@ class Playback_SeekMixin:
         if not self.timer.isActive():
             self.timer.start()
         self.native_set_paused(False)
-        self.statusBar().showMessage("Playback started.", 1500)
+        self.statusBar().showMessage(tr("Playback started."), 1500)
 
     def finish_mpv_gl_pending_seek(self, display_frame: int | None = None) -> None:
         pending = self.mpv_gl_pending_frame
@@ -855,7 +856,7 @@ class Playback_SeekMixin:
                 # A first ordinal index can take longer than a normal seek.
                 # Keep the last verified picture visible; an FPS/PTS fallback
                 # would silently relabel a different picture after a PTS gap.
-                self.statusBar().showMessage(f"Locating decoded picture {frame_i}; waiting for the frame index/decoder...",5000)
+                self.statusBar().showMessage(tr('Locating decoded picture {v0}; waiting for the frame index/decoder...', v0=(frame_i)),5000)
                 return
             pending_return = self.exact_paused_return_state
             pending_update_panels = bool(self.exact_paused_update_panels)
@@ -866,7 +867,7 @@ class Playback_SeekMixin:
                 # authoritative source. Do not fall back to an mpv step that
                 # can block the whole playback state on one unconfirmed frame.
                 self.statusBar().showMessage(
-                    f"Exact frame decode timed out at frame {frame_i}; retrying sequential decode.",
+                    tr('Exact frame decode timed out at frame {v0}; retrying sequential decode.', v0=(frame_i)),
                     3000,
                 )
                 self.play_next_due_time = time.perf_counter()
@@ -946,7 +947,7 @@ class Playback_SeekMixin:
                             source='nearby-picture', return_state=PlaybackState.PAUSED)
                         return
                 self.set_playback_state(PlaybackState.PAUSED)
-                self.statusBar().showMessage(f"Could not verify decoded picture {frame_id}: {error or 'end of stream'}. The last verified picture is retained.",8000)
+                self.statusBar().showMessage(tr('Could not verify decoded picture {v0}: {v1}. The last verified picture is retained.', v0=(frame_id), v1=(error or 'end of stream')),8000)
                 self.set_navigation_widgets_to_frame(self.current_frame)
                 return
             if (
@@ -954,7 +955,7 @@ class Playback_SeekMixin:
                 and self.playback_preserves_every_frame()
             ):
                 self.statusBar().showMessage(
-                    f"Exact frame decode failed at {int(frame_id)}: {error or 'empty frame'}; retrying sequential decode.",
+                    tr('Exact frame decode failed at {v0}: {v1}; retrying sequential decode.', v0=(int(frame_id)), v1=(error or 'empty frame')),
                     5000,
                 )
                 self.set_playback_state(PlaybackState.PLAYING)
@@ -963,7 +964,7 @@ class Playback_SeekMixin:
                     self.timer.start()
                 return
             self.statusBar().showMessage(
-                f"Exact frame decode failed at {int(frame_id)}: {error or 'empty frame'}; retrying with mpv.",
+                tr('Exact frame decode failed at {v0}: {v1}; retrying with mpv.', v0=(int(frame_id)), v1=(error or 'empty frame')),
                 7000,
             )
             self.begin_mpv_gl_seek(
@@ -979,7 +980,7 @@ class Playback_SeekMixin:
             return
         if getattr(self, '_nearby_picture_failed', set()):
             origin = getattr(self, '_nearby_picture_origin', frame_id)
-            self.statusBar().showMessage(f"Could not decode frame {origin}; showing verified nearby frame {frame_id}. Annotations were not moved.", 10000)
+            self.statusBar().showMessage(tr('Could not decode frame {v0}; showing verified nearby frame {v1}. Annotations were not moved.', v0=(origin), v1=(frame_id)), 10000)
             self._nearby_picture_failed = set()
         started_at = time.perf_counter()
         frame_array = np.ascontiguousarray(frame)
@@ -1032,7 +1033,7 @@ class Playback_SeekMixin:
                 if delayed_retry:
                     self.queue_native_seek_retries(int(frame))
             except Exception as exc:
-                self.statusBar().showMessage(f"mpv_gl seek failed: {exc}")
+                self.statusBar().showMessage(tr('mpv_gl seek failed: {v0}', v0=(exc)))
             return
 
     def native_set_paused(self, paused: bool) -> None:
@@ -1041,7 +1042,7 @@ class Playback_SeekMixin:
                 self.mpv_gl_renderer.set_paused(bool(paused))
                 self.canvas.update()
             except Exception as exc:
-                self.statusBar().showMessage(f"mpv_gl pause failed: {exc}")
+                self.statusBar().showMessage(tr('mpv_gl pause failed: {v0}', v0=(exc)))
             return
 
     def native_set_speed(self) -> None:
@@ -1050,5 +1051,5 @@ class Playback_SeekMixin:
                 self.mpv_gl_renderer.set_speed(float(self.playback_speed()))
                 self.canvas.update()
             except Exception as exc:
-                self.statusBar().showMessage(f"mpv_gl speed failed: {exc}")
+                self.statusBar().showMessage(tr('mpv_gl speed failed: {v0}', v0=(exc)))
             return

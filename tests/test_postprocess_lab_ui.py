@@ -278,13 +278,15 @@ class LabUITests(unittest.TestCase):
                    if isinstance(node, ast.FunctionDef)]
         names = {'prepare_for_annotation_edit': (), 'confirm_and_apply': (None,),
                  'handle_canvas_right_click': (1, 1, False, False)}
-        fake = SimpleNamespace(detection_ui=SimpleNamespace(lab=self.lab), statusBar=lambda: Mock())
+        fake = SimpleNamespace(detection_ui=SimpleNamespace(lab=self.lab), statusBar=lambda: Mock(),
+                               clear_linear_change_preview=Mock())
         for method in methods:
             if isinstance(method, ast.FunctionDef) and method.name in names:
                 method.returns = None
                 for arg in method.args.args + method.args.kwonlyargs:
                     arg.annotation = None
-                namespace = {}
+                from app.i18n import tr
+                namespace = {'tr':tr}
                 exec(compile(ast.Module(body=[method], type_ignores=[]), str(source), 'exec'), namespace)
                 namespace[method.name](fake, *names[method.name])
 

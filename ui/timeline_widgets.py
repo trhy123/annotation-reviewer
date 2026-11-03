@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 
 import math
 from collections.abc import Iterable
@@ -9,7 +10,6 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, Q
 from PySide6.QtWidgets import QSlider, QStyle, QStyleOptionSlider, QWidget
 
 from core.reviewer_core import safe_int
-from ui.help_text import help_message
 from ui.tables import id_text_outline
 
 
@@ -372,17 +372,18 @@ class SeekSlider(QSlider):
         snapped = self.mark_frame_at(event.position()) if not self.track_rect().contains(event.position().toPoint()) else None
         if snapped != self._hover_snap_frame:
             self._hover_snap_frame = snapped
-            self.setToolTip(help_message('timeline.snap_hover', v0=snapped) if snapped is not None
-                            else str(self.property('helpText') or ''))
         self.frameHovered.emit(snapped if snapped is not None else self.frame_for_x(event.position().x()))
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         if self._hover_snap_frame is not None:
             self._hover_snap_frame = None
-            self.setToolTip(str(self.property('helpText') or ''))
         self.hoverLeft.emit()
         super().leaveEvent(event)
+
+    def event(self, event):
+        if event.type()==QEvent.Type.ToolTip:return True
+        return super().event(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:

@@ -1,4 +1,5 @@
 """English control help shared by the assembled pages. Keys are widget attributes."""
+from app.i18n import tr
 from PySide6.QtCore import Qt, QObject, QEvent
 from PySide6.QtWidgets import (QWidget, QLabel, QLineEdit, QComboBox, QAbstractSpinBox,
                               QAbstractButton, QCheckBox, QGridLayout, QFormLayout,
@@ -14,7 +15,8 @@ class ComboContentTips(QObject):
             if detail and detail != text:
                 text += '\n\n' + str(detail)
             if text:
-                QToolTip.showText(event.globalPos(), text, view)
+                display=getattr(self.parent(),'displayText',tr)
+                QToolTip.showText(event.globalPos(), display(text), view)
             else:
                 QToolTip.hideText()
             return True
@@ -31,8 +33,9 @@ def input_value_tip(widget):
     """Input tips contain values only; explanations belong to labels."""
     if isinstance(widget, QComboBox):
         value = widget.currentText()
+        value = widget.displayText(value) if hasattr(widget,'displayText') else value
     elif isinstance(widget, QCheckBox):
-        value = 'True' if widget.isChecked() else 'False'
+        value = tr('True' if widget.isChecked() else 'False')
     else:
         value = widget.text()
     QWidget.setToolTip(widget, str(value))
@@ -40,11 +43,12 @@ def input_value_tip(widget):
 
 def set_help(widget, text):
     """Bind an explanation without replacing an input's current-value tooltip."""
+    text=tr(text)
     if not isinstance(widget, QWidget):
-        widget.setToolTip(text)
+        widget.setToolTip(tr(text))
         return
     widget.setProperty('helpText', text)
-    widget.setAccessibleDescription(text)
+    widget.setAccessibleDescription(tr(text))
     if widget.property('valueTooltip'):
         input_value_tip(widget)
         return
@@ -57,7 +61,7 @@ def set_help(widget, text):
         if isinstance(widget, QComboBox):
             combo_content_tips(widget)
     else:
-        widget.setToolTip(text)
+        widget.setToolTip(tr(text))
 
 
 def bind_label_help(root):
@@ -902,8 +906,8 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
 
 
 def help_message(key, **values):
-    """One lookup boundary for a future translated text catalogue."""
-    text = TEXT[key]
+    """Translate the template before substituting values."""
+    text = tr(TEXT[key])
     return text.format(**values) if values else text
 
 

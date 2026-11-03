@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtWidgets import QMessageBox
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import display_track_id
@@ -1122,8 +1123,8 @@ class OperationsBinding_ActionsMixin:
             details.append("...")
         QMessageBox.information(
             self,
-            "Binding action result",
-            "\n".join(details),
+            tr("Binding action result"),
+            tr("\n".join(details)),
         )
 
     def apply_binding_action_request_fields(
@@ -1176,11 +1177,9 @@ class OperationsBinding_ActionsMixin:
             )
         answer = QMessageBox.question(
             self,
-            f"Confirm {action_label}",
+            tr('Confirm {v0}', v0=(action_label)),
             (
-                f"Apply {action_label} to {len(requests)} selected row(s)?\n\n"
-                + "\n".join(lines[:20])
-                + ("\n..." if len(lines) > 20 else "")
+                tr('Apply {v0} to {v1} selected row(s)?\n\n', v0=(action_label), v1=(len(requests))) + tr("\n".join(lines[:20])) + tr("\n..." if len(lines) > 20 else "")
             ),
         )
         return answer == QMessageBox.StandardButton.Yes

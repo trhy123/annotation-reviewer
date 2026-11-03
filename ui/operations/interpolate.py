@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QMessageBox
 from ui.widgets import QComboBox
 from ui.help_text import help_message, set_help
@@ -90,7 +91,7 @@ class OperationsInterpolateMixin:
         if row is None:
             from ui.preview_editing import editor
             if editor(self) is not None:
-                self.statusBar().showMessage('Select a Raw or preview box at this endpoint first.',4000)
+                self.statusBar().showMessage(tr('Select a Raw or preview box at this endpoint first.'),4000)
                 return
             point = self.current_active_manual_point()
             if point is not None:
@@ -145,8 +146,8 @@ class OperationsInterpolateMixin:
         if frame is None:
             QMessageBox.warning(
                 self,
-                "Invalid interpolation anchor",
-                f"Anchor {which.upper()} needs a frame.",
+                tr("Invalid interpolation anchor"),
+                tr('Anchor {v0} needs a frame.', v0=(which.upper())),
             )
             return None
         track_id = safe_int(id_text, None)
@@ -184,8 +185,8 @@ class OperationsInterpolateMixin:
         if a_identity == (None, "") and b_identity == (None, ""):
             QMessageBox.warning(
                 self,
-                "Invalid interpolation anchors",
-                "At least one anchor needs an ID.",
+                tr("Invalid interpolation anchors"),
+                tr("At least one anchor needs an ID."),
             )
             return False
         if a_identity == (None, ""):
@@ -282,7 +283,7 @@ class OperationsInterpolateMixin:
     def apply_segment_selection(self, segment: dict[str, Any]) -> None:
         self._range_guard = True
         self.all_frames_check.setChecked(False)
-        self.range_edit.setText(f"{int(segment['start'])}-{int(segment['end'])}")
+        self.range_edit.setText(('{v0}-{v1}').format(v0=int(segment['start']), v1=int(segment['end'])))
         self._range_guard = False
         a_row, b_row = self.segment_anchor_rows(segment)
         if a_row is not None:
@@ -339,16 +340,16 @@ class OperationsInterpolateMixin:
             return
         start, end = sorted(int(anchor['frame']) for anchor in anchors)
         if start < 1 or end > self.session.max_frame:
-            QMessageBox.warning(self, 'Invalid endpoint frames', help_message('operations.interpolate.delete_frames'))
+            QMessageBox.warning(self, tr('Invalid endpoint frames'), help_message('operations.interpolate.delete_frames'))
             return
         targets = list(dict.fromkeys(
             display_track_id(anchor['track_id']) if anchor.get('track_id') is not None
             else str(anchor.get('manual_track_name', '')).strip() for anchor in anchors))
         targets = [target for target in targets if target]
         dialog = QDialog(self)
-        dialog.setWindowTitle('Delete interval')
+        dialog.setWindowTitle(tr('Delete interval'))
         layout = QFormLayout(dialog)
-        layout.addRow(QLabel(f'A–B: {start}–{end}'))
+        layout.addRow(QLabel(tr('A–B: {v0}–{v1}', v0=(start), v1=(end))))
         target_edit = QComboBox()
         target_edit.setEditable(True)
         target_edit.addItems(targets)
@@ -356,12 +357,12 @@ class OperationsInterpolateMixin:
             target_edit.setCurrentIndex(-1)
             target_edit.setEditText('')
         set_help(target_edit, help_message('operations.interpolate.delete_target'))
-        layout.addRow('Target:', target_edit)
-        include = QCheckBox('Include endpoints')
+        layout.addRow(tr('Target:'), target_edit)
+        include = QCheckBox(tr('Include endpoints'))
         set_help(include, help_message('operations.interpolate.delete_endpoints'))
         layout.addRow(include)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText('Delete')
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr('Delete'))
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addRow(buttons)
@@ -370,7 +371,7 @@ class OperationsInterpolateMixin:
         target = target_edit.currentText().strip()
         first, last = (start, end) if include.isChecked() else (start+1, end-1)
         if last < first:
-            self.statusBar().showMessage('No interior frames between A and B.', 5000)
+            self.statusBar().showMessage(tr('No interior frames between A and B.'), 5000)
             return
         tid = safe_int(target, None)
         ranges = [(first, last)]
@@ -381,7 +382,7 @@ class OperationsInterpolateMixin:
             if self.prepare_for_annotation_edit():
                 self.apply_manual_delete(ranges, names={target})
         else:
-            QMessageBox.warning(self, 'Missing target', help_message('operations.interpolate.delete_target'))
+            QMessageBox.warning(self, tr('Missing target'), help_message('operations.interpolate.delete_target'))
 
     def write_swap_anchor_fields(self, which: str, anchor: dict[str, Any] | None) -> None:
         fields = self.swap_field_edits.get(which, {}) if hasattr(self, "swap_field_edits") else {}
@@ -406,7 +407,7 @@ class OperationsInterpolateMixin:
         id_a = ids[0] if len(ids) == 2 else None
         id_b = ids[1] if len(ids) == 2 else None
         if frame is None or id_a is None or id_b is None or id_a == id_b:
-            QMessageBox.warning(self, "Invalid swap anchor", f"Swap {which.title()} needs one frame and two different numeric IDs.")
+            QMessageBox.warning(self, tr("Invalid swap anchor"), tr('Swap {v0} needs one frame and two different numeric IDs.', v0=(which.title())))
             return None
         return {"frame": int(frame), "id_a": int(id_a), "id_b": int(id_b)}
 
@@ -428,7 +429,7 @@ class OperationsInterpolateMixin:
         begin_ids = {safe_int(self.swap_a.get("id_a"), None), safe_int(self.swap_a.get("id_b"), None)}
         end_ids = {safe_int(self.swap_b.get("id_a"), None), safe_int(self.swap_b.get("id_b"), None)}
         if None in begin_ids or None in end_ids or len(begin_ids) != 2 or begin_ids != end_ids:
-            QMessageBox.warning(self, "Swap IDs mismatch", "Swap Begin and Swap End must use the same two IDs.")
+            QMessageBox.warning(self, tr("Swap IDs mismatch"), tr("Swap Begin and Swap End must use the same two IDs."))
             return
         id_a = safe_int(self.swap_a.get("id_a"), None)
         id_b = safe_int(self.swap_a.get("id_b"), None)
@@ -456,26 +457,25 @@ class OperationsInterpolateMixin:
         name_a = str(self.anchor_a.get("manual_track_name", "")).strip()
         name_b = str(self.anchor_b.get("manual_track_name", "")).strip()
         if not name_a or name_a != name_b:
-            QMessageBox.warning(self, "Manual interpolation", "Manual interpolation needs two anchors from the same manual trajectory.")
+            QMessageBox.warning(self, tr("Manual interpolation"), tr("Manual interpolation needs two anchors from the same manual trajectory."))
             return
         f1 = safe_int(self.anchor_a.get("frame"), None)
         f2 = safe_int(self.anchor_b.get("frame"), None)
         if f1 is None or f2 is None or int(f1) == int(f2):
-            QMessageBox.warning(self, "Manual interpolation", "Manual interpolation needs two different frames.")
+            QMessageBox.warning(self, tr("Manual interpolation"), tr("Manual interpolation needs two different frames."))
             return
         ax = safe_float(self.anchor_a.get("x"), math.nan)
         ay = safe_float(self.anchor_a.get("y"), math.nan)
         bx = safe_float(self.anchor_b.get("x"), math.nan)
         by = safe_float(self.anchor_b.get("y"), math.nan)
         if not all(math.isfinite(v) for v in [ax, ay, bx, by]):
-            QMessageBox.warning(self, "Manual interpolation", "Manual anchors need valid x/y coordinates.")
+            QMessageBox.warning(self, tr("Manual interpolation"), tr("Manual anchors need valid x/y coordinates."))
             return
         start, end = sorted([int(f1), int(f2)])
         answer = QMessageBox.question(
             self,
-            "Confirm manual interpolation",
-            f"Interpolate manual trajectory {name_a} from frame {start} to {end}?\n\n"
-            "Existing points inside this span will be overwritten in memory; missing frames will be added.",
+            tr("Confirm manual interpolation"),
+            tr('Interpolate manual trajectory {v0} from frame {v1} to {v2}?\n\nExisting points inside this span will be overwritten in memory; missing frames will be added.', v0=(name_a), v1=(start), v2=(end)),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -628,7 +628,7 @@ class OperationsInterpolateMixin:
             if track_id is not None:
                 anchors,gaps = self.session.interpolation_gap_plan(track_id,self.session.min_frame,self.session.max_frame)
                 if not gaps:
-                    self.statusBar().showMessage(f'ID {display_track_id(track_id)} has no bounded gaps to interpolate.',5000)
+                    self.statusBar().showMessage(tr('ID {v0} has no bounded gaps to interpolate.', v0=(display_track_id(track_id))),5000)
                     return
                 self.confirm_and_apply(EditCommand('interpolate',dict(track_id=track_id,anchors=anchors,
                     gap_ranges=gaps,override_existing=False),note=f'Fill all bounded gaps of ID {track_id}'))
@@ -644,7 +644,7 @@ class OperationsInterpolateMixin:
             return
         target_id = a_tid
         if a_tid != b_tid:
-            answer = QMessageBox.question(self, "Different IDs", f"Anchors use ID {a_tid} and {b_tid}. Merge {b_tid} into {a_tid} before interpolation?")
+            answer = QMessageBox.question(self, tr("Different IDs"), tr('Anchors use ID {v0} and {v1}. Merge {v2} into {v3} before interpolation?', v0=(a_tid), v1=(b_tid), v2=(b_tid), v3=(a_tid)))
             if answer != QMessageBox.StandardButton.Yes:
                 return
             merge_ranges = [(min(int(self.anchor_a["frame"]), int(self.anchor_b["frame"])), max(int(self.anchor_a["frame"]), int(self.anchor_b["frame"])))]
@@ -655,8 +655,8 @@ class OperationsInterpolateMixin:
         if not geometry:
             QMessageBox.warning(
                 self,
-                "Interpolation unavailable",
-                f"ID {display_track_id(target_id)} has no usable x/y/w/h geometry.",
+                tr("Interpolation unavailable"),
+                tr('ID {v0} has no usable x/y/w/h geometry.', v0=(display_track_id(target_id))),
             )
             return
         explicit_by_frame = {
@@ -725,11 +725,9 @@ class OperationsInterpolateMixin:
         if not fill_ranges:
             answer = QMessageBox.question(
                 self,
-                "No bounded gaps",
+                tr("No bounded gaps"),
                 (
-                    f"ID {display_track_id(target_id)} has no bounded frame gaps "
-                    f"in {start_frame}-{end_frame}.\n\n"
-                    "Replace the selected interval with one linear interpolation?"
+                    tr('ID {v0} has no bounded frame gaps in {v1}-{v2}.\n\nReplace the selected interval with one linear interpolation?', v0=(display_track_id(target_id)), v1=(start_frame), v2=(end_frame))
                 ),
             )
             if answer != QMessageBox.StandardButton.Yes:
@@ -747,8 +745,8 @@ class OperationsInterpolateMixin:
             if start_box is None or end_box is None:
                 QMessageBox.warning(
                     self,
-                    "Interpolation unavailable",
-                    "The selected interval does not have enough geometry to interpolate.",
+                    tr("Interpolation unavailable"),
+                    tr("The selected interval does not have enough geometry to interpolate."),
                 )
                 return
             anchor_map = {
@@ -770,8 +768,8 @@ class OperationsInterpolateMixin:
         if len(ordered_anchors) < 2:
             QMessageBox.warning(
                 self,
-                "Interpolation unavailable",
-                "The requested fill ranges do not have two usable endpoints.",
+                tr("Interpolation unavailable"),
+                tr("The requested fill ranges do not have two usable endpoints."),
             )
             return
         self.confirm_and_apply(

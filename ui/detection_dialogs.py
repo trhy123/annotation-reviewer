@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from ui.file_picker import get_open_file_name
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QItemSelectionModel
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import QPlainTextEdit
 from PySide6.QtWidgets import QProgressBar
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtWidgets import QSpinBox
-from PySide6.QtWidgets import QTableWidget
+from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
@@ -46,14 +47,14 @@ import time
 from app.config import DEFAULT_DETECTION_OUTPUT_CONFIG, DETECTION_RESULTS_DIR, SCRIPT_DIR, config_path_value, resolve_config_path, video_file_filter
 from media.decoding import hidden_subprocess_kwargs
 from ui.tables import ClipNoEllipsisDelegate, DropVideoTableWidget, TABLE_SOURCE_ROW_ROLE, apply_table_item_alignment, configure_table_headers, schedule_configured_table_sort, table_row_for_source_index
-from ui.widgets import QLineEdit, SimpleIntEdit, _QtQComboBox
+from ui.widgets import QLineEdit, SimpleIntEdit, QComboBox
 
 
 class BatchDetectionDialog(QDialog):
     def __init__(self, parent: "MainWindow"):
         super().__init__(parent)
         self.main = parent
-        self.setWindowTitle("Batch detection")
+        self.setWindowTitle(tr("Batch detection"))
         self.resize(1180, 700)
         self.process: QProcess | None = None
         self.active_processes: dict[QProcess, int] = {}
@@ -96,27 +97,27 @@ class BatchDetectionDialog(QDialog):
         self.table.verticalHeader().setDefaultSectionSize(26)
         self.main.register_table_widget(self.table, "batch_detection")
         self.table.horizontalHeader().moveSection(self.table.horizontalHeader().visualIndex(4), 0)
-        copy_action = QAction("Copy", self)
+        copy_action = QAction(tr("Copy"), self)
         copy_action.setShortcut(QKeySequence("Ctrl+C"))
         copy_action.triggered.connect(self.copy_selected_cells)
         self.table.addAction(copy_action)
         layout.addWidget(self.table, 1)
         row = QHBoxLayout()
-        self.add_btn = QPushButton("Add videos")
-        self.clear_btn = QPushButton("Remove")
+        self.add_btn = QPushButton(tr("Add videos"))
+        self.clear_btn = QPushButton(tr("Remove"))
         self.out_dir_edit = QLineEdit(str(resolve_config_path(self.main.settings.value("detection/output_dir", DEFAULT_DETECTION_OUTPUT_CONFIG), DETECTION_RESULTS_DIR)))
-        self.browse_btn = QPushButton("Choose")
-        self.start_btn = QPushButton("Start processing")
-        self.delay_btn = QPushButton("Delay")
-        self.pause_btn = QPushButton("Pause")
-        self.stop_btn = QPushButton("Stop")
+        self.browse_btn = QPushButton(tr("Choose"))
+        self.start_btn = QPushButton(tr("Start processing"))
+        self.delay_btn = QPushButton(tr("Delay"))
+        self.pause_btn = QPushButton(tr("Pause"))
+        self.stop_btn = QPushButton(tr("Stop"))
         self.parallel_spin = SimpleIntEdit()
         self.parallel_spin.setRange(1, 64)
         self.parallel_spin.setFixedWidth(42)
         self.parallel_spin.setValue(max(1, safe_int(self.main.settings.value("detection/parallel_jobs", "2"), 2) or 2))
-        self.auto_parallel_check = QCheckBox("Auto")
+        self.auto_parallel_check = QCheckBox(tr("Auto"))
         self.auto_parallel_check.setChecked(str(self.main.settings.value("detection/auto_parallel_jobs", "0")).lower() not in {"0", "false", "no"})
-        self.same_folder_check = QCheckBox("Output beside video")
+        self.same_folder_check = QCheckBox(tr("Output beside video"))
         self.same_folder_check.setChecked(str(self.main.settings.value("detection/output_same_video_folder", "0")).lower() not in {"0", "false", "no"})
         self.stop_btn.setEnabled(False)
         self.add_btn.clicked.connect(self.add_videos)
@@ -127,7 +128,7 @@ class BatchDetectionDialog(QDialog):
         self.pause_btn.clicked.connect(self.pause_current)
         self.delay_btn.clicked.connect(self.delay_selected)
         self.table.itemSelectionChanged.connect(self.update_queue_controls)
-        remove_action = QAction("Remove selected tasks", self.table)
+        remove_action = QAction(tr("Remove selected tasks"), self.table)
         remove_action.setShortcut(QKeySequence("Delete"))
         remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         remove_action.triggered.connect(self.clear_jobs)
@@ -143,11 +144,11 @@ class BatchDetectionDialog(QDialog):
         self.same_folder_check.toggled.connect(lambda checked: self.main.settings.setValue("detection/output_same_video_folder", int(checked)))
         row.addWidget(self.add_btn)
         row.addWidget(self.clear_btn)
-        row.addWidget(QLabel("Results folder"))
+        row.addWidget(QLabel(tr("Results folder")))
         row.addWidget(self.out_dir_edit, 1)
         row.addWidget(self.browse_btn)
         row.addWidget(self.same_folder_check)
-        row.addWidget(QLabel("Jobs"))
+        row.addWidget(QLabel(tr("Jobs")))
         row.addWidget(self.parallel_spin)
         row.addWidget(self.auto_parallel_check)
         row.addWidget(self.delay_btn)
@@ -169,7 +170,7 @@ class BatchDetectionDialog(QDialog):
         if self.mode_combo.currentData() == "replay":
             add_batch_caches(self)
             return
-        paths, _ = QFileDialog.getOpenFileNames(self, "Add videos", self.main.remembered_dir("paths/last_video_dir", SCRIPT_DIR), video_file_filter())
+        paths, _ = QFileDialog.getOpenFileNames(self, tr("Add videos"), self.main.remembered_dir("paths/last_video_dir", SCRIPT_DIR), tr(video_file_filter()))
         self.add_video_paths(paths)
 
     def add_video_paths(self, paths: list[str]) -> None:
@@ -259,7 +260,7 @@ class BatchDetectionDialog(QDialog):
                 self.jobs[index]["control_requested"] = command
             return True
         except OSError as exc:
-            QMessageBox.warning(self, "Task control failed", str(exc))
+            QMessageBox.warning(self, tr("Task control failed"), tr(str(exc)))
             return False
 
     def request_stop(self, proc, index, *, remove=False):
@@ -316,7 +317,7 @@ class BatchDetectionDialog(QDialog):
         self.parallel_spin.setEnabled(not checked)
 
     def choose_output_dir(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Choose detection output folder", self.out_dir_edit.text())
+        path = QFileDialog.getExistingDirectory(self, tr("Choose detection output folder"), self.out_dir_edit.text())
         if path:
             self.out_dir_edit.setText(path)
             self.main.settings.setValue("detection/output_dir", config_path_value(path))
@@ -333,7 +334,7 @@ class BatchDetectionDialog(QDialog):
             values = [self.job_progress_text(job), self.job_frames_text(job), str(job.get("video", "")), str(job.get("output", "")), self.order_text(index)]
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
-                item.setToolTip(value)
+                item.setToolTip(tr(value))
                 item.setData(TABLE_SOURCE_ROW_ROLE, index)
                 self.table.setItem(row, column, item)
             if index in selected:
@@ -365,7 +366,7 @@ class BatchDetectionDialog(QDialog):
                 item = QTableWidgetItem()
                 self.table.setItem(visual_row, col, item)
             item.setText(value)
-            item.setToolTip(value)
+            item.setToolTip(tr(value))
             item.setData(TABLE_SOURCE_ROW_ROLE, int(idx))
             apply_table_item_alignment(item, self.table.horizontalHeaderItem(col).text() if self.table.horizontalHeaderItem(col) else "")
         schedule_configured_table_sort(self.table)
@@ -576,7 +577,7 @@ class BatchDetectionDialog(QDialog):
         elapsed = time.perf_counter() - self.started_at if self.started_at else 0
         done = sum(job.get("status") == "done" for job in visible)
         backend = "/".join(sorted({job["backend"] for job in visible if job.get("backend")}))
-        self.setWindowTitle(f"Batch detection ({backend or 'ready'}) - {done}/{len(visible)} items - {percent}% - {elapsed/60:.1f} min - {len(self.active_processes)} active")
+        self.setWindowTitle(tr('Batch detection ({v0}) - {v1}/{v2} items - {v3}% - {v4:.1f} min - {v5} active', v0=(backend or 'ready'), v1=(done), v2=(len(visible)), v3=(percent), v4=(elapsed/60), v5=(len(self.active_processes))))
         self.sync_queue()
         self.update_queue_controls()
         pending = any(self.jobs[i].get("status", "pending") == "pending" for i in self.queue_order)
@@ -636,7 +637,7 @@ class InferenceSizeSpinBox(QSpinBox):
 class ModelTrainingInfoDialog(QDialog):
     def __init__(self, info, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Model training information")
+        self.setWindowTitle(tr("Model training information"))
         self.resize(700, 560)
         layout = QVBoxLayout(self)
         lines = [f"Model family: {info.get('family', 'Unknown')}",
@@ -654,7 +655,7 @@ class ModelTrainingInfoDialog(QDialog):
         text.setReadOnly(True)
         text.setPlainText("\n".join(lines))
         layout.addWidget(text)
-        close = QPushButton("Close")
+        close = QPushButton(tr("Close"))
         close.clicked.connect(self.accept)
         layout.addWidget(close)
 
@@ -682,16 +683,16 @@ class DetectionSettingsDialog(QDialog):
         self.opening_conf_floor = controller.main.settings.value('detection/yolo_conf', None)
         self.opening_conf_value = controller.main.detect_yolo_conf.value()
         controller.draft_config = controller.effective_config()
-        self.setWindowTitle("Postprocess settings")
+        self.setWindowTitle(tr("Postprocess settings"))
         self.resize(840, 810)
         layout = QVBoxLayout(self)
-        info = QLabel("Click Center here / Update to preview. Apply saves settings; Cancel / × discards parameter edits.\n"
-                      "Local replay includes extra context; full replay is needed for final output.")
+        info = QLabel(tr("Click Center here / Update to preview. Apply saves settings; Cancel / × discards parameter edits.\n"
+                      "Local replay includes extra context; full replay is needed for final output."))
         info.setWordWrap(True)
         layout.addWidget(info)
         scope = QHBoxLayout()
         self.before_spin, self.after_spin = CompactDoubleSpinBox(), CompactDoubleSpinBox()
-        preview_label = QLabel('Preview range:')
+        preview_label = QLabel(tr('Preview range:'))
         set_help(preview_label, help_message('detection_dialogs.preview_label'))
         self.before_spin.setRange(0, 3600)
         self.before_spin.setDecimals(1)
@@ -704,17 +705,17 @@ class DetectionSettingsDialog(QDialog):
         set_help(self.after_spin, help_message('detection_dialogs.after_spin'))
         self.after_spin.valueChanged.connect(self.interval_changed)
         scope.addWidget(preview_label)
-        self.anchor_btn = QPushButton("Center here")
+        self.anchor_btn = QPushButton(tr("Center here"))
         set_help(self.anchor_btn, help_message('detection_dialogs.anchor_btn'))
         self.anchor_btn.clicked.connect(self.center_here)
         scope.addWidget(self.anchor_btn)
-        self.stop_preview_btn = QPushButton("Stop")
+        self.stop_preview_btn = QPushButton(tr("Stop"))
         set_help(self.stop_preview_btn, help_message('detection_dialogs.stop_preview_btn'))
         self.stop_preview_btn.clicked.connect(self.lab.cancel)
         scope.addWidget(self.stop_preview_btn)
-        scope.addWidget(input_label('Before (s):', self.before_spin), alignment=Qt.AlignRight)
+        scope.addWidget(input_label(tr('Before (s):'), self.before_spin), alignment=Qt.AlignRight)
         scope.addWidget(self.before_spin)
-        scope.addWidget(input_label('After (s):', self.after_spin), alignment=Qt.AlignRight)
+        scope.addWidget(input_label(tr('After (s):'), self.after_spin), alignment=Qt.AlignRight)
         scope.addWidget(self.after_spin)
         self.loop_check = QCheckBox()
         self.loop_check.setChecked(self.lab.loop)
@@ -722,29 +723,29 @@ class DetectionSettingsDialog(QDialog):
         self.loop_check.toggled.connect(lambda value: setattr(self.lab, 'loop', value))
         layout.addLayout(scope)
         view_row = QHBoxLayout()
-        self.view_combo = _QtQComboBox()
+        self.view_combo = QComboBox()
         set_help(self.view_combo, help_message('detection_dialogs.view_combo'))
         self.view_combo.activated.connect(self.select_view)
-        view_row.addWidget(input_label("View:", self.view_combo))
+        view_row.addWidget(input_label(tr("View:"), self.view_combo))
         view_row.addWidget(self.view_combo, 1)
-        self.keep_btn = QPushButton("Keep trial")
+        self.keep_btn = QPushButton(tr("Keep trial"))
         set_help(self.keep_btn, help_message('detection_dialogs.keep_btn'))
         self.keep_btn.clicked.connect(self.lab.keep_trial)
         view_row.addWidget(self.keep_btn)
-        view_row.addWidget(input_label('Loop:', self.loop_check))
+        view_row.addWidget(input_label(tr('Loop:'), self.loop_check))
         view_row.addWidget(self.loop_check)
-        self.update_btn = QPushButton("Update")
+        self.update_btn = QPushButton(tr("Update"))
         set_help(self.update_btn, help_message('detection_dialogs.update_btn'))
         self.update_btn.clicked.connect(lambda: self.run_lab('local'))
         view_row.addWidget(self.update_btn)
         layout.addLayout(view_row)
         schemes = QHBoxLayout()
-        self.scheme_combo = _QtQComboBox()
+        self.scheme_combo = QComboBox()
         set_help(self.scheme_combo, help_message('detection_dialogs.scheme_combo'))
         self.scheme_combo.activated.connect(self.compare_scheme)
-        schemes.addWidget(input_label("Preset / Trial:", self.scheme_combo))
+        schemes.addWidget(input_label(tr("Preset / Trial:"), self.scheme_combo))
         schemes.addWidget(self.scheme_combo, 1)
-        self.use_btn = QPushButton("Use reference")
+        self.use_btn = QPushButton(tr("Use reference"))
         set_help(self.use_btn, help_message('detection_dialogs.use_btn'))
         self.use_btn.clicked.connect(self.use_scheme)
         schemes.addWidget(self.use_btn)
@@ -766,24 +767,24 @@ class DetectionSettingsDialog(QDialog):
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
         edits = QHBoxLayout()
-        self.raw_btn = QPushButton('Raw / Mixed')
+        self.raw_btn = QPushButton(tr('Raw / Mixed'))
         set_help(self.raw_btn, help_message('detection.preview.raw_mixed'))
         self.raw_btn.clicked.connect(lambda: self.lab.select_view('Mixed' if self.lab.view == 'Raw' else 'Raw'))
         edits.addWidget(self.raw_btn)
-        self.changes_btn = QPushButton('Changes')
+        self.changes_btn = QPushButton(tr('Changes'))
         set_help(self.changes_btn, help_message('detection.preview.changes'))
         self.changes_btn.clicked.connect(lambda: self.lab.select_view('Changes'))
         edits.addWidget(self.changes_btn)
         from ui.preview_editing import PreviewEditing
-        self.save_preview_btn = QPushButton('Save preview')
+        self.save_preview_btn = QPushButton(tr('Save preview'))
         set_help(self.save_preview_btn, help_message('detection.preview.save'))
         self.save_preview_btn.clicked.connect(lambda: PreviewEditing(self.lab).save())
         edits.addWidget(self.save_preview_btn)
-        self.apply_raw_btn = QPushButton('Apply to Raw')
+        self.apply_raw_btn = QPushButton(tr('Apply to Raw'))
         set_help(self.apply_raw_btn, help_message('detection.preview.apply_raw'))
         self.apply_raw_btn.clicked.connect(lambda: PreviewEditing(self.lab).apply_to_raw())
         edits.addWidget(self.apply_raw_btn)
-        self.reprocess_btn = QPushButton('Reprocess range')
+        self.reprocess_btn = QPushButton(tr('Reprocess range'))
         set_help(self.reprocess_btn, help_message('detection.preview.reprocess'))
         self.reprocess_btn.clicked.connect(self.lab.reprocess_ranges)
         edits.addWidget(self.reprocess_btn)
@@ -794,27 +795,27 @@ class DetectionSettingsDialog(QDialog):
             ("Previous event", help_message('detection_dialogs.action_3'), lambda: self.lab.jump_event(-1)),
             ("Next event", help_message('detection_dialogs.action_4'), lambda: self.lab.jump_event(1)),
             ("Clear focus", help_message('detection_dialogs.action_5'), self.lab.clear_focus)):
-            button = QPushButton(text)
+            button = QPushButton(tr(text))
             set_help(button, tip)
             button.clicked.connect(lambda _checked=False, action=callback: action())
             actions.addWidget(button)
         layout.addLayout(actions)
         footer = QHBoxLayout()
-        self.load_btn = QPushButton("Load result")
+        self.load_btn = QPushButton(tr("Load result"))
         set_help(self.load_btn, help_message('detection_dialogs.load_btn'))
         self.load_btn.clicked.connect(self.load_result)
         footer.addWidget(self.load_btn)
         for text, callback in (("Open JSON", self.load_preset), ("Save JSON", self.save_as)):
-            button = QPushButton(text)
+            button = QPushButton(tr(text))
             set_help(button, help_message('detection_dialogs.button'))
             button.clicked.connect(callback)
             footer.addWidget(button)
         footer.addStretch(1)
-        cancel = QPushButton("Cancel")
+        cancel = QPushButton(tr("Cancel"))
         set_help(cancel, help_message('detection_dialogs.cancel'))
         cancel.clicked.connect(self.reject)
         footer.addWidget(cancel)
-        apply = QPushButton("Apply / Close")
+        apply = QPushButton(tr("Apply / Close"))
         set_help(apply, help_message('detection_dialogs.apply'))
         apply.clicked.connect(self.use_settings)
         footer.addWidget(apply)
@@ -845,7 +846,7 @@ class DetectionSettingsDialog(QDialog):
             for key, value in values.items():
                 row = self.table.rowCount()
                 self.table.insertRow(row)
-                label = QTableWidgetItem(key.replace('_', ' ').title())
+                label = QTableWidgetItem(tr(key.replace('_', ' ').title()))
                 label.setFlags(label.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 tip = preset_tip(config['preset'], key)
                 set_help(label, tip)
@@ -915,7 +916,7 @@ class DetectionSettingsDialog(QDialog):
         except (ValueError, TypeError, KeyError) as exc:
             self.lab.cancel()
             self.render_scheme()
-            self.info.setText("Invalid draft: " + str(exc))
+            self.info.setText(tr("Invalid draft: ") + tr(str(exc)))
 
     def render_scheme(self):
         part = self.lab.source.segment(self.controller.main.current_frame) if self.lab.active() else None
@@ -938,7 +939,7 @@ class DetectionSettingsDialog(QDialog):
             actual = showing.get(group, {}).get(key)
             text = ('√' if actual else '') if isinstance(actual, bool) else (format(actual, '.15g') if isinstance(actual, (int, float)) else '—')
             item = QTableWidgetItem(text)
-            item.setToolTip(text or '--')
+            item.setToolTip(tr(text or '--'))
             item.setFlags(Qt.ItemFlag.ItemIsEnabled)
             if actual is not None and current != actual:
                 item.setBackground(QColor(255, 215, 215))
@@ -977,7 +978,7 @@ class DetectionSettingsDialog(QDialog):
         try:
             self.scheme = load_config(overrides=self.scheme)
         except ValueError as exc:
-            QMessageBox.warning(self, 'Invalid reference', str(exc))
+            QMessageBox.warning(self, tr('Invalid reference'), tr(str(exc)))
             return
         self.controller.draft_config = copy.deepcopy(self.scheme)
         self.populate(self.scheme)
@@ -986,21 +987,21 @@ class DetectionSettingsDialog(QDialog):
     def save_as(self):
         try:
             config = self.effective_config()
-            path, _ = QFileDialog.getSaveFileName(self, 'Save settings snapshot', '', 'JSON (*.json)')
+            path, _ = QFileDialog.getSaveFileName(self, tr('Save settings snapshot'), '', tr('JSON (*.json)'))
             if path:
                 Path(path).write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding='utf-8')
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, 'Settings', str(exc))
+            QMessageBox.warning(self, tr('Settings'), tr(str(exc)))
 
     def load_preset(self):
         from detection.detection_config import load_config
-        path, _ = get_open_file_name(self, 'Open settings snapshot', '', 'JSON (*.json)')
+        path, _ = get_open_file_name(self, tr('Open settings snapshot'), '', 'JSON (*.json)')
         if path:
             try:
                 self.scheme = load_config(overrides=json.loads(Path(path).read_text(encoding='utf-8-sig')))
                 self.use_scheme()
             except (OSError, ValueError) as exc:
-                QMessageBox.warning(self, 'Settings', str(exc))
+                QMessageBox.warning(self, tr('Settings'), tr(str(exc)))
 
     def interval_changed(self, *_):
         self.lab.before_seconds, self.lab.after_seconds = self.before_spin.value(), self.after_spin.value()
@@ -1024,7 +1025,7 @@ class DetectionSettingsDialog(QDialog):
         try:
             self.controller.draft_config = self.effective_config()
         except (ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "Invalid settings", str(exc))
+            QMessageBox.warning(self, tr("Invalid settings"), tr(str(exc)))
             return
         self.lab.set_option('enabled', True, persist=False)
         self.lab.view = 'Mixed'
@@ -1053,15 +1054,15 @@ class DetectionSettingsDialog(QDialog):
         self.apply_raw_btn.setEnabled(self.lab.active() and self.lab.active_id is None)
         self.reprocess_btn.setEnabled(self.lab.active() and bool(self.lab.source.edits.dirty_frames) and self.lab.active_id is None)
         self.load_btn.setEnabled(self.controller.result_path is not None)
-        self.info.setText(f"Anchor {self.lab.anchor_frame} · Frames {self.lab.start}–{self.lab.end} · " + self.lab.status)
-        self.info.setToolTip(self.info.text())
+        self.info.setText(tr('Anchor {v0} · Frames {v1}–{v2} · ', v0=(self.lab.anchor_frame), v1=(self.lab.start), v2=(self.lab.end)) + tr(self.lab.status))
+        self.info.setToolTip(tr(self.info.text()))
         self.render_scheme()
 
     def use_settings(self):
         try:
             config = self.effective_config()
         except (ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self, "Invalid settings", str(exc))
+            QMessageBox.warning(self, tr("Invalid settings"), tr(str(exc)))
             return
         self._finished = True
         self.controller.draft_config = None

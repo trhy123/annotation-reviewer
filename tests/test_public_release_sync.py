@@ -26,8 +26,8 @@ class PublicReleaseSyncTests(unittest.TestCase):
             syncer.git(folder, 'init', '-b', 'main')
             syncer.git(folder, 'config', 'user.name', 'Release test')
             syncer.git(folder, 'config', 'user.email', 'test@example.invalid')
-        (self.source / 'docs').mkdir()
-        (self.source / 'docs/00_操作手册.md').write_text('Version 0.58 manual', encoding='utf-8')
+        (self.source / 'docs/zh').mkdir(parents=True)
+        (self.source / 'docs/zh/00_操作手册.md').write_text('Version 0.58 manual', encoding='utf-8')
         (self.source / 'docs/build_manual.py').write_text('print("documentation builder")\n', encoding='utf-8')
         (self.source / 'ARCHITECTURE.md').write_text('Architecture', encoding='utf-8')
         (self.source / 'private_application.py').write_text('PRIVATE_APPLICATION_SENTINEL', encoding='utf-8')
@@ -143,6 +143,11 @@ class PublicReleaseSyncTests(unittest.TestCase):
         self.assertEqual((self.public / 'docs/build_manual.py').read_bytes(), files['docs/build_manual.py'])
         self.assertNotEqual(self.head(self.public), self.source_commit)
         self.assertNotEqual(syncer.git(self.public, 'cat-file', '-e', self.source_commit, check=False).returncode, 0)
+        syncer.git(self.source,'mv','docs/zh/00_操作手册.md','docs/00_操作手册.md')
+        syncer.git(self.source,'commit','-m','Legacy manual layout fixture')
+        legacy=syncer.documents(self.source,self.head(self.source),'main','',None)
+        self.assertIn('docs/00_操作手册.md',legacy)
+        self.assertIn('](docs/00_操作手册.md)'.encode(),legacy['README.md'])
 
     def test_packaging_images_sync_and_legacy_architecture_is_removed(self):
         (self.source / 'packaging/icons').mkdir(parents=True)
@@ -235,14 +240,14 @@ class PublicReleaseSyncTests(unittest.TestCase):
         self.public_assets['用户文档.pdf'] = b'Manually uploaded PDF'
         self.public_release['assets'].append(self.asset('用户文档.pdf', self.public_assets['用户文档.pdf']))
         self.public_release['draft'] = False
-        (self.source / 'docs/00_操作手册.md').write_text('Newer manual', encoding='utf-8')
+        (self.source / 'docs/zh/00_操作手册.md').write_text('Newer manual', encoding='utf-8')
         syncer.git(self.source, 'add', '.')
         syncer.git(self.source, 'commit', '-m', 'Newer documentation')
         self.sync(tag='')
         newer_head = self.head(self.public)
         self.sync()
         self.assertEqual(self.head(self.public), newer_head)
-        self.assertEqual((self.public / 'docs/00_操作手册.md').read_text(encoding='utf-8'), 'Newer manual')
+        self.assertEqual((self.public / 'docs/zh/00_操作手册.md').read_text(encoding='utf-8'), 'Newer manual')
         self.assertEqual(syncer.git(self.public, 'rev-parse', 'refs/tags/0.58').stdout, first_tag)
         self.assertIn('用户文档.pdf', self.public_assets)
         self.assertEqual(self.writes.count('upload'), 1)
@@ -294,7 +299,7 @@ class PublicReleaseSyncTests(unittest.TestCase):
     def test_tag_provenance_is_never_replaced(self):
         self.sync()
         first_tag = syncer.git(self.public, 'rev-parse', 'refs/tags/0.58').stdout
-        (self.source / 'docs/00_操作手册.md').write_text('Changed source for same version', encoding='utf-8')
+        (self.source / 'docs/zh/00_操作手册.md').write_text('Changed source for same version', encoding='utf-8')
         syncer.git(self.source, 'add', '.')
         syncer.git(self.source, 'commit', '-m', 'Changed source')
         syncer.git(self.source, 'tag', '-f', '0.58')

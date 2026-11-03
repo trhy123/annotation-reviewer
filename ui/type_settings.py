@@ -1,7 +1,9 @@
 """Verification settings drafts and session-previewable event definitions."""
+from app.i18n import tr
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QTableWidget,QTableWidgetItem,QHeaderView,QAbstractItemView,QPushButton,QHBoxLayout,QVBoxLayout,QDialog,QLabel,QColorDialog,QMessageBox
+from PySide6.QtWidgets import QTableWidgetItem, QHeaderView, QAbstractItemView, QPushButton, QHBoxLayout, QVBoxLayout, QDialog, QLabel, QColorDialog, QMessageBox
+from ui.widgets import QTableWidget
 from core.type_catalog import EVENT_FIELDS,VERIFY_FIELDS,validate_catalog
 from ui.help_text import help_message,set_help
 
@@ -30,7 +32,7 @@ class TypeSettingsTable(QTableWidget):
 
     def update_item_tip(self,item):
         if item.toolTip()!=item.text():
-            item.setToolTip(item.text())
+            item.setToolTip(tr(item.text()))
         if self.group=='verify_types' and item.column()==self.fields.index('column'):
             self.update_sync(item.row())
 
@@ -48,7 +50,7 @@ class TypeSettingsTable(QTableWidget):
         if self.fields[column]!='color':
             return
         item=self.item(row,column)
-        color=QColorDialog.getColor(QColor(item.text()),self,'Event color')
+        color=QColorDialog.getColor(QColor(item.text()),self,tr('Event color'))
         if color.isValid():
             item.setText(color.name())
             item.setForeground(color)
@@ -72,7 +74,7 @@ class TypeSettingsTable(QTableWidget):
             if field=='color':
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 item.setForeground(QColor(str(value)))
-            item.setToolTip(item.text())
+            item.setToolTip(tr(item.text()))
             self.setItem(index,column,item)
         if self.group=='verify_types':
             self.update_sync(index)
@@ -121,8 +123,8 @@ class TypeSettingsTable(QTableWidget):
 
 def table_buttons(table,window):
     layout=QHBoxLayout()
-    add=QPushButton('Add');add.clicked.connect(lambda:table.add_definition())
-    delete=QPushButton('Delete');delete.clicked.connect(table.delete_selected)
+    add=QPushButton(tr('Add'));add.clicked.connect(lambda:table.add_definition())
+    delete=QPushButton(tr('Delete'));delete.clicked.connect(table.delete_selected)
     set_help(add,help_message('types.add'))
     set_help(delete,help_message('types.delete'))
     layout.addWidget(add)
@@ -138,19 +140,19 @@ class EventTypesDialog(QDialog):
     def __init__(self,window):
         super().__init__(window,Qt.WindowType.Window)
         self.reviewer=window
-        self.setWindowTitle('Event types');self.resize(760,310)
+        self.setWindowTitle(tr('Event types'));self.resize(760,310)
         layout=QVBoxLayout(self)
         self.table=window.event_types_table=TypeSettingsTable(window.event_types,'event_types')
         layout.addWidget(self.table)
         controls=table_buttons(self.table,window)
-        up=QPushButton('Up');down=QPushButton('Down')
+        up=QPushButton(tr('Up'));down=QPushButton(tr('Down'))
         up.clicked.connect(lambda:self.move(-1));down.clicked.connect(lambda:self.move(1))
         set_help(up,help_message('types.up'));set_help(down,help_message('types.down'))
         controls.insertWidget(2,up)
         controls.insertWidget(3,down)
-        save=QPushButton('Save settings');save.clicked.connect(window.save_type_settings)
-        close=QPushButton('Close');close.clicked.connect(self.accept)
-        cancel=QPushButton('Cancel');cancel.clicked.connect(self.reject)
+        save=QPushButton(tr('Save settings'));save.clicked.connect(window.save_type_settings)
+        close=QPushButton(tr('Close'));close.clicked.connect(self.accept)
+        cancel=QPushButton(tr('Cancel'));cancel.clicked.connect(self.reject)
         set_help(close,help_message('types.close'));set_help(cancel,help_message('types.cancel'))
         controls.addWidget(save)
         controls.addWidget(close)
@@ -184,7 +186,7 @@ class EventTypesDialog(QDialog):
         try:
             validate_catalog(self.table.definitions(),'event_types')
         except (ValueError,TypeError) as exc:
-            QMessageBox.warning(self,'Invalid type settings',str(exc))
+            QMessageBox.warning(self,tr('Invalid type settings'),tr(str(exc)))
             return
         self.preview()
         super().accept()

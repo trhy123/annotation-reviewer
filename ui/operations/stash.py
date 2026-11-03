@@ -1,10 +1,11 @@
 """Compact, modeless operation-draft panel owned by the main window."""
+from app.i18n import tr
 import copy
 import json
 import re
 from PySide6.QtCore import QDateTime, QEvent, QObject, QSignalBlocker, Qt, QTimer
-from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QDateTimeEdit, QDialog, QGridLayout, QHBoxLayout,
-    QInputDialog, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem, QMessageBox, QStyle, QWidget)
+from PySide6.QtWidgets import QAbstractSpinBox, QCheckBox, QDateTimeEdit, QDialog, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit, QPushButton, QTableWidgetItem, QMessageBox, QStyle, QWidget
+from ui.widgets import QTableWidget
 from core.operation_stash import OperationStash, operation_parts
 from core.reviewer_core import safe_int, ranges_to_text, parse_frame_ranges
 from media.video_timeline import get_video_timeline
@@ -184,7 +185,7 @@ class OperationStashDialog(QDialog):
     def __init__(self, window):
         super().__init__(window,Qt.WindowType.Tool)
         self.owner = window
-        self.setWindowTitle('Operation stash')
+        self.setWindowTitle(tr('Operation stash'))
         self.setModal(False)
         self.resize(760,360)
         layout = QGridLayout(self)
@@ -193,7 +194,7 @@ class OperationStashDialog(QDialog):
         self.point_buttons = []
         for column,(label,key,callback) in enumerate((('New','new',lambda:self.store('point')),
                 ('Connect','connect',lambda:self.record_point(True)),('Add point','add_point',lambda:self.record_point(False)))):
-            button = QPushButton(label)
+            button = QPushButton(tr(label))
             set_help(button,help_message('stash.'+key))
             button.clicked.connect(callback)
             layout.addWidget(button,0,column)
@@ -207,28 +208,28 @@ class OperationStashDialog(QDialog):
             self.store_source.setItemData(self.store_source.count()-1,help_message('stash.source'),Qt.ItemDataRole.ToolTipRole)
         set_help(self.store_source,help_message('stash.source'))
         layout.addWidget(self.store_source,0,3)
-        self.store_btn = QPushButton('Store')
+        self.store_btn = QPushButton(tr('Store'))
         set_help(self.store_btn,help_message('stash.store_selected'))
         self.store_btn.clicked.connect(lambda:self.store(self.store_source.currentData(),replace_selected=True))
         layout.addWidget(self.store_btn,0,4)
-        self.append_btn = QPushButton('Append')
+        self.append_btn = QPushButton(tr('Append'))
         set_help(self.append_btn,help_message('stash.append'))
         self.append_btn.clicked.connect(lambda:self.store(self.store_source.currentData(),append=True))
         layout.addWidget(self.append_btn,0,5)
         filters=QWidget();filter_row=QHBoxLayout(filters);filter_row.setContentsMargins(0,0,0,0)
         self.type_filter=QComboBox();self.type_filter.addItems(['All records','Manual','Automatic'])
         self.source_filter=QComboBox();self.source_filter.addItem('All sources','')
-        self.text_filter=QLineEdit();self.text_filter.setPlaceholderText('Find source, ID, range or time')
+        self.text_filter=QLineEdit();self.text_filter.setPlaceholderText(tr('Find source, ID, range or time'))
         filter_row.addWidget(self.type_filter);filter_row.addWidget(self.source_filter);filter_row.addWidget(self.text_filter,1)
         layout.addWidget(filters,1,0,1,6)
         time_filters=QWidget();time_row=QHBoxLayout(time_filters);time_row.setContentsMargins(0,0,0,0)
-        self.from_check=QCheckBox('From');self.to_check=QCheckBox('To')
+        self.from_check=QCheckBox(tr('From'));self.to_check=QCheckBox(tr('To'))
         now=QDateTime.currentDateTime()
         self.from_time=QDateTimeEdit(now.date().startOfDay());self.to_time=QDateTimeEdit(now.addSecs(3600))
         for control in (self.from_time,self.to_time):
             control.setDisplayFormat('HH:mm:ss  yyyy-MM-dd');control.setCalendarPopup(False)
             control.setButtonSymbols(QAbstractSpinBox.NoButtons);control.setCurrentSection(QDateTimeEdit.HourSection)
-        self.restore_inputs_btn=QPushButton('Restore inputs');self.restore_inputs_btn.clicked.connect(lambda:self.restore('Inputs'))
+        self.restore_inputs_btn=QPushButton(tr('Restore inputs'));self.restore_inputs_btn.clicked.connect(lambda:self.restore('Inputs'))
         time_row.addWidget(self.from_check);time_row.addWidget(self.from_time)
         time_row.addWidget(self.to_check);time_row.addWidget(self.to_time);time_row.addStretch(1);time_row.addWidget(self.restore_inputs_btn)
         layout.addWidget(time_filters,2,0,1,6)
@@ -259,7 +260,7 @@ class OperationStashDialog(QDialog):
         self.table.horizontalHeaderItem(2).setToolTip(help_message('stash.edit_range'))
         layout.addWidget(self.table,3,0,1,6)
         for column,label in enumerate(('Start','End','Use range')):
-            button = QPushButton(label)
+            button = QPushButton(tr(label))
             set_help(button,help_message('stash.'+label.lower().replace(' ','_')))
             button.clicked.connect(lambda _checked=False,label=label:self.restore(label))
             layout.addWidget(button,4,column)
@@ -268,11 +269,11 @@ class OperationStashDialog(QDialog):
                                    'Change ID','Change position','Change class','Tracking','Match binding','Notes','Delete','Choose range'])
         set_help(self.destination,help_message('stash.destination'))
         layout.addWidget(self.destination,4,3)
-        send = QPushButton('Send')
+        send = QPushButton(tr('Send'))
         set_help(send,help_message('stash.send'))
         send.clicked.connect(lambda:self.restore('Send'))
         layout.addWidget(send,4,4)
-        remove = QPushButton('×')
+        remove = QPushButton(tr('×'))
         remove.setFixedWidth(24)
         set_help(remove,help_message('stash.remove'))
         remove.clicked.connect(self.remove)
@@ -324,7 +325,7 @@ class OperationStashDialog(QDialog):
                     item = QTableWidgetItem(str(value))
                     item.setData(Qt.ItemDataRole.UserRole,entry['key'])
                     item.setToolTip(str(entry.get('invalid') or value))
-                    if column==1:item.setToolTip('\n'.join(f"{i+1}. {part['name']}: {part['text']}" for i,part in enumerate(parts)))
+                    if column==1:item.setToolTip(tr('\n'.join(f"{i+1}. {part['name']}: {part['text']}" for i,part in enumerate(parts))))
                     if column>=3 or entry.get('record_type')=='automatic':item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                     self.table.setItem(row,column,item)
                 locator = QTableWidgetItem('↗')
@@ -355,7 +356,7 @@ class OperationStashDialog(QDialog):
         if item.column() == 0:
             entry['name'] = item.text()
             entry['auto_name'] = False
-            item.setToolTip(item.text())
+            item.setToolTip(tr(item.text()))
             self.owner.operation_stash.touch(self.owner.session.video_path,entry)
             return
         candidate = copy.deepcopy(entry)
@@ -389,7 +390,7 @@ class OperationStashDialog(QDialog):
         except ValueError as exc:
             with QSignalBlocker(self.table):
                 item.setText(previous)
-            QMessageBox.warning(self,'Invalid draft',str(exc))
+            QMessageBox.warning(self,tr('Invalid draft'),tr(str(exc)))
             return
         entry.clear()
         entry.update(candidate)
@@ -509,7 +510,7 @@ class OperationStashDialog(QDialog):
             if source in history.groups:draft['input_values']=history.values(source)
             self.save_draft(draft,replace_selected,append)
         except ValueError as exc:
-            QMessageBox.warning(self,'Cannot store operation',str(exc))
+            QMessageBox.warning(self,tr('Cannot store operation'),tr(str(exc)))
 
     def save_draft(self,draft,replace_selected,append):
         w=self.owner;timeline=get_video_timeline(w.session.video_path)
@@ -552,7 +553,7 @@ class OperationStashDialog(QDialog):
             self.owner.operation_stash.touch(self.owner.session.video_path,entry)
             self.refresh(entry['key'])
         except ValueError as exc:
-            QMessageBox.warning(self,'Cannot record point',str(exc))
+            QMessageBox.warning(self,tr('Cannot record point'),tr(str(exc)))
 
     def locate_row(self,row):
         if 0 <= row < self.table.rowCount():
@@ -574,7 +575,7 @@ class OperationStashDialog(QDialog):
         filled=[(index,part) for index,part in enumerate(parts) if part['text'].strip()]
         if len({part['text'] for _,part in filled})<=1:return [filled[0][1] if filled else parts[0]]
         choices=[f"{index+1}. {part['name']}: {part['text'][:60]}"+('…' if len(part['text'])>60 else '') for index,part in enumerate(parts)]
-        chosen,ok=QInputDialog.getItem(self,'Choose input part',help_message('stash.choose_part',destination=destination),choices,0,False)
+        chosen,ok=QInputDialog.getItem(self,tr('Choose input part'),help_message('stash.choose_part',destination=destination),choices,0,False)
         return [parts[choices.index(chosen)]] if ok else None
 
     def restore_common(self,entry,text):
@@ -589,7 +590,7 @@ class OperationStashDialog(QDialog):
         if not entry:
             return
         if entry.get('invalid'):
-            QMessageBox.warning(self,'Invalid draft',entry['invalid'])
+            QMessageBox.warning(self,tr('Invalid draft'),tr(entry['invalid']))
             return
         if action=='Inputs':
             if not w.operation_input_history.restore(entry):self.restore('Use range')
@@ -667,7 +668,7 @@ class OperationStashDialog(QDialog):
                 w.selected_manual_whole_track_names = names
                 w.selected_manual_keys = w.manual_keys_for_names(names)
             else:
-                QMessageBox.warning(self,'Choose one target',help_message('stash.one_target'))
+                QMessageBox.warning(self,tr('Choose one target'),help_message('stash.one_target'))
                 return
             w.active_uid = None
             w.selected_uids = w.selected_uids_for_frame(w.current_frame)

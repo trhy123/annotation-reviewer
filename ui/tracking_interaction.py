@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtCore import QEvent
 from PySide6.QtCore import QObject
 from PySide6.QtCore import QPoint
@@ -12,7 +13,8 @@ from PySide6.QtGui import QPen
 from PySide6.QtGui import QPolygon
 from PySide6.QtGui import QPolygonF
 from PySide6.QtGui import QTransform
-from PySide6.QtWidgets import QApplication, QWidget, QLineEdit, QAbstractSpinBox, QComboBox
+from PySide6.QtWidgets import QApplication, QWidget, QLineEdit, QAbstractSpinBox
+from ui.widgets import QComboBox
 from rendering.overlay_data_store import FrameOverlayPacket
 from rendering.trail_overlay_store import make_entity_style
 import copy
@@ -712,7 +714,7 @@ class TrackingCanvasInteraction(QObject):
             self.cancel_drag()
             if ctrl.held:
                 ctrl.pause()
-                ctrl.status("Guided paused: pointer left the video.")
+                ctrl.status(tr("Guided paused: pointer left the video."))
             return False
         if kind == QEvent.Type.MouseButtonDblClick and ctrl.curve_preview is not None and event.button() == Qt.MouseButton.LeftButton:
             if self.window.trajectory_panel.tool.currentText() != 'Draw':
@@ -809,11 +811,11 @@ class TrackingCanvasInteraction(QObject):
                 if changed == "template":
                     ctrl.set_keyframe(ctrl.template_box)
                 else:
-                    ctrl.status("Search region updated.")
+                    ctrl.status(tr("Search region updated."))
                 return True
             if ctrl.held and not ctrl.guided_keyboard:
                 ctrl.pause()
-                ctrl.status("Guided paused. Hold again to continue.")
+                ctrl.status(tr("Guided paused. Hold again to continue."))
             return True
         if ctrl.curve_preview is not None:
             preview = ctrl.curve_preview
@@ -881,7 +883,7 @@ class TrackingCanvasInteraction(QObject):
             else:
                 if ctrl.camera_anchor is not None:
                     ctrl.pause()
-                    ctrl.status("Camera target active: use Correct for this anchor, or Finish/Cancel before Alt+click object tracking.")
+                    ctrl.status(tr("Camera target active: use Correct for this anchor, or Finish/Cancel before Alt+click object tracking."))
                 else:
                     self.window.sync_tracking_selection()
                     ctrl.alt_point(*source)

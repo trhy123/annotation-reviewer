@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from ui.file_picker import get_open_file_name
 from ui.help_text import set_help, help_message
 from PySide6.QtCore import QSettings, Signal, Qt
@@ -28,10 +29,10 @@ class ManualTrackMetadataDialog(QDialog):
 
     def __init__(self, defaults: dict[str, Any], parent: QWidget | None = None):
         super().__init__(parent)
-        self.setWindowTitle("Manual track timing")
+        self.setWindowTitle(tr("Manual track timing"))
         self.resize(520, 260)
         layout = QVBoxLayout(self)
-        note = QLabel("Tracker points are aligned to the detection-video frame axis using capture_frame as the endpoint anchor; legacy manual_track_first/last_frame fields are ignored.")
+        note = QLabel(tr("Tracker points are aligned to the detection-video frame axis using capture_frame as the endpoint anchor; legacy manual_track_first/last_frame fields are ignored."))
         note.setWordWrap(True)
         note.setStyleSheet("color: #666;")
         layout.addWidget(note)
@@ -54,7 +55,7 @@ class ManualTrackMetadataDialog(QDialog):
             spin.setDecimals(3)
             spin.setSpecialValueText("")
             spin.setBaseMinimumWidth(90)
-        self.trk_reverse = QCheckBox("Tracker frame axis is reversed")
+        self.trk_reverse = QCheckBox(tr("Tracker frame axis is reversed"))
         self._trk_frame_min = safe_float(defaults.get("_trk_frame_min"), math.nan)
         self._trk_frame_max = safe_float(defaults.get("_trk_frame_max"), math.nan)
         self._trk_capture_user_changed = False
@@ -79,13 +80,13 @@ class ManualTrackMetadataDialog(QDialog):
         self.trk_capture_frame.valueChanged.connect(lambda _value: setattr(self, "_trk_capture_user_changed", True))
         self.trk_reverse.toggled.connect(self.reverse_changed)
 
-        form.addRow("capture_frame", self.capture_frame)
-        form.addRow("trk_capture_frame", self.trk_capture_frame)
-        form.addRow("trk_reverse", self.trk_reverse)
-        form.addRow("trk_fps", self.trk_fps)
-        form.addRow("trk_align_first_frame", self.trk_align_first_frame)
-        form.addRow("trk_align_last_frame", self.trk_align_last_frame)
-        form.addRow("scale_px_per_cm", self.scale_px_per_cm)
+        form.addRow(tr("capture_frame"), self.capture_frame)
+        form.addRow(tr("trk_capture_frame"), self.trk_capture_frame)
+        form.addRow(tr("trk_reverse"), self.trk_reverse)
+        form.addRow(tr("trk_fps"), self.trk_fps)
+        form.addRow(tr("trk_align_first_frame"), self.trk_align_first_frame)
+        form.addRow(tr("trk_align_last_frame"), self.trk_align_last_frame)
+        form.addRow(tr("scale_px_per_cm"), self.scale_px_per_cm)
         layout.addLayout(form)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -157,13 +158,13 @@ class ExportSettingsDialog(QDialog):
             min(self.max_frame, int(analysis_end or self.max_frame)),
         )
         self._custom_range_text = str(selection.get("range_text", "") or "").strip()
-        self.setWindowTitle("Export settings")
+        self.setWindowTitle(tr("Export settings"))
         self.resize(520, 220)
         layout = QVBoxLayout(self)
         form = QFormLayout()
         self.range_edit = QLineEdit(self._custom_range_text)
-        self.range_edit.setPlaceholderText("e.g. 1-2990, -2990, or 1-")
-        self.range_start_end_check = QCheckBox("From Start to End")
+        self.range_edit.setPlaceholderText(tr("e.g. 1-2990, -2990, or 1-"))
+        self.range_start_end_check = QCheckBox(tr("From Start to End"))
         self.range_start_end_check.setChecked(
             str(selection.get("range_start_end", "0")).strip().lower()
             in {"1", "true", "yes"}
@@ -184,19 +185,19 @@ class ExportSettingsDialog(QDialog):
             field.setValue(int(value))
             field.setAutoMinimumWidth(False)
             field.setPreferredWidth(65)
-            label = QLabel({'X': 'Left X', 'Y': 'Top Y'}.get(name, name)+':')
+            label = QLabel(tr({'X': 'Left X', 'Y': 'Top Y'}.get(name, name)) + tr(':'))
             set_help(label, help_message('export.crop_'+name.lower()))
             crop_row.addWidget(label)
             crop_row.addWidget(field)
             field.valueChanged.connect(self.previewChanged)
             self.crop_fields.append(field)
-        self.crop_pick_btn = QPushButton('Select area')
+        self.crop_pick_btn = QPushButton(tr('Select area'))
         self.crop_pick_btn.setCheckable(True)
         set_help(self.crop_pick_btn, help_message('export.crop_pick'))
         self.crop_pick_btn.toggled.connect(self.pickRequested)
         crop_row.addWidget(self.crop_pick_btn)
         self.ffmpeg_edit = QLineEdit(str(settings.value("export/ffmpeg_path", "ffmpeg")))
-        browse = QPushButton("Browse")
+        browse = QPushButton(tr("Browse"))
         browse.clicked.connect(self.choose_ffmpeg)
         ffmpeg_widget = QWidget()
         ffmpeg_row = QHBoxLayout(ffmpeg_widget)
@@ -216,15 +217,15 @@ class ExportSettingsDialog(QDialog):
         self.workers_spin.setRange(1, 64)
         self.workers_spin.setValue(load_overlay_worker_settings(settings).export_workers)
         self.encoder_combo.currentTextChanged.connect(self.encoder_changed)
-        form.addRow("Export Range:", range_widget)
-        picture_label = QLabel("Picture range:")
+        form.addRow(tr("Export Range:"), range_widget)
+        picture_label = QLabel(tr("Picture range:"))
         set_help(picture_label, help_message('export.picture_range'))
         form.addRow(picture_label, crop_widget)
-        form.addRow("FFmpeg:", ffmpeg_widget)
-        form.addRow("Encoder:", self.encoder_combo)
-        form.addRow("Preset:", self.preset_combo)
-        form.addRow("Quality:", self.quality_spin)
-        form.addRow("Render workers:", self.workers_spin)
+        form.addRow(tr("FFmpeg:"), ffmpeg_widget)
+        form.addRow(tr("Encoder:"), self.encoder_combo)
+        form.addRow(tr("Preset:"), self.preset_combo)
+        form.addRow(tr("Quality:"), self.quality_spin)
+        form.addRow(tr("Render workers:"), self.workers_spin)
         layout.addLayout(form)
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.buttons.accepted.connect(self.accept)
@@ -241,7 +242,7 @@ class ExportSettingsDialog(QDialog):
         if checked:
             if self.range_edit.isEnabled():
                 self._custom_range_text = self.range_edit.text().strip()
-            self.range_edit.setText(f"{self.analysis_start}-{self.analysis_end}")
+            self.range_edit.setText(('{v0}-{v1}').format(v0=self.analysis_start, v1=self.analysis_end))
             self.range_edit.setEnabled(False)
         else:
             self.range_edit.setEnabled(True)
@@ -250,7 +251,7 @@ class ExportSettingsDialog(QDialog):
     def choose_ffmpeg(self) -> None:
         current = self.ffmpeg_edit.text().strip() or "ffmpeg"
         file_filter = "Executable (*.exe);;All files (*.*)" if os.name == "nt" else "All files (*)"
-        path, _ = get_open_file_name(self, "Choose ffmpeg executable", current, file_filter)
+        path, _ = get_open_file_name(self, tr("Choose ffmpeg executable"), current, file_filter)
         if path:
             self.ffmpeg_edit.setText(path)
 
@@ -295,12 +296,12 @@ class ExportSettingsDialog(QDialog):
             if self.range_start_end_check.isChecked():
                 self.analysis_start = int(owner.session.working_analysis_start_frame or 1)
                 self.analysis_end = int(owner.session.effective_analysis_end() or self.max_frame)
-                self.range_edit.setText(f'{self.analysis_start}-{self.analysis_end}')
+                self.range_edit.setText(('{v0}-{v1}').format(v0=self.analysis_start, v1=self.analysis_end))
         try:
             crop_bounds(self.values()['frame_rect'], *self.canvas_size)
             parse_frame_ranges(self.range_edit.text(), min_frame=self.min_frame, max_frame=self.max_frame)
         except ValueError as exc:
-            QMessageBox.warning(self, 'Invalid export range', str(exc))
+            QMessageBox.warning(self, tr('Invalid export range'), tr(str(exc)))
             return
         self.crop_pick_btn.setChecked(False)
         super().accept()

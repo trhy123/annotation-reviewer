@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
@@ -14,7 +15,7 @@ from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWidgets import QProgressDialog
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtWidgets import QSizePolicy
-from PySide6.QtWidgets import QTableWidget
+from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QWidget
 from bisect import bisect_right
@@ -44,9 +45,9 @@ class OperationsCameraMixin:
         layout.setHorizontalSpacing(4)
         layout.setVerticalSpacing(2)
 
-        self.camera_motion_enable_check = QCheckBox("Enable")
-        self.camera_motion_hud_check = QCheckBox("HUD")
-        self.camera_motion_marker_check = QCheckBox("Anchor")
+        self.camera_motion_enable_check = QCheckBox(tr("Enable"))
+        self.camera_motion_hud_check = QCheckBox(tr("HUD"))
+        self.camera_motion_marker_check = QCheckBox(tr("Anchor"))
         self.camera_motion_hud_check.setChecked(True)
         self.camera_motion_marker_check.setChecked(True)
         self.camera_anchor_count_combo = QComboBox()
@@ -55,7 +56,7 @@ class OperationsCameraMixin:
         self.camera_active_anchor_combo = QComboBox()
         self.camera_active_anchor_combo.addItem("")
         self.camera_active_anchor_combo.addItem("1")
-        self.camera_anchor_lock_check = QCheckBox("Lock")
+        self.camera_anchor_lock_check = QCheckBox(tr("Lock"))
         self.camera_motion_threshold_spin = SimpleIntEdit()
         self.camera_motion_threshold_spin.setRange(0, 100000)
         self.camera_motion_threshold_spin.setValue(1)
@@ -63,11 +64,11 @@ class OperationsCameraMixin:
         self.camera_motion_hud_scale_spin.setRange(0.001, 1000)
         self.camera_motion_hud_scale_spin.setDecimals(3)
         self.camera_motion_hud_scale_spin.setValue(1.0)
-        self.camera_motion_add_frame_btn = QPushButton("Add")
-        self.camera_motion_clear_frame_btn = QPushButton("Delete")
-        self.camera_motion_clear_all_btn = QPushButton("Clear")
-        self.camera_motion_auto_btn = QPushButton("Estimate")
-        self.camera_motion_status_label = QLabel("No camera motion keyframes")
+        self.camera_motion_add_frame_btn = QPushButton(tr("Add"))
+        self.camera_motion_clear_frame_btn = QPushButton(tr("Delete"))
+        self.camera_motion_clear_all_btn = QPushButton(tr("Clear"))
+        self.camera_motion_auto_btn = QPushButton(tr("Estimate"))
+        self.camera_motion_status_label = QLabel(tr("No camera motion keyframes"))
         self.camera_motion_status_label.setWordWrap(False)
         self.camera_motion_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
@@ -91,12 +92,12 @@ class OperationsCameraMixin:
         layout.addWidget(self.camera_motion_enable_check, 0, 0)
         layout.addWidget(self.camera_motion_marker_check, 0, 1)
         layout.addWidget(self.camera_motion_hud_check, 0, 2)
-        layout.addWidget(QLabel("HUD scale:"), 0, 3, alignment=Qt.AlignRight)
+        layout.addWidget(QLabel(tr("HUD scale:")), 0, 3, alignment=Qt.AlignRight)
         layout.addWidget(self.camera_motion_hud_scale_spin, 0, 4)
-        layout.addWidget(QLabel("Threshold:"), 0, 5, alignment=Qt.AlignRight)
+        layout.addWidget(QLabel(tr("Threshold:")), 0, 5, alignment=Qt.AlignRight)
         layout.addWidget(self.camera_motion_threshold_spin, 0, 6)
 
-        layout.addWidget(QLabel("Set anchor:"), 1, 0, alignment=Qt.AlignRight)
+        layout.addWidget(QLabel(tr("Set anchor:")), 1, 0, alignment=Qt.AlignRight)
         layout.addWidget(self.camera_active_anchor_combo, 1, 1)
         layout.addWidget(self.camera_anchor_lock_check, 1, 2)
         layout.addWidget(self.camera_motion_add_frame_btn, 1, 3)
@@ -104,13 +105,13 @@ class OperationsCameraMixin:
         layout.addWidget(self.camera_motion_clear_all_btn, 1, 5)
         layout.addWidget(self.camera_motion_auto_btn, 1, 6)
 
-        layout.addWidget(QLabel("Number of anchors:"), 2, 0, 1, 2, alignment=Qt.AlignCenter)
+        layout.addWidget(QLabel(tr("Number of anchors:")), 2, 0, 1, 2, alignment=Qt.AlignCenter)
         layout.addWidget(self.camera_anchor_count_combo, 2, 2)
-        self.camera_track_anchor_btn = QPushButton("Track")
+        self.camera_track_anchor_btn = QPushButton(tr("Track"))
         set_help(self.camera_track_anchor_btn, help_message('operations.camera.camera_track_anchor_btn'))
         self.camera_track_anchor_btn.clicked.connect(self.start_camera_anchor_tracking)
         layout.addWidget(self.camera_track_anchor_btn, 2, 3, 1, 1)
-        self.camera_motion_model_label = QLabel("Translation")
+        self.camera_motion_model_label = QLabel(tr("Translation"))
         self.camera_motion_model_label.setMinimumWidth(0)
         self.camera_motion_model_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         layout.addWidget(self.camera_motion_model_label, 2, 4, 1, 3)
@@ -256,7 +257,7 @@ class OperationsCameraMixin:
         self.session.invalidate_incremental_save()
         self.session.dirty = True
         self.update_window_title()
-        self.statusBar().showMessage(f"{reason}. Save annotations to persist it.", 4000)
+        self.statusBar().showMessage(tr('{v0}. Save annotations to persist it.', v0=(reason)), 4000)
         QTimer.singleShot(400, lambda: self.schedule_recovery_snapshot("camera-changed"))
 
     def camera_anchor_colors(self) -> list[tuple[int, int, int]]:
@@ -378,8 +379,8 @@ class OperationsCameraMixin:
                 "perspective": "perspective homography",
             }
             label = labels.get(self.camera_motion_model_name(), self.camera_motion_model_name())
-            self.camera_motion_model_label.setText(self.camera_motion_model_name().capitalize())
-            self.camera_motion_model_label.setToolTip(label)
+            self.camera_motion_model_label.setText(tr(self.camera_motion_model_name().capitalize()))
+            self.camera_motion_model_label.setToolTip(tr(label))
         self.camera_active_anchor_combo.setEnabled(enabled)
         if hasattr(self, "camera_motion_table"):
             self.camera_motion_table.setEnabled(True)
@@ -825,7 +826,7 @@ class OperationsCameraMixin:
         required = {"frame", "camera_motion_dx", "camera_motion_dy"}
         if df is None or df.empty:
             if hasattr(self, "camera_motion_status_label"):
-                self.camera_motion_status_label.setText("No camera motion keyframes")
+                self.camera_motion_status_label.setText(tr("No camera motion keyframes"))
                 self.update_camera_motion_table()
             return
         has_motion_columns = required.issubset(set(df.columns))
@@ -982,11 +983,8 @@ class OperationsCameraMixin:
         elif stored_enabled is not None and boutlist_enabled is not None and stored_enabled != boutlist_enabled:
             answer = QMessageBox.question(
                 self,
-                "Camera motion state conflict",
-                "Camera motion enable states differ.\n\n"
-                f"CSV: {'enabled' if stored_enabled else 'disabled'}\n"
-                f"Boutlist: {'enabled' if boutlist_enabled else 'disabled'}\n\n"
-                "Enable Camera motion?",
+                tr("Camera motion state conflict"),
+                tr('Camera motion enable states differ.\n\nCSV: {v0}\nBoutlist: {v1}\n\nEnable Camera motion?', v0=('enabled' if stored_enabled else 'disabled'), v1=('enabled' if boutlist_enabled else 'disabled')),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes if stored_enabled else QMessageBox.StandardButton.No,
             )
@@ -1010,7 +1008,7 @@ class OperationsCameraMixin:
             previous_enabled=previous_enable_state,
         )
         if hasattr(self, "camera_motion_status_label"):
-            self.camera_motion_status_label.setText(f"Loaded camera motion columns for {len(self.camera_motion_by_frame)} frame(s).")
+            self.camera_motion_status_label.setText(tr('Loaded camera motion columns for {v0} frame(s).', v0=(len(self.camera_motion_by_frame))))
         self.update_camera_motion_table()
 
     def select_camera_anchor(self, index: int, *, refresh: bool = True) -> None:
@@ -1034,7 +1032,7 @@ class OperationsCameraMixin:
             self.camera_active_anchor_combo.blockSignals(False)
         if refresh:
             self.refresh_display()
-        self.statusBar().showMessage(f"Camera anchor {idx + 1} selected. Drag it, click the image, or use arrow keys to move it.")
+        self.statusBar().showMessage(tr('Camera anchor {v0} selected. Drag it, click the image, or use arrow keys to move it.', v0=(idx + 1)))
 
     def clear_camera_anchor_selection(self, *, refresh: bool = True) -> None:
         self.selected_camera_anchor_index = None
@@ -1083,7 +1081,7 @@ class OperationsCameraMixin:
         self.add_history_event("camera_anchor", f"Set Anchor {idx + 1} at ({new_point[0]}, {new_point[1]})", ids=f"Anchor {idx + 1}", frames=str(frame), kind="camera")
         self.recompute_camera_motion_from_keyframes(refresh=True)
         self.mark_camera_motion_modified("Camera anchor changed")
-        self.statusBar().showMessage(f"Camera anchor {idx + 1} set at frame {frame}: x={points[idx][0]}, y={points[idx][1]}.")
+        self.statusBar().showMessage(tr('Camera anchor {v0} set at frame {v1}: x={v2}, y={v3}.', v0=(idx + 1), v1=(frame), v2=(points[idx][0]), v3=(points[idx][1])))
 
     def begin_camera_motion_anchor_drag(self, index: int) -> None:
         ctrl = self.tracking_controller
@@ -1154,7 +1152,7 @@ class OperationsCameraMixin:
         )
         self.mark_camera_motion_modified("Camera anchor changed")
         self.statusBar().showMessage(
-            f"Camera anchor {idx + 1} moved at frame {frame}: x={point[0]}, y={point[1]}."
+            tr('Camera anchor {v0} moved at frame {v1}: x={v2}, y={v3}.', v0=(idx + 1), v1=(frame), v2=(point[0]), v3=(point[1]))
         )
 
     def add_camera_motion_keyframe(self) -> None:
@@ -1163,7 +1161,7 @@ class OperationsCameraMixin:
         frame = int(self.current_frame)
         if frame in self.camera_motion_keyframes:
             self.statusBar().showMessage(
-                f"Frame {frame} is already a camera keyframe.", 4000
+                tr('Frame {v0} is already a camera keyframe.', v0=(frame)), 4000
             )
             return
         self.push_camera_undo()
@@ -1193,10 +1191,10 @@ class OperationsCameraMixin:
         self.mark_camera_motion_modified("Camera keyframe added")
         if source_frame is None:
             self.statusBar().showMessage(
-                f"Added an empty camera keyframe at frame {frame}. Select Anchor 1 and click its position."
+                tr('Added an empty camera keyframe at frame {v0}. Select Anchor 1 and click its position.', v0=(frame))
             )
         else:
-            self.statusBar().showMessage(f"Added camera keyframe at frame {frame} copied from frame {source_frame}.")
+            self.statusBar().showMessage(tr('Added camera keyframe at frame {v0} copied from frame {v1}.', v0=(frame), v1=(source_frame)))
 
     def move_camera_motion_anchor(self, index: int, x: float, y: float) -> None:
         ctrl = self.tracking_controller
@@ -1282,7 +1280,7 @@ class OperationsCameraMixin:
             new_keyframes[int(frame)] = current
             changes.append((int(frame), int(anchor)))
         if not changes:
-            self.statusBar().showMessage("Selected camera deltas are already zero or unavailable.")
+            self.statusBar().showMessage(tr("Selected camera deltas are already zero or unavailable."))
             return True
         self.push_camera_undo()
         self.camera_motion_keyframes = new_keyframes
@@ -1297,7 +1295,7 @@ class OperationsCameraMixin:
         )
         self.recompute_camera_motion_from_keyframes(refresh=True)
         self.mark_camera_motion_modified("Camera deltas cleared")
-        self.statusBar().showMessage(f"Cleared {len(changes)} selected camera delta(s).")
+        self.statusBar().showMessage(tr('Cleared {v0} selected camera delta(s).', v0=(len(changes))))
         return True
 
     def delete_camera_table_selection(self) -> bool:
@@ -1342,7 +1340,7 @@ class OperationsCameraMixin:
             self.recompute_camera_motion_from_keyframes(refresh=True)
             self.mark_camera_motion_modified("Camera keyframe deleted")
             self.statusBar().showMessage(
-                f"Deleted {len(existing)} camera keyframe(s)."
+                tr('Deleted {v0} camera keyframe(s).', v0=(len(existing)))
             )
             return True
 
@@ -1381,7 +1379,7 @@ class OperationsCameraMixin:
                     deleted_frames.add(frame)
                 cleared.append((frame, anchor))
             if not cleared:
-                self.statusBar().showMessage("Selected camera anchors are already empty.")
+                self.statusBar().showMessage(tr("Selected camera anchors are already empty."))
                 return True
             self.push_camera_undo()
             self.camera_motion_keyframes = new_keyframes
@@ -1405,7 +1403,7 @@ class OperationsCameraMixin:
                 else ""
             )
             self.statusBar().showMessage(
-                f"Cleared {len(cleared)} camera anchor value(s){suffix}."
+                tr('Cleared {v0} camera anchor value(s){v1}.', v0=(len(cleared)), v1=(suffix))
             )
             return True
 
@@ -1425,7 +1423,7 @@ class OperationsCameraMixin:
             self.add_history_event("camera_keyframe", "Delete camera keyframe", frames=str(frame), kind="camera")
             self.recompute_camera_motion_from_keyframes(refresh=True)
             self.mark_camera_motion_modified("Camera keyframe deleted")
-            self.statusBar().showMessage(f"Cleared camera-motion keyframe at frame {frame}.")
+            self.statusBar().showMessage(tr('Cleared camera-motion keyframe at frame {v0}.', v0=(frame)))
 
     def clear_camera_motion_all(self) -> None:
         if self.camera_motion_keyframes or self.camera_motion_by_frame:
@@ -1441,7 +1439,7 @@ class OperationsCameraMixin:
         self.update_camera_motion_table()
         self.update_slider_marks()
         self.refresh_display()
-        self.statusBar().showMessage("Cleared camera-motion keyframes and preview vectors.")
+        self.statusBar().showMessage(tr("Cleared camera-motion keyframes and preview vectors."))
 
     def recompute_camera_motion_from_keyframes(
         self,
@@ -1852,11 +1850,11 @@ class OperationsCameraMixin:
                     "perspective": "perspective homography",
                 }
                 model = model_labels.get(self.camera_motion_model_name(), self.camera_motion_model_name())
-                self.camera_motion_status_label.setText(f"{len(frames)} keyframe(s), {int(self.camera_anchor_count)} anchor(s); {model} vectors are interpolated from frame {frames[0]}.")
+                self.camera_motion_status_label.setText(tr('{v0} keyframe(s), {v1} anchor(s); {v2} vectors are interpolated from frame {v3}.', v0=(len(frames)), v1=(int(self.camera_anchor_count)), v2=(model), v3=(frames[0])))
             elif self.camera_motion_by_frame:
-                self.camera_motion_status_label.setText(f"{len(self.camera_motion_by_frame)} frame motion vector(s) loaded/estimated; no anchor keyframes.")
+                self.camera_motion_status_label.setText(tr('{v0} frame motion vector(s) loaded/estimated; no anchor keyframes.', v0=(len(self.camera_motion_by_frame))))
             else:
-                self.camera_motion_status_label.setText("No camera motion keyframes")
+                self.camera_motion_status_label.setText(tr("No camera motion keyframes"))
 
     def update_camera_motion_table_columns(self, changed_frames: set[int]) -> None:
         """Refresh only changed Key Frame columns and their dependent deltas."""
@@ -1909,7 +1907,7 @@ class OperationsCameraMixin:
                         table.setItem(row_anchor, col, anchor_item)
                     if has_point:
                         x, y = points[anchor_idx]
-                        anchor_item.setText(f"{int(x)}, {int(y)}")
+                        anchor_item.setText(('{v0}, {v1}').format(v0=int(x), v1=int(y)))
                     else:
                         anchor_item.setText("")
                     anchor_item.setData(
@@ -1929,7 +1927,7 @@ class OperationsCameraMixin:
                     ):
                         dx = int(x - previous_points[anchor_idx][0])
                         dy = int(y - previous_points[anchor_idx][1])
-                        delta_item.setText(f"{dx}, {dy}")
+                        delta_item.setText(('{v0}, {v1}').format(v0=dx, v1=dy))
                     elif has_point and col == 0:
                         delta_item.setText("0, 0")
                     else:
@@ -2063,14 +2061,14 @@ class OperationsCameraMixin:
 
     def auto_prefill_camera_motion_from_video(self) -> None:
         if hasattr(self, "camera_motion_enable_check") and not self.camera_motion_enable_check.isChecked():
-            QMessageBox.information(self, "Camera disabled", "Enable camera compensation before estimating motion.")
+            QMessageBox.information(self, tr("Camera disabled"), tr("Enable camera compensation before estimating motion."))
             return
         if self.session.video_path is None:
-            QMessageBox.information(self, "No video", "Open a video before estimating camera motion.")
+            QMessageBox.information(self, tr("No video"), tr("Open a video before estimating camera motion."))
             return
         cap = OrdinalVideoCapture(str(self.session.video_path))
         if not cap.isOpened():
-            QMessageBox.warning(self, "Video open failed", f"Could not open:\n{self.session.video_path}")
+            QMessageBox.warning(self, tr("Video open failed"), tr('Could not open:\n{v0}', v0=(self.session.video_path)))
             return
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or self.session.max_frame or 1)
         progress = QProgressDialog("Estimating translational camera motion...", "Cancel", 0, max(1, total), self)
@@ -2132,7 +2130,7 @@ class OperationsCameraMixin:
             self.camera_motion_keyframes = keyframes
             self.recompute_camera_motion_from_keyframes(refresh=True)
             self.mark_camera_motion_modified("Estimated camera keyframes")
-            self.statusBar().showMessage(f"Estimated {len(keyframes)} camera keyframe(s). Save the CSV to persist them.")
+            self.statusBar().showMessage(tr('Estimated {v0} camera keyframe(s). Save the CSV to persist them.', v0=(len(keyframes))))
         finally:
             cap.release()
             self.end_loading()
@@ -2324,4 +2322,4 @@ class OperationsCameraMixin:
         self.update_window_title()
         if refresh:
             self.refresh_display()
-            self.statusBar().showMessage("Camera-motion columns written to the working CSV table.")
+            self.statusBar().showMessage(tr("Camera-motion columns written to the working CSV table."))

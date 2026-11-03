@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Slot
 from PySide6.QtWidgets import QApplication
@@ -85,9 +86,8 @@ class OverlayMixin:
         except Exception as exc:
             answer = QMessageBox.question(
                 self,
-                "OpenGL overlay unavailable",
-                f"OpenGL overlay initialization failed:\n\n{exc}\n\n"
-                "Use the Qt raster overlay instead?",
+                tr("OpenGL overlay unavailable"),
+                tr('OpenGL overlay initialization failed:\n\n{v0}\n\nUse the Qt raster overlay instead?', v0=(exc)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )
@@ -381,7 +381,7 @@ class OverlayMixin:
         elif layer == "trail":
             self.trail_overlay_snapshot_build_revision = -1
         self.statusBar().showMessage(
-            f"Overlay {layer} index build failed: {message}",
+            tr('Overlay {v0} index build failed: {v1}', v0=(layer), v1=(message)),
             8000,
         )
 
@@ -419,11 +419,11 @@ class OverlayMixin:
     def report_trail_shader_status(self, message):
         if not hasattr(self,'trail_shader_status'):
             return
-        if self.trail_shader_status.text() != message:
-            self.trail_shader_status.setText(message)
-            self.trail_shader_status.setToolTip(message)
+        if self.trail_shader_status.text() != tr(message):
+            self.trail_shader_status.setText(tr(message))
+            self.trail_shader_status.setToolTip(tr(message))
             if 'fallback' in message.lower():
-                self.statusBar().showMessage(message,8000)
+                self.statusBar().showMessage(tr(message),8000)
 
     def trail_shader_changed(self, _value=None):
         if not hasattr(self,'trail_shader_status'):
@@ -984,7 +984,7 @@ class OverlayMixin:
     def handle_overlay_packet_failure(self, frame_id: int, generation: int, message: str) -> None:
         if int(generation) != int(self.overlay_packet_generation):
             return
-        self.statusBar().showMessage(f"Overlay packet failed at frame {frame_id}: {message}", 8000)
+        self.statusBar().showMessage(tr('Overlay packet failed at frame {v0}: {v1}', v0=(frame_id), v1=(message)), 8000)
 
     @Slot(dict)
     def handle_overlay_scheduler_metrics(self, metrics: dict[str, Any]) -> None:
@@ -1029,9 +1029,8 @@ class OverlayMixin:
             try:
                 answer = QMessageBox.question(
                     self,
-                    "OpenGL video upload unavailable",
-                    f"OpenGL PBO video upload or rendering failed:\n\n{message}\n\n"
-                    "Fall back to the QImage/Qt raster video path for this session?",
+                    tr("OpenGL video upload unavailable"),
+                    tr('OpenGL PBO video upload or rendering failed:\n\n{v0}\n\nFall back to the QImage/Qt raster video path for this session?', v0=(message)),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
                 )
@@ -1058,9 +1057,8 @@ class OverlayMixin:
             try:
                 answer = QMessageBox.question(
                     self,
-                    "OpenGL overlay unavailable",
-                    f"OpenGL overlay initialization or rendering failed:\n\n{message}\n\n"
-                    "Fall back to the Qt raster overlay for this session?",
+                    tr("OpenGL overlay unavailable"),
+                    tr('OpenGL overlay initialization or rendering failed:\n\n{v0}\n\nFall back to the Qt raster overlay for this session?', v0=(message)),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
                 )
@@ -1210,14 +1208,14 @@ class OverlayMixin:
                     self._gpu_preview_error_reported = True
                     answer = QMessageBox.question(
                         self,
-                        "GPU trail raster failed",
-                        f"{exc}\n\nFall back to CPU overlay for preview?",
+                        tr("GPU trail raster failed"),
+                        tr('{v0}\n\nFall back to CPU overlay for preview?', v0=(exc)),
                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                         QMessageBox.StandardButton.Yes,
                     )
                     if answer != QMessageBox.StandardButton.Yes:
                         raise
-                    self.statusBar().showMessage(f"GPU overlay disabled for preview: {exc}", 8000)
+                    self.statusBar().showMessage(tr('GPU overlay disabled for preview: {v0}', v0=(exc)), 8000)
                     self.set_overlay_render_mode_cpu()
                     self.invalidate_trail_preview_cache()
                 layers = rasterize_vector_trails_to_layers(frame.shape, trails, workers=workers, use_gpu_raster=False)
@@ -1274,14 +1272,14 @@ class OverlayMixin:
                 self._gpu_preview_error_reported = True
                 answer = QMessageBox.question(
                     self,
-                    "GPU geometry overlay failed",
-                    f"{exc}\n\nFall back to CPU overlay for preview?",
+                    tr("GPU geometry overlay failed"),
+                    tr('{v0}\n\nFall back to CPU overlay for preview?', v0=(exc)),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes,
                 )
                 if answer != QMessageBox.StandardButton.Yes:
                     raise
-                self.statusBar().showMessage(f"GPU overlay disabled for preview: {exc}", 8000)
+                self.statusBar().showMessage(tr('GPU overlay disabled for preview: {v0}', v0=(exc)), 8000)
                 self.set_overlay_render_mode_cpu()
             return frame, False
 
@@ -1297,8 +1295,8 @@ class OverlayMixin:
         if not ok:
             answer = QMessageBox.question(
                 self,
-                "GPU warp unavailable",
-                f"{reason}\n\nFall back to CPU warp and disable GPU overlay?",
+                tr("GPU warp unavailable"),
+                tr('{v0}\n\nFall back to CPU warp and disable GPU overlay?', v0=(reason)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )
@@ -1311,8 +1309,8 @@ class OverlayMixin:
         except Exception as exc:
             answer = QMessageBox.question(
                 self,
-                "GPU warp failed",
-                f"{exc}\n\nFall back to CPU warp and disable GPU overlay?",
+                tr("GPU warp failed"),
+                tr('{v0}\n\nFall back to CPU warp and disable GPU overlay?', v0=(exc)),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )

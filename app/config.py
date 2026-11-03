@@ -429,13 +429,14 @@ def ensure_startup_settings(parent=None) -> bool:
     import tempfile
     from PySide6.QtWidgets import QFileDialog, QMessageBox
     from core.class_catalog import load_class_catalog
+    from app.i18n import tr
 
     def read_problem(path):
         try:
             with path.open('rb') as stream:stream.read()
             settings=QSettings(str(path),QSettings.Format.IniFormat)
             settings.allKeys()
-            if settings.status()!=QSettings.Status.NoError:return 'The INI file cannot be parsed.'
+            if settings.status()!=QSettings.Status.NoError:return tr('The INI file cannot be parsed.')
         except OSError as exc:return str(exc)
         return ''
 
@@ -445,12 +446,11 @@ def ensure_startup_settings(parent=None) -> bool:
         except (OSError,ValueError,configparser.Error) as exc:problem=str(exc)
     while problem:
         box=QMessageBox(parent);box.setIcon(QMessageBox.Icon.Warning)
-        box.setWindowTitle('Settings file unavailable')
-        box.setText('Locate your settings.ini before opening Reviewer.')
-        box.setInformativeText(f'Expected location:\n{SETTINGS_INI_PATH}\n\n{problem}\n\n'
-            'The selected INI will be copied here. Use defaults creates a new configuration.')
-        locate=box.addButton('Locate settings.ini…',QMessageBox.ButtonRole.ActionRole)
-        defaults=box.addButton('Use defaults',QMessageBox.ButtonRole.ActionRole)
+        box.setWindowTitle(tr('Settings file unavailable'))
+        box.setText(tr('Locate your settings.ini before opening Reviewer.'))
+        box.setInformativeText(tr('Expected location:\n{path}\n\n{problem}\n\nThe selected INI will be copied here. Use defaults creates a new configuration.',path=SETTINGS_INI_PATH,problem=problem))
+        locate=box.addButton(tr('Locate settings.ini…'),QMessageBox.ButtonRole.ActionRole)
+        defaults=box.addButton(tr('Use defaults'),QMessageBox.ButtonRole.ActionRole)
         box.addButton(QMessageBox.StandardButton.Cancel);box.setDefaultButton(locate)
         defaults.setEnabled(platform_settings_template_path().is_file())
         box.exec();choice=box.clickedButton()
@@ -458,8 +458,8 @@ def ensure_startup_settings(parent=None) -> bool:
         temporary=None
         try:
             if choice is locate:
-                selected,_=QFileDialog.getOpenFileName(parent,'Locate settings.ini',str(PROJECT_DIR),
-                    'INI files (*.ini);;All files (*.*)')
+                selected,_=QFileDialog.getOpenFileName(parent,tr('Locate settings.ini'),str(PROJECT_DIR),
+                    tr('INI files (*.ini);;All files (*.*)'))
                 if not selected:continue
                 source=Path(selected).expanduser().resolve()
             else:source=platform_settings_template_path()
@@ -476,7 +476,7 @@ def ensure_startup_settings(parent=None) -> bool:
                 shutil.copyfile(source,temporary)
                 os.replace(temporary,SETTINGS_INI_PATH)
         except (OSError,ValueError,configparser.Error) as exc:
-            QMessageBox.warning(parent,'Cannot use settings file',str(exc));continue
+            QMessageBox.warning(parent,tr('Cannot use settings file'),tr(str(exc)));continue
         finally:
             if temporary is not None:temporary.unlink(missing_ok=True)
         problem=read_problem(SETTINGS_INI_PATH)
@@ -721,6 +721,7 @@ def ensure_settings_ini() -> None:
         "ui/window_height": "980",
         "ui/right_panel_width": "550",
         "ui/info_panel_height": "240",
+        "ui/language": "en",
     }
     defaults.update({key: str(value) for key, value in PERFORMANCE_DEFAULTS.items()})
     from rendering.hud_renderer import HUD_DEFAULTS

@@ -163,15 +163,13 @@ class SettingsRedesignTests(unittest.TestCase):
         self.assertEqual(dialog.before_spin.text(), '30')
         dialog.close()
 
-    def test_top_notice_is_one_line_and_cancel_clears_it(self):
-        self.main.loading_label = QLabel(self.main)
-        self.main.update_loading_label_geometry = Mock()
+    def test_preview_progress_uses_shared_status_area_and_cancel_clears_it(self):
+        self.main.set_background_progress = Mock()
         lab = self.controller.lab
         lab.loading_notice('Updating preview… 50%')
-        self.assertNotIn('\n', self.main.loading_label.text())
-        self.assertFalse(self.main.loading_label.isHidden())
+        self.main.set_background_progress.assert_called_once_with('detection-preview','Updating preview… 50%')
         lab.cancel()
-        self.assertTrue(self.main.loading_label.isHidden())
+        self.main.set_background_progress.assert_called_with('detection-preview',None)
 
     def test_before_after_uses_fixed_anchor_and_clamps(self):
         lab = self.controller.lab

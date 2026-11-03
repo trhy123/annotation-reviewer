@@ -1,4 +1,5 @@
 """Filter conditions and explicit, stable-record edit scope."""
+from app.i18n import tr
 import copy
 import pandas as pd
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
@@ -64,13 +65,13 @@ class ConditionEditor(QWidget):
         self.mode = QComboBox()
         self.mode.addItems(['All', 'Any'])
         set_help(self.mode, help_message('filter.group'))
-        label = QLabel('Match:')
+        label = QLabel(tr('Match:'))
         set_help(label, help_message('filter.group'))
         row.addWidget(label)
         row.addWidget(self.mode)
         for text, callback, key in [('+ Condition', self.add_condition, 'condition'),
                                     ('+ Group', self.add_group, 'add_group'), ('×', self.remove, 'remove')]:
-            button = QPushButton(text)
+            button = QPushButton(tr(text))
             set_help(button, help_message('filter.'+key))
             button.clicked.connect(callback)
             row.addWidget(button)
@@ -78,7 +79,7 @@ class ConditionEditor(QWidget):
         layout.addLayout(row)
         self.tree = QTreeWidget()
         self.tree.setColumnCount(5)
-        self.tree.setHeaderLabels(['Use', 'Field / group', 'Operator', 'Value', 'To'])
+        self.tree.setHeaderLabels([tr(text) for text in ['Use', 'Field / group', 'Operator', 'Value', 'To']])
         self.tree.header().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.tree.header().setSectionResizeMode(0,QHeaderView.ResizeMode.ResizeToContents)
         self.tree.setIndentation(12)
@@ -154,7 +155,7 @@ class ConditionEditor(QWidget):
         item.is_group = True
         item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
         item.setCheckState(0, Qt.CheckState.Checked)
-        item.setText(1, 'Group')
+        item.setText(1, tr('Group'))
         item.mode = QComboBox()
         item.mode.addItems(['All','Any'])
         self.tree.setItemWidget(item,2,item.mode)
@@ -190,13 +191,13 @@ class OperationsFilterMixin:
         layout.setContentsMargins(4,2,2,0)
         layout.setSpacing(3)
         top = QHBoxLayout()
-        self.filter_enable = QCheckBox('Enable filter')
+        self.filter_enable = QCheckBox(tr('Enable filter'))
         self.filter_source = QComboBox()
         self.filter_source.addItems(['Annotations','Manual points','Both'])
         self.filter_source.setCurrentText('Both')
         self.filter_scope = QComboBox()
         self.filter_scope.addItems(['All records','Current frame','Selected IDs'])
-        self.filter_kept = QCheckBox('Kept only')
+        self.filter_kept = QCheckBox(tr('Kept only'))
         for widget, key in [(self.filter_enable,'enable'),(self.filter_source,'source'),
                             (self.filter_scope,'scope'),(self.filter_kept,'kept')]:
             set_help(widget, help_message('filter.'+key))
@@ -207,17 +208,17 @@ class OperationsFilterMixin:
         self.filter_ids_editor = ConditionEditor(statistics=True,values=lambda field:self.filter_values_for_field(field,statistics=True))
         for editor in (self.filter_rows_editor,self.filter_ids_editor):
             editor.changed.connect(self.filter_rules_changed)
-        self.filter_rules_tabs.addTab(self.filter_rows_editor,'Rows')
-        self.filter_rules_tabs.addTab(self.filter_ids_editor,'IDs')
+        self.filter_rules_tabs.addTab(self.filter_rows_editor,tr('Rows'))
+        self.filter_rules_tabs.addTab(self.filter_ids_editor,tr('IDs'))
         find_bar = FilterFindBar()
         find_layout = QHBoxLayout(find_bar)
         find_layout.setContentsMargins(0,0,0,0)
         find_layout.setSpacing(3)
         self.filter_find_edit = QLineEdit()
-        self.filter_find_edit.setPlaceholderText('Find in table')
+        self.filter_find_edit.setPlaceholderText(tr('Find in table'))
         self.filter_find_edit.setMinimumWidth(180)
         self.filter_find_edit.setSizePolicy(QSizePolicy.Policy.Preferred,QSizePolicy.Policy.Fixed)
-        self.filter_find_btn = QPushButton('Find')
+        self.filter_find_btn = QPushButton(tr('Find'))
         set_help(self.filter_find_btn,help_message('filter.find'))
         find_layout.addWidget(self.filter_find_edit,1)
         find_layout.addWidget(self.filter_find_btn)
@@ -228,12 +229,12 @@ class OperationsFilterMixin:
         self.filter_find_edit.returnPressed.connect(self.find_filter_table_row)
         layout.addWidget(self.filter_rules_tabs,1)
         row = QHBoxLayout()
-        self.filter_apply_btn = QPushButton('Apply')
-        self.filter_clear_btn = QPushButton('Clear')
-        self.filter_use_btn = QPushButton('Use matched rows')
+        self.filter_apply_btn = QPushButton(tr('Apply'))
+        self.filter_clear_btn = QPushButton(tr('Clear'))
+        self.filter_use_btn = QPushButton(tr('Use matched rows'))
         self.filter_use_btn.setCheckable(True)
-        self.filter_select_btn = QPushButton('Select IDs')
-        self.filter_metrics_btn = QPushButton('Metrics…')
+        self.filter_select_btn = QPushButton(tr('Select IDs'))
+        self.filter_metrics_btn = QPushButton(tr('Metrics…'))
         for widget,key,callback in [(self.filter_apply_btn,'apply',self.apply_filter_query),
             (self.filter_clear_btn,'clear',self.clear_filter_query),
             (self.filter_use_btn,'use',self.use_filter_rows),
@@ -244,7 +245,7 @@ class OperationsFilterMixin:
             row.addWidget(widget)
         layout.addLayout(row)
         self.filter_status = QLabel(help_message('filter.inactive'))
-        self.filter_status.setToolTip(self.filter_status.text())
+        self.filter_status.setToolTip(tr(self.filter_status.text()))
         self.filter_status.setWordWrap(False)
         self.filter_status.setMinimumWidth(0)
         self.filter_status.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
@@ -258,8 +259,8 @@ class OperationsFilterMixin:
         return panel
 
     def set_filter_status(self, text):
-        self.filter_status.setText(text)
-        self.filter_status.setToolTip(text)
+        self.filter_status.setText(tr(text))
+        self.filter_status.setToolTip(tr(text))
         if hasattr(self,'filter_tab_widget'):
             self.command_mode_tabs.setTabToolTip(self.command_mode_tabs.indexOf(self.filter_tab_widget),text)
 
@@ -395,7 +396,7 @@ class OperationsFilterMixin:
         self.filter_select_btn.setEnabled(ready)
         if hasattr(self,'tabs'):
             index = self.command_mode_tabs.indexOf(self.filter_tab_widget)
-            self.command_mode_tabs.setTabText(index,'Filter*' if self.filter_enable.isChecked() and controller and controller.query is not None else 'Filter')
+            self.command_mode_tabs.setTabText(index,tr('Filter*' if self.filter_enable.isChecked() and controller and controller.query is not None else 'Filter'))
             self.command_mode_tabs.setTabToolTip(index,self.filter_status.text())
             self.update_sidebars()
 
@@ -447,23 +448,23 @@ class OperationsFilterMixin:
             return
         self.filter_edit_rows = result.records.copy()
         self.filter_edit_query = copy.deepcopy(self.filter_controller.query)
-        self.filter_use_btn.setText('Use matched rows ('+str(len(result.records))+')')
+        self.filter_use_btn.setText(tr('Use matched rows (') + tr(str(len(result.records))) + tr(')'))
         self._filter_scope_notice = help_message('filter.exact_scope',count=len(result.records))
-        self.operation_label.setText(self._filter_scope_notice)
-        self.operation_label.setToolTip(self._filter_scope_notice)
+        self.operation_label.setText(tr(self._filter_scope_notice))
+        self.operation_label.setToolTip(tr(self._filter_scope_notice))
 
     def clear_filter_edit_scope(self):
         self.filter_edit_rows = None
         self.filter_edit_query = None
         if (hasattr(self,'operation_label') and self.operation_label.text() == getattr(self,'_filter_scope_notice',None)):
             text = help_message('filter.normal_scope')
-            self.operation_label.setText(text)
-            self.operation_label.setToolTip(text)
+            self.operation_label.setText(tr(text))
+            self.operation_label.setToolTip(tr(text))
         self._filter_scope_notice = None
         if hasattr(self,'filter_use_btn'):
             self.filter_use_btn.blockSignals(True)
             self.filter_use_btn.setChecked(False)
-            self.filter_use_btn.setText('Use matched rows')
+            self.filter_use_btn.setText(tr('Use matched rows'))
             self.filter_use_btn.blockSignals(False)
 
     def select_filter_ids(self):
@@ -499,7 +500,7 @@ class OperationsFilterMixin:
             return False
         lab = getattr(getattr(self,'detection_ui',None),'lab',None)
         if lab is not None and lab.active():
-            self.statusBar().showMessage('Lab preview is read-only. Disable lab or Load result to review.',4000)
+            self.statusBar().showMessage(tr('Lab preview is read-only. Disable lab or Load result to review.'),4000)
             return True
         auto_uids = set(frozen.loc[frozen['@record_type'].eq('annotation'),'_filter_uid'])
         manual_uids = set(frozen.loc[frozen['@record_type'].eq('manual'),'_filter_uid'])
@@ -560,14 +561,14 @@ class OperationsFilterMixin:
             if rollback is not None:
                 self.manual_undo_stack.pop()
                 self.restore_manual_state(rollback)
-            QMessageBox.critical(self,'Edit failed',str(exc))
+            QMessageBox.critical(self,tr('Edit failed'),tr(str(exc)))
         finally:
             self.end_processing()
         return True
 
     def show_filter_metrics(self):
         dialog = QDialog(self)
-        dialog.setWindowTitle('Motion measurements')
+        dialog.setWindowTitle(tr('Motion measurements'))
         layout = QGridLayout(dialog)
         window = QLineEdit(str(self.filter_metric_options['window']))
         unit,coordinates = QComboBox(),QComboBox()
@@ -575,11 +576,11 @@ class OperationsFilterMixin:
         coordinates.addItems(['Source','Camera'])
         unit.setCurrentText(self.filter_metric_options['unit'])
         coordinates.setCurrentText(self.filter_metric_options['coordinates'])
-        include = QCheckBox('Include interpolated points')
+        include = QCheckBox(tr('Include interpolated points'))
         include.setChecked(self.filter_metric_options['include_interpolated'])
         for row,(text,widget,key) in enumerate([('Window (frames):',window,'window'),('Unit:',unit,'unit'),
                                                ('Coordinates:',coordinates,'coordinates')]):
-            label = QLabel(text)
+            label = QLabel(tr(text))
             set_help(label,help_message('filter.'+key))
             set_help(widget,help_message('filter.'+key))
             layout.addWidget(label,row,0)
@@ -593,7 +594,7 @@ class OperationsFilterMixin:
             except ValueError:
                 value = None
             if value is None or not 1 <= value <= 1001:
-                QMessageBox.warning(dialog,'Invalid window',help_message('filter.invalid_window'))
+                QMessageBox.warning(dialog,tr('Invalid window'),help_message('filter.invalid_window'))
                 return
             self.filter_metric_options = dict(window=value,unit=unit.currentText(),coordinates=coordinates.currentText(),
                                                include_interpolated=include.isChecked())

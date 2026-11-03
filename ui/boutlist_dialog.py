@@ -1,10 +1,10 @@
 """Modeless Boutlist selection and text editing."""
+from app.i18n import tr
 from ui.file_picker import get_open_file_name
 from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPalette, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDialogButtonBox,
-                              QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton,
-                              QTableWidget, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget
+from ui.widgets import QTableWidget
 from pathlib import Path
 import os
 import pandas as pd
@@ -148,7 +148,7 @@ class BoutSelectDialog(QDialog):
                          | Qt.WindowType.WindowCloseButtonHint)
         if parent is not None:
             self.setWindowIcon(parent.windowIcon())
-        self.setWindowTitle('Select bout')
+        self.setWindowTitle(tr('Select bout'))
         self.setWindowModality(Qt.WindowModality.NonModal)
         self.resize(1100, 620)
         self.editor = editor
@@ -176,9 +176,9 @@ class BoutSelectDialog(QDialog):
         self.table.fillRequested.connect(self.fill_cells)
         layout.addWidget(self.table)
         row = QHBoxLayout()
-        self.undo_button, self.redo_button = QPushButton('↶'), QPushButton('↷')
-        self.edit_button = QPushButton('Edit')
-        self.browse_button = QPushButton('Browse')
+        self.undo_button, self.redo_button = QPushButton(tr('↶')), QPushButton(tr('↷'))
+        self.edit_button = QPushButton(tr('Edit'))
+        self.browse_button = QPushButton(tr('Browse'))
         self.browse_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.edit_button.setCheckable(True)
         self.edit_button.setEnabled(editor is not None)
@@ -337,7 +337,7 @@ class BoutSelectDialog(QDialog):
         try:
             change = self.editor.commit_cells([(row, column, value) for (row, column), value in zip(targets, values)])
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, 'Boutlist update failed', str(exc))
+            QMessageBox.warning(self, tr('Boutlist update failed'), tr(str(exc)))
             return
         self.apply_cells(change)
         self.update_actions()
@@ -352,7 +352,7 @@ class BoutSelectDialog(QDialog):
         if not self.edit_button.isChecked():
             return
         if self.delegate.editor is None:
-            QMessageBox.information(self, 'Select a cell', help_message('boutlist.browse_cell'))
+            QMessageBox.information(self, tr('Select a cell'), help_message('boutlist.browse_cell'))
             return
         source_row, column = self.delegate.cell
         initial = resolve_boutlist_path(self.delegate.editor.text(), self.editor.path)
@@ -385,7 +385,7 @@ class BoutSelectDialog(QDialog):
             self._updating = True
             item.setText(self.editor.value(source_row, column))
             self._updating = False
-            QMessageBox.warning(self, 'Boutlist update failed', str(exc))
+            QMessageBox.warning(self, tr('Boutlist update failed'), tr(str(exc)))
             return
         if change is not None:
             self._file_stamp = self.file_stamp()
@@ -403,7 +403,7 @@ class BoutSelectDialog(QDialog):
         try:
             change = self.editor.redo() if redo else self.editor.undo()
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self, 'Boutlist update failed', str(exc))
+            QMessageBox.warning(self, tr('Boutlist update failed'), tr(str(exc)))
             return
         self.apply_cells(change, undo=not redo, scroll=True)
         self.update_actions()
@@ -445,7 +445,7 @@ class BoutSelectDialog(QDialog):
         if not rows and self.edit_button.isChecked():
             rows = self.table.selectionModel().selectedIndexes()
         if not rows:
-            QMessageBox.warning(self, 'No row', 'Select one bout row.')
+            QMessageBox.warning(self, tr('No row'), tr('Select one bout row.'))
             return
         self.accept_row(rows[0].row())
 
@@ -456,7 +456,7 @@ class BoutSelectDialog(QDialog):
                 if self.editor is not None:
                     self.editor.check_version()
             except (OSError, ValueError) as exc:
-                QMessageBox.warning(self, 'Boutlist changed', str(exc))
+                QMessageBox.warning(self, tr('Boutlist changed'), tr(str(exc)))
                 return
             self.selected_index = source_row
             self.openRequested.emit()

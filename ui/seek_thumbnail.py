@@ -1,4 +1,5 @@
 """Non-activating, two-level video previews independent of formal navigation."""
+from app.i18n import tr
 from collections import deque
 from pathlib import Path
 import math
@@ -228,13 +229,13 @@ class SeekThumbnailController(QObject):
         self.popup.show()
 
     def show_image(self,frame,image, *, exact=False):
-        self.picture.setToolTip('')
+        self.picture.setToolTip(tr(''))
         self.picture.setPixmap(QPixmap.fromImage(image).scaledToWidth(self.window.seek_preview_width.value(),Qt.TransformationMode.SmoothTransformation))
         self.caption.setText(help_message('seek_preview.frame' if exact else 'seek_preview.approximate',frame=frame))
         self.place()
 
     def show_message(self,text):
-        self.picture.clear();self.picture.setText(text)
+        self.picture.clear();self.picture.setText(tr(text))
         self.caption.setText(help_message('seek_preview.frame',frame=self.frame))
         self.place()
 

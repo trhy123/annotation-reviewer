@@ -1,12 +1,12 @@
 """Draft-only identity review UI; edits use the existing undo/save command path."""
+from app.i18n import tr
 from concurrent.futures import ThreadPoolExecutor
 import threading
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, QSignalBlocker, QTimer, Signal, QItemSelection, QItemSelectionModel
 from PySide6.QtGui import QColor, QPainterPath, QPen, QPolygonF, QPalette
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox,
-    QFrame, QGridLayout, QHeaderView, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
-    QStyle, QStyleOptionViewItem, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHeaderView, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTableWidgetItem, QStyle, QStyleOptionViewItem, QTabWidget, QVBoxLayout, QWidget
+from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QLineEdit as QtLineEdit
 
 from core.identity_review import merge_fragment_candidates, duplicate_box_candidates, reference_fragment_candidates, position_identity_plan
@@ -35,7 +35,7 @@ class CandidateDialog(QDialog):
 
 class CandidateStatus(QLabel):
     def setText(self,text):
-        super().setText(text);self.setToolTip(text)
+        super().setText(tr(text));self.setToolTip(tr(text))
 
 
 def candidate_color(index):
@@ -244,18 +244,18 @@ class MergeCandidateTable(QTableWidget):
 def build_swap_panel(w, layout):
     w.swap_field_edits = {key:{name:QLineEdit() for name in ('frame','a','b','ids')} for key in ('begin','end')}
     w.swap_mode_combo = QComboBox();w.swap_mode_combo.addItems(['Exchange','Position'])
-    w.swap_preview_btn = QPushButton('Preview');w.swap_preview_btn.setCheckable(True)
-    w.swap_btn = QPushButton('Swap A ↔ B')
-    w.clear_swap_btn = QPushButton('Clear')
+    w.swap_preview_btn = QPushButton(tr('Preview'));w.swap_preview_btn.setCheckable(True)
+    w.swap_btn = QPushButton(tr('Swap A ↔ B'))
+    w.clear_swap_btn = QPushButton(tr('Clear'))
     set_help(w.clear_swap_btn,help_message('operations.swap.clear'))
-    w.use_swap_a_btn = QPushButton('Selected as Begin')
-    w.use_swap_b_btn = QPushButton('Selected as End')
-    w.swap_anchors_btn = QPushButton('Anchors')
-    w.swap_jump_buttons = {key:QPushButton(text) for key,text in (('begin','Swap Begin:'),('end','Swap End:'))}
+    w.use_swap_a_btn = QPushButton(tr('Selected as Begin'))
+    w.use_swap_b_btn = QPushButton(tr('Selected as End'))
+    w.swap_anchors_btn = QPushButton(tr('Anchors'))
+    w.swap_jump_buttons = {key:QPushButton(tr(text)) for key,text in (('begin','Swap Begin:'),('end','Swap End:'))}
     layout.addWidget(w.swap_mode_combo,0,0)
     layout.addWidget(w.swap_anchors_btn,0,1)
-    layout.addWidget(QLabel('frame'),0,2,alignment=Qt.AlignCenter)
-    layout.addWidget(QLabel('ID'),0,3,alignment=Qt.AlignCenter)
+    layout.addWidget(QLabel(tr('frame')),0,2,alignment=Qt.AlignCenter)
+    layout.addWidget(QLabel(tr('ID')),0,3,alignment=Qt.AlignCenter)
     layout.addWidget(w.swap_btn,0,4)
     layout.addWidget(w.swap_preview_btn,1,0)
     layout.addWidget(w.swap_jump_buttons['begin'],1,1,alignment=Qt.AlignRight)
@@ -339,17 +339,17 @@ class IdentityReview(QObject):
         future,self.future = self.future,None;self.timer.stop()
         if self.stop.is_set() or self.document != (self.w.session,self.w.session.navigation_revision):
             if self.merge_dialog is not None:
-                self.merge_busy=False;self.merge_search_btn.setText('Search');self.merge_update_controls()
-                self.merge_status.setText('Search cancelled: the document changed. Search again from a current box.')
+                self.merge_busy=False;self.merge_search_btn.setText(tr('Search'));self.merge_update_controls()
+                self.merge_status.setText(tr('Search cancelled: the document changed. Search again from a current box.'))
             self.invalidate();return
         try:
             result = future.result()
         except Exception as exc:
             self.invalidate()
-            self.w.statusBar().showMessage(str(exc),8000)
+            self.w.statusBar().showMessage(tr(str(exc)),8000)
             if self.merge_dialog is not None:
-                self.merge_busy=False;self.merge_search_btn.setText('Search');self.merge_update_controls()
-                self.merge_status.setText(str(exc))
+                self.merge_busy=False;self.merge_search_btn.setText(tr('Search'));self.merge_update_controls()
+                self.merge_status.setText(tr(str(exc)))
             return
         self.done(result)
 
@@ -358,7 +358,7 @@ class IdentityReview(QObject):
         self.stop.set();self.plan = None
         w = self.w
         with QSignalBlocker(w.swap_preview_btn):w.swap_preview_btn.setChecked(False)
-        w.swap_preview_btn.setText('Preview')
+        w.swap_preview_btn.setText(tr('Preview'))
         w.swap_btn.setEnabled(w.swap_mode_combo.currentText() == 'Exchange')
         w.swap_anchors_btn.setEnabled(w.swap_mode_combo.currentText() == 'Position')
         if hasattr(w,'slider'):w.update_slider_marks()
@@ -533,7 +533,7 @@ class IdentityReview(QObject):
             current = w.current_ranges_quiet()
             if w.swap_mode_combo.currentText() == 'Exchange' or not any(a != b for a,b in current):
                 with QSignalBlocker(w.all_frames_check):w.all_frames_check.setChecked(False)
-                w.range_edit.setText(f'{min(begin,end)}-{max(begin,end)}')
+                w.range_edit.setText(('{v0}-{v1}').format(v0=min(begin,end), v1=max(begin,end)))
 
     def inputs(self):
         w = self.w
@@ -571,13 +571,13 @@ class IdentityReview(QObject):
         w = self.w
         from ui.preview_editing import editor
         if editor(w) is not None:
-            self.invalidate();w.statusBar().showMessage('Load result before using Swap preview. Exchange can still edit its selected preview source.',7000);return
+            self.invalidate();w.statusBar().showMessage(tr('Load result before using Swap preview. Exchange can still edit its selected preview source.'),7000);return
         try:
             mode,ids,anchors,ranges = self.inputs()
         except ValueError as exc:
-            self.invalidate();w.statusBar().showMessage(str(exc),7000);return
+            self.invalidate();w.statusBar().showMessage(tr(str(exc)),7000);return
         self.plan = None
-        w.swap_btn.setEnabled(False);w.swap_preview_btn.setText('Preview…')
+        w.swap_btn.setEnabled(False);w.swap_preview_btn.setText(tr('Preview…'))
         rows = w.session.working_df
         rows = rows[rows['track_id'].isin(ids) & rows['frame'].between(anchors[0],anchors[-1])].copy()
         rows = rows[bool_keep_mask(rows)]
@@ -594,19 +594,19 @@ class IdentityReview(QObject):
             return dict(updates=updates,preview=preview,changed_frames=sorted(preview),uncertain={})
         def done(plan):
             if not w.swap_preview_btn.isChecked():return
-            self.plan = plan;w.swap_preview_btn.setText('Preview');w.swap_btn.setEnabled(bool(plan['updates']))
-            w.statusBar().showMessage(f"{mode} preview: {len(plan['changed_frames'])} changed frame(s), {len(plan['uncertain'])} uncertain frame(s), skipped.",10000)
+            self.plan = plan;w.swap_preview_btn.setText(tr('Preview'));w.swap_btn.setEnabled(bool(plan['updates']))
+            w.statusBar().showMessage(tr('{v0} preview: {v1} changed frame(s), {v2} uncertain frame(s), skipped.', v0=(mode), v1=(len(plan['changed_frames'])), v2=(len(plan['uncertain']))),10000)
             self.refresh_details();w.update_slider_marks();w.refresh_display()
         self.calculate(work,done)
 
     def apply_position(self):
         w = self.w
         if self.plan is None or not w.swap_preview_btn.isChecked():
-            w.statusBar().showMessage('Preview Position corrections before applying.',5000);return
+            w.statusBar().showMessage(tr('Preview Position corrections before applying.'),5000);return
         try:unchanged = self.preview_inputs == self.inputs()
         except ValueError:unchanged = False
         if self.preview_revision != w.session.navigation_revision or not unchanged:
-            self.invalidate();w.statusBar().showMessage('Inputs changed; preview again.',5000);return
+            self.invalidate();w.statusBar().showMessage(tr('Inputs changed; preview again.'),5000);return
         grouped = {}
         for uid,tid in self.plan['updates'].items():grouped.setdefault(tid,[]).append(uid)
         children = [dict(op='set_id',params=dict(new_id=tid,target_uids=uids,ranges=self.preview_inputs[3])) for tid,uids in grouped.items()]
@@ -669,15 +669,15 @@ class IdentityReview(QObject):
 
     def show_details(self):
         if self.dialog is not None:self.dialog.show();self.dialog.raise_();return
-        w = self.w;dialog = self.dialog = QDialog(w);dialog.setWindowTitle('Position anchors and preview')
+        w = self.w;dialog = self.dialog = QDialog(w);dialog.setWindowTitle(tr('Position anchors and preview'))
         dialog.resize(600,370);layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel('Begin/End and intermediate frames must have correct identities. Uncertain frames are skipped.'))
+        layout.addWidget(QLabel(tr('Begin/End and intermediate frames must have correct identities. Uncertain frames are skipped.')))
         tabs = QTabWidget();layout.addWidget(tabs)
         page = QWidget();pl = QVBoxLayout(page)
         table = self.anchor_table = QTableWidget(0,2);table.setHorizontalHeaderLabels(['Frame','Confirmed IDs'])
         table.horizontalHeader().setStretchLastSection(True);pl.addWidget(table)
-        row = QHBoxLayout();add = QPushButton('Add current frame');remove = QPushButton('Remove')
-        row.addWidget(add);row.addWidget(remove);pl.addLayout(row);tabs.addTab(page,'Intermediate anchors')
+        row = QHBoxLayout();add = QPushButton(tr('Add current frame'));remove = QPushButton(tr('Remove'))
+        row.addWidget(add);row.addWidget(remove);pl.addLayout(row);tabs.addTab(page,tr('Intermediate anchors'))
         def changed():
             self.mid_anchors = [dict(frame=table.item(i,0).text() if table.item(i,0) else '',ids=table.item(i,1).text() if table.item(i,1) else '') for i in range(table.rowCount())]
             w.operation_input_history.queue('swap')
@@ -696,7 +696,7 @@ class IdentityReview(QObject):
                 index=table.rowCount();table.insertRow(index)
                 table.setItem(index,0,QTableWidgetItem(str(anchor['frame'])));table.setItem(index,1,QTableWidgetItem(anchor['ids']))
         self.result_table = QTableWidget(0,3);self.result_table.setHorizontalHeaderLabels(['Frame','Status','Reason'])
-        self.result_table.horizontalHeader().setStretchLastSection(True);tabs.addTab(self.result_table,'Preview details')
+        self.result_table.horizontalHeader().setStretchLastSection(True);tabs.addTab(self.result_table,tr('Preview details'))
         self.result_table.cellDoubleClicked.connect(lambda row,_col:w.seek_frame(int(self.result_table.item(row,0).data(Qt.UserRole))))
         close = QDialogButtonBox(QDialogButtonBox.Close);close.rejected.connect(dialog.close);layout.addWidget(close)
         self.refresh_details();dialog.show()
@@ -719,15 +719,15 @@ class IdentityReview(QObject):
         w = self.w
         from ui.preview_editing import editor
         if editor(w) is not None:
-            w.statusBar().showMessage('Load result before finding Merge fragment candidates.',6000);return
+            w.statusBar().showMessage(tr('Load result before finding Merge fragment candidates.'),6000);return
         if self.merge_dialog is not None:self.merge_dialog.close();self.merge_dialog.deleteLater()
         self.merge_segments=[]
         flags=Qt.Tool|Qt.WindowCloseButtonHint
-        dialog=self.merge_dialog=CandidateDialog(w,flags);dialog.setWindowTitle('Merge fragment candidates')
+        dialog=self.merge_dialog=CandidateDialog(w,flags);dialog.setWindowTitle(tr('Merge fragment candidates'))
         dialog.setAttribute(Qt.WA_ShowWithoutActivating);dialog.setFocusPolicy(Qt.NoFocus)
         layout=QVBoxLayout(dialog);controls=QHBoxLayout();controls.setSpacing(5)
         mode=self.merge_mode=QComboBox();mode.addItems(['Continuity','Duplicates'])
-        mode_label=QLabel('Mode:');mode_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+        mode_label=QLabel(tr('Mode:'));mode_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
         direction=self.merge_direction=QComboBox();direction.addItem('Forward','forward');direction.addItem('Backward','backward')
         direction.setCurrentText('Backward' if w.reverse_play_check.isChecked() else 'Forward')
         def sync_direction(reverse):direction.setCurrentText('Backward' if reverse else 'Forward')
@@ -737,19 +737,19 @@ class IdentityReview(QObject):
         distance=self.merge_distance=SimpleFloatEdit();distance.setRange(0,1000);distance.setDecimals(3)
         distance.setValue(.4);distance.setPreferredWidth(90)
         overlap=self.merge_overlap=SimpleIntEdit();overlap.setRange(0,1000);overlap.setValue(5);overlap.setPreferredWidth(55)
-        search=self.merge_search_btn=QPushButton('Search')
-        direction_label=QLabel('Direction:');direction_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
-        gap_label=QLabel('Max gap frames:');gap_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
-        overlap_label=QLabel('Overlap frames:');overlap_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
-        distance_label=QLabel('Distance (× diagonals):');distance_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
-        area_label=QLabel('Area W/H (× diagonal):');area_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+        search=self.merge_search_btn=QPushButton(tr('Search'))
+        direction_label=QLabel(tr('Direction:'));direction_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+        gap_label=QLabel(tr('Max gap frames:'));gap_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+        overlap_label=QLabel(tr('Overlap frames:'));overlap_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+        distance_label=QLabel(tr('Distance (× diagonals):'));distance_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+        area_label=QLabel(tr('Area W/H (× diagonal):'));area_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
         area_w=self.merge_area_w=SimpleFloatEdit();area_h=self.merge_area_h=SimpleFloatEdit()
         for control in (area_w,area_h):
             control.setRange(.001,1000);control.setDecimals(3);control.setValue(1.2);control.setPreferredWidth(75)
             set_help(control,help_message('operations.merge.candidates.area'))
-        iou_label=self.merge_iou_enabled=QCheckBox('IoU ≥');iou_label.setChecked(True)
+        iou_label=self.merge_iou_enabled=QCheckBox(tr('IoU ≥'));iou_label.setChecked(True)
         iou=self.merge_iou=SimpleFloatEdit();iou.setRange(0,1);iou.setDecimals(2);iou.setValue(.3);iou.setPreferredWidth(65)
-        offset_label=QLabel('x/y offset:');offset_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
+        offset_label=QLabel(tr('x/y offset:'));offset_label.setAlignment(Qt.AlignRight|Qt.AlignVCenter)
         dx=self.merge_dx=SimpleIntEdit();dy=self.merge_dy=SimpleIntEdit()
         for control in (dx,dy):control.setRange(-100000,100000);control.setValue(0);control.setPreferredWidth(45)
         controls.addWidget(mode_label);controls.addWidget(mode,2)
@@ -762,9 +762,9 @@ class IdentityReview(QObject):
         controls.addWidget(offset_label);controls.addWidget(dx,1);controls.addWidget(dy,1)
         layout.addLayout(controls)
         search_row=QHBoxLayout()
-        same_class=self.merge_same_class=QCheckBox('Same class');same_class.setChecked(True)
+        same_class=self.merge_same_class=QCheckBox(tr('Same class'));same_class.setChecked(True)
         status=self.merge_status=CandidateStatus()
-        status.setText('Select a box at the current frame, then Search. Space: play/pause · R: reverse.')
+        status.setText(tr('Select a box at the current frame, then Search. Space: play/pause · R: reverse.'))
         status.setSizePolicy(QSizePolicy.Ignored,QSizePolicy.Preferred);status.setMinimumWidth(0)
         search_row.addWidget(search);search_row.addWidget(status,1);search_row.addWidget(same_class,0,Qt.AlignRight)
         layout.addLayout(search_row)
@@ -774,16 +774,16 @@ class IdentityReview(QObject):
             set_help(widget,help_message('operations.merge.candidates.'+key))
         set_help(iou_label,help_message('operations.merge.candidates.iou'))
         set_help(dx,help_message('operations.merge.candidates.offset_x'));set_help(dy,help_message('operations.merge.candidates.offset_y'))
-        note=QLabel('Fills IDs only. At a branch, remove the other alternatives, then Continue. Merge still checks overlaps.')
+        note=QLabel(tr('Fills IDs only. At a branch, remove the other alternatives, then Continue. Merge still checks overlaps.'))
         note.setWordWrap(True);layout.addWidget(note)
-        bottom=QHBoxLayout();use=self.merge_use_btn=QPushButton('Use');unuse=self.merge_unuse_btn=QPushButton('Unuse')
-        remove=self.merge_remove_btn=QPushButton('Remove')
-        select_rows=self.merge_select_rows_btn=QPushButton('All rows')
+        bottom=QHBoxLayout();use=self.merge_use_btn=QPushButton(tr('Use'));unuse=self.merge_unuse_btn=QPushButton(tr('Unuse'))
+        remove=self.merge_remove_btn=QPushButton(tr('Remove'))
+        select_rows=self.merge_select_rows_btn=QPushButton(tr('All rows'))
         set_help(select_rows,help_message('operations.merge.candidates.select_rows'))
-        select_all=self.merge_select_all=QCheckBox('Select all candidates')
-        resume=self.merge_continue_btn=QPushButton('Continue')
-        matched_frames=self.merge_matched_frames_btn=QPushButton('Use matched frames')
-        fill=self.merge_fill_btn=QPushButton('Fill candidates');close=QPushButton('Close')
+        select_all=self.merge_select_all=QCheckBox(tr('Select all candidates'))
+        resume=self.merge_continue_btn=QPushButton(tr('Continue'))
+        matched_frames=self.merge_matched_frames_btn=QPushButton(tr('Use matched frames'))
+        fill=self.merge_fill_btn=QPushButton(tr('Fill candidates'));close=QPushButton(tr('Close'))
         bottom.addWidget(use);bottom.addWidget(unuse);bottom.addWidget(remove);bottom.addWidget(select_rows);bottom.addWidget(select_all)
         bottom.addStretch();bottom.addWidget(resume);bottom.addWidget(matched_frames);bottom.addWidget(fill);bottom.addWidget(close);layout.addLayout(bottom)
         self.merge_busy=False;self.merge_batch=0
@@ -826,7 +826,7 @@ class IdentityReview(QObject):
                 latest=max(item.get('batch',1) for item in continuity)
                 branches=[item for item in continuity if item.get('batch',1)==latest and item.get('branch')]
                 if len(branches)>1:
-                    status.setText('Choose one branch: remove the other red alternatives before Continue.');return
+                    status.setText(tr('Choose one branch: remove the other red alternatives before Continue.'));return
                 candidates=branches or [item for item in continuity if item.get('batch',1)==latest]
                 record=(max(candidates,key=lambda item:item['end']) if direction.currentData()=='forward'
                         else min(candidates,key=lambda item:item['start']))
@@ -835,7 +835,7 @@ class IdentityReview(QObject):
                 rows=rows[rows['track_id'].eq(record['id'])]
                 if not rows.empty:seed=rows.iloc[0].to_dict()
                 if seed is None:
-                    status.setText('The continuation box is unavailable. Select a current box and Search again.');return
+                    status.setText(tr('The continuation box is unavailable. Select a current box and Search again.'));return
                 # Keeping one alternative is an explicit branch choice.
                 if branches:
                     checked.add(candidate_key(record))
@@ -843,12 +843,12 @@ class IdentityReview(QObject):
             else:
                 row=w.current_active_row()
                 if row is None or safe_int(row.get('frame'),None)!=w.current_frame:
-                    status.setText('Select a box at the current frame before searching. Target does not set the search position.');return
+                    status.setText(tr('Select a box at the current frame before searching. Target does not set the search position.'));return
                 seed=row.to_dict()
             self.merge_batch+=1;batch=self.merge_batch
-            self.merge_busy=True;update_controls();search.setText('Searching…')
+            self.merge_busy=True;update_controls();search.setText(tr('Searching…'))
             frame=int(seed['frame']);way=direction.currentData()
-            status.setText(f'Searching… ID {display_track_id(seed["track_id"])} · frame {frame} · {direction.currentText()} · batch {batch}')
+            status.setText(tr('Searching… ID {v0} · frame {v1} · {v2} · batch {v3}', v0=(display_track_id(seed["track_id"])), v1=(frame), v2=(direction.currentText()), v3=(batch)))
             data=w.session.working_df
             columns=[name for name in ('frame','track_id','x','y','w','h','class','analysis_keep','_review_keep') if name in data]
             snapshot=data[columns].copy()
@@ -857,7 +857,7 @@ class IdentityReview(QObject):
 
             def done(found):
                 if self.merge_dialog is not dialog or not dialog.isVisible():return
-                self.merge_busy=False;search.setText('Search')
+                self.merge_busy=False;search.setText(tr('Search'))
                 keys={candidate_key(item) for item in existing};added=[]
                 for item in found:
                     if candidate_key(item) in keys:continue
@@ -872,13 +872,13 @@ class IdentityReview(QObject):
                          else f'No new candidates found; {len(table.results)} total.' if existing else 'No candidates found.')
                 if branch_count:message+=f' Stopped at {branch_count} alternatives (red); Use is off until you choose.'
                 message+=f' Batch {batch}.'
-                status.setText(message);w.statusBar().showMessage(message,7000)
+                status.setText(tr(message));w.statusBar().showMessage(tr(message),7000)
 
             if duplicates:
                 minimum_iou=iou.value() if iou_label.isChecked() else None
                 offset=(dx.value(),dy.value());limit_class=same_class.isChecked()
                 area=(area_w.value(),area_h.value())
-                status.setText(f'Searching… duplicates of ID {display_track_id(seed["track_id"])} · Range {ranges_to_text(search_ranges)}')
+                status.setText(tr('Searching… duplicates of ID {v0} · Range {v1}', v0=(display_track_id(seed["track_id"])), v1=(ranges_to_text(search_ranges))))
                 def work(cancelled):
                     found=duplicate_box_candidates(snapshot,seed,ranges=search_ranges,area=area,direction=way,
                         min_iou=minimum_iou,offset=offset,same_class=limit_class,cancelled=cancelled)
@@ -901,7 +901,7 @@ class IdentityReview(QObject):
             if not chosen:return
             roots={item['from_id'] for item in chosen}
             if len(roots)!=1:
-                status.setText('Select duplicate candidates of one reference ID before using matched frames.');return
+                status.setText(tr('Select duplicate candidates of one reference ID before using matched frames.'));return
             root=roots.pop()
             source_ranges={};uids=set();frames=set()
             for item in chosen:
@@ -919,7 +919,7 @@ class IdentityReview(QObject):
             w._local_box_selection=dict(revision=w.session.navigation_revision,ids=set(source_ranges),
                 text=w.range_edit.text(),ranges=ranges,uids=uids,merge_target=root,merge_ranges=source_ranges)
             w.update_slider_marks()
-            status.setText('Matched frames selected for Delete / Merge. Source ranges stay separate; interpolation is off. Review before applying.')
+            status.setText(tr('Matched frames selected for Delete / Merge. Source ranges stay separate; interpolation is off. Review before applying.'))
 
         def mode_changed():
             duplicates=mode.currentText()=='Duplicates'
@@ -929,8 +929,8 @@ class IdentityReview(QObject):
             for widget in (iou_label,iou,offset_label,dx,dy,same_class,matched_frames):widget.setVisible(duplicates)
             iou.setEnabled(iou_label.isChecked());resume.setVisible(not duplicates)
             table.setColumnHidden(6,not duplicates and not any(item.get('duplicate') for item in table.results))
-            note.setText('Searches from the current frame in Direction, within Range / All frames. Reference rows are excluded from matched-frame cleanup.' if duplicates else
-                         'Fills IDs only. At a branch, remove the other alternatives, then Continue. Merge still checks overlaps.')
+            note.setText(tr('Searches from the current frame in Direction, within Range / All frames. Reference rows are excluded from matched-frame cleanup.' if duplicates else
+                         'Fills IDs only. At a branch, remove the other alternatives, then Continue. Merge still checks overlaps.'))
             changed()
 
         self.merge_update_controls=update_controls

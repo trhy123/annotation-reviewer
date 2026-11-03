@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QMessageBox
@@ -58,7 +59,7 @@ class PlaybackMixin:
     def sync_play_button_state(self) -> None:
         if not hasattr(self, "play_btn"):
             return
-        self.play_btn.setText("||" if self.playback_resume_intent() else "▷")
+        self.play_btn.setText(tr("||" if self.playback_resume_intent() else "▷"))
 
     def playback_is_running(self) -> bool:
         return self.playback_resume_intent()
@@ -91,10 +92,10 @@ class PlaybackMixin:
         now = time.perf_counter()
         started = getattr(self, '_playback_rate_started', 0.)
         if not started or now <= started:
-            self.playback_rate_label.setText('— fps / —×')
+            self.playback_rate_label.setText(tr('— fps / —×'))
             return
         fps = self._playback_rate_count / (now - started)
-        self.playback_rate_label.setText(f'{fps:.2f} fps / {fps / max(.001, float(self.session.fps)):.2f}×')
+        self.playback_rate_label.setText(tr('{v0:.2f} fps / {v1:.2f}×', v0=(fps), v1=(fps / max(.001, float(self.session.fps)))))
         self._playback_rate_started = now
         self._playback_rate_count = 0
 
@@ -224,7 +225,7 @@ class PlaybackMixin:
             self.video_pts_poll_timer.setInterval(80)
             self.video_pts_poll_timer.start()
         if getattr(self, '_timeline_index_error', ''):
-            QMessageBox.warning(self, 'Frame mapping pending',
+            QMessageBox.warning(self, tr('Frame mapping pending'),
                 help_message('timeline.recovery_advice', v0=self._timeline_index_error))
         self.statusBar().showMessage(help_message('timeline.output_waiting'), 8000)
         return True
@@ -256,7 +257,7 @@ class PlaybackMixin:
             try:
                 self.mpv_gl_renderer.command("set", "framedrop", value)
             except Exception as exc:
-                self.statusBar().showMessage(f"mpv_gl frame policy failed: {exc}", 4000)
+                self.statusBar().showMessage(tr('mpv_gl frame policy failed: {v0}', v0=(exc)), 4000)
             return
 
     def ensure_mpv_gl_correct_speed_video_surface(self, *, force: bool = False) -> bool:
@@ -342,9 +343,9 @@ class PlaybackMixin:
                     self.canvas.set_mpv_direct_render(normalized == "speed")
                 self.native_set_paused(normalized == "complete")
         self.statusBar().showMessage(
-            "Playback policy: no frame drop; playback may slow down."
+            tr("Playback policy: no frame drop; playback may slow down."
             if normalized == "complete"
-            else "Playback policy: correct speed; late frames may be skipped.",
+            else "Playback policy: correct speed; late frames may be skipped."),
             4000,
         )
 
@@ -443,15 +444,15 @@ class PlaybackMixin:
                 return True
             except Exception as exc:
                 self.stop_mpv_gl_player()
-                QMessageBox.warning(self, "libmpv failed", f"Could not load video with libmpv:\n{exc}")
+                QMessageBox.warning(self, tr("libmpv failed"), tr('Could not load video with libmpv:\n{v0}', v0=(exc)))
                 return False
         dll_path = self.resolve_libmpv_path()
         if not dll_path:
             QMessageBox.warning(
                 self,
-                "libmpv not found",
-                "Render=mpv_gl needs the native libmpv shared library for this platform.\n\n"
-                "Set playback/libmpv_path in settings.ini or choose the library in Settings.",
+                tr("libmpv not found"),
+                tr("Render=mpv_gl needs the native libmpv shared library for this platform.\n\n"
+                "Set playback/libmpv_path in settings.ini or choose the library in Settings."),
             )
             return False
         try:
@@ -472,7 +473,7 @@ class PlaybackMixin:
             return True
         except Exception as exc:
             self.stop_mpv_gl_player()
-            QMessageBox.warning(self, "libmpv failed", f"Could not start mpv_gl playback:\n{exc}")
+            QMessageBox.warning(self, tr("libmpv failed"), tr('Could not start mpv_gl playback:\n{v0}', v0=(exc)))
             return False
 
     def show_canvas_surface(self) -> None:
@@ -1276,7 +1277,7 @@ class PlaybackMixin:
                     and int(getattr(self.canvas, "overlay_frame_id", 0)) == int(edge_frame)
                     and bool(getattr(self.canvas, "exact_paused_video_active", False))
                 ):
-                    self.play_btn.setText("▷")
+                    self.play_btn.setText(tr("▷"))
                     self.clear_mpv_gl_pending_seek()
                     self.set_playback_state(PlaybackState.EOF)
                     return
@@ -1292,11 +1293,11 @@ class PlaybackMixin:
                     source="playback-eof",
                     return_state=PlaybackState.EOF,
                 )
-                self.play_btn.setText("▷")
+                self.play_btn.setText(tr("▷"))
                 return
             if self.native_playback_enabled():
                 self.native_set_paused(True)
-            self.play_btn.setText("▷")
+            self.play_btn.setText(tr("▷"))
             self.clear_mpv_gl_pending_seek()
             self.show_frame(edge_frame, update_panels=True, sequential_skip=False)
             self.set_playback_state(PlaybackState.EOF)
@@ -1342,12 +1343,12 @@ class PlaybackMixin:
                 if self.timer.isActive():
                     self.timer.stop()
                 self.stop_decode_worker()
-                self.play_btn.setText("▷")
-                self.statusBar().showMessage(error_message)
+                self.play_btn.setText(tr("▷"))
+                self.statusBar().showMessage(tr(error_message))
                 reply = QMessageBox.question(
                     self,
-                    "Decoder failed",
-                    error_message + "\n\nFallback to FFmpeg software decoding (HW none, codec auto)?",
+                    tr("Decoder failed"),
+                    tr(error_message) + tr("\n\nFallback to FFmpeg software decoding (HW none, codec auto)?"),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No,
                 )

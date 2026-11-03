@@ -109,7 +109,7 @@ def merge_manual(docs, output):
             relative = dest.relative_to(docs)
         except ValueError:
             try:
-                relative = Path('_project')/dest.relative_to(docs.parent)
+                relative = Path('_project')/dest.relative_to(ROOT if docs.is_relative_to(ROOT) else docs.parent)
             except ValueError:
                 raise ValueError(f'{source.name}: asset outside project: {url}') from None
         asset = output.parent/(output.stem+'_assets')/relative
@@ -145,8 +145,8 @@ def merge_manual(docs, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--docs', type=Path, default=ROOT/'docs')
-    parser.add_argument('--output', type=Path, default=ROOT/'docs/AnnotationReviewer操作手册.md')
+    parser.add_argument('--docs', type=Path, default=ROOT/'docs/zh')
+    parser.add_argument('--output', type=Path, default=ROOT/'docs/zh/AnnotationReviewer操作手册.md')
     args = parser.parse_args()
     count, assets = merge_manual(args.docs, args.output)
     print(f'Merged {count} chapters and {assets} assets: {args.output.resolve()}')

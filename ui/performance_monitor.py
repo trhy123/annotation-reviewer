@@ -1,4 +1,5 @@
 """Compact, non-activating telemetry window."""
+from app.i18n import tr
 from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtWidgets import QWidget, QLabel, QGridLayout, QHBoxLayout, QFrame
 from html import escape
@@ -36,7 +37,7 @@ def usage_lines(label, lines):
         if percent is not None:
             value = f'<span style="color:{usage_color(percent)}">{value}</span>'
         text.append(escape(prefix)+value)
-    label.setText('<br>'.join(text) or 'Unavailable')
+    label.setText(tr('<br>'.join(text) or 'Unavailable'))
 
 
 class PerformanceMonitor(QWidget):
@@ -47,7 +48,7 @@ class PerformanceMonitor(QWidget):
     def __init__(self, parent=None, device_provider=None):
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus |
                          Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.WindowCloseButtonHint)
-        self.setWindowTitle('Performance monitor')
+        self.setWindowTitle(tr('Performance monitor'))
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         font = self.font()
@@ -71,7 +72,7 @@ class PerformanceMonitor(QWidget):
         self.gpu_choice.setCurrentIndex(self.gpu_choice.findData('used'))
         selectors = QHBoxLayout()
         for title, choice, key in (('CPU:', self.cpu_choice, 'cpu_devices'), ('GPU:', self.gpu_choice, 'gpu_devices')):
-            label = QLabel(title)
+            label = QLabel(tr(title))
             set_help(label, help_message('monitor.'+key))
             choice.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             choice.setMinimumContentsLength(6)
@@ -80,22 +81,22 @@ class PerformanceMonitor(QWidget):
             selectors.addWidget(label)
             selectors.addWidget(choice, 1)
         grid.addLayout(selectors, 0, 0, 1, 3)
-        grid.addWidget(QLabel('System'), 1, 1)
-        own_header = QLabel('Reviewer')
+        grid.addWidget(QLabel(tr('System')), 1, 1)
+        own_header = QLabel(tr('Reviewer'))
         set_help(own_header, help_message('monitor.reviewer'))
         grid.addWidget(own_header, 1, 2)
         self.values, self.own_values, self.titles = {}, {}, {}
         for index, (key, title) in enumerate((('cpu','CPU:'), ('gpu','GPU:'), ('vram','VRAM:'),
                  ('gpu_commit','GPU commit:'), ('memory','RAM:'), ('commit','Committed:'))):
             row = 2+index*2
-            label = QLabel(title)
-            value = QLabel('Waiting...')
+            label = QLabel(tr(title))
+            value = QLabel(tr('Waiting...'))
             self.titles[key] = label
             set_help(label, help_message('monitor.'+key))
             grid.addWidget(label, row, 0)
             grid.addWidget(value, row, 1)
             self.values[key] = value
-            own_value = QLabel('Waiting...')
+            own_value = QLabel(tr('Waiting...'))
             grid.addWidget(own_value, row, 2)
             self.own_values[key] = own_value
             for widget in (label, value, own_value):
@@ -172,7 +173,7 @@ class PerformanceMonitor(QWidget):
                 if values:
                     percent = sum(values)/len(values)
                     cpu_lines.append((f'CPU {index}: ', f'{percent:.1f}%', percent))
-        self.titles['cpu'].setText('\n'.join(prefix.strip() for prefix, _, _ in cpu_lines) if selected != 'total' and cpu_lines else 'CPU:')
+        self.titles['cpu'].setText(tr('\n'.join(prefix.strip() for prefix, _, _ in cpu_lines) if selected != 'total' and cpu_lines else 'CPU:'))
         usage_lines(self.values['cpu'], [('', value, percent) for _, value, percent in cpu_lines]
                     if selected != 'total' else [('', f"{sample['cpu']:.1f}%", sample['cpu'])])
         usage_lines(self.own_values['cpu'], [('', f"{own['cpu']:.1f}%" + (' (total)' if selected != 'total' else ''), own['cpu'])])
@@ -200,7 +201,7 @@ class PerformanceMonitor(QWidget):
             own_lines['gpu_commit'].append(('', size_text(own_gpu.get('process_committed')), None))
         for key in lines:
             title = {'gpu': 'GPU', 'vram': 'VRAM', 'gpu_commit': 'GPU commit'}[key]
-            self.titles[key].setText('\n'.join(f"{title} {gpu['index']}:" for gpu in selected_gpus) or title+':')
+            self.titles[key].setText(tr('\n'.join(f"{title} {gpu['index']}:" for gpu in selected_gpus) or title+':'))
             usage_lines(self.values[key], lines[key])
             usage_lines(self.own_values[key], own_lines[key])
         set_help(self.values['gpu'], sample['gpu_error'] or help_message('monitor.gpu'))

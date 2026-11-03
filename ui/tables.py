@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtCore import QEvent
 from PySide6.QtCore import QItemSelectionModel
 from PySide6.QtCore import QObject
@@ -10,7 +11,7 @@ from PySide6.QtGui import QPainter
 from PySide6.QtGui import QPalette
 from PySide6.QtWidgets import QListWidget
 from PySide6.QtWidgets import QStyledItemDelegate
-from PySide6.QtWidgets import QTableWidget
+from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QToolTip
 from PySide6.QtWidgets import QWidget
@@ -602,7 +603,7 @@ class TablesMixin:
                 self.frame_sort_order = Qt.SortOrder.AscendingOrder
             self.frame_table.sortItems(section, self.frame_sort_order)
         else:
-            self.statusBar().showMessage("Selected ID table keep chronological order so gap rows stay meaningful.")
+            self.statusBar().showMessage(tr("Selected ID table keep chronological order so gap rows stay meaningful."))
 
     def selected_table_rows(self, table: QTableWidget) -> list[tuple[str, int | None, int | None]]:
         out: list[tuple[str, int | None, int | None]] = []

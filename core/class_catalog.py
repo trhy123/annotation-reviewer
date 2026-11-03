@@ -8,6 +8,18 @@ def class_settings_path():
     return application_data_root()/'settings.ini'
 
 
+def validate_classes(items):
+    classes = {}
+    for key, value in items:
+        number, name = int(key), str(value).strip().strip('"').strip()
+        if number in classes or number < 0 or not name or name.casefold() == 'multiple' or any(c in name for c in ',;|'):
+            raise ValueError('Use distinct nonnegative model IDs and nonempty class names without , ; |.')
+        classes[number] = name
+    if not classes or len({name.casefold() for name in classes.values()}) != len(classes):
+        raise ValueError('Configure distinct annotation classes.')
+    return dict(sorted(classes.items()))
+
+
 def load_class_catalog(path=None, *, fallback=None):
     path = Path(path or class_settings_path())
     fallback = Path(fallback or settings_template_path())
@@ -22,15 +34,7 @@ def load_class_catalog(path=None, *, fallback=None):
     source = config if config.has_section('classes') else defaults
     if not source.has_section('classes'):
         raise ValueError(f'No [classes] definitions found in {path} or {fallback}.')
-    classes = {}
-    for key, value in source.items('classes'):
-        number, name = int(key), value.strip().strip('"').strip()
-        if number < 0 or not name or name.casefold() == 'multiple' or any(c in name for c in ',;|'):
-            raise ValueError('classes requires nonnegative model IDs and nonempty class names without , ; |.')
-        classes[number] = name
-    classes = dict(sorted(classes.items()))
-    if not classes or len({name.casefold() for name in classes.values()}) != len(classes):
-        raise ValueError('Configure distinct annotation classes in settings.ini [classes].')
+    classes = validate_classes(source.items('classes'))
     source = config if config.has_section('id_groups') else defaults if not config.has_section('classes') else config
     names = {name.casefold():name for name in classes.values()}
     groups = []

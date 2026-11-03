@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 
 from collections.abc import Iterable
 from typing import Any

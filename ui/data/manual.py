@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from ui.browse_history import browse_selection
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QTimer
@@ -10,7 +11,7 @@ from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QHeaderView
 from PySide6.QtWidgets import QPushButton
 from PySide6.QtWidgets import QSplitter
-from PySide6.QtWidgets import QTableWidget
+from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
@@ -47,10 +48,10 @@ class DataManualMixin:
         detail_layout.setContentsMargins(0, 0, 0, 0)
         detail_layout.setSpacing(4)
         jump_row = QHBoxLayout()
-        self.manual_seg_first_btn = QPushButton("|◁")
-        self.manual_seg_last_btn = QPushButton("▷|")
-        self.manual_prev_segment_select_btn = QPushButton("<<")
-        self.manual_next_segment_select_btn = QPushButton(">>")
+        self.manual_seg_first_btn = QPushButton(tr("|◁"))
+        self.manual_seg_last_btn = QPushButton(tr("▷|"))
+        self.manual_prev_segment_select_btn = QPushButton(tr("<<"))
+        self.manual_next_segment_select_btn = QPushButton(tr(">>"))
         self.manual_seg_first_btn.setFixedWidth(32)
         self.manual_seg_last_btn.setFixedWidth(32)
         self.manual_prev_segment_select_btn.setFixedWidth(32)
@@ -61,26 +62,26 @@ class DataManualMixin:
         self.manual_next_segment_select_btn.clicked.connect(lambda: self.select_adjacent_manual_segment(1))
         for btn in [self.manual_prev_segment_select_btn, self.manual_seg_first_btn, self.manual_seg_last_btn, self.manual_next_segment_select_btn]:
             jump_row.addWidget(btn)
-        self.manual_binding_refresh_btn = QPushButton("↻")
+        self.manual_binding_refresh_btn = QPushButton(tr("↻"))
         self.manual_binding_refresh_btn.setFixedWidth(28)
         set_help(self.manual_binding_refresh_btn, help_message('data.manual.manual_binding_refresh_btn'))
         self.manual_binding_refresh_btn.clicked.connect(
             self.refresh_manual_binding_table_now
         )
         jump_row.addWidget(self.manual_binding_refresh_btn)
-        self.manual_binding_compact_check = QCheckBox("Compact bindings")
+        self.manual_binding_compact_check = QCheckBox(tr("Compact bindings"))
         self.manual_binding_compact_check.setChecked(True)
         set_help(self.manual_binding_compact_check, help_message('data.manual.manual_binding_compact_check'))
         self.manual_binding_compact_check.toggled.connect(
             self.update_manual_binding_table
         )
         jump_row.addWidget(self.manual_binding_compact_check)
-        self.manual_binding_bands_always_check = QCheckBox("Retention binding bands")
+        self.manual_binding_bands_always_check = QCheckBox(tr("Retention binding bands"))
         self.manual_binding_bands_always_check.setChecked(False)
         #self.manual_binding_bands_always_check.setMinimumWidth(200)
         self.manual_binding_bands_always_check.toggled.connect(self.update_slider_marks)
         jump_row.addWidget(self.manual_binding_bands_always_check)
-        self.manual_show_matches_check = QCheckBox("Show matched sources")
+        self.manual_show_matches_check = QCheckBox(tr("Show matched sources"))
         self.manual_show_matches_check.setChecked(True)
         self.manual_show_matches_check.toggled.connect(
             self.toggle_manual_match_diagnostics

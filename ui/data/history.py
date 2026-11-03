@@ -1,4 +1,5 @@
 from __future__ import annotations
+from app.i18n import tr
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -6,7 +7,7 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QHeaderView
 from PySide6.QtWidgets import QPushButton
-from PySide6.QtWidgets import QTableWidget
+from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
@@ -33,8 +34,8 @@ class DataHistoryMixin:
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(4, 4, 4, 4)
         btn_row = QHBoxLayout()
-        self.history_undo_btn = QPushButton("Undo")
-        self.history_redo_btn = QPushButton("Redo")
+        self.history_undo_btn = QPushButton(tr("Undo"))
+        self.history_redo_btn = QPushButton(tr("Redo"))
         self.history_undo_btn.clicked.connect(self.undo)
         self.history_redo_btn.clicked.connect(self.redo)
         btn_row.addWidget(self.history_undo_btn)
@@ -435,7 +436,7 @@ class DataHistoryMixin:
                 readonly = bool(entry.get("readonly", False))
                 for col, value in enumerate(values):
                     item = QTableWidgetItem(value)
-                    item.setToolTip(value)
+                    item.setToolTip(tr(value))
                     item.setData(TABLE_ROW_PAYLOAD_ROLE, dict(entry))
                     apply_table_item_alignment(item, self.history_table.horizontalHeaderItem(col).text() if self.history_table.horizontalHeaderItem(col) else "")
                     if readonly:
@@ -861,7 +862,7 @@ class DataHistoryMixin:
                 )
             )
             self.restore_manual_state(snapshot)
-            self.statusBar().showMessage("Undo: manual trajectory edit")
+            self.statusBar().showMessage(tr("Undo: manual trajectory edit"))
             self.update_history_table()
             return True
         if latest_kind == "camera" and self.camera_undo_stack:
@@ -872,7 +873,7 @@ class DataHistoryMixin:
                 )
             )
             self.restore_camera_state(snapshot)
-            self.statusBar().showMessage("Undo: camera motion edit")
+            self.statusBar().showMessage(tr("Undo: camera motion edit"))
             self.update_history_table()
             return True
         command = self.session.undo()
@@ -915,7 +916,7 @@ class DataHistoryMixin:
                 )
             )
             self.restore_manual_state(snapshot)
-            self.statusBar().showMessage("Redo: manual trajectory edit")
+            self.statusBar().showMessage(tr("Redo: manual trajectory edit"))
             self.update_history_table()
             return True
         if next_kind == "camera" and self.camera_redo_stack:
@@ -926,7 +927,7 @@ class DataHistoryMixin:
                 )
             )
             self.restore_camera_state(snapshot)
-            self.statusBar().showMessage("Redo: camera motion edit")
+            self.statusBar().showMessage(tr("Redo: camera motion edit"))
             self.update_history_table()
             return True
         command = self.session.redo()

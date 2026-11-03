@@ -10,7 +10,7 @@
 - 自动检测框、轨迹、ID、坐标轴及人工轨迹叠加显示
 - OpenGL 高性能标注预览，以及 Qt/OpenCV CPU 稳定回退
 - 自动标注和手工标注表格浏览、选择、修改和保存
-- 通过启动文件路径正常打开，或从核验列表／目标参数跳到片段并选择 ID；均无需 Boutlist，[调用方法](docs/01_基础操作说明.md#135-核验列表与跳转接口)
+- 通过启动文件路径正常打开，或从核验列表／目标参数跳到片段并选择 ID；均无需 Boutlist，[调用方法](docs/zh/01_基础操作说明.md#135-核验列表与跳转接口)
 - 手工轨迹与自动轨迹的时空对齐和绑定
 - 历史记录、恢复文件和缓存管理
 - 调用独立 `DetectionWorker` 加载 Ultralytics YOLO `.pt` 模型
@@ -49,7 +49,7 @@ AnnotationReviewer-macos-<arch>/
 └─ cleanup_macos.command                        # MacOS 公共目录配置清理脚本
 ```
 
-**移动整个 macOS 绿色版目录**时，优先使用 `.app` 同级 `settings.ini`；模型、可编辑预设、缓存和结果的相对路径以该目录为基准。**只移动 `.app`**、且新位置没有同级配置时，使用 `~/Library/Application Support/AnnotationReviewer/` 保存配置与用户数据，系统默认缓存位于 `~/Library/Caches/AnnotationReviewer/`。已有配置中显式指定的缓存路径优先。程序不向已签名 `.app` 写入用户数据，也不要求外置 runtime 或 Worker。详见 [macOS 打包与诊断](docs/macos-packaging.md)。
+**移动整个 macOS 绿色版目录**时，优先使用 `.app` 同级 `settings.ini`；模型、可编辑预设、缓存和结果的相对路径以该目录为基准。**只移动 `.app`**、且新位置没有同级配置时，使用 `~/Library/Application Support/AnnotationReviewer/` 保存配置与用户数据，系统默认缓存位于 `~/Library/Caches/AnnotationReviewer/`。已有配置中显式指定的缓存路径优先。程序不向已签名 `.app` 写入用户数据，也不要求外置 runtime 或 Worker。详见 [macOS 打包与诊断](docs/zh/macos-packaging.md)。
 
 GUI 不包含 PyTorch、Ultralytics 或 scikit-image；模型推理由 `DetectionWorker` 承载。GUI 使用 SciPy 支持轨迹插值、平滑等功能。因此检测进程的启动、退出或显存错误不会直接破坏 GUI 进程。
 
@@ -204,4 +204,6 @@ Actions 的 `Optional release tag; blank uses build-<run number>` 同时决定 R
 
 ## 使用说明
 
-参见 [操作手册](docs/00_操作手册.md)，各功能说明独立成文件。
+参见 [中文操作手册](docs/zh/00_操作手册.md)，各功能说明独立成文件；[英文手册目录](docs/en/README.md) 暂未翻译。界面默认英文，Display → Others → Language 可选择简体中文，保存设置并重启生效。Classes 表格可直接维护模型编号与类别映射。
+
+主程序支持 `Reviewer detect --video "video.mp4" --model "model.pt"`，批量可重复 `--video` 或使用 `--input-list`；有效配置已有模型时可省略 `--model`。[命令行说明](docs/zh/03_Detection操作说明.md#314-命令行检测)
