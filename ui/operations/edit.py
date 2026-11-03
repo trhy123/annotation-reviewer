@@ -1548,6 +1548,7 @@ class OperationsEditMixin:
         return " ".join(parts)
 
     def clear_pending_draw(self) -> None:
+        self.clear_linear_change_preview()
         self.pending_draw_box = None
         self.pending_draw_context = None
         self._pending_draw_frame = None
@@ -1584,20 +1585,86 @@ class OperationsEditMixin:
             return
         keys = self.active_change_keys()
         if not keys:
+            self.clear_linear_change_preview()
             if self.pending_draw_context is None:
                 self.canvas.set_pending_box(None)
             return
         base = self.current_preview_base_box()
         if base is None:
+            self.clear_linear_change_preview()
             return
         values = self.change_box_values(keys)
         if values is None:
+            self.clear_linear_change_preview()
             return
         preview = dict(base)
         preview.update(values)
         handles = bool(self.change_wh_check.isChecked() or self.change_xywh_check.isChecked())
         resize_mode = "wh" if self.change_wh_check.isChecked() else "xywh"
         self.canvas.set_pending_box(preview, color=QColor(255, 230, 0), handles=handles, resize_mode=resize_mode)
+        self.queue_linear_change_preview(preview)
+
+    def queue_linear_change_preview(self, box):
+        """Coalesce pointer/field changes without staging annotation edits."""
+        if not (self.apply_change_btn.isChecked() and self.change_continuous_check.isChecked()):
+            self.clear_linear_change_preview()
+            return
+        from ui.preview_editing import editor
+        if editor(self) is not None:
+            self.clear_linear_change_preview()
+            return
+        self._linear_change_preview_box = dict(box)
+        self._linear_change_preview_frame = int(self.current_frame)
+        timer = getattr(self, '_linear_change_preview_timer', None)
+        if timer is None:
+            timer = self._linear_change_preview_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self.flush_linear_change_preview)
+        if not timer.isActive():timer.start(16)
+
+    def clear_linear_change_preview(self):
+        """Restore the trail from the retained local rows, including prior staged edits."""
+        timer = getattr(self, '_linear_change_preview_timer', None)
+        if timer is not None:timer.stop()
+        self._linear_change_preview_box = None
+        self._linear_change_preview_frame = None
+        state = getattr(self, '_linear_change_preview', None)
+        self._linear_change_preview = None
+        if state and state.get('base') is not None and state['key'][:2] == (id(self.session.working_df), self._annotation_revision):
+            self.update_continuous_trails(dict(rows=state['shown'], manual=[]), dict(rows=state['base'], manual=[]))
+
+    def flush_linear_change_preview(self):
+        """Reuse one anchor plan and patch only this pending edit's linear spans."""
+        box = getattr(self, '_linear_change_preview_box', None)
+        if box is None:return
+        tid = self.selected_or_field_id()
+        key = (id(self.session.working_df), self._annotation_revision, int(self.current_frame), tid,
+               len(self._continuous_change_commands))
+        state = getattr(self, '_linear_change_preview', None)
+        if state is None or state['key'] != key:
+            self.clear_linear_change_preview()
+            state = self._linear_change_preview = dict(key=key, base=None)
+            self._linear_change_preview_frame = key[2]
+            if tid is None:return
+            index = self.session.affected_index(EditCommand('update_box', dict(track_id=tid, ranges=[(key[2], key[2])], box={})))
+            pieces = self.session._linear_edit_segments(self.session.working_df, index)
+            if not pieces:return
+            context = index
+            for left, right, inside in pieces:context = context.union(inside).union(pd.Index([left, right]))
+            columns = [column for column in ('track_id', 'frame', 'x', 'y', 'analysis_keep') if column in self.session.working_df]
+            base = self.session.working_df.loc[context, columns].copy().astype({'x':float, 'y':float})
+            state.update(base=base, shown=base, index=index, pieces=[(left, right, inside,
+                (base.loc[inside, 'frame'].to_numpy(float)-base.at[left, 'frame'])/(base.at[right, 'frame']-base.at[left, 'frame']))
+                for left, right, inside in pieces])
+        if state['base'] is None:return
+        rows = state['base'].copy()
+        for column in ('x', 'y'):
+            rows.loc[state['index'], column] = float(box[column])
+            for left, right, inside, ratio in state['pieces']:
+                a, b = rows.at[left, column], rows.at[right, column]
+                rows.loc[inside, column] = a+(b-a)*ratio
+        self.update_continuous_trails(dict(rows=state['shown'], manual=[]), dict(rows=rows, manual=[]))
+        state['shown'] = rows
 
     def set_box_fields_from_box(self, box: dict[str, Any]) -> None:
         for key, widget in [("x", self.x_edit), ("y", self.y_edit), ("w", self.w_edit), ("h", self.h_edit)]:
@@ -1608,6 +1675,7 @@ class OperationsEditMixin:
     def handle_adjusted_box(self, box: dict) -> None:
         self.pending_draw_box = {key: float(safe_float(box.get(key), 0.0)) for key in ["x", "y", "w", "h"]}
         self.set_box_fields_from_box(box)
+        self.queue_linear_change_preview(box)
 
     def command_add(self) -> bool:
         from ui.preview_editing import editor
@@ -1662,6 +1730,7 @@ class OperationsEditMixin:
         return ok
 
     def command_update_box(self, keys: list[str], *, preview_override: str | None = None) -> bool:
+        self.clear_linear_change_preview()
         from ui.preview_editing import editor
         if (preview := editor(self)) is not None:
             return preview.command('update_box', keys=keys)
@@ -2138,6 +2207,7 @@ class OperationsEditMixin:
         return dict(rows=rows, manual=manual, dirty=self.session.dirty)
 
     def undo_continuous_step(self, redo=False):
+        self.clear_linear_change_preview()
         source, target = (self._continuous_redo_steps, self._continuous_steps) if redo else (self._continuous_steps, self._continuous_redo_steps)
         if not source:
             return bool(target)
@@ -2184,6 +2254,7 @@ class OperationsEditMixin:
         return True
 
     def finalize_continuous_change(self) -> None:
+        self.clear_linear_change_preview()
         self._continuous_change_track_id = None
         self._continuous_steps.clear()
         self._continuous_redo_steps.clear()
@@ -2263,6 +2334,7 @@ class OperationsEditMixin:
         return bool(keys and self.change_box_values(keys) is not None)
 
     def set_change_edit_active(self, active: bool) -> None:
+        if not active:self.clear_linear_change_preview()
         if not active:
             self.finalize_continuous_change()
         mode = str(self.change_mode_combo.currentData() or "xy")
@@ -2676,6 +2748,7 @@ class OperationsEditMixin:
         self.set_box_fields_from_box(box)
         color = QColor(255, 230, 0)
         self.canvas.set_pending_box(self.pending_draw_box, color=color, handles=(context == "change"), resize_mode="xywh")
+        if context == 'change':self.queue_linear_change_preview(self.pending_draw_box)
         self.statusBar().showMessage("Drawn box captured. Press Apply to confirm.")
 
     def start_set_hive(self) -> None:

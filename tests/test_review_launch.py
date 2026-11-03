@@ -8,7 +8,7 @@ import pandas as pd
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QCoreApplication, QEvent
-from app.review_launch import open_review_queue, open_review_target, queue_from_args, launch_args, install
+from app.review_launch import open_documents, open_review_queue, open_review_target, queue_from_args, launch_args, install
 from core.review_queue import read_queue, target_ids
 from ui.review_queue import ReviewQueue, DEFAULT_QUEUE_WIDTH
 from core.annotation_store import ResultStore
@@ -40,6 +40,46 @@ class ReviewLaunchTests(unittest.TestCase):
             self.assertTrue(launch_args(['标注 数据.sqlite','--start-frame','10']).review)
             with self.assertRaises(ValueError):launch_args(['--review-queue','queue.csv','标注 数据.sqlite'])
             with self.assertRaises(ValueError):launch_args(['--review','视频 1.mp4'])
+
+    def test_manual_track_and_raw_cache_use_the_same_cross_platform_arguments(self):
+        import sys
+        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'ANNOTATION_REVIEWER_LAUNCH_CWD':folder}):
+            root=Path(folder).resolve()
+            for platform in ('win32','darwin','linux'):
+                with self.subTest(platform=platform),patch.object(sys,'platform',platform):
+                    args=launch_args(['视频 1.mp4','人工.trk','标注.sqlite','--raw-cache','raw.sqlite'])
+                    self.assertEqual((args.video,args.manual_track,args.annotation,args.raw_cache),
+                                     (root/'视频 1.mp4',root/'人工.trk',root/'标注.sqlite',root/'raw.sqlite'))
+                    self.assertFalse(args.review)
+                    self.assertEqual(launch_args(['--trk','人工.csv']).manual_track,root/'人工.csv')
+                    self.assertEqual(launch_args(['--manual-track','人工.tsv']).manual_track,root/'人工.tsv')
+            with self.assertRaises(ValueError):launch_args(['--review-queue','queue.csv','--trk','人工.trk'])
+            with self.assertRaises(ValueError):launch_args(['人工.trk','--manual-track','other.trk'])
+
+    def test_extra_sources_reuse_normal_loaders_and_resolve_queue_relative_files(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder).resolve();trk=root/'manual.trk';cache=root/'raw.sqlite'
+            trk.touch();cache.touch()
+            window=SimpleNamespace(session=SimpleNamespace(csv_path=None,video_path=None),
+                playback_is_running=lambda:False,manual_track_path=None,
+                detection_ui=SimpleNamespace(raw_cache=None,mount_cache=Mock(return_value=True)),
+                open_manual_track_with_metadata_dialog=Mock())
+            self.assertTrue(open_documents(window,manual_track=trk,raw_cache=cache))
+            window.detection_ui.mount_cache.assert_called_once_with(cache)
+            window.open_manual_track_with_metadata_dialog.assert_called_once_with(trk)
+            queue=root/'queue.csv'
+            queue.write_text('detection_file,start_frame,end_frame,trk_file,raw_cache\n'
+                'data.sqlite,3,5,manual.trk,raw.sqlite\ndata.sqlite,8,9,,\n',encoding='utf-8')
+            rows=read_queue(queue)
+            self.assertEqual(len(rows),2)
+            self.assertEqual(Path(rows[0]['manual_track_file']),trk)
+            self.assertEqual(Path(rows[0]['raw_cache']),cache)
+            with patch('app.review_launch.application_data_root',return_value=root), \
+                    patch('app.review_launch.open_review_queue',return_value='queue') as opened:
+                self.assertEqual(install(window,['--review-queue',str(queue),'--review-index','1']),'queue')
+                opened.assert_called_once_with(window,queue,1)
 
     def test_invalid_queue_does_not_replace_existing_panel(self):
         from types import SimpleNamespace

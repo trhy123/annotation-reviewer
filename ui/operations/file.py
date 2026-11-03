@@ -1303,6 +1303,7 @@ class OperationsFileMixin:
 
     def prepare_for_annotation_edit(self, *, exact_filter: bool = False) -> bool:
         """Final rows are formal annotations and use the normal Edit pipeline."""
+        self.clear_linear_change_preview()
         if getattr(self,'_active_document_load',None) is not None:
             return False
         if not exact_filter and getattr(self,'filter_edit_rows',None) is not None and self.filter_edit_guard():
@@ -1337,6 +1338,7 @@ class OperationsFileMixin:
         return Path(choice) if ok and choice else None
 
     def clear_file_visual_state(self):
+        self.clear_linear_change_preview()
         if hasattr(self,'identity_review'):self.identity_review.reset()
         self._local_box_selection = None
         self._box_selected_ranges = []

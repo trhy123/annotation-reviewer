@@ -13,6 +13,7 @@ import pandas as pd
 from PySide6.QtWidgets import QApplication
 
 from core.session_recovery import SessionRecoveryStore
+from core.reviewer_core import EditCommand
 from media.video_pts_index import VideoPtsIndex
 from media.video_timeline import begin_video_timeline
 from tracking.tracking_models import TrackingBuffer
@@ -87,6 +88,65 @@ class ContinuousRecoveryTests(unittest.TestCase):
             return store.load(store.snapshot_path)
         finally:
             store.complete_clean_shutdown()
+
+    def prepare_linear_preview(self):
+        w=self.window
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=2,x=float(f),y=20.,w=4.,h=4.,**{'class':'bee'}) for f in (1,9)]+
+            [dict(frame=f,track_id=3,x=80.,y=30.,w=4.,h=4.,**{'class':'bee'}) for f in range(1,10)])
+        w.session.rebuild()
+        w.session.add_command(EditCommand('interpolate',dict(track_id=2,anchors=[
+            dict(frame=1,x=1.,y=20.,w=4.,h=4.),dict(frame=9,x=9.,y=20.,w=4.,h=4.)])))
+        w.current_frame=5;w.frame_cache[5]=np.zeros((100,100,3),np.uint8)
+        w.set_box_fields_from_box(dict(x=5,y=20,w=4,h=4));w.set_change_edit_active(True)
+        w.clear_linear_change_preview()
+        w.persistent_before_trail_ids={2,3};w.trail_before_check.setChecked(True);w.before_trail_simple_check.setChecked(False)
+        cache=w.vector_trail_points_cache()
+        w.trail_overlay_store.install_snapshot(TrailOverlayStore.compile_sources(w.session.working_df,{},revision=w._annotation_revision))
+        return cache
+
+    def test_live_linear_preview_coalesces_moves_and_restores_without_changing_annotations(self):
+        cache=self.prepare_linear_preview();w=self.window
+        original=w.session.working_df.copy(deep=True)
+        other=w.trail_overlay_store.snapshot.automatic[3]
+        with patch.object(w.session,'_linear_edit_segments',wraps=w.session._linear_edit_segments) as plan, \
+                patch.object(w.session,'rebuild',side_effect=AssertionError('global rebuild')), \
+                patch.object(w,'smoothed_trail_group_cache',side_effect=AssertionError('full trail smoothing')):
+            w.queue_linear_change_preview(dict(x=15,y=20,w=4,h=4))
+            w.queue_linear_change_preview(dict(x=25,y=20,w=4,h=4))
+            w.flush_linear_change_preview()
+            self.assertEqual([point[1] for point in cache['auto_points'][2]],[1.,7.,13.,19.,25.,21.,17.,13.,9.])
+            w.queue_linear_change_preview(dict(x=45,y=20,w=4,h=4));w.flush_linear_change_preview()
+            self.assertEqual(plan.call_count,1)
+            self.assertEqual([point[1] for point in cache['auto_points'][2]],[1.,12.,23.,34.,45.,36.,27.,18.,9.])
+            pd.testing.assert_frame_equal(w.session.working_df,original)
+            self.assertIs(w.trail_overlay_store.snapshot.automatic[3],other)
+            w.clear_linear_change_preview()
+            self.assertEqual([point[1] for point in cache['auto_points'][2]],[float(f) for f in range(1,10)])
+
+    def test_staged_linear_neighbors_and_local_undo_are_visible_before_final_apply(self):
+        cache=self.prepare_linear_preview();w=self.window
+        self.stage(frame=5,x=25)
+        expected=[1.,7.,13.,19.,25.,21.,17.,13.,9.]
+        self.assertEqual(w.session.track_rows(2).sort_values('frame').x.tolist(),expected)
+        self.assertEqual([point[1] for point in cache['auto_points'][2]],expected)
+        self.assertEqual(len(w.session.commands),1)
+        with patch.object(w,'seek_frame'):
+            w.undo_continuous_step();self.app.processEvents()
+        self.assertEqual(w.session.track_rows(2).sort_values('frame').x.tolist(),[float(f) for f in range(1,10)])
+        self.assertEqual([point[1] for point in cache['auto_points'][2]],[float(f) for f in range(1,10)])
+
+    def test_navigation_cancels_pending_linear_preview_including_unflushed_input(self):
+        cache=self.prepare_linear_preview();w=self.window
+        for flush in (True,False):
+            w.current_frame=5
+            w.queue_linear_change_preview(dict(x=25,y=20,w=4,h=4))
+            if flush:w.flush_linear_change_preview()
+            with patch.object(w,'read_video_frame',return_value=np.zeros((100,100,3),np.uint8)):
+                w.show_frame(6,update_panels=False)
+            self.assertIsNone(w._linear_change_preview)
+            self.assertFalse(w._linear_change_preview_timer.isActive())
+            self.assertEqual([point[1] for point in cache['auto_points'][2]],[float(f) for f in range(1,10)])
+            self.assertEqual(w.session.track_rows(2).sort_values('frame').x.tolist(),[float(f) for f in range(1,10)])
 
     def restore(self, payload):
         w = self.window

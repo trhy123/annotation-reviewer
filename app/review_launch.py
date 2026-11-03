@@ -5,10 +5,10 @@ import os
 from app.paths import application_data_root
 
 
-def open_documents(window, annotation=None, video=None):
-    """Open explicit annotation/video files normally, without requiring a Boutlist."""
+def open_documents(window, annotation=None, video=None, *, manual_track=None, raw_cache=None):
+    """Open explicit source files normally, without requiring a Boutlist."""
     from ui.review_queue import open_documents as open_files
-    return open_files(window,annotation,video)
+    return open_files(window,annotation,video,manual_track=manual_track,raw_cache=raw_cache)
 
 
 def open_review_queue(window, path, index=0):
@@ -38,6 +38,8 @@ def launch_args(argv):
     parser.add_argument('files',nargs='*',type=Path)
     parser.add_argument('--annotation',type=Path)
     parser.add_argument('--video',type=Path)
+    parser.add_argument('--manual-track','--trk',dest='manual_track',type=Path)
+    parser.add_argument('--raw-cache',type=Path)
     parser.add_argument('--review',action='store_true')
     parser.add_argument('--review-queue',type=Path)
     parser.add_argument('--review-index',type=int,default=0)
@@ -46,18 +48,18 @@ def launch_args(argv):
     parser.add_argument('--ids')
     args,_=parser.parse_known_intermixed_args(argv)
     from core.reviewer_core import VIDEO_EXTENSIONS
-    if len(args.files)>2:raise ValueError('Specify at most one annotation file and one video file.')
     for path in args.files:
-        kind='video' if path.suffix.lower() in VIDEO_EXTENSIONS else 'annotation'
+        kind='video' if path.suffix.lower() in VIDEO_EXTENSIONS else 'manual_track' if path.suffix.lower()=='.trk' else 'annotation'
         if getattr(args,kind) is not None:raise ValueError(f'Specify only one {kind} file.')
         setattr(args,kind,path)
     targeted=args.review or any(value is not None for value in (args.start,args.end,args.ids))
-    if args.review_queue is not None and (targeted or args.annotation is not None or args.video is not None):
+    sources=('annotation','video','manual_track','raw_cache')
+    if args.review_queue is not None and (targeted or any(getattr(args,name) is not None for name in sources)):
         raise ValueError('Use either --review-queue or individual files and target options.')
     if targeted and args.annotation is None:raise ValueError('Review navigation requires an annotation file.')
     args.review=targeted
     base=Path(os.environ.get('ANNOTATION_REVIEWER_LAUNCH_CWD') or Path.cwd())
-    for name in ('annotation','video','review_queue'):
+    for name in (*sources,'review_queue'):
         path=getattr(args,name)
         if path is not None:
             path=path.expanduser()
@@ -72,10 +74,11 @@ def install(window, argv):
             from core.review_queue import normalize_target
             from ui.review_queue import open_review_queue as attach
             target=normalize_target(dict(detection_file=args.annotation,origin_video_file=args.video,
+                manual_track_file=args.manual_track,raw_cache=args.raw_cache,
                 start_frame=args.start,end_frame=args.end,target_ids=args.ids),Path.cwd())
             return attach(window,None,target=target)
-        if args.annotation is not None or args.video is not None:
-            return open_documents(window,args.annotation,args.video)
+        if any(getattr(args,name) is not None for name in ('annotation','video','manual_track','raw_cache')):
+            return open_documents(window,args.annotation,args.video,manual_track=args.manual_track,raw_cache=args.raw_cache)
         path,index=queue_from_args(argv)
         if path is not None:
             if args.review_queue is not None:path=args.review_queue

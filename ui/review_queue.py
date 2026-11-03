@@ -11,20 +11,22 @@ from core.review_queue import read_queue, target_ids, STATUS_TEXT, PHASE_TEXT
 DEFAULT_QUEUE_WIDTH = 250
 
 
-def open_documents(window, annotation=None, video=None, *, refresh=True):
+def open_documents(window, annotation=None, video=None, *, manual_track=None, raw_cache=None, refresh=True):
     """Explicit file pairs bypass Boutlist lookup and preserve normal load/save prompts."""
-    if annotation is None and video is None:raise ValueError('Specify an annotation or video file.')
+    if not any(value is not None for value in (annotation,video,manual_track,raw_cache)):
+        raise ValueError('Specify an annotation, video, manual track or raw cache file.')
     path=Path(annotation).expanduser().resolve() if annotation is not None else None
     video=Path(video).expanduser().resolve() if video else None
-    for file in (path,video):
+    manual_track=Path(manual_track).expanduser().resolve() if manual_track else None
+    raw_cache=Path(raw_cache).expanduser().resolve() if raw_cache else None
+    for file in (path,video,manual_track,raw_cache):
         if file is not None and not file.is_file():raise FileNotFoundError(file)
     if window.playback_is_running():window.toggle_play()
-    if path is None:
+    if path is None and video is not None:
         if not window.confirm_save_if_dirty('opening another video'):return False
         window.load_video(video,refresh=refresh,replace_bout=True)
         if window.session.video_path is None or Path(window.session.video_path).resolve()!=video:
             raise RuntimeError('Video loading did not complete; location was not changed.')
-        return True
     current=window.session.csv_path
     if path is not None and (current is None or Path(current).resolve()!=path):
         if not window.confirm_save_if_dirty('opening another annotation file'):return False
@@ -32,17 +34,22 @@ def open_documents(window, annotation=None, video=None, *, refresh=True):
         if window.session.csv_path is None or Path(window.session.csv_path).resolve()!=path:
             raise RuntimeError('Annotation loading did not complete; location was not changed.')
         if not video:window.auto_open_annotation_video(path,{})
-    elif not window.finish_tracking():return False
+    elif path is not None and not window.finish_tracking():return False
     if video and (window.session.video_path is None or Path(window.session.video_path).resolve()!=video):
         window.load_video(video,refresh=refresh,auto_open_csv=path is None)
         if window.session.video_path is None or Path(window.session.video_path).resolve()!=video:
             raise RuntimeError('Video loading did not complete; location was not changed.')
+    if raw_cache is not None and raw_cache != window.detection_ui.raw_cache:
+        if window.detection_ui.mount_cache(raw_cache) is False:return False
+    if manual_track is not None and manual_track != window.manual_track_path:
+        window.open_manual_track_with_metadata_dialog(manual_track)
     return True
 
 
 def navigate_target(window, row):
     """Load through Reviewer, then select the target IDs and its exact review range."""
-    if not open_documents(window,row['detection_file'],row.get('origin_video_file'),refresh=False):return False
+    if not open_documents(window,row['detection_file'],row.get('origin_video_file'),
+            manual_track=row.get('manual_track_file'),raw_cache=row.get('raw_cache'),refresh=False):return False
     limit=max(1,window.session.total_frames,window.session.max_frame)
     frame=max(1,min(int(row['start_frame']),limit))
     end=max(frame,min(int(row['end_frame']),limit))

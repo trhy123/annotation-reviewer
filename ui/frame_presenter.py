@@ -22,6 +22,8 @@ class Frame_PresenterMixin:
     ) -> None:
         if self._closing:
             return
+        preview_frame = getattr(self, '_linear_change_preview_frame', None)
+        if preview_frame is not None and preview_frame != int(frame_id):self.clear_linear_change_preview()
         if hasattr(self, "tracking_controller") and int(frame_id) != int(self.current_frame):
             self.tracking_controller.navigation()
         frame_id = self.navigation_frame(frame_id)

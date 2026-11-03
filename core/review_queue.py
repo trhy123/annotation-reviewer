@@ -29,7 +29,9 @@ def normalize_target(target, base):
     row=dict(target)
     source=row.get('detection_file') or row.get('annotation_file')
     if not source:raise ValueError('Review target requires detection_file.')
-    for field,value in (('detection_file',source),('origin_video_file',row.get('origin_video_file'))):
+    for field,value in (('detection_file',source),('origin_video_file',row.get('origin_video_file')),
+                        ('manual_track_file',row.get('manual_track_file') or row.get('trk_file')),
+                        ('raw_cache',row.get('raw_cache'))):
         if value:
             path=Path(str(value)).expanduser()
             row[field]=str((path if path.is_absolute() else base/path).resolve())
