@@ -1512,7 +1512,8 @@ class DataDisplayMixin:
                            font_size=controls['font'].value(), outline_width=controls['outline'].value(),
                            color=self.color_tuple(self.hud_colors[name]), outline_color=self.color_tuple(self.hud_outline_colors[name]))
                 for name, controls in self.hud_controls.items()}
-        for name,text in {'frame':'Frame {frame}/{total}', 'counts':'Bee: {bee}    Hornet: {hornet}',
+        result['counts']['classes'] = list(self.class_names)
+        for name,text in {'frame':'Frame {frame}/{total}',
                           'scale':'{cm:g} cm', 'camera':'Cam'}.items():
             result[name]['text']=tr(text)
         return result

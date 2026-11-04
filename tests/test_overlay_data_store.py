@@ -17,6 +17,25 @@ from rendering.overlay_data_store import (
 
 
 class OverlayBindingStateTests(unittest.TestCase):
+    def test_frame_counts_include_all_classes_and_only_kept_rows_in_that_frame(self) -> None:
+        rows = [dict(frame=fid, track_id=index, analysis_keep=keep, **{'class': name})
+                for index, (fid, name, keep) in enumerate(((9, 'Bee', 1), (4, 'Wasp', 1),
+                    (4, ' wasp ', 1), (4, '蚂蚁', 1), (4, None, 1), (4, 'bee', 0), (20, 'Bee', 1)))]
+        store = OverlayDataStore()
+        self.assertEqual(store.frame_class_counts(4), {})
+        store.rebuild(pd.DataFrame(rows), revision=1)
+        self.assertEqual(store.frame_class_counts(4), {'wasp': 2, '蚂蚁': 1})
+        for frame in (0, 3, 5, 21):
+            self.assertEqual(store.frame_class_counts(frame), {})
+        self.assertEqual(store.frame_class_counts(9), {'bee': 1})
+        rows[0]['class'] = 'new class'
+        store.rebuild(pd.DataFrame(rows), revision=2)
+        self.assertEqual(store.frame_class_counts(9), {'new class': 1})
+        store.rebuild(pd.DataFrame(), revision=3)
+        self.assertEqual(store.frame_class_counts(9), {})
+        store.rebuild(pd.DataFrame([dict(frame=1, analysis_keep=0, **{'class': 'bee'})]), revision=4)
+        self.assertEqual(store.frame_class_counts(1), {})
+
     def test_frame_invalidation_uses_the_frame_field_for_composite_packet_keys(self) -> None:
         cache = PacketLruCache(1024)
         packet_4_key = ("packet", 7, ("edit", 3), 4, ("style",))

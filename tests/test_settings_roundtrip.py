@@ -60,6 +60,8 @@ class SettingsRoundtripTests(unittest.TestCase):
                 editor.table.item(1,0).setText('Preview')
                 editor.table.item(2,0).setText('Tip for Preview')
                 editor.edit_clicked(False)
+                self.assertEqual(w.hud_settings()['counts']['classes'], list(w.class_names))
+                self.assertEqual(w.hud_settings()['counts']['classes'][0], 'Preview')
                 self.assertEqual(w.class_combo.itemData(w.class_combo.findText('Preview'),Qt.ItemDataRole.ToolTipRole),'Tip for Preview')
                 self.assertEqual(w.tracking_controller.panel.class_name.itemData(0,Qt.ItemDataRole.ToolTipRole),'Tip for Preview')
                 show_event_types(w)
@@ -97,12 +99,16 @@ class SettingsRoundtripTests(unittest.TestCase):
             w.selected_boutlist_row_index=0
             w.selected_boutlist_row_snapshot=dict(trial_id='trial',phase='stimulus',analysis_start_frame=10,analysis_end_frame=300)
             def complete(dialog):
-                self.assertGreaterEqual(dialog.width(),850)
+                dialog.show();self.app.processEvents()
+                self.assertGreaterEqual(dialog.width(),520)
+                self.assertLessEqual(dialog.width(),560)
                 response=dialog.findChild(NativeCombo,'review_field_response_qc_pass')
                 spatial=dialog.findChild(NativeCombo,'review_field_spatial_qc_pass')
                 self.assertEqual(response.currentData(),'');self.assertEqual(spatial.currentData(),'')
                 reviewer=dialog.findChild(QLineEdit,'review_field_reviewer')
                 when=dialog.findChild(QLineEdit,'review_field_review_date')
+                for field in (response,spatial,reviewer,when):
+                    self.assertEqual(field.width(),160)
                 self.assertEqual(reviewer.text(),'WTY');self.assertEqual(when.text(),date.today().isoformat())
                 response.setCurrentIndex(response.findData('1'));spatial.setCurrentIndex(spatial.findData('0'))
                 buttons=dialog.findChild(QDialogButtonBox)

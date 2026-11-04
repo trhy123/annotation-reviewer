@@ -91,7 +91,7 @@ class FrameMarkerHudTests(unittest.TestCase):
         canvas.overlay_frame_id = 5
         canvas.overlay_total_frames = 20
         canvas.overlay_video_info = dict(self.coincident_info(), active_events=['bee slip', 'Capture'])
-        canvas.overlay_class_counts = (0, 0)
+        canvas.overlay_class_counts = {}
         target = QImage(400, 240, QImage.Format.Format_RGB32)
         painter = QPainter(target)
         try:

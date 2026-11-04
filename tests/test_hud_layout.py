@@ -13,17 +13,17 @@ class HudLayoutTests(unittest.TestCase):
 
     def layout(self, settings):
         return {block['name']: block for block in hud_layout(1400, 800, 5, 20,
-                {'capture_frame': 5, 'scale': 20}, (2, 1), settings=settings)}
+                {'capture_frame': 5, 'scale': 20}, {'bee': 2, 'hornet': 1}, settings=settings)}
 
     def test_default_fonts_restore_events_and_camera_indicator_sizes(self):
-        blocks = hud_layout(1400, 800, 5, 20, {'capture_frame': 5, 'scale': 20}, (2, 1),
+        blocks = hud_layout(1400, 800, 5, 20, {'capture_frame': 5, 'scale': 20}, {'bee': 2, 'hornet': 1},
                             {'active': True, 'dx': 2, 'dy': 1, 'keyframe_label': 'Anchor'})
         texts = {text[2]: text[3] for block in blocks for text in block['texts']}
         self.assertEqual(texts['Frame 5/20'], 25)
         self.assertEqual(texts['Capture'], 17)
         self.assertEqual(texts['Anchor'], 25)
         self.assertEqual(texts['Cam'], 10)
-        self.assertEqual(texts['Bee: 2    Hornet: 1'], 25)
+        self.assertEqual(texts['bee: 2    hornet: 1'], 25)
 
     def test_top_and_bottom_priorities_have_no_overlap(self):
         for vertical in ('T', 'B'):
@@ -57,7 +57,7 @@ class HudLayoutTests(unittest.TestCase):
         painter = QPainter(image)
         try:
             with patch('rendering.hud_renderer.draw_text') as draw:
-                draw_hud(painter, 1400, 800, 5, 20, {}, (2, 1), settings=dict(
+                draw_hud(painter, 1400, 800, 5, 20, {}, {'bee': 2, 'hornet': 1}, settings=dict(
                     frame={'font_size': 12, 'color': (200, 30, 20), 'outline_width': 0, 'position': 'L, T, 1'},
                     counts={'font_size': 23, 'color': (10, 180, 70), 'outline_width': 3},
                     scale=False, camera=False, events=False))
@@ -65,8 +65,8 @@ class HudLayoutTests(unittest.TestCase):
             self.assertEqual(calls['Frame 5/20'].kwargs['size'], 12)
             self.assertEqual(calls['Frame 5/20'].kwargs['color'], (200, 30, 20))
             self.assertEqual(calls['Frame 5/20'].kwargs['outline_width'], 0)
-            self.assertEqual(calls['Bee: 2    Hornet: 1'].kwargs['size'], 23)
-            self.assertEqual(calls['Bee: 2    Hornet: 1'].kwargs['outline_width'], 3)
+            self.assertEqual(calls['bee: 2    hornet: 1'].kwargs['size'], 23)
+            self.assertEqual(calls['bee: 2    hornet: 1'].kwargs['outline_width'], 3)
             self.assertLess(calls['Frame 5/20'].args[2], 50)
         finally:
             painter.end()
@@ -77,8 +77,65 @@ class HudLayoutTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_hud_position(value)
         for zoom in (.5, 1, 2):
-            block = next(block for block in hud_layout(1400, 800, 1, 20, {'scale': 20}, (0, 0),
+            block = next(block for block in hud_layout(1400, 800, 1, 20, {'scale': 20}, {},
                           settings=dict(frame=False, counts=False, camera=False, events=False), display_scale=zoom))
             start, end = block['bar']
             cm = float(block['texts'][0][2].split()[0])
             self.assertAlmostEqual(end.x()-start.x(), cm*20*zoom)
+
+    def test_counts_use_configured_spelling_order_and_include_zero_classes(self):
+        from rendering.class_counts import count_classes
+        counts = count_classes([{'class': 'bee'}, {'class': ' Bee '}, {'class': 'WASP'}, {'class': None}, {}])
+        blocks = self.layout(dict(frame=False, scale=False, events=False, camera=False,
+                                 counts={'classes': ['蚂蚁', 'Bee', 'Wasp', 'Frame']}))
+        self.assertEqual(blocks['counts']['texts'][0][2], '蚂蚁: 0    Bee: 2    Wasp: 0    Frame: 0')
+        block = hud_layout(1400, 800, 1, 20, {}, counts, settings=dict(
+            frame=False, scale=False, events=False, camera=False,
+            counts={'classes': ['Wasp', 'Bee', '蚂蚁']}))[0]
+        self.assertEqual(block['texts'][0][2], 'Wasp: 1    Bee: 2    蚂蚁: 0')
+
+    def test_configured_counts_match_canvas_and_export_renderers(self):
+        import numpy as np
+        import pandas as pd
+        from rendering import reviewer_render as render
+        from rendering.export_annotations import finish_export_frame
+        from rendering.overlay_data_store import OverlayDataStore, OverlayStyle
+        from ui.video_canvas import ZoomVideoCanvas
+        data = pd.DataFrame([dict(frame=1, track_id=i, x=10, y=10, w=5, h=5,
+                                  **{'class': name}) for i, name in enumerate(('bee', 'Wasp', 'wasp'), 1)])
+        details = render.dataframe_to_frame_details(data)[1]
+        settings = dict(frame=False, scale=False, events=False, camera=False,
+                        counts={'classes': ['Wasp', 'Bee', '蚂蚁']})
+        info = dict(total_frames=1, hud=settings)
+        expected = 'Wasp: 2    Bee: 1    蚂蚁: 0'
+        store = OverlayDataStore()
+        store.rebuild(data, revision=1)
+        self.assertEqual(store.frame_class_counts(1), details['class_counts'])
+        canvas = ZoomVideoCanvas()
+        canvas.set_image(QImage(1400, 800, QImage.Format.Format_RGB32))
+        target = QImage(1400, 800, QImage.Format.Format_RGB32)
+        painter = QPainter(target)
+        try:
+            for counts in (None, store.frame_class_counts(1)):
+                canvas.set_overlay(details['data'], video_info=info, class_counts=counts)
+                with patch('rendering.hud_renderer.draw_text') as draw:
+                    canvas.draw_fixed_hud(painter)
+                self.assertEqual([call.args[3] for call in draw.call_args_list], [expected])
+        finally:
+            painter.end()
+            canvas.close()
+        frame = np.zeros((800, 1400, 3), np.uint8)
+        for export_details in (details, {'class_counts': store.frame_class_counts(1)}):
+            with patch('rendering.hud_renderer.draw_text') as draw:
+                finish_export_frame(frame, 1, info, export_details, dict(hud=settings),
+                                    (0, 0, 1400, 800), None)
+            self.assertEqual([call.args[3] for call in draw.call_args_list], [expected])
+        with patch.object(render, '_put_text_alpha_outline') as draw:
+            render._draw_display_hud(frame, 1, details, info)
+        self.assertIn(expected, [call.args[1] for call in draw.call_args_list])
+        with patch.object(render, '_put_text_alpha_outline') as draw:
+            render.render_annotated_frame(frame, 1, {1: details}, info, use_grid=False)
+        self.assertIn(expected, [call.args[1] for call in draw.call_args_list])
+        packet = store.build_packet(1, generation=1, image_size=(1400, 800), style=OverlayStyle())
+        augmented = render._augment_gl_export_packet(packet, 1, details, info, dict(hud=settings), (1400, 800))
+        self.assertIn(expected, [item.text for item in augmented.text])

@@ -25,6 +25,7 @@ from core.reviewer_core import display_track_id
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from rendering.reviewer_render import track_color
+from rendering.class_counts import count_classes
 from core.scale_calibration import axis_offset_cm
 from core.scale_calibration import axis_pixel_for_offset_cm
 from core.scale_calibration import calibration_local_scale
@@ -115,7 +116,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
         self.axis_preview_point: tuple[float, float] | None = None
         self.axis_origin_label = "origin"
         self.overlay_items: list[dict[str, Any]] = []
-        self.overlay_class_counts: tuple[int, int] | None = None
+        self.overlay_class_counts: dict[str, int] | None = None
         self.overlay_selected_uids: set[str] = set()
         self.overlay_trails: list[dict[str, Any]] = []
         self.overlay_manual_points: list[dict[str, Any]] = []
@@ -1257,15 +1258,11 @@ class ZoomVideoCanvas(QOpenGLWidget):
         show_camera_marker: bool = True,
         gpu_overlay: bool = False,
         geometry_rasterized: bool = False,
-        class_counts: tuple[int, int] | None = None,
+        class_counts: dict[str, int] | None = None,
         request_update: bool = True,
     ) -> None:
         self.overlay_items = list(items or [])
-        self.overlay_class_counts = (
-            (max(0, int(class_counts[0])), max(0, int(class_counts[1])))
-            if class_counts is not None
-            else None
-        )
+        self.overlay_class_counts = dict(class_counts) if class_counts is not None else None
         self.overlay_selected_uids = set(selected_uids or set())
         self.overlay_trails = list(trails or [])
         self.overlay_manual_points = list(manual_points or [])
@@ -2306,8 +2303,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
         from rendering.hud_renderer import draw_hud
         counts = self.overlay_class_counts
         if counts is None:
-            counts = tuple(sum(str(item.get('class', '')).lower() == name for item in self.overlay_items)
-                           for name in ('bee', 'hornet'))
+            counts = count_classes(self.overlay_items)
         painter.save()
         draw_hud(painter, self.width(), self.height(), self.overlay_frame_id, self.overlay_total_frames,
                  self.overlay_video_info, counts, self.overlay_camera_motion,

@@ -92,7 +92,7 @@ class ExportCropHudTests(unittest.TestCase):
         painter = QPainter(image)
         try:
             with patch('rendering.hud_renderer.draw_text') as text:
-                draw_hud(painter, 400, 240, 5, 20, {'capture_frame': 5}, (2, 1),
+                draw_hud(painter, 400, 240, 5, 20, {'capture_frame': 5}, {'bee': 2, 'hornet': 1},
                     settings=dict(frame=False, counts=False, scale=False, camera=False,
                                   events=dict(font_size=13, color=(10, 200, 30), outline_width=0)))
             self.assertEqual(text.call_count, 1)

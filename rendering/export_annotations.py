@@ -4,6 +4,7 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from rendering.qt_export_renderer import image_for_frame, qt_transform
 from rendering.hud_renderer import draw_hud
+from rendering.class_counts import details_class_counts
 
 
 def crop_bounds(rect, width, height):
@@ -55,7 +56,7 @@ def finish_export_frame(frame, frame_id, video_info, details, options, bounds, s
         try:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             draw_hud(painter, width, height, frame_id, int(video_info.get('total_frames') or 1),
-                     video_info, (int(details.get('bee_count', 0)), int(details.get('hornet_count', 0))),
+                     video_info, details_class_counts(details),
                      details.get('camera_motion') if options.get('show_camera_hud', False) else None,
                      settings=options.get('hud'))
         finally:

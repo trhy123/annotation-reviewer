@@ -1161,14 +1161,18 @@ class OperationsMetadataMixin:
         from datetime import date
         snapshot=getattr(self,'selected_boutlist_row_snapshot',None) or {}
         if getattr(self,'selected_boutlist_row_index',None) is None:
-            layout.addWidget(QLabel(tr("No boutlist row selected. Verification will be saved in the annotation file only.")))
+            note=QLabel(tr("No boutlist row selected. Verification will be saved in the annotation file only."))
+            note.setWordWrap(True)
+            layout.addWidget(note)
         phase=str(snapshot.get('phase',''))
-        layout.addWidget(QLabel(f"{snapshot.get('trial_id',snapshot.get('bout_id',''))}  {phase}".strip() or tr("Annotation file")))
+        title=QLabel(f"{snapshot.get('trial_id',snapshot.get('bout_id',''))}  {phase}".strip() or tr("Annotation file"))
+        title.setWordWrap(True)
+        layout.addWidget(title)
         if snapshot:
             layout.addWidget(QLabel(tr("Analysis frames") + f"  {snapshot.get('analysis_start_frame','?')} - {snapshot.get('analysis_end_frame','?')}"))
         form=QFormLayout()
         form.setVerticalSpacing(16)
-        form.setHorizontalSpacing(16)
+        form.setHorizontalSpacing(12)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignTop)
         layout.addLayout(form)
@@ -1208,12 +1212,13 @@ class OperationsMetadataMixin:
                 widget.setText(value)
                 readers[key]=widget.text
             widget.setObjectName('review_field_'+key)
+            widget.setFixedWidth(160)
             widget.setToolTip(row.get('tip') or row['question'])
             label=QLabel('<p style="margin:0;line-height:100%">'+escape(row['question']).replace('\n','<br>')+'</p>')
             label.setTextFormat(Qt.TextFormat.RichText)
             label.setWordWrap(True)
-            label.setMinimumWidth(540)
-            label.setMaximumWidth(600)
+            label.setMinimumWidth(320)
+            label.setMaximumWidth(340)
             label.setToolTip(row.get('tip') or row['question'])
             label.setAccessibleName(row['question'])
             widget.setAccessibleName(row['question'])
@@ -1249,7 +1254,7 @@ class OperationsMetadataMixin:
         confirm.clicked.connect(validate_form)
         confirm.setDefault(True)
         confirm.setFocus(Qt.FocusReason.OtherFocusReason)
-        dialog.resize(900,dialog.sizeHint().height())
+        dialog.resize(540,dialog.sizeHint().height())
         result=dialog.exec()
         self._review_submission=None
         if result==2:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 from core.type_catalog import event_label
+from rendering.class_counts import count_classes, details_class_counts, format_class_counts
 
 import math
 import os
@@ -333,8 +334,7 @@ def dataframe_to_frame_details(df: pd.DataFrame, frame_id: int | None = None) ->
                 "ignored": [],
                 "motion_arrows": [],
                 "camera_motion": {"active": False, "dx": 0.0, "dy": 0.0},
-                "bee_count": 0,
-                "hornet_count": 0,
+                "class_counts": {},
                 "matched_auto_row_ids": set(),
                 "matched_auto_track_ids": set(),
             },
@@ -385,10 +385,7 @@ def dataframe_to_frame_details(df: pd.DataFrame, frame_id: int | None = None) ->
         details["data"].append(item)
 
     for _, details in frame_details.items():
-        bee_count = sum(1 for item in details["data"] if str(item.get("class")) == "bee")
-        hornet_count = sum(1 for item in details["data"] if str(item.get("class")) == "hornet")
-        details["bee_count"] = int(bee_count)
-        details["hornet_count"] = int(hornet_count)
+        details["class_counts"] = count_classes(details["data"])
     return frame_details
 
 
@@ -420,8 +417,6 @@ def render_annotated_frame(
     height, width = annotated_frame.shape[:2]
     total_frames = int(video_info.get("total_frames") or 1)
     details = frame_details.get(int(frame_id), {})
-    bee_count = int(details.get("bee_count", 0))
-    hornet_count = int(details.get("hornet_count", 0))
     camera_motion = details.get("camera_motion", {}) or {}
 
     if use_grid:
@@ -681,23 +676,13 @@ def render_annotated_frame(
         _draw_camera_motion_indicator(annotated_frame, camera_motion, width, height)
 
     if show_counts:
-        text_lines = [f"Bee: {bee_count}", f"Hornet: {hornet_count}"]
-        y_offset = height - 110
-        for line in text_lines:
-            text_size = cv2.getTextSize(line, cv2.FONT_HERSHEY_COMPLEX_SMALL, 1.7, 2)[0]
-            x_pos = width - text_size[0] - 15
-            _put_text_alpha_outline(
-                annotated_frame,
-                line,
-                (x_pos, y_offset),
-                cv2.FONT_HERSHEY_COMPLEX_SMALL,
-                1.7,
-                (255, 255, 255),
-                2,
-                cv2.LINE_AA,
-                outline_alpha=0.75,
-            )
-            y_offset += 44
+        text = format_class_counts(details_class_counts(details), (video_info.get('hud') or {}).get('counts'))
+        text_size = cv2.getTextSize(text, cv2.FONT_HERSHEY_COMPLEX_SMALL, 1.7, 2)[0]
+        _put_text_alpha_outline(
+            annotated_frame, text, (width - text_size[0] - 15, height - 66),
+            cv2.FONT_HERSHEY_COMPLEX_SMALL, 1.7, (255, 255, 255), 2, cv2.LINE_AA,
+            outline_alpha=0.75,
+        )
     return annotated_frame
 
 
@@ -2686,7 +2671,7 @@ def _draw_display_hud(frame: np.ndarray, frame_id: int, details: dict[str, Any],
         cv2.line(frame, (x, y), (min(w - 12, x + bar_px), y), (0, 0, 0), 4, cv2.LINE_AA)
         cv2.line(frame, (x, y), (min(w - 12, x + bar_px), y), (255, 255, 255), 2, cv2.LINE_AA)
         _put_text_alpha_outline(frame, f"{cm:g} cm", (min(w - 70, x + bar_px + 8), y + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, outline_alpha=0.75)
-    count_text = f"Bee: {int(details.get('bee_count', 0))}    Hornet: {int(details.get('hornet_count', 0))}"
+    count_text = format_class_counts(details_class_counts(details), (video_info.get('hud') or {}).get('counts'))
     (tw, _th), _base = cv2.getTextSize(count_text, cv2.FONT_HERSHEY_SIMPLEX, 1.0, 2)
     camera_motion = details.get("camera_motion", {}) or {}
     key_label = str(camera_motion.get("keyframe_label", "") or "").strip()
@@ -2872,7 +2857,7 @@ def _augment_gl_export_packet(
             add_segment((12.0, bar_y), (12.0 + bar_px, bar_y), (0, 0, 0, 255), 4.0, screen=True)
             add_segment((12.0, bar_y), (12.0 + bar_px, bar_y), (255, 255, 255, 255), 2.0, screen=True)
             add_text((20.0 + bar_px, bar_y + 5.0), f"{cm:g} cm", (255, 255, 255, 255), 18.0, screen=True, weight=700, outline_width=2.0)
-        count_text = f"Bee: {int(details.get('bee_count', 0))}    Hornet: {int(details.get('hornet_count', 0))}"
+        count_text = format_class_counts(details_class_counts(details), (display_options.get('hud') or {}).get('counts'))
         approximate_width = len(count_text) * 13.0
         add_text((max(12.0, output_width - 12.0 - approximate_width), output_height - 22.0), count_text, (255, 255, 255, 255), 20.0, screen=True, weight=700, outline_width=2.0)
         camera_motion = details.get("camera_motion", {}) or {}
@@ -3657,12 +3642,8 @@ def export_annotated_video(
 
     def export_details(fid: int) -> dict[str, Any]:
         if retained_overlay_store is not None:
-            bee_count, hornet_count = retained_overlay_store.frame_class_counts(
-                int(fid)
-            )
             details = {
-                "bee_count": int(bee_count),
-                "hornet_count": int(hornet_count),
+                "class_counts": retained_overlay_store.frame_class_counts(int(fid)),
             }
         else:
             details = dict(frame_details_all.get(int(fid), {}))

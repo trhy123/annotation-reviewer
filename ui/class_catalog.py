@@ -44,6 +44,7 @@ def apply_classes(window, classes, tips=None):
     window.rebuild_ids_class_tables()
     window.class_catalog_editor.reload()
     window.update_selected_info()
+    window.refresh_display()
 
 
 class ClassCatalogEditor(QWidget):

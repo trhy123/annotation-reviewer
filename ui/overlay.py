@@ -1262,7 +1262,7 @@ class OverlayMixin:
             rendered = render_display_configured_frame(
                 frame,
                 int(frame_id),
-                {"data": list(overlay_items or []), "bee_count": 0, "hornet_count": 0},
+                {"data": list(overlay_items or [])},
                 video_info,
                 opts,
             )

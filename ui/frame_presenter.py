@@ -1,6 +1,7 @@
 from __future__ import annotations
 from app.i18n import tr
 from rendering.overlay_data_store import FrameOverlayPacket
+from rendering.class_counts import count_classes
 from core.reviewer_core import safe_int
 from typing import Any
 from media.video_frame_reader import OrdinalVideoCapture
@@ -333,18 +334,7 @@ class Frame_PresenterMixin:
                 else None
             )
             if gl_path and not auto_snapshot_ready:
-                class_counts = (
-                    sum(
-                        1
-                        for item in (dynamic_items if lab_active else overlay_items)
-                        if str(item.get("class", "")).strip().lower() == "bee"
-                    ),
-                    sum(
-                        1
-                        for item in (dynamic_items if lab_active else overlay_items)
-                        if str(item.get("class", "")).strip().lower() == "hornet"
-                    ),
-                )
+                class_counts = count_classes(dynamic_items if lab_active else overlay_items)
             self.canvas.set_overlay(
                 [] if gl_path else overlay_items,
                 selected_uids=current_uids,

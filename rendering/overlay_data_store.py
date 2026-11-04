@@ -217,6 +217,8 @@ class OverlaySnapshot:
     xywh: np.ndarray
     track_ids: np.ndarray
     class_codes: np.ndarray
+    class_ids: np.ndarray
+    class_names: tuple[str, ...]
     confidences: np.ndarray
     flags: np.ndarray
     uid_hashes: np.ndarray
@@ -477,17 +479,19 @@ class OverlayDataStore:
                 )
             return True
 
-    def frame_class_counts(self, frame_id: int) -> tuple[int, int]:
+    def frame_class_counts(self, frame_id: int) -> dict[str, int]:
         with self._lock:
             snapshot = self._snapshot
             if snapshot is None:
-                return 0, 0
+                return {}
             start, end = snapshot.bounds(int(frame_id))
-            classes = snapshot.class_codes[start:end]
-        return (
-            int(np.count_nonzero(classes == CLASS_BEE)),
-            int(np.count_nonzero(classes == CLASS_HORNET)),
-        )
+            classes = snapshot.class_ids[start:end]
+        counts = {}
+        for index, count in enumerate(np.bincount(classes, minlength=len(snapshot.class_names))):
+            name = snapshot.class_names[index]
+            if name and count:
+                counts[name] = counts.get(name, 0) + int(count)
+        return counts
 
     @staticmethod
     def compile_manual_points(
@@ -577,6 +581,8 @@ class OverlayDataStore:
                 xywh=np.empty((0, 4), dtype=np.float32),
                 track_ids=empty,
                 class_codes=np.empty((0,), dtype=np.uint8),
+                class_ids=empty,
+                class_names=(),
                 confidences=np.empty((0,), dtype=np.float32),
                 flags=np.empty((0,), dtype=np.uint16),
                 uid_hashes=np.empty((0,), dtype=np.uint64),
@@ -608,7 +614,8 @@ class OverlayDataStore:
             ]
         )[order]
         track_ids = _numeric_array(data, "track_id", dtype=np.int32, default=-1)[order]
-        class_codes = _class_codes(_string_array(data, "class"))[order]
+        class_ids, class_names = pd.factorize(_string_array(data, "class"))
+        class_codes = _class_codes(class_names)[class_ids[order]]
         confidences = _numeric_array(data, "confidence", dtype=np.float32, default=math.nan)[order]
         detected = _numeric_array(data, "detected", dtype=np.int16, default=0)[order]
         first = _numeric_array(data, "is_first_frame", dtype=np.int16, default=0)[order]
@@ -666,6 +673,8 @@ class OverlayDataStore:
             xywh=np.ascontiguousarray(xywh, dtype=np.float32),
             track_ids=np.ascontiguousarray(track_ids, dtype=np.int32),
             class_codes=np.ascontiguousarray(class_codes, dtype=np.uint8),
+            class_ids=np.ascontiguousarray(class_ids[order], dtype=np.int32),
+            class_names=tuple(str(name).strip().casefold() for name in class_names),
             confidences=np.ascontiguousarray(confidences, dtype=np.float32),
             flags=np.ascontiguousarray(flags, dtype=np.uint16),
             uid_hashes=np.ascontiguousarray(uid_hashes, dtype=np.uint64),

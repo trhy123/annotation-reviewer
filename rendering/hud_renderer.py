@@ -1,6 +1,7 @@
 """Shared screen-space HUD used by preview and video export."""
 from __future__ import annotations
 from core.type_catalog import event_label
+from rendering.class_counts import format_class_counts
 
 import math
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -88,7 +89,7 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
         if name == 'frame':
             add_text(block, block['style'].get('text','Frame {frame}/{total}').format(frame=frame,total=total))
         elif name == 'counts':
-            add_text(block, block['style'].get('text','Bee: {bee}    Hornet: {hornet}').format(bee=counts[0],hornet=counts[1]))
+            add_text(block, format_class_counts(counts, block['style']))
         elif name == 'events' and labels:
             add_text(block, ', '.join(labels))
         elif name == 'scale' and math.isfinite(scale) and scale > 0:
