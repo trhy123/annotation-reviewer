@@ -3,18 +3,26 @@ from app.i18n import tr
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QTableWidgetItem, QHeaderView, QAbstractItemView, QPushButton, QHBoxLayout, QVBoxLayout, QDialog, QLabel, QColorDialog, QMessageBox
-from ui.widgets import QTableWidget
+from ui.widgets import QTableWidget,QComboBox
 from core.type_catalog import EVENT_FIELDS,VERIFY_FIELDS,validate_catalog
 from ui.help_text import help_message,set_help
 
 
 class TypeSettingsTable(QTableWidget):
     def __init__(self,rows,group,parent=None):
-        super().__init__(0,5,parent)
+        super().__init__(0,7 if group=="verify_types" else 5,parent)
         self.group=group
         self.fields=('key',)+(VERIFY_FIELDS if group=='verify_types' else EVENT_FIELDS)
-        self.setHorizontalHeaderLabels(['Internal field','Enabled','Question','Boutlist field','Sync'] if group=='verify_types'
+        self.setHorizontalHeaderLabels(['Internal field','Enabled','Question','Boutlist field','Sync','Input type','Choices (a|b|c)'] if group=='verify_types'
             else ['Internal key','Enabled','Name','Color','Band'])
+        tips=(['Unique stored field name: letters, digits and underscores, starting with a letter.',
+            'Include this field in the review dialog.', 'Question text shown exactly as entered.',
+            'Existing Boutlist column to update.', 'Update the mapped Boutlist column after saving a confirmed review.',
+            'Dropdown allows Not reviewed; text accepts free input; checkbox has checked and unchecked states without a blank state.',
+            'Dropdown only: separate stored values with |, for example 1|0. Not reviewed is added automatically; text and checkbox ignore this column.']
+            if group=='verify_types' else ['Unique stored event key.','Enable this event type.','Event name shown exactly as entered.','Event color in #RRGGBB format.','Band: 0 hides it; 1, 2 or 3 chooses a timeline row.'])
+        for column,tip in enumerate(tips):
+            self.horizontalHeaderItem(column).setToolTip(tr(tip))
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
@@ -23,8 +31,9 @@ class TypeSettingsTable(QTableWidget):
         self.setMaximumHeight(230)
         self.reset_definitions(rows)
         for column,field in enumerate(self.fields):
-            self.setColumnWidth(column,58 if field=='enabled' else 38 if field in ('sync','band') else 118 if field=='column' else 135)
-        self.horizontalHeader().setSectionResizeMode(self.fields.index('question' if group=='verify_types' else 'name'),QHeaderView.ResizeMode.Stretch)
+            self.setColumnWidth(column,270 if field=='question' else 160 if field=='options' else 58 if field=='enabled' else 38 if field in ('sync','band') else 118 if field=='column' else 135)
+        if group!='verify_types':
+            self.horizontalHeader().setSectionResizeMode(self.fields.index('name'),QHeaderView.ResizeMode.Stretch)
         self.clearSelection();self.setCurrentCell(-1,-1)
         set_help(self,help_message('types.'+group))
         self.cellDoubleClicked.connect(self.choose_color)
@@ -61,11 +70,11 @@ class TypeSettingsTable(QTableWidget):
             number=1
             while 'custom_'+str(number) in keys:
                 number+=1
-            row=dict(key='custom_'+str(number),enabled=True,sync=False,question='Review this item',column='',name='New event',color='#FF9628',band=1)
+            row=dict(key='custom_'+str(number),enabled=True,sync=False,question='Review this item',column='',kind='dropdown',options='1|0',name='New event',color='#FF9628',band=1)
         blocked=self.blockSignals(True)
         index=self.rowCount();self.insertRow(index)
         for column,field in enumerate(self.fields):
-            value=row[field];item=QTableWidgetItem('' if isinstance(value,bool) else str(value))
+            value=row.get(field,"checkbox" if field=="kind" else "");item=QTableWidgetItem('' if isinstance(value,bool) else str(value))
             if isinstance(value,bool):
                 item.setFlags((item.flags()|Qt.ItemFlag.ItemIsUserCheckable)&~Qt.ItemFlag.ItemIsEditable)
                 item.setCheckState(Qt.CheckState.Checked if value else Qt.CheckState.Unchecked)
@@ -76,12 +85,35 @@ class TypeSettingsTable(QTableWidget):
                 item.setForeground(QColor(str(value)))
             item.setToolTip(item.text())
             self.setItem(index,column,item)
+            if field=='kind':
+                item.setText('')  # The combo paints the value; do not paint it underneath too.
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                box=QComboBox()
+                box.addItems(['checkbox','text','dropdown'])
+                box.setCurrentText(value)
+                self.setCellWidget(index,column,box)
+                box.currentTextChanged.connect(lambda _text,item=item:self.input_type_changed(item))
         if self.group=='verify_types':
             self.update_sync(index)
+            self.update_options(index)
         self.setCurrentCell(index,0)
         self.blockSignals(blocked)
         if not blocked:
             self.itemChanged.emit(self.item(index,0))
+
+    def update_options(self,row):
+        options=self.item(row,self.fields.index('options'))
+        dropdown=self.cellWidget(row,self.fields.index('kind')).currentText()=='dropdown'
+        blocked=self.blockSignals(True)
+        if not dropdown:
+            options.setText('')
+        flags=Qt.ItemFlag.ItemIsEditable|Qt.ItemFlag.ItemIsEnabled
+        options.setFlags(options.flags()|flags if dropdown else options.flags() & ~flags)
+        self.blockSignals(blocked)
+
+    def input_type_changed(self,item):
+        self.update_options(item.row())
+        self.itemChanged.emit(item)
 
     def reset_definitions(self,rows):
         blocked=self.blockSignals(True)
@@ -96,7 +128,8 @@ class TypeSettingsTable(QTableWidget):
             row={}
             for column,field in enumerate(self.fields):
                 item=self.item(index,column)
-                row[field]=item.checkState()==Qt.CheckState.Checked if field in ('enabled','sync') else item.text().strip()
+                row[field]=(self.cellWidget(index,column).currentText() if field=='kind' else
+                    item.checkState()==Qt.CheckState.Checked if field in ('enabled','sync') else item.text().strip())
             rows.append(row)
         return rows
 

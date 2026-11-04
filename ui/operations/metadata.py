@@ -4,7 +4,8 @@ from ui.help_text import help_message, set_help
 from PySide6.QtCore import QItemSelectionModel
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QCheckBox
+from core.type_catalog import review_value
+from PySide6.QtWidgets import QLineEdit, QComboBox, QFormLayout, QCheckBox
 from PySide6.QtWidgets import QDialog
 from PySide6.QtWidgets import QDialogButtonBox
 from PySide6.QtWidgets import QLabel
@@ -114,7 +115,7 @@ class OperationsMetadataMixin:
             ),
             "camera_motion": int(bool_field("camera_motion")),
         }
-        incoming.update({row['key']: bool_field(row['key']) for row in self.verification_types if row['enabled'] and row['sync'] and row['column']})
+        incoming.update({r['key']: review_value(row.get(r['key']),r.get('kind','checkbox')) for r in self.verification_types if r['enabled'] and r['sync'] and r['column']})
         current = self.current_point_boutlist_fields()
         incoming = {key: value for key, value in incoming.items() if key in row.index}
         scale_values = self.incoming_boutlist_scale(getattr(self.session, 'scale_calibration', None), incoming)
@@ -122,7 +123,7 @@ class OperationsMetadataMixin:
         incoming.pop('scale_px_per_cm', None)
         incoming.update(scale_values)
         changes = {key: value for key, value in incoming.items()
-                   if not boutlist_values_equal(key, current.get(key), value, boolean_fields=self.verification_keys())}
+                   if not boutlist_values_equal(key, current.get(key), value, boolean_fields={r['key'] for r in self.verification_types if r.get('kind','checkbox')=='checkbox'})}
         lines = [
             f"{key}: {boutlist_text_value(current.get(key)) or '-'} -> {boutlist_text_value(value) or '-'}"
             for key, value in changes.items()
@@ -423,11 +424,7 @@ class OperationsMetadataMixin:
                     }:
                         parsed = safe_int(value, None)
                     elif key in self.verification_keys():
-                        parsed = (
-                            str(value).strip().lower() in {"1", "true", "yes", "on"}
-                            if isinstance(value, str)
-                            else bool(value)
-                        )
+                        parsed = review_value(value,self.review_kind(key))
                     elif key == "review_notes":
                         parsed = str(value)
                     else:
@@ -535,10 +532,16 @@ class OperationsMetadataMixin:
                 "captor_id_at_capture": source.get("captor_id_at_capture"),
                 "review_notes": source.get("review_notes"),
                 **{key:value for key,value in source.items() if isinstance(value,bool) and (verification_fields is None or key in verification_fields)},
-                **{key:review_bool(source[key]) for key in (verification_fields or ()) if key in source},
+                **{key:review_value(source[key],verification_fields.get(key,"checkbox") if isinstance(verification_fields,dict) else "checkbox") for key in (verification_fields or ()) if key in source},
             }.items()
             if value is not None and str(value).strip() != ""
         }
+
+    def review_kind(self,key):
+        for row in [*self.verification_types,*getattr(self.session,'annotation_metadata',{}).get('verify_types',[])]:
+            if row.get('key')==key:
+                return row.get('kind','checkbox')
+        return 'checkbox'
 
     def verification_keys(self):
         keys={row['key'] for row in self.verification_types}
@@ -577,7 +580,7 @@ class OperationsMetadataMixin:
             }:
                 parsed = safe_int(value, None)
             elif key in self.verification_keys():
-                parsed = bool(value)
+                parsed = review_value(value,self.review_kind(key))
             elif key == "review_notes":
                 parsed = str(value).strip() or None
             else:
@@ -844,7 +847,8 @@ class OperationsMetadataMixin:
         command = EditCommand("set_info_points", {"values": changed}, note=note)
         self.session.add_command(command)
         self.after_model_changed(note, command=command)
-        self.prompt_update_boutlist_fields(self.boutlist_fields_for_command(command), reason=note, include_empty=True)
+        if note!="Verify review status":
+            self.prompt_update_boutlist_fields(self.boutlist_fields_for_command(command), reason=note, include_empty=True)
         return True
 
     def commit_review_notes(self) -> None:
@@ -1148,34 +1152,115 @@ class OperationsMetadataMixin:
             self.commit_info_events(events, note="Delete information event")
 
     def show_review_verification_dialog(self) -> bool:
+        from html import escape
         dialog = QDialog(self)
         dialog.setWindowTitle(tr("Verify review status"))
         layout = QVBoxLayout(dialog)
-        items = [(row['key'],row['question']) for row in self.verification_types if row['enabled']]
-        if items:
-            layout.addWidget(QLabel(tr("Check whether the following items have been verified:")))
-        current = dict(getattr(self.session, "working_info_points", {}) or {})
-        checks: dict[str, QCheckBox] = {}
-        for key, text in items:
-            check = QCheckBox(text)
-            check.setToolTip(text)
-            check.setAccessibleDescription(text)
-            check.setChecked(bool(current.get(key, False)))
-            checks[key] = check
-            layout.addWidget(check)
-        buttons = QDialogButtonBox()
-        confirm = buttons.addButton(tr("Confirm"), QDialogButtonBox.ButtonRole.AcceptRole)
+        layout.setSpacing(4)
+        from datetime import date
+        snapshot=getattr(self,'selected_boutlist_row_snapshot',None) or {}
+        if getattr(self,'selected_boutlist_row_index',None) is None:
+            layout.addWidget(QLabel(tr("No boutlist row selected. Verification will be saved in the annotation file only.")))
+        phase=str(snapshot.get('phase',''))
+        layout.addWidget(QLabel(f"{snapshot.get('trial_id',snapshot.get('bout_id',''))}  {phase}".strip() or tr("Annotation file")))
+        if snapshot:
+            layout.addWidget(QLabel(tr("Analysis frames") + f"  {snapshot.get('analysis_start_frame','?')} - {snapshot.get('analysis_end_frame','?')}"))
+        form=QFormLayout()
+        form.setVerticalSpacing(16)
+        form.setHorizontalSpacing(16)
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignTop)
+        layout.addLayout(form)
+        current=self.session.working_info_points or {}
+        readers={}
+        for row in self.verification_types:
+            if not row['enabled']:
+                continue
+            key=row['key']
+            kind=row.get('kind','checkbox')
+            raw=snapshot.get(key,snapshot.get(row['column'],'')) if row['sync'] and snapshot else current.get(key,'')
+            value=review_value(raw,kind)
+            if kind=='checkbox':
+                widget=QCheckBox()
+                widget.setChecked(value)
+                readers[key]=widget.isChecked
+            elif kind=='dropdown':
+                widget=QComboBox()
+                widget.addItem(tr('Not reviewed'),'')
+                choices=[option.strip() for option in row['options'].split('|')]
+                aliases={'True':'1','False':'0','1.0':'1','0.0':'0'}
+                if value not in choices and aliases.get(value) in choices:
+                    value=aliases[value]
+                for option in choices:
+                    labels={'1':'1 - Pass','0':'0 - Needs attention'}
+                    label=tr(labels[option]) if key in ('response_qc_pass','spatial_qc_pass') and option in labels else option
+                    widget.addItem(label,option)
+                if value and widget.findData(value)<0:
+                    widget.addItem(value,value)
+                widget.setCurrentIndex(max(0,widget.findData(value)))
+                readers[key]=widget.currentData
+            else:
+                widget=QLineEdit()
+                if key=='review_date':
+                    value=date.today().isoformat()
+                if key=='reviewer' and not value:
+                    value=str(self.settings.value('review/last_reviewer',''))
+                widget.setText(value)
+                readers[key]=widget.text
+            widget.setObjectName('review_field_'+key)
+            label=QLabel('<p style="margin:0;line-height:100%">'+escape(row['question']).replace('\n','<br>')+'</p>')
+            label.setTextFormat(Qt.TextFormat.RichText)
+            label.setWordWrap(True)
+            label.setMinimumWidth(540)
+            label.setMaximumWidth(600)
+            label.setToolTip(row['question'])
+            label.setAccessibleName(row['question'])
+            widget.setAccessibleName(row['question'])
+            form.addRow(label,widget)
+        buttons=QDialogButtonBox()
+        confirm=buttons.addButton(tr('Confirm review'),QDialogButtonBox.ButtonRole.AcceptRole)
         confirm.clicked.connect(dialog.accept)
+        skip=buttons.addButton(tr('Skip review'),QDialogButtonBox.ButtonRole.ActionRole)
+        skip.clicked.connect(lambda:dialog.done(2))
+        buttons.addButton(tr('Back'),QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(dialog.reject)
+        layout.addWidget(buttons)
+        def validate_form():
+            for row in self.verification_types:
+                if row['enabled'] and row.get('kind')=='dropdown':
+                    value=readers[row['key']]()
+                    if value and value not in row['options'].split('|'):
+                        QMessageBox.warning(dialog,tr('Review details'),tr('Choose a configured value or Not reviewed.'))
+                        return
+            if any(readers[k]() not in ('',None) for k in ('response_qc_pass','spatial_qc_pass') if k in readers):
+                try:
+                    if 'review_date' in readers:
+                        value=str(readers['review_date']()).strip()
+                        parsed=date.fromisoformat(value)
+                        if parsed.isoformat()!=value:
+                            raise ValueError()
+                    if 'reviewer' in readers and not str(readers['reviewer']()).strip():
+                        raise ValueError()
+                except ValueError:
+                    QMessageBox.warning(dialog,tr('Review details'),tr('Enter reviewer initials and a date in YYYY-MM-DD format.'))
+                    return
+            dialog.accept()
+        confirm.clicked.disconnect(dialog.accept)
+        confirm.clicked.connect(validate_form)
         confirm.setDefault(True)
         confirm.setFocus(Qt.FocusReason.OtherFocusReason)
-        buttons.addButton(tr("Back"), QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(dialog.reject)
-        layout.addWidget(buttons)
-        from PySide6.QtCore import QTimer
-        QTimer.singleShot(0,confirm,lambda: confirm.setFocus(Qt.FocusReason.OtherFocusReason))
-        if dialog.exec() != QDialog.DialogCode.Accepted:
+        dialog.resize(900,dialog.sizeHint().height())
+        result=dialog.exec()
+        self._review_submission=None
+        if result==2:
+            return True
+        if result!=QDialog.DialogCode.Accepted:
             return False
-        self.commit_info_points(
-            {key: check.isChecked() for key, check in checks.items()},
-            note="Verify review status",
-        )
+        values={key:read() for key,read in readers.items()}
+        if values.get('reviewer'):
+            self.settings.setValue('review/last_reviewer',values['reviewer'])
+        if any(current.get(k)!=v for k,v in values.items()):
+            if not self.commit_info_points(values,note="Verify review status"):
+                return False
+        self._review_submission=(self.session,getattr(self.session,'_document_generation',0),
+            getattr(self,'selected_boutlist_path',None),getattr(self,'selected_boutlist_row_index',None),values,self._annotation_revision)
         return True

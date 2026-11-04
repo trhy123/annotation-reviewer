@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 from PySide6.QtCore import Qt, QTimer, QSettings
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QCheckBox, QDialog, QPushButton
+from PySide6.QtWidgets import QCheckBox, QDialog, QPushButton,QWidget,QLabel
 
 from core.class_catalog import load_class_catalog
 from core.reviewer_core import AnnotationSession, V5AnnotationSession, EditCommand
@@ -355,9 +355,9 @@ class ClassSelectionReviewTests(unittest.TestCase):
             def exec(dialog):
                 def inspect():
                     try:
-                        self.assertEqual(len(dialog.findChildren(QCheckBox)), 4)
-                        self.assertFalse(any('Save' in check.text() for check in dialog.findChildren(QCheckBox)))
-                        button = next(b for b in dialog.findChildren(QPushButton) if b.text() == 'Confirm')
+                        fields=[child for child in dialog.findChildren(QWidget) if child.objectName().startswith('review_field_')]
+                        self.assertEqual(len(fields),len([row for row in w.verification_types if row['enabled']]))
+                        button = next(b for b in dialog.findChildren(QPushButton) if b.text() == 'Confirm review')
                         self.assertIs(dialog.focusWidget(),button)
                         # The offscreen platform does not activate native modal windows.
                         self.app.setActiveWindow(dialog)
@@ -381,19 +381,21 @@ class ClassSelectionReviewTests(unittest.TestCase):
     def test_review_question_switches_are_preferences_not_project_history(self):
         w = self.w
         points, commands = dict(w.session.working_info_points), list(w.session.commands)
-        w.verify_types_table.item(next(i for i in range(w.verify_types_table.rowCount()) if w.verify_types_table.item(i,0).text()=='verified_capture_pair'),1).setCheckState(Qt.Unchecked)
-        self.assertEqual(w.display_settings_values()['verify_types/verified_capture_pair/enabled'], 0)
+        key=w.verification_types[0]['key']
+        w.verify_types_table.item(0,1).setCheckState(Qt.Unchecked)
+        self.assertEqual(w.display_settings_values()['verify_types/'+key+'/enabled'], 0)
         self.assertEqual(w.session.working_info_points, points)
         self.assertEqual(w.session.commands, commands)
         w.update_point_buttons()
-        self.assertEqual(w.verify_types_table.item(next(i for i in range(w.verify_types_table.rowCount()) if w.verify_types_table.item(i,0).text()=='verified_capture_pair'),1).checkState(),Qt.Unchecked)
+        self.assertEqual(w.verify_types_table.item(0,1).checkState(),Qt.Unchecked)
 
     def test_disabled_review_questions_are_absent_and_preserve_bout_values(self):
         w = self.w
         REVIEW_VERIFICATION_ITEMS=[(row['key'],row['question']) for row in w.verification_types]
-        for enabled in (set(), {'left_censored', 'verified_exposed_bees'}):
+        values={row['key']:'1' if row.get('kind')=='dropdown' else 'preserved' for row in w.verification_types}
+        for enabled in (set(),{key for key,_ in REVIEW_VERIFICATION_ITEMS[:2]}):
             with self.subTest(enabled=enabled):
-                w.session.add_command(EditCommand('set_info_points', {'values': {key: True for key, _ in REVIEW_VERIFICATION_ITEMS}}))
+                w.session.add_command(EditCommand('set_info_points', {'values': values}))
                 for row in w.verification_types:
                     row['enabled']=row['key'] in enabled
                 count = len(w.session.commands)
@@ -401,11 +403,12 @@ class ClassSelectionReviewTests(unittest.TestCase):
 
                 class Inspect(QDialog):
                     def exec(dialog):
-                        checks = dialog.findChildren(QCheckBox)
-                        self.assertEqual([check.text() for check in checks], expected)
-                        for check in checks:
-                            self.assertTrue(check.isChecked())
-                            check.setChecked(False)
+                        labels=[label.accessibleName() for label in dialog.findChildren(QLabel) if label.accessibleName()]
+                        self.assertEqual(labels,expected)
+                        for key in enabled:
+                            combo=dialog.findChild(QWidget,'review_field_'+key)
+                            self.assertEqual(combo.currentData(),'1')
+                            combo.setCurrentIndex(combo.findData('0'))
                         return QDialog.DialogCode.Accepted
 
                 with patch('ui.operations.metadata.QDialog', Inspect), \
@@ -413,7 +416,7 @@ class ClassSelectionReviewTests(unittest.TestCase):
                      patch.object(w, 'prompt_update_boutlist_fields'):
                     self.assertTrue(w.show_review_verification_dialog())
                 for key, _ in REVIEW_VERIFICATION_ITEMS:
-                    self.assertEqual(w.session.working_info_points[key], key not in enabled)
+                    self.assertEqual(w.session.working_info_points[key],'0' if key in enabled else values[key])
                 self.assertEqual(len(w.session.commands), count + bool(enabled))
 
     def test_verify_preference_is_scoped_and_persisted(self):
@@ -424,8 +427,9 @@ class ClassSelectionReviewTests(unittest.TestCase):
             settings.setValue('review/ask_verified_capture_pair','1')
             settings.sync()
             with settings_fixtures.SettingsRoundtripTests.window(self,path) as w:
+                key=w.verification_types[0]['key']
                 w.verify_before_save_check.setChecked(False)
-                w.verify_types_table.item(next(i for i in range(w.verify_types_table.rowCount()) if w.verify_types_table.item(i,0).text()=='verified_capture_pair'),1).setCheckState(Qt.Unchecked)
+                w.verify_types_table.item(0,1).setCheckState(Qt.Unchecked)
                 w.settings_scope_combo.setCurrentText('Playback')
                 w.save_display_settings()
                 self.assertEqual(str(w.settings.value('review/verify_before_save')),'1')
@@ -434,8 +438,8 @@ class ClassSelectionReviewTests(unittest.TestCase):
                 w.save_display_settings()
             with settings_fixtures.SettingsRoundtripTests.window(self,path) as w:
                 self.assertFalse(w.verify_before_save_check.isChecked())
-                self.assertEqual(w.verify_types_table.item(next(i for i in range(w.verify_types_table.rowCount()) if w.verify_types_table.item(i,0).text()=='verified_capture_pair'),1).checkState(),Qt.Unchecked)
-                self.assertTrue(next(row for row in w.verification_types if row['key']=='left_censored')['enabled'])
+                self.assertEqual(w.verify_types_table.item(next(i for i in range(w.verify_types_table.rowCount()) if w.verify_types_table.item(i,0).text()==key),1).checkState(),Qt.Unchecked)
+                self.assertTrue(w.verification_types[1]['enabled'])
 
 
 if __name__ == '__main__':

@@ -16,6 +16,89 @@ from app.config import DEFAULT_COMMAND_PANEL_HEIGHT
 
 
 class SettingsRoundtripTests(unittest.TestCase):
+    def test_verification_input_types_options_validation_and_resizable_question(self):
+        from core.type_catalog import validate_catalog
+        from PySide6.QtWidgets import QHeaderView
+        with tempfile.TemporaryDirectory() as folder,self.window(Path(folder)/'settings.ini') as w:
+            table=w.verify_types_table
+            self.assertEqual(table.horizontalHeader().sectionResizeMode(2),QHeaderView.ResizeMode.Interactive)
+            table.horizontalHeader().resizeSection(2,340)
+            self.assertEqual(table.columnWidth(2),340)
+            kind=table.cellWidget(0,5);options=table.item(0,6)
+            self.assertEqual(kind.currentText(),'dropdown')
+            self.assertEqual(table.item(0,5).text(),'')
+            options.setText('1|0');kind.setCurrentText('text')
+            self.assertEqual(options.text(),'')
+            self.assertFalse(options.flags() & Qt.ItemFlag.ItemIsEditable)
+            self.assertEqual(table.definitions()[0]['kind'],'text')
+            kind.setCurrentText('checkbox')
+            self.assertFalse(options.flags() & Qt.ItemFlag.ItemIsEnabled)
+            kind.setCurrentText('dropdown');self.assertTrue(options.flags() & Qt.ItemFlag.ItemIsEditable)
+            options.setText('1||0')
+            before=w.settings.value('verify_types/response_qc_pass/options')
+            w.settings_scope_combo.setCurrentText('Boutlist fields')
+            with patch('ui.data.display.QMessageBox.warning') as warning:
+                w.save_display_settings()
+                warning.assert_called_once()
+            self.assertEqual(w.settings.value('verify_types/response_qc_pass/options'),before)
+            options.setText('1|1')
+            with self.assertRaises(ValueError):validate_catalog(table.definitions(),'verify_types')
+            options.setText(' 1 | 0 ')
+            self.assertEqual(validate_catalog(table.definitions(),'verify_types')[0]['options'],'1|0')
+            row=table.definitions()[0];row.update(kind='text',options='ignored|values')
+            self.assertEqual(validate_catalog([row],'verify_types')[0]['options'],'')
+
+    def test_review_dialog_defaults_blank_validation_and_current_reviewer(self):
+        from datetime import date
+        from PySide6.QtWidgets import QDialog,QDialogButtonBox,QLineEdit,QComboBox as NativeCombo
+        from app.i18n import tr
+        with tempfile.TemporaryDirectory() as folder,self.window(Path(folder)/'settings.ini') as w:
+            w.settings.setValue('review/last_reviewer','WTY')
+            w.selected_boutlist_row_index=0
+            w.selected_boutlist_row_snapshot=dict(trial_id='trial',phase='stimulus',analysis_start_frame=10,analysis_end_frame=300)
+            def complete(dialog):
+                self.assertGreaterEqual(dialog.width(),850)
+                response=dialog.findChild(NativeCombo,'review_field_response_qc_pass')
+                spatial=dialog.findChild(NativeCombo,'review_field_spatial_qc_pass')
+                self.assertEqual(response.currentData(),'');self.assertEqual(spatial.currentData(),'')
+                reviewer=dialog.findChild(QLineEdit,'review_field_reviewer')
+                when=dialog.findChild(QLineEdit,'review_field_review_date')
+                self.assertEqual(reviewer.text(),'WTY');self.assertEqual(when.text(),date.today().isoformat())
+                response.setCurrentIndex(response.findData('1'));spatial.setCurrentIndex(spatial.findData('0'))
+                buttons=dialog.findChild(QDialogButtonBox)
+                confirm=next(b for b in buttons.buttons() if b.text()==tr('Confirm review'))
+                self.assertTrue(confirm.isDefault())
+                with patch('ui.operations.metadata.QMessageBox.warning') as warning:
+                    reviewer.clear();confirm.click();self.assertEqual(warning.call_count,1)
+                    reviewer.setText('WTY');when.setText('2026-02-30');confirm.click();self.assertEqual(warning.call_count,2)
+                    when.setText('20261104');confirm.click();self.assertEqual(warning.call_count,3)
+                    when.setText('2026-11-04');confirm.click()
+                return dialog.result()
+            with patch.object(QDialog,'exec',new=complete),patch.object(w,'commit_info_points',return_value=True) as commit:
+                self.assertTrue(w.show_review_verification_dialog())
+            self.assertEqual(commit.call_args.args[0],dict(response_qc_pass='1',spatial_qc_pass='0',reviewer='WTY',review_date='2026-11-04'))
+            self.assertEqual(w.settings.value('review/last_reviewer'),'WTY')
+
+    def test_typed_review_values_survive_sqlite_and_platform_templates_agree(self):
+        from core.type_catalog import load_catalog
+        from core.reviewer_core import V5AnnotationSession,EditCommand
+        from test_annotation_store import rows
+        templates=[QSettings(str(Path(__file__).parents[1]/('settings.'+platform+'.ini')),QSettings.IniFormat) for platform in ('windows','macos','linux')]
+        catalogs=[load_catalog(settings,'verify_types',settings) for settings in templates]
+        self.assertEqual(catalogs[0],catalogs[1]);self.assertEqual(catalogs[1],catalogs[2])
+        with tempfile.TemporaryDirectory() as folder:
+            session=V5AnnotationSession();session.base_df=rows();session.original_columns=list(session.base_df);session.rebuild()
+            session.store_metadata={'verify_types':catalogs[0]}
+            values=dict(response_qc_pass='',spatial_qc_pass='0',reviewer='WTY',review_date='2026-11-04')
+            session.add_command(EditCommand('set_info_points',{'values':values}))
+            path=Path(folder)/'review.sqlite';session.save_edited_as(path)
+            csv_path=Path(folder)/'legacy.csv';session.working_df.to_csv(csv_path,index=False)
+            csv_path.with_suffix('.metadata.json').write_text(json.dumps(dict(info_points=values,verify_types=catalogs[0])),encoding='utf-8')
+            for path in (path,csv_path):
+                with self.subTest(format=path.suffix):
+                    restored=V5AnnotationSession();restored.load_csv(path)
+                    for key,value in values.items():self.assertEqual(restored.working_info_points.get(key,''),value)
+
     def test_auto_details_keep_canonical_settings_and_show_actual_runtime(self):
         from PySide6.QtTest import QSignalSpy
         from PySide6.QtWidgets import QGroupBox, QStyleOptionViewItem

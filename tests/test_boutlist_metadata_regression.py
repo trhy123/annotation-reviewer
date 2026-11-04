@@ -30,7 +30,7 @@ def spatial_scale(factor=0.05):
 
 
 class BoutlistMetadataTests(unittest.TestCase):
-    def test_custom_review_ask_and_sync_are_independent_and_json_cannot_bypass_sync(self):
+    def test_custom_review_sync_requires_saved_confirmation_and_json_cannot_bypass_it(self):
         path=self.root/'bouts.csv'
         path.write_text('trial_id,custom_review,points\n001,0,"{""custom_review"":false}"\n',encoding='utf-8-sig')
         with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as w:
@@ -45,7 +45,10 @@ class BoutlistMetadataTests(unittest.TestCase):
                 row['sync']=True;w._boutlist_field_mapping['custom_review']='custom_review'
                 w.selected_boutlist_row_snapshot=w.read_mapped_boutlist(path).iloc[0].to_dict()
                 w.prompt_update_boutlist_fields({'custom_review':True},reason='test')
-                question.assert_called_once();write.assert_called_once()
+                question.assert_not_called();write.assert_not_called()
+                saved=(w.session,getattr(w.session,'_document_generation',0),path.resolve(),0,{'custom_review':True},w._annotation_revision)
+                w.prompt_update_boutlist_fields(saved[4],reason='test',saved_review=saved)
+                question.assert_not_called();write.assert_called_once()
 
     def test_failed_background_load_retains_current_session_and_restores_edit_controls(self):
         path=self.root/'broken.sqlite';path.write_bytes(b'not a database')
@@ -113,16 +116,17 @@ class BoutlistMetadataTests(unittest.TestCase):
             window.default_boutlist_edit.setText(str(path))
             window.selected_boutlist_path=path.resolve();window.selected_boutlist_row_index=0
             window.selected_boutlist_row_snapshot=window.read_mapped_boutlist(path).iloc[0].to_dict()
-            key='verified_capture_pair'
+            key=window.verification_types[0]['key']
+            saved=(window.session,getattr(window.session,'_document_generation',0),path.resolve(),0,{key:'1'},window._annotation_revision)
             with patch('ui.operations.file.QMessageBox.question') as question, \
                  patch('ui.operations.file.update_boutlist_cells_preserve_text') as write:
                 next(row for row in window.verification_types if row['key']==key)['enabled']=False
-                window.prompt_update_boutlist_fields({key:True},reason='test')
+                window.prompt_update_boutlist_fields(saved[4],reason='test',saved_review=saved)
                 next(row for row in window.verification_types if row['key']==key)['enabled']=True
                 window._boutlist_field_mapping[key]=''
-                window.prompt_update_boutlist_fields({key:True},reason='test')
+                window.prompt_update_boutlist_fields(saved[4],reason='test',saved_review=saved)
                 window._boutlist_field_mapping[key]=key
-                window.prompt_update_boutlist_fields({key:True},reason='test')
+                window.prompt_update_boutlist_fields(saved[4],reason='test',saved_review=saved)
                 question.assert_not_called();write.assert_not_called()
 
     def test_close_discards_slow_video_open_and_releases_its_late_capture(self):

@@ -3,7 +3,7 @@ import re
 import math
 
 EVENT_FIELDS=('enabled','name','color','band')
-VERIFY_FIELDS=('enabled','question','column','sync')
+VERIFY_FIELDS=('enabled','question','column','sync','kind','options')
 
 
 def review_bool(value):
@@ -56,6 +56,17 @@ def validate_catalog(rows,group):
             if not 0<=row['band']<=3:
                 raise ValueError('Event band must be 0 (hidden), 1, 2 or 3.')
         else:
+            row['kind']=row.get('kind') or 'checkbox'
+            row['options']=str(row.get('options') or '').strip()
+            if row['kind'] not in ('checkbox','text','dropdown'):
+                raise ValueError('Choose a supported input type.')
+            if row['kind']=='dropdown':
+                choices=[v.strip() for v in row['options'].split('|')]
+                if not all(choices) or len(set(choices))!=len(choices):
+                    raise ValueError('Dropdown choices must be distinct nonempty values separated by |.')
+                row['options']='|'.join(choices)
+            else:
+                row['options']=''
             row['column']=str(row['column']).strip()
             row['question']=str(row['question']).strip()
             if row['enabled'] and not row['question']:
@@ -66,6 +77,9 @@ def validate_catalog(rows,group):
             from app.constants import REVIEWER_METADATA_KEYS
             if key in BOUTLIST_FIELDS or key in REVIEWER_METADATA_KEYS:
                 raise ValueError('A verification field cannot replace a built-in point or metadata field.')
+        if group=='verify_types' and row['kind']=='checkbox' and not row['options']:
+            row.pop('kind')
+            row.pop('options')
         result.append(row)
     return result
 
@@ -75,7 +89,7 @@ def catalog_settings(rows,group):
     values={group+'/_configured':1}
     for index,row in enumerate(rows):
         values[group+'/'+row['key']+'/order']=index
-        values.update({group+'/'+row['key']+'/'+field: int(row[field]) if isinstance(row[field],bool) else row[field] for field in fields})
+        values.update({group+'/'+row['key']+'/'+field: int(row[field]) if isinstance(row.get(field),bool) else row.get(field,'checkbox' if field=='kind' else '') for field in fields})
     return values
 
 
@@ -84,3 +98,10 @@ def event_label(event,video_info):
     definitions=video_info.get('event_types',{})
     row=definitions.get(key)
     return (row['name'] if row.get('enabled',True) else '') if row is not None else key.replace('_',' ')
+
+def review_value(value, kind):
+    if kind == 'checkbox':
+        return review_bool(value)
+    if value is None or str(value).strip().lower() in ('nan','<na>'):
+        return ''
+    return str(value).strip()

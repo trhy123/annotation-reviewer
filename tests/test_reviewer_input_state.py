@@ -1845,7 +1845,7 @@ class ReviewerInputStateTests(unittest.TestCase):
 
         self.assertEqual(fields["captor_id_at_capture"], 9)
         self.assertIsNone(fields["victim_id_at_capture"])
-        self.assertFalse(fields["verified_capture_pair"])
+        self.assertEqual(fields["response_qc_pass"],'')
         self.assertEqual(fields["nest_x_px"], 123)
         self.assertEqual(fields["nest_y_px"], 457)
         self.assertEqual(fields["camera_motion"], 0)

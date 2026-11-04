@@ -842,8 +842,9 @@ class AnnotationSession:
                 else:
                     self.info_points[key]=number
             elif key!='review_notes':
-                from core.type_catalog import review_bool
-                self.info_points[key]=review_bool(value)
+                from core.type_catalog import review_value
+                kind=next((r.get("kind","checkbox") for r in meta.get("verify_types",[]) if r.get("key")==key),"checkbox")
+                self.info_points[key]=review_value(value,kind)
         self.working_info_points = dict(self.info_points)
         raw_events = meta.get("info_events", [])
         self.info_events = [

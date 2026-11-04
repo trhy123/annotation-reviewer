@@ -109,9 +109,10 @@ class LanguageTests(unittest.TestCase):
             w.verification_types=[dict(key='custom_check',question='Preview',enabled=True,column='',sync=False)]
             def reject(dialog):
                 checks=dialog.findChildren(QCheckBox)
-                self.assertEqual([check.text() for check in checks],['Preview'])
-                self.assertEqual(checks[0].toolTip(),'Preview')
-                self.assertEqual(checks[0].accessibleDescription(),'Preview')
+                self.assertEqual(len(checks),1)
+                labels=[label for label in dialog.findChildren(QLabel) if label.accessibleName()=='Preview']
+                self.assertEqual(len(labels),1)
+                self.assertEqual(labels[0].toolTip(),'Preview')
                 return QDialog.DialogCode.Rejected
             with patch.object(QDialog,'exec',new=reject):
                 self.assertFalse(w.show_review_verification_dialog())
@@ -129,6 +130,17 @@ class LanguageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
             w.update_scale_status_labels()
             self.assertTrue(w.scale_metric_status_label.text().startswith('定标指标：'))
+
+    def test_verification_type_labels_and_all_header_tips_are_chinese(self):
+        install(self.app,'zh_CN')
+        with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
+            table=w.verify_types_table
+            self.assertEqual(tr(table.horizontalHeaderItem(5).text()),'输入类型')
+            self.assertEqual(table.cellWidget(0,5).displayText('dropdown'),'下拉框')
+            self.assertEqual(tr('Not reviewed'),'未核验')
+            for i in range(table.columnCount()):
+                tip=table.horizontalHeaderItem(i).toolTip()
+                self.assertTrue(any('\u4e00'<=c<='\u9fff' for c in tip),tip)
 
 
 if __name__=='__main__':unittest.main()

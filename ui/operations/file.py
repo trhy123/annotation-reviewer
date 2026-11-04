@@ -854,17 +854,23 @@ class OperationsFileMixin:
         reason: str,
         notify_no_changes: bool = False,
         include_empty: bool = False,
+        saved_review=None,
     ) -> None:
+        saved_review = saved_review or ()
+        if saved_review and (self.session,getattr(self.session,'_document_generation',0),
+                getattr(self,'selected_boutlist_path',None),getattr(self,'selected_boutlist_row_index',None)) != saved_review[:4]:
+            return
         review_checks={row['key']:row for row in self.verification_types}
         disabled_review={key for key,row in review_checks.items()
                          if not row['enabled'] or not row['sync'] or not self._boutlist_field_mapping.get(key)}
+        disabled_review.update(set(review_checks)-set(saved_review[4] if saved_review else ()))
         disabled_review.update(self.verification_keys()-review_checks.keys())
         fields = {key: value for key, value in fields.items()
                   if self._boutlist_field_mapping.get(key, key) and key not in disabled_review}
         if not fields:
             return
         book = get_video_timeline(self.session.video_path)
-        if book is not None and not book.active:
+        if not saved_review and book is not None and not book.active:
             pending = copy.deepcopy(fields)
             capture_picture_refs(pending, book)
             origin = (self.session, getattr(self.session, '_document_generation', 0))
@@ -918,7 +924,13 @@ class OperationsFileMixin:
             if key not in table.columns:
                 table[key] = ""
             new_value: Any = "" if value is None else boutlist_path_value(key, value, path)
-            if not boutlist_values_equal(key, table.at[row_idx, key], new_value, path, boolean_fields=review_checks):
+            if key in review_checks:
+                from core.type_catalog import review_value
+                kind=review_checks[key].get('kind','checkbox')
+                equal=(str(table.at[row_idx,key]).strip() != '' or kind != 'checkbox') and review_value(table.at[row_idx,key],kind)==review_value(new_value,kind)
+            else:
+                equal=boutlist_values_equal(key,table.at[row_idx,key],new_value,path)
+            if not equal:
                 updates[key] = new_value
         if not updates:
             message = "No boutlist fields changed."
@@ -931,13 +943,14 @@ class OperationsFileMixin:
             f"{boutlist_display_value(key, value)}"
             for key, value in updates.items()
         )
-        answer = QMessageBox.question(
-            self,
-            tr("Update boutlist?"),
-            tr('{v0}\n\nUpdate these boutlist fields?\n{v1}', v0=(reason), v1=(lines)),
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
+        if not saved_review:
+            answer = QMessageBox.question(
+                self,
+                tr("Update boutlist?"),
+                tr('{v0}\n\nUpdate these boutlist fields?\n{v1}', v0=(reason), v1=(lines)),
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         try:
             editor = getattr(self, '_boutlist_editors', {}).get(Path(path).resolve())
             if editor is not None:
@@ -954,6 +967,8 @@ class OperationsFileMixin:
             row_idx = self.locate_or_choose_current_boutlist_row(table)
             if row_idx is None:
                 raise ValueError('The current bout row cannot be identified in the updated file.')
+            if saved_review and (row_idx!=saved_review[3] or Path(path).resolve()!=Path(saved_review[2]).resolve()):
+                raise ValueError('The reviewed boutlist row has changed. Review it again before registration.')
             update_boutlist_cells_preserve_text(path, int(row_idx), updates, field_mapping=self._boutlist_field_mapping)
             self.refresh_boutlist_editor(path)
         except Exception as exc:
@@ -997,7 +1012,7 @@ class OperationsFileMixin:
                 )
             ),
         }
-        fields.update({row['key']:False for row in self.verification_types})
+        fields.update({row['key']:False if row.get('kind','checkbox')=='checkbox' else '' for row in self.verification_types})
         fields.update(dict(getattr(self.session, "working_info_points", {}) or {}))
         fields['scale_calibration'] = self.compact_scale_calibration()
         fields['info_points'] = self.compact_session_metadata()
@@ -1201,7 +1216,7 @@ class OperationsFileMixin:
             csv_meta = self.infer_unique_metadata_from_loaded_csv()
             bout_meta = self.essential_metadata_from_mapping(
                 metadata_override if metadata_override is not None else self.find_bout_metadata_for_csv(path, self.session.boutlist_path),
-                verification_fields=[row['key'] for row in self.verification_types if row['enabled'] and row['sync'] and self._boutlist_field_mapping.get(row['key'])],
+                verification_fields={row['key']:row.get('kind','checkbox') for row in self.verification_types if row['enabled'] and row['sync'] and self._boutlist_field_mapping.get(row['key'])},
             )
             resolved_meta = self.resolve_metadata_conflicts(csv_meta, bout_meta)
             if any(self.session.metadata.get(key) != value for key, value in resolved_meta.items()):
@@ -2059,6 +2074,8 @@ class OperationsFileMixin:
             session_snapshot.metadata.update(raw_choice)
             session_snapshot.store_metadata.update(event_types=list(self.event_type_map().values()),verify_types=self.verification_types)
             save_revision = int(self._annotation_revision)
+            review_submission=getattr(self,"_review_submission",None)
+            saved_point_fields=copy.deepcopy(self.current_point_boutlist_fields())
         except Exception as exc:
             self.end_loading()
             if self.session.dirty:
@@ -2141,13 +2158,12 @@ class OperationsFileMixin:
                         ),
                     )
                 )
-            prompts.append(
-                lambda: self.prompt_update_boutlist_fields(
-                    self.current_point_boutlist_fields(),
-                    reason="The Points values differ from the boutlist. Update them?",
-                    include_empty=True,
-                )
-            )
+            if review_submission and review_submission[2] is not None and review_submission[3] is not None:
+                prompts.insert(0,lambda: self.prompt_update_boutlist_fields(
+                    review_submission[4], reason="Saved verification",include_empty=True,saved_review=review_submission)
+                    if self._annotation_revision==save_revision==review_submission[5] else None)
+            prompts.append(lambda:self.prompt_update_boutlist_fields(saved_point_fields,
+                reason="The saved Points values differ from the boutlist. Update them?",include_empty=True))
 
             def run_prompt(index: int = 0) -> None:
                 if not isValid(self):
