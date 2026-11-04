@@ -14,7 +14,9 @@ from urllib.parse import quote
 SOURCE_REPOSITORY = 'trhy123/annotation-reviewer'
 PUBLIC_REPOSITORY = 'trhy123/annotation-reviewer-release'
 DESCRIPTION_PREFIX = '动物行为标注审阅与编辑工具 Annotation Reviewer 在开放源代码之前的试用通道'
-PUBLIC_FILES = ('README.md', 'release-manifest.json')
+PUBLIC_FILES = ('README.md', 'README_zh.md', 'release-manifest.json')
+MANUAL_ZH = 'docs/zh/00_操作手册.md'
+MANUAL_EN = 'docs/en/00_Annotation_Reviewer_User_Manual.md'
 ARCHIVE_NAME = re.compile(r'AnnotationReviewer-[A-Za-z0-9_.+-]+\.(?:zip|7z)(?:\.part-[0-9]+)?\Z')
 
 
@@ -62,7 +64,7 @@ def tracked_files(folder, ref, *paths):
 
 
 def public_path(name):
-    # Accept the previously published architecture document so the next sync can remove it.
+    # Accept previously published files here so write_documents can remove them.
     return (name in PUBLIC_FILES or name in ('ARCHITECTURE.md','translations/ui_text.csv','translations/zh_CN.json') or name.startswith('docs/') or
             (name.startswith('packaging/') and PurePosixPath(name).suffix.lower() in ('.ico', '.png')))
 
@@ -80,22 +82,41 @@ def description(source_description):
 
 def documents(source, commit, ref, tag, source_description):
     files = {}
-    for name, blob in tracked_files(source, commit, 'docs', 'README.md', 'packaging','translations/ui_text.csv','translations/zh_CN.json'):
+    for name, blob in tracked_files(source, commit, 'docs', 'README.md', 'README_zh.md', 'packaging','translations/zh_CN.json'):
+        if PurePosixPath(name).name.casefold() == 'architecture.md':
+            continue
+        if name.startswith('docs/') and not (name.startswith(('docs/en/', 'docs/zh/')) or name in ('docs/README.md', 'docs/build_manual.py')):
+            continue
         if name.startswith('packaging/') and PurePosixPath(name).suffix.lower() not in ('.ico', '.png'):
             continue
         content = git(source, 'cat-file', 'blob', blob).stdout
+        if name.endswith('.md'):
+            # Maintainer-only documents are excluded, including their index links.
+            content = re.sub(r'^.*ARCHITECTURE\.md.*(?:\n|$)', '', content.decode('utf-8-sig'), flags=re.MULTILINE).encode('utf-8')
         if len(content) >= 100 * 1024 * 1024:
             raise ValueError(f'Document is too large for Git; attach it to a Release: {name}')
         files[name] = content
     source_readme = files.pop('README.md', None)
-    manual_path=next((name for name in ('docs/zh/00_操作手册.md','docs/00_操作手册.md') if name in files),None)
-    if source_readme is None or manual_path is None:
-        raise ValueError('The selected source revision needs a README and manual.')
-    readme = f'''{description(source_description)}。
+    chinese_readme = files.pop('README_zh.md', None)
+    if source_readme is None or chinese_readme is None or MANUAL_ZH not in files or MANUAL_EN not in files:
+        raise ValueError('The selected source revision needs both READMEs and manuals in docs/en and docs/zh.')
+    readme = f'''Annotation Reviewer trial downloads and documentation.
+
+- [Download the application](https://github.com/{PUBLIC_REPOSITORY}/releases)
+- [English user manual]({MANUAL_EN})
+- [中文操作手册]({MANUAL_ZH})
+
+Choose a release and platform in Releases. Offline manual PDFs are attached to releases when available.
+Verify platform archives with SHA256SUMS.txt from the same release. Download every part of a split archive and follow its reassembly instructions.
+Version tags retain the matching documentation. GitHub's automatically generated Source code archives contain only this repository's documentation.
+
+This repository distributes trial builds and documentation; the application source repository is not yet public.
+'''
+    readme_zh = f'''{description(source_description)}。
 
 - [下载程序](https://github.com/{PUBLIC_REPOSITORY}/releases)
-- [查看用户操作手册]({manual_path})
-
+- [查看用户操作手册 (中文)]({MANUAL_ZH})
+- [View user manual (English)]({MANUAL_EN})
 请在 Releases 中选择版本和平台下载。离线用户文档 PDF 也在 Release 的附件中。
 使用同一版本的 `SHA256SUMS.txt` 校验平台压缩包；分卷包请同时下载该版本的重组说明。
 各版本标签保留对应版本的文档；仓库自动生成的 Source code 压缩包只包含本仓库的文档。
@@ -103,6 +124,7 @@ def documents(source, commit, ref, tag, source_description):
 此仓库用于提供试用程序和文档，源代码仓库尚未开放。
 '''
     files['README.md'] = readme.encode('utf-8') + b'\n---\n\n' + source_readme
+    files['README_zh.md'] = readme_zh.encode('utf-8') + b'\n---\n\n' + chinese_readme
     files['release-manifest.json'] = (json.dumps({
         'source_commit': commit, 'source_ref': ref, 'release_tag': tag or None,
     }, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
@@ -268,13 +290,12 @@ def sync(source, public, tag='', docs_ref='main'):
         if tag:
             if not public_release:
                 notes = temp / 'release-notes.md'
-                manual_path=next(name for name in files if name.endswith('/00_操作手册.md'))
                 notes.write_text(f'''Annotation Reviewer {tag} trial release.
 
 Choose the platform archive for your operating system and verify it with SHA256SUMS.txt.
 For split archives (if present), download all parts and follow REASSEMBLE_SPLIT_ARCHIVES.txt.
 
-The version-specific [user manual](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/{manual_path}) is stored in the matching documentation tag.
+The version-specific user manual [English version](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/{MANUAL_EN}) and [Chinese version](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/{MANUAL_ZH}) is stored in the matching documentation tag.
 ''', encoding='utf-8')
                 args = ['release', 'create', tag, '--repo', PUBLIC_REPOSITORY, '--verify-tag', '--draft',
                         '--title', source_release['name'] or f'Annotation Reviewer {tag}',

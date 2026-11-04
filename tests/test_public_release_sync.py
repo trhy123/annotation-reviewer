@@ -28,10 +28,13 @@ class PublicReleaseSyncTests(unittest.TestCase):
             syncer.git(folder, 'config', 'user.email', 'test@example.invalid')
         (self.source / 'docs/zh').mkdir(parents=True)
         (self.source / 'docs/zh/00_操作手册.md').write_text('Version 0.58 manual', encoding='utf-8')
+        (self.source / 'docs/en').mkdir()
+        (self.source / syncer.MANUAL_EN).write_text('English manual', encoding='utf-8')
         (self.source / 'docs/build_manual.py').write_text('print("documentation builder")\n', encoding='utf-8')
         (self.source / 'ARCHITECTURE.md').write_text('Architecture', encoding='utf-8')
         (self.source / 'private_application.py').write_text('PRIVATE_APPLICATION_SENTINEL', encoding='utf-8')
         (self.source / 'README.md').write_text('Private developer README', encoding='utf-8')
+        (self.source / 'README_zh.md').write_text('中文项目说明', encoding='utf-8')
         syncer.git(self.source, 'add', '.')
         syncer.git(self.source, 'commit', '-m', 'Private release source')
         syncer.git(self.source, 'tag', '0.58')
@@ -89,6 +92,9 @@ class PublicReleaseSyncTests(unittest.TestCase):
             self.assertTrue(public)
             self.assertIn('--draft', args)
             self.assertIn('--verify-tag', args)
+            notes=Path(args[args.index('--notes-file')+1]).read_text(encoding='utf-8')
+            self.assertIn(syncer.MANUAL_EN,notes)
+            self.assertIn(syncer.MANUAL_ZH,notes)
             self.public_release = {'tag_name': args[2], 'draft': True, 'assets': []}
         elif args[:2] == ('release', 'upload'):
             self.writes.append('upload')
@@ -145,9 +151,28 @@ class PublicReleaseSyncTests(unittest.TestCase):
         self.assertNotEqual(syncer.git(self.public, 'cat-file', '-e', self.source_commit, check=False).returncode, 0)
         syncer.git(self.source,'mv','docs/zh/00_操作手册.md','docs/00_操作手册.md')
         syncer.git(self.source,'commit','-m','Legacy manual layout fixture')
-        legacy=syncer.documents(self.source,self.head(self.source),'main','',None)
-        self.assertIn('docs/00_操作手册.md',legacy)
-        self.assertIn('](docs/00_操作手册.md)'.encode(),legacy['README.md'])
+        with self.assertRaisesRegex(ValueError,'docs/en and docs/zh'):
+            syncer.documents(self.source,self.head(self.source),'main','',None)
+
+    def test_bilingual_manuals_export_without_architecture_or_broken_index_links(self):
+        english = 'docs/en/00_Annotation_Reviewer_User_Manual.md'
+        (self.source / english).write_text('English manual', encoding='utf-8')
+        for language in ('zh', 'en'):
+            (self.source / f'docs/{language}/ARCHITECTURE.md').write_text('Architecture', encoding='utf-8')
+        (self.source / 'README.md').write_text('English\n\n[Architecture](docs/en/ARCHITECTURE.md)\n',encoding='utf-8')
+        (self.source / 'README_zh.md').write_text('中文\n\n[架构](docs/zh/ARCHITECTURE.md)\n',encoding='utf-8')
+        (self.source / 'docs/README.md').write_text('[Architecture](en/ARCHITECTURE.md)\n[Manual](en/00_Annotation_Reviewer_User_Manual.md)\n',encoding='utf-8')
+        syncer.git(self.source, 'add', '.')
+        syncer.git(self.source, 'commit', '-m', 'Add bilingual documentation')
+        files = syncer.documents(self.source, self.head(self.source), 'main', '', None)
+        self.assertIn(f']({english})'.encode(), files['README.md'])
+        self.assertIn(b'](docs/zh/00_', files['README.md'])
+        self.assertIn('README_zh.md',files)
+        self.assertNotIn('docs/zh/ARCHITECTURE.md', files)
+        self.assertNotIn('docs/en/ARCHITECTURE.md', files)
+        self.assertNotIn(b'ARCHITECTURE.md', b''.join(files.values()))
+        self.assertIn(b'[Manual]',files['docs/README.md'])
+        self.assertNotIn(b'None', files['README.md'])
 
     def test_packaging_images_sync_and_legacy_architecture_is_removed(self):
         (self.source / 'packaging/icons').mkdir(parents=True)
@@ -194,7 +219,7 @@ class PublicReleaseSyncTests(unittest.TestCase):
         self.sync(tag='')
         public_readme = (self.public / 'README.md').read_bytes()
         self.assertTrue(public_readme.endswith(b'\n---\n\n' + updated_readme))
-        self.assertIn(syncer.DESCRIPTION_PREFIX.encode('utf-8'), public_readme.split(b'\n---\n\n', 1)[0])
+        self.assertIn(syncer.DESCRIPTION_PREFIX.encode('utf-8'), (self.public/'README_zh.md').read_bytes().split(b'\n---\n\n',1)[0])
         first_sync = self.head(self.public)
         self.sync(tag='')
         self.assertEqual(self.head(self.public), first_sync)

@@ -29,6 +29,15 @@ class ManualMergeTests(unittest.TestCase):
                 heading=source.read_text(encoding='utf-8-sig').splitlines()[0]
                 self.assertIn(heading,text)
 
+    def test_english_manual_merges_with_translated_names_and_anchors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output=Path(folder)/'manual.md'
+            count,_=builder.merge_manual(ROOT/'docs/en',output)
+            self.assertEqual(count,16)
+            text=output.read_text(encoding='utf-8')
+            self.assertIn('# 0 Introduction',text)
+            self.assertNotIn('](01_Basic_Operations.md',text)
+
     def test_fragments_unicode_assets_and_code_fences(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);docs=root/'docs';docs.mkdir()

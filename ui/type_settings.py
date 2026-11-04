@@ -32,7 +32,7 @@ class TypeSettingsTable(QTableWidget):
 
     def update_item_tip(self,item):
         if item.toolTip()!=item.text():
-            item.setToolTip(tr(item.text()))
+            item.setToolTip(item.text())
         if self.group=='verify_types' and item.column()==self.fields.index('column'):
             self.update_sync(item.row())
 
@@ -74,7 +74,7 @@ class TypeSettingsTable(QTableWidget):
             if field=='color':
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 item.setForeground(QColor(str(value)))
-            item.setToolTip(tr(item.text()))
+            item.setToolTip(item.text())
             self.setItem(index,column,item)
         if self.group=='verify_types':
             self.update_sync(index)

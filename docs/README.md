@@ -1,14 +1,24 @@
-# Manuals / 操作手册
+# Documentation / 说明文档
 
 - [中文操作手册](zh/00_操作手册.md)
-- [English manual](en/README.md) — translation pending
+- [English user manual](en/00_Annotation_Reviewer_User_Manual.md)
+- [中文架构与开发文档](zh/ARCHITECTURE.md)
+- [Architecture and development guide](en/ARCHITECTURE.md)
 
-中文原稿位于 `zh/`，英文版预留在 `en/`；本次仅调整目录，不翻译手册正文。界面翻译与手册独立，见 [界面语言与类别设置](zh/14_设置与性能说明.md#1451-类别与界面语言)。
+中文文档位于 `zh/`，英文文档位于 `en/`。编号分册为用户操作手册；`ARCHITECTURE.md` 面向维护者。
 
-合并中文分册：
+从项目根目录合并中文分册：
 
 ```text
-python docs/build_manual.py --output "AnnotationReviewer操作手册.md"
+python docs/build_manual.py --docs docs/zh --output "AnnotationReviewer操作手册.md"
 ```
 
-`--docs` 可指定其他语言的分册目录。
+Merge the English chapters from the project root:
+
+```text
+python docs/build_manual.py --docs docs/en --output "AnnotationReviewer_User_Manual.md"
+```
+
+`--docs` 必须指定源文件夹，找不到目录或编号分册时会报错并跳过，不写入输出。`--output` 可省略，默认在指定目录生成 `AnnotationReviewer_User_Manual.md`。
+
+`--docs` is required. A missing folder or an empty chapter set reports an error without writing output. If `--output` is omitted, the result is `AnnotationReviewer_User_Manual.md` in the selected folder.

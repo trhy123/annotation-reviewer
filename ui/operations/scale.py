@@ -172,12 +172,12 @@ class OperationsScaleMixin:
         ar = safe_int(diag.get("affine_rank"), 0) or 0
         hr = safe_int(diag.get("homography_rank"), 0) or 0
         one_d = "2/2 ✓" if typ == "projective_1d" else ("1/2" if absolute and ar < 2 else "—")
-        metric = (
-            f"Scale metric: Abs {'✓' if absolute else '✗'} | 1D proj. {one_d} | "
-            f"Affine {ar}/3{' ✓' if ar >= 3 else ''} | "
-            f"Homography {hr}/5{' ✓' if hr >= 5 else ''} | Selected: {typ}"
+        metric = tr(
+            "Scale metric: Abs {v0} | 1D proj. {v1} | Affine {v2}/3{v3} | Homography {v4}/5{v5} | Selected: {v6}",
+            v0='✓' if absolute else '✗', v1=one_d, v2=ar, v3=' ✓' if ar >= 3 else '',
+            v4=hr, v5=' ✓' if hr >= 5 else '', v6=tr(typ),
         )
-        self.scale_metric_status_label.setText(tr(metric))
+        self.scale_metric_status_label.setText(metric)
         n_lines = safe_int(diag.get("line_count"), 0) or 0
         n_lengths = safe_int(diag.get("length_count"), 0) or 0
         n_angles = safe_int(diag.get("angle_count"), 0) or 0

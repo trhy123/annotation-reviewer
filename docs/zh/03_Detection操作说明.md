@@ -2,8 +2,6 @@
 
 [返回总目录](00_操作手册.md)
 
-检测也可从主程序以 `Reviewer detect` 调用；支持单视频、重复 `--video` 和视频列表文件，见 [命令行检测](#314-命令行检测)。
-
 ## 3.1 目的与启动检查
 
 Detection 使用模型产生逐帧候选，再按所选模式保存原始检测或执行稳定身份后处理。开始前核对视频、模型、类别、输出目录和设备。Tracking 模板匹配与此模型推理为不同功能。
@@ -75,7 +73,7 @@ Raw 是 YOLO/tracker 已输出的检测，保存在自定义后处理之前；�
 
 缓存已挂载时，再次点击 **Choose raw** 退出 Raw／后处理缓存预览，返回正式审阅层，不删除缓存；需要更换缓存时退出后再点一次选择。参数修改本身不触发回放，使用 Postprocess settings 的 Center here／Update／Full replay 手动计算。
 
-参数设置于检验功能位于独立窗口 **Postprocess settings**。Before／After 只准备范围，点击 Center here 才应用并计算；打开窗口本身不重新计算。已完成区间与其余 Raw 共存，关闭窗口不卸载绿色范围条带。Raw 和结果均可显式编辑，结果修改默认不写回 Raw；Apply to Raw、Reprocess range 和 Save preview 的详细流程见[后处理测试说明](04_Detection后处理测试操作说明.md)。
+参数设置与检验功能位于独立窗口 **Postprocess settings**。Before／After 只准备范围，点击 Center here 才应用并计算；打开窗口本身不重新计算。已完成区间与其余 Raw 共存，关闭窗口不卸载绿色范围条带。Raw 和结果均可显式编辑，结果修改默认不写回 Raw；Apply to Raw、Reprocess range 和 Save preview 的详细流程见[后处理测试说明](04_Detection后处理测试操作说明.md)。
 
 Follow progress 用于跟随识别帧。识别中的框是临时结果；结果库运行时批量保存临时后处理行；结束时事务写回全片清理后的数据，以 metadata 中的 state 判断是否完整。速率 `0.45x` 表示每秒约处理 0.45 秒视频，暂停时间不计入活跃处理时长。
 

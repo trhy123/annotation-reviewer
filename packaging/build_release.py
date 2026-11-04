@@ -32,7 +32,9 @@ ROOT = PACKAGING_ROOT.parent
 APP_ICON = PACKAGING_ROOT / "AnnotationReviewerIcon.ico"
 GUI_INTERNAL_MODULES = (
     "app.review_launch",
-    "app.detection_launch", "app.i18n", "ui.class_catalog", "ui.localized_views",
+    "app.detection_launch",
+	"app.i18n", "ui.class_catalog",
+	"ui.localized_views",
     "core.review_queue",
     "ui.review_queue",
     "matching.manual_binding_model",
@@ -760,7 +762,6 @@ def main() -> int:
         # Neither variant writes user settings into the signed bundle.
         shutil.copy2(suite / "settings.ini", resources / "settings.macos.ini")
         shutil.copy2(ROOT / "README.md", resources / "README.txt")
-        shutil.copy2(ROOT / "README.md", suite / "README.md")
         (suite / "models").mkdir(exist_ok=True)
         (suite / "cache").mkdir(exist_ok=True)
         script_dest = suite / "cleanup_macos.command"
@@ -787,6 +788,9 @@ def main() -> int:
         shutil.copy2(ROOT / "README.md", suite / "README.txt")
         worker_exe = suite / WORKER_NAME / (f"{WORKER_NAME}.exe" if target == "windows" else WORKER_NAME)
         gui_exe = suite / (f"{APP_NAME}.exe" if target == "windows" else APP_NAME)
+
+    shutil.copy2(ROOT / "README.md", suite / "README.md")
+    shutil.copy2(ROOT / "README_zh.md", suite / "README_zh.md")
 
     metadata = {
         **plan,

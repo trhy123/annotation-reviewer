@@ -10,7 +10,7 @@ from unittest.mock import patch
 os.environ.setdefault('QT_QPA_PLATFORM','offscreen')
 from PySide6.QtCore import Qt,QEvent,QPoint,QCoreApplication,QSettings
 from PySide6.QtGui import QHelpEvent
-from PySide6.QtWidgets import QApplication,QLabel,QPushButton
+from PySide6.QtWidgets import QApplication,QLabel,QPushButton,QCheckBox,QDialog
 from app.i18n import install,tr
 from ui.widgets import QComboBox,QTableWidget
 import test_settings_roundtrip as fixtures
@@ -45,7 +45,7 @@ class LanguageTests(unittest.TestCase):
     def test_chinese_pages_restart_setting_and_timeline_tooltip(self):
         install(self.app,'zh_CN')
         with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
-            self.assertIn('显示',[w.tabs.tabText(i) for i in range(w.tabs.count())])
+            self.assertIn('显示设置',[w.tabs.tabText(i) for i in range(w.tabs.count())])
             self.assertEqual(w.swap_preview_btn.text(),'预览')
             self.assertEqual(w.hud_settings()['frame']['text'].format(frame=2,total=5),'帧 2/5')
             self.assertEqual(w.tracking_controller.panel.class_name.itemText(0),w.class_names[0])
@@ -72,7 +72,7 @@ class LanguageTests(unittest.TestCase):
             lab=w.detection_ui.lab;lab.view='Raw'
             labels=[w.tabs.tabText(i) for i in range(w.tabs.count())]
             with patch.object(lab,'active',return_value=True):lab.sync_preview_ui()
-            self.assertEqual(w.tabs.tabText(4),'显示')
+            self.assertEqual(w.tabs.tabText(4),'显示设置')
             self.assertFalse(w.tabs.isTabEnabled(3))
             self.assertNotIn('(Review)',w.tabs.tabText(0))
             with patch.object(lab,'active',return_value=False):lab.sync_preview_ui()
@@ -97,6 +97,38 @@ class LanguageTests(unittest.TestCase):
             w.settings_scope_combo.setCurrentText('All');w.save_display_settings()
             self.assertEqual(w.settings.value('display/trail_before_style'),'solid')
             self.assertEqual(w.settings.value('classes/1'),'Fixed')
+
+    def test_user_event_names_and_verification_questions_stay_untranslated(self):
+        install(self.app,'zh_CN')
+        with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
+            w.event_types[0]['name']='Preview'
+            w.refresh_event_type_controls()
+            self.assertEqual(w.info_event_type_combo.currentText(),'Preview')
+            self.assertEqual(w.info_event_type_combo.displayText('Preview'),'Preview')
+            self.assertEqual(w.info_event_type_combo.toolTip(),'Preview')
+            w.verification_types=[dict(key='custom_check',question='Preview',enabled=True,column='',sync=False)]
+            def reject(dialog):
+                checks=dialog.findChildren(QCheckBox)
+                self.assertEqual([check.text() for check in checks],['Preview'])
+                self.assertEqual(checks[0].toolTip(),'Preview')
+                self.assertEqual(checks[0].accessibleDescription(),'Preview')
+                return QDialog.DialogCode.Rejected
+            with patch.object(QDialog,'exec',new=reject):
+                self.assertFalse(w.show_review_verification_dialog())
+            item=w.verify_types_table.item(0,2)
+            item.setText('Preview')
+            self.assertEqual(item.toolTip(),'Preview')
+
+    def test_domain_terms_and_dynamic_scale_status(self):
+        install(self.app,'zh_CN')
+        for source,chinese in [('Profiler','性能'),('Camera','视野'),('Display','显示设置'),
+                ('Detection:','标注文件：'),('Demonstrate:','演示视频：'),('Trail','拖尾'),
+                ('Trail before','轨迹（已经过）'),('Trail after','轨迹（将来）'),
+                ('Metric grid','定标网格'),('Manual traj','手工轨迹'),('Compact bindings','合并连续相同匹配')]:
+            self.assertEqual(tr(source),chinese)
+        with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
+            w.update_scale_status_labels()
+            self.assertTrue(w.scale_metric_status_label.text().startswith('定标指标：'))
 
 
 if __name__=='__main__':unittest.main()

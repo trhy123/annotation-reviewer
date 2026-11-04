@@ -480,6 +480,7 @@ class OperationsEditMixin:
         el.setHorizontalSpacing(5)
         el.setVerticalSpacing(3)
         self.info_event_type_combo = QComboBox()
+        self.info_event_type_combo.setProperty('translateChoices', False)
         for definition in self.event_types:
             if definition['enabled']:
                 self.info_event_type_combo.addItem(definition['name'], definition['key'])

@@ -1,3 +1,4 @@
-# English manual
+# English Documentation
 
-The English manual has not been translated yet. See the [Chinese manual](../zh/00_操作手册.md).
+- [Annotation Reviewer User Manual](00_Annotation_Reviewer_User_Manual.md)
+- [Architecture and Development Guide](ARCHITECTURE.md)

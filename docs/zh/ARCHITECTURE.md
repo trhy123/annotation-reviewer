@@ -2,9 +2,9 @@
 
 ## 1. 阅读入口与项目边界
 
-本文面向维护者和 AI Agent，描述代码职责、数据契约、修改入口与验证方法。用户操作规程从 [操作手册](docs/00_操作手册.md) 阅读；不要把开发历史、讨论回复或尚未实施的方案写入正式手册。
+本文面向维护者和 AI Agent，描述代码职责、数据契约、修改入口与验证方法。用户操作规程从 [操作手册](00_操作手册.md) 阅读；不要把开发历史、讨论回复或尚未实施的方案写入正式手册。
 
-本项目是 Python/PySide6 桌面程序。UI 英文，用户手册中文。源码通过包导入组织，不保留根目录旧模块转发文件。修改导入位置时，应同步内部调用、进程入口、测试和打包资源；不得把 Python 导入路径替换规则应用到 CSV 字段或 settings.ini 键名。
+本项目是 Python/PySide6 桌面程序。界面支持英文和简体中文，用户手册分别位于 `docs/zh/` 与 `docs/en/`。下文源码路径均相对于项目根目录。源码通过包导入组织，不保留根目录旧模块转发文件。修改导入位置时，应同步内部调用、进程入口、测试和打包资源；不得把 Python 导入路径替换规则应用到 CSV 字段或 settings.ini 键名。
 
 ## 2. 启动、进程与发布目录
 
@@ -118,7 +118,7 @@ ID 与来源 UID 有不同作用：ID 是对象身份，来源 UID 用来追踪�
 
 ### 5.2 浏览记录
 
-`ui/browse_history.py` 维护当前视频的帧位置和对象选择两套瞬时记录。人工导航入口用 `browse_navigation`，对象选择入口用 `browse_selection`；播放显示不入栈，内部撤销定位用 `browse=False`。恢复期间使用抑制守卫，避免重复入栈。进度条按一次拖动记账，连续步进按 500 ms 合并。索引完成时协调图片引用，具体人工点保留对应图片身份；整条人工轨迹仅存轨迹名。不能把浏览操作加入 Session.commands。
+`ui/browse_history.py` 维护当前视频的帧位置和对象选择两套瞬时记录。人工导航入口用 `browse_navigation`，对象选择入口用 `browse_selection`；播放显示不入栈，内部撤销定位用 `browse=False`。恢复期间使用抑制守卫，避免重复入栈。进度条按一次拖动记账，连续步进按 500 ms 合并。索引完成时协调图片引用，具体人工点保留对应图片身份；整条手工轨迹仅存轨迹名。不能把浏览操作加入 Session.commands。
 
 ### 5.3 三层撤销
 
@@ -132,7 +132,7 @@ Filter 先按单条记录执行 Rows 条件，再按命中行汇总 IDs 条件�
 
 Use matched rows 冻结稳定行 UID 与人工点三元身份；普通 ID/Range 不能扩大精确作用域。当前支持 Delete/Class，其他工具要求释放作用域。自动修改使用一个带 target_uids 的增量命令，核心 affected_index 直接查询 UID 索引，再与帧/可选身份限制取交集，完整回放 mask 使用同一交集。混合人工来源时，既有 manual_state_snapshot 连同 Session replay 状态形成一次撤销；_manual_history_owner 防止在 History 中重复显示内部命令，命令仍被归档。不得将筛选结果转换成 ID×Range 笛卡尔积。
 
-Operation Stash 按视频在内存中保存草稿，不持久化、不入编辑 History。端点记录 PictureRef，在索引完成时原子协调；Use/Send 只恢复输入。QDialog 不可使用 window 作为实例属性遮蔽 QWidget.window()，全局输入过滤器依赖此方法。
+Operation Stash 按视频保存自动操作输入记录和手工草稿，持久化到 recovery 目录的 `operation_stash/` 子目录，可跨启动查阅，不入标注编辑 History。暂存仅保存输入，不替代标注 Recovery 或正式结果。端点记录 PictureRef，在索引完成时原子协调；Use/Send 只恢复输入。QDialog 不可使用 window 作为实例属性遮蔽 QWidget.window()，全局输入过滤器依赖此方法。
 
 暂存表以稳定草稿 key 定位，排序后的显示行号不能直接索引后端条目。New 建立当前帧草稿，Connect／Add point 修改选中草稿，并维护 last_frame 及相应画面引用。列宽使用 tables/operation_stash/column_widths，在隐藏窗口时保存。Filter 忽略完全空白的条件及空分组；未取得有效查询结果时显示原表，并禁用精确筛选编辑入口，不能把这些行当作有效命中集合。
 
@@ -174,7 +174,7 @@ ResultStore 使用单写者 WAL/FULL 事务。普通 Save 通过 Session 的 UID
 
 Save/Ctrl+S 写回当前 SQLite；CSV 输入首次保存需要选择 SQLite。Save as/Ctrl+Shift+S 默认名带日期时间，可选择新 SQLite 或 Legacy CSV；Save 默认名不追加时间。CSV 仅作兼容导出，不切换当前工作库、不清除脏状态、不回写 boutlist detection_file。CSV 输出公开字段、首行 compact JSON、metadata.json 与只读 edit_log，不带 raw/命令归档/行审计。范围设置同时作用于 Save 和 Save as：Save 按范围同步当前最终工作表，Save as 输出独立片段并禁止覆盖当前库。片段内帧号保持不变，raw 与历史保留来源覆盖。export_frame_range 记录已保存范围，后续取消范围设置须完整物化，不能沿用裁剪前的增量基线。source_annotation_path 保留每行来源，旧库首次保存允许全量升级该字段。人工新增/插值行不继承模板 raw 行引用；绑定对齐改变结果帧时用 raw_frame 保留原始观测帧。不同 raw_source_id 的项目不允许追加，防止外来 raw ordinal 误指当前 raw；没有可验证 raw 身份的旧 CSV 追加保留 legacy_raw_det_index/legacy_raw_frame 诊断，但不建立当前 raw 行关联。额外列名不能仅大小写不同，保存会明确拒绝并保持原库。
 
-DetectionWorker 与批量入口使用同一个数据库连接写 raw 与 reviewed；raw_metadata 的 state 描述推理缓存，metadata 的 state 描述处理结果。先提交 raw 批次，再提交引用该批次的工作行；允许中断时 raw 比 reviewed 超前，不允许 reviewed 引用未提交 raw。Raw only 使用同样的工程格式，has_reviewed=false 时走只读 raw 预览；正常打开 reviewed 不可切换为 raw 预览。暂停/中断先提交 pending rows 再发布事件，最终清理以一个结果事务替换被修正行。raw_det_index 与 frame 对应 raw 中的 det_index；插值/人工新增不伪造 raw 来源索引。GUI 通过 prepare_save 冻结所需行，AnnotationSaveWorker 在后台线程写出，维持当前 snapshotReady 协议。命令参数含 DataFrame、数组、整数键和元组时使用 JSON 类型编码，禁止将 pickle 作为 SQLite 的载入协议。history_commands 归档参数及撤销状态，不重新注入当前撤销栈。另存新文件通过 SQLite backup 继承 raw 和审计记录后同步工作表；旧独立 raw 导入只复制一次，事务失败不得留下半份 raw。CSV 保留为兼容输入/导出，Boutlist 和外部人工轨迹格式不在结果格式迁移范围。检测启动配置及控制文件位于系统临时目录，结果配置存储于库内 metadata。
+DetectionWorker 与批量入口使用同一个数据库连接写 raw 与 reviewed；raw_metadata 的 state 描述推理缓存，metadata 的 state 描述处理结果。先提交 raw 批次，再提交引用该批次的工作行；允许中断时 raw 比 reviewed 超前，不允许 reviewed 引用未提交 raw。Raw only 使用同样的工程格式，has_reviewed=false 时走只读 raw 预览；正常打开 reviewed 不可切换为 raw 预览。暂停/中断先提交 pending rows 再发布事件，最终清理以一个结果事务替换被修正行。raw_det_index 与 frame 对应 raw 中的 det_index；插值/人工新增不伪造 raw 来源索引。GUI 通过 prepare_save 冻结所需行，AnnotationSaveWorker 在后台线程写出，维持当前 snapshotReady 协议。命令参数含 DataFrame、数组、整数键和元组时使用 JSON 类型编码，禁止将 pickle 作为 SQLite 的载入协议。history_commands 归档参数及撤销状态，不重新注入当前撤销栈。另存新文件通过 SQLite backup 继承 raw 和审计记录后同步工作表；旧独立 raw 导入只复制一次，事务失败不得留下半份 raw。CSV 保留为兼容输入/导出，Boutlist 和外部手工轨迹格式不在结果格式迁移范围。检测启动配置及控制文件位于系统临时目录，结果配置存储于库内 metadata。
 
 ## 6. 帧身份与时间轴
 
@@ -197,7 +197,7 @@ mpv 的 time-pos 需要正确时间原点和图片索引映射；任何秒数换
 | 空间 | 内容 |
 | --- | --- |
 | Source | 每帧原始图像坐标，标注中心和框尺寸的基础单位 |
-| Camera/expanded canvas | 用相机运动变换得到的稳定参考画布 |
+| Camera/expanded canvas | 用视野运动变换得到的稳定参考画布 |
 | Widget/display | 加上视图缩放、平移后的屏幕坐标 |
 | Metric | Scale 模型给出的厘米度量 |
 
@@ -219,7 +219,7 @@ tracking_weights.py 管理 Fixed/Calibrated/Adaptive 的共有有效权重。Mat
 
 ### 8.2 Trajectory
 
-Trajectory 编辑范围的选取可通过 Trajectory 选项卡的 A - B 范围、<N> 模式，与公共区域 All frames 复选框设置。<N> 模式通过 CurvePreview.scope 限定可编辑窗口，frames/original 仍保存本次预览的完整源轨迹。导航只物化已有曲线变形并切换窗口，不提交 History，也不自动重复执行拟合参数；窗口模式局部撤销保存完整控制状态以支持跨窗口撤销，Apply 收集各窗口的全部待提交坐标。渲染与拟合使用 edit_frames/edit_positions，不能在每次切帧时重建整条轨迹字典。Camera 扩展画布变换必须保留调用方 video_info 中的 HUD 与事件信息；Camera HUD 与 Display HUD 的 camera 开关同步，保存任一所属设置组时同时保存两个入口对应的状态。
+Trajectory 编辑范围的选取可通过 Trajectory 选项卡的 A - B 范围、`<N>` 模式，与公共区域 All frames 复选框设置。`<N>` 模式通过 CurvePreview.scope 限定可编辑窗口，frames/original 仍保存本次预览的完整源轨迹。导航只物化已有曲线变形并切换窗口，不提交 History，也不自动重复执行拟合参数；窗口模式局部撤销保存完整控制状态以支持跨窗口撤销，Apply 收集各窗口的全部待提交坐标。渲染与拟合使用 edit_frames/edit_positions，不能在每次切帧时重建整条轨迹字典。Camera 扩展画布变换必须保留调用方 video_info 中的 HUD 与事件信息；Camera HUD 与 Display HUD 的 camera 开关同步，保存任一所属设置组时同时保存两个入口对应的状态。
 
 Trajectory 的五个工具为 Edit、Draw、Smooth、Redistribute、Transform。预览算法与画布控件分开；结果必须保留原帧顺序，缺失填充由显式选项决定。重新分配曲线上点的位置会改变速度解释，不能仅作为显示效果处理。
 
@@ -251,7 +251,7 @@ HUD 各类型的默认字号和位置集中在 rendering/hud_renderer.py::HUD_DE
 
 shader 以图片年龄计算渐变样式；不适用时说明回退，不偷偷改变轨迹。少量 Tracking 交互框仍由 Qt 绘制。避免逐帧扫描全部累积缓冲、重建全量 DataFrame 或无界缓存。
 
-侧栏派生查询使用 `session.navigation_revision` 区分数据代次；它包含工作表身份、保存修改代次和索引重建代次。轨迹帧号、摘要与帧边界的有界缓存不进入 Session 的复制或恢复文件。当前行坐标仍即时读取；自动 Selected ID 表额外检查 Continuous 两个局部撤销栈的变化，切帧只更新焦点。未提升数据代次而原地更新展示列的通路，须像 Compact metadata/Camera 保存同步一样清除表格内容缓存。人工轨迹、Binding 与 Tracking 待提交内容分别遵循各自的更新来源，不能只用 Session 代次判断。轨迹点选缓存还必须区分前后轨迹归属、可见窗口及屏幕变换；画布矩形缓存依赖图片尺寸、控件尺寸、缩放和平移。
+侧栏派生查询使用 `session.navigation_revision` 区分数据代次；它包含工作表身份、保存修改代次和索引重建代次。轨迹帧号、摘要与帧边界的有界缓存不进入 Session 的复制或恢复文件。当前行坐标仍即时读取；自动 Selected ID 表额外检查 Continuous 两个局部撤销栈的变化，切帧只更新焦点。未提升数据代次而原地更新展示列的通路，须像 Compact metadata/Camera 保存同步一样清除表格内容缓存。手工轨迹、Binding 与 Tracking 待提交内容分别遵循各自的更新来源，不能只用 Session 代次判断。轨迹点选缓存还必须区分前后轨迹归属、可见窗口及屏幕变换；画布矩形缓存依赖图片尺寸、控件尺寸、缩放和平移。
 
 Scale 的浮动 QFrame 输入器通过 playbackInputPopup 属性保留焦点与原生键盘行为；PlaybackFocusFilter 只在主窗口按下鼠标或按键时处理焦点，不遍历绘制事件。
 
@@ -285,7 +285,7 @@ File 面板在激活时更新。Detection 信息计数来自所选磁盘文件�
 
 新增设置时同步：语义说明、值的单位与范围、生效时点、保存位置、所属手册、测试。手册文件按 00–15 编号，内部使用章节号和多级大纲；删除旧文件后更新所有链接，不保留重复版本入口。
 
-各章节手册文件可一键合并：运行 `python docs/build_manual.py` 能够将 `docs/00_*.md` 至连续编号的最后一章合并到 `docs/AnnotationReviewer操作手册.md`。支持 `--docs`、`--output`。脚本校验文件/标题编号和链接，按当前完整标题生成 GitHub 风格锚点并重写跨文件链接；复制相对资源，保留代码区内容。生成文件不作为编辑源稿。
+各章节手册文件可一键合并：运行 `python docs/build_manual.py --docs docs/zh --output "AnnotationReviewer操作手册.md"`，将指定目录中从 `00_*.md` 至连续编号的最后一章合并。英文版使用 `python docs/build_manual.py --docs docs/en --output "AnnotationReviewer_User_Manual.md"`。`--docs` 必须指定；目录或编号分册不存在时报错且不写入输出。`--output` 可省略，默认在指定目录生成 `AnnotationReviewer_User_Manual.md`。脚本校验文件/标题编号和链接，按当前完整标题生成 GitHub 风格锚点并重写跨文件链接；复制相对资源，保留代码区内容。生成文件不作为编辑源稿。
 
 ## 13. 验证矩阵与运行命令
 
@@ -319,7 +319,89 @@ python detection/detection_worker.py --probe-device --device cpu
 
 `tests/test_help_and_resources.py` 覆盖本项目的标题、共用预设路径、提示规则和集中化约束；`tests/test_module_boundaries.py` 检查后台导入边界。更改实际行为后更新相应测试，不要通过移除断言掩盖行为退化。
 
-## 14. 修改纪律
+## 14. macOS 绿色版打包、诊断与签名
+
+### 14.1 目录与配置模式
+
+`.app` 内包含 GUI、Python／Qt 依赖、嵌套 `DetectionWorker.app`、FFmpeg、FFprobe 和 libmpv。可执行程序位于 `Contents/MacOS` 与 `Contents/Helpers`，共享库位于 `Contents/Frameworks`，内置模板、Schema 和许可证位于 `Contents/Resources`。无需外置 runtime，也不向签名 Bundle 内写入用户配置。
+
+绿色版 ZIP 同时提供 `.app` 同级的 `settings.ini`、`presets_detection/`、`models/`、`cache/` 和清理工具。两种运行方式如下：
+
+| 使用方式 | 配置和相对路径基准 |
+| --- | --- |
+| 移动整个绿色版目录，同级存在 `settings.ini` | 优先读取同级配置；模型、预设、缓存和输出相对于绿色版目录 |
+| 单独移动 `.app`，新位置无同级 `settings.ini` | 在 `~/Library/Application Support/AnnotationReviewer/` 初始化配置与可编辑预设 |
+
+同级配置优先于已有的用户目录配置。显式配置的缓存路径优先；未指定时，系统模式使用 `~/Library/Caches/AnnotationReviewer/`。启动错误日志在绿色版目录内；系统模式使用 `~/Library/Logs/AnnotationReviewer/`。程序只按需建立模型或结果的目标目录，不附带模型权重和研究数据。
+
+找不到或无法读取有效配置时，GUI 在创建主窗口之前提示查找 INI，显示目标路径，并将用户选定的配置复制到该处；也可明确选择当前平台默认模板或取消启动。GUI 和嵌套 DetectionWorker 的类别读取共用上述目录，并从 `Contents/Resources/settings.macos.ini` 回退，不再在 `Contents/MacOS` 或 Windows 模板中寻找类别定义。调用文件与核验参数见[基础操作](01_基础操作说明.md#135-核验列表与跳转接口)。
+
+外部可编辑预设与 Bundle 内只读 Schema 分开。GUI 和嵌套 Worker 使用同一模式，不受启动工作目录影响。路径测试覆盖整目录搬迁、单独移动 `.app`、同级配置优先，以及 Windows/Linux 绿色版和 Nuitka standalone 路径；macOS Bundle 路径逻辑不用于其他平台。
+
+未来安装版可把 `.app` 安装到 `/Applications` 并使用用户目录；当前绿色版未引入安装器或新的安装策略。
+
+### 14.2 构建与验收
+
+```bash
+python packaging/build_release.py --target macos --arch arm64 --worker-flavor native --clean --archive
+```
+
+签名、公证和依赖验收集中在 `packaging/build_release.py`。构建完成后，会从无关工作目录检查真实 GUI 模块导入、Worker 的 `device_probe` JSON，以及 FFmpeg／FFprobe 和 libmpv 加载。已有绿色版也可单独检查，无需重新打包：
+
+```bash
+python packaging/build_release.py --validate-suite "/path/AnnotationReviewer.app"
+```
+
+该检查不创建主窗口，不等同于桌面验收。`--smoke-test` 仅检查入口，不能证明 GUI、视频或 OpenGL 可用。下载后仍需在实际 Mac 上检查 Finder 启动、Gatekeeper、播放、逐帧定位、CPU／MPS 检测、导出与保存。Linux 同样需要 Ubuntu 22.04／24.04 真实桌面验收，offscreen 测试不能替代此步骤。
+
+在实际 Mac 上可继续检查系统版本、下载隔离属性和 LaunchServices 启动：
+
+```bash
+sw_vers
+uname -m
+spctl --assess --type execute -vv "/path/AnnotationReviewer.app"
+xattr -p com.apple.quarantine "/path/AnnotationReviewer.app"
+open -n "/path/AnnotationReviewer.app"
+```
+
+ad-hoc 测试包未获 Developer ID 信任时，Gatekeeper 拒绝属于签名状态问题，不能据此判定媒体代码加载失败。
+
+主仓库只保留公共构建和 Release 同步工作流。公共构建中的源码测试与完整构建均由手动操作触发，不随 push 自动运行。测试 PR 中某个版本时，选择其分支和所需平台，保持 `publish_mode=none`。
+
+### 14.3 签名与公证
+
+默认 ad-hoc 签名仅用于测试，不等同于 Apple 信任的 Developer ID 签名。正式分发需 Apple Developer Program 的有效证书和私钥。构建前设置：
+
+```bash
+export AR_MACOS_SIGN_IDENTITY="Developer ID Application: YOUR ORGANIZATION (TEAMID)"
+python packaging/build_release.py --target macos --arch arm64 --worker-flavor native --clean --archive
+```
+
+构建脚本先完成所有 Bundle 修改，再由内向外签署 Mach-O、嵌套 Framework／App 和外层 App。正式公证使用本机 `notarytool` keychain profile，不在仓库保存凭据：
+
+```bash
+xcrun notarytool store-credentials "AR-NOTARY" \
+  --apple-id "YOUR_APPLE_ID" --team-id "YOUR_TEAM_ID" --password "APP_SPECIFIC_PASSWORD"
+python packaging/build_release.py \
+  --notarize-app "/path/AnnotationReviewer.app" \
+  --notary-profile "AR-NOTARY" \
+  --notarized-archive "/path/AnnotationReviewer-notarized.zip"
+```
+
+脚本要求 Developer ID 签名，提交成功后 staple 并验证票据，再生成 ZIP。不要提交证书、私钥或 Apple token。支持目标为 macOS 13 或更新版本。
+
+### 14.4 清理绿色版配置和缓存
+
+先预览，再按需执行：
+
+```bash
+bash cleanup_macos.command --app "./AnnotationReviewer.app"
+bash cleanup_macos.command --app "./AnnotationReviewer.app" --apply --reset-portable
+```
+
+实际删除需输入 `DELETE`。工具不删除 `.app`、模型、视频或检测结果；可编辑预设默认保留，只有显式传入 `--with-presets` 才纳入清理。
+
+## 15. 修改纪律
 
 检查工作树和现有用户改动后再修改；先说明作用边界。涉及文件迁移时用具体清单和备份，验证内部引用与打包资源后移除旧文件。不要删除项目外参考笔记或数据，不自动同步远端。
 

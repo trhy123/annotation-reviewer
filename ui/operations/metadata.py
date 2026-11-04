@@ -1157,8 +1157,9 @@ class OperationsMetadataMixin:
         current = dict(getattr(self.session, "working_info_points", {}) or {})
         checks: dict[str, QCheckBox] = {}
         for key, text in items:
-            check = QCheckBox(tr(text))
-            set_help(check, text)
+            check = QCheckBox(text)
+            check.setToolTip(text)
+            check.setAccessibleDescription(text)
             check.setChecked(bool(current.get(key, False)))
             checks[key] = check
             layout.addWidget(check)
