@@ -10,17 +10,20 @@ from ui.help_text import help_message,set_help
 
 class TypeSettingsTable(QTableWidget):
     def __init__(self,rows,group,parent=None):
-        super().__init__(0,7 if group=="verify_types" else 5,parent)
+        super().__init__(0,1+len(VERIFY_FIELDS if group=='verify_types' else EVENT_FIELDS),parent)
         self.group=group
         self.fields=('key',)+(VERIFY_FIELDS if group=='verify_types' else EVENT_FIELDS)
-        self.setHorizontalHeaderLabels(['Internal field','Enabled','Question','Boutlist field','Sync','Input type','Choices (a|b|c)'] if group=='verify_types'
-            else ['Internal key','Enabled','Name','Color','Band'])
+        self.setHorizontalHeaderLabels(['Internal field','Enabled','Question','Boutlist field','Sync','Input type','Choices (a|b|c)','Tip','Choice labels','Blank label'] if group=='verify_types'
+            else ['Internal key','Enabled','Name','Color','Band','Tip'])
         tips=(['Unique stored field name: letters, digits and underscores, starting with a letter.',
             'Include this field in the review dialog.', 'Question text shown exactly as entered.',
             'Existing Boutlist column to update.', 'Update the mapped Boutlist column after saving a confirmed review.',
             'Dropdown allows Not reviewed; text accepts free input; checkbox has checked and unchecked states without a blank state.',
-            'Dropdown only: separate stored values with |, for example 1|0. Not reviewed is added automatically; text and checkbox ignore this column.']
-            if group=='verify_types' else ['Unique stored event key.','Enable this event type.','Event name shown exactly as entered.','Event color in #RRGGBB format.','Band: 0 hides it; 1, 2 or 3 chooses a timeline row.'])
+            'Dropdown only: separate stored values with |, for example 1|0. Not reviewed is added automatically; text and checkbox ignore this column.',
+            'Project-specific explanation shown on hover, exactly as entered.',
+            'Optional display labels separated by |, one for each stored choice in the same order. Blank uses the stored values.',
+            'Label for the empty dropdown value. Blank uses Not reviewed.']
+            if group=='verify_types' else ['Unique stored event key.','Enable this event type.','Event name shown exactly as entered.','Event color in #RRGGBB format.','Band: 0 hides it; 1, 2 or 3 chooses a timeline row.','Project-specific explanation shown on hover, exactly as entered.'])
         for column,tip in enumerate(tips):
             self.horizontalHeaderItem(column).setToolTip(tr(tip))
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -31,7 +34,7 @@ class TypeSettingsTable(QTableWidget):
         self.setMaximumHeight(230)
         self.reset_definitions(rows)
         for column,field in enumerate(self.fields):
-            self.setColumnWidth(column,270 if field=='question' else 160 if field=='options' else 58 if field=='enabled' else 38 if field in ('sync','band') else 118 if field=='column' else 135)
+            self.setColumnWidth(column,270 if field in ('question','tip') else 160 if field in ('options','option_labels') else 58 if field=='enabled' else 38 if field in ('sync','band') else 118 if field=='column' else 135)
         if group!='verify_types':
             self.horizontalHeader().setSectionResizeMode(self.fields.index('name'),QHeaderView.ResizeMode.Stretch)
         self.clearSelection();self.setCurrentCell(-1,-1)
@@ -102,17 +105,20 @@ class TypeSettingsTable(QTableWidget):
             self.itemChanged.emit(self.item(index,0))
 
     def update_options(self,row):
-        options=self.item(row,self.fields.index('options'))
         dropdown=self.cellWidget(row,self.fields.index('kind')).currentText()=='dropdown'
         blocked=self.blockSignals(True)
-        if not dropdown:
-            options.setText('')
         flags=Qt.ItemFlag.ItemIsEditable|Qt.ItemFlag.ItemIsEnabled
-        options.setFlags(options.flags()|flags if dropdown else options.flags() & ~flags)
+        for field in ('options','option_labels','empty_label'):
+            item=self.item(row,self.fields.index(field))
+            if not dropdown:item.setText('')
+            item.setFlags(item.flags()|flags if dropdown else item.flags() & ~flags)
         self.blockSignals(blocked)
 
     def input_type_changed(self,item):
         self.update_options(item.row())
+        if self.cellWidget(item.row(),self.fields.index('kind')).currentText()=='dropdown':
+            options=self.item(item.row(),self.fields.index('options'))
+            if not options.text().strip():options.setText('1|0')
         self.itemChanged.emit(item)
 
     def reset_definitions(self,rows):

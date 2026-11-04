@@ -187,6 +187,9 @@ class MainWindow(
         from app.config import platform_settings_template_path
         from core.type_catalog import load_catalog
         template = QSettings(str(platform_settings_template_path()), QSettings.Format.IniFormat)
+        self.class_tips={name:str(self.settings.value('class_tips/'+str(number),
+            template.value('class_tips/'+str(number),'') if template.value('classes/'+str(number))==name else ''))
+            for number,name in self.model_class_names.items()}
         self.event_types = load_catalog(self.settings, 'event_types', template)
         self.verification_types = load_catalog(self.settings, 'verify_types', template)
         if not self.settings.contains('verify_types/_configured'):

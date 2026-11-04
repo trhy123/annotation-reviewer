@@ -1742,6 +1742,7 @@ class DataDisplayMixin:
             if row['enabled']:
                 self.info_event_type_combo.addItem(row['name'],row['key'])
                 self.info_event_type_combo.setItemData(self.info_event_type_combo.count()-1,QColor(row['color']),Qt.ItemDataRole.ForegroundRole)
+                self.info_event_type_combo.setItemData(self.info_event_type_combo.count()-1,row.get('tip',''),Qt.ItemDataRole.ToolTipRole)
         self.info_event_type_combo.setCurrentIndex(max(0,self.info_event_type_combo.findData(current)))
         self.info_event_type_combo.blockSignals(False)
         for button in (self.info_event_start_btn,self.info_event_end_btn):

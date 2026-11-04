@@ -162,6 +162,7 @@ class PublicReleaseSyncTests(unittest.TestCase):
         (self.source / 'README.md').write_text('English\n\n[Architecture](docs/en/ARCHITECTURE.md)\n',encoding='utf-8')
         (self.source / 'README_zh.md').write_text('中文\n\n[架构](docs/zh/ARCHITECTURE.md)\n',encoding='utf-8')
         (self.source / 'docs/README.md').write_text('[Architecture](en/ARCHITECTURE.md)\n[Manual](en/00_Annotation_Reviewer_User_Manual.md)\n',encoding='utf-8')
+        (self.source / 'docs/en/README.md').write_text('Redundant index',encoding='utf-8')
         syncer.git(self.source, 'add', '.')
         syncer.git(self.source, 'commit', '-m', 'Add bilingual documentation')
         files = syncer.documents(self.source, self.head(self.source), 'main', '', None)
@@ -171,7 +172,8 @@ class PublicReleaseSyncTests(unittest.TestCase):
         self.assertNotIn('docs/zh/ARCHITECTURE.md', files)
         self.assertNotIn('docs/en/ARCHITECTURE.md', files)
         self.assertNotIn(b'ARCHITECTURE.md', b''.join(files.values()))
-        self.assertIn(b'[Manual]',files['docs/README.md'])
+        self.assertNotIn('docs/README.md',files)
+        self.assertNotIn('docs/en/README.md',files)
         self.assertNotIn(b'None', files['README.md'])
 
     def test_packaging_images_sync_and_legacy_architecture_is_removed(self):

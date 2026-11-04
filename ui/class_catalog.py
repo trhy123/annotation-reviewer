@@ -6,8 +6,15 @@ from ui.widgets import QTableWidget
 from core.class_catalog import load_class_catalog, validate_classes
 
 
-def apply_classes(window, classes):
+def set_class_choice_tips(window,combo):
+    for index in range(combo.count()):
+        combo.setItemData(index,window.class_tips.get(combo.itemText(index),''),Qt.ItemDataRole.ToolTipRole)
+
+
+def apply_classes(window, classes, tips=None):
     classes = validate_classes(classes.items())
+    if tips is None:
+        tips={number:window.class_tips.get(name,'') for number,name in window.model_class_names.items()}
     renamed = {name.casefold():classes[number] for number,name in window.model_class_names.items() if number in classes}
     names = {name.casefold():name for name in classes.values()}
     groups = []
@@ -17,17 +24,21 @@ def apply_classes(window, classes):
         if kept:groups.append(kept)
     used = {name.casefold() for group in groups for name in group}
     groups.extend((name,) for name in classes.values() if name.casefold() not in used)
-    window.settings.remove('classes');window.settings.remove('id_groups')
+    window.settings.remove('classes');window.settings.remove('id_groups');window.settings.remove('class_tips')
     for number,name in classes.items():window.settings.setValue(f'classes/{number}',name)
+    for number in classes:
+        if str(tips.get(number,'')).strip():window.settings.setValue(f'class_tips/{number}',str(tips[number]).strip())
     for number,group in enumerate(groups,1):window.settings.setValue(f'id_groups/{number}',','.join(group))
     window.settings.sync()
     window.model_class_names,window.id_class_groups = load_class_catalog(window.settings.fileName())
     window.class_names = tuple(window.model_class_names.values())
+    window.class_tips={name:str(tips.get(number,'')) for number,name in window.model_class_names.items()}
     controls = [window.class_combo,window.add_class_combo,window.tracking_controller.panel.class_name]
     for combo in controls:
         previous=combo.currentText()
         with QSignalBlocker(combo):
             combo.clear();combo.addItems(window.class_names)
+            set_class_choice_tips(window,combo)
             if previous in window.class_names:combo.setCurrentText(previous)
             elif combo.isEditable():combo.setEditText('')
     window.rebuild_ids_class_tables()
@@ -39,8 +50,9 @@ class ClassCatalogEditor(QWidget):
     def __init__(self, window):
         super().__init__(window);self.host=window
         layout=QHBoxLayout(self);layout.setContentsMargins(0,0,0,0);layout.setSpacing(4)
-        self.table=QTableWidget(2,0)
-        self.table.horizontalHeader().hide();self.table.verticalHeader().hide()
+        self.table=QTableWidget(3,0)
+        self.table.horizontalHeader().hide()
+        self.table.setVerticalHeaderLabels([tr('Model ID'),tr('Class'),tr('Tip')])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectColumns)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
@@ -48,7 +60,7 @@ class ClassCatalogEditor(QWidget):
         self.table.setMinimumWidth(0);self.table.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Fixed)
         height=self.table.fontMetrics().height()+10
         self.table.verticalHeader().setDefaultSectionSize(height)
-        self.table.setFixedHeight(2*height+self.table.horizontalScrollBar().sizeHint().height()+4)
+        self.table.setFixedHeight(3*height+self.table.horizontalScrollBar().sizeHint().height()+4)
         layout.addWidget(self.table,1)
         controls=QVBoxLayout();controls.setSpacing(2);layout.addLayout(controls)
         self.edit=QPushButton(tr('Edit'));self.edit.setCheckable(True);self.edit.clicked.connect(self.edit_clicked)
@@ -62,6 +74,9 @@ class ClassCatalogEditor(QWidget):
         for column,(number,name) in enumerate(self.host.model_class_names.items()):
             self.table.setItem(0,column,QTableWidgetItem(str(number)))
             self.table.setItem(1,column,QTableWidgetItem(name))
+            tip=self.host.class_tips.get(name,'')
+            self.table.setItem(2,column,QTableWidgetItem(tip))
+            for row in (1,2):self.table.item(row,column).setToolTip(tip or name)
             self.table.setColumnWidth(column,90)
         self.edit.setChecked(False);self.set_editing(False)
 
@@ -78,7 +93,8 @@ class ClassCatalogEditor(QWidget):
             self.table.commitData(editor)
         try:
             items=[(self.table.item(0,i).text(),self.table.item(1,i).text()) for i in range(self.table.columnCount())]
-            apply_classes(self.host,validate_classes(items))
+            tips={int(self.table.item(0,i).text()):self.table.item(2,i).text() for i in range(self.table.columnCount())}
+            apply_classes(self.host,validate_classes(items),tips)
         except ValueError as exc:
             self.edit.setChecked(True);QMessageBox.warning(self,tr('Classes'),tr(str(exc)))
 
@@ -88,6 +104,7 @@ class ClassCatalogEditor(QWidget):
         column=self.table.columnCount();self.table.insertColumn(column)
         self.table.setItem(0,column,QTableWidgetItem(str(number)))
         self.table.setItem(1,column,QTableWidgetItem(f'class{number}'))
+        self.table.setItem(2,column,QTableWidgetItem(''))
         self.table.setCurrentCell(1,column)
 
     def remove_columns(self):

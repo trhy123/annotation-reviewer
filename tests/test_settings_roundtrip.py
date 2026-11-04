@@ -34,6 +34,7 @@ class SettingsRoundtripTests(unittest.TestCase):
             kind.setCurrentText('checkbox')
             self.assertFalse(options.flags() & Qt.ItemFlag.ItemIsEnabled)
             kind.setCurrentText('dropdown');self.assertTrue(options.flags() & Qt.ItemFlag.ItemIsEditable)
+            self.assertEqual(options.text(),'1|0')
             options.setText('1||0')
             before=w.settings.value('verify_types/response_qc_pass/options')
             w.settings_scope_combo.setCurrentText('Boutlist fields')
@@ -47,6 +48,45 @@ class SettingsRoundtripTests(unittest.TestCase):
             self.assertEqual(validate_catalog(table.definitions(),'verify_types')[0]['options'],'1|0')
             row=table.definitions()[0];row.update(kind='text',options='ignored|values')
             self.assertEqual(validate_catalog([row],'verify_types')[0]['options'],'')
+
+    def test_type_descriptions_class_tips_and_dropdown_labels_save_as_user_content(self):
+        from PySide6.QtWidgets import QDialog,QComboBox as NativeCombo
+        from core.type_catalog import validate_catalog
+        from ui.type_settings import show_event_types
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'settings.ini'
+            with self.window(path) as w:
+                editor=w.class_catalog_editor
+                editor.table.item(1,0).setText('Preview')
+                editor.table.item(2,0).setText('Tip for Preview')
+                editor.edit_clicked(False)
+                self.assertEqual(w.class_combo.itemData(w.class_combo.findText('Preview'),Qt.ItemDataRole.ToolTipRole),'Tip for Preview')
+                self.assertEqual(w.tracking_controller.panel.class_name.itemData(0,Qt.ItemDataRole.ToolTipRole),'Tip for Preview')
+                show_event_types(w)
+                w.event_types_table.item(0,w.event_types_table.fields.index('tip')).setText('Event Preview')
+                w.settings_scope_combo.setCurrentText('Event types');w.save_display_settings()
+                self.assertEqual(w.info_event_type_combo.itemData(0,Qt.ItemDataRole.ToolTipRole),'Event Preview')
+                w.event_types_dialog.close()
+                table=w.verify_types_table
+                for field,value in [('options','alpha|beta'),('option_labels','Preview|Forward'),('empty_label','Unseen'),('tip','Custom note')]:
+                    table.item(0,table.fields.index(field)).setText(value)
+                w.settings_scope_combo.setCurrentText('Boutlist fields');w.save_display_settings()
+                row=w.verification_types[0]
+                broken=dict(row,option_labels='one')
+                with self.assertRaises(ValueError):validate_catalog([broken],'verify_types')
+                def inspect(dialog):
+                    combo=dialog.findChild(NativeCombo,'review_field_'+row['key'])
+                    self.assertEqual([combo.itemText(i) for i in range(combo.count())],['Unseen','Preview','Forward'])
+                    self.assertEqual([combo.itemData(i) for i in range(combo.count())],['','alpha','beta'])
+                    self.assertEqual(combo.toolTip(),'Custom note')
+                    return QDialog.DialogCode.Rejected
+                with patch.object(QDialog,'exec',new=inspect):self.assertFalse(w.show_review_verification_dialog())
+            with self.window(path) as w:
+                self.assertEqual(w.class_tips['Preview'],'Tip for Preview')
+                self.assertEqual(w.event_types[0]['tip'],'Event Preview')
+                self.assertEqual(w.verification_types[0]['option_labels'],'Preview|Forward')
+                self.assertEqual(w.verification_types[0]['empty_label'],'Unseen')
+                self.assertEqual(w.verification_types[0]['tip'],'Custom note')
 
     def test_review_dialog_defaults_blank_validation_and_current_reviewer(self):
         from datetime import date

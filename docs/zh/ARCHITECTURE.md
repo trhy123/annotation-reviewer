@@ -269,7 +269,7 @@ File 面板在激活时更新。Detection 信息计数来自所选磁盘文件�
 
 ## 11. 类型配置与轻量预览
 
-`core/type_catalog.py` 定义 Events／Verify 的校验、INI 键展开和事件标签解析。类型默认项仅放在三个平台 INI 模板的 `[event_types]`、`[verify_types]`；每个内部标识分别存 enabled/name/color/band 或 enabled/question/column/sync/kind/options。dropdown 的 options 为竖线分隔值，自动包含未核验空白；text/checkbox 的 options 清空忽略。`_configured` 区分未配置与明确空列表。`ui/type_settings.py` 提供设置草稿表；Verify 定义通过分组保存激活，Event types 则支持有效修改即时预览、Close 接受本次配置、Cancel/× 回滚本次草稿。按定义的 order 键保持用户顺序，Save settings 才持久化，删除定义不得删除结果中的事件或核查值。事件定义随显示与导出 packet 传递，结果 metadata 保留定义摘要。Boutlist 核查同步必须同时满足启用、Sync、映射非空及真实列存在，不能通过 info_points JSON 绕过。
+`core/type_catalog.py` 定义 Events／Verify 的校验、INI 键展开和事件标签解析。类型默认项仅放在三个平台 INI 模板的 `[event_types]`、`[verify_types]`；每个内部标识分别存 enabled/name/color/band/tip 或 enabled/question/column/sync/kind/options/tip/option_labels/empty_label。dropdown 的 options 为竖线分隔值，自动包含未核验空白；text/checkbox 的 options 清空忽略。`_configured` 区分未配置与明确空列表。`ui/type_settings.py` 提供设置草稿表；Verify 定义通过分组保存激活，Event types 则支持有效修改即时预览、Close 接受本次配置、Cancel/× 回滚本次草稿。按定义的 order 键保持用户顺序，Save settings 才持久化，删除定义不得删除结果中的事件或核查值。事件定义随显示与导出 packet 传递，结果 metadata 保留定义摘要。Boutlist 核查同步必须同时满足启用、Sync、映射非空及真实列存在，不能通过 info_points JSON 绕过。
 
 `ui/seek_thumbnail.py` 将悬停量化为最多约 256 个位置，并在索引就绪时合并相近关键帧请求，使用 `workers/seek_thumbnail.py` 的独立低清 FFmpeg 解码，按已知尺寸输出 RGB24 原始像素，不依赖 PNG 编码器。缩略图允许接近关键帧，不参与 picture identity，也不写入正式帧缓存。主请求优先，过期解码可终止，空闲预取相邻位置；缓存受 64 MiB／512 张双重约束。正式暂停定位由 ExactPausedFrameDecoder 处理，滚轮以待定位帧累计目标；新请求取消旧解码及旧回调，不降低正式定位精度。
 
@@ -285,7 +285,7 @@ File 面板在激活时更新。Detection 信息计数来自所选磁盘文件�
 
 新增设置时同步：语义说明、值的单位与范围、生效时点、保存位置、所属手册、测试。手册文件按 00–15 编号，内部使用章节号和多级大纲；删除旧文件后更新所有链接，不保留重复版本入口。
 
-各章节手册文件可一键合并：运行 `python docs/build_manual.py --docs docs/zh --output "AnnotationReviewer操作手册.md"`，将指定目录中从 `00_*.md` 至连续编号的最后一章合并。英文版使用 `python docs/build_manual.py --docs docs/en --output "AnnotationReviewer_User_Manual.md"`。未指定 `--docs` 时交互询问分册目录，未指定 `--output` 时询问输出文件（回车采用默认值）；目录或编号分册不存在时报错且不写入输出。脚本校验文件/标题编号和链接，按当前完整标题生成 GitHub 风格锚点并重写跨文件链接；复制分册内资源；分册外的项目资源按项目根目录解析并链接到原文件，不再复制到 `_assets/_project`。保留代码区内容。生成文件不作为编辑源稿。
+各章节手册文件可一键合并：运行 `python docs/build_manual.py --docs docs/zh --output "AnnotationReviewer操作手册.md"`，将指定目录中从 `00_*.md` 至连续编号的最后一章合并。英文版使用 `python docs/build_manual.py --docs docs/en --output "AnnotationReviewer_User_Manual.md"`。未指定 `--docs` 时交互询问分册目录，未指定 `--output` 时询问输出文件（回车采用默认值）；目录或编号分册不存在时报错且不写入输出。脚本校验文件/标题编号和链接，按当前完整标题生成 GitHub 风格锚点并重写跨文件链接；复制分册内资源；分册外的项目资源按项目根目录解析并链接到原文件。保留代码区内容。生成文件不作为编辑源稿。
 
 ## 13. 验证矩阵与运行命令
 

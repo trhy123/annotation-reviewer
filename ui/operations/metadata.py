@@ -976,6 +976,7 @@ class OperationsMetadataMixin:
         for column, event in enumerate(events):
             event_type = str(event["type"])
             type_item = QTableWidgetItem(self.event_type_label(event) or event_type)
+            type_item.setToolTip(self.event_type_map().get(event_type,{}).get('tip') or type_item.text())
             type_item.setData(
                 Qt.ItemDataRole.ForegroundRole,
                 QColor(self.event_type_map().get(event_type,{}).get('color','#A0A0A0')),
@@ -1186,14 +1187,13 @@ class OperationsMetadataMixin:
                 readers[key]=widget.isChecked
             elif kind=='dropdown':
                 widget=QComboBox()
-                widget.addItem(tr('Not reviewed'),'')
+                widget.addItem(row.get('empty_label') or tr('Not reviewed'),'')
                 choices=[option.strip() for option in row['options'].split('|')]
+                labels=row['option_labels'].split('|') if row.get('option_labels') else choices
                 aliases={'True':'1','False':'0','1.0':'1','0.0':'0'}
                 if value not in choices and aliases.get(value) in choices:
                     value=aliases[value]
-                for option in choices:
-                    labels={'1':'1 - Pass','0':'0 - Needs attention'}
-                    label=tr(labels[option]) if key in ('response_qc_pass','spatial_qc_pass') and option in labels else option
+                for option,label in zip(choices,labels):
                     widget.addItem(label,option)
                 if value and widget.findData(value)<0:
                     widget.addItem(value,value)
@@ -1208,12 +1208,13 @@ class OperationsMetadataMixin:
                 widget.setText(value)
                 readers[key]=widget.text
             widget.setObjectName('review_field_'+key)
+            widget.setToolTip(row.get('tip') or row['question'])
             label=QLabel('<p style="margin:0;line-height:100%">'+escape(row['question']).replace('\n','<br>')+'</p>')
             label.setTextFormat(Qt.TextFormat.RichText)
             label.setWordWrap(True)
             label.setMinimumWidth(540)
             label.setMaximumWidth(600)
-            label.setToolTip(row['question'])
+            label.setToolTip(row.get('tip') or row['question'])
             label.setAccessibleName(row['question'])
             widget.setAccessibleName(row['question'])
             form.addRow(label,widget)

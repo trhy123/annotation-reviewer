@@ -2,8 +2,8 @@
 import re
 import math
 
-EVENT_FIELDS=('enabled','name','color','band')
-VERIFY_FIELDS=('enabled','question','column','sync','kind','options')
+EVENT_FIELDS=('enabled','name','color','band','tip')
+VERIFY_FIELDS=('enabled','question','column','sync','kind','options','tip','option_labels','empty_label')
 
 
 def review_bool(value):
@@ -48,6 +48,10 @@ def validate_catalog(rows,group):
         if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*',key) or key in seen:
             raise ValueError('Internal fields must be unique and contain letters, digits or underscores, starting with a letter.')
         seen.add(key);row['key']=key
+        for field in ('tip','option_labels','empty_label') if group=='verify_types' else ('tip',):
+            value=str(row.get(field) or '').strip()
+            if value:row[field]=value
+            else:row.pop(field,None)
         if group=='event_types':
             row['name']=str(row['name']).strip()
             if not row['name'] or not re.fullmatch(r'#[0-9a-fA-F]{6}',str(row['color'])):
@@ -65,8 +69,15 @@ def validate_catalog(rows,group):
                 if not all(choices) or len(set(choices))!=len(choices):
                     raise ValueError('Dropdown choices must be distinct nonempty values separated by |.')
                 row['options']='|'.join(choices)
+                if row.get('option_labels'):
+                    labels=[v.strip() for v in row['option_labels'].split('|')]
+                    if len(labels)!=len(choices) or not all(labels):
+                        raise ValueError('Provide one nonempty display label for each dropdown value, in the same order.')
+                    row['option_labels']='|'.join(labels)
             else:
                 row['options']=''
+                row.pop('option_labels',None)
+                row.pop('empty_label',None)
             row['column']=str(row['column']).strip()
             row['question']=str(row['question']).strip()
             if row['enabled'] and not row['question']:

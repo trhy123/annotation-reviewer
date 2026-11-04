@@ -85,7 +85,9 @@ def documents(source, commit, ref, tag, source_description):
     for name, blob in tracked_files(source, commit, 'docs', 'README.md', 'README_zh.md', 'packaging','translations/zh_CN.json'):
         if PurePosixPath(name).name.casefold() == 'architecture.md':
             continue
-        if name.startswith('docs/') and not (name.startswith(('docs/en/', 'docs/zh/')) or name in ('docs/README.md', 'docs/build_manual.py')):
+        if name.startswith('docs/') and PurePosixPath(name).name.casefold()=='readme.md':
+            continue
+        if name.startswith('docs/') and not (name.startswith(('docs/en/', 'docs/zh/')) or name=='docs/build_manual.py'):
             continue
         if name.startswith('packaging/') and PurePosixPath(name).suffix.lower() not in ('.ico', '.png'):
             continue

@@ -922,7 +922,7 @@ TEXT.update({
     'points.clear': 'Clear this point value. The change is recorded in History and can be undone.',
     'display.hud.frame': 'Show the current decoded frame number and total frame count in the fixed HUD. Video export uses the same setting.',
     'display.hud.scale': 'Show a scale bar using the current calibration. Preview accounts for display zoom; export uses output pixels.',
-    'display.hud.counts': 'Show Bee and Hornet counts for the current frame. Video export uses the same setting.',
+    'display.hud.counts': 'Show configured object counts for the current frame. Video export uses the same setting.',
     'display.hud.events': 'Show Start, End and Capture on their frames, together with active Events. Video export uses the same setting.',
     'display.hud.camera': 'Show the camera keyframe label and camera-motion displacement when enabled in Camera settings. Size controls the keyframe label; Cam uses 40% of that size.',
     'display.hud.position': 'Position is horizontal L/C/R (Left/Center/Right), vertical T/M/B (Top/Middle/Bottom), then an integer priority, for example L, B, 2. At the same position, smaller priorities are placed closer to the top/bottom edge, or closer to the middle for M. Equal priorities follow the order of these HUD rows. Invalid input restores the last valid position when editing finishes.',

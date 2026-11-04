@@ -198,6 +198,8 @@ class OperationsEditMixin:
         self.add_class_combo.lineEdit().setReadOnly(True)
         self.add_class_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.add_class_combo.addItems(self.class_names)
+        from ui.class_catalog import set_class_choice_tips
+        set_class_choice_tips(self,self.add_class_combo)
         set_help(self.add_class_combo, help_message('operations.edit.add_class_combo'))
         self.class_combo = self.add_class_combo
         self.delete_btn = QPushButton(tr("Delete"))
@@ -485,6 +487,7 @@ class OperationsEditMixin:
             if definition['enabled']:
                 self.info_event_type_combo.addItem(definition['name'], definition['key'])
                 self.info_event_type_combo.setItemData(self.info_event_type_combo.count()-1, QColor(definition['color']), Qt.ItemDataRole.ForegroundRole)
+                self.info_event_type_combo.setItemData(self.info_event_type_combo.count()-1,definition.get('tip',''),Qt.ItemDataRole.ToolTipRole)
         self.info_event_type_combo.currentIndexChanged.connect(self.info_event_type_changed)
         self.info_event_start_btn = QPushButton(tr("Start"))
         self.info_event_end_btn = QPushButton(tr("End"))

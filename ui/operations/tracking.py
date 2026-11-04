@@ -58,6 +58,8 @@ class OperationsTrackingMixin:
         panel.class_name.setProperty('translateChoices',False)
         panel.class_name.setEditable(True)
         panel.class_name.addItems(self.class_names)
+        from ui.class_catalog import set_class_choice_tips
+        set_class_choice_tips(self,panel.class_name)
         panel.assist = QComboBox()
         panel.assist.addItems(["None", "Edge", "YOLO"])
         set_help(panel.assist, help_message('operations.tracking.assist'))
@@ -734,6 +736,8 @@ class OperationsTrackingMixin:
         class_name.setProperty('translateChoices',False)
         class_name.setEditable(True)
         class_name.addItems([panel.class_name.itemText(i) for i in range(panel.class_name.count())])
+        from ui.class_catalog import set_class_choice_tips
+        set_class_choice_tips(self,class_name)
         class_name.setCurrentText(panel.class_name.currentText())
         width, height = SimpleIntEdit(), SimpleIntEdit()
         for edit, source in ((width, panel.manual_width), (height, panel.manual_height)):

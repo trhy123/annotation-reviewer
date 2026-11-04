@@ -123,7 +123,7 @@ class ClassSelectionReviewTests(unittest.TestCase):
             path=Path(folder)/'settings.ini';path.write_text(CUSTOM,encoding='utf-8')
             with settings_fixtures.SettingsRoundtripTests.window(self,path) as w:
                 editor=w.class_catalog_editor
-                self.assertEqual(editor.table.rowCount(),2)
+                self.assertEqual(editor.table.rowCount(),3)
                 self.assertEqual(editor.table.item(1,1).text(),'wasp')
                 editor.edit.click();editor.add.click()
                 column=editor.table.columnCount()-1
