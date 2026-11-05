@@ -319,6 +319,7 @@ attribute highp vec2 a_unit;
 attribute highp vec4 i_segment;
 attribute lowp vec4 i_color;
 attribute highp vec3 i_params;
+attribute highp float i_offset;
 uniform highp vec2 u_image_size;
 uniform highp vec2 u_output_size;
 uniform highp vec4 u_draw_rect;
@@ -330,6 +331,9 @@ uniform highp vec3 u_source_to_output_2;
 varying lowp vec4 v_color;
 varying highp float v_along;
 varying highp float v_style;
+varying highp float v_across;
+varying highp float v_half_width;
+varying highp float v_wave_amp;
 void main() {
     highp vec2 left;
     highp vec2 right;
@@ -355,14 +359,19 @@ void main() {
     highp vec2 vector = right - left;
     highp float length_px = max(length(vector), 0.0001);
     highp vec2 normal = vec2(-vector.y, vector.x) / length_px;
+    highp float half_width = max(i_params.x,1.0) * u_pixel_scale * 0.5;
+    highp float wave_amp = i_params.y > 3.5 ? max(2.0,i_params.x*2.0)*u_pixel_scale : 0.0;
     highp vec2 widget = mix(left, right, a_unit.x)
-        + normal * (a_unit.y * 2.0 - 1.0) * max(i_params.x, 1.0) * u_pixel_scale * 0.5;
+        + normal * (a_unit.y * 2.0 - 1.0) * (half_width+wave_amp);
     highp vec2 clip = vec2(widget.x / u_viewport.x * 2.0 - 1.0,
                            1.0 - widget.y / u_viewport.y * 2.0);
     gl_Position = vec4(clip, 0.0, 1.0);
     v_color = i_color;
-    v_along = a_unit.x * length_px;
+    v_along = (a_unit.x + i_offset / max(length(i_segment.zw-i_segment.xy), 0.0001)) * length_px;
     v_style = i_params.y;
+    v_across = (a_unit.y*2.0-1.0)*(half_width+wave_amp);
+    v_half_width = half_width;
+    v_wave_amp = wave_amp;
 }
 """
 
@@ -370,6 +379,9 @@ TRAIL_FRAGMENT = """
 varying lowp vec4 v_color;
 varying highp float v_along;
 varying highp float v_style;
+varying highp float v_across;
+varying highp float v_half_width;
+varying highp float v_wave_amp;
 void main() {
     if (v_style > 0.5 && v_style < 1.5 && mod(v_along, 14.0) > 8.0) {
         discard;
@@ -377,11 +389,14 @@ void main() {
     if (v_style > 1.5 && v_style < 2.5 && mod(v_along, 7.0) > 2.5) {
         discard;
     }
-    if (v_style > 2.5) {
+    if (v_style > 2.5 && v_style < 3.5) {
         highp float phase = mod(v_along, 20.0);
         if (phase > 8.0 && (phase < 13.0 || phase > 15.5)) {
             discard;
         }
+    }
+    if (v_style > 3.5 && abs(v_across-sin(v_along*0.7853981634)*v_wave_amp) > v_half_width) {
+        discard;
     }
     gl_FragColor = v_color;
 }
@@ -791,7 +806,7 @@ class GlOverlayRenderer:
         self.packet: FrameOverlayPacket | None = None
         self._packet_key: tuple[int, int, int] | None = None
         self._geometry_instances = np.empty((0, 20), dtype=np.float32)
-        self._trail_instances = np.empty((0, 11), dtype=np.float32)
+        self._trail_instances = np.empty((0, 12), dtype=np.float32)
         self._text_instances = np.empty((0, 20), dtype=np.float32)
         self._geometry_dirty = False
         self._trail_dirty = False
@@ -851,7 +866,7 @@ class GlOverlayRenderer:
         if packet is None:
             self._packet_key = None
             self._geometry_instances = np.empty((0, 20), dtype=np.float32)
-            self._trail_instances = np.empty((0, 11), dtype=np.float32)
+            self._trail_instances = np.empty((0, 12), dtype=np.float32)
             self._text_instances = np.empty((0, 20), dtype=np.float32)
             self._geometry_dirty = True
             self._trail_dirty = True
@@ -998,8 +1013,9 @@ class GlOverlayRenderer:
                         ("i_segment", 0, 4),
                         ("i_color", 4, 4),
                         ("i_params", 8, 3),
+                        ("i_offset", 11, 1),
                     ),
-                    stride_floats=11,
+                    stride_floats=12,
                     instance_count=len(self._trail_instances),
                     draw_rect=draw_rect,
                     viewport=viewport,
@@ -1023,7 +1039,7 @@ class GlOverlayRenderer:
                         upload_bytes += count
                     self.temporal_buffers[batch.key] = entry
                     self._draw_instances(gl, self.temporal_program, entry[0],
-                        (('i_segment',0,4),('i_frames',4,2)),stride_floats=6,instance_count=entry[2],
+                        (('i_segment',0,4),('i_frames',4,2),('i_offset',6,1)),stride_floats=7,instance_count=entry[2],
                         draw_rect=draw_rect,viewport=viewport,source_to_output=source_to_output,
                         output_size=output_size,pixel_ratio=pixel_ratio,
                         temporal_uniforms=batch.uniforms(self.packet.frame_id))
@@ -1356,7 +1372,7 @@ def build_geometry_instances(packet: FrameOverlayPacket) -> np.ndarray:
 
 def build_trail_instances(packet: FrameOverlayPacket) -> np.ndarray:
     count = int(len(packet.trail_segments))
-    result = np.empty((count, 11), dtype=np.float32)
+    result = np.empty((count, 12), dtype=np.float32)
     if count:
         result[:, 0:4] = np.ascontiguousarray(packet.trail_segments, dtype=np.float32)
         result[:, 4:8] = (
@@ -1371,6 +1387,11 @@ def build_trail_instances(packet: FrameOverlayPacket) -> np.ndarray:
             )
         else:
             result[:, 10] = 0.0
+        if len(packet.trail_offsets) == count:
+            result[:, 11] = packet.trail_offsets
+        else:
+            from rendering.trail_styles import segment_offsets
+            result[:, 11] = segment_offsets(packet.trail_segments)
     return np.ascontiguousarray(result, dtype=np.float32)
 
 

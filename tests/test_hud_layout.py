@@ -25,6 +25,20 @@ class HudLayoutTests(unittest.TestCase):
         self.assertEqual(texts['Cam'], 10)
         self.assertEqual(texts['bee: 2    hornet: 1'], 25)
 
+    def test_scale_bar_uses_the_same_outline_thickness_and_color_as_its_text(self):
+        from unittest.mock import Mock
+        for stroke in (0,1,3.5,6):
+            painter = Mock()
+            with patch('rendering.hud_renderer.draw_text') as text:
+                draw_hud(painter,800,400,1,10,{'scale':20},{},settings=dict(
+                    frame=False,counts=False,camera=False,events=False,
+                    scale=dict(outline_width=stroke,outline_color=(90,30,10),color=(30,180,200))))
+            self.assertEqual(text.call_args.kwargs['outline_width'],stroke)
+            pens = [call.args[0] for call in painter.setPen.call_args_list]
+            self.assertEqual([pen.widthF() for pen in pens],([2+stroke] if stroke else [])+[2])
+            self.assertEqual(pens[-1].color().getRgb()[:3],(30,180,200))
+            if stroke:self.assertEqual(pens[0].color().getRgb()[:3],(90,30,10))
+
     def test_top_and_bottom_priorities_have_no_overlap(self):
         for vertical in ('T', 'B'):
             blocks = self.layout(dict(scale=False, camera=False,

@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import cv2
+import math
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter, QPen, QTransform, QPolygonF
 from rendering.gl_overlay_renderer import build_geometry_instances
 from rendering.overlay_data_store import FLAG_MATCHED, FLAG_MERGE_FINAL, FLAG_SELECTED
 from rendering.hud_renderer import draw_text
+from rendering.trail_styles import segment_offsets, wave_points
 
 
 def qt_transform(matrix):
@@ -41,14 +43,26 @@ class OffscreenQtCompositor:
             packet = request.packet
             try:
                 styles = (Qt.PenStyle.SolidLine, Qt.PenStyle.DashLine, Qt.PenStyle.DotLine, Qt.PenStyle.DashDotLine)
+                offsets = packet.trail_offsets if len(packet.trail_offsets) == len(packet.trail_segments) else segment_offsets(packet.trail_segments)
                 for index, segment in enumerate(packet.trail_segments):
                     screen = len(packet.trail_screen_space) and packet.trail_screen_space[index]
                     painter.setWorldTransform(QTransform() if screen else transform)
+                    style = int(packet.trail_styles[index])
                     pen = QPen(QColor(*map(int, packet.trail_colors[index])), float(packet.trail_widths[index]),
-                               styles[int(packet.trail_styles[index])])
+                               Qt.PenStyle.SolidLine if style == 4 else styles[style])
                     pen.setCosmetic(True)
+                    left,right = QPointF(*map(float, segment[:2])),QPointF(*map(float, segment[2:]))
+                    source_length = math.hypot(right.x()-left.x(),right.y()-left.y())
+                    mapped_left,mapped_right = (left,right) if screen else (transform.map(left),transform.map(right))
+                    scale = math.hypot(mapped_right.x()-mapped_left.x(),mapped_right.y()-mapped_left.y())/source_length if source_length else 1.
+                    pen.setDashOffset(float(offsets[index])*scale/max(pen.widthF(),.001))
                     painter.setPen(pen)
-                    painter.drawLine(QPointF(*map(float, segment[:2])), QPointF(*map(float, segment[2:])))
+                    if style == 4:
+                        painter.setWorldTransform(QTransform())
+                        points = wave_points((mapped_left.x(),mapped_left.y()),(mapped_right.x(),mapped_right.y()),
+                                             pen.widthF(),float(offsets[index])*scale)
+                        painter.drawPolyline(QPolygonF([QPointF(float(x),float(y)) for x,y in points]))
+                    else:painter.drawLine(left,right)
                 painter.setWorldTransform(transform)
                 for item in build_geometry_instances(packet):
                     marker = int(item[18])

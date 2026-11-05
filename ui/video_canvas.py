@@ -13,6 +13,7 @@ from PySide6.QtGui import QOpenGLContext
 from PySide6.QtGui import QPainter
 from PySide6.QtGui import QPen
 from PySide6.QtGui import QPolygon
+from PySide6.QtGui import QPolygonF
 from PySide6.QtOpenGL import QOpenGLFramebufferObject
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QSizePolicy
@@ -26,6 +27,7 @@ from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from rendering.reviewer_render import track_color
 from rendering.class_counts import count_classes
+from rendering.trail_styles import wave_points
 from core.scale_calibration import axis_offset_cm
 from core.scale_calibration import axis_pixel_for_offset_cm
 from core.scale_calibration import calibration_local_scale
@@ -1510,6 +1512,9 @@ class ZoomVideoCanvas(QOpenGLWidget):
             painter.drawEllipse(QRectF(center.x() - radius, center.y() - radius, radius * 2, radius * 2))
 
     def draw_vector_trails(self, painter: QPainter) -> None:
+        if self._image is None:return
+        self._update_rects()
+        scale = self.display_scale()
         grouped_lines: dict[tuple[int, int, int, int, float, str], list[tuple[QPointF, QPointF]]] = {}
         for segment in self.overlay_trails:
             points = segment.get("points", [])
@@ -1523,10 +1528,13 @@ class ZoomVideoCanvas(QOpenGLWidget):
             style = str(segment.get("style") or ("dot" if bool(segment.get("dotted", False)) else "solid")).strip().lower()
             key = (color.red(), color.green(), color.blue(), alpha, round(float(thickness), 3), style)
             bucket = grouped_lines.setdefault(key, [])
+            offset = float(segment.get('offset',0))
             for left, right in zip(points[:-1], points[1:]):
-                p1 = self.video_to_widget_float(float(left[0]), float(left[1]))
-                p2 = self.video_to_widget_float(float(right[0]), float(right[1]))
-                bucket.append((p1, p2))
+                p1 = QPointF(self._draw_rect.x()+float(left[0])*scale,self._draw_rect.y()+float(left[1])*scale)
+                p2 = QPointF(self._draw_rect.x()+float(right[0])*scale,self._draw_rect.y()+float(right[1])*scale)
+                length = math.hypot(float(right[0])-float(left[0]),float(right[1])-float(left[1]))
+                bucket.append((p1, p2, offset*scale))
+                offset += length
         for (red, green, blue, alpha, thickness, style), lines in grouped_lines.items():
             if not lines:
                 continue
@@ -1535,8 +1543,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
             layer_painter = QPainter(layer)
             layer_painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
             opaque_color = QColor(int(red), int(green), int(blue), 255)
-            for p1, p2 in lines:
-                self.draw_styled_line(layer_painter, p1, p2, opaque_color, float(thickness), style)
+            for p1, p2, offset in lines:
+                self.draw_styled_line(layer_painter, p1, p2, opaque_color, float(thickness), style, offset=offset)
             layer_painter.end()
             painter.save()
             painter.setOpacity(float(alpha) / 255.0)
@@ -1551,29 +1559,19 @@ class ZoomVideoCanvas(QOpenGLWidget):
         color: QColor,
         thickness: float,
         style: str,
+        *, offset: float = 0.,
     ) -> None:
         def make_pen(pen_style: Qt.PenStyle) -> QPen:
             pen = QPen(color, thickness, pen_style)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            if pen_style != Qt.PenStyle.SolidLine:pen.setDashOffset(offset/max(thickness,.001))
             return pen
 
         if "wave" in style or "wavy" in style:
-            dx = float(p2.x() - p1.x())
-            dy = float(p2.y() - p1.y())
-            length = max(1.0, math.hypot(dx, dy))
-            nx = -dy / length
-            ny = dx / length
-            amp = max(2.0, float(thickness) * 2.0)
-            steps = max(8, int(length // 8))
             painter.setPen(make_pen(Qt.PenStyle.SolidLine))
-            prev = p1
-            for idx in range(1, steps + 1):
-                t = idx / float(steps)
-                wave = math.sin(t * length / 8.0 * math.tau) * amp
-                point = QPoint(int(round(p1.x() + dx * t + nx * wave)), int(round(p1.y() + dy * t + ny * wave)))
-                painter.drawLine(prev, point)
-                prev = point
+            points = wave_points((p1.x(),p1.y()),(p2.x(),p2.y()),thickness,offset)
+            painter.drawPolyline(QPolygonF([QPointF(float(x),float(y)) for x,y in points]))
             return
         if "dashdot" in style:
             pen_style = Qt.PenStyle.DashDotLine

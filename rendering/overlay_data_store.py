@@ -10,6 +10,7 @@ from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from rendering.trail_styles import segment_offsets
 
 
 CLASS_OTHER = np.uint8(0)
@@ -174,6 +175,7 @@ class FrameOverlayPacket:
     trail_colors: np.ndarray = field(default_factory=lambda: np.empty((0, 4), dtype=np.uint8))
     trail_widths: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.float32))
     trail_styles: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.uint8))
+    trail_offsets: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.float32))
     trail_screen_space: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.uint8))
     shader_trails: tuple = ()
     cache_bytes: int = 0
@@ -957,8 +959,7 @@ class OverlayDataStore:
             )
         text.extend(manual_text)
         if trail_geometry is None:
-            trail_xy, trail_rgba, trail_widths = pack_trails(trails)
-            trail_styles = np.zeros(len(trail_xy), dtype=np.uint8)
+            trail_xy, trail_rgba, trail_widths, trail_styles, trail_offsets = pack_trails(trails)
         else:
             trail_xy = np.ascontiguousarray(
                 getattr(trail_geometry, "segments", np.empty((0, 4))),
@@ -976,6 +977,8 @@ class OverlayDataStore:
                 getattr(trail_geometry, "styles", np.zeros(len(trail_xy))),
                 dtype=np.uint8,
             )
+            trail_offsets = np.ascontiguousarray(getattr(trail_geometry,'offsets',()), dtype=np.float32)
+            if len(trail_offsets) != len(trail_xy):trail_offsets = segment_offsets(trail_xy)
             if not (
                 len(trail_xy)
                 == len(trail_rgba)
@@ -1006,6 +1009,7 @@ class OverlayDataStore:
                 trail_rgba,
                 trail_widths,
                 trail_styles,
+                trail_offsets,
             )
         ) + sum(len(item.text.encode("utf-8")) + 64 for item in text)
         packet = FrameOverlayPacket(
@@ -1037,6 +1041,7 @@ class OverlayDataStore:
             trail_colors=trail_rgba,
             trail_widths=trail_widths,
             trail_styles=trail_styles,
+            trail_offsets=trail_offsets,
             shader_trails=tuple(getattr(trail_geometry, 'shader_batches', ())),
             cache_bytes=int(cache_bytes),
         )
@@ -1414,10 +1419,13 @@ def pack_manual_snapshot(
 
 def pack_trails(
     trails: Sequence[Mapping[str, Any]],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    from rendering.trail_overlay_store import _style_code
     segments: list[tuple[float, float, float, float]] = []
     colors: list[tuple[int, int, int, int]] = []
     widths: list[float] = []
+    styles: list[int] = []
+    offsets: list[float] = []
     for trail in trails:
         points = trail.get("points", ())
         if not isinstance(points, Sequence) or len(points) < 2:
@@ -1428,12 +1436,19 @@ def pack_trails(
         width = max(0.0, float(trail.get("thickness", 1.0) or 0.0))
         if alpha <= 0 or width <= 0:
             continue
+        style = _style_code(trail.get('style') or ('dot' if trail.get('dotted') else 'solid'))
+        offset = float(trail.get('offset',0))
         for left, right in zip(points[:-1], points[1:]):
             segments.append((float(left[0]), float(left[1]), float(right[0]), float(right[1])))
             colors.append((rgb[0], rgb[1], rgb[2], alpha))
             widths.append(width)
+            styles.append(style)
+            offsets.append(offset)
+            offset += math.hypot(float(right[0])-float(left[0]),float(right[1])-float(left[1]))
     return (
         np.ascontiguousarray(segments, dtype=np.float32).reshape((-1, 4)),
         np.ascontiguousarray(colors, dtype=np.uint8).reshape((-1, 4)),
         np.ascontiguousarray(widths, dtype=np.float32),
+        np.ascontiguousarray(styles, dtype=np.uint8),
+        np.ascontiguousarray(offsets, dtype=np.float32),
     )

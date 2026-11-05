@@ -47,6 +47,12 @@ def candidate_key(item):
     return (*key,'duplicate',item['from_id']) if item.get('duplicate') else key
 
 
+def candidate_colors(records):
+    identities = {}
+    return [candidate_color(index if item.get('duplicate') else identities.setdefault(item['id'],index))
+            for index,item in enumerate(records)]
+
+
 class CandidateIdDelegate(ClipNoEllipsisDelegate):
     def paint(self, painter, option, index):
         if index.column()!=CANDIDATE_ID and not index.data(MERGE_BRANCH_ROLE):
@@ -130,7 +136,7 @@ class MergeCandidateTable(QTableWidget):
                 return item.get(field,1)
             ordered=sorted(self.results,key=sort_value,reverse=self.sort_descending)
             self.ordered_results=ordered
-            colors={candidate_key(item):candidate_color(i).lighter(180) for i,item in enumerate(self.results)}
+            colors={candidate_key(item):color.lighter(180) for item,color in zip(self.results,candidate_colors(self.results))}
             self.gap_row=self.last_frame=self.frame_row=None
             self.clearSpans();self.clearContents();self.setRowCount(len(ordered)+2 if ordered else 0)
             selection=QItemSelection()
@@ -507,14 +513,31 @@ class IdentityReview(QObject):
                 if tid in selected:item.setSelected(True)
             table.verticalHeader().setFixedWidth(max(22,table.fontMetrics().horizontalAdvance(str(len(ids)))+10))
 
-    def update_candidate_bands(self):
-        self.merge_segments = [(item['start'],item['end'],candidate_color(index).getRgb()[:3],display_track_id(item['id']),self.w.id_rgb(item['id']))
-                               for index,item in enumerate(self.merge_table.results)]
+    def update_candidate_bands(self, *, refresh=True):
+        self.merge_segments = []
+        ranges_by_id = {}
+        seen = set()
+        for item,color in zip(self.merge_table.results,candidate_colors(self.merge_table.results)):
+            tid = item['id']
+            if item.get('duplicate'):
+                ranges = [(item['start'],item['end'])]
+            else:
+                if tid not in ranges_by_id:ranges_by_id[tid] = self.w.session.track_summary(tid)['ranges']
+                ranges = ranges_by_id[tid]
+            for start,end in ranges:
+                key = (tid,start,end)
+                if key in seen:continue
+                seen.add(key)
+                self.merge_segments.append((start,end,color.getRgb()[:3],display_track_id(tid),self.w.id_rgb(tid)))
+        self._candidate_band_revision = self.w.session.navigation_revision
         self.merge_fill_btn.setEnabled(bool(self.merge_segments))
-        self.w.update_slider_marks()
+        if refresh:self.w.update_slider_marks()
 
     def candidate_segments(self):
-        return self.merge_segments if self.merge_dialog is not None and self.merge_dialog.isVisible() and self.w.id_edit_page_active() else []
+        if self.merge_dialog is None or not self.merge_dialog.isVisible() or not self.w.id_edit_page_active():return []
+        if getattr(self,'_candidate_band_revision',None) != self.w.session.navigation_revision:
+            self.update_candidate_bands(refresh=False)
+        return self.merge_segments
 
     def record_anchor(self, which):
         w = self.w

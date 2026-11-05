@@ -1,5 +1,6 @@
 from __future__ import annotations
 from app.i18n import tr
+from rendering.trail_styles import segment_offsets
 from PySide6.QtGui import QColor
 from bisect import bisect_left
 from bisect import bisect_right
@@ -140,6 +141,7 @@ class TrailsMixin:
                         for field,array in (('x1',[p[1] for p in values[:-1]]),('y1',[p[2] for p in values[:-1]]),
                                             ('x2',[p[1] for p in values[1:]]),('y2',[p[2] for p in values[1:]])):
                             table[field][a:b] = array
+                table['offsets'] = segment_offsets(np.column_stack(tuple(table[k] for k in ('x1','y1','x2','y2'))))
         new_key = self.vector_trail_points_key()
         if self._vector_trail_points_cache_key[:2] == new_key[:2]:
             self._vector_trail_points_cache_key = new_key
@@ -338,6 +340,7 @@ class TrailsMixin:
             "near_after": np.minimum(f1_array, f2_array),
             "segment_min": np.minimum(f1_array, f2_array),
             "segment_max": np.maximum(f1_array, f2_array),
+            "offsets": segment_offsets(np.column_stack((x1,y1,x2,y2))),
         }
 
     def append_dynamic_trails_from_segment_table(
@@ -422,6 +425,7 @@ class TrailsMixin:
                     "points": [(float(x1[seg_idx]), float(y1[seg_idx])), (float(x2[seg_idx]), float(y2[seg_idx]))],
                     "dotted": mode == "after",
                     "style": style,
+                    "offset": float(table['offsets'][seg_idx]),
                     "alpha": max(1, int(alpha_values[local_pos])),
                     "thickness": thickness,
                     "color": color_fn(float(ratios[local_pos])),

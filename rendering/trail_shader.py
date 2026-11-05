@@ -2,12 +2,13 @@
 from dataclasses import dataclass
 
 import numpy as np
+from rendering.trail_styles import segment_offsets
 
 
 @dataclass(frozen=True)
 class TrailShaderBatch:
     key: tuple
-    vertices: np.ndarray  # x1,y1,x2,y2,frame1,frame2
+    vertices: np.ndarray  # x1,y1,x2,y2,frame1,frame2,distance offset
     spec: object
     color: object
     first_frame: int
@@ -29,8 +30,6 @@ class TrailShaderBatch:
         from rendering.trail_overlay_store import _style_code
         spec = self.spec
         style = int(_style_code(spec.line_style))
-        if self.mode == 'after' and style == 0:
-            style = 2
         return dict(u_near=(*self.color.near_rgb, spec.near_alpha),
             u_far=(*self.color.far_rgb, spec.far_alpha),
             u_time=(frame, self.first_frame, self.last_frame, spec.frame_limit or -1),
@@ -42,7 +41,7 @@ class TrailShaderBatch:
         data = self.vertices
         spec = self.spec
         if not len(data):
-            return np.empty((0, 11), np.float32)
+            return np.empty((0, 12), np.float32)
         if self.mode == 'before':
             age = frame-np.maximum(data[:, 4], data[:, 5])
             denominator = max(1, frame-self.first_frame)
@@ -57,11 +56,12 @@ class TrailShaderBatch:
         mask &= width > 0
         values = self.uniforms(frame)
         near, far = np.array(values['u_near']), np.array(values['u_far'])
-        result = np.zeros((np.count_nonzero(mask), 11), np.float32)
+        result = np.zeros((np.count_nonzero(mask), 12), np.float32)
         result[:, :4] = data[mask, :4]
         result[:, 4:8] = np.clip(np.rint(near+(far-near)*ratio[mask, None]), 0, 255)/255
         result[:, 8] = width[mask]
         result[:, 9] = values['u_trail'][2]
+        result[:, 11] = data[mask, 6]
         return result
 
 
@@ -109,6 +109,7 @@ class PendingTrailGeometry:
             if len(segments):
                 self.serial += 1
                 vertices = np.ascontiguousarray(segments[:,[1,2,4,5,0,3]],np.float32)
+                vertices = np.column_stack((vertices,segment_offsets(vertices[:,:4])))
                 self.blocks[block] = ((self.token,block,self.serial),vertices)
             else:
                 self.blocks.pop(block,None)

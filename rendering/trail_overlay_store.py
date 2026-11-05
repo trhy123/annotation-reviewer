@@ -9,12 +9,14 @@ from typing import Any, Hashable, Iterable, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from rendering.trail_styles import segment_offsets
 
 
 STYLE_SOLID = np.uint8(0)
 STYLE_DASH = np.uint8(1)
 STYLE_DOT = np.uint8(2)
 STYLE_DASH_DOT = np.uint8(3)
+STYLE_WAVE = np.uint8(4)
 
 
 def _empty_f32(columns: int = 1) -> np.ndarray:
@@ -35,6 +37,8 @@ def _style_code(value: str) -> np.uint8:
         return STYLE_DOT
     if normalized in {"dash-dot", "dashdot", "dot-dash"}:
         return STYLE_DASH_DOT
+    if normalized in {"wave", "wavy"}:
+        return STYLE_WAVE
     return STYLE_SOLID
 
 
@@ -169,9 +173,11 @@ class TrailEntity:
     raw_segments: np.ndarray
     raw_segment_frames: np.ndarray
     raw_group_ids: np.ndarray
+    raw_offsets: np.ndarray
     smooth_segments: np.ndarray
     smooth_segment_frames: np.ndarray
     smooth_group_ids: np.ndarray
+    smooth_offsets: np.ndarray
     geometry_token: object = field(default_factory=object, repr=False, compare=False)
 
     @property
@@ -180,9 +186,11 @@ class TrailEntity:
             self.raw_segments.nbytes
             + self.raw_segment_frames.nbytes
             + self.raw_group_ids.nbytes
+            + self.raw_offsets.nbytes
             + self.smooth_segments.nbytes
             + self.smooth_segment_frames.nbytes
             + self.smooth_group_ids.nbytes
+            + self.smooth_offsets.nbytes
         )
 
 
@@ -240,7 +248,8 @@ def patch_entity_positions(entity: TrailEntity, updates: Mapping[int, tuple[floa
         samples = samples[a:b+1]
         a,b = np.searchsorted(entity.smooth_segment_frames[:,0],(start,end))
         smooth[a:b] = np.column_stack((samples[:-1,1:],samples[1:,1:]))
-    return replace(entity,raw_segments=raw,smooth_segments=smooth,geometry_token=object())
+    return replace(entity,raw_segments=raw,smooth_segments=smooth,raw_offsets=segment_offsets(raw),
+                   smooth_offsets=segment_offsets(smooth),geometry_token=object())
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,7 +311,7 @@ class TrailModeSpec:
 @dataclass(frozen=True, slots=True)
 class TrailRenderConfig:
     before: TrailModeSpec = field(default_factory=TrailModeSpec)
-    after: TrailModeSpec = field(default_factory=TrailModeSpec)
+    after: TrailModeSpec = field(default_factory=lambda: TrailModeSpec(line_style="dot"))
     shader: bool = False
 
     @property
@@ -319,6 +328,7 @@ class TrailGeometry:
     colors: np.ndarray = field(default_factory=lambda: _empty_u8(4))
     widths: np.ndarray = field(default_factory=lambda: _empty_f32())
     styles: np.ndarray = field(default_factory=lambda: _empty_u8())
+    offsets: np.ndarray = field(default_factory=lambda: _empty_f32())
     cache_bytes: int = 0
     shader_batches: tuple = ()
 
@@ -564,9 +574,11 @@ class TrailOverlayStore:
             raw_segments=raw_segments,
             raw_segment_frames=raw_frames,
             raw_group_ids=raw_groups,
+            raw_offsets=segment_offsets(raw_segments),
             smooth_segments=smooth_segments,
             smooth_segment_frames=smooth_frames,
             smooth_group_ids=smooth_groups,
+            smooth_offsets=segment_offsets(smooth_segments),
         )
 
     def build_geometry(self, frame_id: int, config: TrailRenderConfig) -> TrailGeometry:
@@ -574,7 +586,7 @@ class TrailOverlayStore:
             snapshot = self._snapshot
         if snapshot is None or not config.enabled:
             return TrailGeometry()
-        if config.shader and not any('wav' in spec.line_style.lower() for spec in (config.before,config.after) if spec.enabled):
+        if config.shader:
             return self._shader_geometry(snapshot, config)
         frame_key: int | str = int(frame_id)
         active_specs = [spec for spec in (config.before, config.after) if spec.enabled]
@@ -589,6 +601,7 @@ class TrailOverlayStore:
         color_parts: list[np.ndarray] = []
         width_parts: list[np.ndarray] = []
         style_parts: list[np.ndarray] = []
+        offset_parts: list[np.ndarray] = []
         self._append_mode(
             snapshot,
             config.before,
@@ -598,6 +611,7 @@ class TrailOverlayStore:
             color_parts=color_parts,
             width_parts=width_parts,
             style_parts=style_parts,
+            offset_parts=offset_parts,
         )
         self._append_mode(
             snapshot,
@@ -608,23 +622,27 @@ class TrailOverlayStore:
             color_parts=color_parts,
             width_parts=width_parts,
             style_parts=style_parts,
+            offset_parts=offset_parts,
         )
         if segment_parts:
             segments = np.ascontiguousarray(np.concatenate(segment_parts, axis=0), dtype=np.float32)
             colors = np.ascontiguousarray(np.concatenate(color_parts, axis=0), dtype=np.uint8)
             widths = np.ascontiguousarray(np.concatenate(width_parts, axis=0), dtype=np.float32)
             styles = np.ascontiguousarray(np.concatenate(style_parts, axis=0), dtype=np.uint8)
+            offsets = np.ascontiguousarray(np.concatenate(offset_parts), dtype=np.float32)
         else:
             segments = _empty_f32(4)
             colors = _empty_u8(4)
             widths = _empty_f32()
             styles = _empty_u8()
-        cache_bytes = int(segments.nbytes + colors.nbytes + widths.nbytes + styles.nbytes)
+            offsets = _empty_f32()
+        cache_bytes = int(segments.nbytes + colors.nbytes + widths.nbytes + styles.nbytes + offsets.nbytes)
         geometry = TrailGeometry(
             segments=segments,
             colors=colors,
             widths=widths,
             styles=styles,
+            offsets=offsets,
             cache_bytes=cache_bytes,
         )
         self.geometry_cache.put(cache_key, geometry)
@@ -649,6 +667,7 @@ class TrailOverlayStore:
                     continue
                 segments = entity.raw_segments if spec.simple else entity.smooth_segments
                 frames = entity.raw_segment_frames if spec.simple else entity.smooth_segment_frames
+                offsets = entity.raw_offsets if spec.simple else entity.smooth_offsets
                 for ranges in ((spec.allowed_ranges if limited else ()), spec.frame_ranges):
                     if not ranges:
                         continue
@@ -656,8 +675,9 @@ class TrailOverlayStore:
                     for a,b in ranges:
                         mask |= (frames.min(axis=1)>=min(a,b)) & (frames.max(axis=1)<=max(a,b))
                     segments,frames = segments[mask],frames[mask]
+                    offsets = offsets[mask]
                 if len(segments):
-                    vertices = np.ascontiguousarray(np.column_stack((segments,frames)),np.float32)
+                    vertices = np.ascontiguousarray(np.column_stack((segments,frames,offsets)),np.float32)
                     batches.append(TrailShaderBatch((key,entity.key,entity.geometry_token,mode),vertices,spec,color,entity.first_frame,entity.last_frame,mode))
         geometry = TrailGeometry(shader_batches=tuple(batches),cache_bytes=sum(b.vertices.nbytes for b in batches))
         self.geometry_cache.put(key,geometry)
@@ -674,6 +694,7 @@ class TrailOverlayStore:
         color_parts: list[np.ndarray],
         width_parts: list[np.ndarray],
         style_parts: list[np.ndarray],
+        offset_parts: list[np.ndarray],
     ) -> None:
         if not spec.enabled:
             return
@@ -696,6 +717,7 @@ class TrailOverlayStore:
                     color_parts=color_parts,
                     width_parts=width_parts,
                     style_parts=style_parts,
+                    offset_parts=offset_parts,
                 )
         for key in spec.manual_names:
             entity = snapshot.manual.get(str(key))
@@ -716,6 +738,7 @@ class TrailOverlayStore:
                     color_parts=color_parts,
                     width_parts=width_parts,
                     style_parts=style_parts,
+                    offset_parts=offset_parts,
                 )
 
     @staticmethod
@@ -731,6 +754,7 @@ class TrailOverlayStore:
         color_parts: list[np.ndarray],
         width_parts: list[np.ndarray],
         style_parts: list[np.ndarray],
+        offset_parts: list[np.ndarray],
     ) -> None:
         segments = entity.raw_segments if spec.simple else entity.smooth_segments
         segment_frames = entity.raw_segment_frames if spec.simple else entity.smooth_segment_frames
@@ -790,12 +814,11 @@ class TrailOverlayStore:
         if not np.any(valid):
             return
         segment_parts.append(np.ascontiguousarray(selected_segments[valid], dtype=np.float32))
+        offsets = entity.raw_offsets if spec.simple else entity.smooth_offsets
+        offset_parts.append(offsets[indexes][valid])
         color_parts.append(np.ascontiguousarray(rgba[valid], dtype=np.uint8))
         width_parts.append(np.ascontiguousarray(widths[valid], dtype=np.float32))
         style_code = _style_code(spec.line_style)
-        if mode == "after" and style_code == STYLE_SOLID:
-            # Preserve the legacy distinction between before and after.
-            style_code = STYLE_DOT
         style_parts.append(np.full(int(np.count_nonzero(valid)), style_code, dtype=np.uint8))
 
 

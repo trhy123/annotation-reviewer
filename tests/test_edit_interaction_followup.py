@@ -14,6 +14,28 @@ import test_settings_roundtrip
 
 
 class EditInteractionFollowupTests(unittest.TestCase):
+    def test_continuity_bands_cover_whole_ids_but_duplicates_keep_matched_frames(self):
+        w=self.w;review=w.identity_review
+        spans={1:((1,4),(9,11),(21,23)),2:((30,35),(45,48)),3:((60,80),)}
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=f,y=20,w=10,h=10,**{'class':'bee'})
+            for tid,ranges in spans.items() for a,b in ranges for f in range(a,b+1)])
+        w.session.rebuild()
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget);w.edit_tabs.setCurrentWidget(w.id_tab_widget)
+        review.show_merge()
+        records=[dict(id=tid,start=a,end=b,gap=0,distance=0,from_id=1,**extra)
+            for tid,a,b,extra in ((1,10,11,{'reference':True}),(2,32,33,{}),
+                                  (2,46,47,{}),(3,70,71,{'duplicate':True}))]
+        review.merge_table.set_candidates(records)
+        review.update_candidate_bands()
+        actual={(label,int(a),int(b)) for a,b,_color,label,_id_color in review.candidate_segments()}
+        self.assertEqual(actual,{('001',1,4),('001',9,11),('001',21,23),('002',30,35),('002',45,48),('003',70,71)})
+        colors={rgb for a,b,rgb,label,_color in review.merge_segments if label=='002'}
+        self.assertEqual(len(colors),1)
+        w.session.base_df=w.session.base_df.loc[~w.session.base_df.frame.between(45,48)].copy()
+        w.session.rebuild()
+        self.assertNotIn(('002',45,48),{(label,a,b) for a,b,_rgb,label,_color in review.candidate_segments()})
+        review.merge_dialog.close()
+
     def test_background_repaint_cannot_replace_pending_review_navigation(self):
         from unittest.mock import Mock
         from media.video_frame_reader import OrdinalVideoCapture

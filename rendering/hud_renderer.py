@@ -158,11 +158,14 @@ def draw_hud(painter, width, height, frame, total, video_info, counts, camera=No
         for layer, (rgb, pen_width) in enumerate(((outline, 2+2*stroke), (color, 2))):
             if layer == 0 and stroke <= 0:
                 continue
-            painter.setPen(QPen(QColor(*rgb), pen_width, Qt.PenStyle.SolidLine,
-                                Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             if 'bar' in block:
+                # Text paths have half of their outline pen outside the fill.
+                painter.setPen(QPen(QColor(*rgb), 2+stroke if layer == 0 else 2, Qt.PenStyle.SolidLine,
+                                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
                 painter.drawLine(block['bar'][0]+origin, block['bar'][1]+origin)
             if 'arrow' in block:
+                painter.setPen(QPen(QColor(*rgb), pen_width, Qt.PenStyle.SolidLine,
+                                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
                 start, end, heads = block['arrow']
                 painter.drawLine(start+origin, end+origin)
                 for head in heads:

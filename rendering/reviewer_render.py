@@ -1,5 +1,6 @@
 from __future__ import annotations
 from core.type_catalog import event_label
+from rendering.trail_styles import segment_offsets, wave_points
 from rendering.class_counts import count_classes, details_class_counts, format_class_counts
 
 import math
@@ -810,44 +811,13 @@ def _configured_trail_rgb(tid: int, ratio: float, total_ids: int, mode_options: 
     return _interpolate_rgb(tuple(int(start[i]) for i in range(3)), tuple(int(end[i]) for i in range(3)), ratio)
 
 
-def _draw_cv_line_styled(image: np.ndarray, p1: tuple[int, int], p2: tuple[int, int], color: tuple[int, int, int], thickness: int, style: str) -> None:
-    style = str(style or "solid").lower()
-    if "wave" in style or "wavy" in style:
-        dx = p2[0] - p1[0]
-        dy = p2[1] - p1[1]
-        length = max(1.0, math.hypot(dx, dy))
-        nx = -dy / length
-        ny = dx / length
-        amp = max(2.0, float(thickness) * 2.0)
-        steps = max(8, int(length // 8))
-        prev = p1
-        for idx in range(1, steps + 1):
-            t = idx / float(steps)
-            wave = math.sin(t * length / 8.0 * math.tau) * amp
-            point = (int(round(p1[0] + dx * t + nx * wave)), int(round(p1[1] + dy * t + ny * wave)))
-            cv2.line(image, prev, point, color, thickness, cv2.LINE_AA)
-            prev = point
-        return
-    if "dot" in style:
-        length = max(1.0, math.hypot(p2[0] - p1[0], p2[1] - p1[1]))
-        steps = max(2, int(length // 8))
-        for step in range(0, steps + 1, 2):
-            t = step / float(steps)
-            px = int(round(p1[0] + (p2[0] - p1[0]) * t))
-            py = int(round(p1[1] + (p2[1] - p1[1]) * t))
-            cv2.circle(image, (px, py), max(1, thickness), color, -1, cv2.LINE_AA)
-        return
-    if "dash" in style:
-        length = max(1.0, math.hypot(p2[0] - p1[0], p2[1] - p1[1]))
-        steps = max(2, int(length // 12))
-        for step in range(0, steps, 2):
-            t1 = step / float(steps)
-            t2 = min(1.0, (step + 1) / float(steps))
-            a = (int(round(p1[0] + (p2[0] - p1[0]) * t1)), int(round(p1[1] + (p2[1] - p1[1]) * t1)))
-            b = (int(round(p1[0] + (p2[0] - p1[0]) * t2)), int(round(p1[1] + (p2[1] - p1[1]) * t2)))
-            cv2.line(image, a, b, color, thickness, cv2.LINE_AA)
-        return
-    cv2.line(image, p1, p2, color, thickness, cv2.LINE_AA)
+def _draw_cv_line_styled(image, p1, p2, color, thickness, style, *, offset=0.):
+    for a,b,radius,circle in _styled_line_fragments(p1,p2,thickness,style,offset=offset):
+        a,b = tuple(round(v) for v in a),tuple(round(v) for v in b)
+        if circle:
+            cv2.circle(image,a,max(1,round(radius)),color,-1,cv2.LINE_AA)
+        else:
+            cv2.line(image,a,b,color,thickness,cv2.LINE_AA)
 
 
 def _styled_line_fragments(
@@ -855,6 +825,7 @@ def _styled_line_fragments(
     p2: tuple[int, int],
     thickness: int,
     style: str,
+    *, offset: float = 0.,
 ) -> list[tuple[tuple[float, float], tuple[float, float], float, bool]]:
     """Return solid line/circle fragments approximating the supported trail styles.
 
@@ -867,36 +838,27 @@ def _styled_line_fragments(
     x2, y2 = float(p2[0]), float(p2[1])
     dx = x2 - x1
     dy = y2 - y1
-    length = max(1.0, math.hypot(dx, dy))
+    length = max(1e-9, math.hypot(dx, dy))
     fragments: list[tuple[tuple[float, float], tuple[float, float], float, bool]] = []
     if "wave" in style or "wavy" in style:
-        nx = -dy / length
-        ny = dx / length
-        amp = max(2.0, float(thickness) * 2.0)
-        steps = max(8, int(length // 8))
-        prev = (x1, y1)
-        for idx in range(1, steps + 1):
-            t = idx / float(steps)
-            wave = math.sin(t * length / 8.0 * math.tau) * amp
-            point = (x1 + dx * t + nx * wave, y1 + dy * t + ny * wave)
-            fragments.append((prev, point, max(0.5, float(thickness) / 2.0), False))
-            prev = point
-        return fragments
+        points = wave_points((x1,y1),(x2,y2),thickness,offset)
+        return [(tuple(a),tuple(b),max(.5,thickness/2),False) for a,b in zip(points[:-1],points[1:])]
     if "dot" in style:
-        steps = max(2, int(length // 8))
-        for step in range(0, steps + 1, 2):
-            t = step / float(steps)
-            point = (x1 + dx * t, y1 + dy * t)
-            fragments.append((point, point, max(1.0, float(thickness)), True))
+        position = (-offset) % 16.
+        while position <= length:
+            point = (x1+dx*position/length,y1+dy*position/length)
+            fragments.append((point,point,max(1.,float(thickness)),True))
+            position += 16.
         return fragments
     if "dash" in style:
-        steps = max(2, int(length // 12))
-        for step in range(0, steps, 2):
-            t1 = step / float(steps)
-            t2 = min(1.0, (step + 1) / float(steps))
-            a = (x1 + dx * t1, y1 + dy * t1)
-            b = (x1 + dx * t2, y1 + dy * t2)
-            fragments.append((a, b, max(0.5, float(thickness) / 2.0), False))
+        position = -(offset % 24.)
+        while position < length:
+            start,end = max(0.,position),min(length,position+12.)
+            if start < end:
+                a = (x1+dx*start/length,y1+dy*start/length)
+                b = (x1+dx*end/length,y1+dy*end/length)
+                fragments.append((a,b,max(.5,float(thickness)/2),False))
+            position += 24.
         return fragments
     fragments.append(((x1, y1), (x2, y2), max(0.5, float(thickness) / 2.0), False))
     return fragments
@@ -993,6 +955,7 @@ def _trail_segment_table_from_smoothed_groups(
         "near_after": np.minimum(f1_array, f2_array),
         "segment_min": np.minimum(f1_array, f2_array),
         "segment_max": np.maximum(f1_array, f2_array),
+        "offsets": segment_offsets(np.column_stack((x1,y1,x2,y2))),
     }
 
 
@@ -1071,6 +1034,7 @@ def _append_dynamic_trails_from_segment_table(
                 "thickness": thickness,
                 "color": color_fn(float(ratios[local_pos])),
                 "style": style,
+                "offset": float(table["offsets"][seg_idx]),
                 "dotted": mode == "after",
             }
         )
@@ -1455,10 +1419,11 @@ def _draw_trail_line_layer(
     color: tuple[int, int, int],
     thickness: int,
     style: str,
+    *, offset: float = 0.,
 ) -> None:
     overlay, mask, _alpha_key = _trail_layer(layers, frame_shape, alpha)
-    _draw_cv_line_styled(overlay, p1, p2, color, thickness, style)
-    _draw_cv_line_styled(mask, p1, p2, 255, thickness, style)
+    _draw_cv_line_styled(overlay, p1, p2, color, thickness, style, offset=offset)
+    _draw_cv_line_styled(mask, p1, p2, 255, thickness, style, offset=offset)
 
 
 def _blend_trail_layers(frame: np.ndarray, layers: dict[int, dict[str, np.ndarray]], *, use_gpu: bool = False) -> None:
@@ -1494,6 +1459,7 @@ def _rasterize_vector_trails_to_layer_dict(
             continue
         style = str(segment.get("style") or ("dot" if bool(segment.get("dotted", False)) else "solid")).strip().lower()
         color = _rgb_to_bgr(segment.get("color", (255, 255, 0)))
+        offset = float(segment.get("offset",0))
         for left, right in zip(points[:-1], points[1:]):
             if not isinstance(left, (tuple, list)) or not isinstance(right, (tuple, list)) or len(left) < 2 or len(right) < 2:
                 continue
@@ -1503,6 +1469,8 @@ def _rasterize_vector_trails_to_layer_dict(
             y2 = safe_float(right[1], math.nan)
             if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
                 continue
+            phase = offset
+            offset += math.hypot(x2-x1,y2-y1)
             _draw_trail_line_layer(
                 layers,
                 frame_shape,
@@ -1512,6 +1480,7 @@ def _rasterize_vector_trails_to_layer_dict(
                 color,
                 thickness,
                 style,
+                offset=phase,
             )
     return layers
 
@@ -1558,6 +1527,7 @@ def _rasterize_vector_trails_to_layers_torch_cuda(
             overlay_t = layer["overlay"]
             mask_t = layer["mask"]
             color_t = torch.tensor([int(color_bgr[0]), int(color_bgr[1]), int(color_bgr[2])], device=device, dtype=torch.uint8)
+            offset = float(segment.get("offset",0))
             for left, right in zip(points[:-1], points[1:]):
                 if not isinstance(left, (tuple, list)) or not isinstance(right, (tuple, list)) or len(left) < 2 or len(right) < 2:
                     continue
@@ -1567,11 +1537,14 @@ def _rasterize_vector_trails_to_layers_torch_cuda(
                 y2 = safe_float(right[1], math.nan)
                 if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
                     continue
+                phase = offset
+                offset += math.hypot(x2-x1,y2-y1)
                 for a, b, radius, is_circle in _styled_line_fragments(
                     (int(round(x1)), int(round(y1))),
                     (int(round(x2)), int(round(y2))),
                     thickness,
                     style,
+                    offset=phase,
                 ):
                     ax, ay = float(a[0]), float(a[1])
                     bx, by = float(b[0]), float(b[1])
@@ -1661,6 +1634,7 @@ def _torch_cuda_apply_vector_trails_to_frame(
                 overlay_t = layer["overlay"]
                 mask_t = layer["mask"]
                 color_t = torch.tensor([int(color_bgr[0]), int(color_bgr[1]), int(color_bgr[2])], device=device, dtype=torch.uint8)
+                offset = float(segment.get("offset",0))
                 for left, right in zip(points[:-1], points[1:]):
                     if not isinstance(left, (tuple, list)) or not isinstance(right, (tuple, list)) or len(left) < 2 or len(right) < 2:
                         continue
@@ -1670,11 +1644,14 @@ def _torch_cuda_apply_vector_trails_to_frame(
                     y2 = safe_float(right[1], math.nan)
                     if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
                         continue
+                    phase = offset
+                    offset += math.hypot(x2-x1,y2-y1)
                     for a, b, radius, is_circle in _styled_line_fragments(
                         (int(round(x1)), int(round(y1))),
                         (int(round(x2)), int(round(y2))),
                         thickness,
                         style,
+                        offset=phase,
                     ):
                         ax, ay = float(a[0]), float(a[1])
                         bx, by = float(b[0]), float(b[1])
@@ -2907,6 +2884,9 @@ def _augment_gl_export_packet(
     new_widths = np.concatenate((packet.trail_widths, extra_widths), axis=0)
     new_styles = np.concatenate((packet.trail_styles, extra_styles), axis=0)
     new_screen = np.concatenate((old_screen, extra_screen), axis=0)
+    old_offsets = packet.trail_offsets if len(packet.trail_offsets) == base_count else segment_offsets(packet.trail_segments)
+    extra_offsets = np.zeros(len(extra_segments),np.float32)
+    new_offsets = np.r_[old_offsets,extra_offsets]
     extra_bytes = sum(
         value.nbytes
         for value in (
@@ -2915,6 +2895,7 @@ def _augment_gl_export_packet(
             extra_widths,
             extra_styles,
             extra_screen,
+            extra_offsets,
         )
     )
     return replace(
@@ -2923,6 +2904,7 @@ def _augment_gl_export_packet(
         trail_colors=np.ascontiguousarray(new_colors),
         trail_widths=np.ascontiguousarray(new_widths),
         trail_styles=np.ascontiguousarray(new_styles),
+        trail_offsets=np.ascontiguousarray(new_offsets,dtype=np.float32),
         trail_screen_space=np.ascontiguousarray(new_screen),
         text=tuple(text),
         cache_bytes=int(packet.cache_bytes + extra_bytes),

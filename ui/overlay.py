@@ -432,9 +432,6 @@ class OverlayMixin:
             message='Shader: off (existing trail renderer)'
         elif not self.opengl_overlay_requested():
             message='Shader fallback: Qt raster preview; OpenGL export can still use the shader.'
-        elif any(check.isChecked() and 'wav' in self.display_control_text(edit).lower()
-                 for check,edit in ((self.trail_before_check,self.before_style_edit),(self.trail_after_check,self.after_style_edit))):
-            message='Shader fallback: wavy trails use the existing renderer.'
         else:
             message='Shader: ready (OpenGL)'
         self.report_trail_shader_status(message)

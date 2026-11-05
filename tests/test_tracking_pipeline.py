@@ -27,6 +27,8 @@ class PipelineGeometryTests(unittest.TestCase):
         expected=store.compile_sources(df,{},revision=1).automatic[1]
         np.testing.assert_allclose(actual.smooth_segments,expected.smooth_segments,atol=2e-5)
         np.testing.assert_array_equal(actual.raw_segments,expected.raw_segments)
+        np.testing.assert_allclose(actual.raw_offsets,expected.raw_offsets,atol=2e-5)
+        np.testing.assert_allclose(actual.smooth_offsets,expected.smooth_offsets,atol=2e-5)
         np.testing.assert_array_equal(original.smooth_segments,old)
         self.assertIs(actual.smooth_segment_frames,original.smooth_segment_frames)
         self.assertIsNone(patch_entity_positions(original,{610:(0.,0.)}))

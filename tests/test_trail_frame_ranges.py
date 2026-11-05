@@ -14,6 +14,82 @@ import test_edit_interaction_followup as fixtures
 
 
 class TrailRangeGeometryTests(unittest.TestCase):
+    def test_after_honors_solid_dot_and_wave_in_both_retained_paths(self):
+        self.assertEqual(TrailRenderConfig().after.line_style,'dot')
+        for name,code in (('solid',0),('dot',2),('wave',4),('dash',1),('dashdot',3)):
+            with self.subTest(style=name):
+                spec=replace(self.spec,line_style=name,frame_ranges=(),manual_names=())
+                raster=self.store.build_geometry(1,TrailRenderConfig(after=spec))
+                self.assertEqual(set(raster.styles),{code})
+                shader=self.store.build_geometry(1,TrailRenderConfig(after=spec,shader=True))
+                batch=shader.shader_batches[0]
+                self.assertEqual(batch.uniforms(1)['u_trail'][2],code)
+                self.assertEqual(batch.vertices.shape[1],7)
+                self.assertGreater(batch.vertices[-1,6],0)
+                fallback=batch.cpu_instances(1)
+                self.assertEqual(set(fallback[:,9]),{code})
+                np.testing.assert_allclose(fallback[:,11],raster.offsets)
+
+    def test_dense_interpolation_preserves_dots_and_wave_in_qt_export(self):
+        from PySide6.QtWidgets import QApplication
+        from rendering.overlay_data_store import OverlayDataStore,OverlayStyle
+        from rendering.qt_export_renderer import OffscreenQtCompositor
+        from rendering.gl_export_renderer import OffscreenFrameRequest
+        app=QApplication.instance() or QApplication([])
+        data=pd.DataFrame(dict(track_id=1,frame=np.arange(1,102),x=10+np.arange(101)*.7,y=30,source='interpolated'))
+        store=TrailOverlayStore();store.install_snapshot(store.compile_sources(data,{},revision=1))
+        spec=replace(self.spec,simple=False,frame_ranges=(),manual_names=(),near_alpha=255,far_alpha=255,near_width=2,far_width=2)
+        frames={}
+        for style in ('solid','dot','wave'):
+            geometry=store.build_geometry(1,TrailRenderConfig(after=replace(spec,line_style=style)))
+            packet=OverlayDataStore().build_packet(1,generation=1,image_size=(100,60),style=OverlayStyle(),trail_geometry=geometry)
+            frame=np.zeros((60,100,3),np.uint8)
+            _,frames[style]=OffscreenQtCompositor((100,60)).render_batch([OffscreenFrameRequest(1,frame,packet)])[0]
+        solid=frames['solid'][30,12:78].max(axis=1)>20
+        dotted=frames['dot'][30,12:78].max(axis=1)>20
+        self.assertGreater(solid.mean(),.95)
+        self.assertGreater(dotted.mean(),.15)
+        self.assertLess(dotted.mean(),.85)
+        rows,columns=np.where(frames['wave'].max(axis=2)>20)
+        self.assertGreater(np.ptp(rows),6)
+        self.assertGreater(np.ptp(columns),50)
+
+    def test_dense_vector_patterns_and_wave_keep_their_distance_offsets(self):
+        from PySide6.QtWidgets import QApplication
+        from PySide6.QtGui import QImage,QPainter
+        from ui.video_canvas import ZoomVideoCanvas
+        app=QApplication.instance() or QApplication([])
+        canvas=ZoomVideoCanvas();canvas.setMinimumSize(0,0);canvas.resize(100,60)
+        canvas.set_image(QImage(100,60,QImage.Format_RGB32))
+        groups=[[(f,10+f*.7,30) for f in range(1,102)]]
+        table=reviewer_render._trail_segment_table_from_smoothed_groups(groups)
+        for style in ('dot','wave'):
+            trails=[]
+            reviewer_render._append_dynamic_trails_from_segment_table(trails,table,track_key=1,
+                frame_id=1,mode='after',max_distance=None,mode_options=dict(style=style,start_alpha=255,end_alpha=255,
+                    start_width=1,end_width=1),first_frame=1,last_frame=101,color_fn=lambda _: (255,255,255))
+            frame=np.zeros((60,100,3),np.uint8)
+            output=reviewer_render.draw_vector_trails_on_frame(frame,trails)
+            if style=='dot':self.assertLess((output[30,12:78].max(axis=1)>20).mean(),.85)
+            else:self.assertGreater(np.ptp(np.where(output.max(axis=2)>20)[0]),2)
+            image=QImage(100,60,QImage.Format_RGB32);image.fill(0)
+            painter=QPainter(image)
+            try:
+                canvas.overlay_trails=trails;canvas.draw_vector_trails(painter)
+            finally:painter.end()
+            rgb=image.convertToFormat(QImage.Format_BGR888)
+            pixels=np.frombuffer(rgb.constBits(),np.uint8).reshape(60,rgb.bytesPerLine())[:,:300].reshape(60,100,3)
+            if style=='dot':self.assertLess((pixels[30,12:78].max(axis=1)>20).mean(),.85)
+            else:self.assertGreater(np.ptp(np.where(pixels.max(axis=2)>20)[0]),2)
+        canvas.close()
+
+    def test_cutting_frames_reuses_precomputed_distance_offsets(self):
+        spec=replace(self.spec,simple=False,frame_ranges=(),manual_names=())
+        with patch('rendering.trail_overlay_store.segment_offsets',side_effect=AssertionError('Recomputed during frame display')):
+            for frame in (2,4,6):
+                self.store.build_geometry(frame,TrailRenderConfig(after=spec))
+                self.store.build_geometry(frame,TrailRenderConfig(after=spec,shader=True))
+
     def setUp(self):
         self.df = pd.DataFrame([dict(track_id=1, frame=f, x=f*10, y=20) for f in range(1,11)])
         self.store = TrailOverlayStore()
@@ -72,6 +148,18 @@ class TrailRangeGeometryTests(unittest.TestCase):
 class TrailRangeUiTests(unittest.TestCase):
     setUpClass = classmethod(fixtures.EditInteractionFollowupTests.setUpClass.__func__)
     setUp = fixtures.EditInteractionFollowupTests.setUp
+
+    def test_after_default_is_dot_and_an_explicit_solid_choice_is_honored(self):
+        from PySide6.QtCore import QSettings
+        w=self.w
+        for platform in ('windows','macos','linux'):
+            settings=QSettings(str(Path(__file__).parents[1]/f'settings.{platform}.ini'),QSettings.IniFormat)
+            self.assertEqual(settings.value('display/trail_after_style'),'dot')
+        w.trail_after_check.setChecked(True)
+        w.after_style_edit.setCurrentText('solid')
+        self.assertEqual(w.current_trail_render_config().after.line_style,'solid')
+        w.after_style_edit.setCurrentText('wave')
+        self.assertEqual(w.current_trail_render_config().after.line_style,'wave')
 
     def test_range_filters_simple_and_dynamic_vector_preview_and_picking(self):
         w = self.w
