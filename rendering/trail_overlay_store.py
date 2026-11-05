@@ -263,6 +263,8 @@ class TrailModeSpec:
     enabled: bool = False
     simple: bool = False
     frame_limit: int | None = None
+    far_at: int | None = None
+    extra_frame_bounds: tuple[int, int] | None = None
     automatic_ids: tuple[int, ...] = ()
     manual_names: tuple[str, ...] = ()
     automatic_styles: Mapping[int, TrailEntityStyle] = field(default_factory=dict)
@@ -282,6 +284,8 @@ class TrailModeSpec:
             bool(self.enabled),
             bool(self.simple),
             self.frame_limit,
+            self.far_at,
+            self.extra_frame_bounds,
             tuple(self.automatic_ids),
             tuple(self.manual_names),
             tuple(
@@ -658,6 +662,7 @@ class TrailOverlayStore:
         for mode,spec in (('before',config.before),('after',config.after)):
             if not spec.enabled:
                 continue
+            bounds = self.mode_frame_bounds(snapshot, spec) or (0, 0)
             entities = [(snapshot.automatic.get(tid),spec.automatic_styles.get(tid),tid in spec.range_automatic_ids)
                         for tid in spec.automatic_ids]
             entities += [(snapshot.manual.get(name),spec.manual_styles.get(name),name in spec.range_manual_names)
@@ -678,10 +683,31 @@ class TrailOverlayStore:
                     offsets = offsets[mask]
                 if len(segments):
                     vertices = np.ascontiguousarray(np.column_stack((segments,frames,offsets)),np.float32)
-                    batches.append(TrailShaderBatch((key,entity.key,entity.geometry_token,mode),vertices,spec,color,entity.first_frame,entity.last_frame,mode))
+                    batches.append(TrailShaderBatch((key,entity.key,entity.geometry_token,mode),vertices,spec,color,*bounds,mode))
         geometry = TrailGeometry(shader_batches=tuple(batches),cache_bytes=sum(b.vertices.nbytes for b in batches))
         self.geometry_cache.put(key,geometry)
         return geometry
+
+    @staticmethod
+    def mode_frame_bounds(snapshot, spec):
+        from rendering.trail_styles import shared_frame_bounds
+        sources = []
+        if spec.extra_frame_bounds is not None:
+            a, b = spec.extra_frame_bounds
+            sources.append(([a], [b], None))
+        for entities, keys, limited in ((snapshot.automatic, spec.automatic_ids, spec.range_automatic_ids),
+                                        (snapshot.manual, spec.manual_names, spec.range_manual_names)):
+            for key in keys:
+                entity = entities.get(key)
+                if entity is None:
+                    continue
+                ranges = spec.frame_ranges or None
+                if spec.allowed_ranges and key in limited:
+                    ranges = ([(max(a,c), min(b,d)) for a,b in ranges for c,d in spec.allowed_ranges
+                               if max(a,c) <= min(b,d)] if ranges is not None else spec.allowed_ranges)
+                frames = entity.raw_segment_frames
+                sources.append((frames[:,0], frames[:,1], ranges))
+        return shared_frame_bounds(sources)
 
     def _append_mode(
         self,
@@ -698,6 +724,9 @@ class TrailOverlayStore:
     ) -> None:
         if not spec.enabled:
             return
+        from rendering.trail_styles import trail_fade_distance
+        fade_distance = trail_fade_distance(frame_id, mode, self.mode_frame_bounds(snapshot, spec),
+                                            spec.frame_limit, spec.far_at)
         for key in spec.automatic_ids:
             entity = snapshot.automatic.get(int(key))
             style = spec.automatic_styles.get(int(key))
@@ -708,6 +737,7 @@ class TrailOverlayStore:
                     spec,
                     frame_id=frame_id,
                     mode=mode,
+                    fade_distance=fade_distance,
                     allowed_ranges=(
                         spec.allowed_ranges
                         if int(key) in set(spec.range_automatic_ids)
@@ -729,6 +759,7 @@ class TrailOverlayStore:
                     spec,
                     frame_id=frame_id,
                     mode=mode,
+                    fade_distance=fade_distance,
                     allowed_ranges=(
                         spec.allowed_ranges
                         if str(key) in set(spec.range_manual_names)
@@ -749,6 +780,7 @@ class TrailOverlayStore:
         *,
         frame_id: int,
         mode: str,
+        fade_distance: float,
         allowed_ranges: tuple[tuple[int, int], ...],
         segment_parts: list[np.ndarray],
         color_parts: list[np.ndarray],
@@ -775,15 +807,13 @@ class TrailOverlayStore:
                 mask &= near_frame <= current
                 if spec.frame_limit is not None:
                     mask &= near_frame >= current - float(max(1, int(spec.frame_limit)))
-                denominator = max(1.0, current - float(entity.first_frame))
-                ratios_all = np.clip((current - near_frame) / denominator, 0.0, 1.0)
+                ratios_all = np.clip((current - near_frame) / fade_distance, 0.0, 1.0)
             else:
                 near_frame = segment_min
                 mask &= near_frame >= current
                 if spec.frame_limit is not None:
                     mask &= near_frame <= current + float(max(1, int(spec.frame_limit)))
-                denominator = max(1.0, float(entity.last_frame) - current)
-                ratios_all = np.clip((near_frame - current) / denominator, 0.0, 1.0)
+                ratios_all = np.clip((near_frame - current) / fade_distance, 0.0, 1.0)
         else:
             ratios_all = np.zeros(len(segments), dtype=np.float32)
         if allowed_ranges:

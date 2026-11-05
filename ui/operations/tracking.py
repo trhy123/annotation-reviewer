@@ -1052,9 +1052,10 @@ class OperationsTrackingMixin:
                 style=style, alpha=self.before_start_alpha_spin.value(), thickness=self.before_start_width_spin.value(), color=color)
                 for group in groups if len(group) > 1]
         trails = []
+        distance = self.trail_shared_fade_distance('before', frame)
         self.append_dynamic_trails_from_segment_table(trails, self.trail_segment_table_from_smoothed_groups(smoothed),
             entity_key=buffer.track_id, frame_id=frame, mode="before", frame_limit=limit,
-            first_frame=first, last_frame=last, start_alpha=self.before_start_alpha_spin.value(),
+            first_frame=first, last_frame=last, far_at=distance, start_alpha=self.before_start_alpha_spin.value(),
             end_alpha=self.before_end_alpha_spin.value(), start_width=self.before_start_width_spin.value(),
             end_width=self.before_end_width_spin.value(), style=style,
             color_fn=lambda ratio: self.interpolated_trail_color(buffer.track_id, ratio, 1, "before"))

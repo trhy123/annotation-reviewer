@@ -3,6 +3,33 @@ import math
 import numpy as np
 
 
+def shared_frame_bounds(sources):
+    """Bounds of sorted segment frames, clipped without scanning every frame."""
+    bounds = []
+    for starts, ends, ranges in sources:
+        if not len(starts):
+            continue
+        if ranges is None:
+            bounds.append((float(starts[0]), float(ends[-1])))
+            continue
+        for a, b in ranges:
+            left = int(np.searchsorted(starts, a, side='left'))
+            right = int(np.searchsorted(ends, b, side='right'))
+            if left < right:
+                bounds.append((float(starts[left]), float(ends[right-1])))
+    return (min(a for a, b in bounds), max(b for a, b in bounds)) if bounds else None
+
+
+def trail_fade_distance(frame, mode, bounds, frame_limit=None, far_at=None):
+    if far_at is not None:
+        return max(1., float(far_at))
+    if frame_limit is not None:
+        return max(1., float(frame_limit))
+    if bounds is None:
+        return 1.
+    return max(1., frame-bounds[0] if mode == 'before' else bounds[1]-frame)
+
+
 def segment_offsets(segments):
     if not len(segments):
         return np.empty(0, np.float32)

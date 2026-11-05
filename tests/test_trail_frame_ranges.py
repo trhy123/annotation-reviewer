@@ -14,6 +14,56 @@ import test_edit_interaction_followup as fixtures
 
 
 class TrailRangeGeometryTests(unittest.TestCase):
+    def test_shared_far_scale_and_fixed_frame_distance_agree_in_retained_paths(self):
+        style = make_entity_style((200,0,0), uniform=True, near_rgb=(200,0,0), far_rgb=(0,0,200), far_hsv=(0,0))
+        for mode, current in (('before',21),('after',1)):
+            short = range(11,22) if mode == 'before' else range(1,12)
+            rows = [dict(track_id=tid,frame=f,x=f*10,y=y)
+                    for tid,frames,y in ((1,range(1,22),20),(2,short,40)) for f in frames]
+            store = TrailOverlayStore()
+            store.install_snapshot(store.compile_sources(pd.DataFrame(rows),
+                {f:[dict(name='manual',x=f*10,y=60)] for f in short}, revision=1))
+            for far_at, limit, ranges, distance in ((None,None,(),20),(5,None,(),5),
+                                                   (None,50,(),50),(None,None,((5,17),),16)):
+                with self.subTest(mode=mode,far_at=far_at,limit=limit,ranges=ranges):
+                    spec = replace(self.spec,simple=False,frame_ranges=ranges,automatic_ids=(1,2),
+                        automatic_styles={1:style,2:style},manual_styles={'manual':style},
+                        far_at=far_at,frame_limit=limit,near_width=10,far_width=2)
+                    config = TrailRenderConfig(**{mode:spec})
+                    raster = store.build_geometry(current,config)
+                    shader = store.build_geometry(current,replace(config,shader=True))
+                    frame_pairs = np.concatenate([batch.vertices[:,4:6] for batch in shader.shader_batches])
+                    near = frame_pairs.max(axis=1) if mode == 'before' else frame_pairs.min(axis=1)
+                    ratio = np.clip(abs(current-near)/distance,0,1)
+                    np.testing.assert_allclose(raster.widths,10-8*ratio,atol=2e-6)
+                    fallback = np.concatenate([batch.cpu_instances(current) for batch in shader.shader_batches])
+                    np.testing.assert_allclose(fallback[:,:4],raster.segments)
+                    np.testing.assert_allclose(fallback[:,4:8],raster.colors/255,atol=1/255+1e-7)
+                    np.testing.assert_allclose(fallback[:,8],raster.widths,atol=2e-6)
+                    for batch in shader.shader_batches:
+                        values=batch.uniforms(current)['u_time']
+                        self.assertEqual(values[0]-values[1],distance)
+                    self.assertIs(shader,store.build_geometry(current+1,replace(config,shader=True)))
+
+    def test_legacy_export_uses_one_scale_for_short_and_long_ids_and_manual_trails(self):
+        rows = [dict(track_id=tid,frame=f,x=f*10,y=y)
+                for tid,start,y in ((1,1,20),(2,11,40)) for f in range(start,22)]
+        options = dict(show_before=True,before_ids={1,2},manual_before_names={'manual'},
+            manual_trail_points={'manual':[(f,f*10,60) for f in range(11,22)]},
+            before=dict(start_width=10,end_width=2,max_frame_distance=None,gradient_colors=True))
+        for far_at in (None,5):
+            options['before']['far_at']=far_at
+            prepared = reviewer_render.prepare_configured_trail_options(pd.DataFrame(rows),options)
+            _,trails = reviewer_render.draw_configured_trajectory_trails(np.zeros((100,240,3),np.uint8),
+                pd.DataFrame(rows),21,prepared,return_dynamic_trails=True)
+            self.assertEqual({t['track_id'] for t in trails},{1,2,'manual'})
+            for trail in trails:
+                near=max(p[0] for p in trail['points'])/10
+                if not np.isclose(near,round(near),atol=1e-6):
+                    continue
+                expected=10-8*min(1,(21-near)/(far_at or 20))
+                self.assertAlmostEqual(trail['thickness'],expected,places=5)
+
     def test_after_honors_solid_dot_and_wave_in_both_retained_paths(self):
         self.assertEqual(TrailRenderConfig().after.line_style,'dot')
         for name,code in (('solid',0),('dot',2),('wave',4),('dash',1),('dashdot',3)):
@@ -148,6 +198,58 @@ class TrailRangeGeometryTests(unittest.TestCase):
 class TrailRangeUiTests(unittest.TestCase):
     setUpClass = classmethod(fixtures.EditInteractionFollowupTests.setUpClass.__func__)
     setUp = fixtures.EditInteractionFollowupTests.setUp
+
+    def test_far_at_layout_control_states_and_settings_roundtrip(self):
+        from test_settings_roundtrip import SettingsRoundtripTests
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'settings.ini'
+            with SettingsRoundtripTests.window(self,path) as w:
+                w.selected_track_ids={1}
+                for mode in ('before','after'):
+                    enable=getattr(w,'trail_'+mode+'_check')
+                    edit=getattr(w,mode+'_trail_far_at_edit')
+                    simple=getattr(w,mode+'_trail_simple_check')
+                    all_frames=getattr(w,mode+'_trail_frames_all_check')
+                    enable.setChecked(False);self.assertFalse(edit.isEnabled())
+                    enable.setChecked(True);simple.setChecked(False)
+                    for all_value in (True,False):
+                        all_frames.setChecked(all_value);self.assertTrue(edit.isEnabled())
+                    simple.setChecked(True);self.assertFalse(edit.isEnabled())
+                    self.assertTrue(getattr(w,mode+'_trail_range_edit').isEnabled())
+                    simple.setChecked(False);edit.setText('40')
+                    self.assertEqual(getattr(w.current_trail_render_config(),mode).far_at,40)
+                    self.assertEqual(w.export_trail_options()[mode]['far_at'],40)
+                    layout=edit.parentWidget().layout()
+                    self.assertEqual(layout.getItemPosition(layout.indexOf(edit))[:2],(5,4))
+                    ids=getattr(w,mode+'_persistent_trail_edit')
+                    self.assertEqual(layout.getItemPosition(layout.indexOf(ids))[:2],(6,1))
+                    w.settings_scope_combo.setCurrentText('Trail '+mode);w.save_display_settings()
+            with SettingsRoundtripTests.window(self,path) as w:
+                for mode in ('before','after'):
+                    self.assertEqual(w.trail_far_at(mode),40)
+                    getattr(w,mode+'_trail_far_at_edit').clear()
+                    self.assertIsNone(w.trail_far_at(mode))
+                    w.settings_scope_combo.setCurrentText('Trail '+mode);w.save_display_settings()
+                self.assertEqual(w.settings.value('display/trail_before_far_at'),'')
+
+    def test_vector_preview_uses_shared_scale_and_updates_far_at_immediately(self):
+        w=self.w
+        w.session.base_df=pd.DataFrame([dict(track_id=tid,frame=f,x=f*10,y=y,w=10,h=10,**{'class':'bee'})
+            for tid,start,y in ((1,1,20),(2,11,40)) for f in range(start,22)])
+        w.session.rebuild();w._annotation_revision+=1;w.selected_track_ids={1,2};w.current_frame=21
+        w.trail_before_check.setChecked(True);w.trail_after_check.setChecked(False)
+        w.before_trail_simple_check.setChecked(False);w.before_trail_frames_all_check.setChecked(True)
+        w.before_start_width_spin.setValue(10);w.before_end_width_spin.setValue(2)
+        for far_at in ('','5'):
+            w.before_trail_far_at_edit.setText(far_at)
+            trails=w.build_vector_trails(21)
+            self.assertEqual(w.trail_shared_fade_distance('before',21),int(far_at or 20))
+            self.assertEqual({t['track_id'] for t in trails},{1,2})
+            for trail in trails:
+                near=max(p[0] for p in trail['points'])/10
+                if not np.isclose(near,round(near),atol=1e-6):
+                    continue
+                self.assertAlmostEqual(trail['thickness'],10-8*min(1,(21-near)/int(far_at or 20)),places=5)
 
     def test_after_default_is_dot_and_an_explicit_solid_choice_is_honored(self):
         from PySide6.QtCore import QSettings

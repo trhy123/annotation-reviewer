@@ -493,6 +493,8 @@ class OverlayMixin:
                     else self.after_trail_simple_check.isChecked()
                 ),
                 frame_limit=self.trail_frame_limit(mode),
+                far_at=self.trail_far_at(mode),
+                extra_frame_bounds=self.pending_trail_frame_bounds() if before else None,
                 automatic_ids=automatic_ids,
                 manual_names=manual_names,
                 automatic_styles=automatic_styles,

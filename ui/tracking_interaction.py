@@ -114,9 +114,8 @@ class TrackingCanvasInteraction(QObject):
         if simple:
             color=window.color_tuple(getattr(window,mode+'_start_color')) if getattr(window,mode+'_apply_color_all_check').isChecked() else rgb
         else:
-            values=self.pick_points[self.pick_points[:,0]==track_id,1]
-            end=float(values.min() if before else values.max())
-            ratio=np.clip(abs(window.current_frame-frame)/max(1.,abs(window.current_frame-end)),0,1)
+            distance=window.trail_shared_fade_distance(mode,window.current_frame)
+            ratio=np.clip(abs(window.current_frame-frame)/distance,0,1)
             near,far=window.trail_endpoint_rgbs(rgb,mode)
             step=window.trail_color_bucket_spin.value()
             color=tuple(int(np.clip(round((near[i]+ratio*(far[i]-near[i]))/step)*step,0,255)) for i in range(3))
@@ -390,7 +389,8 @@ class TrackingCanvasInteraction(QObject):
                 current, limit = window.current_frame, window.trail_frame_limit('before')
                 near = segments[:, 3]
                 segments = segments[(near <= current) & (near >= (current-limit if limit else -np.inf))]
-                ratio = np.clip((current-segments[:, 3])/max(1., current-(window.tracking_controller.buffer.first_frame or current)), 0., 1.) if len(segments) else np.array([])
+                distance = window.trail_shared_fade_distance('before', current)
+                ratio = np.clip((current-segments[:, 3])/distance, 0., 1.) if len(segments) else np.array([])
             if len(segments):
                 alpha = window.before_start_alpha_spin.value() + ratio*(window.before_end_alpha_spin.value()-window.before_start_alpha_spin.value())
                 width = window.before_start_width_spin.value() + ratio*(window.before_end_width_spin.value()-window.before_start_width_spin.value())
@@ -451,7 +451,9 @@ class TrackingCanvasInteraction(QObject):
             color=spec.automatic_styles.get(ctrl.buffer.track_id) or make_entity_style(window.id_rgb(ctrl.buffer.track_id),
                 uniform=window.before_apply_color_all_check.isChecked(),near_rgb=window.color_tuple(window.before_start_color),
                 far_rgb=window.color_tuple(window.before_end_color),far_hsv=window.trail_far_hsv_delta('before'))
-            batches=self.pending_trail_geometry.batches(ctrl.buffer,spec,color)
+            snapshot=window.trail_overlay_store.snapshot
+            bounds=window.trail_overlay_store.mode_frame_bounds(snapshot,spec) if snapshot is not None else spec.extra_frame_bounds
+            batches=self.pending_trail_geometry.batches(ctrl.buffer,spec,color,bounds)
         elif not shader:
             self.paint_trail(None)
         editing = ctrl.armed or ctrl.panel.edit_template.isChecked() or (ctrl.busy and not ctrl.template_ready)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 from core.type_catalog import event_label
-from rendering.trail_styles import segment_offsets, wave_points
+from rendering.trail_styles import segment_offsets, wave_points, shared_frame_bounds, trail_fade_distance
 from rendering.class_counts import count_classes, details_class_counts, format_class_counts
 
 import math
@@ -986,12 +986,13 @@ def _append_dynamic_trails_from_segment_table(
         lower = current - float(max_distance) if max_distance is not None and int(max_distance) > 0 else -np.inf
         left = int(np.searchsorted(seg_near, lower, side="left"))
         right = int(np.searchsorted(seg_near, current, side="right"))
-        denom = max(1.0, current - float(first_frame if first_frame is not None else frame_id))
     else:
         upper = current + float(max_distance) if max_distance is not None and int(max_distance) > 0 else np.inf
         left = int(np.searchsorted(seg_near, current, side="left"))
         right = int(np.searchsorted(seg_near, upper, side="right"))
-        denom = max(1.0, float(last_frame if last_frame is not None else frame_id) - current)
+    denom = trail_fade_distance(current, mode, (first_frame or current, last_frame or current),
+                                max_distance if max_distance and max_distance > 0 else None,
+                                mode_options.get('far_at'))
     if left >= right:
         return
     idxs = np.arange(left, right, dtype=np.intp)
@@ -1123,6 +1124,16 @@ def prepare_configured_trail_options(df: pd.DataFrame, options: dict[str, Any] |
         "manual_segment_tables": manual_segment_tables,
         "span_values": span_values,
     }
+    mode_bounds = {}
+    for mode in ('before', 'after'):
+        ranges = prepared.get(mode, {}).get('frame_ranges') or None
+        ids = prepared.get(mode+'_ids', prepared.get('track_ids', ()))
+        names = prepared.get('manual_'+mode+'_names', ())
+        sources = [(table['f1'], table['f2'], ranges) for tables, keys in
+                   ((track_segment_tables, ids), (manual_segment_tables, names))
+                   for key in keys if (table := tables.get(key))]
+        mode_bounds[mode] = shared_frame_bounds(sources)
+    prepared['_trail_cache']['mode_bounds'] = mode_bounds
     return prepared
 
 
@@ -2131,6 +2142,8 @@ def draw_configured_trajectory_trails(
 ) -> np.ndarray | tuple[np.ndarray, list[dict[str, Any]]]:
     if not options:
         return (frame_bgr, []) if return_dynamic_trails else frame_bgr
+    if not options.get('_trail_cache'):
+        options = prepare_configured_trail_options(df, options)
     before_options = dict(options.get("before", {}))
     after_options = dict(options.get("after", {}))
     before_ids_raw = options.get("before_ids", options.get("track_ids", set()))
@@ -2224,6 +2237,10 @@ def draw_configured_trajectory_trails(
             continue
         simple = bool(mode_options.get("simple", False))
         max_distance = safe_int(mode_options.get("max_frame_distance"), None)
+        bounds = cache.get('mode_bounds', {}).get(mode) or (frame_id, frame_id)
+        fade_distance = trail_fade_distance(frame_id, mode, bounds,
+                                            max_distance if max_distance and max_distance > 0 else None,
+                                            mode_options.get('far_at'))
         total_ids = len(mode_ids)
         for tid in sorted(mode_ids):
             if cache and not simple:
@@ -2238,8 +2255,8 @@ def draw_configured_trajectory_trails(
                         mode=mode,
                         mode_options=mode_options,
                         max_distance=max_distance,
-                        first_frame=int(cached_points[0][0]),
-                        last_frame=int(cached_points[-1][0]),
+                        first_frame=bounds[0],
+                        last_frame=bounds[1],
                         color_fn=lambda ratio, tid=tid, total_ids=total_ids, mode_options=mode_options: _configured_trail_rgb(
                             tid,
                             ratio,
@@ -2278,18 +2295,14 @@ def draw_configured_trajectory_trails(
                         else (point[0] >= frame_id and (max_distance is None or max_distance <= 0 or abs(int(point[0]) - int(frame_id)) <= int(max_distance)))
                     )
                 ]
-            source_past_frames = [int(point[0]) for point in source_points if int(point[0]) <= int(frame_id)]
-            source_future_frames = [int(point[0]) for point in source_points if int(point[0]) >= int(frame_id)]
-            source_before_den = max(1.0, float(int(frame_id) - min(source_past_frames))) if source_past_frames else 1.0
-            source_after_den = max(1.0, float(max(source_future_frames) - int(frame_id))) if source_future_frames else 1.0
             for left, right in zip(smooth_points[:-1], smooth_points[1:]):
                 if simple:
                     ratio = 0.0
                 elif bool(mode_options.get("gradient_colors", False)):
                     if mode == "before":
-                        ratio = max(0.0, min(1.0, (float(frame_id) - max(float(left[0]), float(right[0]))) / source_before_den))
+                        ratio = max(0.0, min(1.0, (float(frame_id) - max(float(left[0]), float(right[0]))) / fade_distance))
                     else:
-                        ratio = max(0.0, min(1.0, (min(float(left[0]), float(right[0])) - float(frame_id)) / source_after_den))
+                        ratio = max(0.0, min(1.0, (min(float(left[0]), float(right[0])) - float(frame_id)) / fade_distance))
                 else:
                     ratio = max(0.0, min(1.0, ((left[0] + right[0]) / 2.0 - span_start) / float(span_den)))
                 start_alpha = int(mode_options.get("start_alpha", 150) or 150)
@@ -2339,17 +2352,12 @@ def draw_configured_trajectory_trails(
                         mode=mode,
                         mode_options=mode_options,
                         max_distance=max_distance,
-                        first_frame=int(cached_points[0][0]),
-                        last_frame=int(cached_points[-1][0]),
+                        first_frame=bounds[0],
+                        last_frame=bounds[1],
                         color_fn=manual_color_for_ratio,
                     )
                     continue
             source_groups = cache.get("manual_smoothed_points", {}).get(str(name), []) if cache else []
-            source_frames_for_name = [int(point[0]) for group in source_groups for point in group]
-            source_past_frames = [f for f in source_frames_for_name if f <= int(frame_id)]
-            source_future_frames = [f for f in source_frames_for_name if f >= int(frame_id)]
-            source_before_den = max(1.0, float(int(frame_id) - min(source_past_frames))) if source_past_frames else 1.0
-            source_after_den = max(1.0, float(max(source_future_frames) - int(frame_id))) if source_future_frames else 1.0
             if simple:
                 smooth_groups = [list(group) for group in source_groups]
             else:
@@ -2372,9 +2380,9 @@ def draw_configured_trajectory_trails(
                         ratio = 0.0
                     elif bool(mode_options.get("gradient_colors", False)):
                         if mode == "before":
-                            ratio = max(0.0, min(1.0, (float(frame_id) - max(float(left[0]), float(right[0]))) / source_before_den))
+                            ratio = max(0.0, min(1.0, (float(frame_id) - max(float(left[0]), float(right[0]))) / fade_distance))
                         else:
-                            ratio = max(0.0, min(1.0, (min(float(left[0]), float(right[0])) - float(frame_id)) / source_after_den))
+                            ratio = max(0.0, min(1.0, (min(float(left[0]), float(right[0])) - float(frame_id)) / fade_distance))
                     else:
                         ratio = max(0.0, min(1.0, ((left[0] + right[0]) / 2.0 - span_start) / float(span_den)))
                     start_alpha = int(mode_options.get("start_alpha", 150) or 150)

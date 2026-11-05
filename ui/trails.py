@@ -1,6 +1,6 @@
 from __future__ import annotations
 from app.i18n import tr
-from rendering.trail_styles import segment_offsets
+from rendering.trail_styles import segment_offsets, shared_frame_bounds, trail_fade_distance
 from PySide6.QtGui import QColor
 from bisect import bisect_left
 from bisect import bisect_right
@@ -230,6 +230,42 @@ class TrailsMixin:
         spin = self.before_trail_frames_spin if mode == "before" else self.after_trail_frames_spin
         return max(1, int(spin.value()))
 
+    def trail_far_at(self, mode: str) -> int | None:
+        edit = getattr(self, mode+'_trail_far_at_edit', None)
+        value = safe_int(edit.text(), None) if edit is not None else None
+        return value if value is not None and value > 0 else None
+
+    def pending_trail_frame_bounds(self):
+        ctrl = getattr(self, 'tracking_controller', None)
+        if ctrl is None or ctrl.buffer is None or not ctrl.panel.show_trail.isChecked():
+            return None
+        ranges = self.trail_ranges_intersection('before', list(ctrl.buffer.visible_intervals.ranges))
+        ranges = [(a,b) for a,b in ranges if a < b]
+        return (min(a for a,b in ranges), max(b for a,b in ranges)) if ranges else None
+
+    def trail_shared_fade_distance(self, mode, frame_id):
+        spec = getattr(self.current_trail_render_config(), mode)
+        snapshot = self.trail_overlay_store.snapshot
+        bounds = (TrailOverlayStore.mode_frame_bounds(snapshot, spec) if snapshot is not None else
+                  self.vector_trail_frame_bounds(mode, self.vector_trail_points_cache(), self.selected_binding_trail_scope()))
+        return trail_fade_distance(frame_id, mode, bounds, spec.frame_limit, spec.far_at)
+
+    def vector_trail_frame_bounds(self, mode, point_cache, binding_scope):
+        sources = []
+        pending = self.pending_trail_frame_bounds() if mode == 'before' else None
+        if pending is not None:
+            sources.append(([pending[0]], [pending[1]], None))
+        for tables, keys, kind in ((point_cache.get('auto_segment_tables', {}), self.trail_ids_for_mode(mode), 'auto_ids'),
+                                   (point_cache.get('manual_segment_tables', {}), self.trail_manual_names_for_mode(mode), 'manual_names')):
+            for key in keys:
+                table = tables.get(key)
+                if not table:
+                    continue
+                ranges = list(binding_scope['ranges']) if binding_scope and key in binding_scope[kind] else None
+                ranges = self.trail_ranges_intersection(mode, ranges)
+                sources.append((table['f1'], table['f2'], ranges))
+        return shared_frame_bounds(sources)
+
     def trail_allowed_frame_ranges(self, mode: str) -> tuple[tuple[int, int], ...]:
         edit = getattr(self, mode+'_trail_range_edit', None)
         text = edit.text().strip() if edit is not None else ''
@@ -361,6 +397,7 @@ class TrailsMixin:
         style: str,
         color_fn: Callable[[float], tuple[int, int, int]],
         allowed_ranges: list[tuple[int, int]] | None = None,
+        far_at: int | None = None,
     ) -> None:
         if not table:
             return
@@ -376,12 +413,11 @@ class TrailsMixin:
             lower = current - float(frame_limit) if frame_limit is not None and int(frame_limit) > 0 else -np.inf
             left = int(np.searchsorted(seg_near, lower, side="left"))
             right = int(np.searchsorted(seg_near, current, side="right"))
-            denom = max(1.0, current - float(first_frame if first_frame is not None else current))
         else:
             upper = current + float(frame_limit) if frame_limit is not None and int(frame_limit) > 0 else np.inf
             left = int(np.searchsorted(seg_near, current, side="left"))
             right = int(np.searchsorted(seg_near, upper, side="right"))
-            denom = max(1.0, float(last_frame if last_frame is not None else current) - current)
+        denom = trail_fade_distance(current, mode, (first_frame or current, last_frame or current), frame_limit, far_at)
         if left >= right:
             return
         idxs = np.arange(left, right, dtype=np.intp)
@@ -677,6 +713,8 @@ class TrailsMixin:
             int(self.after_trail_frames_all_check.isChecked()),
             self.before_trail_frames_spin.value(),
             self.after_trail_frames_spin.value(),
+            self.trail_far_at('before'),
+            self.trail_far_at('after'),
             self.before_start_alpha_spin.value(),
             self.before_end_alpha_spin.value(),
             self.after_start_alpha_spin.value(),
@@ -803,6 +841,8 @@ class TrailsMixin:
             if not enabled:
                 continue
             trail_ids = self.trail_ids_for_mode(mode)
+            manual_names = self.trail_manual_names_for_mode(mode)
+            bounds = self.vector_trail_frame_bounds(mode, point_cache, binding_scope) or (frame_id, frame_id)
             total_ids = len(trail_ids)
             start_alpha = self.before_start_alpha_spin.value() if mode == "before" else self.after_start_alpha_spin.value()
             end_alpha = self.before_end_alpha_spin.value() if mode == "before" else self.after_end_alpha_spin.value()
@@ -849,8 +889,9 @@ class TrailsMixin:
                     frame_id=frame_id,
                     mode=mode,
                     frame_limit=frame_limit,
-                    first_frame=int(points[0][0]) if points else None,
-                    last_frame=int(points[-1][0]) if points else None,
+                    first_frame=bounds[0],
+                    last_frame=bounds[1],
+                    far_at=self.trail_far_at(mode),
                     start_alpha=float(start_alpha),
                     end_alpha=float(end_alpha),
                     start_width=float(start_width),
@@ -864,7 +905,6 @@ class TrailsMixin:
                     ),
                     allowed_ranges=allowed_ranges,
                 )
-            manual_names = self.trail_manual_names_for_mode(mode)
             for name in sorted(manual_names):
                 points = list(manual_points_by_name.get(str(name), []))
                 if len(points) < 2:
@@ -904,8 +944,9 @@ class TrailsMixin:
                     frame_id=frame_id,
                     mode=mode,
                     frame_limit=frame_limit,
-                    first_frame=int(points[0][0]) if points else None,
-                    last_frame=int(points[-1][0]) if points else None,
+                    first_frame=bounds[0],
+                    last_frame=bounds[1],
+                    far_at=self.trail_far_at(mode),
                     start_alpha=float(start_alpha),
                     end_alpha=float(end_alpha),
                     start_width=float(start_width),
@@ -972,6 +1013,7 @@ class TrailsMixin:
                 for name in sorted(active_manual_names)
             },
             "before": {
+                "far_at": self.trail_far_at('before'),
                 "frame_ranges": self.trail_allowed_frame_ranges('before'),
                 "style": self.display_control_text(self.before_style_edit).strip().lower(),
                 "simple": self.before_trail_simple_check.isChecked(),
@@ -988,6 +1030,7 @@ class TrailsMixin:
                 "max_frame_distance": None if self.before_trail_frames_all_check.isChecked() else self.before_trail_frames_spin.value(),
             },
             "after": {
+                "far_at": self.trail_far_at('after'),
                 "frame_ranges": self.trail_allowed_frame_ranges('after'),
                 "style": self.display_control_text(self.after_style_edit).strip().lower(),
                 "simple": self.after_trail_simple_check.isChecked(),

@@ -966,6 +966,19 @@ class DataDisplayMixin:
         set_help(range_edit, help_message('data.display.trail_frame_ranges'))
         range_edit.editingFinished.connect(self.invalidate_trail_preview_cache)
         setattr(self, which+'_trail_range_edit', range_edit)
+        far_at = QLineEdit()
+        far_at.setMinimumWidth(0)
+        far_at.setMaximumWidth(54)
+        far_at.setValidator(QIntValidator(1, 2147483647, far_at))
+        far_at.setPlaceholderText(tr('Auto'))
+        far_label = QLabel(tr('Far at:'))
+        far_help = tr('Frame distance that reaches the far color, opacity and width. Blank: Auto uses Frames, or the shared farthest frame of the displayed IDs when All is enabled. Beyond this distance, the far style stays constant.')
+        set_help(far_at, far_help)
+        set_help(far_label, far_help)
+        far_at.textChanged.connect(self.trail_shader_changed)
+        far_at.editingFinished.connect(lambda mode=which, edit=far_at: edit.setText(str(self.trail_far_at(mode) or '')))
+        setattr(self, which+'_trail_far_at_edit', far_at)
+        setattr(self, which+'_trail_far_at_label', far_label)
         ids_edit.setPlaceholderText(tr("IDs, e.g. 12, 107, 200-203"))
         all_btn = QCheckBox(tr("All IDs"))
         pin_btn = QPushButton(tr("Pin selected"))
@@ -1050,12 +1063,15 @@ class DataDisplayMixin:
         layout.addWidget(far_hsv_s, 4, 2)
         layout.addWidget(QLabel(tr("Value:")), 4, 3, alignment=Qt.AlignRight)
         layout.addWidget(far_hsv_v, 4, 4)
-        layout.addWidget(QLabel(tr("Always trail IDs:")), 5, 0)
-        layout.addWidget(ids_edit, 5, 1, 1, 4)
         range_label = QLabel(tr('Frame range:'))
         set_help(range_label, help_message('data.display.trail_frame_ranges'))
-        layout.addWidget(range_label, 6, 0)
-        layout.addWidget(range_edit, 6, 1, 1, 4)
+        range_edit.setMinimumWidth(0)
+        layout.addWidget(range_label, 5, 0)
+        layout.addWidget(range_edit, 5, 1, 1, 2)
+        layout.addWidget(far_label, 5, 3, alignment=Qt.AlignRight)
+        layout.addWidget(far_at, 5, 4)
+        layout.addWidget(QLabel(tr("Always trail IDs:")), 6, 0)
+        layout.addWidget(ids_edit, 6, 1, 1, 4)
         layout.addWidget(all_btn, 7, 0)
         layout.addWidget(pin_btn, 7, 1, 1, 2)
         layout.addWidget(clear_btn, 7, 3, 1, 2)
@@ -1395,10 +1411,12 @@ class DataDisplayMixin:
                 (self.before_persistent_trail_edit, "display/trail_before_persistent_ids", ""),
                 (self.before_far_hsv_s_edit, "display/trail_before_far_hsv_s", "0"),
                 (self.before_far_hsv_v_edit, "display/trail_before_far_hsv_v", "0"),
+                (self.before_trail_far_at_edit, "display/trail_before_far_at", ""),
                 (self.after_style_edit, "display/trail_after_style", "dot"),
                 (self.after_persistent_trail_edit, "display/trail_after_persistent_ids", ""),
                 (self.after_far_hsv_s_edit, "display/trail_after_far_hsv_s", "0"),
                 (self.after_far_hsv_v_edit, "display/trail_after_far_hsv_v", "0"),
+                (self.after_trail_far_at_edit, "display/trail_after_far_at", ""),
                 (self.decoder_ffmpeg_edit, "decoder/ffmpeg_path", "ffmpeg.exe" if os.name == "nt" else "ffmpeg"),
                 (self.decoder_ffprobe_edit, "decoder/ffprobe_path", "ffprobe.exe" if os.name == "nt" else "ffprobe"),
                 (self.libmpv_path_edit, "playback/libmpv_path", ""),
@@ -1570,6 +1588,7 @@ class DataDisplayMixin:
             "display/metric_grid_outline_width": f"{float(self.metric_grid_outline_spin.value()):.3f}",
             "display/trail_before_enabled": int(self.trail_before_check.isChecked()),
             "display/trail_before_frame_ranges": self.before_trail_range_edit.text().strip(),
+            "display/trail_before_far_at": str(self.trail_far_at('before') or ''),
             "display/trail_before_style": self.display_control_text(self.before_style_edit),
             "display/trail_before_apply_colors_to_all": int(self.before_apply_color_all_check.isChecked()),
             "display/trail_before_frames": int(self.before_trail_frames_spin.value()),
@@ -1587,6 +1606,7 @@ class DataDisplayMixin:
             "display/trail_before_persistent_ids": "",
             "display/trail_after_enabled": int(self.trail_after_check.isChecked()),
             "display/trail_after_frame_ranges": self.after_trail_range_edit.text().strip(),
+            "display/trail_after_far_at": str(self.trail_far_at('after') or ''),
             "display/trail_after_style": self.display_control_text(self.after_style_edit),
             "display/trail_after_apply_colors_to_all": int(self.after_apply_color_all_check.isChecked()),
             "display/trail_after_frames": int(self.after_trail_frames_spin.value()),
@@ -1936,6 +1956,9 @@ class DataDisplayMixin:
             ]
             frames_all = self.after_trail_frames_all_check.isChecked()
         self.set_controls_enabled(widgets, enabled)
+        getattr(self, mode+'_trail_range_edit').setEnabled(enabled)
+        getattr(self, mode+'_trail_far_at_edit').setEnabled(enabled and not simple)
+        getattr(self, mode+'_trail_far_at_label').setEnabled(enabled and not simple)
         if mode == "before":
             simple = self.before_trail_simple_check.isChecked()
             frames_all = self.before_trail_frames_all_check.isChecked()

@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 import numpy as np
-from rendering.trail_styles import segment_offsets
+from rendering.trail_styles import segment_offsets, trail_fade_distance
 
 
 @dataclass(frozen=True)
@@ -30,9 +30,11 @@ class TrailShaderBatch:
         from rendering.trail_overlay_store import _style_code
         spec = self.spec
         style = int(_style_code(spec.line_style))
+        distance = trail_fade_distance(frame, self.mode, (self.first_frame, self.last_frame),
+                                       spec.frame_limit, spec.far_at)
         return dict(u_near=(*self.color.near_rgb, spec.near_alpha),
             u_far=(*self.color.far_rgb, spec.far_alpha),
-            u_time=(frame, self.first_frame, self.last_frame, spec.frame_limit or -1),
+            u_time=(frame, frame-distance, frame+distance, spec.frame_limit or -1),
             u_trail=(spec.near_width, spec.far_width, style, float(spec.simple)),
             u_after=float(self.mode == 'after'))
 
@@ -44,10 +46,10 @@ class TrailShaderBatch:
             return np.empty((0, 12), np.float32)
         if self.mode == 'before':
             age = frame-np.maximum(data[:, 4], data[:, 5])
-            denominator = max(1, frame-self.first_frame)
         else:
             age = np.minimum(data[:, 4], data[:, 5])-frame
-            denominator = max(1, self.last_frame-frame)
+        denominator = trail_fade_distance(frame, self.mode, (self.first_frame, self.last_frame),
+                                          spec.frame_limit, spec.far_at)
         mask = np.ones(len(data), bool) if spec.simple else (age >= 0)
         if not spec.simple and spec.frame_limit:
             mask &= age <= spec.frame_limit
@@ -74,7 +76,7 @@ class PendingTrailGeometry:
         self.blocks = {}
         self.serial = 0
 
-    def batches(self, buffer, spec, color):
+    def batches(self, buffer, spec, color, bounds=None):
         from tracking.trajectory_edit import smooth_segments
         fresh = self.token != buffer.token or self.version > buffer.version
         changes = getattr(buffer, 'changes', ())
@@ -115,6 +117,6 @@ class PendingTrailGeometry:
                 self.blocks.pop(block,None)
         self.version = buffer.version
         ranges = buffer.visible_intervals.ranges
-        first,last = (ranges[0][0],ranges[-1][1]) if ranges else (0,0)
+        first,last = bounds or ((ranges[0][0],ranges[-1][1]) if ranges else (0,0))
         return tuple(TrailShaderBatch(key,vertices,spec,color,first,last)
             for _block,(key,vertices) in sorted(self.blocks.items()))
