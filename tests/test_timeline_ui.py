@@ -22,6 +22,37 @@ from workers.seek_thumbnail import SeekThumbnailWorker
 
 
 class TimelineGuiTests(unittest.TestCase):
+    def test_accurate_request_upgrades_previously_cached_approximate_image(self):
+        worker=SeekThumbnailWorker();worker.document=('upgrade',1)
+        request=dict(document=worker.document,epoch=0,frame=5,width=16,height=8,accurate=True,expected_pts=.16)
+        key=worker.cache_key(request);image=QImage(16,8,QImage.Format_RGB888)
+        worker.cache[key]=image
+        self.assertIsNone(worker.cached(request,include_base=False))
+        worker.exact_cache.add(key)
+        self.assertIs(worker.cached(request,include_base=False),image)
+        worker.close()
+
+    def test_stationary_hover_is_refined_when_the_picture_index_arrives(self):
+        c=self.window.seek_thumbnail
+        c.hover(20);c.fine_timer.stop()
+        self.assertNotIn('expected_pts',c.current_request)
+        self.future.set_result(self.index);self.book.activate()
+        c.preload_when_idle()
+        self.assertTrue(c.fine_timer.isActive())
+        c.fine_timer.stop()
+        with patch.object(c.worker,'submit') as submit:
+            c.request()
+            self.assertEqual(submit.call_args.args[0]['expected_pts'],self.index.raw_pts[19])
+
+    def test_preview_width_validator_and_value_share_the_80_to_999_range(self):
+        from PySide6.QtGui import QValidator
+        field=self.window.seek_preview_width
+        for text in ('80','240','999'):
+            self.assertEqual(field.validator().validate(text,0)[0],QValidator.State.Acceptable)
+            field.setValue(int(text));self.assertEqual(field.value(),int(text))
+        field.setValue(1000);self.assertEqual(field.value(),999)
+        self.assertNotEqual(field.validator().validate('1000',0)[0],QValidator.State.Acceptable)
+
     def test_finished_obsolete_thumbnail_remains_cached_without_replacing_latest_result(self):
         started=Event();release=Event();received=[]
         worker=SeekThumbnailWorker()

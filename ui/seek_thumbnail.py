@@ -151,6 +151,12 @@ class SeekThumbnailController(QObject):
 
     def preload_when_idle(self):
         w=self.window
+        if self.frame is not None and self.preview_allowed() and self.current_request is not None:
+            request = self.make_request(self.frame)
+            if (request is not None and request.get('expected_pts') is not None
+                    and self.current_request.get('expected_pts') != request['expected_pts']
+                    and not self.fine_timer.isActive()):
+                self.fine_timer.start(0)
         idle=(not self.closed and w.seek_preview_check.isChecked() and w.session.video_path is not None
               and not getattr(w,'_loading_depth',0) and getattr(w,'_active_document_load',None) is None
               and not w.playback_is_running() and w.exact_paused_pending_frame is None

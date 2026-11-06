@@ -122,6 +122,9 @@ class OperationsFileMixin:
         layout.addWidget(self.export_btn, 6, 2)
         layout.addWidget(self.export_settings_btn, 6, 3)
         layout.addWidget(self.file_demo_info_label, 7, 1, 1, 3)
+        self.compact_save_check = QCheckBox(tr('Compact SQLite save'))
+        set_help(self.compact_save_check, tr('Save current annotations and required metadata without edit logs or audit history. Keep the current Raw choice. Compact saving rewrites the file and may take longer.'))
+        layout.addWidget(self.compact_save_check, 8, 0, 1, 4)
         layout.setColumnStretch(1, 1)
         for control_name in [
             "ids_check",
@@ -2055,9 +2058,11 @@ class OperationsFileMixin:
             camera_payload = self.camera_save_payload()
             saving_session = self.session
             saving_document = getattr(saving_session, '_document_generation', 0)
-            history_entries = copy.deepcopy(self.history_entries_for_log())
+            compact_save = self.compact_save_check.isChecked() and not csv_export
+            history_entries = [] if compact_save else copy.deepcopy(self.history_entries_for_log())
             session_snapshot, save_token = saving_session.prepare_save(
                 Path(out_path), history_entries=history_entries, force_full=target_only or csv_export,
+                compact=compact_save, retain_commands=False,
             )
             self.sync_persisted_manual_binding_state(
                 frame=session_snapshot.working_df,

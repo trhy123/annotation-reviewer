@@ -208,7 +208,7 @@ class OrdinalVideoCapture:
         if start:
             command += ['-ss', f'{start:.9f}']
         target_pts = self.index.raw_pts[frame-1]
-        filters = f'select=gte(t\\,{target_pts-1e-7:.12f}),' + self.output_filter + 'showinfo'
+        filters = f'select=gte(t\\,{target_pts-1e-7:.12f}),' + self.output_filter + 'showinfo=checksum=0'
         command += self.input_args + ['-i', self.path, '-map', '0:v:0', '-an', '-sn', '-dn',
             '-vf', filters, '-fps_mode', 'passthrough', '-threads', '1',
             '-pix_fmt', 'bgr24', '-f', 'rawvideo', 'pipe:1']

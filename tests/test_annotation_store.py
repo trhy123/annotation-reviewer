@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import pandas as pd
-from core.annotation_store import ResultStore, load_annotations, metadata, read_history, read_commands, is_result_database
+from core.annotation_store import ResultStore, load_annotations, metadata, read_history, read_commands, is_result_database, COMPACT_COLUMNS
 from detection.raw_detection_cache import RawCacheWriter, RawCacheReader, read_metadata
 from core.reviewer_core import AnnotationSession, EditCommand
 
@@ -17,6 +17,55 @@ def rows():
 
 
 class AnnotationStoreTests(unittest.TestCase):
+    def test_compact_save_preserves_results_metadata_and_raw_but_removes_history_and_space(self):
+        self.raw_cache_path=self.raw_cache()
+        with ResultStore(self.path) as store:
+            store.save(rows(),raw_cache=self.raw_cache_path,metadata_values={'info_points':{'review_notes':'keep'},
+                'info_events':[{'type':'capture','start':2,'end':3}]},history=[{'details':'x'*2_000_000}],
+                commands=[{'op':'test','params':{'large':'x'*2_000_000}}])
+            store.save(rows().assign(x=55))
+        before=self.path.stat().st_size
+        session=AnnotationSession(self.root/'missing.csv');session.load_csv(self.path)
+        expected=session.working_df.drop(columns=['_source_row_index',*COMPACT_COLUMNS],errors='ignore').copy()
+        snapshot,_=session.prepare_save(self.path,compact=True)
+        self.assertEqual(snapshot.save_mode,'full')
+        self.assertEqual(snapshot.command_records,[])
+        snapshot.save_edited_as(self.path,history_entries=[],copy_working=False)
+        actual,meta=load_annotations(self.path)
+        pd.testing.assert_frame_equal(actual[expected.columns],expected,check_dtype=False)
+        self.assertEqual(meta['info_points']['review_notes'],'keep')
+        self.assertEqual(meta['info_events'],[{'type':'capture','start':2,'end':3}])
+        self.assertEqual(read_history(self.path),[]);self.assertEqual(read_commands(self.path),[])
+        with contextlib.closing(sqlite3.connect(self.path)) as db:
+            for table in ('manual_edits','save_transactions'):
+                self.assertEqual(db.execute('SELECT COUNT(*) FROM '+table).fetchone()[0],0)
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM raw_detections').fetchone()[0],3)
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0],'ok')
+            self.assertEqual(db.execute('PRAGMA freelist_count').fetchone()[0],0)
+        self.assertLess(self.path.stat().st_size,before//10)
+
+    def test_normal_save_can_keep_summary_without_copying_unused_command_payloads(self):
+        with ResultStore(self.path) as store:store.save(rows())
+        session=AnnotationSession(self.root/'missing.csv');session.load_csv(self.path)
+        session.persisted_commands=[{'op':'unused','params':{'large':object()}}]
+        summary=[{'op':'review','details':'keep this summary'}]
+        snapshot,_=session.prepare_save(self.path,history_entries=summary,retain_commands=False)
+        self.assertEqual(snapshot.command_records,[])
+        snapshot.save_edited_as(self.path,history_entries=summary,copy_working=False)
+        self.assertEqual(read_history(self.path),summary)
+        self.assertEqual(read_commands(self.path),[])
+
+    def test_unchanged_saves_do_not_add_audit_rows_or_grow_the_database(self):
+        with ResultStore(self.path) as store:store.save(rows(),history=[{'op':'review'}],commands=[])
+        before=self.path.stat().st_size
+        with ResultStore(self.path) as store:
+            revision=store.revision
+            for _ in range(20):store.save(rows(),history=[{'op':'review'}],commands=[])
+            self.assertEqual(store.revision,revision)
+            self.assertEqual(store.db.execute('SELECT COUNT(*) FROM save_transactions').fetchone()[0],1)
+            self.assertEqual(store.db.execute('SELECT COUNT(*) FROM manual_edits').fetchone()[0],0)
+        self.assertEqual(self.path.stat().st_size,before)
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name);self.path=self.root/'video_detections.sqlite'

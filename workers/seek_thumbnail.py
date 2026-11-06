@@ -52,6 +52,8 @@ class SeekThumbnailWorker(QObject):
             key=self.cache_key(request)
             cache=self.local_cache if request.get('local') else self.cache
             image=cache.get(key)
+            if request.get('accurate') and request.get('expected_pts') is not None and key not in self.exact_cache:
+                image=None
             if image is not None:
                 cache.move_to_end(key)
             elif include_base and not request.get('local'):
@@ -147,7 +149,7 @@ class SeekThumbnailWorker(QObject):
             x,y,cw,ch=request['crop'];filters.append(f'crop={cw}:{ch}:{x}:{y}:exact=1')
         width,height=self.decode_size(request)
         filters.append(f'scale={width}:{height}')
-        if verify:filters.append('showinfo')
+        if verify:filters.append('showinfo=checksum=0')
         command+=['-i',request['path'],
             '-map','0:v:0','-an','-sn','-dn','-frames:v','1','-vf',','.join(filters),'-fps_mode','passthrough',
             '-threads','1','-pix_fmt','rgb24','-f','rawvideo','-vcodec','rawvideo','pipe:1']

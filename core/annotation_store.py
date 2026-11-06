@@ -527,7 +527,7 @@ class ResultStore:
         return data, columns, meta
 
     def save(self, frame, *, metadata_values=None, history=None, commands=None, raw_cache=None,
-             raw_metadata=None, kind='review', replace=True, audit=True, expected_revision=None):
+             raw_metadata=None, kind='review', replace=True, audit=True, expected_revision=None, compact=False):
         """Stage a snapshot, then write only changed persistent rows. Append is used for inference batches."""
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
@@ -553,7 +553,7 @@ class ResultStore:
             persistent_changes_before = self.db.total_changes
             transaction = uuid.uuid4().hex
             initial = self.db.execute('SELECT COUNT(*) FROM save_transactions').fetchone()[0] == 0
-            if audit and not initial:
+            if audit and not initial and not compact:
                 select = ','.join('r.'+quote(c) for c in cols)
                 for row in self.db.execute('SELECT '+select+' FROM reviewed_detections r LEFT JOIN incoming i USING(_review_uid) WHERE (i._review_uid IS NULL AND ?) OR i._row_hash<>r._row_hash', (int(replace),)):
                     before = dict(zip(cols, row));uid = before['_review_uid']
@@ -573,12 +573,19 @@ class ResultStore:
             self._save_raw(raw_cache, raw_metadata, metadata_values)
             if 'info_events' in meta:
                 self._list_table('events', 'event_json', meta['info_events'])
-            if history is not None: self._list_table('history', 'entry_json', history)
-            if commands is not None: self._list_table('history_commands', 'command_json', [command_value(c) for c in commands])
+            if compact:
+                for table in ('history', 'history_commands', 'manual_edits', 'save_transactions'):
+                    self.db.execute('DELETE FROM '+table)
+            else:
+                if history is not None: self._list_table('history', 'entry_json', history)
+                if commands is not None: self._list_table('history_commands', 'command_json', [command_value(c) for c in commands])
             if self.db.total_changes > persistent_changes_before or initial:
                 self.set_metadata({'save_revision': revision+1})
-                self.db.execute('INSERT INTO save_transactions VALUES (?,?,?,?,?,?)', (transaction, time.time(), kind, added, modified, deleted))
+                if not compact:
+                    self.db.execute('INSERT INTO save_transactions VALUES (?,?,?,?,?,?)', (transaction, time.time(), kind, added, modified, deleted))
             self.db.execute('DROP TABLE incoming')
+        if compact:
+            self.db.execute('VACUUM')
         return dict(added=added, modified=modified, deleted=deleted)
 
     def save_delta(self, frame, *, deleted_uids=(), metadata_values=None, history=None, commands=None,

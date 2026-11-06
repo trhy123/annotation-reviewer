@@ -2,7 +2,7 @@ from __future__ import annotations
 from app.i18n import tr
 from app.constants import PERFORMANCE_DEFAULTS
 from ui.help_text import help_message, set_help
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, QSettings
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import QAbstractButton, QLineEdit as QtLineEdit, QComboBox as QtComboBox
@@ -42,6 +42,8 @@ import pandas as pd
 import re
 import sys
 import time
+import tempfile
+from pathlib import Path
 from app.config import DEFAULT_BOUTLIST_CONFIG, DEFAULT_BOUTLIST_PATH, MANUAL_ID_RESERVED_COLORS, collapse_portable_path, config_path_value, resolve_config_path
 from ui.widgets import QComboBox, ResolvedComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit, configure_decoder_combo
 
@@ -777,7 +779,7 @@ class DataDisplayMixin:
         self.seek_preview_check=QCheckBox(tr('Seek preview'))
         self.seek_preview_check.setChecked(self.setting_bool('display/seek_preview_enabled',True))
         self.seek_preview_width=SimpleIntEdit()
-        self.seek_preview_width.setRange(80,640)
+        self.seek_preview_width.setRange(80,999)
         self.seek_preview_width.setValue(safe_int(self.settings.value('display/seek_preview_width','240'),240) or 240)
         self.seek_preview_width.setPreferredWidth(50)
         self.seek_preview_width_label=QLabel(tr('Width px:'))
@@ -880,6 +882,10 @@ class DataDisplayMixin:
         set_help(self.settings_scope_combo, help_message('data.display.settings_scope'))
         save_row.addWidget(self.unsaved_settings_label, 1)
         save_row.addWidget(self.settings_scope_combo)
+        self.reset_display_settings_btn = QPushButton(tr('Reset'))
+        set_help(self.reset_display_settings_btn, tr('Restore saved settings for the selected scope. Keep unsaved changes in other groups.'))
+        self.reset_display_settings_btn.clicked.connect(self.reset_display_settings)
+        save_row.addWidget(self.reset_display_settings_btn)
         save_row.addWidget(self.save_display_settings_btn)
         outer.addLayout(save_row)
 
@@ -1412,11 +1418,13 @@ class DataDisplayMixin:
                 (self.before_far_hsv_s_edit, "display/trail_before_far_hsv_s", "0"),
                 (self.before_far_hsv_v_edit, "display/trail_before_far_hsv_v", "0"),
                 (self.before_trail_far_at_edit, "display/trail_before_far_at", ""),
+                (self.before_trail_range_edit, "display/trail_before_frame_ranges", ""),
                 (self.after_style_edit, "display/trail_after_style", "dot"),
                 (self.after_persistent_trail_edit, "display/trail_after_persistent_ids", ""),
                 (self.after_far_hsv_s_edit, "display/trail_after_far_hsv_s", "0"),
                 (self.after_far_hsv_v_edit, "display/trail_after_far_hsv_v", "0"),
                 (self.after_trail_far_at_edit, "display/trail_after_far_at", ""),
+                (self.after_trail_range_edit, "display/trail_after_frame_ranges", ""),
                 (self.decoder_ffmpeg_edit, "decoder/ffmpeg_path", "ffmpeg.exe" if os.name == "nt" else "ffmpeg"),
                 (self.decoder_ffprobe_edit, "decoder/ffprobe_path", "ffprobe.exe" if os.name == "nt" else "ffprobe"),
                 (self.libmpv_path_edit, "playback/libmpv_path", ""),
@@ -1754,6 +1762,61 @@ class DataDisplayMixin:
         self.settings_scope_combo.setCurrentText('Event types')
         self.save_display_settings()
         self.settings_scope_combo.setCurrentText(previous)
+
+    def reset_display_settings(self):
+        scope = self.settings_scope_combo.currentText()
+        previous_policy = self.playback_frame_policy()
+        previous_renderer = self.render_mode_combo.currentText()
+        values = {key: value for key, value in self.display_settings_values().items()
+                  if scope != 'All' and display_settings_group(key) != scope}
+        for key, value in self._saved_display_values.items():
+            if scope == 'All' or display_settings_group(key) == scope:
+                values[key] = value
+        original = self.settings
+        # Reuse the normal loader; the temporary overlay retains other groups' drafts.
+        with tempfile.TemporaryDirectory(prefix='ar-settings-') as folder:
+            restored = QSettings(str(Path(folder)/'settings.ini'), QSettings.Format.IniFormat)
+            for key in original.allKeys():
+                restored.setValue(key, original.value(key))
+            for group in ('event_types', 'verify_types'):
+                restored.remove(group)
+            for key, value in values.items():
+                restored.setValue(key, value)
+            self.settings = restored
+            try:
+                self.load_display_settings_from_ini()
+                if scope in ('All', 'Trajectory picking'):
+                    for key, control in (('trail', self.pick_trail_check), ('progress', self.pick_progress_check),
+                                         ('all', self.pick_all_check)):
+                        self.set_widget_value_quietly(control, self.setting_bool('display/pick_'+key))
+                    self.set_widget_value_quietly(self.pick_before_edit, restored.value('display/pick_before_frames', 500))
+                    self.set_widget_value_quietly(self.pick_after_edit, restored.value('display/pick_after_frames', 500))
+                from core.type_catalog import load_catalog
+                if scope in ('All', 'Event types'):
+                    self.event_types = load_catalog(restored, 'event_types', restored)
+                    table = getattr(self, 'event_types_table', None)
+                    if table is not None:
+                        table.reset_definitions(self.event_types)
+                    self.refresh_event_type_controls()
+                if scope in ('All', 'Boutlist fields'):
+                    self.verification_types = load_catalog(restored, 'verify_types', restored)
+                    self.verify_types_table.reset_definitions(self.verification_types)
+                    self.verify_before_save_check.setChecked(self.setting_bool('review/verify_before_save', True))
+                    for key, edit in self.boutlist_field_edits.items():
+                        edit.setText(str(restored.value('boutlist_fields/'+key, '')))
+                if scope in ('All', 'Others'):
+                    self.class_catalog_editor.reload()
+                    self.apply_ui_geometry_from_controls()
+            finally:
+                self.settings = original
+                restored.sync()
+                del restored
+        if self.render_mode_combo.currentText() != previous_renderer:
+            self.apply_render_mode(restart=True)
+        if self.playback_frame_policy() != previous_policy:
+            self.playback_frame_policy_changed(self.playback_frame_policy(), True)
+        self.refresh_settings_dirty_state()
+        self.refresh_display()
 
     def refresh_event_type_controls(self):
         current=self.info_event_type_combo.currentData()

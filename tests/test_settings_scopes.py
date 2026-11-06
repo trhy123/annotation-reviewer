@@ -15,6 +15,33 @@ class SettingsScopeTests(unittest.TestCase):
     setUpClass = classmethod(test_settings_roundtrip.SettingsRoundtripTests.setUpClass.__func__)
     window = test_settings_roundtrip.SettingsRoundtripTests.window
 
+    def test_reset_restores_only_saved_scope_and_does_not_write_settings(self):
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
+            w.before_start_alpha_spin.setValue(137)
+            w.before_trail_range_edit.setText('10-30')
+            w.settings_scope_combo.setCurrentText('Trail before');w.save_display_settings()
+            w.settings.sync();before=Path(w.settings.fileName()).read_bytes()
+            w.before_start_alpha_spin.setValue(42);w.before_trail_range_edit.setText('bad range')
+            w.after_start_alpha_spin.setValue(99)
+            w.reset_display_settings_btn.click()
+            self.assertEqual(w.before_start_alpha_spin.value(),137)
+            self.assertEqual(w.before_trail_range_edit.text(),'10-30')
+            self.assertEqual(w.after_start_alpha_spin.value(),99)
+            self.assertEqual(w.unsaved_settings_groups,['Trail after'])
+            w.settings.sync();self.assertEqual(Path(w.settings.fileName()).read_bytes(),before)
+            w.settings_scope_combo.setCurrentText('All');w.reset_display_settings()
+            self.assertEqual(w.unsaved_settings_groups,[])
+
+    def test_reset_type_catalog_removes_unsaved_added_rows_and_keeps_other_drafts(self):
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
+            before=w.verify_types_table.definitions()
+            w.verify_types_table.add_definition()
+            w.box_thickness_spin.setValue(6)
+            w.settings_scope_combo.setCurrentText('Boutlist fields');w.reset_display_settings()
+            self.assertEqual(w.verify_types_table.definitions(),before)
+            self.assertEqual(w.box_thickness_spin.value(),6)
+            self.assertEqual(w.unsaved_settings_groups,['Box'])
+
     def test_mapping_draft_not_used_until_its_scope_saved(self):
         with tempfile.TemporaryDirectory() as folder:
             ini=Path(folder)/'settings.ini'

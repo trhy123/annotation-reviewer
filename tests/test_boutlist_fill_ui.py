@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pandas as pd
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QLineEdit, QMenu
+from PySide6.QtWidgets import QApplication, QLineEdit, QMenu, QTableWidgetSelectionRange
 
 from core.boutlist_edit import BoutlistEditor
 from ui.boutlist_dialog import BoutSelectDialog
@@ -32,9 +32,11 @@ class BoutlistFillUiTests(unittest.TestCase):
         self.dialog.show()
         self.app.processEvents()
 
-    def drag(self, origin, target, *, series=False, cancel=False, choice=None):
+    def drag(self, origin, target, *, series=False, cancel=False, choice=None, columns=None):
         table = self.dialog.table
         table.setCurrentCell(*origin)
+        if columns is not None:
+            table.setRangeSelected(QTableWidgetSelectionRange(origin[0],columns[0],origin[0],columns[-1]),True)
         self.app.processEvents()
         handle = table.fill_handle_rect().center()
         QTest.mouseMove(table.viewport(), handle)
@@ -50,6 +52,18 @@ class BoutlistFillUiTests(unittest.TestCase):
             QTest.mouseMove(table.viewport(), end)
             QTest.mouseRelease(table.viewport(), Qt.MouseButton.LeftButton, pos=end)
             self.app.processEvents()
+
+    def test_multi_column_copy_and_up_series_are_atomic_and_keep_sort_order(self):
+        self.dialog.edit_button.setChecked(True)
+        self.drag((0,1),(3,3),columns=(1,2,3))
+        self.assertEqual([row[1:] for row in self.editor.rows],[['004','B4','C4']]*4)
+        self.assertEqual(len(self.editor.undo_stack),1)
+        self.dialog.step(redo=False)
+        toggle_configured_table_sort(self.dialog.table,0)
+        self.drag((3,1),(0,2),columns=(1,2),series=True)
+        self.assertEqual([self.editor.value(self.dialog.source_row(r),'a') for r in range(4)],['001','002','003','004'])
+        self.assertEqual([self.editor.value(r,'b') for r in range(4)],['B4']*4)
+        self.assertEqual(len(self.editor.undo_stack),1)
 
     def test_non_edit_has_no_handle_or_fill_and_editor_hides_handle(self):
         table = self.dialog.table

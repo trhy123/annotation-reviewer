@@ -23,6 +23,7 @@ class BoutlistTable(QTableWidget):
         self.fill_enabled = False
         self._fill_hover = False
         self._fill_origin = self._fill_end = None
+        self._fill_columns = ()
         self.setMouseTracking(True)
         self.currentCellChanged.connect(lambda *_: self.viewport().update())
 
@@ -30,13 +31,24 @@ class BoutlistTable(QTableWidget):
         self.fill_enabled = enabled
         self._fill_hover = False
         self._fill_origin = self._fill_end = None
+        self._fill_columns = ()
         self.viewport().unsetCursor()
         self.viewport().update()
+
+    def fill_source_columns(self):
+        ranges = self.selectedRanges()
+        if not ranges or any(part.topRow() != self.currentRow() or part.bottomRow() != self.currentRow() for part in ranges):
+            return ()
+        columns = sorted({column for part in ranges for column in range(part.leftColumn(), part.rightColumn()+1)})
+        return tuple(columns) if columns == list(range(columns[0], columns[-1]+1)) else ()
 
     def fill_handle_rect(self):
         index = self.currentIndex()
         if not self.fill_enabled or not index.isValid() or self.state() == QAbstractItemView.State.EditingState:
             return QRect()
+        columns = self.fill_source_columns()
+        if columns:
+            index = self.model().index(index.row(), columns[-1])
         rect = self.visualRect(index)
         handle = QRect(rect.right()-5, rect.bottom()-5, 6, 6)
         return handle if self.viewport().rect().contains(handle) else QRect()
@@ -50,6 +62,9 @@ class BoutlistTable(QTableWidget):
         if self._fill_origin is not None:
             a, b = self._fill_origin, self._fill_end
             rect = self.visualRect(self.model().index(*a)).united(self.visualRect(self.model().index(*b)))
+            if self._fill_columns:
+                rect = rect.united(self.visualRect(self.model().index(a[0], self._fill_columns[0])))
+                rect = rect.united(self.visualRect(self.model().index(b[0], self._fill_columns[0])))
             painter.setPen(QPen(color, 2))
             painter.drawRect(rect.adjusted(1, 1, -1, -1))
         if self._fill_hover or self._fill_origin is not None:
@@ -57,7 +72,8 @@ class BoutlistTable(QTableWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.fill_handle_rect().contains(event.position().toPoint()):
-            self._fill_origin = self._fill_end = (self.currentRow(), self.currentColumn())
+            self._fill_columns = self.fill_source_columns()
+            self._fill_origin = self._fill_end = (self.currentRow(), self._fill_columns[-1] if self._fill_columns else self.currentColumn())
             event.accept()
             return
         super().mousePressEvent(event)
@@ -68,12 +84,12 @@ class BoutlistTable(QTableWidget):
             index = self.indexAt(pos)
             if index.isValid():
                 row, column = self._fill_origin
-                self._fill_end = ((index.row(), column) if abs(index.row()-row) >= abs(index.column()-column)
+                self._fill_end = ((index.row(), column) if len(self._fill_columns) > 1 or abs(index.row()-row) >= abs(index.column()-column)
                                   else (row, index.column()))
             self.viewport().update()
             event.accept()
             return
-        hover = self.fill_enabled and self.visualRect(self.currentIndex()).contains(pos)
+        hover = self.fill_enabled and (self.visualRect(self.currentIndex()).contains(pos) or self.fill_handle_rect().adjusted(-3,-3,3,3).contains(pos))
         if hover != self._fill_hover:
             self._fill_hover = hover
             self.viewport().update()
@@ -90,6 +106,7 @@ class BoutlistTable(QTableWidget):
             self.viewport().update()
             if origin != end:
                 self.fillRequested.emit(*origin, *end)
+            self._fill_columns = ()
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -316,9 +333,12 @@ class BoutSelectDialog(QDialog):
             return
         source_row = self.source_row(from_row)
         source_column = str(self.boutlist.columns[from_column])
+        columns = self.table._fill_columns if from_column == to_column else ()
         if from_column == to_column:
             step = 1 if to_row > from_row else -1
-            targets = [(self.source_row(row), source_column) for row in range(from_row+step, to_row+step, step)]
+            targets = [(self.source_row(row), str(self.boutlist.columns[column]))
+                       for column in (columns or (from_column,))
+                       for row in range(from_row+step, to_row+step, step)]
         elif from_row == to_row:
             step = 1 if to_column > from_column else -1
             targets = [(source_row, str(self.boutlist.columns[column])) for column in range(from_column+step, to_column+step, step)]
@@ -333,7 +353,12 @@ class BoutSelectDialog(QDialog):
         action = menu.exec(self.table.viewport().mapToGlobal(self.table.visualRect(self.table.model().index(to_row, to_column)).bottomRight()))
         if action not in (copy, series):
             return
-        values = fill_values([seed], len(targets), series=action is series, direction=step)
+        if len(columns) > 1:
+            values = [value for column in columns
+                      for value in fill_values([self.editor.value(source_row, str(self.boutlist.columns[column]))],
+                                               abs(to_row-from_row), series=action is series, direction=step)]
+        else:
+            values = fill_values([seed], len(targets), series=action is series, direction=step)
         try:
             change = self.editor.commit_cells([(row, column, value) for (row, column), value in zip(targets, values)])
         except (OSError, ValueError) as exc:

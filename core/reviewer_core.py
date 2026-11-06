@@ -616,6 +616,8 @@ class AnnotationSession:
         *,
         history_entries: list[dict[str, Any]] | None = None,
         force_full: bool = False,
+        compact: bool = False,
+        retain_commands: bool = True,
     ) -> tuple[AnnotationSession, int]:
         """Freeze changed rows for the current database or a new clone of it."""
         from core.annotation_store import SQLITE_SUFFIXES
@@ -627,18 +629,21 @@ class AnnotationSession:
         clone_store = bool(current and current.is_file() and current.resolve() != path.resolve() and not path.exists())
         delta = bool(
             (same_store or clone_store) and self._store_revision is not None
-            and not self._full_save_generation and not force_full
+            and not self._full_save_generation and not force_full and not compact
             and not getattr(self, '_source_provenance_needs_upgrade', False)
             and not self.metadata.get('export_frame_range')
             and hasattr(self, "uid_index")
         )
         snapshot = copy.copy(self)
+        snapshot.compact_save = bool(compact)
         snapshot.save_mode = "delta" if delta else "full"
         snapshot._prepared_save = True
         snapshot._save_clone_source = current if delta and clone_store else None
         snapshot.expected_store_revision = self._store_revision if same_store or (delta and clone_store) else None
         snapshot.deleted_save_uids = tuple(self._deleted_uids) if delta else ()
         command_signature = self._command_signature()
+        if compact:
+            command_signature += ('compact',)
         self._save_command_signatures[self._save_generation] = command_signature
         snapshot._skip_saved_commands = delta and command_signature == self._saved_command_signature
         if delta:
@@ -654,8 +659,15 @@ class AnnotationSession:
         for attr in ("metadata", "working_info_points", "working_info_events",
                      "scale_calibration", "persisted_history", "store_metadata"):
             if hasattr(self, attr):
-                setattr(snapshot, attr, copy.deepcopy(getattr(self, attr)))
-        if snapshot._skip_saved_commands:
+                setattr(snapshot, attr, [] if compact and attr == 'persisted_history' else copy.deepcopy(getattr(self, attr)))
+        if compact or not retain_commands:
+            snapshot.commands = []
+            snapshot.redo_commands = []
+            snapshot.persisted_commands = []
+            snapshot.command_records = []
+            if compact:
+                history_entries = []
+        elif snapshot._skip_saved_commands:
             snapshot.commands = []
             snapshot.redo_commands = []
             snapshot.persisted_commands = []
@@ -2166,7 +2178,8 @@ class AnnotationSession:
         raw_cache = None if values.get('raw_storage') == 'omitted' else resolve_raw_source(
             values.get('raw_cache'), self.csv_path or csv_out,
             project=source, expected=values.get('raw_metadata'))
-        with annotation_writer(csv_out, source=source, replace_existing=replace_existing) as store:
+        compact = bool(getattr(self, 'compact_save', False))
+        with annotation_writer(csv_out, source=source, replace_existing=replace_existing or compact) as store:
             clone_source = getattr(self, '_save_clone_source', None)
             if clone_source is not None and store.copied_source != Path(clone_source).resolve():
                 from core.annotation_store import SaveRevisionConflict
@@ -2179,7 +2192,7 @@ class AnnotationSession:
             else:
                 store.save(export, metadata_values=values, history=entries, commands=commands,
                            expected_revision=self.expected_store_revision,
-                           raw_cache=raw_cache, raw_metadata=values.get('raw_metadata'))
+                           raw_cache=raw_cache, raw_metadata=values.get('raw_metadata'), compact=compact)
             self.saved_store_revision = store.revision
         self.last_saved_path = csv_out
         self.dirty = False
