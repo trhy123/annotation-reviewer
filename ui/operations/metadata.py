@@ -5,11 +5,12 @@ from PySide6.QtCore import QItemSelectionModel
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from core.type_catalog import review_value
-from PySide6.QtWidgets import QLineEdit, QComboBox, QFormLayout, QCheckBox
-from PySide6.QtWidgets import QDialog
-from PySide6.QtWidgets import QDialogButtonBox
-from PySide6.QtWidgets import QLabel
-from PySide6.QtWidgets import QMessageBox
+from PySide6.QtWidgets import QLineEdit, QComboBox, QFormLayout
+from ui.widgets import QCheckBox
+from ui.widgets import QDialog
+from ui.widgets import QDialogButtonBox
+from ui.widgets import QLabel
+from ui.widgets import QMessageBox
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
 from matching.manual_track_matching import ManualAlignment

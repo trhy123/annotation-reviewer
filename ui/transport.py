@@ -1,19 +1,20 @@
 from __future__ import annotations
 from app.i18n import tr
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction
-from PySide6.QtWidgets import QCheckBox
+from ui.widgets import QAction
+from ui.widgets import QCheckBox
 from PySide6.QtWidgets import QFrame
 from PySide6.QtWidgets import QHBoxLayout
-from PySide6.QtWidgets import QLabel
-from PySide6.QtWidgets import QMenu
-from PySide6.QtWidgets import QPushButton
+from ui.widgets import QLabel
+from ui.widgets import QMenu
+from ui.widgets import QPushButton
 from PySide6.QtWidgets import QSizePolicy
-from PySide6.QtWidgets import QToolButton
+from ui.widgets import QToolButton
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 from ui.timeline_widgets import SeekSlider
-from ui.widgets import QComboBox, SimpleIntEdit
+from ui.widgets import QComboBox, FrameTimeEdit
+from media.video_timeline import format_video_time
 from ui.help_text import help_message, set_help
 
 
@@ -49,7 +50,8 @@ class TransportMixin:
         left_row.setContentsMargins(0, 0, 0, 0)
         left_row.setSpacing(6)
 
-        self.frame_spin = SimpleIntEdit()
+        self.frame_spin = FrameTimeEdit(self.frame_elapsed_seconds, self.elapsed_seconds_to_frame,
+            lambda: getattr(self, '_navigation_duration_seconds', 0) >= 3600)
         self.frame_spin.setRange(1, 1)
         self.frame_spin.setBaseMinimumWidth(42)
         def resize_frame_input(*_args):
@@ -70,11 +72,18 @@ class TransportMixin:
         self.mouse_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.close_bout_btn = QPushButton(tr("Close"))
         self.close_bout_btn.clicked.connect(self.close_current_bout)
-        left_row.addWidget(QLabel(tr("Frame:")))
+        self.frame_units_combo = QComboBox()
+        self.frame_units_combo.addItem('Frame:', 'frame')
+        self.frame_units_combo.addItem('Time:', 'time')
+        self.frame_units_combo.setCurrentIndex(max(0, self.frame_units_combo.findData(str(self.settings.value('ui/timeline_units', 'frame')))))
+        self.frame_units_combo.currentIndexChanged.connect(self.update_navigation_units)
+        self.frame_units_combo.currentIndexChanged.connect(lambda *_: self.schedule_settings_dirty_state())
+        left_row.addWidget(self.frame_units_combo)
         left_row.addWidget(self.frame_spin)
         left_row.addWidget(self.frame_count_label)
         left_row.addWidget(self.frame_goto_btn)
         left_row.addStretch(1)
+        self.update_navigation_units()
         row.addWidget(left_panel, 1)
 
         transport_panel = QWidget()
@@ -167,6 +176,24 @@ class TransportMixin:
         panel.setMaximumHeight(80)
         self.sync_reverse_playback_state()
         return panel
+
+    def frame_elapsed_seconds(self, frame):
+        return max(0., self.frame_to_video_pts(frame)-self.frame_to_video_pts(1))
+
+    def elapsed_seconds_to_frame(self, seconds):
+        return self.video_pts_to_frame(seconds+self.frame_to_video_pts(1), nearest=True)
+
+    def update_navigation_units(self, *_args):
+        total = max(1, self.slider.maximum())
+        last = self.frame_elapsed_seconds(total)
+        step = (last-self.frame_elapsed_seconds(total-1)) if total > 1 else 0.
+        self._navigation_duration_seconds = (last+(step if step > 0 else 1/max(1.,float(self.session.fps or 25)))) if self.session.video_path or total > 1 else 0.
+        time_mode = self.frame_units_combo.currentData() == 'time'
+        self.frame_spin.set_time_mode(time_mode)
+        count = format_video_time(self._navigation_duration_seconds, show_hours=self._navigation_duration_seconds >= 3600) if time_mode else str(total)
+        self.frame_count_label.setText(tr('/ {v0}', v0=count))
+        self.slider.set_time_axis(time_mode, self.frame_elapsed_seconds, self.elapsed_seconds_to_frame,
+                                  show_hours=self._navigation_duration_seconds >= 3600)
 
     def separator(self) -> QFrame:
         line = QFrame()

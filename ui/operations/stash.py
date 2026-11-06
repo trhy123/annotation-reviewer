@@ -1,10 +1,12 @@
 """Compact, modeless operation-draft panel owned by the main window."""
+from PySide6.QtWidgets import QPushButton as _I18nNativeQPushButton
 from app.i18n import tr
 import copy
 import json
 import re
 from PySide6.QtCore import QDateTime, QEvent, QObject, QSignalBlocker, Qt, QTimer
-from PySide6.QtWidgets import QAbstractSpinBox, QCheckBox, QDateTimeEdit, QDialog, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit, QPushButton, QTableWidgetItem, QMessageBox, QStyle, QWidget
+from PySide6.QtWidgets import QAbstractSpinBox, QDateTimeEdit, QGridLayout, QHBoxLayout, QInputDialog, QLineEdit, QTableWidgetItem, QMessageBox, QStyle, QWidget
+from ui.widgets import QCheckBox, QDialog, QPushButton
 from ui.widgets import QTableWidget
 from core.operation_stash import OperationStash, operation_parts
 from core.reviewer_core import safe_int, ranges_to_text, parse_frame_ranges
@@ -56,7 +58,7 @@ class OperationInputHistory(QObject):
             'position':[window.clear_xywh_btn,window.apply_change_btn,window.add_apply_btn],
             'class':[window.class_btn],
             'interpolate':[window.clear_interpolate_btn,window.use_a_btn,window.use_b_btn,window.interpolate_btn,window.interpolate_delete_btn],
-            'swap':window.swap_tab_widget.findChildren(QPushButton),
+            'swap':window.swap_tab_widget.findChildren(_I18nNativeQPushButton),
             'trajectory':[window.trajectory_panel.curve_from_current,window.trajectory_panel.curve_to_current,window.trajectory_panel.edit_curve,window.trajectory_panel.apply_curve],
             'tracking':[window.tracking_controller.panel.new_id,window.tracking_controller.panel.confirm_id,window.tracking_controller.panel.auto_start,window.tracking_controller.panel.finish],
             'match':[window.bind_frame_btn,window.reject_manual_btn,window.unbind_manual_btn,window.ignore_manual_btn]}

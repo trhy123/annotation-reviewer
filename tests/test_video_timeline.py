@@ -19,6 +19,16 @@ from media.video_timeline import (begin_video_timeline, reconcile_session, Pictu
 
 
 class TimelineTests(unittest.TestCase):
+    def test_elapsed_time_format_and_parse(self):
+        from media.video_timeline import format_video_time,parse_video_time
+        for seconds,text in [(0,'00:00.000'),(.04,'00:00.040'),(62.5,'01:02.500'),(3601.234,'1:00:01.234')]:
+            self.assertEqual(format_video_time(seconds),text)
+            self.assertAlmostEqual(parse_video_time(text),seconds)
+        self.assertEqual(format_video_time(2,show_hours=True),'0:00:02.000')
+        self.assertEqual(format_video_time(62.5,milliseconds=False),'01:02')
+        for invalid in ('123','-1:01','1:60','1:60:00','00:nan','00:inf','word'):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):parse_video_time(invalid)
+
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.path = Path(self.folder.name)/'video.mkv'

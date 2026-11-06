@@ -15,6 +15,27 @@ class SettingsScopeTests(unittest.TestCase):
     setUpClass = classmethod(test_settings_roundtrip.SettingsRoundtripTests.setUpClass.__func__)
     window = test_settings_roundtrip.SettingsRoundtripTests.window
 
+    def test_time_units_and_live_language_save_and_reset_in_others_scope(self):
+        from app.i18n import install
+        install(self.app,'en')
+        self.addCleanup(install,self.app,'en')
+        with tempfile.TemporaryDirectory() as folder,self.window(Path(folder)/'settings.ini') as w:
+            w.frame_units_combo.setCurrentIndex(1)
+            w.language_combo.setCurrentIndex(w.language_combo.findData('zh_CN'));w.apply_ui_language()
+            w.settings_scope_combo.setCurrentText('Others');w.save_display_settings()
+            self.assertEqual(w.settings.value('ui/timeline_units'),'time')
+            self.assertEqual(w.settings.value('ui/language'),'zh_CN')
+            w.frame_units_combo.setCurrentIndex(0)
+            w.language_combo.setCurrentIndex(0);w.apply_ui_language()
+            self.assertEqual(w.swap_preview_btn.text(),'Preview')
+            w.box_thickness_spin.setValue(6)
+            w.reset_display_settings()
+            self.assertEqual(w.frame_units_combo.currentData(),'time')
+            self.assertTrue(w.frame_spin.time_mode)
+            self.assertEqual(w.swap_preview_btn.text(),'预览')
+            self.assertEqual(w.box_thickness_spin.value(),6)
+            self.assertEqual(w.unsaved_settings_groups,['Box'])
+
     def test_reset_restores_only_saved_scope_and_does_not_write_settings(self):
         with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
             w.before_start_alpha_spin.setValue(137)

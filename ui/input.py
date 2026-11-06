@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QAbstractScrollArea
 from PySide6.QtWidgets import QAbstractSpinBox
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QCheckBox
-from PySide6.QtWidgets import QGroupBox
+from ui.widgets import QGroupBox
 from PySide6.QtWidgets import QHeaderView
 from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QVBoxLayout

@@ -1,7 +1,8 @@
 """Editable model-number/class mapping shared by settings and annotation loading."""
 from app.i18n import tr
 from PySide6.QtCore import Qt, QSignalBlocker
-from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QTableWidgetItem, QAbstractItemView, QPushButton, QMessageBox, QSizePolicy, QApplication
+from PySide6.QtWidgets import QWidget, QHBoxLayout, QVBoxLayout, QTableWidgetItem, QAbstractItemView, QMessageBox, QSizePolicy, QApplication
+from ui.widgets import QPushButton
 from ui.widgets import QTableWidget
 from core.class_catalog import load_class_catalog, validate_classes
 

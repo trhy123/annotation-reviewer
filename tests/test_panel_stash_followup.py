@@ -31,8 +31,7 @@ class PanelStashFollowupTests(unittest.TestCase):
     def test_stash_restores_missing_target_without_blocking(self):
         dialog=self.stash()
         entry=dialog.selected()
-        entry['auto_ids']=[987654]
-        entry['id_text']='987654'
+        dialog.table.item(0,1).setText('987654')
         entry['anchors']={}
         with patch('ui.operations.stash.QMessageBox.warning') as warning:
             dialog.restore('Use range')
@@ -48,7 +47,7 @@ class PanelStashFollowupTests(unittest.TestCase):
 
     def test_height_uses_one_setting_and_remains_fixed_with_large_optional_page(self):
         w,tabs = self.w,self.w.command_mode_tabs
-        self.assertIs(type(tabs),QTabWidget)
+        self.assertIsInstance(tabs,QTabWidget)
         self.assertEqual(tabs.minimumHeight(),DEFAULT_COMMAND_PANEL_HEIGHT)
         self.assertEqual(tabs.maximumHeight(),tabs.minimumHeight())
         w.show()
@@ -195,7 +194,7 @@ class PanelStashFollowupTests(unittest.TestCase):
         self.assertEqual(w.merge_source_edit.text(),'1')
         self.assertFalse(w.choose_range_btn.isChecked())
 
-    def test_merge_fields_are_kept_when_stored_on_id_page(self):
+    def test_merge_fields_are_kept_when_stored_from_merge_inputs(self):
         w = self.w
         w.id_edit.setText('1')
         w.range_edit.setText('2-8')
@@ -205,7 +204,8 @@ class PanelStashFollowupTests(unittest.TestCase):
         w.open_operation_stash()
         dialog = w.operation_stash_dialog
         self.addCleanup(dialog.close)
-        dialog.store('range')
+        w.remember_stash_source(None,w.merge_source_edit)
+        dialog.store('focus')
         w.merge_target_edit.setText('1')
         w.merge_source_edit.setText('2')
         dialog.destination.setCurrentText('Merge ID')

@@ -1,5 +1,5 @@
 """English control help shared by the assembled pages. Keys are widget attributes."""
-from app.i18n import tr
+from app.i18n import tr, bind_text, bind_item_text, bound_text, join_text
 from PySide6.QtCore import Qt, QObject, QEvent
 from PySide6.QtWidgets import (QWidget, QLabel, QLineEdit, QComboBox, QAbstractSpinBox,
                               QAbstractButton, QCheckBox, QGridLayout, QFormLayout,
@@ -46,9 +46,12 @@ def set_help(widget, text):
     text=tr(text)
     if not isinstance(widget, QWidget):
         widget.setToolTip(tr(text))
+        bind_item_text(widget,'toolTip',text,'setToolTip','toolTip')
         return
     widget.setProperty('helpText', text)
+    bind_text(widget,'helpText',text,lambda owner,value: owner.setProperty('helpText',value),lambda owner: owner.property('helpText'))
     widget.setAccessibleDescription(tr(text))
+    bind_text(widget,'accessibleDescription',text,'setAccessibleDescription','accessibleDescription')
     if widget.property('valueTooltip'):
         input_value_tip(widget)
         return
@@ -70,7 +73,7 @@ def bind_label_help(root):
         if widget is None:
             return []
         if isinstance(widget, (QLineEdit, QComboBox, QAbstractSpinBox)):
-            return [str(widget.property('helpText') or '')]
+            return [bound_text(widget,'helpText',widget.property('helpText') or '')]
         if isinstance(widget, QStackedWidget):
             return [value for index in range(widget.count())
                     for value in descriptions(widget.widget(index))]
@@ -84,9 +87,9 @@ def bind_label_help(root):
         collected = []
         def finish():
             if label is not None and collected:
-                current = str(label.property('helpText') or '')
+                current = bound_text(label,'helpText',label.property('helpText') or '')
                 values = list(dict.fromkeys([value for value in [current, *collected] if value]))
-                set_help(label, '\n\n'.join(values))
+                set_help(label, join_text('\n\n',values))
         for widget in items:
             if isinstance(widget, (QLabel, QAbstractButton)):
                 finish()

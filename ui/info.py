@@ -1,6 +1,7 @@
 from __future__ import annotations
 from app.i18n import tr
-from PySide6.QtWidgets import QSplitter, QTextEdit, QTableWidget, QAbstractScrollArea, QHeaderView, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QPushButton, QSizePolicy, QStackedLayout
+from PySide6.QtWidgets import QSplitter, QTableWidget, QAbstractScrollArea, QHeaderView, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QPushButton, QSizePolicy, QStackedLayout
+from ui.widgets import QTextEdit
 from PySide6.QtCore import Qt
 from core.reviewer_core import safe_float
 from typing import Any

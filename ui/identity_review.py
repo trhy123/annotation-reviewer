@@ -1,11 +1,14 @@
 """Draft-only identity review UI; edits use the existing undo/save command path."""
+from PySide6.QtWidgets import QCheckBox as _I18nNativeQCheckBox
+from PySide6.QtWidgets import QPushButton as _I18nNativeQPushButton
 from app.i18n import tr
 from concurrent.futures import ThreadPoolExecutor
 import threading
 
 from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, Qt, QSignalBlocker, QTimer, Signal, QItemSelection, QItemSelectionModel
 from PySide6.QtGui import QColor, QPainterPath, QPen, QPolygonF, QPalette
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QHeaderView, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTableWidgetItem, QStyle, QStyleOptionViewItem, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QFrame, QGridLayout, QHeaderView, QHBoxLayout, QSizePolicy, QTableWidgetItem, QStyle, QStyleOptionViewItem, QVBoxLayout, QWidget
+from ui.widgets import QCheckBox, QDialog, QDialogButtonBox, QLabel, QPushButton, QTabWidget
 from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QLineEdit as QtLineEdit
 
@@ -973,10 +976,10 @@ class IdentityReview(QObject):
         dialog.finished.connect(lambda _result:w.update_slider_marks())
         for widget in dialog.findChildren(QWidget):
             widget.setFocusPolicy(Qt.StrongFocus if isinstance(widget,QtLineEdit) else Qt.NoFocus)
-            if isinstance(widget,QPushButton):
+            if isinstance(widget,_I18nNativeQPushButton):
                 widget.setAutoDefault(False);widget.clicked.connect(dialog.focus_playback)
             elif isinstance(widget,QComboBox):widget.activated.connect(dialog.focus_playback)
-            elif isinstance(widget,QCheckBox):widget.clicked.connect(dialog.focus_playback)
+            elif isinstance(widget,_I18nNativeQCheckBox):widget.clicked.connect(dialog.focus_playback)
         mode_changed();update_controls()
         # The controls determine the width, rather than the table's default size hint.
         width=max(controls.sizeHint().width(),bottom.sizeHint().width())+layout.contentsMargins().left()+layout.contentsMargins().right()

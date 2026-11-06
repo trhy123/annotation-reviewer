@@ -13,9 +13,9 @@ from PySide6.QtWidgets import QDialog
 from PySide6.QtWidgets import QFileDialog
 from PySide6.QtWidgets import QGridLayout
 from PySide6.QtWidgets import QInputDialog
-from PySide6.QtWidgets import QLabel
-from PySide6.QtWidgets import QMessageBox
-from PySide6.QtWidgets import QPushButton
+from ui.widgets import QLabel
+from ui.widgets import QMessageBox
+from ui.widgets import QPushButton
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QStackedWidget
 from PySide6.QtWidgets import QWidget
@@ -122,9 +122,6 @@ class OperationsFileMixin:
         layout.addWidget(self.export_btn, 6, 2)
         layout.addWidget(self.export_settings_btn, 6, 3)
         layout.addWidget(self.file_demo_info_label, 7, 1, 1, 3)
-        self.compact_save_check = QCheckBox(tr('Compact SQLite save'))
-        set_help(self.compact_save_check, tr('Save current annotations and required metadata without edit logs or audit history. Keep the current Raw choice. Compact saving rewrites the file and may take longer.'))
-        layout.addWidget(self.compact_save_check, 8, 0, 1, 4)
         layout.setColumnStretch(1, 1)
         for control_name in [
             "ids_check",

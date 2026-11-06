@@ -119,6 +119,7 @@ This repository distributes trial builds and documentation; the application sour
 - [下载程序](https://github.com/{PUBLIC_REPOSITORY}/releases)
 - [查看用户操作手册 (中文)]({MANUAL_ZH})
 - [View user manual (English)]({MANUAL_EN})
+
 请在 Releases 中选择版本和平台下载。离线用户文档 PDF 也在 Release 的附件中。
 使用同一版本的 `SHA256SUMS.txt` 校验平台压缩包；分卷包请同时下载该版本的重组说明。
 各版本标签保留对应版本的文档；仓库自动生成的 Source code 压缩包只包含本仓库的文档。

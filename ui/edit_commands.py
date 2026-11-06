@@ -4,7 +4,8 @@ from PySide6.QtCore import QTimer, QSignalBlocker
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QMessageBox
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QVBoxLayout
+from PySide6.QtWidgets import QVBoxLayout
+from ui.widgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit
 from core.reviewer_core import EditCommand
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int

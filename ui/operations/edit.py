@@ -9,19 +9,19 @@ from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import QAbstractItemView
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QButtonGroup
-from PySide6.QtWidgets import QCheckBox
-from PySide6.QtWidgets import QDialog
-from PySide6.QtWidgets import QDialogButtonBox
+from ui.widgets import QCheckBox
+from ui.widgets import QDialog
+from ui.widgets import QDialogButtonBox
 from PySide6.QtWidgets import QFrame
 from PySide6.QtWidgets import QGridLayout
 from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QHeaderView
-from PySide6.QtWidgets import QLabel
+from ui.widgets import QLabel
 from PySide6.QtWidgets import QMessageBox
-from PySide6.QtWidgets import QPushButton
+from ui.widgets import QPushButton
 from PySide6.QtWidgets import QSizePolicy
 from ui.widgets import QTableWidget
-from PySide6.QtWidgets import QTextEdit
+from ui.widgets import QTextEdit
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 from matching.manual_track_matching import manual_points_by_frame
@@ -455,20 +455,23 @@ class OperationsEditMixin:
         point_field('hive_btn', 'Hive▲:', 1, 6)
         point_field('captor_point_btn', 'Captor:', 0, 8)
         point_field('victim_point_btn', 'Victim:', 1, 8)
-        self.save_target_only_check = QCheckBox(tr('Save only the target segment'))
+        self.compact_save_check = QCheckBox(tr('Compact save'))
+        set_help(self.compact_save_check, tr('Save current annotations and required metadata without edit logs or audit history. Keep the current Raw choice. Compact saving rewrites the file and may take longer.'))
+        self.save_target_only_check = QCheckBox(tr('Target seg only'))
         self.save_target_only_check.setChecked(bool(self.save_target_only))
         set_help(self.save_target_only_check, help_message('operations.metadata.target_only'))
         self.save_target_only_check.toggled.connect(lambda checked: setattr(self, 'save_target_only', bool(checked)))
-        pl.addWidget(self.save_target_only_check, 2, 0, 1, 4)
+        pl.addWidget(self.compact_save_check, 2, 0, 1, 2)
+        pl.addWidget(self.save_target_only_check, 2, 2, 1, 2)
         self.review_notes_edit = QLineEdit()
         self.review_notes_edit.setPlaceholderText(tr("Optional review notes"))
         self.review_notes_edit.editingFinished.connect(self.commit_review_notes)
-        pl.addWidget(QLabel(tr("Notes:")), 2, 4, alignment=Qt.AlignRight)
-        pl.addWidget(self.review_notes_edit, 2, 5, 1, 3)
+        pl.addWidget(QLabel(tr("Notes:")), 2, 6, alignment=Qt.AlignRight)
+        pl.addWidget(self.review_notes_edit, 2, 7, 1, 3)
         self.info_event_verify_btn = QPushButton(tr('Verify'))
         set_help(self.info_event_verify_btn, help_message('types.verify'))
         self.info_event_verify_btn.clicked.connect(self.show_review_verification_dialog)
-        pl.addWidget(self.info_event_verify_btn, 2, 8, 1, 2)
+        pl.addWidget(self.info_event_verify_btn, 2, 4, 1, 2)
         for column in (1, 3, 5, 7, 9):
             pl.setColumnStretch(column, 2 if column == 7 else 1)
         self.point_scale_edit.setMinimumWidth(95)

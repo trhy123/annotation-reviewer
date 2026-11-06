@@ -3,11 +3,11 @@ from app.i18n import tr
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import Slot
 from PySide6.QtWidgets import QApplication
-from PySide6.QtWidgets import QCheckBox
+from ui.widgets import QCheckBox
 from PySide6.QtWidgets import QGridLayout
-from PySide6.QtWidgets import QLabel
-from PySide6.QtWidgets import QPushButton
-from PySide6.QtWidgets import QTextEdit
+from ui.widgets import QLabel
+from ui.widgets import QPushButton
+from ui.widgets import QTextEdit
 from PySide6.QtWidgets import QWidget
 from collections import deque
 

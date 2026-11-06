@@ -1,4 +1,5 @@
 from __future__ import annotations
+from PySide6.QtWidgets import QCheckBox as _I18nNativeQCheckBox
 from app.i18n import tr
 from ui.help_text import help_message, set_help
 from PySide6.QtCore import QItemSelectionModel
@@ -10,18 +11,18 @@ from PySide6.QtGui import QIcon
 from PySide6.QtGui import QImage
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QAbstractItemView
-from PySide6.QtWidgets import QCheckBox
-from PySide6.QtWidgets import QDialog
-from PySide6.QtWidgets import QDialogButtonBox
+from ui.widgets import QCheckBox
+from ui.widgets import QDialog
+from ui.widgets import QDialogButtonBox
 from PySide6.QtWidgets import QGridLayout
 from PySide6.QtWidgets import QHBoxLayout
-from PySide6.QtWidgets import QLabel
+from ui.widgets import QLabel
 from PySide6.QtWidgets import QListWidget
 from PySide6.QtWidgets import QListWidgetItem
 from PySide6.QtWidgets import QMessageBox
-from PySide6.QtWidgets import QPushButton
+from ui.widgets import QPushButton
 from PySide6.QtWidgets import QSizePolicy
-from PySide6.QtWidgets import QTabWidget
+from ui.widgets import QTabWidget
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 from PySide6.QtWidgets import QScrollArea, QFrame
@@ -471,7 +472,7 @@ class OperationsTrackingMixin:
         for name in ('candidate_strategy','color_method','candidate_budget','guard_update',
                      'update_score','update_margin','update_streak'):
             control = getattr(panel,name)
-            value = control.currentText() if isinstance(control,QComboBox) else int(control.isChecked()) if isinstance(control,QCheckBox) else control.value()
+            value = control.currentText() if isinstance(control,QComboBox) else int(control.isChecked()) if isinstance(control,_I18nNativeQCheckBox) else control.value()
             self.settings.setValue('tracking/'+name,value)
         ctrl.pause()
         if ctrl.engine is not None:

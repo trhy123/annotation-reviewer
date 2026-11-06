@@ -3,8 +3,10 @@ from PySide6.QtCore import QSize
 from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal
 from PySide6.QtCore import Slot
+from PySide6.QtCore import QRegularExpression
 from PySide6.QtGui import QDoubleValidator
 from PySide6.QtGui import QIntValidator
+from PySide6.QtGui import QRegularExpressionValidator
 from PySide6.QtWidgets import QCheckBox
 from PySide6.QtWidgets import QComboBox
 from PySide6.QtWidgets import QLineEdit
@@ -13,15 +15,217 @@ from PySide6.QtWidgets import QTabWidget
 from PySide6.QtWidgets import QWidget
 from PySide6.QtWidgets import QStyledItemDelegate, QStyle, QStyleOptionComboBox, QStylePainter
 from PySide6.QtWidgets import QTableWidget as _QtTableWidget, QTableView as _QtTableView
-from app.i18n import tr
+from PySide6 import QtWidgets as _QtWidgets, QtGui as _QtGui
+from app.i18n import tr, TranslatedText, display_text, bind_text, bind_item_text, bound_text
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from typing import Any
 import math
+import time
+import weakref
 
 
 _QtQLineEdit = QLineEdit
 _QtQComboBox = QComboBox
+_QtQTabWidget = QTabWidget
+
+
+class _LocalizedWidget:
+    _initial_text = None
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*(display_text(value) for value in args),
+                         **{key:display_text(value) for key,value in kwargs.items()})
+        value = next((value for value in args if isinstance(value, TranslatedText)),
+                     next((value for value in kwargs.values() if isinstance(value, TranslatedText)), None))
+        if value is not None and self._initial_text:
+            setter, getter = self._initial_text
+            bind_text(self, getter, value, setter, getter)
+
+    def setText(self, text):
+        super().setText(display_text(text))
+        bind_text(self, 'text', text)
+
+    def setWindowTitle(self, text):
+        super().setWindowTitle(display_text(text))
+        bind_text(self, 'windowTitle', text, 'setWindowTitle', 'windowTitle')
+
+    def setTitle(self, text):
+        super().setTitle(display_text(text))
+        bind_text(self, 'title', text, 'setTitle', 'title')
+
+    def setToolTip(self, text):
+        super().setToolTip(display_text(text))
+        bind_text(self, 'toolTip', text, 'setToolTip', 'toolTip')
+
+    def setStatusTip(self, text):
+        super().setStatusTip(display_text(text))
+        bind_text(self, 'statusTip', text, 'setStatusTip', 'statusTip')
+
+
+class QLabel(_LocalizedWidget, _QtWidgets.QLabel):
+    _initial_text = ('setText', 'text')
+
+
+class QPushButton(_LocalizedWidget, _QtWidgets.QPushButton):
+    _initial_text = ('setText', 'text')
+
+
+class QCheckBox(_LocalizedWidget, _QtWidgets.QCheckBox):
+    _initial_text = ('setText', 'text')
+
+
+class QToolButton(_LocalizedWidget, _QtWidgets.QToolButton):
+    pass
+
+
+class QGroupBox(_LocalizedWidget, _QtWidgets.QGroupBox):
+    _initial_text = ('setTitle', 'title')
+
+
+class QAction(_LocalizedWidget, _QtGui.QAction):
+    _initial_text = ('setText', 'text')
+
+
+class QDialog(_LocalizedWidget, _QtWidgets.QDialog):
+    pass
+
+
+class QMessageBox(_LocalizedWidget, _QtWidgets.QMessageBox):
+    def setInformativeText(self, text):
+        super().setInformativeText(display_text(text))
+        bind_text(self, 'informativeText', text, 'setInformativeText', 'informativeText')
+
+    def setDetailedText(self, text):
+        super().setDetailedText(display_text(text))
+        bind_text(self, 'detailedText', text, 'setDetailedText', 'detailedText')
+
+    def addButton(self, *args):
+        button = super().addButton(*args)
+        if args and isinstance(args[0], TranslatedText):
+            bind_text(button, 'text', args[0])
+        return button
+
+
+class QDialogButtonBox(_LocalizedWidget, _QtWidgets.QDialogButtonBox):
+    def addButton(self, *args):
+        button = super().addButton(*args)
+        if args and isinstance(args[0], TranslatedText):
+            bind_text(button, 'text', args[0])
+        return button
+
+
+class QMenu(_LocalizedWidget, _QtWidgets.QMenu):
+    _initial_text = ('setTitle', 'title')
+
+    def addAction(self, *args, **kwargs):
+        action = super().addAction(*args, **kwargs)
+        text = next((value for value in args if isinstance(value, TranslatedText)), None)
+        if action is not None and text is not None:
+            bind_text(action, 'text', text)
+        return action
+
+
+class QStatusBar(_LocalizedWidget, _QtWidgets.QStatusBar):
+    def showMessage(self, text, timeout=0):
+        self._message_deadline = time.monotonic()+timeout/1000 if timeout else None
+        super().showMessage(display_text(text), timeout)
+        def apply(owner, value):
+            remaining = round((owner._message_deadline-time.monotonic())*1000) if owner._message_deadline else 0
+            if owner._message_deadline and remaining <= 0:
+                _QtWidgets.QStatusBar.clearMessage(owner)
+                return
+            _QtWidgets.QStatusBar.showMessage(owner, value, remaining)
+        bind_text(self, 'message', text, apply, 'currentMessage')
+
+
+class QMainWindow(_LocalizedWidget, _QtWidgets.QMainWindow):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.setStatusBar(QStatusBar(self))
+
+
+class QTextEdit(_LocalizedWidget, _QtWidgets.QTextEdit):
+    _initial_text = ('setText', 'toHtml')
+
+    def setText(self, text):
+        _QtWidgets.QTextEdit.setText(self,display_text(text))
+        bind_text(self, 'content', text, 'setText', 'toHtml')
+
+    def setHtml(self, text):
+        super().setHtml(display_text(text))
+        bind_text(self, 'content', text, 'setHtml', 'toHtml')
+
+    def setPlainText(self, text):
+        super().setPlainText(display_text(text))
+        bind_text(self, 'content', text, 'setPlainText', 'toPlainText')
+
+    def setPlaceholderText(self, text):
+        super().setPlaceholderText(display_text(text))
+        bind_text(self, 'placeholderText', text, 'setPlaceholderText', 'placeholderText')
+
+
+class QPlainTextEdit(_LocalizedWidget, _QtWidgets.QPlainTextEdit):
+    _initial_text = ('setPlainText', 'toPlainText')
+
+    def setPlainText(self, text):
+        super().setPlainText(display_text(text))
+        bind_text(self, 'content', text, 'setPlainText', 'toPlainText')
+
+    def setPlaceholderText(self, text):
+        super().setPlaceholderText(display_text(text))
+        bind_text(self, 'placeholderText', text, 'setPlaceholderText', 'placeholderText')
+
+
+class QProgressDialog(_LocalizedWidget, _QtWidgets.QProgressDialog):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if args and isinstance(args[0], TranslatedText):
+            bind_text(self, 'labelText', args[0], 'setLabelText', 'labelText')
+        if len(args) > 1 and isinstance(args[1], TranslatedText):
+            bind_text(self, 'cancelButtonText', args[1], 'setCancelButtonText', None)
+
+    def setLabelText(self, text):
+        super().setLabelText(display_text(text))
+        bind_text(self, 'labelText', text, 'setLabelText', 'labelText')
+
+
+class QTabWidget(_LocalizedWidget, _QtQTabWidget):
+    def _bind_tab(self, index, text):
+        page = self.widget(index)
+        if page is None:
+            return
+        reference = weakref.ref(page)
+        def get(owner):
+            from shiboken6 import isValid
+            page = reference()
+            index = owner.indexOf(page) if page is not None and isValid(page) else -1
+            return _QtQTabWidget.tabText(owner,index) if index >= 0 else None
+        def apply(owner, value):
+            from shiboken6 import isValid
+            page = reference()
+            index = owner.indexOf(page) if page is not None and isValid(page) else -1
+            if index >= 0:
+                _QtQTabWidget.setTabText(owner,index,value)
+        bind_text(self, ('tab',id(page)), text, apply, get)
+
+    def addTab(self, *args):
+        index = super().addTab(*(display_text(value) for value in args))
+        self._bind_tab(index, args[-1])
+        return index
+
+    def insertTab(self, *args):
+        index = super().insertTab(*(display_text(value) for value in args))
+        self._bind_tab(index, args[-1])
+        return index
+
+    def setTabText(self, index, text):
+        super().setTabText(index,display_text(text))
+        self._bind_tab(index,text)
+
+    def tabText(self, index):
+        source = bound_text(self, ('tab',id(self.widget(index))), None)
+        return tr(source) if source is not None else super().tabText(index)
 
 
 class QLineEdit(_QtQLineEdit):
@@ -38,8 +242,13 @@ class QLineEdit(_QtQLineEdit):
         self._sync_content_tooltip(self.text())
 
     def setToolTip(self, text: str) -> None:
-        self.setProperty("helpText", str(text))
+        self.setProperty("helpText", str(display_text(text)))
+        bind_text(self,'helpText',text,lambda owner,value: owner.setProperty('helpText',value),lambda owner: owner.property('helpText'))
         self._sync_content_tooltip(self.currentText() if hasattr(self, "currentText") else self.text())
+
+    def setPlaceholderText(self, text):
+        super().setPlaceholderText(display_text(text))
+        bind_text(self,'placeholderText',text,'setPlaceholderText','placeholderText')
 
     @Slot(str)
     def _sync_content_tooltip(self, text: str) -> None:
@@ -69,7 +278,8 @@ class QComboBox(_QtQComboBox):
         self._sync_content_tooltip(self.currentText())
 
     def setToolTip(self, text: str) -> None:
-        self.setProperty("helpText", str(text))
+        self.setProperty("helpText", str(display_text(text)))
+        bind_text(self,'helpText',text,lambda owner,value: owner.setProperty('helpText',value),lambda owner: owner.property('helpText'))
         self._sync_content_tooltip(self.currentText() if hasattr(self, "currentText") else self.text())
 
     @Slot(str)
@@ -172,7 +382,15 @@ class _LocalizedHeaders:
 
 
 class QTableWidget(_LocalizedHeaders,_QtTableWidget):
-    pass
+    def setHorizontalHeaderLabels(self, labels):
+        super().setHorizontalHeaderLabels([display_text(text) for text in labels])
+        for column, text in enumerate(labels):
+            bind_item_text(self.horizontalHeaderItem(column), 'text', text)
+
+    def setVerticalHeaderLabels(self, labels):
+        super().setVerticalHeaderLabels([display_text(text) for text in labels])
+        for row, text in enumerate(labels):
+            bind_item_text(self.verticalHeaderItem(row), 'text', text)
 
 
 class QTableView(_LocalizedHeaders,_QtTableView):
@@ -283,6 +501,68 @@ class SimpleIntEdit(QLineEdit):
         width = max(self._base_min_width, self.fontMetrics().horizontalAdvance(str(self._value)) + 18)
         self.setMinimumWidth(width)
         self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+
+
+class FrameTimeEdit(SimpleIntEdit):
+    """Display elapsed time while keeping the public value in integer frames."""
+    def __init__(self, to_seconds, to_frame, show_hours, parent=None):
+        self.time_mode = False
+        self.to_seconds, self.to_frame, self.show_hours = to_seconds, to_frame, show_hours
+        super().__init__(parent)
+
+    def _set_validator(self):
+        if self.time_mode:
+            self.setValidator(QRegularExpressionValidator(QRegularExpression(r'(?:\d+:)?\d+:[0-5]\d(?:\.\d{0,3})?'), self))
+        else:
+            self.setValidator(QIntValidator(self._minimum, self._maximum, self))
+
+    def set_time_mode(self, enabled):
+        value = self.value()
+        self.time_mode = bool(enabled)
+        self._set_validator()
+        self.setValue(value)
+
+    def setRange(self, minimum, maximum):
+        super().setRange(minimum, maximum)
+        self._set_validator()
+
+    def value(self):
+        if not self.time_mode:
+            return super().value()
+        if self.text() == getattr(self, '_formatted_time', None):
+            return int(self._value)
+        from media.video_timeline import parse_video_time
+        try:
+            self._value = self._clamp(self.to_frame(parse_video_time(self.text())))
+        except ValueError:
+            pass
+        return int(self._value)
+
+    def setValue(self, value):
+        if not self.time_mode:
+            return super().setValue(value)
+        from media.video_timeline import format_video_time
+        value = self._clamp(value)
+        changed = value != self._value
+        self._value = value
+        self._formatted_time = format_video_time(self.to_seconds(value), show_hours=self.show_hours())
+        self.setText(self._formatted_time)
+        self._update_minimum_width()
+        if changed:
+            self.valueChanged.emit(value)
+
+    def _text_edited(self, text):
+        if not self.time_mode:
+            return super()._text_edited(text)
+        old = self._value
+        value = self.value()
+        if value != old:
+            self.valueChanged.emit(value)
+
+    def _update_minimum_width(self):
+        super()._update_minimum_width()
+        if self.time_mode:
+            self.setMinimumWidth(max(self._base_min_width, self.fontMetrics().horizontalAdvance(self.text())+18))
 
 
 class OptionalFrameEdit(SimpleIntEdit):

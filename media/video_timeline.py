@@ -10,6 +10,27 @@ import threading
 from pathlib import Path
 
 
+def format_video_time(seconds, *, milliseconds=True, show_hours=None):
+    total_ms = max(0, round(float(seconds)*1000))
+    total_s, ms = divmod(total_ms, 1000)
+    total_m, second = divmod(total_s, 60)
+    hour, minute = divmod(total_m, 60)
+    with_hours = hour > 0 if show_hours is None else show_hours
+    text = f'{hour}:{minute:02d}:{second:02d}' if with_hours else f'{total_m:02d}:{second:02d}'
+    return text+f'.{ms:03d}' if milliseconds else text
+
+
+def parse_video_time(text):
+    parts = str(text).strip().split(':')
+    if len(parts) not in (2, 3) or not all(part.isdecimal() for part in parts[:-1]):
+        raise ValueError('Use m:ss.SSS or h:mm:ss.SSS.')
+    second = float(parts[-1])
+    minute = int(parts[-2])
+    if not math.isfinite(second) or not 0 <= second < 60 or (len(parts) == 3 and minute >= 60):
+        raise ValueError('Minutes and seconds must be below 60.')
+    return (int(parts[0])*3600 if len(parts) == 3 else 0)+minute*60+second
+
+
 class UnresolvedPicture(ValueError):
     pass
 

@@ -5,12 +5,12 @@ from ui.file_picker import get_open_file_name
 from PySide6.QtCore import QProcess
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog
+from ui.widgets import QDialog
 from PySide6.QtWidgets import QFileDialog
 from PySide6.QtWidgets import QHBoxLayout
-from PySide6.QtWidgets import QLabel
+from ui.widgets import QLabel
 from PySide6.QtWidgets import QMessageBox
-from PySide6.QtWidgets import QPushButton
+from ui.widgets import QPushButton
 from PySide6.QtWidgets import QVBoxLayout
 from collections import deque
 from matching.manual_binding_model import ManualBindingModel

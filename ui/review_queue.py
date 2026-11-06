@@ -1,11 +1,12 @@
 """Review queue dock and navigation through the normal document loaders."""
-from app.i18n import tr
+from app.i18n import tr, TranslatedText, bind_text, bind_item_text
 from pathlib import Path
 import csv
 import os
 import tempfile
 from PySide6.QtCore import Qt, QTimer, QSignalBlocker
-from PySide6.QtWidgets import QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QMessageBox, QSizePolicy, QTableWidgetItem, QAbstractItemView, QScrollArea, QSplitter
+from PySide6.QtWidgets import QDockWidget, QWidget, QVBoxLayout, QHBoxLayout, QMessageBox, QSizePolicy, QTableWidgetItem, QAbstractItemView, QScrollArea, QSplitter
+from ui.widgets import QPushButton, QLabel
 from ui.widgets import QTableWidget
 from core.review_queue import read_queue, target_ids, STATUS_TEXT, PHASE_TEXT
 
@@ -47,10 +48,34 @@ def open_documents(window, annotation=None, video=None, *, manual_track=None, ra
     return True
 
 
-def navigate_target(window, row):
+def navigate_target(window, row, boutlist=None):
     """Load through Reviewer, then select the target IDs and its exact review range."""
+    explicit_boutlist=boutlist or row.get('boutlist_file')
+    if explicit_boutlist:
+        # load_csv consults session.boutlist_path while resolving bout metadata;
+        # reset_loaded_bout_state may clear the selected-row UI fields during load.
+        window.session.boutlist_path=Path(explicit_boutlist).resolve()
     if not open_documents(window,row['detection_file'],row.get('origin_video_file'),
             manual_track=row.get('manual_track_file'),raw_cache=row.get('raw_cache'),refresh=False):return False
+    if explicit_boutlist:
+        from core.reviewer_core import bout_identifier
+        path=Path(explicit_boutlist).resolve()
+        table=window.read_mapped_boutlist(path)
+        bout_id=str(row.get('bout_id') or '').strip()
+        matches=[int(i) for i in table.index if bout_identifier(table.loc[i])==bout_id] if bout_id else []
+        if not bout_id:
+            index=window.locate_current_boutlist_row(table)
+            matches=[index] if index is not None else []
+        if len(matches)!=1:
+            raise ValueError(f"Bout ID {bout_id!r} matched {len(matches)} rows in {path}.")
+        index=matches[0]
+        window.selected_boutlist_path=path
+        window.selected_boutlist_row_index=index
+        window.selected_boutlist_row_snapshot=table.loc[index].to_dict()
+    else:
+        window.selected_boutlist_path=None
+        window.selected_boutlist_row_index=None
+        window.selected_boutlist_row_snapshot=None
     limit=max(1,window.session.total_frames,window.session.max_frame)
     frame=max(1,min(int(row['start_frame']),limit))
     end=max(frame,min(int(row['end_frame']),limit))
@@ -76,10 +101,12 @@ def navigate_target(window, row):
 
 
 class ReviewQueue(QDockWidget):
-    def __init__(self,window,path,index=0,*,target=None):
+    def __init__(self,window,path,index=0,*,target=None,boutlist=None):
         super().__init__(tr('Review queue'),window)
+        bind_text(self,'windowTitle',tr('Review queue'),'setWindowTitle','windowTitle')
         self.setObjectName('externalReviewQueue');self.host=window;self.path=Path(path).resolve() if path is not None else None
         self.rows=read_queue(self.path) if self.path is not None else [target]
+        self.boutlist=Path(boutlist).resolve() if boutlist else None
         self.index=max(0,min(index,len(self.rows)-1));self.busy=False
         self.setMinimumWidth(180)
         widget=QWidget();layout=QVBoxLayout(widget);layout.setContentsMargins(6,6,6,6);layout.setSpacing(4)
@@ -98,6 +125,9 @@ class ReviewQueue(QDockWidget):
                 row['detection_file'],row.get('origin_video_file','')]
             for j,value in enumerate(values):
                 item=QTableWidgetItem(str(value));item.setToolTip(str(value));self.table.setItem(i,j,item)
+                if isinstance(value, TranslatedText):
+                    bind_item_text(item,'text',value)
+                    bind_item_text(item,'toolTip',value,'setToolTip','toolTip')
         for j,width in enumerate([125,95,110,260,75,65,90,300,300]):self.table.setColumnWidth(j,width)
         self.table.currentCellChanged.connect(lambda row,*_:self.go(row) if row>=0 else None)
         self.label=QLabel();self.label.setWordWrap(True)
@@ -159,6 +189,10 @@ class ReviewQueue(QDockWidget):
         self.rows=rows
         self.table.item(self.index,4).setText(tr(STATUS_TEXT.get(status,status),context='Review'))
         self.table.item(self.index,4).setToolTip(tr(STATUS_TEXT.get(status,status),context='Review'))
+        item = self.table.item(self.index,4)
+        text = tr(STATUS_TEXT.get(status,status),context='Review')
+        bind_item_text(item,'text',text)
+        bind_item_text(item,'toolTip',text,'setToolTip','toolTip')
         self.go(self.index+1)
 
     def go(self,index):
@@ -168,7 +202,7 @@ class ReviewQueue(QDockWidget):
         index=max(0,min(index,len(self.rows)-1));row=self.rows[index];window=self.host
         self.busy=True
         try:
-            if not navigate_target(window,row):return
+            if not navigate_target(window,row,self.boutlist):return
             ids=sorted(window.selected_track_ids)
             self.index=index
             self.label.setText(tr('{v0}/{v1}  {v2}  {v3}\nFrames {v4}–{v5}\nIDs: {v6}\n{v7}\n{v8}\nStatus: {v9}', v0=(index+1), v1=(len(self.rows)), v2=(row.get('trial_id') or row.get('bout_id','')), v3=tr(PHASE_TEXT.get(row.get('phase'),row.get('phase',''))), v4=(row['start_frame']), v5=(row['end_frame']), v6=(', '.join(map(str,ids)) or tr('none')), v7=(row.get('kind','')), v8=(row.get('reason','')), v9=tr(STATUS_TEXT.get(row.get('status'),row.get('status','pending')),context='Review')) + tr('\nSession only; no queue CSV.' if self.path is None else ''))
@@ -177,7 +211,7 @@ class ReviewQueue(QDockWidget):
         finally:self.busy=False;self.select_current_row()
 
 
-def open_review_queue(window,path,index=0,*,target=None):
+def open_review_queue(window,path,index=0,*,target=None,boutlist=None):
     """Public API: attach a queue to an existing MainWindow and navigate to index."""
     # Read first so an invalid replacement does not close a working queue.
     if path is not None:read_queue(path)
@@ -186,5 +220,5 @@ def open_review_queue(window,path,index=0,*,target=None):
     if previous is not None:
         previous.initial_jump.stop()
         window.removeDockWidget(previous);previous.deleteLater()
-    window.external_review_queue=ReviewQueue(window,path,index,target=target)
+    window.external_review_queue=ReviewQueue(window,path,index,target=target,boutlist=boutlist)
     return window.external_review_queue

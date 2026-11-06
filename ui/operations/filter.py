@@ -3,9 +3,8 @@ from app.i18n import tr
 import copy
 import pandas as pd
 from PySide6.QtCore import Qt, Signal, QSignalBlocker
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
-    QPushButton, QCheckBox, QTreeWidget, QTreeWidgetItem, QHeaderView, QTabWidget,
-    QDialog, QDialogButtonBox, QMessageBox, QSizePolicy)
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QTreeWidget, QTreeWidgetItem, QHeaderView, QMessageBox, QSizePolicy
+from ui.widgets import QLabel, QPushButton, QCheckBox, QTabWidget, QDialog, QDialogButtonBox
 from core.annotation_filter import MOTION_FIELDS, STAT_FIELDS, OPERATORS, manual_filter_uid, normalized_rules, apply_filter
 from core.reviewer_core import EditCommand, contiguous_ranges
 from ui.widgets import QComboBox, QLineEdit

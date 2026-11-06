@@ -1,7 +1,8 @@
 """Compact, non-activating telemetry window."""
 from app.i18n import tr
 from PySide6.QtCore import Qt, QThread, Signal, Slot
-from PySide6.QtWidgets import QWidget, QLabel, QGridLayout, QHBoxLayout, QFrame
+from PySide6.QtWidgets import QWidget, QGridLayout, QHBoxLayout, QFrame
+from ui.widgets import QLabel
 from html import escape
 from ui.widgets import QComboBox
 from ui.help_text import help_message, set_help

@@ -11,17 +11,17 @@ def open_documents(window, annotation=None, video=None, *, manual_track=None, ra
     return open_files(window,annotation,video,manual_track=manual_track,raw_cache=raw_cache)
 
 
-def open_review_queue(window, path, index=0):
+def open_review_queue(window, path, index=0, boutlist=None):
     """Attach a CSV queue and navigate to a zero-based item; call on the GUI thread."""
     from ui.review_queue import open_review_queue as open_queue
-    return open_queue(window, path, index)
+    return open_queue(window, path, index, boutlist=boutlist)
 
 
-def open_review_target(window, target):
+def open_review_target(window, target, boutlist=None):
     """Open one target mapping (detection_file, frames and IDs) on the GUI thread."""
     from core.review_queue import normalize_target
     from ui.review_queue import navigate_target
-    return navigate_target(window, normalize_target(target, Path.cwd()))
+    return navigate_target(window, normalize_target(target, Path.cwd()), boutlist)
 
 
 def queue_from_args(argv):
@@ -43,6 +43,7 @@ def launch_args(argv):
     parser.add_argument('--review',action='store_true')
     parser.add_argument('--review-queue',type=Path)
     parser.add_argument('--review-index',type=int,default=0)
+    parser.add_argument('--boutlist',type=Path)
     parser.add_argument('--start','--start-frame',dest='start',type=int)
     parser.add_argument('--end','--end-frame',dest='end',type=int)
     parser.add_argument('--ids')
@@ -59,7 +60,7 @@ def launch_args(argv):
     if targeted and args.annotation is None:raise ValueError('Review navigation requires an annotation file.')
     args.review=targeted
     base=Path(os.environ.get('ANNOTATION_REVIEWER_LAUNCH_CWD') or Path.cwd())
-    for name in (*sources,'review_queue'):
+    for name in (*sources,'review_queue','boutlist'):
         path=getattr(args,name)
         if path is not None:
             path=path.expanduser()
@@ -76,13 +77,17 @@ def install(window, argv):
             target=normalize_target(dict(detection_file=args.annotation,origin_video_file=args.video,
                 manual_track_file=args.manual_track,raw_cache=args.raw_cache,
                 start_frame=args.start,end_frame=args.end,target_ids=args.ids),Path.cwd())
-            return attach(window,None,target=target)
+            return attach(window,None,target=target,boutlist=args.boutlist)
+        if args.boutlist is not None and any(getattr(args,name) is not None for name in ('annotation','video','manual_track','raw_cache')):
+            raise ValueError('--boutlist is supported only with --review or --review-queue.')
         if any(getattr(args,name) is not None for name in ('annotation','video','manual_track','raw_cache')):
             return open_documents(window,args.annotation,args.video,manual_track=args.manual_track,raw_cache=args.raw_cache)
         path,index=queue_from_args(argv)
         if path is not None:
             if args.review_queue is not None:path=args.review_queue
-            return open_review_queue(window,path,index)
+            return open_review_queue(window,path,index,boutlist=args.boutlist)
+        if args.boutlist is not None:
+            raise ValueError('--boutlist is supported only with --review or --review-queue.')
     except (OSError, ValueError, RuntimeError, argparse.ArgumentError) as exc:
         from PySide6.QtWidgets import QMessageBox
         from app.i18n import tr

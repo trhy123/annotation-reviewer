@@ -30,6 +30,28 @@ def spatial_scale(factor=0.05):
 
 
 class BoutlistMetadataTests(unittest.TestCase):
+    def test_explicit_review_boutlist_receives_metadata_writeback_only(self):
+        old=self.root/'old.csv';new=self.root/'new.csv'
+        content=('bout_id,detection_file,capture_frame,nest_x_px,scale_calibration,scale_px_per_cm,notes\n'
+                 'B-1,source.sqlite,10,20,"{\"\"type\"\":\"\"affine\"\"}",2,keep\n')
+        old.write_text(content,encoding='utf-8-sig');new.write_text(content,encoding='utf-8-sig')
+        original=old.read_bytes()
+        with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as w:
+            w.session.video_path=None
+            w.session.boutlist_path=new.resolve()
+            w.default_boutlist_edit.setText(str(old))
+            w.selected_boutlist_path=new.resolve();w.selected_boutlist_row_index=0
+            w.selected_boutlist_row_snapshot=w.read_mapped_boutlist(new).iloc[0].to_dict()
+            with patch('ui.operations.file.QMessageBox.question',return_value=QMessageBox.Yes):
+                w.prompt_update_boutlist_fields({'capture_frame':22,'nest_x_px':42,
+                    'scale_calibration':{'type':'affine','matrix_px_to_cm':[[0.1,0,0],[0,0.1,0],[0,0,1]]},
+                    'scale_px_per_cm':10},reason='review integration')
+        self.assertEqual(old.read_bytes(),original)
+        updated=read_boutlist(new)
+        self.assertEqual(str(updated.iloc[0]['capture_frame']),'22')
+        self.assertEqual(str(updated.iloc[0]['nest_x_px']),'42')
+        self.assertIn('affine',str(updated.iloc[0]['scale_calibration']))
+
     def test_custom_review_sync_requires_saved_confirmation_and_json_cannot_bypass_it(self):
         path=self.root/'bouts.csv'
         path.write_text('trial_id,custom_review,points\n001,0,"{""custom_review"":false}"\n',encoding='utf-8-sig')

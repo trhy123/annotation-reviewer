@@ -11,6 +11,27 @@ from ui.timeline_widgets import SeekSlider
 
 
 class SeekSliderReviewRangeTests(unittest.TestCase):
+    def test_frame_ticks_are_round_and_density_adapts_to_available_width(self):
+        slider=SeekSlider();slider.resize(1600,70);slider.setRange(1,10000)
+        wide=[(frame,text) for frame,text,major in slider.axis_ticks() if text and frame>1]
+        self.assertTrue(wide)
+        self.assertTrue(all(frame%1000==0 and text==str(frame) for frame,text in wide))
+        slider.resize(300,70)
+        narrow=[(frame,text) for frame,text,major in slider.axis_ticks() if text and frame>1]
+        self.assertLess(len(narrow),len(wide))
+
+    def test_time_ticks_use_round_seconds_and_honor_pts_mapping(self):
+        from media.video_timeline import parse_video_time
+        slider=SeekSlider();slider.resize(1200,70);slider.setRange(1,25001)
+        slider.set_time_axis(True,lambda frame:(frame-1)/25,lambda seconds:round(seconds*25)+1)
+        labels=[(frame,text) for frame,text,major in slider.axis_ticks() if text]
+        self.assertGreater(len(labels),2)
+        for frame,text in labels:
+            self.assertNotIn('.',text)
+            self.assertEqual(frame,round(parse_video_time(text)*25)+1)
+        image=QImage(1200,70,QImage.Format_ARGB32);image.fill(Qt.transparent)
+        painter=QPainter(image);slider.paint_marks(painter,[],[]);painter.end()
+
     def test_all_band_lines_precede_text_and_point_symbols(self):
         class Recorder(QPainter):
             def drawLine(self,*args):

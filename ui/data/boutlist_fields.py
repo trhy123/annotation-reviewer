@@ -1,7 +1,8 @@
 """Bout-list field preferences, shown between Playback and Others."""
 from app.i18n import tr
 from ui.help_text import help_message, set_help
-from PySide6.QtWidgets import QGroupBox, QGridLayout, QLabel, QSizePolicy, QCheckBox
+from PySide6.QtWidgets import QGridLayout, QSizePolicy
+from ui.widgets import QGroupBox, QLabel, QCheckBox
 from core.boutlist_fields import BOUTLIST_FIELDS, DEFAULT_MAPPING, validate_mapping
 from core.reviewer_core import read_boutlist
 from ui.widgets import QLineEdit

@@ -3,14 +3,14 @@ from app.i18n import tr
 from ui.file_picker import get_open_file_name
 from ui.help_text import set_help, help_message
 from PySide6.QtCore import QSettings, Signal, Qt
-from PySide6.QtWidgets import QCheckBox
-from PySide6.QtWidgets import QDialog
-from PySide6.QtWidgets import QDialogButtonBox
+from ui.widgets import QCheckBox
+from ui.widgets import QDialog
+from ui.widgets import QDialogButtonBox
 from PySide6.QtWidgets import QFormLayout
 from PySide6.QtWidgets import QHBoxLayout
-from PySide6.QtWidgets import QLabel
+from ui.widgets import QLabel
 from PySide6.QtWidgets import QMessageBox
-from PySide6.QtWidgets import QPushButton
+from ui.widgets import QPushButton
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 from app.settings import load_overlay_worker_settings

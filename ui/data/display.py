@@ -1,4 +1,5 @@
 from __future__ import annotations
+from PySide6.QtWidgets import QCheckBox as _I18nNativeQCheckBox
 from app.i18n import tr
 from app.constants import PERFORMANCE_DEFAULTS
 from ui.help_text import help_message, set_help
@@ -7,14 +8,14 @@ from PySide6.QtGui import QColor
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import QAbstractButton, QLineEdit as QtLineEdit, QComboBox as QtComboBox
 from PySide6.QtWidgets import QButtonGroup
-from PySide6.QtWidgets import QCheckBox
+from ui.widgets import QCheckBox
 from PySide6.QtWidgets import QColorDialog
 from PySide6.QtWidgets import QGridLayout
-from PySide6.QtWidgets import QGroupBox
+from ui.widgets import QGroupBox
 from PySide6.QtWidgets import QHBoxLayout
-from PySide6.QtWidgets import QLabel
+from ui.widgets import QLabel
 from PySide6.QtWidgets import QMessageBox
-from PySide6.QtWidgets import QPushButton
+from ui.widgets import QPushButton
 from PySide6.QtWidgets import QScrollArea
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QVBoxLayout
@@ -846,11 +847,13 @@ class DataDisplayMixin:
         others.addWidget(QLabel(tr('Classes:')),2,0,alignment=Qt.AlignLeft|Qt.AlignTop)
         others.addWidget(self.class_catalog_editor,2,1,1,4)
         self.language_combo=QComboBox()
+        self.language_combo.setProperty('translateChoices', False)
         self.language_combo.addItem('English','en');self.language_combo.addItem('简体中文','zh_CN')
         self.language_combo.setCurrentIndex(max(0,self.language_combo.findData(str(self.settings.value('ui/language','en')))))
+        self.language_combo.activated.connect(self.apply_ui_language)
         others.addWidget(QLabel(tr('Language:')),3,0)
         others.addWidget(self.language_combo,3,1,1,2)
-        others.addWidget(QLabel(tr('Restart to apply')),3,3,1,2)
+        others.addWidget(QLabel(tr('Applies immediately')),3,3,1,2)
         others.addWidget(QLabel(tr("Accessibility:")), 4, 0)
         others.addWidget(self.selection_arrow_check, 4, 1, 1, 2)
         others.addWidget(self.selection_arrow_always_check, 4, 3, 1, 2)
@@ -918,6 +921,16 @@ class DataDisplayMixin:
                 if path is not None and not inactive and combo.currentText() == choice and runtime_request == requested:
                     detail = info.get(field, 'pending')
                 combo.setResolution(choice, detail)
+
+    def apply_ui_language(self, *_args):
+        from app.i18n import install
+        from PySide6.QtWidgets import QApplication
+        install(QApplication.instance(), self.language_combo.currentData())
+        if hasattr(self, 'frame_units_combo'):
+            self.update_navigation_units()
+        if hasattr(self, '_saved_display_values'):
+            self.refresh_settings_dirty_state()
+        self.invalidate_trail_preview_cache()
 
     def _build_trail_group(self, which: str) -> QGroupBox:
         title = "Trail before" if which == "before" else "Trail after"
@@ -1275,7 +1288,7 @@ class DataDisplayMixin:
     def set_widget_value_quietly(self, widget: QWidget, value: Any) -> None:
         widget.blockSignals(True)
         try:
-            if isinstance(widget, QCheckBox):
+            if isinstance(widget, _I18nNativeQCheckBox):
                 widget.setChecked(bool(value))
             elif isinstance(widget, QComboBox):
                 text = str(value)
@@ -1531,6 +1544,10 @@ class DataDisplayMixin:
             self.reconfigure_overlay_packet_runtime()
         finally:
             self._loading_display_settings = False
+        if hasattr(self, 'frame_units_combo'):
+            index = max(0,self.frame_units_combo.findData(str(s.value('ui/timeline_units','frame'))))
+            self.set_widget_value_quietly(self.frame_units_combo,self.frame_units_combo.itemText(index))
+            self.update_navigation_units()
         self.sync_display_control_states()
 
     def hud_settings(self) -> dict:
@@ -1559,6 +1576,7 @@ class DataDisplayMixin:
 
     def display_settings_values(self) -> dict:
         values = {
+            "ui/timeline_units": self.frame_units_combo.currentData() if hasattr(self, 'frame_units_combo') else self.settings.value('ui/timeline_units', 'frame'),
             "display/show_ids": int(self.ids_check.isChecked()),
             "display/ids_while_playing": int(self.ids_while_playing_check.isChecked()),
             "display/show_confidence": int(self.confidence_check.isChecked()),
@@ -1805,6 +1823,9 @@ class DataDisplayMixin:
                     for key, edit in self.boutlist_field_edits.items():
                         edit.setText(str(restored.value('boutlist_fields/'+key, '')))
                 if scope in ('All', 'Others'):
+                    index = max(0, self.frame_units_combo.findData(str(restored.value('ui/timeline_units', 'frame'))))
+                    self.set_widget_value_quietly(self.frame_units_combo, self.frame_units_combo.itemText(index))
+                    self.update_navigation_units()
                     self.class_catalog_editor.reload()
                     self.apply_ui_geometry_from_controls()
             finally:
@@ -1815,6 +1836,8 @@ class DataDisplayMixin:
             self.apply_render_mode(restart=True)
         if self.playback_frame_policy() != previous_policy:
             self.playback_frame_policy_changed(self.playback_frame_policy(), True)
+        if scope in ('All','Others'):
+            self.apply_ui_language()
         self.refresh_settings_dirty_state()
         self.refresh_display()
 

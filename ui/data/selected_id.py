@@ -1,6 +1,7 @@
 from __future__ import annotations
 from app.i18n import tr
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QSizePolicy, QHeaderView, QAbstractScrollArea
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QSizePolicy, QHeaderView, QAbstractScrollArea
+from ui.widgets import QPushButton, QLabel
 from ui.widgets import QTableWidget
 from PySide6.QtCore import QItemSelection, QItemSelectionModel
 from PySide6.QtCore import Qt

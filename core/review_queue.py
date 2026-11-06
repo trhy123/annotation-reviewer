@@ -31,7 +31,8 @@ def normalize_target(target, base):
     if not source:raise ValueError('Review target requires detection_file.')
     for field,value in (('detection_file',source),('origin_video_file',row.get('origin_video_file')),
                         ('manual_track_file',row.get('manual_track_file') or row.get('trk_file')),
-                        ('raw_cache',row.get('raw_cache'))):
+                        ('raw_cache',row.get('raw_cache')),
+                        ('boutlist_file',row.get('boutlist_file') or row.get('boutlist_path'))):
         if value:
             path=Path(str(value)).expanduser()
             row[field]=str((path if path.is_absolute() else base/path).resolve())
@@ -39,6 +40,7 @@ def normalize_target(target, base):
     row['end_frame']=str(integer(row.get('end_frame') or row['start_frame'],'end_frame',1))
     if int(row['end_frame'])<int(row['start_frame']):raise ValueError('end_frame precedes start_frame.')
     row['status']=row.get('status') or 'pending'
+    if row.get('bout_id') is not None: row['bout_id']=str(row['bout_id']).strip()
     target_ids(row)
     return row
 

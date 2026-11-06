@@ -7,7 +7,8 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, QTimer
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QProgressBar, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QProgressBar, QVBoxLayout, QWidget
+from ui.widgets import QDialog, QLabel, QPushButton
 
 
 def format_elapsed(seconds: float) -> str:

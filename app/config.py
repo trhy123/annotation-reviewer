@@ -427,7 +427,8 @@ def ensure_startup_settings(parent=None) -> bool:
     """Locate a missing/unreadable INI before constructing the GUI class catalog."""
     import configparser
     import tempfile
-    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from PySide6.QtWidgets import QFileDialog
+    from ui.widgets import QMessageBox
     from core.class_catalog import load_class_catalog
     from app.i18n import tr
 
@@ -724,6 +725,7 @@ def ensure_settings_ini() -> None:
         "ui/right_panel_width": "550",
         "ui/info_panel_height": "240",
         "ui/language": "en",
+        "ui/timeline_units": "frame",
     }
     defaults.update({key: str(value) for key, value in PERFORMANCE_DEFAULTS.items()})
     from rendering.hud_renderer import HUD_DEFAULTS

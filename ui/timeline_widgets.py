@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, Q
 from PySide6.QtWidgets import QSlider, QStyle, QStyleOptionSlider, QWidget
 
 from core.reviewer_core import safe_int
+from media.video_timeline import format_video_time
 from ui.tables import id_text_outline
 
 
@@ -70,6 +71,9 @@ class SeekSlider(QSlider):
         self._mark_target = None
         self._hover_snap_frame = None
         self._axis = None
+        self._time_axis = False
+        self._time_hours = False
+        self._time_for_frame = self._frame_for_time = None
         self._axis_size = None
         self._band_key = self._symbol_key = self._marks_key = None
         self._bands = []
@@ -139,6 +143,43 @@ class SeekSlider(QSlider):
 
     def invalidate_axis(self, *_args) -> None:
         self._axis = None
+
+    def set_time_axis(self, enabled, time_for_frame, frame_for_time, *, show_hours=False):
+        self._time_axis = bool(enabled)
+        self._time_hours = bool(show_hours)
+        self._time_for_frame, self._frame_for_time = time_for_frame, frame_for_time
+        self._marks_key = None
+        self.update()
+
+    def axis_ticks(self):
+        first, last = self.minimum(), self.maximum()
+        if last <= first:
+            return []
+        low = self._time_for_frame(first) if self._time_axis else first
+        high = self._time_for_frame(last) if self._time_axis else last
+        label = format_video_time(high, milliseconds=False, show_hours=self._time_hours) if self._time_axis else str(last)
+        slots = max(1, (self.axis_bounds()[1]-self.axis_bounds()[0])//(self.fontMetrics().horizontalAdvance(label)+20))
+        raw = max(1., (high-low)/slots)
+        def nice_step(value):
+            magnitude = 10**math.floor(math.log10(value))
+            return next(n*magnitude for n in (1,2,5,10) if n*magnitude >= value)
+        if self._time_axis:
+            major = next((step for step in (1,2,5,10,15,30,60,120,300,600,900,1800,3600) if step >= raw),
+                         3600*nice_step(max(1.,raw/3600)))
+        else:
+            major = nice_step(raw)
+        minor = max(1, int(major)//5)
+        ticks = []
+        if not self._time_axis and first == 1:
+            ticks.append((first, '1', True))
+        for value in range(math.ceil(low/minor)*minor, math.floor(high)+1, minor):
+            frame = self._frame_for_time(value) if self._time_axis else value
+            is_major = value % major == 0
+            text = (format_video_time(value, milliseconds=False, show_hours=self._time_hours)
+                    if self._time_axis else str(value)) if is_major else ''
+            if not ticks or frame != ticks[-1][0]:
+                ticks.append((frame, text, is_major))
+        return ticks
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         self.invalidate_axis()
@@ -411,7 +452,8 @@ class SeekSlider(QSlider):
         preview=bool(self.property('labPreview'))
         dpr = self.devicePixelRatioF()
         key = (id(bands), id(symbols), self.size(), self.font().toString(), dpr,
-               self.minimum(), self.maximum(),lab,preview)
+               self.minimum(), self.maximum(),lab,preview,self._time_axis,self._time_hours,
+               self._time_for_frame(self.maximum()) if self._time_axis else None)
         if key != self._marks_key:
             layer = QPixmap(math.ceil(self.width()*dpr), math.ceil(self.height()*dpr))
             layer.setDevicePixelRatio(dpr)
@@ -435,22 +477,21 @@ class SeekSlider(QSlider):
         for band in bands:
             painter.setPen(QPen(band.color, band.width))
             painter.drawLine(QPointF(band.x1, band.y), QPointF(band.x2, band.y))
-        span = max(1, self.maximum()-self.minimum())
-        raw_major = max(1, span//5)
-        magnitude = 10**int(math.floor(math.log10(raw_major)))
-        major_step = min([1, 2, 5, 10], key=lambda m: abs(m*magnitude-raw_major))*magnitude
-        minor_step = max(1, major_step//5)
         painter.setPen(QPen(QColor(190, 190, 190), 1))
         base_font = painter.font()
         major_font = QFont(base_font)
         major_font.setBold(True)
-        start_tick = (self.minimum()//minor_step)*minor_step
-        for frame in range(max(self.minimum(), start_tick), self.maximum()+1, minor_step):
+        last_right = -math.inf
+        for frame, text, major in self.axis_ticks():
             x = round(self.x_for_frame(frame))
-            major = ((frame-self.minimum()) % major_step == 0) or frame in (self.minimum(), self.maximum())
             painter.drawLine(x, 2 if major else 8, x, 14)
             painter.setFont(major_font if major else base_font)
-            painter.drawText(x-16, 23, str(frame))
+            if text:
+                width = painter.fontMetrics().horizontalAdvance(text)
+                left = max(0, min(self.width()-width, x-width/2))
+                if left >= last_right+8:
+                    painter.drawText(QPointF(left,23), text)
+                    last_right = left+width
         binding_font = QFont(base_font)
         binding_font.setBold(False)
         binding_font.setPointSize(max(6, base_font.pointSize()-1))

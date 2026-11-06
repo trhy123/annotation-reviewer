@@ -14,6 +14,10 @@ class Controls(InputMixin, QWidget, TransportMixin):
         QWidget.__init__(self)
         noop = lambda *_args, **_kwargs: None
         self.settings = SimpleNamespace(value=lambda key, default: default)
+        self.session = SimpleNamespace(fps=25., video_path=None)
+        self.frame_to_video_pts = lambda frame: (frame-1)/25
+        self.video_pts_to_frame = lambda seconds, nearest=False: max(1,round(seconds*25)+1)
+        self.schedule_settings_dirty_state = noop
         self.tracking_input = SimpleNamespace(progress_hover=noop, progress_leave=noop)
         self.canvas = SimpleNamespace(zoom_at=noop, reset_view=noop)
         for name in ('begin_timeline_seek', 'queue_seek_frame', 'commit_timeline_seek',
@@ -26,6 +30,38 @@ class Controls(InputMixin, QWidget, TransportMixin):
 
 
 class TransportLayoutTests(unittest.TestCase):
+    def test_time_mode_keeps_frame_navigation_and_adapts_to_hour_long_video(self):
+        controls=self.controls
+        controls.session.video_path=Path('test.mp4')
+        controls.slider.setRange(1,2500);controls.frame_spin.setRange(1,2500);controls.frame_spin.setValue(1501)
+        controls.frame_units_combo.setCurrentIndex(controls.frame_units_combo.findData('time'))
+        self.assertEqual(controls.frame_spin.text(),'01:00.000')
+        self.assertEqual(controls.frame_count_label.text(),'/ 01:40.000')
+        self.assertEqual(controls.frame_spin.value(),1501)
+        controls.frame_spin.setText('00:02.040')
+        self.assertEqual(controls.frame_spin.value(),52)
+        controls.frame_units_combo.setCurrentIndex(0)
+        self.assertEqual(controls.frame_spin.text(),'52')
+        controls.slider.setRange(1,90000);controls.frame_spin.setRange(1,90000)
+        controls.frame_units_combo.setCurrentIndex(1)
+        self.assertEqual(controls.frame_spin.text(),'0:00:02.040')
+        self.assertEqual(controls.frame_count_label.text(),'/ 1:00:00.000')
+
+    def test_time_input_uses_timestamps_including_gaps_and_preserves_frame_precision(self):
+        controls=self.controls
+        pts=[4.,4.04,4.08,5.2,5.24]
+        controls.frame_to_video_pts=lambda frame:pts[frame-1]
+        controls.video_pts_to_frame=lambda seconds,nearest=False:min(range(len(pts)),key=lambda i:abs(pts[i]-seconds))+1
+        controls.slider.setRange(1,5);controls.frame_spin.setRange(1,5);controls.frame_spin.setValue(4)
+        controls.frame_units_combo.setCurrentIndex(1)
+        self.assertEqual(controls.frame_spin.text(),'00:01.200')
+        self.assertEqual(controls.frame_spin.value(),4)
+        controls.frame_spin.setText('00:00.080');self.assertEqual(controls.frame_spin.value(),3)
+        # Millisecond display rounding must never remap the stored integer frame.
+        controls.frame_to_video_pts=lambda frame:frame/10000
+        controls.frame_spin.setValue(5)
+        self.assertEqual(controls.frame_spin.value(),5)
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

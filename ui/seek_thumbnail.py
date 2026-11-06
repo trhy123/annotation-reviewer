@@ -6,7 +6,8 @@ import math
 import time
 from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QEvent, QTimer
 from PySide6.QtGui import QGuiApplication, QPixmap
-from PySide6.QtWidgets import QApplication, QFrame, QLabel, QVBoxLayout
+from PySide6.QtWidgets import QApplication, QFrame, QVBoxLayout
+from ui.widgets import QLabel
 from media.video_timeline import get_video_timeline
 from media.decoding import resolve_ffmpeg_executable
 from ui.help_text import help_message

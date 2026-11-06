@@ -6,10 +6,10 @@ from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication
-from PySide6.QtWidgets import QCheckBox
+from ui.widgets import QCheckBox
 from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QHeaderView
-from PySide6.QtWidgets import QPushButton
+from ui.widgets import QPushButton
 from PySide6.QtWidgets import QSplitter
 from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem

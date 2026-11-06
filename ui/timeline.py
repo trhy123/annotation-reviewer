@@ -346,7 +346,7 @@ class TimelineMixin:
         max_frame = max(1, int(self.session.max_frame))
         self.slider.setRange(1, max_frame)
         self.frame_spin.setRange(1, max_frame)
-        self.frame_count_label.setText(tr('/ {v0}', v0=(max_frame)))
+        self.update_navigation_units()
         last = int(pd.to_numeric(self.session.working_df['frame'], errors='coerce').max()) if not self.session.working_df.empty else 0
         mismatch = getattr(self.session, 'video_frame_count_verified', False) and last > max_frame
         message = help_message('timeline.frame_count_mismatch', v0=last, v1=max_frame) if mismatch else ''

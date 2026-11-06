@@ -2,7 +2,8 @@
 from app.i18n import tr
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QTableWidgetItem, QHeaderView, QAbstractItemView, QPushButton, QHBoxLayout, QVBoxLayout, QDialog, QLabel, QColorDialog, QMessageBox
+from PySide6.QtWidgets import QTableWidgetItem, QHeaderView, QAbstractItemView, QHBoxLayout, QVBoxLayout, QColorDialog, QMessageBox
+from ui.widgets import QPushButton, QDialog, QLabel
 from ui.widgets import QTableWidget,QComboBox
 from core.type_catalog import EVENT_FIELDS,VERIFY_FIELDS,validate_catalog
 from ui.help_text import help_message,set_help
@@ -25,7 +26,7 @@ class TypeSettingsTable(QTableWidget):
             'Label for the empty dropdown value. Blank uses Not reviewed.']
             if group=='verify_types' else ['Unique stored event key.','Enable this event type.','Event name shown exactly as entered.','Event color in #RRGGBB format.','Band: 0 hides it; 1, 2 or 3 chooses a timeline row.','Project-specific explanation shown on hover, exactly as entered.'])
         for column,tip in enumerate(tips):
-            self.horizontalHeaderItem(column).setToolTip(tr(tip))
+            set_help(self.horizontalHeaderItem(column), tr(tip))
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)

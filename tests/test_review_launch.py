@@ -90,6 +90,31 @@ class ReviewLaunchTests(unittest.TestCase):
             self.assertEqual(Path(rows[0]['detection_file']),(Path(folder)/'data.sqlite').resolve())
             self.assertEqual(target_ids(rows[0]),[4,5])
 
+    def test_explicit_boutlist_cli_path_and_row_default(self):
+        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'ANNOTATION_REVIEWER_LAUNCH_CWD':folder}):
+            root=Path(folder).resolve()
+            args=launch_args(['--review-queue','queue.csv','--boutlist','new.csv'])
+            self.assertEqual(args.boutlist,root/'new.csv')
+            queue=root/'queue.csv'
+            queue.write_text('detection_file,bout_id,boutlist_path\ndata.sqlite,B1,row.csv\n',encoding='utf-8')
+            row=read_queue(queue)[0]
+            self.assertEqual(Path(row['boutlist_file']),root/'row.csv')
+            self.assertEqual(row['bout_id'],'B1')
+
+    def test_direct_review_passes_explicit_boutlist_and_regular_open_rejects_it(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'ANNOTATION_REVIEWER_LAUNCH_CWD':folder}):
+            root=Path(folder).resolve()
+            with patch('ui.review_queue.open_review_queue',return_value='review') as attach:
+                self.assertEqual(install(SimpleNamespace(),['--annotation','a.sqlite','--review',
+                    '--start','3','--end','5','--boutlist','new.csv']),'review')
+                attach.assert_called_once()
+                self.assertEqual(attach.call_args.kwargs['boutlist'],root/'new.csv')
+                self.assertEqual(attach.call_args.kwargs['target']['detection_file'],str(root/'a.sqlite'))
+            with patch('PySide6.QtWidgets.QMessageBox.warning') as warning:
+                self.assertIsNone(install(SimpleNamespace(),['--annotation','a.sqlite','--boutlist','new.csv']))
+                self.assertIn('--review or --review-queue',warning.call_args.args[2])
+
     def test_direct_files_and_target_flags_work_in_either_order_with_relative_paths(self):
         with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'ANNOTATION_REVIEWER_LAUNCH_CWD':folder}):
             root=Path(folder).resolve()
@@ -141,9 +166,10 @@ class ReviewLaunchTests(unittest.TestCase):
             self.assertEqual(Path(rows[0]['manual_track_file']),trk)
             self.assertEqual(Path(rows[0]['raw_cache']),cache)
             with patch('app.review_launch.application_data_root',return_value=root), \
-                    patch('app.review_launch.open_review_queue',return_value='queue') as opened:
-                self.assertEqual(install(window,['--review-queue',str(queue),'--review-index','1']),'queue')
-                opened.assert_called_once_with(window,queue,1)
+                    patch('app.review_launch.open_review_queue',return_value='queue') as opened, \
+                    patch.dict(os.environ,{'ANNOTATION_REVIEWER_LAUNCH_CWD':str(root)}):
+                self.assertEqual(install(window,['--review-queue',str(queue),'--review-index','1','--boutlist','b.csv']),'queue')
+                opened.assert_called_once_with(window,queue,1,boutlist=root/'b.csv')
 
     def test_invalid_queue_does_not_replace_existing_panel(self):
         from types import SimpleNamespace

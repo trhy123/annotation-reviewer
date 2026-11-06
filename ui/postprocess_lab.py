@@ -8,7 +8,7 @@ import sqlite3
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Qt
-from PySide6.QtWidgets import QLabel
+from ui.widgets import QLabel
 from detection.preview_source import PreviewSource
 
 

@@ -13,7 +13,8 @@ from pathlib import Path
 from shiboken6 import isValid
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QEvent, Qt, QTimer
-from PySide6.QtWidgets import QCheckBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QScrollArea, QSizePolicy, QWidget, QAbstractSpinBox
+from PySide6.QtWidgets import QCheckBox, QFileDialog, QHBoxLayout, QLineEdit, QMessageBox, QScrollArea, QSizePolicy, QWidget, QAbstractSpinBox
+from ui.widgets import QLabel
 from ui.widgets import QComboBox
 
 

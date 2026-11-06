@@ -3,7 +3,8 @@ from app.i18n import tr
 from ui.file_picker import get_open_file_name
 from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPalette, QPen
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QHBoxLayout, QLineEdit, QMenu, QMessageBox, QPushButton, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QHBoxLayout, QLineEdit, QMessageBox, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget
+from ui.widgets import QDialog, QDialogButtonBox, QMenu, QPushButton
 from ui.widgets import QTableWidget
 from pathlib import Path
 import os

@@ -42,7 +42,7 @@ class LanguageTests(unittest.TestCase):
         table.show();combo.show();self.app.processEvents();table.grab();combo.grab()
         table.close();combo.close()
 
-    def test_chinese_pages_restart_setting_and_timeline_tooltip(self):
+    def test_chinese_pages_saved_language_and_timeline_tooltip(self):
         install(self.app,'zh_CN')
         with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
             self.assertIn('显示设置',[w.tabs.tabText(i) for i in range(w.tabs.count())])
@@ -141,6 +141,90 @@ class LanguageTests(unittest.TestCase):
             for i in range(table.columnCount()):
                 tip=table.horizontalHeaderItem(i).toolTip()
                 self.assertTrue(any('\u4e00'<=c<='\u9fff' for c in tip),tip)
+
+    def test_live_language_switch_preserves_document_drafts_modes_and_user_values(self):
+        import pandas as pd
+        from PySide6.QtTest import QSignalSpy
+        from ui.class_catalog import apply_classes
+        install(self.app,'en')
+        with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
+            apply_classes(w,{0:'Forward',1:'Fixed'})
+            w.session.base_df=pd.DataFrame([dict(frame=f,track_id=7,x=10,y=20,w=4,h=6,**{'class':'Forward'}) for f in range(1,4)])
+            w.session.rebuild();w.refresh_bounds()
+            w.current_frame=2;w.frame_spin.setValue(2)
+            w.selected_track_ids={7};w.active_track_id=7
+            w.id_edit.setText('7');w.range_edit.setText('1-3')
+            w.merge_target_edit.setText('7');w.merge_source_edit.setText('8, 9')
+            w.session.working_info_points={'review_notes':'Forward'};w.update_point_buttons()
+            w.event_types[0]['name']='Preview';w.refresh_event_type_controls()
+            w.edit_tabs.setCurrentWidget(w.points_tab_widget)
+            session,df=w.session,w.session.working_df
+            tab=w.edit_tabs.currentWidget()
+            spy=QSignalSpy(w.id_edit.textChanged)
+            path=Path(w.settings.fileName());w.settings.sync();before=path.read_bytes()
+            for locale,preview,compact,target in [('zh_CN','预览','精简保存','仅目标段'),('en','Preview','Compact save','Target seg only')]:
+                index=w.language_combo.findData(locale)
+                w.language_combo.setCurrentIndex(index);w.language_combo.activated.emit(index)
+                self.app.processEvents()
+                self.assertEqual(w.swap_preview_btn.text(),preview)
+                self.assertEqual(w.compact_save_check.text(),compact)
+                self.assertEqual(w.save_target_only_check.text(),target)
+                self.assertIs(w.session,session);self.assertIs(w.session.working_df,df)
+                self.assertIs(w.edit_tabs.currentWidget(),tab)
+                self.assertEqual(w.current_frame,2);self.assertEqual(w.frame_spin.value(),2)
+                self.assertEqual(w.selected_track_ids,{7})
+                self.assertEqual((w.id_edit.text(),w.range_edit.text(),w.merge_target_edit.text(),w.merge_source_edit.text()),('7','1-3','7','8, 9'))
+                self.assertEqual(w.review_notes_edit.text(),'Forward')
+                self.assertEqual(w.class_combo.itemText(0),'Forward')
+                self.assertEqual(w.info_event_type_combo.displayText('Preview'),'Preview')
+                self.assertEqual(w.before_style_edit.currentText(),'solid')
+            self.assertEqual(spy.count(),0)
+            w.settings.sync();self.assertEqual(path.read_bytes(),before,'Language applies without silently saving the other drafts')
+
+    def test_live_review_queue_status_context_and_dock_title(self):
+        from ui.review_queue import ReviewQueue
+        install(self.app,'en')
+        with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
+            target=dict(detection_file='data.sqlite',start_frame=1,end_frame=2,track_id=1,status='corrected',phase='baseline')
+            queue=ReviewQueue(w,None,target=target);queue.initial_jump.stop();queue.select_current_row()
+            for locale,status,title in [('zh_CN','已修正','核验列表'),('en','Fixed','Review queue')]:
+                install(self.app,locale)
+                self.assertEqual(queue.table.item(0,4).text(),status)
+                self.assertEqual(queue.table.item(0,4).toolTip(),status)
+                self.assertEqual(queue.windowTitle(),title)
+                self.assertEqual(queue.rows[0]['status'],'corrected')
+                self.assertEqual(queue.table.currentRow(),0)
+            queue.close()
+
+    def test_live_bindings_survive_replaced_headers_and_do_not_restore_expired_status(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QTableWidgetItem
+        from ui.widgets import QLabel as LiveLabel,QLineEdit,QStatusBar,QTabWidget
+        install(self.app,'en')
+        table=QTableWidget(0,1);table.setHorizontalHeaderLabels([tr('Preview')])
+        field=QLineEdit();field.setText('user text');field.setPlaceholderText(tr('Optional review notes'))
+        status=QStatusBar();status.showMessage(tr('Preview'),1)
+        tabs=QTabWidget();page=QLabel();tabs.addTab(page,tr('Display'));saved=tabs.tabText(0)
+        table.setHorizontalHeaderItem(0,QTableWidgetItem('User header'))
+        QTest.qWait(30)
+        install(self.app,'zh_CN')
+        self.assertEqual(field.text(),'user text')
+        self.assertEqual(field.placeholderText(),tr('Optional review notes'))
+        self.assertEqual(table.horizontalHeaderItem(0).text(),'User header')
+        self.assertEqual(status.currentMessage(),'')
+        tabs.setTabText(0,saved);self.assertEqual(tabs.tabText(0),'显示设置')
+        label=LiveLabel(saved);self.assertEqual(label.text(),'显示设置','Cached UI text uses the active language when reused')
+        tabs.removeTab(0);page.deleteLater()
+        QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+        install(self.app,'en')
+        for widget in (table,field,status,tabs,label):widget.deleteLater()
+        QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
+
+    def test_translated_text_serializes_as_snapshot_for_history_and_render_workers(self):
+        import copy,pickle
+        text=tr('Frames {v0}',v0=2)
+        self.assertIs(type(copy.deepcopy(text)),str)
+        self.assertIs(type(pickle.loads(pickle.dumps(text))),str)
 
 
 if __name__=='__main__':unittest.main()

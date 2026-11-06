@@ -1,6 +1,7 @@
 from __future__ import annotations
 from app.i18n import tr
-from PySide6.QtWidgets import QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QMessageBox
+from PySide6.QtWidgets import QFormLayout, QMessageBox
+from ui.widgets import QCheckBox, QDialog, QDialogButtonBox, QLabel
 from ui.widgets import QComboBox
 from ui.help_text import help_message, set_help
 from core.reviewer_core import EditCommand

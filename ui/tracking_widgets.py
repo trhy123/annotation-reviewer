@@ -4,7 +4,7 @@ from PySide6.QtCore import QRectF
 from PySide6.QtCore import QSizeF
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QLabel
+from ui.widgets import QLabel
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QWidget
 
