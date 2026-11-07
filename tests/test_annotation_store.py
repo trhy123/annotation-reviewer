@@ -17,6 +17,42 @@ def rows():
 
 
 class AnnotationStoreTests(unittest.TestCase):
+    def test_undo_archive_reuses_unchanged_rows_and_is_bound_to_save_revision(self):
+        from core.undo_archive import SESSION_FIELDS, STACKS
+
+        original = pd.concat([rows().iloc[:1]] * 4000, ignore_index=True)
+        original['frame'] = range(1, len(original)+1)
+        original['_review_uid'] = [f'orig:{i}' for i in original.index]
+        original['x'] = original['frame'] * 1.125
+        edited = original.drop(index=32).reset_index(drop=True)
+        edited.loc[64, 'x'] = 90.5
+        session = AnnotationSession(self.root/'missing.csv')
+        state = {
+            **{name: [] for name in STACKS},
+            'base_df': original, 'working_df': edited,
+            'session_fields': {name: getattr(session, name) for name in SESSION_FIELDS},
+            'commands': [EditCommand('delete', {'track_id': 1, 'ranges': [(33, 33)]})],
+            'redo_commands': [], 'prior_count': 0, 'history_sequence': 0,
+            'manual_history_entries': [], 'manual_state': None, 'camera_state': None,
+        }
+        with ResultStore(self.path) as store:
+            store.save(edited, undo_state=state)
+        durable, meta = load_annotations(self.path, read_undo=True)
+        restored = meta['_undo_state']
+        pd.testing.assert_frame_equal(restored['base_df'], original)
+        pd.testing.assert_frame_equal(restored['working_df'], edited)
+        with contextlib.closing(sqlite3.connect(self.path)) as db, db:
+            size, revision = db.execute('SELECT length(payload),revision FROM history_undo').fetchone()
+            self.assertLess(size, 3000)
+            self.assertEqual(revision, meta['save_revision'])
+            db.execute("UPDATE metadata SET value=? WHERE key='save_revision'", (str(revision+1),))
+        rows_after, meta_after = load_annotations(self.path, read_undo=True)
+        pd.testing.assert_frame_equal(rows_after, durable)
+        self.assertNotIn('_undo_state', meta_after)
+        with contextlib.closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE history_undo SET revision=?,payload=x'00'", (revision+1,))
+        self.assertNotIn('_undo_state', load_annotations(self.path, read_undo=True)[1])
+
     def test_compact_save_preserves_results_metadata_and_raw_but_removes_history_and_space(self):
         self.raw_cache_path=self.raw_cache()
         with ResultStore(self.path) as store:
@@ -45,9 +81,14 @@ class AnnotationStoreTests(unittest.TestCase):
         self.assertLess(self.path.stat().st_size,before//10)
 
     def test_normal_save_can_keep_summary_without_copying_unused_command_payloads(self):
-        with ResultStore(self.path) as store:store.save(rows())
-        session=AnnotationSession(self.root/'missing.csv');session.load_csv(self.path)
-        session.persisted_commands=[{'op':'unused','params':{'large':object()}}]
+        archive = [{'op':'unused', 'params':{'large':'x'*100_000}}]
+        with ResultStore(self.path) as store:
+            store.save(rows(), history=[{'op':'review'}], commands=archive)
+        session = AnnotationSession(self.root/'missing.csv')
+        with patch('core.annotation_store.read_commands', side_effect=AssertionError('unused archive read')):
+            session.load_csv(self.path, read_command_archive=False)
+        self.assertEqual(session.persisted_history, [{'op':'review'}])
+        self.assertEqual(session.persisted_commands, [])
         summary=[{'op':'review','details':'keep this summary'}]
         snapshot,_=session.prepare_save(self.path,history_entries=summary,retain_commands=False)
         self.assertEqual(snapshot.command_records,[])

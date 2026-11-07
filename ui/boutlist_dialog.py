@@ -2,8 +2,8 @@
 from app.i18n import tr
 from ui.file_picker import get_open_file_name
 from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPalette, QPen
-from PySide6.QtWidgets import QAbstractItemView, QApplication, QHBoxLayout, QLineEdit, QMessageBox, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget
+from PySide6.QtGui import QBrush, QColor, QPainter, QPalette, QPen
+from PySide6.QtWidgets import QAbstractItemView, QApplication, QHBoxLayout, QLineEdit, QMessageBox, QStyle, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget
 from ui.widgets import QDialog, QDialogButtonBox, QMenu, QPushButton
 from ui.widgets import QTableWidget
 from pathlib import Path
@@ -13,7 +13,7 @@ import pandas as pd
 from app.config import PROJECT_DIR, resolve_boutlist_path
 from core.boutlist_edit import fill_values
 from ui.help_text import help_message, set_help
-from ui.tables import TABLE_SOURCE_ROW_ROLE, ClipNoEllipsisDelegate, apply_configured_table_sort, apply_table_item_alignment, configure_table_headers
+from ui.tables import TABLE_SOURCE_ROW_ROLE, PreserveForegroundDelegate, apply_configured_table_sort, apply_table_item_alignment, configure_table_headers
 
 
 class BoutlistTable(QTableWidget):
@@ -21,12 +21,18 @@ class BoutlistTable(QTableWidget):
 
     def __init__(self, parent):
         super().__init__(parent)
+        self.open_source_row = None
         self.fill_enabled = False
         self._fill_hover = False
         self._fill_origin = self._fill_end = None
         self._fill_columns = ()
         self.setMouseTracking(True)
         self.currentCellChanged.connect(lambda *_: self.viewport().update())
+
+    def set_open_source_row(self, row):
+        if row != self.open_source_row:
+            self.open_source_row = row
+            self.viewport().update()
 
     def set_fill_enabled(self, enabled):
         self.fill_enabled = enabled
@@ -124,7 +130,7 @@ class BoutlistTable(QTableWidget):
         return super().viewportEvent(event)
 
 
-class BoutlistDelegate(ClipNoEllipsisDelegate):
+class BoutlistDelegate(PreserveForegroundDelegate):
     def __init__(self, dialog):
         super().__init__(dialog.table)
         self.editor = None
@@ -132,9 +138,10 @@ class BoutlistDelegate(ClipNoEllipsisDelegate):
 
     def initStyleOption(self, option, index):
         super().initStyleOption(option, index)
-        brush = index.data(Qt.ItemDataRole.ForegroundRole)
-        color = (brush.color() if hasattr(brush, 'color') else brush) if brush is not None else QColor('black')
-        option.palette.setColor(QPalette.ColorRole.HighlightedText, color)
+        open_row = self.parent().open_source_row
+        if open_row is not None and index.data(TABLE_SOURCE_ROW_ROLE) == open_row:
+            option.state &= ~QStyle.StateFlag.State_Selected
+            option.backgroundBrush = QBrush(QColor(255, 230, 0, 48))
 
     def createEditor(self, parent, option, index):
         self.editor = super().createEditor(parent, option, index)
@@ -177,18 +184,21 @@ class BoutSelectDialog(QDialog):
         self._write_ok = True
         layout = QVBoxLayout(self)
         self.table = BoutlistTable(self)
-        configure_table_headers(self.table)
-        self.table.setStyleSheet(self.table.styleSheet().replace('color: black;', ''))
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.delegate = BoutlistDelegate(self)
         self.table.setItemDelegate(self.delegate)
+        configure_table_headers(self.table)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.populate()
         self.table.resizeColumnsToContents()
         if parent is not None and hasattr(parent, 'register_table_widget'):
             parent.register_table_widget(self.table, 'bout_select')
-            self.table.setItemDelegate(self.delegate)
-            self.table.setStyleSheet(self.table.styleSheet().replace('color: black;', ''))
+        column_header = self.table.horizontalHeader()
+        column_header.setSectionsClickable(True)
+        column_header.sectionClicked.connect(lambda column: self.select_row(max(0, self.table.currentRow()), column))
+        row_header = self.table.verticalHeader()
+        row_header.setSectionsClickable(True)
+        row_header.sectionClicked.connect(self.select_row)
         self.table.cellDoubleClicked.connect(self.cell_double_clicked)
         self.table.itemChanged.connect(self.save_item)
         self.table.fillRequested.connect(self.fill_cells)
@@ -251,16 +261,18 @@ class BoutSelectDialog(QDialog):
 
     def center_open_bout(self):
         window = self.main_window
-        if window is None or not hasattr(window, 'locate_current_boutlist_row'):
+        if window is None or self.editor is None or not hasattr(window, 'locate_current_boutlist_row'):
             return
-        if getattr(window, 'selected_boutlist_path', None) != self.editor.path:
+        selected_path = getattr(window, 'selected_boutlist_path', None)
+        if selected_path is not None and selected_path != self.editor.path:
+            self.table.set_open_source_row(None)
             return
         from core.boutlist_fields import canonical_columns
         table = canonical_columns(self.boutlist, window._boutlist_field_mapping)
         table.attrs['source_path'] = self.editor.path
         row = window.locate_current_boutlist_row(table, allow_changed=True)
         self.center_source_row(row)
-        if row is not None:
+        if row is not None and selected_path == self.editor.path:
             window.selected_boutlist_row_index = row
             window.selected_boutlist_row_snapshot = table.iloc[row].to_dict()
 
@@ -293,14 +305,23 @@ class BoutSelectDialog(QDialog):
         item.setData(Qt.ItemDataRole.ForegroundRole,
                      accent if self.editor is not None and self.editor.changed(row, column) else None)
 
+    def select_row(self, row, column=0):
+        if 0 <= row < self.table.rowCount() and 0 <= column < self.table.columnCount():
+            self.table.setCurrentCell(row, column, QItemSelectionModel.SelectionFlag.ClearAndSelect
+                                      | QItemSelectionModel.SelectionFlag.Rows)
+
     def center_source_row(self, source_row):
+        session = getattr(self.main_window, 'session', None)
+        is_open = getattr(self.main_window, '_bout_is_open', True)
+        if session is not None:
+            is_open = is_open or session.video_path is not None or session.csv_path is not None
+        self.table.set_open_source_row(source_row if is_open else None)
         self.table.clearSelection()
         if source_row is None:
             return
         for row in range(self.table.rowCount()):
             if self.source_row(row) == source_row:
-                self.table.setCurrentCell(row, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect
-                                          | QItemSelectionModel.SelectionFlag.Rows)
+                self.select_row(row)
                 self.table.scrollToItem(self.table.item(row, 0), QAbstractItemView.ScrollHint.PositionAtCenter)
                 return
 

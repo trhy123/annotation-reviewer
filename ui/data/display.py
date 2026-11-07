@@ -3,10 +3,10 @@ from PySide6.QtWidgets import QCheckBox as _I18nNativeQCheckBox
 from app.i18n import tr
 from app.constants import PERFORMANCE_DEFAULTS
 from ui.help_text import help_message, set_help
-from PySide6.QtCore import Qt, QTimer, QSettings
+from PySide6.QtCore import Qt, QIODevice, QSaveFile, QTimer, QSettings
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QIntValidator
-from PySide6.QtWidgets import QAbstractButton, QLineEdit as QtLineEdit, QComboBox as QtComboBox
+from PySide6.QtWidgets import QApplication, QAbstractButton, QLineEdit as QtLineEdit, QComboBox as QtComboBox
 from PySide6.QtWidgets import QButtonGroup
 from ui.widgets import QCheckBox
 from PySide6.QtWidgets import QColorDialog
@@ -47,11 +47,22 @@ import tempfile
 from pathlib import Path
 from app.config import DEFAULT_BOUTLIST_CONFIG, DEFAULT_BOUTLIST_PATH, MANUAL_ID_RESERVED_COLORS, collapse_portable_path, config_path_value, resolve_config_path
 from ui.widgets import QComboBox, ResolvedComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit, configure_decoder_combo
+from ui.file_picker import get_open_file_name
 
 
 DISPLAY_SETTINGS_GROUPS = ['Box', 'Axis', 'Metric grid', 'Trail before', 'Trail after',
                            'Trajectory picking', 'HUD', 'Overlay renderer', 'Playback', 'Decoder',
                            'Camera canvas', 'Event types', 'Boutlist fields', 'Others']
+
+
+class _LanguageComboBox(QComboBox):
+    def __init__(self, reload_choices):
+        super().__init__()
+        self.reload_choices = reload_choices
+
+    def showPopup(self):
+        self.reload_choices(self.currentData())
+        super().showPopup()
 
 
 def display_settings_group(key):
@@ -310,7 +321,7 @@ class DataDisplayMixin:
         self.hud_positions, self.hud_colors, self.hud_outline_colors = {}, {}, {}
         for index, name in enumerate(HUD_TYPES):
             check = QCheckBox(name.title())
-            check.setChecked(True)
+            check.setChecked(HUD_DEFAULTS[name].get('enabled', True))
             check.toggled.connect(self.refresh_display)
             set_help(check, help_message('display.hud.'+name)+'\n\n'+help_message('display.hud.position'))
             self.hud_checks[name] = check
@@ -846,14 +857,19 @@ class DataDisplayMixin:
         self.class_catalog_editor=ClassCatalogEditor(self)
         others.addWidget(QLabel(tr('Classes:')),2,0,alignment=Qt.AlignLeft|Qt.AlignTop)
         others.addWidget(self.class_catalog_editor,2,1,1,4)
-        self.language_combo=QComboBox()
+        from app.i18n import language_label
+        self.language_combo = _LanguageComboBox(self.reload_language_choices)
         self.language_combo.setProperty('translateChoices', False)
-        self.language_combo.addItem('English','en');self.language_combo.addItem('简体中文','zh_CN')
-        self.language_combo.setCurrentIndex(max(0,self.language_combo.findData(str(self.settings.value('ui/language','en')))))
+        self.language_combo.addItem('English', 'en')
+        language = getattr(QApplication.instance(), '_reviewer_language', 'en')
+        if language != 'en':
+            self.language_combo.addItem(language_label(language), language)
         self.language_combo.activated.connect(self.apply_ui_language)
+        self.language_browse_btn = QPushButton(tr('Browse'))
+        self.language_browse_btn.clicked.connect(self.browse_ui_language)
         others.addWidget(QLabel(tr('Language:')),3,0)
         others.addWidget(self.language_combo,3,1,1,2)
-        others.addWidget(QLabel(tr('Applies immediately')),3,3,1,2)
+        others.addWidget(self.language_browse_btn,3,3,1,2,alignment=Qt.AlignLeft)
         others.addWidget(QLabel(tr("Accessibility:")), 4, 0)
         others.addWidget(self.selection_arrow_check, 4, 1, 1, 2)
         others.addWidget(self.selection_arrow_always_check, 4, 3, 1, 2)
@@ -922,10 +938,67 @@ class DataDisplayMixin:
                     detail = info.get(field, 'pending')
                 combo.setResolution(choice, detail)
 
+    def reload_language_choices(self, language):
+        from app.i18n import available_languages
+
+        combo = self.language_combo
+        blocked = combo.blockSignals(True)
+        try:
+            combo.clear()
+            for code, name in available_languages():
+                combo.addItem(name, code)
+            combo.setCurrentIndex(max(0, combo.findData(language)))
+        finally:
+            combo.blockSignals(blocked)
+
+    def browse_ui_language(self):
+        from app.i18n import catalogue_directory, catalogue_paths, parse_catalogue
+
+        directory = catalogue_directory()
+        filename, _ = get_open_file_name(self, 'Choose language file',
+                                        str(directory if directory.is_dir() else directory.parent), 'JSON files (*.json)')
+        if not filename:
+            return
+        source = Path(filename)
+        try:
+            data = source.read_bytes()
+            if source.suffix.casefold() != '.json' or source.stem.casefold() == 'en' or not parse_catalogue(data):
+                QMessageBox.warning(self, tr('Invalid language file'),
+                                    tr('Choose a UTF-8 JSON file with usable translations and a filename other than en.json.'))
+                return
+            installed = catalogue_paths().get(source.stem)
+            target = installed if installed is not None and installed.parent == directory else directory / source.with_suffix('.json').name
+            previous = target.read_bytes() if target.is_file() else None
+            if previous != data:
+                if previous is not None and QMessageBox.question(
+                    self, tr('Replace language file?'),
+                    tr('Replace the installed language file {v0}?', v0=target.name),
+                ) != QMessageBox.StandardButton.Yes:
+                    return
+                directory.mkdir(parents=True, exist_ok=True)
+                output = QSaveFile(str(target))
+                if not output.open(QIODevice.OpenModeFlag.WriteOnly) or output.write(data) != len(data) or not output.commit():
+                    raise OSError(output.errorString())
+        except OSError as exc:
+            QMessageBox.warning(self, tr('Language import failed'), str(exc))
+            return
+        self.reload_language_choices(target.stem)
+        self.apply_ui_language()
+
+    def cycle_ui_language(self):
+        combo = self.language_combo
+        self.reload_language_choices(combo.currentData())
+        combo.setCurrentIndex((combo.currentIndex() + 1) % combo.count())
+        self.apply_ui_language()
+
     def apply_ui_language(self, *_args):
         from app.i18n import install
-        from PySide6.QtWidgets import QApplication
-        install(QApplication.instance(), self.language_combo.currentData())
+        app = QApplication.instance()
+        install(app, self.language_combo.currentData())
+        if app._reviewer_language != self.language_combo.currentData():
+            self.reload_language_choices(app._reviewer_language)
+        if app._reviewer_language_error:
+            self.statusBar().showMessage(app._reviewer_language_error, 12000)
         if hasattr(self, 'frame_units_combo'):
             self.update_navigation_units()
         if hasattr(self, '_saved_display_values'):
@@ -1355,7 +1428,8 @@ class DataDisplayMixin:
                 (self.trail_shader_check, "display/trail_shader", True),
                 (self.recovery_enabled_check, "recovery/enabled", True),
             ]
-            bool_items += [(widget, 'display/hud_'+name, True) for name, widget in self.hud_checks.items()]
+            bool_items += [(widget, 'display/hud_'+name, HUD_DEFAULTS[name].get('enabled', True))
+                           for name, widget in self.hud_checks.items()]
             for widget, key, default in bool_items:
                 self.set_widget_value_quietly(widget, self.setting_bool(key, default))
             if hasattr(self,'camera_motion_hud_check'):
@@ -1556,7 +1630,7 @@ class DataDisplayMixin:
                            color=self.color_tuple(self.hud_colors[name]), outline_color=self.color_tuple(self.hud_outline_colors[name]))
                 for name, controls in self.hud_controls.items()}
         result['counts']['classes'] = list(self.class_names)
-        for name,text in {'frame':'Frame {frame}/{total}',
+        for name,text in {'frame':'Frame {frame}/{total}', 'time':'Time {time}/{total}',
                           'scale':'{cm:g} cm', 'camera':'Cam'}.items():
             result[name]['text']=tr(text)
         return result

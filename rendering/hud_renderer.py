@@ -1,6 +1,8 @@
 """Shared screen-space HUD used by preview and video export."""
 from __future__ import annotations
 from core.type_catalog import event_label
+from core.reviewer_core import safe_float
+from media.video_timeline import format_video_time
 from rendering.class_counts import format_class_counts
 
 import math
@@ -8,12 +10,13 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainterPath, QPen
 
 
-HUD_TYPES = ('frame', 'scale', 'counts', 'events', 'camera')
+HUD_TYPES = ('frame', 'time', 'scale', 'counts', 'events', 'camera')
 HUD_DEFAULTS = {
     'frame': dict(font_size=25, position='L, B, 2', weight=700),
+    'time': dict(font_size=25, position='L, B, 3', weight=600, enabled=False),
     'scale': dict(font_size=25, position='L, B, 1', weight=700),
     'counts': dict(font_size=25, position='R, B, 1', weight=700),
-    'events': dict(font_size=17, position='L, B, 3', weight=600),
+    'events': dict(font_size=17, position='L, B, 4', weight=600),
     'camera': dict(font_size=25, position='R, B, 2', weight=700),
 }
 
@@ -48,7 +51,8 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
     options = dict(settings or {})
     blocks = []
     for name in HUD_TYPES:
-        style = dict(HUD_DEFAULTS[name], color=(255, 255, 255), outline_color=(0, 0, 0), outline_width=2, enabled=True)
+        style = dict(color=(255, 255, 255), outline_color=(0, 0, 0), outline_width=2, enabled=True)
+        style.update(HUD_DEFAULTS[name])
         setting = options.get(name, {})
         style.update(setting if isinstance(setting, dict) else {'enabled': bool(setting)})
         if style['enabled']:
@@ -88,6 +92,21 @@ def hud_layout(width, height, frame, total, video_info, counts, camera=None,
         name = block['name']
         if name == 'frame':
             add_text(block, block['style'].get('text','Frame {frame}/{total}').format(frame=frame,total=total))
+        elif name == 'time':
+            fps = safe_float(video_info.get('fps'), 0.)
+            if not fps or fps <= 0 or not math.isfinite(fps):
+                continue
+            timestamps = video_info.get('frame_pts')
+            if timestamps:
+                elapsed = timestamps[max(1, min(frame, len(timestamps)))-1] - timestamps[0]
+                interval = timestamps[-1] - timestamps[-2] if len(timestamps) > 1 else 0.
+                duration = timestamps[-1] - timestamps[0] + (interval if interval > 0 else 1/fps)
+            else:
+                elapsed, duration = (frame-1)/fps, total/fps
+            show_hours = duration >= 3600
+            text = block['style'].get('text', 'Time {time}/{total}')
+            add_text(block, text.format(time=format_video_time(elapsed, show_hours=show_hours),
+                                        total=format_video_time(duration, show_hours=show_hours)))
         elif name == 'counts':
             add_text(block, format_class_counts(counts, block['style']))
         elif name == 'events' and labels:

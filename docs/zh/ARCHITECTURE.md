@@ -176,6 +176,8 @@ Save/Ctrl+S 写回当前 SQLite；CSV 输入首次保存需要选择 SQLite。Sa
 
 DetectionWorker 与批量入口使用同一个数据库连接写 raw 与 reviewed；raw_metadata 的 state 描述推理缓存，metadata 的 state 描述处理结果。先提交 raw 批次，再提交引用该批次的工作行；允许中断时 raw 比 reviewed 超前，不允许 reviewed 引用未提交 raw。Raw only 使用同样的工程格式，has_reviewed=false 时走只读 raw 预览；正常打开 reviewed 不可切换为 raw 预览。暂停/中断先提交 pending rows 再发布事件，最终清理以一个结果事务替换被修正行。raw_det_index 与 frame 对应 raw 中的 det_index；插值/人工新增不伪造 raw 来源索引。GUI 通过 prepare_save 冻结所需行，AnnotationSaveWorker 在后台线程写出，维持当前 snapshotReady 协议。命令参数含 DataFrame、数组、整数键和元组时使用 JSON 类型编码，禁止将 pickle 作为 SQLite 的载入协议。history_commands 归档参数及撤销状态，不重新注入当前撤销栈。另存新文件通过 SQLite backup 继承 raw 和审计记录后同步工作表；旧独立 raw 导入只复制一次，事务失败不得留下半份 raw。CSV 保留为兼容输入/导出，Boutlist 和外部手工轨迹格式不在结果格式迁移范围。检测启动配置及控制文件位于系统临时目录，结果配置存储于库内 metadata。
 
+界面保存会清除旧命令归档。复选框从未选、半选到全选依次对应可跨会话撤销的完整保存、保留摘要和审计的普通保存、精简保存。完整保存将带格式版本的压缩 JSON 撤销状态写入 `history_undo`，与结果行一起提交。标注快照按稳定行 UID 保存与已提交行的差异。重新打开时，匹配数据库修订后恢复原有会话命令、手工轨迹和视野撤销栈。不能恢复的命令摘要以灰色显示。
+
 ## 6. 帧身份与时间轴
 
 ### 6.1 编号的权威来源

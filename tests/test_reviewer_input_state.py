@@ -201,6 +201,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             }
             for index in range(1, 4)
         ]
+        self.window.manual_undo_stack = [{"active_history_seqs": set(range(1, i))} for i in range(1, 4)]
         self.window.update_history_table()
 
         # Rows are newest first. Selecting the oldest active operation means
@@ -213,6 +214,8 @@ class ReviewerInputStateTests(unittest.TestCase):
 
         for entry in self.window.manual_history_entries:
             entry["undone"] = True
+        self.window.manual_undo_stack.clear()
+        self.window.manual_redo_stack = [{"active_history_seqs": set(range(1, i + 1))} for i in (3, 2, 1)]
         self.window.update_history_table()
 
         # Redo runs chronologically. Reaching the newest selected row therefore
@@ -237,6 +240,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             }
             for index in range(1, 5)
         ]
+        self.window.manual_undo_stack = [{"active_history_seqs": set(range(1, i))} for i in range(1, 5)]
         self.window.update_history_table()
         self.window.history_table.clearSelection()
         self.window.history_table.setRangeSelected(
@@ -250,6 +254,8 @@ class ReviewerInputStateTests(unittest.TestCase):
 
         for entry in self.window.manual_history_entries:
             entry["undone"] = True
+        self.window.manual_undo_stack.clear()
+        self.window.manual_redo_stack = [{"active_history_seqs": set(range(1, i + 1))} for i in (4, 3, 2, 1)]
         self.window.update_history_table()
         self.window.history_table.clearSelection()
         self.window.history_table.setRangeSelected(
@@ -2071,6 +2077,14 @@ class ReviewerInputStateTests(unittest.TestCase):
             self.assertTrue(payload["readonly"])
             self.assertEqual(payload["source"], "prior")
             self.assertEqual(self.window.history_table.item(0, 2).text(), "manual_bind")
+            from PySide6.QtGui import QPalette
+            from PySide6.QtWidgets import QStyleOptionViewItem
+            table = self.window.history_table
+            option = QStyleOptionViewItem()
+            table.itemDelegate().initStyleOption(option, table.model().index(0, 2))
+            self.assertEqual(option.palette.color(QPalette.ColorRole.HighlightedText),
+                             table.item(0, 2).foreground().color())
+            self.assertEqual(table.item(0, 2).foreground().color().getRgb()[:3], (145, 145, 145))
             self.assertFalse(self.window.history_undo_btn.isEnabled())
             self.assertFalse(self.window.history_redo_btn.isEnabled())
 

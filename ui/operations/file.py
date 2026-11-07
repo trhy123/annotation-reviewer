@@ -661,7 +661,8 @@ class OperationsFileMixin:
                 if generation != getattr(self,'_document_load_generation',0):
                     return
                 trk_path = self.resolve_trk_from_boutlist(str(row.get("manual_track_file", "")).strip(), path)
-                if trk_path and trk_path.exists():
+                restored_track = self.manual_track_path if getattr(self.session, '_restored_undo_history', False) else None
+                if trk_path and trk_path.exists() and (restored_track is None or restored_track.resolve() != trk_path.resolve()):
                     self.load_manual_track(trk_path, metadata_override=row.to_dict(), quiet=True)
             elif csv_name:
                 QMessageBox.warning(self, tr("Annotation file not found"), tr('Could not find annotation file: {v0}', v0=(csv_name)))
@@ -819,8 +820,8 @@ class OperationsFileMixin:
                 self._ambiguous_boutlist_rows = [int(index) for index in table.index[mask]]
         return None
 
-    def locate_or_choose_current_boutlist_row(self, table: pd.DataFrame) -> int | None:
-        row_idx = self.locate_current_boutlist_row(table)
+    def locate_or_choose_current_boutlist_row(self, table: pd.DataFrame, *, allow_changed=False) -> int | None:
+        row_idx = self.locate_current_boutlist_row(table, allow_changed=allow_changed)
         if row_idx is not None or getattr(self, "selected_boutlist_row_index", None) is not None:
             return row_idx
         candidates = getattr(self, "_ambiguous_boutlist_rows", [])
@@ -855,12 +856,14 @@ class OperationsFileMixin:
         notify_no_changes: bool = False,
         include_empty: bool = False,
         saved_review=None,
-    ) -> None:
+    ) -> bool:
         saved_review = saved_review or ()
         if saved_review and (self.session,getattr(self.session,'_document_generation',0),
                 getattr(self,'selected_boutlist_path',None),getattr(self,'selected_boutlist_row_index',None)) != saved_review[:4]:
-            return
+            return False
         review_checks={row['key']:row for row in self.verification_types}
+        if saved_review:
+            fields = {key: value for key, value in fields.items() if key in review_checks}
         disabled_review={key for key,row in review_checks.items()
                          if not row['enabled'] or not row['sync'] or not self._boutlist_field_mapping.get(key)}
         disabled_review.update(set(review_checks)-set(saved_review[4] if saved_review else ()))
@@ -868,7 +871,7 @@ class OperationsFileMixin:
         fields = {key: value for key, value in fields.items()
                   if self._boutlist_field_mapping.get(key, key) and key not in disabled_review}
         if not fields:
-            return
+            return True
         book = get_video_timeline(self.session.video_path)
         if not saved_review and book is not None and not book.active:
             pending = copy.deepcopy(fields)
@@ -882,10 +885,10 @@ class OperationsFileMixin:
             self._pending_boutlist_updates = updates + [
                 (pending, reason, notify_no_changes, include_empty)]
             self.statusBar().showMessage(tr("Boutlist update queued until frame mapping is verified."), 6000)
-            return
+            return True
         path = getattr(self, "selected_boutlist_path", None) or self.configured_boutlist_path()
         if path is None or not fields:
-            return
+            return False
         try:
             editor = getattr(self, '_boutlist_editors', {}).get(Path(path).resolve())
             if editor is not None:
@@ -895,14 +898,16 @@ class OperationsFileMixin:
                     self.refresh_boutlist_editor(path, trusted=False)
                     self.statusBar().showMessage(help_message('boutlist.external_reload'), 8000)
             table = self.read_mapped_boutlist(path)
-        except Exception:
-            return
+        except Exception as exc:
+            if saved_review:
+                QMessageBox.warning(self, tr("Boutlist update failed"), tr(str(exc)))
+            return False
         row_idx = self.locate_or_choose_current_boutlist_row(table)
         if row_idx is None:
             if getattr(self, "selected_boutlist_row_index", None) is not None:
                 QMessageBox.warning(self, tr("Boutlist row changed"),
                                     tr("The selected boutlist row has changed. Reopen the boutlist before updating it."))
-            return
+            return False
         updates: dict[str, Any] = {}
         disabled_review.update(key for key in review_checks if key not in table.columns)
         for key, value in fields.items():
@@ -937,7 +942,7 @@ class OperationsFileMixin:
             self.statusBar().showMessage(tr(message), 4000)
             if notify_no_changes:
                 QMessageBox.information(self, tr("No changes"), tr(message))
-            return
+            return True
         lines = "\n".join(
             f"{self._boutlist_field_mapping.get(key, key)} ({key}): {boutlist_display_value(key, table.at[row_idx, key])} -> "
             f"{boutlist_display_value(key, value)}"
@@ -950,7 +955,7 @@ class OperationsFileMixin:
                 tr('{v0}\n\nUpdate these boutlist fields?\n{v1}', v0=(reason), v1=(lines)),
             )
             if answer != QMessageBox.StandardButton.Yes:
-                return
+                return False
         try:
             editor = getattr(self, '_boutlist_editors', {}).get(Path(path).resolve())
             if editor is not None:
@@ -969,6 +974,9 @@ class OperationsFileMixin:
                 raise ValueError('The current bout row cannot be identified in the updated file.')
             if saved_review and (row_idx!=saved_review[3] or Path(path).resolve()!=Path(saved_review[2]).resolve()):
                 raise ValueError('The reviewed boutlist row has changed. Review it again before registration.')
+            if saved_review and any(key not in table.columns or str(table.at[row_idx, key]) != str(saved_review[6][key])
+                                    for key in updates):
+                raise ValueError('The Boutlist verification changed. Review it again before saving.')
             update_boutlist_cells_preserve_text(path, int(row_idx), updates, field_mapping=self._boutlist_field_mapping)
             self.refresh_boutlist_editor(path)
         except Exception as exc:
@@ -977,7 +985,7 @@ class OperationsFileMixin:
                 tr("Boutlist update failed"),
                 tr('The annotation file was not affected, but the boutlist could not be updated:\n{v0}', v0=(exc)),
             )
-            return
+            return False
         if getattr(self, "selected_boutlist_row_index", None) == row_idx:
             self.selected_boutlist_row_snapshot = self.read_mapped_boutlist(path).iloc[row_idx].to_dict()
         for key, value in updates.items():
@@ -985,10 +993,12 @@ class OperationsFileMixin:
             # Do not assign back into this short-lived pandas table: pandas
             # may have inferred either a strict string or numeric dtype, and
             # the scalar from the UI can legitimately have the other type.
-            self.session.metadata[key] = value
-            if self.pending_bout_metadata is not None:
-                self.pending_bout_metadata[key] = value
+            if key not in review_checks:
+                self.session.metadata[key] = value
+                if self.pending_bout_metadata is not None:
+                    self.pending_bout_metadata[key] = value
         self.statusBar().showMessage(tr('Updated boutlist: {v0}', v0=(path.name)))
+        return True
 
     def current_point_boutlist_fields(self) -> dict[str, Any]:
         scale = calibration_mean_scale(
@@ -1012,8 +1022,9 @@ class OperationsFileMixin:
                 )
             ),
         }
-        fields.update({row['key']:False if row.get('kind','checkbox')=='checkbox' else '' for row in self.verification_types})
-        fields.update(dict(getattr(self.session, "working_info_points", {}) or {}))
+        verification = self.verification_keys()
+        fields.update({key: value for key, value in (self.session.working_info_points or {}).items()
+                       if key not in verification})
         fields['scale_calibration'] = self.compact_scale_calibration()
         fields['info_points'] = self.compact_session_metadata()
         fields['info_events'] = self.compact_session_events()
@@ -1175,14 +1186,19 @@ class OperationsFileMixin:
             loaded=V5AnnotationSession()
             loaded.boutlist_path=Path(boutlist_path) if boutlist_path is not None else self.session.boutlist_path
             loaded.boutlist_field_mapping=self._boutlist_field_mapping
+            from core.boutlist_fields import verification_field_names
+            loaded._verification_fields = verification_field_names(self.verification_types)
             for name in ('video_path','fps','total_frames','width','height','video_frame_count_verified'):
                 if hasattr(self.session,name):
                     setattr(loaded,name,getattr(self.session,name))
             def read(cancelled):
-                loaded.load_csv(path,cancelled=cancelled)
-                loaded.annotation_classes=tuple(sorted({str(value).strip() for value in loaded.working_df['class'].unique() if pd.notna(value) and str(value).strip()}))
+                loaded.load_csv(path, cancelled=cancelled, read_command_archive=False, read_undo=True)
+                classes = loaded.working_df.get('class', pd.Series(dtype=object))
+                loaded.annotation_classes=tuple(sorted({str(value).strip() for value in classes.unique() if pd.notna(value) and str(value).strip()}))
                 return loaded
             loaded=self.wait_document_load(DocumentLoadJob(read),generation)
+            undo_state = loaded.loaded_undo_state
+            loaded.loaded_undo_state = None
             configured={name.casefold() for name in self.class_names}
             missing=[name for name in loaded.annotation_classes if name.casefold() not in configured]
             if missing and QMessageBox.question(self,tr('Missing annotation classes'),
@@ -1204,7 +1220,7 @@ class OperationsFileMixin:
             from core.annotation_import import tag_loaded_sources
             tag_loaded_sources(self.session, path)
             self._raw_preview_cache = None
-            self.load_prior_history_from_log(path)
+            self.load_prior_history_from_log(path, saved_entries=loaded.persisted_history)
             self._persisted_manual_ignored_frames = (
                 self.read_persisted_manual_ignored_frames()
             )
@@ -1216,9 +1232,13 @@ class OperationsFileMixin:
             csv_meta = self.infer_unique_metadata_from_loaded_csv()
             bout_meta = self.essential_metadata_from_mapping(
                 metadata_override if metadata_override is not None else self.find_bout_metadata_for_csv(path, self.session.boutlist_path),
-                verification_fields={row['key']:row.get('kind','checkbox') for row in self.verification_types if row['enabled'] and row['sync'] and self._boutlist_field_mapping.get(row['key'])},
             )
             resolved_meta = self.resolve_metadata_conflicts(csv_meta, bout_meta)
+            if undo_state is not None and any(
+                key in bout_meta and not boutlist_values_equal(key, csv_meta.get(key), value)
+                for key, value in resolved_meta.items()
+            ):
+                undo_state = None
             if any(self.session.metadata.get(key) != value for key, value in resolved_meta.items()):
                 self.session.metadata.update(resolved_meta)
                 self.session._load_metadata_values()
@@ -1259,6 +1279,9 @@ class OperationsFileMixin:
                 video_note = f'| Corresponding video lookup failed: {exc}'
             if generation!=getattr(self,'_document_load_generation',0):
                 return
+            if undo_state is not None:
+                self.restore_saved_undo_state(undo_state, path)
+                self.update_history_table()
             self.refresh_bounds()
             self.schedule_overlay_snapshot_rebuild("CSV loaded")
             self.show_frame(max(1, min(self.current_frame, self.session.max_frame)), update_panels=True)
@@ -1476,6 +1499,8 @@ class OperationsFileMixin:
         self.selected_boutlist_path = None
         self.selected_boutlist_row_index = None
         self.selected_boutlist_row_snapshot = None
+        if self.boutlist_dialog is not None:
+            self.boutlist_dialog.table.set_open_source_row(None)
         self.current_frame = 1
         self.last_cap_frame = 0
         self.last_export_path = None
@@ -1989,7 +2014,8 @@ class OperationsFileMixin:
         if self.csv_save_thread is not None and self.csv_save_thread.isRunning():
             QMessageBox.information(self, tr("Save running"), tr("The annotation database is already being saved."))
             return
-        if self.verify_before_save_check.isChecked() and not self.show_review_verification_dialog():
+        self._review_submission = None
+        if self.verify_before_save_check.isChecked() and not self.show_review_verification_dialog(after_save=True):
             self.statusBar().showMessage(tr("Save canceled: review verification was not confirmed."), 5000)
             QMessageBox.information(
                 self,
@@ -2055,12 +2081,16 @@ class OperationsFileMixin:
             camera_payload = self.camera_save_payload()
             saving_session = self.session
             saving_document = getattr(saving_session, '_document_generation', 0)
-            compact_save = self.compact_save_check.isChecked() and not csv_export
+            save_state = self.compact_save_check.checkState()
+            compact_save = csv_export or save_state == Qt.CheckState.Checked
             history_entries = [] if compact_save else copy.deepcopy(self.history_entries_for_log())
             session_snapshot, save_token = saving_session.prepare_save(
                 Path(out_path), history_entries=history_entries, force_full=target_only or csv_export,
                 compact=compact_save, retain_commands=False,
             )
+            session_snapshot._verification_fields = self.verification_keys()
+            if save_state == Qt.CheckState.Unchecked and not (target_only or csv_export):
+                session_snapshot.undo_state = self.capture_saved_undo_state()
             self.sync_persisted_manual_binding_state(
                 frame=session_snapshot.working_df,
                 persist_ranges=session_snapshot.save_mode != 'delta',
@@ -2074,9 +2104,10 @@ class OperationsFileMixin:
                 )
             }
             session_snapshot.metadata.update(raw_choice)
-            session_snapshot.store_metadata.update(event_types=list(self.event_type_map().values()),verify_types=self.verification_types)
+            session_snapshot.store_metadata.update(event_types=list(self.event_type_map().values()))
             save_revision = int(self._annotation_revision)
             review_submission=getattr(self,"_review_submission",None)
+            self._review_submission = None
             saved_point_fields=copy.deepcopy(self.current_point_boutlist_fields())
         except Exception as exc:
             self.end_loading()
@@ -2133,6 +2164,9 @@ class OperationsFileMixin:
                 return
             csv_out, log_out, metadata_out = result
             msg = f"Saved:\n{csv_out}" + (f"\n{log_out}" if log_out else "")
+            if review_submission and self._annotation_revision == save_revision == review_submission[5]:
+                self.prompt_update_boutlist_fields(review_submission[4], reason="Saved verification",
+                                                   include_empty=True, saved_review=review_submission)
             if csv_export:
                 msg += f"\n{metadata_out}\n\nCSV exported. The current working file is unchanged. Use Save to persist the complete SQLite project."
                 QMessageBox.information(self, tr("CSV exported"), tr(msg))
@@ -2160,10 +2194,6 @@ class OperationsFileMixin:
                         ),
                     )
                 )
-            if review_submission and review_submission[2] is not None and review_submission[3] is not None:
-                prompts.insert(0,lambda: self.prompt_update_boutlist_fields(
-                    review_submission[4], reason="Saved verification",include_empty=True,saved_review=review_submission)
-                    if self._annotation_revision==save_revision==review_submission[5] else None)
             prompts.append(lambda:self.prompt_update_boutlist_fields(saved_point_fields,
                 reason="The saved Points values differ from the boutlist. Update them?",include_empty=True))
 

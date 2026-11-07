@@ -42,6 +42,95 @@ class LanguageTests(unittest.TestCase):
         table.show();combo.show();self.app.processEvents();table.grab();combo.grab()
         table.close();combo.close()
 
+    def test_external_language_choices_cycle_in_dropdown_order_with_alt_l(self):
+        from PySide6.QtTest import QTest
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            translations = root / 'translations'
+            translations.mkdir()
+            (translations/'fr_FR.json').write_text('{"Preview":"Aperçu","Save {v0}":"Enregistrer {wrong}"}', encoding='utf-8')
+            (translations/'zh_CN.json').write_text('{"Preview":"预览"}', encoding='utf-8')
+            (translations/'broken.json').write_text('{', encoding='utf-8')
+            internal = root / '_internal' / 'translations'
+            internal.mkdir(parents=True)
+            (internal/'de_DE.json').write_text('{"Preview":"Vorschau"}', encoding='utf-8')
+            install(self.app, 'en')
+            with patch('app.i18n.bundled_binary_root', return_value=root), \
+                 fixtures.SettingsRoundtripTests.window(self, root/'settings.ini') as w:
+                self.assertEqual(w.language_combo.count(), 1)
+                w.show()
+                self.app.setActiveWindow(w)
+                self.app.processEvents()
+                w.language_combo.showPopup()
+                w.language_combo.hidePopup()
+                self.assertEqual([w.language_combo.itemData(i) for i in range(w.language_combo.count())],
+                                 ['en','fr_FR','zh_CN'])
+                for code, text in [('fr_FR','Aperçu'), ('zh_CN','预览'), ('en','Preview')]:
+                    QTest.keyClick(w, Qt.Key_L, Qt.AltModifier)
+                    self.assertEqual(w.language_combo.currentData(), code)
+                    self.assertEqual(w.swap_preview_btn.text(), text)
+                    self.assertEqual(tr('Save {v0}', v0=3), 'Save 3')
+
+    def test_startup_loads_only_configured_language_and_caches_validation(self):
+        from app.i18n import parse_catalogue
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            languages = root/'translations'
+            languages.mkdir()
+            (languages/'fr_FR.json').write_text('{"Preview":"Aperçu"}', encoding='utf-8')
+            (languages/'bad.json').write_text('{', encoding='utf-8')
+            settings = QSettings(str(root/'settings.ini'), QSettings.IniFormat)
+            with patch('app.config.SETTINGS_INI_PATH', root/'settings.ini'), \
+                 patch('app.i18n.bundled_binary_root', return_value=root), \
+                 patch('app.i18n.catalogue_paths', side_effect=AssertionError('Startup scanned the language folder')), \
+                 patch('app.i18n.parse_catalogue', wraps=parse_catalogue) as parse:
+                install(self.app)
+                parse.assert_not_called()
+                settings.setValue('ui/language', 'fr_FR')
+                settings.sync()
+                install(self.app)
+                self.assertEqual(tr('Preview'), 'Aperçu')
+                install(self.app)
+                parse.assert_called_once()
+                for language in ('bad', 'missing'):
+                    settings.setValue('ui/language', language)
+                    settings.sync()
+                    install(self.app)
+                    self.assertEqual(self.app._reviewer_language, 'en')
+                    self.assertIn(language, self.app._reviewer_language_error)
+                    self.assertEqual(tr('Preview'), 'Preview')
+
+    def test_browse_copies_and_selects_valid_language_and_rejects_invalid_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / 'fr_FR.json'
+            destination = root / 'translations' / source.name
+            source.write_text('{"Preview":"Aperçu","Save {v0}":"Enregistrer {wrong}"}', encoding='utf-8')
+            with patch('app.i18n.bundled_binary_root', return_value=root), \
+                 fixtures.SettingsRoundtripTests.window(self, root/'settings.ini') as window, \
+                 patch('ui.data.display.get_open_file_name', return_value=(str(source), '')) as choose, \
+                 patch('ui.data.display.QMessageBox.warning') as warn:
+                window.language_browse_btn.click()
+                choose.assert_called_once()
+                self.assertEqual(destination.read_bytes(), source.read_bytes())
+                self.assertEqual(window.language_combo.currentData(), 'fr_FR')
+                self.assertEqual(window.swap_preview_btn.text(), 'Aperçu')
+                self.assertEqual(tr('Save {v0}', v0=3), 'Save 3')
+                warn.assert_not_called()
+
+                installed = destination.read_bytes()
+                source.write_text('{"Preview": " "}', encoding='utf-8')
+                window.language_browse_btn.click()
+                warn.assert_called_once()
+                self.assertEqual(destination.read_bytes(), installed)
+                self.assertEqual(window.language_combo.currentData(), 'fr_FR')
+
+                destination.write_text('{', encoding='utf-8')
+                window.apply_ui_language()
+                self.assertEqual(window.language_combo.currentData(), 'en')
+                self.assertEqual(window.language_combo.count(), 1)
+                self.assertEqual(window.swap_preview_btn.text(), 'Preview')
+
     def test_chinese_pages_saved_language_and_timeline_tooltip(self):
         install(self.app,'zh_CN')
         with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
@@ -162,7 +251,8 @@ class LanguageTests(unittest.TestCase):
             tab=w.edit_tabs.currentWidget()
             spy=QSignalSpy(w.id_edit.textChanged)
             path=Path(w.settings.fileName());w.settings.sync();before=path.read_bytes()
-            for locale,preview,compact,target in [('zh_CN','预览','精简保存','仅目标段'),('en','Preview','Compact save','Target seg only')]:
+            w.reload_language_choices('en')
+            for locale,preview,compact,target in [('zh_CN','预览','精简保存','仅目标段'),('en','Preview','Compact save','Target only')]:
                 index=w.language_combo.findData(locale)
                 w.language_combo.setCurrentIndex(index);w.language_combo.activated.emit(index)
                 self.app.processEvents()

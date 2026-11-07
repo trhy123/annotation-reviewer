@@ -68,7 +68,8 @@ class BoutlistMetadataTests(unittest.TestCase):
                 w.selected_boutlist_row_snapshot=w.read_mapped_boutlist(path).iloc[0].to_dict()
                 w.prompt_update_boutlist_fields({'custom_review':True},reason='test')
                 question.assert_not_called();write.assert_not_called()
-                saved=(w.session,getattr(w.session,'_document_generation',0),path.resolve(),0,{'custom_review':True},w._annotation_revision)
+                saved=(w.session,getattr(w.session,'_document_generation',0),path.resolve(),0,{'custom_review':True},
+                       w._annotation_revision, {'custom_review':'0'})
                 w.prompt_update_boutlist_fields(saved[4],reason='test',saved_review=saved)
                 question.assert_not_called();write.assert_called_once()
 
@@ -108,7 +109,7 @@ class BoutlistMetadataTests(unittest.TestCase):
 
     def test_close_cancels_background_annotation_load_without_late_result(self):
         started_load=Event();finished=Event()
-        def slow_load(session,path,*,cancelled=None):
+        def slow_load(session,path,*,cancelled=None,read_command_archive=True,read_undo=False):
             started_load.set()
             while not cancelled():
                 time.sleep(.005)
@@ -139,7 +140,8 @@ class BoutlistMetadataTests(unittest.TestCase):
             window.selected_boutlist_path=path.resolve();window.selected_boutlist_row_index=0
             window.selected_boutlist_row_snapshot=window.read_mapped_boutlist(path).iloc[0].to_dict()
             key=window.verification_types[0]['key']
-            saved=(window.session,getattr(window.session,'_document_generation',0),path.resolve(),0,{key:'1'},window._annotation_revision)
+            saved=(window.session,getattr(window.session,'_document_generation',0),path.resolve(),0,{key:'1'},
+                   window._annotation_revision, {})
             with patch('ui.operations.file.QMessageBox.question') as question, \
                  patch('ui.operations.file.update_boutlist_cells_preserve_text') as write:
                 next(row for row in window.verification_types if row['key']==key)['enabled']=False

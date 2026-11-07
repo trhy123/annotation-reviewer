@@ -49,7 +49,7 @@ class AnnotationSaveWorker(CsvSaveWorker):
                 stored.update(snapshot.store_metadata)
             snapshot.store_metadata = stored
             if self.output_path.suffix.lower() == '.csv':
-                result = snapshot.export_legacy_csv(self.output_path, history_entries=self.history_entries)
+                result = snapshot.export_legacy_csv(self.output_path)
             else:
                 result = snapshot.save_edited_as(self.output_path, history_entries=self.history_entries,
                                                 copy_working=False, replace_existing=self.replace_existing)

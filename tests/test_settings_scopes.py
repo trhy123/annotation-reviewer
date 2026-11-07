@@ -21,6 +21,7 @@ class SettingsScopeTests(unittest.TestCase):
         self.addCleanup(install,self.app,'en')
         with tempfile.TemporaryDirectory() as folder,self.window(Path(folder)/'settings.ini') as w:
             w.frame_units_combo.setCurrentIndex(1)
+            w.reload_language_choices('en')
             w.language_combo.setCurrentIndex(w.language_combo.findData('zh_CN'));w.apply_ui_language()
             w.settings_scope_combo.setCurrentText('Others');w.save_display_settings()
             self.assertEqual(w.settings.value('ui/timeline_units'),'time')

@@ -179,7 +179,6 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
         "--runtime-hook", PACKAGING_ROOT / "hooks" / "runtime-gui.py",
         "--add-data", f"{APP_ICON}{os.pathsep}packaging",
         "--add-data", f"{ROOT / ('settings.'+host_os()+'.ini')}{os.pathsep}.",
-        "--add-data", f"{ROOT / 'translations'}{os.pathsep}translations",
         "--collect-submodules", "detection",
         "--hidden-import", "PySide6.QtOpenGL", "--hidden-import", "PySide6.QtOpenGLWidgets",
         "--exclude-module", "torch", "--exclude-module", "torchvision",
@@ -714,6 +713,7 @@ def main() -> int:
         copy_tree_contents(gui_bundle, suite)
         shutil.copytree(worker_bundle, suite / WORKER_NAME, symlinks=True)
     shutil.copytree(ROOT / "presets_detection", suite / "presets_detection")
+    shutil.copytree(ROOT / "translations", suite / "translations")
     # macOS keeps an immutable template inside Resources and an editable sibling
     # settings.ini for portable use. Windows/Linux retain their onedir layout.
     shutil.copy2(ROOT / f"settings.{target}.ini", suite / "settings.ini")
@@ -761,7 +761,6 @@ def main() -> int:
         # the .app to another location transparently falls back to user config.
         # Neither variant writes user settings into the signed bundle.
         shutil.copy2(suite / "settings.ini", resources / "settings.macos.ini")
-        shutil.copy2(ROOT / "README.md", resources / "README.txt")
         (suite / "models").mkdir(exist_ok=True)
         (suite / "cache").mkdir(exist_ok=True)
         script_dest = suite / "cleanup_macos.command"
@@ -785,7 +784,6 @@ def main() -> int:
         (suite / "models").mkdir(exist_ok=True)
         (suite / "detection_results").mkdir(exist_ok=True)
         (suite / "runtime").mkdir(exist_ok=True)
-        shutil.copy2(ROOT / "README.md", suite / "README.txt")
         worker_exe = suite / WORKER_NAME / (f"{WORKER_NAME}.exe" if target == "windows" else WORKER_NAME)
         gui_exe = suite / (f"{APP_NAME}.exe" if target == "windows" else APP_NAME)
 

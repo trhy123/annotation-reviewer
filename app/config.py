@@ -675,6 +675,7 @@ def ensure_settings_ini() -> None:
         "display/overlay_render_mode": "cpu",
         "display/overlay_preview_backend": "OpenGL",
         "display/hud_frame": "1",
+        "display/hud_time": "0",
         "display/hud_scale": "1",
         "display/hud_counts": "1",
         "display/hud_events": "1",

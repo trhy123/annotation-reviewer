@@ -1,9 +1,11 @@
 """One Qt translation boundary; English source text and external UTF-8 catalogues."""
 import json
 import weakref
+from functools import lru_cache
 from pathlib import Path
-from PySide6.QtCore import QCoreApplication, QSettings, QTranslator, QLibraryInfo, QObject
-from app.paths import bundled_resources_root
+from string import Formatter
+from PySide6.QtCore import QCoreApplication, QSettings, QTranslator, QLibraryInfo, QLocale, QObject
+from app.paths import application_data_root, bundled_binary_root, macos_bundle
 
 
 class TranslatedText(str):
@@ -144,10 +146,98 @@ def refresh_translations(app):
         _refreshing = False
 
 
+def catalogue_directory():
+    bundle = macos_bundle()
+    return (application_data_root() if bundle is not None else bundled_binary_root()) / 'translations'
+
+
+def catalogue_directories():
+    bundle = macos_bundle()
+    roots = (catalogue_directory(),) if bundle is None else (catalogue_directory(), bundle.parent / 'translations')
+    return tuple(dict.fromkeys(roots))
+
+
+def catalogue_path(language):
+    if not language or language in {'.', '..'} or any(char in language for char in '/\\:'):
+        return None
+    for directory in catalogue_directories():
+        path = directory / f'{language}.json'
+        if path.is_file():
+            return path
+    return None
+
+
+def catalogue_paths():
+    paths = {}
+    for directory in catalogue_directories():
+        try:
+            for path in directory.glob('*.json'):
+                if path.stem.casefold() != 'en' and path.is_file():
+                    paths.setdefault(path.stem, path)
+        except OSError:
+            continue
+    return paths
+
+
+def parse_catalogue(data):
+    try:
+        messages = json.loads(data.decode('utf-8-sig'))
+    except (ValueError, RecursionError):
+        return {}
+    if not isinstance(messages, dict):
+        return {}
+
+    def format_fields(text):
+        return sorted((name, spec, conversion or '') for _, name, spec, conversion in Formatter().parse(text)
+                      if name is not None)
+
+    valid = {}
+    for source, translated in messages.items():
+        if isinstance(translated, str) and translated.strip():
+            try:
+                if format_fields(source.split('\x04', 1)[-1]) == format_fields(translated):
+                    valid[source] = translated
+            except ValueError:
+                continue
+    return valid
+
+
+@lru_cache(maxsize=16)
+def _read_catalogue(path, revision):
+    # The file revision is part of the cache key.
+    return parse_catalogue(path.read_bytes())
+
+
+def read_catalogue(path):
+    path = Path(path)
+    try:
+        stat = path.stat()
+        return _read_catalogue(path, (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino))
+    except OSError:
+        return {}
+
+
+def language_label(code):
+    if code == 'en':
+        return 'English'
+    if code == 'zh_CN':
+        return '简体中文'
+    name = QLocale(code).nativeLanguageName()
+    return f'{name} ({code})' if name else code
+
+
+def available_languages():
+    languages = [('en', 'English')]
+    for code, path in sorted(catalogue_paths().items(), key=lambda item: item[0].casefold()):
+        if read_catalogue(path):
+            languages.append((code, language_label(code)))
+    return languages
+
+
 class Catalogue(QTranslator):
-    def __init__(self, path, parent=None):
+    def __init__(self, messages, parent=None):
         super().__init__(parent)
-        self.messages=json.loads(Path(path).read_text(encoding='utf-8-sig'))
+        self.messages = messages
 
     def translate(self, context, sourceText, disambiguation=None, n=-1):
         return self.messages.get(context+'\x04'+sourceText,self.messages.get(sourceText))
@@ -164,14 +254,17 @@ def install(app, language=None):
         app.removeTranslator(translator)
         translator.deleteLater()
     app._reviewer_translators=[]
-    app._reviewer_language='zh_CN' if language=='zh_CN' else 'en'
-    if language=='zh_CN':
+    app._reviewer_language = 'en'
+    app._reviewer_language_error = ''
+    path = catalogue_path(language) if language.casefold() != 'en' else None
+    messages = read_catalogue(path) if path is not None else {}
+    if messages:
+        app._reviewer_language = language
         qt=QTranslator(app)
-        if qt.load('qtbase_zh_CN',QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+        if qt.load(QLocale(language), 'qtbase', '_', QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
             app.installTranslator(qt);app._reviewer_translators.append(qt)
-        resources=bundled_resources_root()
-        path=next((p for p in (resources/'translations/zh_CN.json',resources/'_internal/translations/zh_CN.json') if p.is_file()),None)
-        if path is not None:
-            translator=Catalogue(path,app)
-            app.installTranslator(translator);app._reviewer_translators.append(translator)
+        translator=Catalogue(messages,app)
+        app.installTranslator(translator);app._reviewer_translators.append(translator)
+    elif language.casefold() != 'en':
+        app._reviewer_language_error = tr('Could not load language {v0}. Using English.', v0=language)
     refresh_translations(app)

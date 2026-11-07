@@ -35,7 +35,7 @@ class PointsDraftTests(unittest.TestCase):
         self.assertEqual(layout.getItemPosition(layout.indexOf(w.save_target_only_check)), (2, 2, 1, 2))
         self.assertEqual(layout.getItemPosition(layout.indexOf(w.info_event_verify_btn)), (2, 4, 1, 2))
         self.assertEqual(w.compact_save_check.text(),'Compact save')
-        self.assertEqual(w.save_target_only_check.text(),'Target seg only')
+        self.assertEqual(w.save_target_only_check.text(),'Target only')
         self.assertEqual(w.sync_points_to_boutlist_btn.text(), 'Sync to Boutlist')
         self.assertEqual(w.sync_points_from_boutlist_btn.text(), 'Sync from Boutlist')
         self.assertEqual(layout.getItemPosition(layout.indexOf(w.review_notes_edit)), (2, 7, 1, 3))

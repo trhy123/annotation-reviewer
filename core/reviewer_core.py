@@ -454,6 +454,7 @@ class EditCommand:
     params: dict[str, Any] = field(default_factory=dict)
     created_at: str = field(default_factory=timestamp)
     note: str = ""
+    history_order: int = field(default=0, repr=False, compare=False)
 
     def describe(self) -> str:
         if 'filter_query' in self.params:
@@ -644,6 +645,8 @@ class AnnotationSession:
         command_signature = self._command_signature()
         if compact:
             command_signature += ('compact',)
+        elif not retain_commands:
+            command_signature += ('summary-only',)
         self._save_command_signatures[self._save_generation] = command_signature
         snapshot._skip_saved_commands = delta and command_signature == self._saved_command_signature
         if delta:
@@ -725,17 +728,21 @@ class AnnotationSession:
             return self.working_capture_frame
         return None
 
-    def load_csv(self, csv_path: str | Path, *, cancelled=None) -> None:
+    def load_csv(self, csv_path: str | Path, *, cancelled=None, read_command_archive: bool = True,
+                 read_undo: bool = False) -> None:
         def checkpoint():
             if cancelled is not None and cancelled():
                 raise InterruptedError('Annotation loading cancelled.')
         checkpoint()
         path = Path(csv_path)
         from core.annotation_store import SQLITE_SUFFIXES, load_annotations
+        from core.boutlist_fields import (BOUTLIST_FIELDS, POINT_METADATA_COLUMNS,
+                                         annotation_metadata_without_verification, nonstandard_point_fields,
+                                         point_values, verification_field_names)
         stored_metadata = {}
         legacy_metadata = {}
         if path.suffix.lower() in SQLITE_SUFFIXES:
-            df, stored_metadata = load_annotations(path,cancelled=cancelled)
+            df, stored_metadata = load_annotations(path, cancelled=cancelled, read_undo=read_undo)
         else:
             df = pd.read_csv(path, encoding="utf-8-sig")
             sidecar = path.with_suffix('.metadata.json')
@@ -745,15 +752,14 @@ class AnnotationSession:
                     if isinstance(payload, dict): legacy_metadata.update(payload)
                 except (OSError, ValueError):
                     pass
-            if 'info_video' in df:
-                for text in df['info_video'].dropna():
-                    try:
-                        payload = json.loads(str(text))
-                        if isinstance(payload, dict):
-                            legacy_metadata['info_video'] = payload
+            for column in ('info_video', *POINT_METADATA_COLUMNS):
+                if column not in legacy_metadata and column in df:
+                    for text in df[column].dropna():
+                        if (payload := point_values(text)) is not None:
+                            legacy_metadata[column] = payload
                             break
-                    except ValueError:
-                        continue
+        self.loaded_undo_state = stored_metadata.pop('_undo_state', None)
+        stored_history = stored_metadata.pop('_saved_history', None)
         checkpoint()
         ensure_required_columns(df)
         df = normalize_core_columns(df)
@@ -762,15 +768,26 @@ class AnnotationSession:
         checkpoint()
         self.csv_path = path
         self.last_saved_path = path if stored_metadata else None
+        legacy_fields = nonstandard_point_fields(legacy_metadata) | nonstandard_point_fields(stored_metadata)
+        if legacy_fields:
+            df = df.drop(columns=list(POINT_METADATA_COLUMNS), errors='ignore')
         self.original_columns = list(df.columns)
         df = restore_persisted_binding_markers(df)
         self.base_df = df.reset_index(drop=True)
-        self.metadata = find_bout_metadata(path, df, self.boutlist_path, field_mapping=getattr(self, "boutlist_field_mapping", None))
-        from core.boutlist_fields import filter_boutlist_review_metadata
-        self.metadata = filter_boutlist_review_metadata(self.metadata,getattr(self,'boutlist_field_mapping',None))
-        self.annotation_metadata = {**legacy_metadata, **stored_metadata}
-        self.metadata.update(legacy_metadata)
-        self.metadata.update(stored_metadata)
+        bout_metadata = find_bout_metadata(path, df, self.boutlist_path, field_mapping=getattr(self, "boutlist_field_mapping", None))
+        fields = set(getattr(self, '_verification_fields', ())) | legacy_fields
+        fields.update(set(getattr(self, 'boutlist_field_mapping', None) or ()) - set(BOUTLIST_FIELDS))
+        for source in (legacy_metadata, stored_metadata):
+            fields.update(verification_field_names(source.get('verify_types')))
+        self._verification_fields = fields
+        if self.loaded_undo_state is not None:
+            from core.undo_archive import undo_state_without_verification
+            self.loaded_undo_state = undo_state_without_verification(self.loaded_undo_state)
+        self.annotation_metadata = annotation_metadata_without_verification({**legacy_metadata, **stored_metadata}, fields)
+        self.metadata = annotation_metadata_without_verification(
+            {key: value for key, value in bout_metadata.items() if key in BOUTLIST_FIELDS}, fields
+        )
+        self.metadata.update(self.annotation_metadata)
         video_info = self.metadata.get('info_video') or self.metadata.get('video_info') or {}
         if isinstance(video_info, dict):
             self.fps = safe_float(video_info.get('fps'), self.fps)
@@ -778,17 +795,20 @@ class AnnotationSession:
             size = video_info.get('size') or [self.width, self.height]
             self.width = safe_int(video_info.get('width', size[0]), self.width)
             self.height = safe_int(video_info.get('height', size[1]), self.height)
-        if isinstance(self.metadata.get('info_points'), dict):
-            self.metadata.update(self.metadata['info_points'])
+        points = self.metadata.get('info_points') or self.metadata.get('annotation_reviewer_metadata')
+        if isinstance(points, dict):
+            self.metadata.update(points)
             for axis in ('x', 'y'):
                 if f'hive_{axis}_px' in self.metadata:
                     self.metadata[f'nest_{axis}_px'] = self.metadata[f'hive_{axis}_px']
         self.persisted_history = []
         self.persisted_commands = []
         if stored_metadata:
-            from core.annotation_store import read_history, read_commands
-            self.persisted_history = read_history(path)
-            self.persisted_commands = read_commands(path)
+            from core.annotation_store import read_history
+            self.persisted_history = read_history(path) if stored_history is None else stored_history
+            if read_command_archive:
+                from core.annotation_store import read_commands
+                self.persisted_commands = read_commands(path)
         self._load_metadata_values()
         self.commands = []
         self.redo_commands = []
@@ -805,7 +825,7 @@ class AnnotationSession:
             # The revision must come from the same read snapshot as the rows.
             self._store_revision = int(stored_metadata.get("save_revision", 0))
         self.dirty = False
-        self._saved_command_signature = self._command_signature()
+        self._saved_command_signature = self._command_signature() if read_command_archive else None
         self._save_command_signatures = {}
         self._document_generation = getattr(self, "_document_generation", 0) + 1
 
@@ -838,25 +858,13 @@ class AnnotationSession:
         self.working_capture_frame = self.capture_frame
         self.working_hive_x_px = self.hive_x_px
         self.working_hive_y_px = self.hive_y_px
-        point_keys = {'victim_id_at_capture','captor_id_at_capture','review_notes'}
-        points=meta.get('info_points')
-        point_keys.update(points.keys() if isinstance(points,dict) else ())
-        point_keys.update(row['key'] for row in meta.get('verify_types',[]) if isinstance(row,dict) and 'key' in row)
-        from core.boutlist_fields import BOUTLIST_FIELDS
-        point_keys.update(set(getattr(self,'boutlist_field_mapping',{}) or {})-set(BOUTLIST_FIELDS))
-        point_keys.difference_update({'analysis_start_frame','analysis_end_frame','capture_frame','hive_x_px','hive_y_px','scale_px_per_cm'})
-        self.info_points = {key:meta[key] for key in point_keys if meta.get(key) is not None}
-        for key,value in list(self.info_points.items()):
-            if key in ('victim_id_at_capture','captor_id_at_capture'):
-                number=safe_int(value,None)
-                if number is None:
-                    self.info_points.pop(key,None)
-                else:
-                    self.info_points[key]=number
-            elif key!='review_notes':
-                from core.type_catalog import review_value
-                kind=next((r.get("kind","checkbox") for r in meta.get("verify_types",[]) if r.get("key")==key),"checkbox")
-                self.info_points[key]=review_value(value,kind)
+        self.info_points = {}
+        if meta.get('review_notes') is not None:
+            self.info_points['review_notes'] = meta['review_notes']
+        for key in ('victim_id_at_capture', 'captor_id_at_capture'):
+            number = safe_int(meta.get(key), None)
+            if number is not None:
+                self.info_points[key] = number
         self.working_info_points = dict(self.info_points)
         raw_events = meta.get("info_events", [])
         self.info_events = [
@@ -901,7 +909,7 @@ class AnnotationSession:
     def rebuild(self) -> None:
         self.invalidate_incremental_save()
         if self.base_df.empty and not any(command.op == "tracking_session" for command in self.commands):
-            self.working_df = pd.DataFrame()
+            self.working_df = self.base_df.copy()
             self.working_analysis_start_frame = self.analysis_start_frame
             self.working_analysis_end_frame = self.analysis_end_frame
             self.working_capture_frame = self.capture_frame
@@ -1015,6 +1023,7 @@ class AnnotationSession:
     def add_command(self, command: EditCommand) -> None:
         from media.video_timeline import capture_command_pictures
         capture_command_pictures(self, command)
+        command.history_order = time.time_ns()
         self.commands.append(command)
         self.redo_commands = []
         self.rebuild()
@@ -1989,16 +1998,12 @@ class AnnotationSession:
         csv_out = out_dir / f"{self.csv_path.stem}.sqlite"
         return self.save_edited_as(csv_out)
 
-    def export_legacy_csv(
-        self,
-        csv_out: str | Path,
-        *,
-        history_entries: list[dict[str, Any]] | None = None,
-    ) -> tuple[Path, Path, Path]:
-        """Export a frozen full table without changing the current working store."""
+    def export_legacy_csv(self, csv_out: str | Path) -> tuple[Path, None, Path]:
+        """Export rows and metadata without history or a change of working store."""
         import os
         import tempfile
         from core.annotation_store import COMPACT_COLUMNS, STORAGE_METADATA, packed, row_video_columns
+        from core.boutlist_fields import annotation_metadata_without_verification
         from media.video_timeline import has_picture_refs
 
         if getattr(self, 'save_mode', 'full') == 'delta':
@@ -2033,6 +2038,7 @@ class AnnotationSession:
         values.update(info_points=points, info_events=list(self.working_info_events),
                       scale_calibration=calibration_to_json_value(self.scale_calibration))
         values.update(getattr(self, 'store_metadata', {}))
+        values = annotation_metadata_without_verification(values, self._annotation_verification_fields(values))
         video = self.video_info()
         source_video = video['video_path'] or self.metadata.get('video') or self.metadata.get('origin_video_file') or self.metadata.get('info_video', {}).get('video_path', '')
         if source_video and not Path(source_video).is_absolute() and self.csv_path:
@@ -2056,19 +2062,11 @@ class AnnotationSession:
         if 'info_points' in columns:
             columns.remove('info_video')
             columns.insert(columns.index('info_points'), 'info_video')
-        entries = history_entries if history_entries is not None else list(getattr(self, 'persisted_history', [])) + [
-            dict(time=c.created_at, op=c.op, ids='', frames='', details=c.describe(), undone=False)
-            for c in self.commands
-        ]
         log_out = csv_out.with_name(f'{csv_out.stem}_edit_log.txt')
         metadata_out = csv_out.with_suffix('.metadata.json')
-        log_text = f'source_csv={self.csv_path or ""}\nedited_csv={csv_out}\nhistory_count={len(entries)}\n'
-        log_text += ''.join('history_json=' + packed({k: entry.get(k) for k in (
-            'time', 'op', 'ids', 'frames', 'details', 'undone',
-        )}) + '\n' for entry in entries)
         temporary = []
         try:
-            for destination, content in ((metadata_out, packed(values)), (log_out, log_text), (csv_out, None)):
+            for destination, content in ((metadata_out, packed(values)), (csv_out, None)):
                 with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8-sig' if content is None else 'utf-8',
                                                  newline='', dir=csv_out.parent, prefix=destination.name + '.',
                                                  suffix='.tmp', delete=False) as stream:
@@ -2082,10 +2080,24 @@ class AnnotationSession:
                     os.fsync(stream.fileno())
             for temp_path, destination in temporary:
                 os.replace(temp_path, destination)
+            try:
+                with log_out.open(encoding='utf-8-sig', errors='replace') as stream:
+                    legacy_log = all(stream.readline().startswith(prefix)
+                                     for prefix in ('source_csv=', 'edited_csv=', 'history_count='))
+                if legacy_log:
+                    log_out.unlink()
+            except OSError:
+                pass
         finally:
             for temp_path, _ in temporary:
                 temp_path.unlink(missing_ok=True)
-        return csv_out, log_out, metadata_out
+        return csv_out, None, metadata_out
+
+    def _annotation_verification_fields(self, values):
+        from core.boutlist_fields import nonstandard_point_fields, verification_field_names
+
+        return (set(getattr(self, '_verification_fields', ())) | verification_field_names(values.get('verify_types'))
+                | nonstandard_point_fields(values) | nonstandard_point_fields({'info_points': self.working_info_points}))
 
     def save_edited_as(
         self,
@@ -2158,6 +2170,9 @@ class AnnotationSession:
         values.update(info_points=points, info_events=list(self.working_info_events),
                       scale_calibration=calibration_to_json_value(self.scale_calibration))
         values.update(getattr(self, 'store_metadata', {}))
+        from core.boutlist_fields import annotation_metadata_without_verification, is_verification_log_entry, point_command_without_verification
+        remove_metadata = {'verify_types'} | self._annotation_verification_fields(values)
+        values = annotation_metadata_without_verification(values, remove_metadata)
         values.update(video=video['video_path'], origin_video_file=video['video_path'],
                       info_video=video, state='complete', format='annotation-reviewer',
                       has_reviewed=True,
@@ -2174,6 +2189,19 @@ class AnnotationSession:
             commands = list(getattr(self, 'persisted_commands', [])) + [
                 dict(op=c.op, params=c.params, created_at=c.created_at, note=c.note, undone=undone)
                 for undone, records in ((False, self.commands), (True, self.redo_commands)) for c in records]
+        entries = [entry for entry in entries if not is_verification_log_entry(entry, remove_metadata)]
+        if commands:
+            clean = []
+            for command in commands:
+                if command.get('op') == 'set_info_points':
+                    params = point_command_without_verification(command.get('params', {}))
+                    if params is None:
+                        continue
+                    command = {**command, 'params': params}
+                clean.append(command)
+            commands = clean
+        from core.undo_archive import undo_state_without_verification
+        undo_state = undo_state_without_verification(getattr(self, 'undo_state', None))
         source = getattr(self, 'last_saved_path', None) or self.csv_path
         raw_cache = None if values.get('raw_storage') == 'omitted' else resolve_raw_source(
             values.get('raw_cache'), self.csv_path or csv_out,
@@ -2188,11 +2216,15 @@ class AnnotationSession:
                 store.save_delta(export, deleted_uids=self.deleted_save_uids,
                                  metadata_values=values, history=entries, commands=commands,
                                  expected_revision=self.expected_store_revision,
-                                 raw_cache=raw_cache, raw_metadata=values.get('raw_metadata'))
+                                 raw_cache=raw_cache, raw_metadata=values.get('raw_metadata'),
+                                 remove_metadata=remove_metadata,
+                                 undo_state=undo_state)
             else:
                 store.save(export, metadata_values=values, history=entries, commands=commands,
                            expected_revision=self.expected_store_revision,
-                           raw_cache=raw_cache, raw_metadata=values.get('raw_metadata'), compact=compact)
+                           raw_cache=raw_cache, raw_metadata=values.get('raw_metadata'), compact=compact,
+                           remove_metadata=remove_metadata,
+                           undo_state=undo_state)
             self.saved_store_revision = store.revision
         self.last_saved_path = csv_out
         self.dirty = False
@@ -2445,6 +2477,7 @@ class IndexedAnnotationSession(AnnotationSession):
         from media.video_timeline import capture_command_pictures
         capture_command_pictures(self, command)
         previous_redo = list(self.redo_commands)
+        command.history_order = time.time_ns()
         self.commands.append(command)
         self.redo_commands = []
         try:
@@ -2476,6 +2509,7 @@ class IndexedAnnotationSession(AnnotationSession):
         """
         from media.video_timeline import capture_command_pictures
         capture_command_pictures(self, command)
+        command.history_order = time.time_ns()
         self.commands.append(command)
         self.redo_commands = []
         self.dirty = bool(self.commands)

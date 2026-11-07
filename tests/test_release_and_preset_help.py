@@ -52,6 +52,7 @@ class ReleaseTests(unittest.TestCase):
                     builder.pyinstaller_gui(Path(sys.executable),build)
                     command=run.call_args.args[0]
                     self.assertIn(f'{ROOT / ("settings."+target+".ini")}{os.pathsep}.',command)
+                    self.assertFalse(any('translations' in str(command[i+1]) for i, arg in enumerate(command) if arg == '--add-data'))
                     self.assertTrue((ROOT/f'settings.{target}.ini').is_file())
 
     def test_suite_validation_checks_real_imports_worker_json_and_clean_linux_env(self):

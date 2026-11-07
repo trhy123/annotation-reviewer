@@ -1,5 +1,6 @@
 """Non-activating, two-level video previews independent of formal navigation."""
 from app.i18n import tr
+from bisect import bisect_right
 from collections import deque
 from pathlib import Path
 import math
@@ -110,8 +111,17 @@ class SeekThumbnailController(QObject):
         request=dict(document=self.document,path=str(path),epoch=getattr(book,'epoch',0),
                     frame=int(frame),seconds=max(0.,seconds),width=width,height=height,
                     token=self.token,ffmpeg=self.tools[1],**view)
-        if index is not None and book.active and self.exact_index_seekable and 1<=frame<=index.frame_count:
-            request['expected_pts']=index.raw_pts[frame-1]
+        if index is not None and book.active and 1 <= frame <= index.frame_count:
+            request['exact_ordinal'] = int(frame)
+            if self.exact_index_seekable:
+                request['expected_pts'] = index.raw_pts[frame-1]
+                position = bisect_right(index.keyframes, frame) - 1
+                if position >= 0 and index.keyframes[position] > 1:
+                    anchor = index.keyframes[position]
+                    # Start before the keyframe so MPEG-TS seeking cannot skip it.
+                    seek_pts = index.raw_pts[anchor-1] - .05
+                    if seek_pts > index.raw_pts[0]:
+                        request['seek_pts'] = seek_pts
         return request
 
     def hover(self,frame):
@@ -154,8 +164,9 @@ class SeekThumbnailController(QObject):
         w=self.window
         if self.frame is not None and self.preview_allowed() and self.current_request is not None:
             request = self.make_request(self.frame)
-            if (request is not None and request.get('expected_pts') is not None
-                    and self.current_request.get('expected_pts') != request['expected_pts']
+            if (request is not None and request.get('exact_ordinal') is not None
+                    and (request['epoch'], request['exact_ordinal']) !=
+                    (self.current_request['epoch'], self.current_request.get('exact_ordinal'))
                     and not self.fine_timer.isActive()):
                 self.fine_timer.start(0)
         idle=(not self.closed and w.seek_preview_check.isChecked() and w.session.video_path is not None
@@ -176,6 +187,8 @@ class SeekThumbnailController(QObject):
             return
         scope=(sample['document'],sample['epoch'],sample['width'],sample['height'])
         if self.worker.base_scope!=scope:
+            for key in ('exact_ordinal', 'expected_pts', 'seek_pts'):
+                sample.pop(key, None)
             maximum=min(int(w.slider.maximum()),index.frame_count)
             frames=sorted({1+round(i*(maximum-1)/255) for i in range(256)})
             order=frames[:1]+frames[-1:] if len(frames)>1 else frames

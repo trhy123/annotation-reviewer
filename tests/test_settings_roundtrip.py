@@ -96,8 +96,12 @@ class SettingsRoundtripTests(unittest.TestCase):
         from app.i18n import tr
         with tempfile.TemporaryDirectory() as folder,self.window(Path(folder)/'settings.ini') as w:
             w.settings.setValue('review/last_reviewer','WTY')
+            path = Path(folder) / 'bouts.csv'
+            path.write_text('trial_id,phase,analysis_start_frame,analysis_end_frame,response_qc_pass,spatial_qc_pass,reviewer,review_date\n'
+                            'trial,stimulus,10,300,,,,\n', encoding='utf-8')
+            w.selected_boutlist_path=path.resolve()
             w.selected_boutlist_row_index=0
-            w.selected_boutlist_row_snapshot=dict(trial_id='trial',phase='stimulus',analysis_start_frame=10,analysis_end_frame=300)
+            w.selected_boutlist_row_snapshot=w.read_mapped_boutlist(path).iloc[0].to_dict()
             def complete(dialog):
                 dialog.show();self.app.processEvents()
                 self.assertGreaterEqual(dialog.width(),520)
@@ -120,30 +124,48 @@ class SettingsRoundtripTests(unittest.TestCase):
                     when.setText('20261104');confirm.click();self.assertEqual(warning.call_count,3)
                     when.setText('2026-11-04');confirm.click()
                 return dialog.result()
-            with patch.object(QDialog,'exec',new=complete),patch.object(w,'commit_info_points',return_value=True) as commit:
-                self.assertTrue(w.show_review_verification_dialog())
-            self.assertEqual(commit.call_args.args[0],dict(response_qc_pass='1',spatial_qc_pass='0',reviewer='WTY',review_date='2026-11-04'))
+            with patch.object(QDialog,'exec',new=complete):
+                self.assertTrue(w.show_review_verification_dialog(after_save=True))
+            self.assertEqual(w._review_submission[4],dict(response_qc_pass='1',spatial_qc_pass='0',reviewer='WTY',review_date='2026-11-04'))
+            self.assertEqual(w.read_mapped_boutlist(path).at[0,'reviewer'],'')
+            self.assertFalse(w.session.commands)
             self.assertEqual(w.settings.value('review/last_reviewer'),'WTY')
 
-    def test_typed_review_values_survive_sqlite_and_platform_templates_agree(self):
+    def test_legacy_verification_values_are_removed_and_platform_templates_agree(self):
+        from core.annotation_store import ResultStore, load_annotations, read_history
         from core.type_catalog import load_catalog
-        from core.reviewer_core import V5AnnotationSession,EditCommand
+        from core.reviewer_core import V5AnnotationSession
         from test_annotation_store import rows
         templates=[QSettings(str(Path(__file__).parents[1]/('settings.'+platform+'.ini')),QSettings.IniFormat) for platform in ('windows','macos','linux')]
         catalogs=[load_catalog(settings,'verify_types',settings) for settings in templates]
         self.assertEqual(catalogs[0],catalogs[1]);self.assertEqual(catalogs[1],catalogs[2])
         with tempfile.TemporaryDirectory() as folder:
-            session=V5AnnotationSession();session.base_df=rows();session.original_columns=list(session.base_df);session.rebuild()
-            session.store_metadata={'verify_types':catalogs[0]}
             values=dict(response_qc_pass='',spatial_qc_pass='0',reviewer='WTY',review_date='2026-11-04')
-            session.add_command(EditCommand('set_info_points',{'values':values}))
-            path=Path(folder)/'review.sqlite';session.save_edited_as(path)
-            csv_path=Path(folder)/'legacy.csv';session.working_df.to_csv(csv_path,index=False)
-            csv_path.with_suffix('.metadata.json').write_text(json.dumps(dict(info_points=values,verify_types=catalogs[0])),encoding='utf-8')
+            points = {**values, 'review_notes': 'keep these notes'}
+            legacy = dict(info_points=points, verify_types=catalogs[0], **values)
+            path = Path(folder)/'review.sqlite'
+            with ResultStore(path) as store:
+                store.save(rows(), metadata_values=legacy, history=[
+                    {'op':'set_info_points','details':f'values={values!r}'},
+                    {'op':'delete','details':'Keep regular annotation history'},
+                ])
+            csv_path = Path(folder)/'legacy.csv'
+            rows().to_csv(csv_path,index=False)
+            csv_path.with_suffix('.metadata.json').write_text(json.dumps(legacy),encoding='utf-8')
             for path in (path,csv_path):
                 with self.subTest(format=path.suffix):
                     restored=V5AnnotationSession();restored.load_csv(path)
-                    for key,value in values.items():self.assertEqual(restored.working_info_points.get(key,''),value)
+                    self.assertEqual(restored.working_info_points, {'review_notes':'keep these notes'})
+                    if path.suffix == '.sqlite':
+                        restored.save_edited_as(path)
+                        meta = load_annotations(path)[1]
+                        self.assertTrue(set(meta).isdisjoint(set(values) | {'verify_types'}))
+                        self.assertEqual(meta['info_points']['review_notes'], 'keep these notes')
+                        self.assertTrue(set(meta['info_points']).isdisjoint(values))
+                        self.assertEqual([row['op'] for row in read_history(path)], ['delete'])
+                    else:
+                        _, _, sidecar = restored.export_legacy_csv(Path(folder)/'export.csv')
+                        self.assertNotIn('WTY', sidecar.read_text(encoding='utf-8'))
 
     def test_auto_details_keep_canonical_settings_and_show_actual_runtime(self):
         from PySide6.QtTest import QSignalSpy
@@ -261,36 +283,43 @@ class SettingsRoundtripTests(unittest.TestCase):
                 self.assertEqual(w.event_types,[]);self.assertEqual(w.verification_types,[])
                 self.assertEqual(w.info_event_type_combo.count(),0)
 
-    def test_custom_review_and_unknown_events_survive_result_roundtrip(self):
+    def test_resaving_undefined_legacy_review_keeps_notes_and_events(self):
         from core.reviewer_core import EditCommand,V5AnnotationSession
+        from core.annotation_store import ResultStore, load_annotations, read_commands, read_history
         from test_annotation_store import rows
         from core.type_catalog import event_label,validate_catalog
         with tempfile.TemporaryDirectory() as folder:
-            path=Path(folder)/'result.sqlite'
-            session=V5AnnotationSession();session.base_df=rows();session.original_columns=list(session.base_df);session.rebuild()
-            session.add_command(EditCommand('set_info_points',{'values':{'custom_check':True}}))
+            root = Path(folder)
+            old, path = root/'old.sqlite', root/'result.sqlite'
+            old_points = {'retired_review': True, 'review_notes': 'keep notes'}
+            with ResultStore(old) as store:
+                store.save(rows(), metadata_values={'retired_review': True, 'info_points': old_points},
+                           history=[{'op':'set_info_points','details':"values={'retired_review': True}"}],
+                           commands=[{'op':'set_info_points','params':{'values':{'retired_review': True}}}])
+            session = V5AnnotationSession()
+            session.load_csv(old)
             session.add_command(EditCommand('set_info_events',{'events':[dict(type='new_event',start=1,end=2)]}))
             session.save_edited_as(path)
             restored=V5AnnotationSession();restored.load_csv(path)
-            self.assertIs(restored.working_info_points['custom_check'],True)
+            self.assertEqual(restored.working_info_points, {'review_notes':'keep notes'})
+            saved_metadata = load_annotations(path)[1]
+            self.assertNotIn('retired_review', saved_metadata)
+            self.assertNotIn('retired_review', saved_metadata['info_points'])
+            self.assertEqual([entry['op'] for entry in read_history(path)], ['set_info_events'])
+            self.assertEqual([entry['op'] for entry in read_commands(path)], ['set_info_events'])
+            self.assertIn('retired_review', load_annotations(old)[1])
             self.assertEqual(restored.working_info_events[0]['type'],'new_event')
             self.assertEqual(event_label(restored.working_info_events[0],{}),'new event')
             self.assertEqual(event_label(restored.working_info_events[0],{'event_types':{'new_event':dict(enabled=False,name='Hidden')}}),'')
             with self.assertRaises(ValueError):
                 validate_catalog([dict(key='capture_frame',enabled=True,question='Collision',column='',sync=False)],'verify_types')
 
-    def test_unmapped_review_is_not_imported_through_boutlist_points_json(self):
-        from core.boutlist_fields import filter_boutlist_review_metadata,validate_mapping
-        metadata={'info_points':{'custom_review':True,'capture_frame':10}}
-        mapping=validate_mapping({'custom_review':'reviewed'})
-        result=filter_boutlist_review_metadata(metadata,mapping)
-        self.assertNotIn('custom_review',result['info_points'])
-        metadata['custom_review']='0'
-        result=filter_boutlist_review_metadata(metadata,mapping)
-        self.assertEqual(result['info_points']['custom_review'],'0')
-        mapping['custom_review']=''
-        result=filter_boutlist_review_metadata(metadata,mapping)
-        self.assertNotIn('custom_review',result);self.assertNotIn('custom_review',result['info_points'])
+    def test_configured_verification_is_excluded_from_boutlist_points_metadata(self):
+        from core.boutlist_fields import annotation_metadata_without_verification, verification_field_names
+        fields = verification_field_names([{'key':'custom_review','column':'reviewed'}])
+        metadata={'custom_review':'0', 'reviewed':'1', 'info_points':{'custom_review':True,'capture_frame':10}}
+        result=annotation_metadata_without_verification(metadata,fields)
+        self.assertEqual(result, {'info_points':{'capture_frame':10}})
         self.assertIs(metadata['info_points']['custom_review'],True)
 
     def test_seek_preview_controls_save_in_others_scope_and_reload(self):

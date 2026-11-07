@@ -3392,6 +3392,8 @@ def export_annotated_video(
     cap._index()
     total_frames = int(cap.index.frame_count if cap.index is not None else
                        video_info.get("total_frames") or cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1)
+    hud_video_info = dict(video_info, fps=fps, total_frames=total_frames,
+                          frame_pts=cap.index.pts if cap.index is not None else ())
     selected_ranges: list[tuple[int, int]] = []
     requested_ranges = frame_ranges if frame_ranges is not None else [(1, total_frames)]
     normalized_requested_ranges = sorted(
@@ -3867,7 +3869,7 @@ def export_annotated_video(
         if proc.stdin is None:
             raise RuntimeError("ffmpeg stdin is not writable.")
         matrix = expanded_canvas.get('matrices', {}).get(int(fid)) if expanded_canvas else None
-        annotated_frame = finish_export_frame(annotated_frame, fid, video_info, export_details(fid),
+        annotated_frame = finish_export_frame(annotated_frame, fid, hud_video_info, export_details(fid),
                                                final_options, bounds, matrix)
         try:
             proc.stdin.write(annotated_frame.tobytes())

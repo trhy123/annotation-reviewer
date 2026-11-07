@@ -16,10 +16,19 @@ class HudLayoutTests(unittest.TestCase):
                 {'capture_frame': 5, 'scale': 20}, {'bee': 2, 'hornet': 1}, settings=settings)}
 
     def test_default_fonts_restore_events_and_camera_indicator_sizes(self):
-        blocks = hud_layout(1400, 800, 5, 20, {'capture_frame': 5, 'scale': 20}, {'bee': 2, 'hornet': 1},
-                            {'active': True, 'dx': 2, 'dy': 1, 'keyframe_label': 'Anchor'})
+        timestamps = tuple(4 + i*.04 + (.2 if i >= 4 else 0.) for i in range(20))
+        info = {'capture_frame': 5, 'scale': 20, 'fps': 25, 'frame_pts': timestamps}
+        blocks = hud_layout(1400, 800, 5, 20, info, {'bee': 2, 'hornet': 1},
+                            {'active': True, 'dx': 2, 'dy': 1, 'keyframe_label': 'Anchor'},
+                            settings={'time': True})
         texts = {text[2]: text[3] for block in blocks for text in block['texts']}
         self.assertEqual(texts['Frame 5/20'], 25)
+        self.assertEqual(texts['Time 00:00.360/00:01.000'], 25)
+        by_name = {block['name']: block for block in blocks}
+        self.assertEqual(by_name['time']['style']['position'], 'L, B, 3')
+        self.assertEqual(by_name['events']['style']['position'], 'L, B, 4')
+        self.assertLess(by_name['time']['rect'].bottom(), by_name['frame']['rect'].top())
+        self.assertNotIn('time', {block['name'] for block in hud_layout(1400, 800, 5, 20, info, {})})
         self.assertEqual(texts['Capture'], 17)
         self.assertEqual(texts['Anchor'], 25)
         self.assertEqual(texts['Cam'], 10)

@@ -7,10 +7,10 @@ import unittest
 from unittest.mock import patch
 
 import pandas as pd
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialogButtonBox, QLineEdit, QStyleOptionViewItem, QWidget
+from PySide6.QtWidgets import QApplication, QDialogButtonBox, QLineEdit, QStyle, QStyleOptionViewItem, QWidget
 
 from core.boutlist_edit import BoutlistConflict, BoutlistEditor
 from ui.boutlist_dialog import BoutSelectDialog
@@ -264,6 +264,32 @@ class BoutlistDialogTests(BoutlistFixture, unittest.TestCase):
         self.assertEqual(dialog.table.item(0, 1).text(), 'edited second source row')
         dialog.center_source_row(0)
         self.assertEqual(dialog.source_row(dialog.table.currentRow()), 0)
+
+    def test_open_row_tint_and_header_selection_follow_sorted_rows(self):
+        dialog = self.dialog()
+        dialog.show()
+        dialog.center_source_row(0)
+        toggle_configured_table_sort(dialog.table, 0)
+        table = dialog.table
+        dialog.edit_button.setChecked(True)
+        row_header = table.verticalHeader()
+        QTest.mouseClick(row_header.viewport(), Qt.MouseButton.LeftButton,
+                         pos=QPoint(row_header.width()//2, row_header.sectionSize(0)//2))
+        self.assertEqual(dialog.source_row(table.currentRow()), 1)
+        self.assertTrue(table.selectionModel().isRowSelected(0))
+
+        table.setCurrentCell(0, 1)
+        self.assertFalse(table.selectionModel().isRowSelected(0))
+        column_header = table.horizontalHeader()
+        QTest.mouseClick(column_header.viewport(), Qt.MouseButton.LeftButton,
+                         pos=QPoint(column_header.sectionSize(0)//2, column_header.height()//2))
+        self.assertTrue(table.selectionModel().isRowSelected(0))
+        option = QStyleOptionViewItem()
+        option.state |= QStyle.StateFlag.State_Selected
+        dialog.delegate.initStyleOption(option, table.model().index(1, 0))
+        self.assertEqual(dialog.source_row(1), 0)
+        self.assertLess(option.backgroundBrush.color().alpha(), 100)
+        self.assertFalse(option.state & QStyle.StateFlag.State_Selected)
 
     def test_cancel_and_reopen_keep_saved_changes_and_undo(self):
         dialog = self.dialog()

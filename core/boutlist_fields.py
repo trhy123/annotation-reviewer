@@ -1,4 +1,11 @@
 """Canonical bout metadata to CSV-column mapping (independent of Qt)."""
+import json
+from ast import literal_eval
+
+from app.constants import OBSOLETE_REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_KEYS
+
+POINT_METADATA_COLUMNS = (REVIEWER_METADATA_COLUMN, OBSOLETE_REVIEWER_METADATA_COLUMN)
+
 BOUTLIST_FIELDS = (
     'bout_id', 'trial_id', 'phase', 'origin_video_file', 'detection_file',
     'manual_track_file', 'trk_file', 'analysis_start_frame', 'analysis_end_frame',
@@ -51,25 +58,67 @@ def mapped_updates(updates, mapping):
             if mapping.get(key, key)}
 
 
-def filter_boutlist_review_metadata(metadata,mapping):
-    """Do not import disabled/unmapped review values indirectly through Points JSON."""
-    if mapping is None:
-        return metadata
-    import json
-    result=dict(metadata)
-    points=result.get('info_points')
-    if isinstance(points,str):
+def verification_field_names(definitions):
+    if not isinstance(definitions, (list, tuple)):
+        return set()
+    return {
+        name for row in definitions if isinstance(row, dict)
+        for name in (row.get('key'), row.get('column')) if isinstance(name, str) and name
+    } - set(BOUTLIST_FIELDS) - set(REVIEWER_METADATA_KEYS)
+
+
+def point_values(value):
+    if isinstance(value, str):
         try:
-            points=json.loads(points)
+            value = json.loads(value)
         except ValueError:
-            points=None
-    if isinstance(points,dict):
-        points=dict(points)
-    for key in set(mapping)-set(BOUTLIST_FIELDS):
-        if not mapping[key] or key not in result:
-            result.pop(key,None)
-            if isinstance(points,dict):points.pop(key,None)
-        elif isinstance(points,dict) and result[key] not in (None,''):
-            points[key]=result[key]
-    if isinstance(points,dict):result['info_points']=points
+            return None
+    return value if isinstance(value, dict) else None
+
+
+def nonstandard_point_fields(metadata):
+    return {
+        name for column in POINT_METADATA_COLUMNS
+        for name in (point_values(metadata.get(column)) or {})
+    } - set(REVIEWER_METADATA_KEYS) - set(BOUTLIST_FIELDS)
+
+
+def standard_points(values):
+    return {key: value for key, value in values.items() if key in REVIEWER_METADATA_KEYS}
+
+
+def annotation_metadata_without_verification(metadata, fields):
+    """Keep verification answers in the Boutlist, including for old result files."""
+    omitted = fields | nonstandard_point_fields(metadata) | {'verify_types'}
+    result = {key: value for key, value in metadata.items() if key not in omitted}
+    for column in POINT_METADATA_COLUMNS:
+        points = point_values(result.get(column))
+        if points is not None:
+            result[column] = standard_points(points)
     return result
+
+
+def point_command_without_verification(params):
+    values = params.get('values')
+    if not isinstance(values, dict):
+        return params
+    points = standard_points(values)
+    if len(points) == len(values):
+        return params
+    return {**params, 'values': points} if points else None
+
+
+def is_verification_log_entry(entry, fields):
+    if entry.get('op') != 'set_info_points':
+        return False
+    details = str(entry.get('details', ''))
+    _, marker, values_text = details.partition('values=')
+    if marker and values_text.startswith('{'):
+        try:
+            values = literal_eval(values_text[:values_text.rfind('}') + 1])
+        except (ValueError, SyntaxError, RecursionError):
+            pass
+        else:
+            if isinstance(values, dict):
+                return any(key not in REVIEWER_METADATA_KEYS for key in values)
+    return any(f"'{key}':" in details or f'"{key}":' in details for key in fields)

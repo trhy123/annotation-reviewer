@@ -924,6 +924,7 @@ TEXT.update({
     'points.hive_pick': 'Move the pointer to preview the Hive coordinate axes, then click inside the video to fix the candidate. Click Hive again to apply. Click elsewhere in the main window to clear the candidate. Escape cancels the draft. The Axis display setting is unchanged.',
     'points.clear': 'Clear this point value. The change is recorded in History and can be undone.',
     'display.hud.frame': 'Show the current decoded frame number and total frame count in the fixed HUD. Video export uses the same setting.',
+    'display.hud.time': 'Show the elapsed time and total duration of the source video in the HUD. Video export uses the same setting.',
     'display.hud.scale': 'Show a scale bar using the current calibration. Preview accounts for display zoom; export uses output pixels.',
     'display.hud.counts': 'Show configured object counts for the current frame. Video export uses the same setting.',
     'display.hud.events': 'Show Start, End and Capture on their frames, together with active Events. Video export uses the same setting.',
@@ -1069,7 +1070,7 @@ TEXT.update({
     'seek_preview.frame': 'Frame {frame}',
     'ids.selected': 'Selected {count} ID(s).',
     'ids.selection_cancelled': 'Selection canceled; the previous selection is retained.',
-    'review.before_save': 'Show the review verification dialog before Save or Save as. The verification table selects which questions to ask. Existing bout review flags are preserved until confirmed in that dialog. Save settings to retain these preferences.',
+    'review.before_save': 'Show the review verification dialog before Save or Save as. After a successful save, confirmed answers are written to the current Boutlist row. Save settings to retain this preference.',
     'edit.id_overlap': 'Changing to ID {target} would leave multiple annotations with that ID on frames:\n{frames}\n\nContinue anyway?',
 })
 
@@ -1138,7 +1139,7 @@ for direction in ('before', 'after'):
 TEXT.update({
     'types.event_types': 'Valid edits preview immediately. Close keeps them for this session; Cancel or the window close button restores the previous definitions. Save settings (Event types or All) persists them. Internal keys identify stored events; changing a key does not rename existing events. Band: 0 hides the band; 1–3 choose a timeline row. Disabled definitions hide their events without deleting them. Colors use #RRGGBB.',
     'types.verify_types': 'Save settings (Boutlist fields or All) activates these definitions. Every enabled definition appears in Verify. Sync is available only after specifying a Boutlist column and updates only an existing mapped column. Disabling a definition preserves stored bout values. Internal fields identify stored values; changing a field does not rename existing values.',
-    'types.verify': 'Review the enabled questions for this bout. These answers are bout data, separate from the saved question settings.',
+    'types.verify': 'Confirm review to write answers directly to the current Boutlist row.',
     'types.sync': 'Specify a non-empty Boutlist field before enabling synchronization. Only existing mapped columns are updated.',
     'types.up': 'Move the selected event definitions up.',
     'types.down': 'Move the selected event definitions down.',

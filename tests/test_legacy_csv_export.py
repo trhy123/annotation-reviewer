@@ -51,10 +51,13 @@ class LegacyCsvExportTests(unittest.TestCase):
         self.assertEqual(len(results), 1)
         return snapshot, results[0]
 
-    def test_full_export_keeps_public_columns_metadata_and_readonly_log(self):
+    def test_full_export_keeps_public_columns_metadata_and_removes_legacy_log(self):
         before = self.project.read_bytes()
+        log = self.root / 'export_edit_log.txt'
+        log.write_text('source_csv=result.sqlite\nedited_csv=export.csv\nhistory_count=1\nhistory_json={}\n',
+                       encoding='utf-8')
         snapshot, result = self.run_export()
-        self.assertEqual(result, (self.output, self.root / 'export_edit_log.txt', self.root / 'export.metadata.json'))
+        self.assertEqual(result, (self.output, None, self.root / 'export.metadata.json'))
         self.assertEqual(self.output.read_bytes()[:3], b'\xef\xbb\xbf')
         frame = pd.read_csv(self.output, encoding='utf-8-sig', dtype=str, keep_default_na=False)
         self.assertEqual(frame['custom_text'].tolist(), ['001', '', 'a,b'])
@@ -69,7 +72,7 @@ class LegacyCsvExportTests(unittest.TestCase):
         meta = json.loads(result[2].read_text(encoding='utf-8'))
         self.assertNotIn('raw_cache', meta)
         self.assertNotIn('raw_storage', meta)
-        self.assertIn('history_json=', result[1].read_text(encoding='utf-8'))
+        self.assertFalse(log.exists())
         self.assertEqual(self.session.last_saved_path, self.project)
         self.assertTrue(self.session.dirty)
         self.assertEqual(self.project.read_bytes(), before)

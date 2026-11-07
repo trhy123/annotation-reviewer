@@ -199,6 +199,50 @@ class TimelineGuiTests(unittest.TestCase):
         self.assertFalse(request['exact'])
         worker.close()
 
+    def test_thumbnail_retries_by_ordinal_if_keyframe_seek_overshoots(self):
+        from types import SimpleNamespace
+        worker = SeekThumbnailWorker()
+        self.addCleanup(worker.close)
+        request = dict(path='preview.mts', ffmpeg='ffmpeg', seconds=.52, width=2, height=1,
+                       accurate=True, expected_pts=1.54, exact_ordinal=27, seek_pts=1.45)
+        overshoot = b'[showinfo] config in time_base: 1/1000\n[showinfo] n: 0 pts: 1680 pts_time:1.68\n'
+        first = SimpleNamespace(returncode=0, communicate=lambda timeout: (bytes(6), overshoot))
+        exact = SimpleNamespace(returncode=0, communicate=lambda timeout: (bytes((255, 0, 0) * 2), b''))
+        with patch('workers.seek_thumbnail.subprocess.Popen', side_effect=[first, exact]) as start:
+            image = worker.decode(request, worker.serial)
+        seek, ordinal = [call.args[0] for call in start.call_args_list]
+        self.assertEqual(seek[seek.index('-ss') + 1], '1.450000000')
+        self.assertIn('-seek_timestamp', seek)
+        self.assertNotIn('-ss', ordinal)
+        self.assertIn('select=eq(n\\,26)', ordinal[ordinal.index('-vf') + 1])
+        self.assertTrue(request['exact'])
+        self.assertEqual(image.pixelColor(0, 0).red(), 255)
+
+    def test_thumbnail_selects_picture_when_ffprobe_rounds_its_pts_up(self):
+        import cv2
+        from media.decoding import resolve_ffmpeg_executable
+        ffmpeg = resolve_ffmpeg_executable('ffmpeg')
+        if not ffmpeg:
+            self.skipTest('FFmpeg is required for the timestamp rounding regression')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'fractional.avi'
+            writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'MJPG'), 30, (32, 24))
+            try:
+                if not writer.isOpened():
+                    self.skipTest('OpenCV MJPEG encoder is unavailable')
+                for brightness in (20, 50, 100, 170, 220):
+                    writer.write(np.full((24, 32, 3), brightness, np.uint8))
+            finally:
+                writer.release()
+            # Frame 3 starts at 2/30 s, reported by ffprobe as 0.066667 s.
+            request = dict(path=str(path), ffmpeg=ffmpeg, seconds=.066667, width=16,
+                           height=12, accurate=True, expected_pts=.066667)
+            worker = SeekThumbnailWorker()
+            self.addCleanup(worker.close)
+            image = worker.decode(request, worker.serial)
+            self.assertTrue(request['exact'])
+            self.assertAlmostEqual(image.pixelColor(8, 6).red(), 100, delta=4)
+
     def test_hover_does_not_rescan_all_picture_timestamps_on_every_move(self):
         self.future.set_result(self.index);self.book.active=True
         c=self.window.seek_thumbnail

@@ -146,38 +146,52 @@ class SaveRevisionConflict(ValueError):
 
 def read_history(path):
     with reader(path) as db:
-        return [json.loads(row[0]) for row in db.execute('SELECT entry_json FROM history ORDER BY position')]
+        return _read_history_rows(db)
 
 
-def command_value(value):
+def _read_history_rows(db):
+    return [json.loads(row[0]) for row in db.execute('SELECT entry_json FROM history ORDER BY position')]
+
+
+def command_value(value, *, extra=None):
     """JSON codec for command payloads; never execute or unpickle file content."""
+    def encode(item):
+        return command_value(item, extra=extra)
+
     if isinstance(value, pd.DataFrame):
-        return {'$type': 'dataframe', 'columns': command_value(list(value.columns)),
-                'index': command_value(list(value.index)), 'data': command_value(value.values.tolist()),
+        if extra is not None and (encoded := extra(value)) is not None:
+            return encoded
+        return {'$type': 'dataframe', 'columns': encode(list(value.columns)),
+                'index': encode(list(value.index)), 'data': encode(value.values.tolist()),
                 'dtypes': [str(t) for t in value.dtypes]}
     if isinstance(value, pd.Series):
-        return {'$type': 'series', 'name': command_value(value.name), 'index': command_value(list(value.index)),
-                'data': command_value(value.tolist()), 'dtype': str(value.dtype)}
+        return {'$type': 'series', 'name': encode(value.name), 'index': encode(list(value.index)),
+                'data': encode(value.tolist()), 'dtype': str(value.dtype)}
     if isinstance(value, np.ndarray):
-        return {'$type': 'array', 'dtype': str(value.dtype), 'data': command_value(value.tolist())}
-    if isinstance(value, np.generic): return command_value(value.item())
+        return {'$type': 'array', 'dtype': str(value.dtype), 'data': encode(value.tolist())}
+    if isinstance(value, np.generic): return encode(value.item())
     if value is pd.NA: return {'$type': 'na'}
     if value is pd.NaT: return {'$type': 'nat'}
     if isinstance(value, float) and not math.isfinite(value): return {'$type': 'float', 'value': str(value)}
     if isinstance(value, Path): return {'$type': 'path', 'value': str(value)}
     if isinstance(value, dict):
         if all(isinstance(k, str) for k in value) and '$type' not in value:
-            return {k: command_value(v) for k, v in value.items()}
-        return {'$type': 'dict', 'items': [[command_value(k), command_value(v)] for k, v in value.items()]}
+            return {k: encode(v) for k, v in value.items()}
+        return {'$type': 'dict', 'items': [[encode(k), encode(v)] for k, v in value.items()]}
     if isinstance(value, (tuple, set, frozenset)):
-        return {'$type': type(value).__name__, 'items': [command_value(v) for v in value]}
-    if isinstance(value, list): return [command_value(v) for v in value]
+        return {'$type': type(value).__name__, 'items': [encode(v) for v in value]}
+    if isinstance(value, list): return [encode(v) for v in value]
     if value is None or isinstance(value, (str, bool, int, float)): return value
+    if extra is not None and (encoded := extra(value)) is not None:
+        return encoded
     raise TypeError(f'Unsupported command value: {type(value).__name__}')
 
 
-def restore_command_value(value):
-    if isinstance(value, list): return [restore_command_value(v) for v in value]
+def restore_command_value(value, *, extra=None):
+    def decode(item):
+        return restore_command_value(item, extra=extra)
+
+    if isinstance(value, list): return [decode(v) for v in value]
     if not isinstance(value, dict): return value
     kind = value.get('$type')
     if kind == 'na': return pd.NA
@@ -185,17 +199,18 @@ def restore_command_value(value):
     if kind == 'float': return float(value['value'])
     if kind == 'path': return Path(value['value'])
     if kind in ('tuple', 'set', 'frozenset'):
-        return {'tuple': tuple, 'set': set, 'frozenset': frozenset}[kind](restore_command_value(value['items']))
-    if kind == 'dict': return {restore_command_value(k): restore_command_value(v) for k, v in value['items']}
-    if kind == 'array': return np.asarray(restore_command_value(value['data']), dtype=value['dtype'])
+        return {'tuple': tuple, 'set': set, 'frozenset': frozenset}[kind](decode(value['items']))
+    if kind == 'dict': return {decode(k): decode(v) for k, v in value['items']}
+    if kind == 'array': return np.asarray(decode(value['data']), dtype=value['dtype'])
     if kind == 'dataframe':
-        data = pd.DataFrame(restore_command_value(value['data']), columns=restore_command_value(value['columns']),
-                            index=restore_command_value(value['index']))
+        data = pd.DataFrame(decode(value['data']), columns=decode(value['columns']), index=decode(value['index']))
         return data.astype(dict(zip(data.columns, value['dtypes'])))
     if kind == 'series':
-        return pd.Series(restore_command_value(value['data']), index=restore_command_value(value['index']),
-                         name=restore_command_value(value['name']), dtype=value['dtype'])
-    return {k: restore_command_value(v) for k, v in value.items()}
+        return pd.Series(decode(value['data']), index=decode(value['index']),
+                         name=decode(value['name']), dtype=value['dtype'])
+    if kind and extra is not None and (decoded := extra(kind, value)) is not None:
+        return decoded
+    return {k: decode(v) for k, v in value.items()}
 
 
 def read_commands(path):
@@ -204,11 +219,24 @@ def read_commands(path):
         return [restore_command_value(json.loads(row[0])) for row in db.execute('SELECT command_json FROM history_commands ORDER BY position')]
 
 
-def load_annotations(path, *, cancelled=None):
+def _read_reviewed_rows(db, columns, meta):
+    df = pd.read_sql_query('SELECT '+','.join(map(quote, columns))+' FROM reviewed_detections ORDER BY '+('frame,' if 'frame' in columns else '')+'_row_order', db)
+    for col in meta.get('json_columns', []):
+        if col in df:
+            if col in meta.get('json_value_columns', []):
+                df[col] = df[col].map(lambda v: json.loads(v) if isinstance(v, str) else v)
+            else:
+                df[col] = df[col].map(legacy_json_cell)
+    return df
+
+
+def load_annotations(path, *, cancelled=None, read_undo=False):
     with reader(path) as db:
         if cancelled is not None:
             db.set_progress_handler(lambda:int(cancelled()),10000)
         meta = {k: json.loads(v) for k, v in db.execute('SELECT key,value FROM metadata')}
+        meta.pop('_undo_state', None)
+        meta.pop('_saved_history', None)
         cols = meta.get('columns', [])
         available = {row[1] for row in db.execute('PRAGMA table_info(reviewed_detections)')}
         if (not {'_review_uid','_row_hash','_row_order'} <= available or
@@ -219,13 +247,22 @@ def load_annotations(path, *, cancelled=None):
         for key in ('columns', 'json_columns', 'json_value_columns'):
             if key in meta:
                 meta[key] = [col for col in meta[key] if col not in video_columns]
-        df = pd.read_sql_query('SELECT '+','.join(map(quote, cols))+' FROM reviewed_detections ORDER BY '+('frame,' if 'frame' in cols else '')+'_row_order', db)
-        for col in meta.get('json_columns', []):
-            if col in df:
-                if col in meta.get('json_value_columns', []):
-                    df[col] = df[col].map(lambda v: json.loads(v) if isinstance(v, str) else v)
-                else:
-                    df[col] = df[col].map(legacy_json_cell)
+        df = _read_reviewed_rows(db, cols, meta)
+        if read_undo:
+            meta['_saved_history'] = _read_history_rows(db)
+        if read_undo and db.execute("SELECT 1 FROM sqlite_master WHERE name='history_undo' AND type='table'").fetchone():
+            from core.undo_archive import VERSION, decode_undo_state
+            import zlib
+            try:
+                record = db.execute('SELECT payload FROM history_undo WHERE slot=1 AND revision=? AND version=?',
+                                    (meta.get('save_revision'), VERSION)).fetchone()
+                if record is not None and not (cancelled and cancelled()):
+                    state = decode_undo_state(record[0], df)
+                    if state['prior_count'] <= len(meta['_saved_history']):
+                        meta['_undo_state'] = state
+            except (ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError, RecursionError, zlib.error, sqlite3.Error):
+                # Invalid archives never prevent the authoritative results from opening.
+                pass
         for key in COMPACT_COLUMNS:
             if key in meta:
                 df[key] = pd.Series('', index=df.index, dtype=object)
@@ -252,7 +289,7 @@ def empty_result_shell(path):
         with reader(path) as db:
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             expected = {'metadata', 'reviewed_detections', 'raw_sources', 'events', 'history',
-                        'history_commands', 'save_transactions', 'manual_edits'}
+                        'history_commands', 'history_undo', 'save_transactions', 'manual_edits'}
             return bool(tables) and tables <= expected and all(
                 db.execute('SELECT 1 FROM '+quote(table)+' LIMIT 1').fetchone() is None for table in tables)
     except (OSError, ValueError, sqlite3.Error):
@@ -393,6 +430,8 @@ class ResultStore:
             CREATE TABLE IF NOT EXISTS events(position INTEGER PRIMARY KEY, event_json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS history(position INTEGER PRIMARY KEY, entry_json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS history_commands(position INTEGER PRIMARY KEY, command_json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS history_undo(slot INTEGER PRIMARY KEY CHECK(slot=1),
+                revision INTEGER NOT NULL, version INTEGER NOT NULL, payload BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS save_transactions(transaction_id TEXT PRIMARY KEY,
                 saved_at REAL NOT NULL, kind TEXT NOT NULL, added INTEGER, modified INTEGER, deleted INTEGER);
             CREATE TABLE IF NOT EXISTS manual_edits(edit_id INTEGER PRIMARY KEY,
@@ -527,7 +566,8 @@ class ResultStore:
         return data, columns, meta
 
     def save(self, frame, *, metadata_values=None, history=None, commands=None, raw_cache=None,
-             raw_metadata=None, kind='review', replace=True, audit=True, expected_revision=None, compact=False):
+             raw_metadata=None, kind='review', replace=True, audit=True, expected_revision=None, compact=False,
+             undo_state=None, remove_metadata=()):
         """Stage a snapshot, then write only changed persistent rows. Append is used for inference batches."""
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
@@ -570,6 +610,7 @@ class ResultStore:
                 if col in cols: self.db.execute('CREATE INDEX IF NOT EXISTS reviewed_'+col+' ON reviewed_detections('+quote(col)+')')
             meta.update({k: v for k, v in (metadata_values or {}).items() if k not in STORAGE_METADATA})
             self.set_metadata(meta)
+            self.db.executemany('DELETE FROM metadata WHERE key=?', ((key,) for key in set(remove_metadata) - meta.keys()))
             self._save_raw(raw_cache, raw_metadata, metadata_values)
             if 'info_events' in meta:
                 self._list_table('events', 'event_json', meta['info_events'])
@@ -579,6 +620,8 @@ class ResultStore:
             else:
                 if history is not None: self._list_table('history', 'entry_json', history)
                 if commands is not None: self._list_table('history_commands', 'command_json', [command_value(c) for c in commands])
+            self._save_undo_state(None if compact else undo_state, meta, revision,
+                                  initial or self.db.total_changes > persistent_changes_before)
             if self.db.total_changes > persistent_changes_before or initial:
                 self.set_metadata({'save_revision': revision+1})
                 if not compact:
@@ -589,7 +632,7 @@ class ResultStore:
         return dict(added=added, modified=modified, deleted=deleted)
 
     def save_delta(self, frame, *, deleted_uids=(), metadata_values=None, history=None, commands=None,
-                   expected_revision=None, raw_cache=None, raw_metadata=None, kind='review'):
+                   expected_revision=None, raw_cache=None, raw_metadata=None, kind='review', undo_state=None, remove_metadata=()):
         """Commit only submitted UIDs; omitted rows and columns keep their values."""
         deleted_uids = list(dict.fromkeys(map(str, deleted_uids)))
         if any(not uid for uid in deleted_uids): raise ValueError('Deleted result rows require nonempty review UIDs.')
@@ -667,15 +710,31 @@ class ResultStore:
             meta.update({k: v for k, v in (metadata_values or {}).items() if k not in STORAGE_METADATA | {'import_sources'}})
             if source_counts is not None: meta['import_sources'] = source_counts
             self.set_metadata(meta)
+            self.db.executemany('DELETE FROM metadata WHERE key=?', ((key,) for key in set(remove_metadata) - meta.keys()))
             self._save_raw(raw_cache, raw_metadata, metadata_values)
             if 'info_events' in meta: self._list_table('events', 'event_json', meta['info_events'])
             if history is not None: self._list_table('history', 'entry_json', history)
             if commands is not None: self._list_table('history_commands', 'command_json', [command_value(c) for c in commands])
+            self._save_undo_state(undo_state, meta, revision, initial or self.db.total_changes > before_changes)
             if self.db.total_changes > before_changes or initial:
                 self.set_metadata({'save_revision': revision+1})
                 self.db.execute('INSERT INTO save_transactions VALUES (?,?,?,?,?,?)',
                                 (transaction, time.time(), kind, counts['added'], counts['modified'], counts['deleted']))
         return dict(counts, revision=self.revision)
+
+    def _save_undo_state(self, state, metadata, revision, changed):
+        if state is None:
+            self.db.execute('DELETE FROM history_undo')
+            return
+        from core.undo_archive import VERSION, encode_undo_state
+        columns = [col for col in metadata['columns'] if not row_video_columns([col])]
+        rows = _read_reviewed_rows(self.db, columns, metadata)
+        payload = encode_undo_state(state, rows)
+        self.db.execute('''INSERT INTO history_undo VALUES (1,?,?,?)
+                           ON CONFLICT(slot) DO UPDATE SET revision=excluded.revision,
+                               version=excluded.version, payload=excluded.payload
+                           WHERE ? OR revision<>? OR version<>excluded.version OR payload<>excluded.payload''',
+                        (revision+1, VERSION, payload, changed, revision))
 
     def _list_table(self, table, column, entries):
         self.db.executemany(f'INSERT INTO {table} VALUES (?,?) ON CONFLICT(position) DO UPDATE SET {column}=excluded.{column} WHERE {column}<>excluded.{column}',

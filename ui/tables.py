@@ -76,10 +76,12 @@ def configure_table_headers(table: QTableWidget, *, enable_sort: bool = True) ->
     table.setTextElideMode(Qt.TextElideMode.ElideNone)
     table.setWordWrap(False)
     table.setAlternatingRowColors(True)
+    delegate = table.itemDelegate()
+    selected_color = "" if isinstance(delegate, PreserveForegroundDelegate) else " color: black;"
     style = (
         "QTableWidget { alternate-background-color: rgb(246, 246, 246); } "
         "QTableWidget::item:selected, QTableWidget::item:selected:active, QTableWidget::item:selected:!active "
-        "{ background: rgb(255, 230, 0); color: black; outline: none; }"
+        "{ background: rgb(255, 230, 0);" + selected_color + " outline: none; }"
     )
     if table.styleSheet() != style:
         table.setStyleSheet(style)
@@ -186,6 +188,16 @@ class ClipNoEllipsisDelegate(QStyledItemDelegate):
         painter.setClipRect(option.rect.adjusted(1, 0, -1, 0))
         super().paint(painter, option, index)
         painter.restore()
+
+
+class PreserveForegroundDelegate(ClipNoEllipsisDelegate):
+    """Keep a cell's status color visible in the yellow selection."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        brush = index.data(Qt.ItemDataRole.ForegroundRole)
+        color = brush.color() if hasattr(brush, 'color') else brush
+        option.palette.setColor(QPalette.ColorRole.HighlightedText, color if color is not None else QColor('black'))
 
 
 class TableTooltipFilter(QObject):

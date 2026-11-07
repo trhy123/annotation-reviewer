@@ -52,7 +52,8 @@ class SeekThumbnailWorker(QObject):
             key=self.cache_key(request)
             cache=self.local_cache if request.get('local') else self.cache
             image=cache.get(key)
-            if request.get('accurate') and request.get('expected_pts') is not None and key not in self.exact_cache:
+            needs_exact = request.get('expected_pts') is not None or request.get('exact_ordinal') is not None
+            if request.get('accurate') and needs_exact and key not in self.exact_cache:
                 image=None
             if image is not None:
                 cache.move_to_end(key)
@@ -134,17 +135,48 @@ class SeekThumbnailWorker(QObject):
             self.condition.notify()
 
     def decode(self,request,serial):
-        verify=request.get('accurate') and request.get('expected_pts') is not None
+        ordinal = request.get('exact_ordinal') if request.get('accurate') else None
+        if ordinal is None or request.get('expected_pts') is None:
+            return self.decode_image(request, serial, ordinal=ordinal)
+        try:
+            image = self.decode_image(request, serial)
+        except ValueError:
+            image = None
+        if image is not None and request.get('exact'):
+            return image
+        try:
+            # An indexed seek can still overshoot on damaged or unusual streams.
+            # Counting decoded frames from the start is independent of PTS.
+            return self.decode_image(request, serial, ordinal=ordinal)
+        except ValueError:
+            if image is None:
+                raise
+            return image
+
+    def decode_image(self, request, serial, *, ordinal=None):
+        verify = ordinal is None and request.get('accurate') and request.get('expected_pts') is not None
+        # ffprobe rounds timestamps to microseconds. Include that rounding
+        # margin when selecting the frame, as well as when verifying it.
+        pts_tolerance = 2e-6
         if request.get('local') and not all(request['crop'][2:]):
             image=QImage(request['width'],request['height'],QImage.Format.Format_RGB888)
             image.fill(0);return image
         command=[request['ffmpeg'] or 'ffmpeg','-hide_banner','-loglevel','info' if verify else 'error','-threads','1']
-        if verify:command+=['-copyts']
-        command+=['-ss',f"{max(0.,request['seconds']-(.001 if verify else 0.)):.9f}"]
-        if not request.get('accurate'):
-            command+=['-noaccurate_seek']
+        if verify:
+            command += ['-copyts']
+            seek_pts = request.get('seek_pts')
+            if seek_pts is not None:
+                command += ['-seek_timestamp', '1', '-ss', f'{seek_pts:.9f}', '-noaccurate_seek']
+        elif ordinal is None:
+            command += ['-ss', f"{max(0., request['seconds']):.9f}"]
+            if not request.get('accurate'):
+                command += ['-noaccurate_seek']
         filters=[]
-        if verify:filters.append(f"select=gte(t\\,{request['expected_pts']-1e-7:.12f})")
+        if verify:
+            cutoff = request['expected_pts'] - pts_tolerance
+            filters.append(f"select=gte(t\\,{cutoff:.12f})")
+        elif ordinal is not None:
+            filters.append(f"select=eq(n\\,{ordinal-1})")
         if request.get('local'):
             x,y,cw,ch=request['crop'];filters.append(f'crop={cw}:{ch}:{x}:{y}:exact=1')
         width,height=self.decode_size(request)
@@ -160,7 +192,7 @@ class SeekThumbnailWorker(QObject):
                 stdout=subprocess.PIPE,stderr=subprocess.PIPE,**_hidden_subprocess_kwargs())
         try:
             try:
-                data,error=process.communicate(timeout=10)
+                data,error=process.communicate(timeout=30 if ordinal is not None else 10)
             except subprocess.TimeoutExpired:
                 process.kill();process.communicate()
                 raise ValueError('Preview decoder timed out')
@@ -172,7 +204,10 @@ class SeekThumbnailWorker(QObject):
                 log=error.decode('utf-8',errors='replace')
                 base=re.search(r'config in time_base:\s*(\d+)/(\d+)',log)
                 stamp=re.search(r'\bn:\s*0\s+pts:\s*(-?\d+)\s+pts_time:',log)
-                request['exact']=bool(base and stamp and abs(int(stamp[1])*int(base[1])/int(base[2])-request['expected_pts'])<=2e-6)
+                decoded_pts = int(stamp[1])*int(base[1])/int(base[2]) if base and stamp else None
+                request['exact'] = decoded_pts is not None and abs(decoded_pts - request['expected_pts']) <= pts_tolerance
+            elif ordinal is not None:
+                request['exact'] = True
             rgb=np.frombuffer(data,np.uint8).reshape(height,width,3)
             rgb=np.ascontiguousarray(self.local_image(rgb,request))
             return QImage(rgb.data,rgb.shape[1],rgb.shape[0],rgb.strides[0],QImage.Format.Format_RGB888).copy()

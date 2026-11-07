@@ -80,7 +80,7 @@ class IncrementalSaveUiTests(unittest.TestCase):
     def dialog_fake(self):
         fake = SimpleNamespace(session=self.session, csv_save_thread=None,
             defer_until_picture_index=lambda name: False, finish_tracking=lambda: True,
-            show_review_verification_dialog=lambda: True, save_target_only=True,
+            show_review_verification_dialog=lambda **_kwargs: True, save_target_only=True,
             verify_before_save_check=SimpleNamespace(isChecked=lambda: True),
             settings=SimpleNamespace(value=lambda key, default=None: 'true' if key == 'save_csv/target_only' else default),
             clean_detection_save_stem=lambda: 'result')
@@ -124,6 +124,155 @@ class SaveButtonsTests(unittest.TestCase):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_confirmed_save_verification_updates_only_boutlist_for_sqlite_and_csv(self):
+        import json
+        import time
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QDialog, QLineEdit, QMessageBox
+        from test_settings_roundtrip import SettingsRoundtripTests
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = root / 'result.sqlite'
+            bouts = root / 'bouts.csv'
+            bouts.write_text('trial_id,detection_file,reviewer\n001,result.sqlite,\n', encoding='utf-8')
+            with ResultStore(project) as store:
+                store.save(rows())
+            with SettingsRoundtripTests.window(self, root/'settings.ini') as window, \
+                 patch.object(window, 'schedule_recovery_snapshot'), \
+                 patch('ui.operations.file.QMessageBox.question', return_value=QMessageBox.No), \
+                 patch('ui.operations.file.QMessageBox.information'), \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                window.default_boutlist_edit.setText(str(bouts))
+                window.load_csv(project, auto_open_video=False)
+                window.verify_before_save_check.setChecked(True)
+                window.session.add_command(EditCommand('set_capture', {'capture_frame': 2}))
+                export = root / 'export.csv'
+
+                for output, reviewer in ((project, 'reviewer one'), (export, 'reviewer two')):
+                    def confirm(dialog):
+                        dialog.findChild(QLineEdit, 'review_field_reviewer').setText(reviewer)
+                        return QDialog.DialogCode.Accepted
+
+                    with patch('ui.operations.metadata.QDialog.exec', new=confirm), \
+                         patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(export), 'Legacy CSV (*.csv)')):
+                        window._save_annotations(save_as=output == export)
+                    deadline = time.monotonic() + 10
+                    while window.csv_save_thread is not None and time.monotonic() < deadline:
+                        QTest.qWait(10)
+                    QTest.qWait(400)
+                    self.assertIsNone(window.csv_save_thread)
+                    failed.assert_not_called()
+                    self.assertEqual(window.read_mapped_boutlist(bouts).at[0,'reviewer'], reviewer)
+                    metadata = (load_annotations(project)[1] if output == project else
+                                json.loads(export.with_suffix('.metadata.json').read_text(encoding='utf-8')))
+                    self.assertNotIn('reviewer', metadata)
+                    self.assertNotIn('reviewer', metadata['info_points'])
+                    self.assertEqual([command.op for command in window.session.commands], ['set_capture'])
+                self.assertFalse((root/'export_edit_log.txt').exists())
+
+    def test_reopen_restores_history_only_for_complete_saves(self):
+        import sqlite3
+        import time
+        from contextlib import closing
+        import pandas as pd
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from core.annotation_store import read_history
+        from matching.manual_track_matching import ManualAlignment, ManualTrackBundle
+        from test_settings_roundtrip import SettingsRoundtripTests
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            result = root / 'result.sqlite'
+            with ResultStore(result) as store:
+                store.save(rows(), history=[{'op': 'earlier edit'}])
+            with SettingsRoundtripTests.window(self, root / 'settings.ini') as window, \
+                 patch.object(window, 'schedule_recovery_snapshot'), \
+                 patch.object(window, 'prompt_update_boutlist_fields'), \
+                 patch('ui.operations.file.QMessageBox.information'), \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                def reopen():
+                    window.load_csv(result, auto_open_video=False, preserve_manual=False)
+                    failed.assert_not_called()
+
+                def save():
+                    window.save_current_btn.click()
+                    deadline = time.monotonic() + 10
+                    while window.csv_save_thread is not None and time.monotonic() < deadline:
+                        QTest.qWait(10)
+                    self.assertIsNone(window.csv_save_thread)
+                    failed.assert_not_called()
+
+                reopen()
+                window.verify_before_save_check.setChecked(False)
+                self.assertEqual(window.compact_save_check.checkState(), Qt.CheckState.Unchecked)
+                stamp = '20261107_120000'
+                window.session.add_command(EditCommand('delete', dict(track_id=1, ranges=[(2, 2)]),
+                                                       created_at=stamp))
+                window.manual_bundle = ManualTrackBundle(root / 'manual.trk', pd.DataFrame(), [],
+                                                         ManualAlignment(), pd.DataFrame(), pd.DataFrame(), {})
+                window.manual_track_path = window.manual_bundle.source_path
+                window.push_manual_undo()
+                window.manual_binding_model.ignored_frames = {'manual': {2}}
+                window.add_history_event('manual_ignore', 'Ignore one frame')
+                window.manual_history_entries[-1]['time'] = stamp
+                window.push_camera_undo()
+                window.camera_motion_keyframes = {1: [(15, 20)]}
+                window.add_history_event('camera_anchor', 'Add an anchor')
+                window.manual_history_entries[-1]['time'] = stamp
+                self.assertTrue(window._undo_once())  # Preserve a pending Camera redo.
+                save()
+
+                window.compact_save_check.setCheckState(Qt.CheckState.PartiallyChecked)
+                reopen()
+                self.assertEqual(window.compact_save_check.checkState(), Qt.CheckState.Unchecked)
+                self.assertEqual(len(window.session.working_df), 2)
+                self.assertFalse(window.session.dirty)
+                self.assertEqual(window.manual_binding_model.ignored_frames, {'manual': {2}})
+                self.assertEqual(window.manual_track_path, root / 'manual.trk')
+                gray = [row['op'] for row in window._history_rows if row.get('readonly')]
+                self.assertEqual(gray, ['earlier edit'])
+                self.assertTrue(window._redo_once())
+                self.assertEqual(window.camera_motion_keyframes, {1: [(15, 20)]})
+                window.session.add_command(EditCommand('set_info_points', {'values': {'review_notes': 'test'}},
+                                                       created_at=stamp))
+                self.assertTrue(window._undo_once())
+                self.assertNotIn('review_notes', window.session.working_info_points)
+                self.assertEqual(window.camera_motion_keyframes, {1: [(15, 20)]})
+                self.assertTrue(window._undo_once())
+                self.assertTrue(window._undo_once())
+                self.assertFalse(window.manual_binding_model.ignored_frames)
+                self.assertTrue(window._undo_once())
+                self.assertEqual(window.session.working_df['frame'].tolist(), [1, 2, 3])
+                self.assertTrue(window.session.dirty)
+                self.assertTrue(window._redo_once())
+
+                window.compact_save_check.setCheckState(Qt.CheckState.PartiallyChecked)
+                save()
+                with closing(sqlite3.connect(result)) as db:
+                    self.assertIsNone(db.execute('SELECT 1 FROM history_undo').fetchone())
+                reopen()
+                self.assertFalse(window._undo_once())
+                self.assertTrue(all(row.get('readonly') for row in window._history_rows))
+                self.assertTrue(read_history(result))
+
+                window.compact_save_check.setCheckState(Qt.CheckState.Unchecked)
+                window.session.add_command(EditCommand('delete', dict(track_id=1, ranges=[(1, 3)])))
+                save()
+                reopen()
+                self.assertTrue(window.session.working_df.empty)
+                self.assertTrue(window._undo_once())
+                self.assertEqual(window.session.working_df['frame'].tolist(), [1, 3])
+
+                window.compact_save_check.setCheckState(Qt.CheckState.Checked)
+                save()
+                self.assertFalse(read_history(result))
+                with closing(sqlite3.connect(result)) as db:
+                    self.assertIsNone(db.execute('SELECT 1 FROM manual_edits').fetchone())
+                    self.assertIsNone(db.execute('SELECT 1 FROM save_transactions').fetchone())
+                QTest.qWait(400)
 
     def test_buttons_shortcuts_and_real_current_save(self):
         from PySide6.QtCore import QCoreApplication, QEvent

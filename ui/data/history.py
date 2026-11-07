@@ -12,12 +12,15 @@ from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 from matching.manual_binding_model import ManualBindingModel
+from dataclasses import replace
 from pathlib import Path
 from core.reviewer_core import EditCommand
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import display_track_id
 from core.reviewer_core import ranges_to_text
 from core.reviewer_core import safe_int
+from core.undo_archive import SESSION_FIELDS, STACKS
+from core.boutlist_fields import is_verification_log_entry
 from typing import Any
 from media.video_timeline import get_video_timeline
 import copy
@@ -25,7 +28,7 @@ import json
 import pandas as pd
 import re
 import time
-from ui.tables import TABLE_ROW_PAYLOAD_ROLE, apply_table_item_alignment, schedule_configured_table_sort
+from ui.tables import TABLE_ROW_PAYLOAD_ROLE, PreserveForegroundDelegate, apply_table_item_alignment, schedule_configured_table_sort
 
 
 class DataHistoryMixin:
@@ -43,6 +46,7 @@ class DataHistoryMixin:
         btn_row.addStretch(1)
         layout.addLayout(btn_row)
         self.history_table = QTableWidget()
+        self.history_table.setItemDelegate(PreserveForegroundDelegate(self.history_table))
         self.history_table.setColumnCount(6)
         self.history_table.setHorizontalHeaderLabels(["#", "Time", "Op", "IDs", "Frames", "Details"])
         self.history_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -166,6 +170,7 @@ class DataHistoryMixin:
             {
                 "seq": int(self._history_sequence),
                 "time": time.strftime("%Y%m%d_%H%M%S"),
+                "history_order": time.time_ns(),
                 "op": str(op),
                 "ids": str(ids or ""),
                 "frames": str(frames or ""),
@@ -221,11 +226,12 @@ class DataHistoryMixin:
     def edit_log_path_for_csv(csv_path: Path) -> Path:
         return csv_path.with_name(f"{csv_path.stem}_edit_log.txt")
 
-    def load_prior_history_from_log(self, csv_path: Path) -> None:
+    def load_prior_history_from_log(self, csv_path: Path, *, saved_entries=None) -> None:
         self.prior_history_entries = []
         from core.annotation_store import SQLITE_SUFFIXES, read_history
         if Path(csv_path).suffix.lower() in SQLITE_SUFFIXES:
-            for entry in read_history(csv_path):
+            entries = read_history(csv_path) if saved_entries is None else saved_entries
+            for entry in entries:
                 entry = dict(entry)
                 entry.update(readonly=True, source='prior', undone=bool(entry.get('undone', False)))
                 self.prior_history_entries.append(entry)
@@ -282,11 +288,29 @@ class DataHistoryMixin:
             cal_type = str(command.params.get("scale_type", "") or "").strip()
             suffix = f" ({cal_type})" if cal_type else ""
             return f"{command.created_at} Scale calibration{suffix}: {display} px/cm".strip()
-        return command.describe()
+        if 'filter_query' in command.params or command.op in ('tracking_session', 'binding_delta'):
+            return command.describe()
+        # Human-readable history may outlive the reversible command. Keep
+        # scalar settings and counts, without stringifying replay payloads.
+        scalars = (str, int, float, bool, type(None))
+        summary = {}
+        for key, value in command.params.items():
+            if key.startswith('_'):
+                continue
+            if isinstance(value, scalars):
+                summary[key] = value
+            elif key in ('box', 'values') and isinstance(value, dict):
+                summary[key] = {name: field for name, field in value.items() if isinstance(field, scalars)}
+            elif isinstance(value, (dict, list, tuple, set, pd.DataFrame, pd.Series)):
+                summary[key] = f"{len(value)} item(s)"
+        return replace(command, params=summary).describe()
 
     def history_entries_for_log(self) -> list[dict[str, Any]]:
-        entries = [dict(entry) for entry in self.prior_history_entries]
-        for command in self.session.commands:
+        fields = ("time", "op", "ids", "frames", "details", "undone")
+        entries = [{key: entry.get(key, "") for key in fields} for entry in self.prior_history_entries]
+        commands = [(command, False) for command in self.session.commands]
+        commands.extend((command, True) for command in reversed(self.session.redo_commands))
+        for command, undone in commands:
             if command.params.get('_manual_history_owner'):
                 continue
             if str(command.op) == "binding_delta":
@@ -299,21 +323,88 @@ class DataHistoryMixin:
                     "ids": self.command_history_ids(command),
                     "frames": self.command_history_frames(command),
                     "details": self.command_history_details_text(command),
-                    "undone": False,
+                    "undone": undone,
                 }
             )
         for entry in self.manual_history_entries:
-            entries.append(
-                {
-                    key: entry.get(key, "")
-                    for key in ("time", "op", "ids", "frames", "details", "undone")
-                }
-            )
-        for entry in entries:
-            entry.pop("readonly", None)
-            entry.pop("source", None)
-            entry.pop("seq", None)
-        return entries
+            entries.append({key: entry.get(key, "") for key in fields})
+        verification = self.verification_keys()
+        return [entry for entry in entries if not is_verification_log_entry(entry, verification)]
+
+    def capture_saved_undo_state(self):
+        # The stack records and replay inputs are immutable after publication.
+        stacks = {
+            name: [
+                {key: value for key, value in snapshot.items()
+                 if key not in ('_manual_rows_cache', '_manual_rows_cache_key')}
+                for snapshot, _entry in reversed(list(self.snapshot_history_steps(name)))
+            ]
+            for name in STACKS
+        }
+        if not (self.session.commands or self.session.redo_commands or any(stacks.values())):
+            return None
+        verification = self.verification_keys()
+        return {
+            **stacks,
+            'base_df': self.session.base_df.copy(deep=False),
+            'working_df': self.session.working_df.copy(deep=True),
+            'session_fields': {name: copy.deepcopy(getattr(self.session, name)) for name in SESSION_FIELDS},
+            'commands': list(self.session.commands),
+            'redo_commands': list(self.session.redo_commands),
+            'prior_count': sum(not is_verification_log_entry(entry, verification)
+                               for entry in self.prior_history_entries),
+            'history_sequence': self._history_sequence,
+            'manual_history_entries': copy.deepcopy(self.manual_history_entries),
+            'manual_state': (self.manual_state_snapshot(include_session_df=False)
+                             if self.manual_bundle is not None or self.manual_undo_stack or self.manual_redo_stack else None),
+            'camera_state': (self.camera_state_snapshot(include_session_df=False)
+                             if self.camera_undo_stack or self.camera_redo_stack else None),
+        }
+
+    def restore_saved_undo_state(self, state, path: Path) -> None:
+        from core.annotation_import import tag_loaded_sources
+
+        self.session.base_df = state['base_df']
+        self.session.working_df = state['working_df']
+        self.session.commands = state['commands']
+        self.session.redo_commands = state['redo_commands']
+        for name, value in state['session_fields'].items():
+            setattr(self.session, name, value)
+        tag_loaded_sources(self.session, path)
+        self.session.rebuild_indexes()
+        self.session._source_provenance_needs_upgrade = False
+        self.prior_history_entries = self.prior_history_entries[:state['prior_count']]
+        self.manual_history_entries = state['manual_history_entries']
+        self._history_sequence = state['history_sequence']
+        for name in STACKS:
+            setattr(self, name, state[name])
+        if (manual := state['manual_state']) is not None:
+            self.restore_manual_state(manual)
+            if self.manual_bundle is not None:
+                self.manual_track_path = self.manual_bundle.source_path
+                self._manual_bundle_metadata_key = self.manual_metadata_key(self.manual_metadata)
+        if (camera := state['camera_state']) is not None:
+            self.restore_camera_state(camera, from_file=True)
+        self.session._restored_undo_history = True
+        self.compact_save_check.setCheckState(Qt.CheckState.Unchecked)
+
+    def snapshot_history_steps(self, name):
+        stack = getattr(self, name)
+        if not stack:
+            return
+        kind, direction, _ = name.split('_')
+        entries = {entry['seq']: entry for entry in self.manual_history_entries
+                   if entry.get('kind', 'manual') == kind}
+        active = {seq for seq, entry in entries.items() if not entry.get('undone')}
+        for snapshot in reversed(stack):
+            restored = entries.keys() & snapshot.get('active_history_seqs', set())
+            changed = restored - active if direction == 'redo' else active - restored
+            if not changed:
+                break
+            # A single snapshot can represent several changes. Its last log row
+            # is the visible entry for the entire step.
+            yield snapshot, entries[max(changed)]
+            active = restored
 
     def update_history_table(self) -> None:
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
@@ -357,8 +448,10 @@ class DataHistoryMixin:
                     "undone": False,
                     "source": "command",
                     "seq": 0,
+                    "history_order": command.history_order,
                 }
             )
+        available = {entry['seq'] for name in STACKS for _snapshot, entry in self.snapshot_history_steps(name)}
         for entry in getattr(self, "manual_history_entries", []):
             rows.append(
                 {
@@ -368,8 +461,10 @@ class DataHistoryMixin:
                     "frames": str(entry.get("frames", "")),
                     "details": str(entry.get("details", "")),
                     "undone": bool(entry.get("undone", False)),
+                    "readonly": entry.get("seq", 0) not in available,
                     "source": "event",
                     "seq": safe_int(entry.get("seq"), 0) or 0,
+                    "history_order": entry.get("history_order", 0),
                 }
             )
         for command in reversed(self.session.redo_commands):
@@ -385,6 +480,7 @@ class DataHistoryMixin:
                     "undone": True,
                     "source": "command",
                     "seq": 0,
+                    "history_order": command.history_order,
                 }
             )
         consolidated: list[dict[str, Any]] = []
@@ -413,7 +509,8 @@ class DataHistoryMixin:
                 details = list(dict.fromkeys(entry.pop("_details")))
                 entry["details"] = " | ".join(details)
         rows = consolidated
-        rows.sort(key=lambda item: (str(item.get("time", "")), int(item.get("seq", 0))), reverse=True)
+        rows.sort(key=lambda item: (str(item.get("time", "")), int(item.get("history_order", 0)),
+                                    int(item.get("seq", 0))), reverse=True)
         for default_rank, entry in enumerate(rows):
             entry["_default_rank"] = int(default_rank)
         self._history_rows = [dict(entry) for entry in rows]
@@ -441,8 +538,7 @@ class DataHistoryMixin:
                     apply_table_item_alignment(item, self.history_table.horizontalHeaderItem(col).text() if self.history_table.horizontalHeaderItem(col) else "")
                     if readonly:
                         item.setForeground(QColor(145, 145, 145))
-                    elif undone:
-                        item.setForeground(QColor(130, 130, 130))
+                    if undone:
                         font = item.font()
                         font.setStrikeOut(True)
                         item.setFont(font)
@@ -463,8 +559,10 @@ class DataHistoryMixin:
         if callable(restore_callback):
             QTimer.singleShot(0, restore_callback)
         self._history_table_dirty = False
-        self.history_undo_btn.setEnabled(bool(self.session.commands) or bool(self.manual_undo_stack) or bool(self.camera_undo_stack))
-        self.history_redo_btn.setEnabled(bool(self.session.redo_commands) or bool(self.manual_redo_stack) or bool(self.camera_redo_stack))
+        self.history_undo_btn.setEnabled(bool(self.session.commands) or any(
+            entry['seq'] in available and not entry.get('undone') for entry in self.manual_history_entries))
+        self.history_redo_btn.setEnabled(bool(self.session.redo_commands) or any(
+            entry['seq'] in available and entry.get('undone') for entry in self.manual_history_entries))
 
     def history_cell_clicked(self, row: int, column: int) -> None:
         if column != 5:
@@ -482,6 +580,7 @@ class DataHistoryMixin:
         *,
         include_session_replay_state: bool = False,
         binding_only: bool = False,
+        include_session_df: bool = True,
     ) -> dict[str, Any]:
         snapshot = {
             "_snapshot_scope": "binding" if binding_only else "manual",
@@ -495,7 +594,6 @@ class DataHistoryMixin:
             "manual_match_enabled": bool(self.manual_match_enabled),
             "annotation_revision": int(self._annotation_revision),
             "manual_match_source_revision": int(self._manual_match_source_revision),
-            "session_working_df": self.session.working_df.copy(deep=True),
             "session_dirty": bool(self.session.dirty),
             "active_manual_track_name": self.active_manual_track_name,
             "active_manual_frame": self.active_manual_frame,
@@ -516,6 +614,8 @@ class DataHistoryMixin:
                 "bind_ids": self.match_bind_ids_edit.text() if hasattr(self, "match_bind_ids_edit") else "",
             },
         }
+        if include_session_df:
+            snapshot["session_working_df"] = self.session.working_df.copy(deep=True)
         if not binding_only:
             snapshot.update({
                 "manual_bundle": copy.deepcopy(self.manual_bundle),
@@ -530,9 +630,10 @@ class DataHistoryMixin:
                 "consumed_source_preview_rows_by_frame": copy.deepcopy(
                     self.consumed_source_preview_rows_by_frame
                 ),
-                "_manual_rows_cache_key": self._manual_rows_cache_key,
-                "_manual_rows_cache": self._manual_rows_cache.copy(deep=True),
             })
+            if include_session_df:
+                snapshot["_manual_rows_cache_key"] = self._manual_rows_cache_key
+                snapshot["_manual_rows_cache"] = self._manual_rows_cache.copy(deep=True)
         if include_session_replay_state:
             snapshot.update({
                 # base_df and EditCommand instances are immutable replay inputs.
@@ -616,7 +717,8 @@ class DataHistoryMixin:
         if "session_working_df" in snapshot:
             self.session.working_df = snapshot["session_working_df"].copy(deep=True)
             self.session.invalidate_incremental_save()
-            self.session.dirty = bool(snapshot.get("session_dirty", self.session.dirty))
+            self.session.dirty = (bool(snapshot.get("session_dirty", self.session.dirty))
+                                  or getattr(self.session, "_restored_undo_history", False))
             self.session.rebuild_indexes()
         self.manual_binding_model.reconcile_working_state(
             self.session.working_df
@@ -629,12 +731,8 @@ class DataHistoryMixin:
         self.selected_manual_keys = set(snapshot.get("selected_manual_keys", set()))
         self.selected_manual_whole_track_names = set(snapshot.get("selected_manual_whole_track_names", set()))
         self._selected_binding_segment_keys = set(snapshot.get("selected_binding_segment_keys", set()))
-        if "_manual_rows_cache_key" in snapshot:
-            self._manual_rows_cache_key = snapshot.get("_manual_rows_cache_key")
-        if "_manual_rows_cache" in snapshot:
-            self._manual_rows_cache = snapshot.get(
-                "_manual_rows_cache", pd.DataFrame()
-            ).copy(deep=True)
+        self._manual_rows_cache_key = snapshot.get("_manual_rows_cache_key")
+        self._manual_rows_cache = snapshot.get("_manual_rows_cache", pd.DataFrame()).copy(deep=True)
         controls = snapshot.get("match_controls", {})
         if controls and hasattr(self, "match_shift_spin"):
             for widget_name, key in [
@@ -722,12 +820,13 @@ class DataHistoryMixin:
             snapshot['_picture_session_commands'] = copy.deepcopy(self.session.commands)
         return snapshot
 
-    def restore_camera_state(self, snapshot: dict[str, Any]) -> None:
+    def restore_camera_state(self, snapshot: dict[str, Any], *, from_file: bool = False) -> None:
         active_history_seqs = {int(value) for value in snapshot.get("active_history_seqs", set())}
         for entry in self.manual_history_entries:
             if str(entry.get("kind", "")) == "camera":
                 entry["undone"] = int(entry.get("seq", 0)) not in active_history_seqs
-        self.session.invalidate_incremental_save()
+        if not from_file:
+            self.session.invalidate_incremental_save()
         self._camera_picture_refs = copy.deepcopy(snapshot.get('camera_picture_refs', {}))
         self._camera_timeline_base = copy.deepcopy(snapshot.get('camera_timeline_base', {}))
         self.camera_motion_keyframes = copy.deepcopy(snapshot.get("camera_motion_keyframes", {}))
@@ -741,7 +840,9 @@ class DataHistoryMixin:
             self.session.working_df = snapshot["session_working_df"].copy(deep=True)
             self.session.invalidate_incremental_save()
             self.session.rebuild_indexes()
-        self.session.dirty = bool(snapshot.get("session_dirty", self.session.dirty))
+        if not from_file:
+            self.session.dirty = (bool(snapshot.get("session_dirty", self.session.dirty))
+                                  or getattr(self.session, "_restored_undo_history", False))
         self._camera_canvas_cache = None
         if hasattr(self, "camera_anchor_count_combo"):
             self.camera_anchor_count_combo.blockSignals(True)
@@ -837,19 +938,16 @@ class DataHistoryMixin:
         )
 
     def _undo_once(self) -> bool:
-        candidates: list[tuple[str, int, str]] = []
+        candidates: list[tuple[str, int, int, str]] = []
         if self.session.commands:
-            candidates.append((str(self.session.commands[-1].created_at), 0, "session"))
-        active_manual = [
-            entry for entry in self.manual_history_entries
-            if str(entry.get("kind", "manual")) == "manual" and not bool(entry.get("undone", False))
-        ]
-        if self.manual_undo_stack and active_manual:
-            candidates.append((str(active_manual[-1].get("time", "")), safe_int(active_manual[-1].get("seq"), 0) or 0, "manual"))
-        active_camera = [entry for entry in self.manual_history_entries if str(entry.get("kind", "")) == "camera" and not bool(entry.get("undone", False))]
-        if self.camera_undo_stack and active_camera:
-            candidates.append((str(active_camera[-1].get("time", "")), safe_int(active_camera[-1].get("seq"), 0) or 0, "camera"))
-        latest_kind = max(candidates, default=("", 0, "session"), key=lambda item: (item[0], item[1]))[2]
+            command = self.session.commands[-1]
+            candidates.append((command.created_at, command.history_order, 0, "session"))
+        for kind in ('manual', 'camera'):
+            step = next(self.snapshot_history_steps(f'{kind}_undo_stack'), None)
+            if step is not None:
+                entry = step[1]
+                candidates.append((entry['time'], entry.get('history_order', 0), entry['seq'], kind))
+        latest_kind = max(candidates, default=("", 0, 0, "session"))[3]
         if latest_kind == "manual" and self.manual_undo_stack:
             snapshot = self.manual_undo_stack.pop()
             self.manual_redo_stack.append(
@@ -883,27 +981,16 @@ class DataHistoryMixin:
         return False
 
     def _redo_once(self) -> bool:
-        candidates: list[tuple[str, int, str]] = []
+        candidates: list[tuple[str, int, int, str]] = []
         if self.session.redo_commands:
             command = self.session.redo_commands[-1]
-            candidates.append((str(command.created_at), 0, "session"))
-        undone_manual = [
-            entry for entry in self.manual_history_entries
-            if str(entry.get("kind", "manual")) == "manual"
-            and bool(entry.get("undone", False))
-        ]
-        if self.manual_redo_stack and undone_manual:
-            entry = undone_manual[0]
-            candidates.append((str(entry.get("time", "")), safe_int(entry.get("seq"), 0) or 0, "manual"))
-        undone_camera = [
-            entry for entry in self.manual_history_entries
-            if str(entry.get("kind", "")) == "camera"
-            and bool(entry.get("undone", False))
-        ]
-        if self.camera_redo_stack and undone_camera:
-            entry = undone_camera[0]
-            candidates.append((str(entry.get("time", "")), safe_int(entry.get("seq"), 0) or 0, "camera"))
-        next_kind = min(candidates, default=("", 0, "session"), key=lambda item: (item[0], item[1]))[2]
+            candidates.append((command.created_at, command.history_order, 0, "session"))
+        for kind in ('manual', 'camera'):
+            step = next(self.snapshot_history_steps(f'{kind}_redo_stack'), None)
+            if step is not None:
+                entry = step[1]
+                candidates.append((entry['time'], entry.get('history_order', 0), entry['seq'], kind))
+        next_kind = min(candidates, default=("", 0, 0, "session"))[3]
         if next_kind == "manual" and self.manual_redo_stack:
             snapshot = self.manual_redo_stack.pop()
             self.manual_undo_stack.append(

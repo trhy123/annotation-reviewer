@@ -228,6 +228,8 @@ class Frame_PresenterMixin:
             )
             video_info = self.session.video_info()
             video_info['hud'] = self.hud_settings()
+            if self.video_pts_index is not None:
+                video_info['frame_pts'] = self.video_pts_index.pts
             video_info["active_events"] = self.active_info_event_labels(frame_id)
             video_info["info_events"] = self.compact_session_events()
             video_info["event_types"] = self.event_type_map()

@@ -811,6 +811,7 @@ class MainWindow(
             ("Save as", "Ctrl+Shift+S", self.save_edited_csv),
             ("Undo", "Ctrl+Z", self.undo),
             ("Redo", "Ctrl+Y", self.redo),
+            ("Switch language", "Alt+L", self.cycle_ui_language),
         ]:
             action = QAction(tr(text), self)
             action.setShortcut(QKeySequence(shortcut))

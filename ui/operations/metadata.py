@@ -49,7 +49,7 @@ class OperationsMetadataMixin:
         fields = self.current_point_boutlist_fields()
         self.prompt_update_boutlist_fields(
             fields,
-            reason="Sync Points and verification information from the Points panel.",
+            reason="Sync Points information from the Points panel.",
             notify_no_changes=True,
             include_empty=True,
         )
@@ -116,7 +116,6 @@ class OperationsMetadataMixin:
             ),
             "camera_motion": int(bool_field("camera_motion")),
         }
-        incoming.update({r['key']: review_value(row.get(r['key']),r.get('kind','checkbox')) for r in self.verification_types if r['enabled'] and r['sync'] and r['column']})
         current = self.current_point_boutlist_fields()
         incoming = {key: value for key, value in incoming.items() if key in row.index}
         scale_values = self.incoming_boutlist_scale(getattr(self.session, 'scale_calibration', None), incoming)
@@ -124,7 +123,7 @@ class OperationsMetadataMixin:
         incoming.pop('scale_px_per_cm', None)
         incoming.update(scale_values)
         changes = {key: value for key, value in incoming.items()
-                   if not boutlist_values_equal(key, current.get(key), value, boolean_fields={r['key'] for r in self.verification_types if r.get('kind','checkbox')=='checkbox'})}
+                   if not boutlist_values_equal(key, current.get(key), value)}
         lines = [
             f"{key}: {boutlist_text_value(current.get(key)) or '-'} -> {boutlist_text_value(value) or '-'}"
             for key, value in changes.items()
@@ -188,7 +187,7 @@ class OperationsMetadataMixin:
             info_values = {
                 key: value
                 for key, value in changes.items()
-                if key in ("victim_id_at_capture", "captor_id_at_capture", "review_notes", *self.verification_keys())
+                if key in ("victim_id_at_capture", "captor_id_at_capture", "review_notes")
             }
             if info_values:
                 self.session.add_command(
@@ -414,7 +413,7 @@ class OperationsMetadataMixin:
                     continue
                 if not isinstance(payload, dict):
                     continue
-                for key in (*REVIEWER_METADATA_KEYS,*self.verification_keys()):
+                for key in REVIEWER_METADATA_KEYS:
                     value = payload.get(key)
                     if value is None or str(value).strip() == "":
                         continue
@@ -424,8 +423,6 @@ class OperationsMetadataMixin:
                         "victim_id_at_capture", "captor_id_at_capture",
                     }:
                         parsed = safe_int(value, None)
-                    elif key in self.verification_keys():
-                        parsed = review_value(value,self.review_kind(key))
                     elif key == "review_notes":
                         parsed = str(value)
                     else:
@@ -502,9 +499,8 @@ class OperationsMetadataMixin:
         return {**stored, **out}
 
     @staticmethod
-    def essential_metadata_from_mapping(metadata: dict[str, Any] | None, *, verification_fields=None) -> dict[str, Any]:
+    def essential_metadata_from_mapping(metadata: dict[str, Any] | None) -> dict[str, Any]:
         from core.boutlist_fields import JSON_FIELDS
-        from core.type_catalog import review_bool
         source = dict(metadata or {})
         for key in JSON_FIELDS:
             if isinstance(source.get(key), str):
@@ -532,23 +528,13 @@ class OperationsMetadataMixin:
                 "victim_id_at_capture": source.get("victim_id_at_capture"),
                 "captor_id_at_capture": source.get("captor_id_at_capture"),
                 "review_notes": source.get("review_notes"),
-                **{key:value for key,value in source.items() if isinstance(value,bool) and (verification_fields is None or key in verification_fields)},
-                **{key:review_value(source[key],verification_fields.get(key,"checkbox") if isinstance(verification_fields,dict) else "checkbox") for key in (verification_fields or ()) if key in source},
             }.items()
             if value is not None and str(value).strip() != ""
         }
 
-    def review_kind(self,key):
-        for row in [*self.verification_types,*getattr(self.session,'annotation_metadata',{}).get('verify_types',[])]:
-            if row.get('key')==key:
-                return row.get('kind','checkbox')
-        return 'checkbox'
-
     def verification_keys(self):
-        keys={row['key'] for row in self.verification_types}
-        keys.update(row['key'] for row in getattr(self.session,'annotation_metadata',{}).get('verify_types',[]) if isinstance(row,dict) and 'key' in row)
-        keys.update(key for key,value in getattr(self.session,'working_info_points',{}).items() if isinstance(value,bool))
-        return keys
+        from core.boutlist_fields import verification_field_names
+        return verification_field_names(self.verification_types) | set(getattr(self.session, '_verification_fields', ()))
 
     def event_type_map(self):
         rows=getattr(self.session,'annotation_metadata',{}).get('event_types',[])
@@ -572,7 +558,7 @@ class OperationsMetadataMixin:
         values.update(dict(getattr(self.session, "working_info_points", {}) or {}))
         payload: dict[str, Any] = {}
         for key, value in values.items():
-            if value is None:
+            if value is None or key not in REVIEWER_METADATA_KEYS:
                 continue
             if key in {
                 "analysis_start_frame", "analysis_end_frame", "capture_frame",
@@ -580,8 +566,6 @@ class OperationsMetadataMixin:
                 "victim_id_at_capture", "captor_id_at_capture",
             }:
                 parsed = safe_int(value, None)
-            elif key in self.verification_keys():
-                parsed = review_value(value,self.review_kind(key))
             elif key == "review_notes":
                 parsed = str(value).strip() or None
             else:
@@ -848,8 +832,7 @@ class OperationsMetadataMixin:
         command = EditCommand("set_info_points", {"values": changed}, note=note)
         self.session.add_command(command)
         self.after_model_changed(note, command=command)
-        if note!="Verify review status":
-            self.prompt_update_boutlist_fields(self.boutlist_fields_for_command(command), reason=note, include_empty=True)
+        self.prompt_update_boutlist_fields(self.boutlist_fields_for_command(command), reason=note, include_empty=True)
         return True
 
     def commit_review_notes(self) -> None:
@@ -1153,16 +1136,49 @@ class OperationsMetadataMixin:
             events = [event for index, event in enumerate(self.normalized_info_events()) if index not in columns]
             self.commit_info_events(events, note="Delete information event")
 
-    def show_review_verification_dialog(self) -> bool:
+    def show_review_verification_dialog(self, *, after_save: bool = False) -> bool:
+        from datetime import date
         from html import escape
+
+        self._review_submission = None
+        if getattr(self, '_bout_is_open', True):
+            path = getattr(self, 'selected_boutlist_path', None) or self.configured_boutlist_path()
+        elif self.session.csv_path is not None or self.session.video_path is not None:
+            # Close retains the previous row for the next Select bout session.
+            self.selected_boutlist_path = None
+            self.selected_boutlist_row_index = None
+            self.selected_boutlist_row_snapshot = None
+            path = self.configured_boutlist_path()
+        else:
+            path = None
+        row_idx, snapshot = None, {}
+        if path is not None and Path(path).is_file():
+            path = Path(path).resolve()
+            try:
+                table = self.read_mapped_boutlist(path)
+                row_idx = self.locate_or_choose_current_boutlist_row(table, allow_changed=True)
+            except (OSError, ValueError) as exc:
+                self.statusBar().showMessage(tr(str(exc)), 6000)
+            if row_idx is not None:
+                snapshot = table.loc[row_idx].to_dict()
+                self.selected_boutlist_path = path
+                self.selected_boutlist_row_index = row_idx
+                self.selected_boutlist_row_snapshot = snapshot
+                self._bout_is_open = True
+
+        definitions = [row for row in self.verification_types if row['enabled']]
+        writable = {
+            row['key'] for row in definitions
+            if row['sync'] and self._boutlist_field_mapping.get(row['key']) and row['key'] in snapshot
+        }
         dialog = QDialog(self)
         dialog.setWindowTitle(tr("Verify review status"))
         layout = QVBoxLayout(dialog)
         layout.setSpacing(4)
-        from datetime import date
-        snapshot=getattr(self,'selected_boutlist_row_snapshot',None) or {}
-        if getattr(self,'selected_boutlist_row_index',None) is None:
-            note=QLabel(tr("No boutlist row selected. Verification will be saved in the annotation file only."))
+        if definitions and not writable:
+            message = (tr("Open or select a Boutlist row to save verification.") if row_idx is None else
+                       tr("Verification needs Sync and an existing Boutlist column."))
+            note=QLabel(message)
             note.setWordWrap(True)
             layout.addWidget(note)
         phase=str(snapshot.get('phase',''))
@@ -1177,15 +1193,11 @@ class OperationsMetadataMixin:
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft|Qt.AlignmentFlag.AlignTop)
         layout.addLayout(form)
-        current=self.session.working_info_points or {}
         readers={}
-        for row in self.verification_types:
-            if not row['enabled']:
-                continue
+        for row in definitions:
             key=row['key']
             kind=row.get('kind','checkbox')
-            raw=snapshot.get(key,snapshot.get(row['column'],'')) if row['sync'] and snapshot else current.get(key,'')
-            value=review_value(raw,kind)
+            value=review_value(snapshot.get(key, ''),kind)
             if kind=='checkbox':
                 widget=QCheckBox()
                 widget.setChecked(value)
@@ -1206,13 +1218,14 @@ class OperationsMetadataMixin:
                 readers[key]=widget.currentData
             else:
                 widget=QLineEdit()
-                if key=='review_date':
+                if key=='review_date' and not value:
                     value=date.today().isoformat()
                 if key=='reviewer' and not value:
                     value=str(self.settings.value('review/last_reviewer',''))
                 widget.setText(value)
                 readers[key]=widget.text
             widget.setObjectName('review_field_'+key)
+            widget.setEnabled(key in writable)
             widget.setFixedWidth(160)
             widget.setToolTip(row.get('tip') or row['question'])
             label=QLabel('<p style="margin:0;line-height:100%">'+escape(row['question']).replace('\n','<br>')+'</p>')
@@ -1232,20 +1245,20 @@ class OperationsMetadataMixin:
         buttons.addButton(tr('Back'),QDialogButtonBox.ButtonRole.RejectRole).clicked.connect(dialog.reject)
         layout.addWidget(buttons)
         def validate_form():
-            for row in self.verification_types:
-                if row['enabled'] and row.get('kind')=='dropdown':
+            for row in definitions:
+                if row['key'] in writable and row.get('kind')=='dropdown':
                     value=readers[row['key']]()
                     if value and value not in row['options'].split('|'):
                         QMessageBox.warning(dialog,tr('Review details'),tr('Choose a configured value or Not reviewed.'))
                         return
-            if any(readers[k]() not in ('',None) for k in ('response_qc_pass','spatial_qc_pass') if k in readers):
+            if any(readers[k]() not in ('',None) for k in ('response_qc_pass','spatial_qc_pass') if k in writable):
                 try:
-                    if 'review_date' in readers:
+                    if 'review_date' in writable:
                         value=str(readers['review_date']()).strip()
                         parsed=date.fromisoformat(value)
                         if parsed.isoformat()!=value:
                             raise ValueError()
-                    if 'reviewer' in readers and not str(readers['reviewer']()).strip():
+                    if 'reviewer' in writable and not str(readers['reviewer']()).strip():
                         raise ValueError()
                 except ValueError:
                     QMessageBox.warning(dialog,tr('Review details'),tr('Enter reviewer initials and a date in YYYY-MM-DD format.'))
@@ -1253,21 +1266,25 @@ class OperationsMetadataMixin:
             dialog.accept()
         confirm.clicked.disconnect(dialog.accept)
         confirm.clicked.connect(validate_form)
-        confirm.setDefault(True)
-        confirm.setFocus(Qt.FocusReason.OtherFocusReason)
+        confirm.setEnabled(bool(writable))
+        default_button = confirm if writable else skip
+        default_button.setDefault(True)
+        default_button.setFocus(Qt.FocusReason.OtherFocusReason)
         dialog.resize(540,dialog.sizeHint().height())
         result=dialog.exec()
-        self._review_submission=None
         if result==2:
             return True
         if result!=QDialog.DialogCode.Accepted:
             return False
-        values={key:read() for key,read in readers.items()}
+        values = {key: read() for key, read in readers.items() if key in writable}
+        if not values:
+            return True
         if values.get('reviewer'):
-            self.settings.setValue('review/last_reviewer',values['reviewer'])
-        if any(current.get(k)!=v for k,v in values.items()):
-            if not self.commit_info_points(values,note="Verify review status"):
-                return False
-        self._review_submission=(self.session,getattr(self.session,'_document_generation',0),
-            getattr(self,'selected_boutlist_path',None),getattr(self,'selected_boutlist_row_index',None),values,self._annotation_revision)
-        return True
+            self.settings.setValue('review/last_reviewer', values['reviewer'])
+        submission = (self.session, getattr(self.session, '_document_generation', 0), path, row_idx,
+                      values, self._annotation_revision, {key: snapshot[key] for key in values})
+        if after_save:
+            self._review_submission = submission
+            return True
+        return self.prompt_update_boutlist_fields(values, reason="Confirmed verification",
+                                                  include_empty=True, saved_review=submission)

@@ -99,6 +99,8 @@ def main() -> int:
         window.show()
         from app.review_launch import install
         install(window, app.arguments()[1:])
+        if app._reviewer_language_error:
+            window.statusBar().showMessage(app._reviewer_language_error, 12000)
         return app.exec()
     except BaseException as exc:
         log_path = write_startup_error_log(exc)

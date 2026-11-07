@@ -274,6 +274,9 @@ def reconcile_session(session, timeline, index):
             if command.op == 'tracking_session':
                 params['_picture_rebase'] = True
             replacements.append((command, command.params, params))
+    if not replacements and getattr(session, '_restored_undo_history', False):
+        # The archive already contains the committed rows in decoded order.
+        return mapper
     was_dirty = session.dirty
     try:
         for command, _, params in replacements:

@@ -347,6 +347,7 @@ class ClassSelectionReviewTests(unittest.TestCase):
 
     def test_review_dialog_has_only_review_items_and_space_confirms(self):
         w = self.w
+        path = self.review_boutlist({row['key']: '' for row in w.verification_types})
         w.show()
         self.app.processEvents()
         w.command_mode_tabs.setCurrentWidget(w.tracking_controller.panel)
@@ -362,6 +363,7 @@ class ClassSelectionReviewTests(unittest.TestCase):
                         # The offscreen platform does not activate native modal windows.
                         self.app.setActiveWindow(dialog)
                         self.assertTrue(button.hasFocus())
+                        dialog.findChild(QWidget, 'review_field_reviewer').setText('WTY')
                         QTest.keyClick(button,Qt.Key_Space)
                     except BaseException as exc:
                         errors.append(exc)
@@ -369,14 +371,28 @@ class ClassSelectionReviewTests(unittest.TestCase):
                 QTimer.singleShot(5,dialog,inspect)
                 QTimer.singleShot(200,dialog,dialog.reject)
                 return super().exec()
-        with patch('ui.operations.metadata.QDialog',Inspect),patch.object(w,'commit_info_points'), \
-             patch.object(w.tracking_controller,'start_auto') as auto:
-            accepted = w.show_review_verification_dialog()
+        commands = list(w.session.commands)
+        dirty = w.session.dirty
+        with patch('ui.operations.metadata.QDialog',Inspect), patch.object(w.tracking_controller,'start_auto') as auto:
+            w.info_event_verify_btn.click()
         if errors:
             raise errors[0]
-        self.assertTrue(accepted)
+        self.assertEqual(w.read_mapped_boutlist(path).at[0,'reviewer'], 'WTY')
+        self.assertEqual(w.session.commands, commands)
+        self.assertEqual(w.session.dirty, dirty)
         auto.assert_not_called()
         self.assertEqual(errors,[])
+
+    def review_boutlist(self, values):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / 'bouts.csv'
+        pd.DataFrame([{'trial_id': '001', **values}]).to_csv(path, index=False)
+        w = self.w
+        w.selected_boutlist_path = path.resolve()
+        w.selected_boutlist_row_index = 0
+        w.selected_boutlist_row_snapshot = w.read_mapped_boutlist(path).iloc[0].to_dict()
+        return path
 
     def test_review_question_switches_are_preferences_not_project_history(self):
         w = self.w
@@ -395,7 +411,7 @@ class ClassSelectionReviewTests(unittest.TestCase):
         values={row['key']:'1' if row.get('kind')=='dropdown' else 'preserved' for row in w.verification_types}
         for enabled in (set(),{key for key,_ in REVIEW_VERIFICATION_ITEMS[:2]}):
             with self.subTest(enabled=enabled):
-                w.session.add_command(EditCommand('set_info_points', {'values': values}))
+                path = self.review_boutlist(values)
                 for row in w.verification_types:
                     row['enabled']=row['key'] in enabled
                 count = len(w.session.commands)
@@ -411,13 +427,11 @@ class ClassSelectionReviewTests(unittest.TestCase):
                             combo.setCurrentIndex(combo.findData('0'))
                         return QDialog.DialogCode.Accepted
 
-                with patch('ui.operations.metadata.QDialog', Inspect), \
-                     patch.object(w, 'prepare_for_annotation_edit', return_value=True), \
-                     patch.object(w, 'prompt_update_boutlist_fields'):
+                with patch('ui.operations.metadata.QDialog', Inspect):
                     self.assertTrue(w.show_review_verification_dialog())
                 for key, _ in REVIEW_VERIFICATION_ITEMS:
-                    self.assertEqual(w.session.working_info_points[key],'0' if key in enabled else values[key])
-                self.assertEqual(len(w.session.commands), count + bool(enabled))
+                    self.assertEqual(w.read_mapped_boutlist(path).at[0,key], '0' if key in enabled else values[key])
+                self.assertEqual(len(w.session.commands), count)
 
     def test_verify_preference_is_scoped_and_persisted(self):
         with tempfile.TemporaryDirectory() as folder:
