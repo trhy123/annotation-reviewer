@@ -252,10 +252,11 @@ class OperationsTrajectoryMixin:
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(2)
-        for button, english in ((panel.pick_segment, 'Set'), (panel.curve_from_current, 'A:'),
-                                (panel.curve_to_current, 'B:')):
+        for button, letters in ((panel.pick_segment, 4), (panel.curve_from_current, 2),
+                                (panel.curve_to_current, 2)):
             metrics = button.fontMetrics()
-            button.setFixedWidth(max(metrics.horizontalAdvance(button.text()), metrics.horizontalAdvance(english)) + 8)
+            text_width = max(metrics.horizontalAdvance(button.text()), letters * metrics.averageCharWidth())
+            button.setFixedWidth(text_width + 16)
         for button in (panel.whole_curve, panel.apply_curve, panel.edit_curve):
             button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         _size_action_button(panel.whole_curve)
