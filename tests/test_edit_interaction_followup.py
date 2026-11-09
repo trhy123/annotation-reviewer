@@ -199,6 +199,10 @@ class EditInteractionFollowupTests(unittest.TestCase):
         w = self.w
         class ConfirmDialog(QDialog):
             def exec(dialog):
+                from PySide6.QtWidgets import QDialogButtonBox
+                delete = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+                self.assertTrue(delete.isDefault())
+                self.assertIs(dialog.focusWidget(), delete)
                 dialog.findChild(QCheckBox).setChecked(include)
                 if target is not None:
                     dialog.findChild(QComboBox).setEditText(target)
@@ -216,6 +220,55 @@ class EditInteractionFollowupTests(unittest.TestCase):
             fields = self.w.anchor_field_edits[which]
             fields['frame'].setText(str(frame))
             fields['id'].setText(tid)
+
+    def test_interpolation_range_capture_keeps_disjoint_delete_scope(self):
+        w = self.w
+        w.id_edit.setText('1')
+        w.range_edit.setText('2, 9')
+        w.use_a_btn.click()
+        self.delete_interval(include=False).assert_not_called()
+        w.range_edit.setText('7-9, 2, 4-5')
+        w.use_b_btn.click()
+        self.assertEqual(w.anchor_field_edits['a']['frame'].text(), '2')
+        self.assertEqual(w.anchor_field_edits['b']['frame'].text(), '9')
+        self.assertEqual(w.interpolation_range_draft(), (1, [(2,2), (4,5), (7,9)]))
+        w.range_edit.setText('1-10')
+        history = w.operation_input_history
+        draft = history.draft('interpolate', history.values('interpolate'), w.current_frame)
+        w.clear_interpolation_fields()
+        self.assertTrue(history.restore(draft))
+        applied = self.delete_interval(include=True)
+        self.assertEqual(applied.call_args.args[0].params['ranges'], [(2,2), (4,5), (7,9)])
+        self.assertEqual(w.session.track_frames(1), [1,3,6,10])
+        self.assertEqual(w.session.track_frames(2), list(range(1,11)))
+
+    def test_selected_interpolation_replaces_each_run_and_singleton(self):
+        w = self.w
+        source = w.session.base_df
+        for frame, x in ((4,140), (6,160), (8,180)):
+            source.loc[source.track_id.eq(1) & source.frame.eq(frame),'x'] = x
+        w.session.rebuild()
+        w.id_edit.setText('1')
+        w.range_edit.setText('3-5, 8')
+        w.use_a_btn.click()
+        with patch.object(w, 'ask_confirm_edit', return_value='apply'):
+            w.interpolate_btn.click()
+        values = w.session.track_rows(1).set_index('frame')['x']
+        self.assertEqual(values.loc[[4,6,8]].tolist(), [40,160,80])
+        self.assertEqual(w.session.commands[-1].params['gap_ranges'], [(3,5), (8,8)])
+
+    def test_selected_interpolation_fills_only_selected_part_of_gap(self):
+        w = self.w
+        source = w.session.base_df
+        w.session.base_df = source.loc[~(source.track_id.eq(1) & source.frame.between(3,5))]
+        w.session.rebuild()
+        w.id_edit.setText('1')
+        w.range_edit.setText('3, 8')
+        w.use_a_btn.click()
+        with patch.object(w, 'ask_confirm_edit', return_value='apply'):
+            w.interpolate_btn.click()
+        self.assertEqual(w.session.track_frames(1), [1,2,3,6,7,8,9,10])
+        self.assertEqual(w.session.commands[-1].params['gap_ranges'], [(3,3)])
 
     def test_endpoint_delete_preserves_common_scope_and_other_id(self):
         w = self.w
@@ -487,6 +540,51 @@ class EditInteractionFollowupTests(unittest.TestCase):
         with patch.object(w,'show_frame'):w.select_boxes_in_video_rect(dict(x=50,y=20,w=40,h=10))
         self.assertEqual(w.current_selected_ranges(),[(3,4),(6,7)])
         self.assertEqual(len(w.selected_uids),4)
+
+    def test_shift_accumulation_subtracts_matched_rows_without_dropping_the_id(self):
+        w = self.w
+        w.all_frames_check.setChecked(False)
+        w.id_edit.setText('1')
+        w.range_edit.setText('1-10')
+        w.choose_range_over_time_check.setChecked(True)
+        w.choose_range_add_check.setChecked(True)
+        w.choose_range_mode_combo.setCurrentIndex(w.choose_range_mode_combo.findData('center'))
+        w.start_box_range_select()
+        with patch.object(w, 'show_frame'):
+            w.handle_drawn_box(dict(x=50, y=20, w=60, h=10))
+            self.assertEqual(w.current_selected_ranges(), [(2,8)])
+            w.handle_drawn_box(dict(x=55, y=20, w=12, h=10, shift=True))
+            self.assertEqual(w.current_selected_ranges(), [(2,4), (7,8)])
+            self.assertEqual(w.selected_track_ids, {1})
+            w.handle_drawn_box(dict(x=50, y=20, w=60, h=10, shift=True))
+        self.assertEqual(w.selected_track_ids, set())
+        self.assertEqual(w.range_edit.text(), '')
+        self.assertTrue(w.choose_range_btn.isChecked())
+
+    def test_over_time_highlight_uses_only_selected_points_and_id_colors(self):
+        from unittest.mock import Mock
+        w = self.w
+        w.choose_range_over_time_check.setChecked(True)
+        w.choose_range_mode_combo.setCurrentIndex(w.choose_range_mode_combo.findData('center'))
+        w.id_edit.setText('1')
+        w.start_box_range_select()
+        with patch.object(w, 'show_frame'):
+            w.select_boxes_in_video_rect(dict(x=50,y=20,w=40,h=10))
+        painter = Mock()
+        w.tracking_input.paint_range_selection(painter)
+        self.assertEqual(painter.setPen.call_args_list[0].args[0].color().getRgb()[:3], (255,230,0))
+        self.assertEqual(w.tracking_input.range_selection_points[1][:,0].tolist(), [3,4,5,6,7])
+        w.exit_box_range_select()
+        w.all_ids_check.setChecked(True)
+        w.all_frames_check.setChecked(False)
+        w.range_edit.setText('1-10')
+        w.start_box_range_select()
+        with patch.object(w, 'show_frame'):
+            w.select_boxes_in_video_rect(dict(x=50,y=30,w=40,h=30))
+        painter.reset_mock()
+        w.tracking_input.paint_range_selection(painter)
+        colors = {args[0].color().getRgb()[:3] for args, _ in painter.setPen.call_args_list if hasattr(args[0], 'color')}
+        self.assertEqual(colors, {w.id_rgb(1), w.id_rgb(2)})
 
     def test_resolved_auto_popup_expands_to_full_labels(self):
         from ui.widgets import ResolvedComboBox

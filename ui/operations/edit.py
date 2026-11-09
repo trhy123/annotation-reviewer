@@ -29,6 +29,7 @@ from core.reviewer_core import EditCommand
 from core.reviewer_core import bool_keep_mask
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import display_track_id
+from core.reviewer_core import normalize_frame_ranges
 from core.reviewer_core import ranges_to_text
 from core.reviewer_core import parse_frame_ranges
 from core.reviewer_core import safe_float
@@ -93,8 +94,9 @@ class OperationsEditMixin:
         self.left_btn = QPushButton(tr("←"))
         self.right_btn = QPushButton(tr("→"))
         self.down_btn = QPushButton(tr("↓"))
+        quick_button_size = (26, 24)
         for btn in [self.clear_id_btn, self.up_btn, self.left_btn, self.id_jump_btn, self.right_btn, self.down_btn]:
-            btn.setFixedSize(24, 24)
+            btn.setFixedSize(*quick_button_size)
         self.up_btn.clicked.connect(lambda: self.move_selection("up"))
         self.left_btn.clicked.connect(lambda: self.move_selection("left"))
         self.right_btn.clicked.connect(lambda: self.move_selection("right"))
@@ -102,7 +104,7 @@ class OperationsEditMixin:
         grid.addWidget(self.clear_id_btn, 0, 4)
         grid.addWidget(self.up_btn, 0, 5)
         self.edit_delete_btn = QPushButton(tr("D"))
-        self.edit_delete_btn.setFixedSize(24, 24)
+        self.edit_delete_btn.setFixedSize(*quick_button_size)
         self.edit_delete_btn.clicked.connect(self.command_delete)
         set_help(self.edit_delete_btn, help_message('operations.edit.quick_delete'))
         grid.addWidget(self.edit_delete_btn, 0, 6)
@@ -111,7 +113,7 @@ class OperationsEditMixin:
         grid.addWidget(self.right_btn, 1, 6)
         grid.addWidget(self.down_btn, 2, 5)
         self.operation_stash_btn = QPushButton(tr('R'))
-        self.operation_stash_btn.setFixedSize(24,24)
+        self.operation_stash_btn.setFixedSize(*quick_button_size)
         self.operation_stash_btn.clicked.connect(self.open_operation_stash)
         set_help(self.operation_stash_btn,help_message('stash.open'))
         grid.addWidget(self.operation_stash_btn,2,6)
@@ -777,6 +779,16 @@ class OperationsEditMixin:
             return self.session.make_ranges(self.range_edit.text(), current_frame=self.current_frame, default_all=default_all)
         except Exception:
             return [(self.current_frame, self.current_frame)]
+
+    def explicit_multi_frame_ranges(self) -> list[tuple[int, int]]:
+        text = self.range_edit.text().strip()
+        if self.all_frames_check.isChecked() or not text:
+            return []
+        try:
+            ranges = normalize_frame_ranges(parse_frame_ranges(text, min_frame=1, max_frame=self.session.max_frame))
+        except ValueError:
+            return []
+        return ranges if ranges[0][0] < ranges[-1][1] else []
 
     def current_ranges(self, *, default_all: bool = False) -> list[tuple[int, int]]:
         if self.all_frames_check.isChecked():
@@ -2516,8 +2528,10 @@ class OperationsEditMixin:
 
     def select_boxes_in_video_rect(self, box: dict[str, Any]) -> None:
         from ui.preview_editing import editor
+        accumulate = self.choose_range_add_check.isChecked()
+        subtract = accumulate and bool(box.get('shift'))
         if (preview := editor(self)) is not None:
-            preview.select_rectangle(box)
+            preview.select_rectangle(box, subtract=subtract)
             return
         self.release_binding_table_field_source()
         self.release_id_input_user_ownership()
@@ -2599,10 +2613,14 @@ class OperationsEditMixin:
                 name = str(point.get("name", point.get("manual_track_name", ""))).strip()
                 if name:
                     new_manual_names.add(name)
+        local_range = over_time and not self.all_frames_check.isChecked()
+        if subtract:
+            self.subtract_box_selection(new_tids, new_uids, new_manual_keys, local_range, previous_scope)
+            return
         if not new_tids and not new_manual_keys:
             self.statusBar().showMessage(tr('No matching boxes or points in this region. Selection unchanged.'), 5000)
             return
-        if not self.choose_range_add_check.isChecked():
+        if not accumulate:
             self.selected_track_ids = set()
             self.selected_uids = set()
             self.selected_manual_keys = set()
@@ -2622,21 +2640,11 @@ class OperationsEditMixin:
         elif not self.selected_track_ids:
             self.active_track_id = None
             self.active_uid = None
-        local_range = over_time and not self.all_frames_check.isChecked()
         if local_range:
             frames = set(pd.to_numeric(rows.get('frame',pd.Series(dtype=float)),errors='coerce').dropna().astype(int))
             frames.update(int(key[1]) for key in new_manual_keys if key[1] is not None)
-            if self.choose_range_add_check.isChecked():
-                for a,b in previous_ranges:
-                    frames.update(range(a,b+1))
-            self._box_selected_ranges = contiguous_ranges(frames)
-            self.sync_tracking_selection()
-            self.set_selection_id_edit_text()
-            self._range_guard=True
-            self.range_edit.setText(ranges_to_text(self._box_selected_ranges))
-            self._range_guard=False
-            self._local_box_selection = dict(revision=self.session.navigation_revision,ids=set(self.selected_track_ids),
-                text=self.range_edit.text(),ranges=list(self._box_selected_ranges),uids=set(self.selected_uids))
+            ranges = contiguous_ranges(frames)
+            self.set_local_box_selection(normalize_frame_ranges(ranges + previous_ranges) if accumulate else ranges)
         elif self.selected_track_ids:
             self.selection_indicator_prefer_manual = False
             self.sync_range_after_id_selection(preserve_all_frames=True)
@@ -2656,6 +2664,78 @@ class OperationsEditMixin:
         self.show_frame(self.current_frame, update_panels=True)
         manual_count_text = f"{len(new_manual_names)} manual ID(s)" if over_time else f"{len(new_manual_keys)} manual point(s)"
         self.statusBar().showMessage(tr('Range selected {v0} auto ID(s), {v1}.', v0=(len(new_tids)), v1=(manual_count_text)))
+
+    def set_local_box_selection(self, ranges):
+        self._box_selected_ranges = ranges
+        self.sync_tracking_selection()
+        self.set_selection_id_edit_text()
+        self._range_guard = True
+        self.range_edit.setText(ranges_to_text(ranges))
+        self.range_edit.setModified(False)
+        self._range_guard = False
+        self._local_box_selection = dict(revision=self.session.navigation_revision, ids=set(self.selected_track_ids),
+            text=self.range_edit.text(), ranges=list(ranges), uids=set(self.selected_uids),
+            over_time=True, manual_keys=frozenset(self.selected_manual_keys))
+
+    def subtract_box_selection(self, ids, uids, manual_keys, local_range, previous_scope):
+        frames = set()
+        if local_range:
+            index_by_uid = self.session.uid_index
+            if previous_scope:
+                selected_uids = previous_scope['uids']
+            elif self.selected_track_ids and (ranges := self.explicit_multi_frame_ranges()):
+                index = self.session.affected_index(EditCommand('delete', dict(
+                    track_ids=self.selected_track_ids, ranges=ranges)))
+                selected_uids = self.session._uids_at(index)
+            else:
+                selected_uids = self.selected_uids
+            removed = bool(selected_uids & uids)
+            remaining_uids = {uid for uid in selected_uids - uids if uid in index_by_uid}
+            indexes = [index_by_uid[uid] for uid in remaining_uids]
+            remaining_ids = set()
+            if indexes:
+                rows = self.session.working_df.loc[indexes, ['frame', 'track_id']]
+                remaining_ids = set(rows['track_id'].astype(int))
+                frames = set(rows['frame'].astype(int))
+        else:
+            removed = bool(self.selected_track_ids & ids)
+            remaining_ids = self.selected_track_ids - ids
+        removed_names = {key[0] for key in manual_keys}
+        if self.all_frames_check.isChecked():
+            manual_keys = {key for key in self.selected_manual_keys if key[0] in removed_names}
+        removed_manual = self.selected_manual_keys & manual_keys
+        if not (removed or removed_manual):
+            self.statusBar().showMessage(tr('No selected boxes or points in this region. Selection unchanged.'), 5000)
+            return
+        self.selected_track_ids = remaining_ids
+        self.selected_uids = remaining_uids if local_range else self.selected_uids_for_frame(self.current_frame)
+        self.selected_manual_keys.difference_update(removed_manual)
+        self.selected_manual_whole_track_names.difference_update(key[0] for key in removed_manual)
+        if self.active_track_id not in remaining_ids:
+            self.active_track_id = min(remaining_ids, default=None)
+        if self.active_uid not in self.selected_uids:
+            self.active_uid = None
+        if not any(key[0] == self.active_manual_track_name and key[1] == self.active_manual_frame
+                   for key in self.selected_manual_keys):
+            active = min(self.selected_manual_keys, key=lambda key: (key[0], abs((key[1] or 0)-self.current_frame)),
+                         default=(None, None, None))
+            self.active_manual_track_name, self.active_manual_frame = active[:2]
+        self.selection_indicator_prefer_manual = bool(self.selected_manual_keys and not remaining_ids)
+        if local_range:
+            frames.update(self.selected_manual_frames())
+            self.set_local_box_selection(contiguous_ranges(frames))
+        else:
+            self._local_box_selection = None
+            self.sync_range_after_id_selection(preserve_all_frames=True)
+            if self.selection_indicator_prefer_manual:
+                self.set_range_to_selected_manual(preserve_all_frames=True)
+            elif not remaining_ids:
+                self.range_edit.clear()
+        self.clear_selection_indicator()
+        self.update_id_color_button()
+        self.update_slider_marks()
+        self.show_frame(self.current_frame, update_panels=True)
+        self.statusBar().showMessage(tr('Selection reduced.'), 5000)
 
     def command_apply_change(self) -> bool:
         keys = ["x", "y", "w", "h"] if self.change_draw_check.isChecked() else self.active_change_keys()

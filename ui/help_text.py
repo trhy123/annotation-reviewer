@@ -242,7 +242,7 @@ WINDOW_HELP = {
     'delete_btn': 'Delete annotations in the requested ID and inclusive frame scope, subject to the confirmation policy.',
     'class_btn': 'Apply the selected class to annotations in the current Edit scope.',
     'choose_range_mode_combo': 'Choose how the selection rectangle tests annotation boxes, such as center inclusion.',
-    'choose_range_add_check': 'Add newly selected IDs to the existing selection instead of replacing it.',
+    'choose_range_add_check': 'Add matches to the current selection. Hold Shift while drawing a rectangle to subtract matches.',
     'choose_range_over_time_check': 'Search the frozen ID and frame scope captured when Select is pressed. With All IDs off, specified identities restrict the search. A true Range interval restricts frames unless All frames is on; a single-frame Range leaves time unrestricted. Accumulate retains this initial scope. Enable All IDs to find replacement identities at the same position.',
     'id_interpolate_between_check': 'Fill eligible missing frames between merged ID segments by interpolation. Inspect endpoints for identity and position continuity.',
     'id_source_clear_btn': 'Clear the source ID field while retaining the target ID.',
@@ -253,8 +253,8 @@ WINDOW_HELP = {
     'merge_btn': 'Merge source IDs into the target ID in the requested scope. This is an identity edit, not Match trajectory fusion.',
     'split_new_id_edit': 'Destination ID for changing identity. An empty field lets the operation allocate an available ID.',
     'change_id_btn': 'Change identity over the entire source trajectory rather than only the current interval.',
-    'use_a_btn': 'Store the current frame and any available identity/geometry as interpolation endpoint A. Missing information may be entered later. A is marked below the timeline.',
-    'use_b_btn': 'Store the current frame and any available identity/geometry as interpolation endpoint B. Missing information may be entered later. B is marked below the timeline.',
+    'use_a_btn': 'Capture the shared multi-frame Range with one ID and All frames off. Otherwise set A from the current frame or selected box.',
+    'use_b_btn': 'Capture the shared multi-frame Range with one ID and All frames off. Otherwise set B from the current frame or selected box.',
     'interpolate_btn': 'With incomplete frame endpoints and one shared automatic ID, fill all bounded gaps of that ID, independently of Range. With both frames supplied, interpolate the specified interval. Existing observations remain unchanged when filling gaps; synthesized positions are estimates.',
     'use_swap_a_btn': 'Store the current frame and any available IDs as the beginning boundary. Missing fields may be completed later; Swap validates the completed interval.',
     'use_swap_b_btn': 'Store the current frame and any available IDs as the ending boundary. Missing fields may be completed later; Swap validates the completed interval.',
@@ -902,7 +902,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
  'operations.trajectory.endpoints': 'Keep retains estimated endpoint speed for Ease. Stop requests zero '
                                     'speed at both ends for Ease or Curvature-aware. Endpoint positions are '
                                     'always retained.',
- 'operations.trajectory.whole_curve': 'Toggle a window extending the displayed frame count before and after the current frame, independently of ID or A/B inputs. Double-click to edit a positive radius. Navigation and radius changes immediately update its timeline band. Preview still requires an ID; pending edits and undo history are retained across windows. Toggle off to return to A/B or All frames.',
+ 'operations.trajectory.whole_curve': 'Toggle a window extending the displayed frame count before and after the current frame, independently of ID or A/B inputs. Double-click to edit a positive radius. Navigation and radius changes immediately update its timeline band. Preview still requires an ID; pending edits and undo history are retained across windows.',
  'operations.trajectory.button': 'Set mode: store the current frame. Go mode: seek to this endpoint. Either '
                                  'endpoint can be earlier. All frames overrides the interval.'}
 

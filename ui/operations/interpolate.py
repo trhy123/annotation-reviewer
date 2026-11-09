@@ -1,11 +1,13 @@
 from __future__ import annotations
+from bisect import bisect_left, bisect_right
 from app.i18n import tr
 from PySide6.QtWidgets import QFormLayout, QMessageBox
-from ui.widgets import QCheckBox, QDialog, QDialogButtonBox, QLabel
+from ui.widgets import QCheckBox, QDialog, QDialogButtonBox, QLabel, QLineEdit
 from ui.widgets import QComboBox
 from ui.help_text import help_message, set_help
 from core.reviewer_core import EditCommand
 from core.reviewer_core import display_track_id
+from core.reviewer_core import normalize_frame_ranges
 from core.reviewer_core import ranges_to_text
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
@@ -88,6 +90,21 @@ class OperationsInterpolateMixin:
             self.refresh_display()
 
     def set_anchor(self, which: str) -> None:
+        track_id = safe_int(self.id_edit.text(), None)
+        ranges = self.explicit_multi_frame_ranges() if track_id is not None else []
+        if ranges and track_id in self.all_track_ids():
+            self.anchor_a = dict(track_id=track_id, frame=ranges[0][0], selection_ranges=ranges)
+            self.anchor_b = dict(track_id=track_id, frame=ranges[-1][1])
+            row = self.current_active_row()
+            if row is not None and row.get('_preview_key'):
+                self.anchor_a['_preview_key'] = self.anchor_b['_preview_key'] = row['_preview_key']
+            for key, anchor in (('a', self.anchor_a), ('b', self.anchor_b)):
+                with QSignalBlocker(self.anchor_field_edits[key]['frame']):
+                    self.write_interpolation_anchor_fields(key, anchor)
+            self.update_slider_marks()
+            return
+        if self.anchor_a:
+            self.anchor_a.pop('selection_ranges', None)
         row = self.current_active_row()
         if row is None:
             from ui.preview_editing import editor
@@ -115,6 +132,28 @@ class OperationsInterpolateMixin:
                     fields[key].clear()
             return
         self.set_anchor_from_row(which, row)
+
+    def interpolation_range_draft(self) -> tuple[int, list[tuple[int, int]]] | None:
+        anchor = self.anchor_a or {}
+        ranges = anchor.get('selection_ranges')
+        if not ranges:
+            return None
+        track_id = anchor['track_id']
+        for which, frame in (('a', ranges[0][0]), ('b', ranges[-1][1])):
+            fields = self.anchor_field_edits[which]
+            if safe_int(fields['frame'].text(), None) != frame or safe_int(fields['id'].text(), None) != track_id:
+                return None
+        return track_id, ranges
+
+    def restore_interpolation_range_draft(self, ranges) -> None:
+        if self.anchor_a:
+            self.anchor_a.pop('selection_ranges', None)
+        if ranges:
+            track_id = safe_int(self.anchor_field_edits['a']['id'].text(), None)
+            if track_id is not None:
+                self.anchor_a = dict(self.anchor_a or {}, track_id=track_id,
+                                     frame=safe_int(self.anchor_field_edits['a']['frame'].text(), None),
+                                     selection_ranges=normalize_frame_ranges(tuple(pair) for pair in ranges))
 
     def write_interpolation_anchor_fields(self, which: str, anchor: dict[str, Any] | None) -> None:
         fields = self.anchor_field_edits.get(which, {}) if hasattr(self, "anchor_field_edits") else {}
@@ -335,7 +374,7 @@ class OperationsInterpolateMixin:
         from ui.preview_editing import editor
         if (preview := editor(self)) is not None:
             return preview.native_command('command_delete_interpolation_interval')
-        """Delete using the endpoint draft only, independently of common Edit scope."""
+        scope = self.interpolation_range_draft()
         anchors = [self.read_interpolation_anchor_fields(which) for which in ('a', 'b')]
         if any(anchor is None for anchor in anchors):
             return
@@ -350,9 +389,15 @@ class OperationsInterpolateMixin:
         dialog = QDialog(self)
         dialog.setWindowTitle(tr('Delete interval'))
         layout = QFormLayout(dialog)
-        layout.addRow(QLabel(tr('A–B: {v0}–{v1}', v0=(start), v1=(end))))
+        if scope is not None:
+            scope_text = QLineEdit(ranges_to_text(scope[1]))
+            scope_text.setReadOnly(True)
+            scope_text.setCursorPosition(0)
+            layout.addRow(tr('Range:'), scope_text)
+        else:
+            layout.addRow(QLabel(tr('A–B: {v0}–{v1}', v0=(start), v1=(end))))
         target_edit = QComboBox()
-        target_edit.setEditable(True)
+        target_edit.setEditable(scope is None)
         target_edit.addItems(targets)
         if len(targets) != 1:
             target_edit.setCurrentIndex(-1)
@@ -360,22 +405,30 @@ class OperationsInterpolateMixin:
         set_help(target_edit, help_message('operations.interpolate.delete_target'))
         layout.addRow(tr('Target:'), target_edit)
         include = QCheckBox(tr('Include endpoints'))
+        include.setChecked(scope is not None)
         set_help(include, help_message('operations.interpolate.delete_endpoints'))
         layout.addRow(include)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(tr('Delete'))
+        delete_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        delete_button.setText(tr('Delete'))
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addRow(buttons)
+        delete_button.setDefault(True)
+        delete_button.setFocus()
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         target = target_edit.currentText().strip()
         first, last = (start, end) if include.isChecked() else (start+1, end-1)
-        if last < first:
+        ranges = []
+        for a, b in scope[1] if scope is not None else [(start, end)]:
+            lo, hi = max(a, first), min(b, last)
+            if lo <= hi:
+                ranges.append((lo, hi))
+        if not ranges:
             self.statusBar().showMessage(tr('No interior frames between A and B.'), 5000)
             return
         tid = safe_int(target, None)
-        ranges = [(first, last)]
         if tid is not None and tid in self.all_track_ids():
             self.confirm_and_apply(EditCommand('delete', {'track_id': tid, 'ranges': ranges},
                 note=f'delete A–B interval {first}-{last}'), confirm=False)
@@ -577,13 +630,9 @@ class OperationsInterpolateMixin:
             ascending=[True, False, False],
             kind="mergesort",
         ).drop_duplicates("_interp_frame", keep="first")
-        return {
-            int(row["_interp_frame"]): {
-                column: float(row[f"_interp_{column}"])
-                for column in ("x", "y", "w", "h")
-            }
-            for _, row in work.iterrows()
-        }
+        columns = ("x", "y", "w", "h")
+        return {int(frame): dict(zip(columns, values)) for frame, *values in
+                work[["_interp_frame", *(f"_interp_{c}" for c in columns)]].itertuples(index=False, name=None)}
 
     @staticmethod
     def interpolation_box_with_explicit_values(
@@ -621,6 +670,9 @@ class OperationsInterpolateMixin:
         from ui.preview_editing import editor
         if (preview := editor(self)) is not None:
             return preview.native_command('command_interpolate')
+        if (scope := self.interpolation_range_draft()) is not None:
+            self.interpolate_selected_ranges(*scope)
+            return
         fields = self.anchor_field_edits
         identities = {safe_int(values['id'].text().strip(),values['id'].text().strip())
                       for values in fields.values() if values['id'].text().strip()}
@@ -790,4 +842,54 @@ class OperationsInterpolateMixin:
                 ),
             ),
             confirm=not replace_selected_interval,
+        )
+
+    def interpolate_selected_ranges(self, track_id: int, ranges: list[tuple[int, int]]) -> None:
+        geometry = self.interpolation_geometry_by_frame(track_id)
+        if len(geometry) < 2:
+            self.statusBar().showMessage(tr("The selected interval does not have enough geometry to interpolate."), 5000)
+            return
+        frames = sorted(geometry)
+        fill = []
+        endpoints = set()
+        last_frames = [last for _, last in ranges]
+        for left, right in zip(frames[:-1], frames[1:]):
+            first, last = left + 1, right - 1
+            if last < first:
+                continue
+            for i in range(bisect_left(last_frames, first), len(ranges)):
+                a, b = ranges[i]
+                if a > last:
+                    break
+                fill.append((max(a, first), min(b, last)))
+                endpoints.update((left, right))
+        replace = not fill
+        if replace:
+            singletons = {a for a, b in ranges if a == b}
+            retained = [f for f in frames if f not in singletons]
+            for first, last in ranges:
+                if first == last:
+                    left = bisect_left(retained, first) - 1
+                    right = bisect_right(retained, last)
+                    if left < 0 or right >= len(retained):
+                        continue
+                    endpoints.update((retained[left], retained[right]))
+                else:
+                    first, last = max(first, frames[0]), min(last, frames[-1])
+                    if first >= last:
+                        continue
+                    endpoints.update((first, last))
+                fill.append((first, last))
+        if not fill:
+            self.statusBar().showMessage(tr("The selected interval does not have enough geometry to interpolate."), 5000)
+            return
+        explicit = {int(anchor['frame']): anchor for which in ('a', 'b')
+                    if (anchor := self.read_interpolation_anchor_fields(which)) is not None}
+        anchors = [dict(frame=f, **self.interpolation_box_with_explicit_values(geometry[f], explicit.get(f)))
+                   for f in sorted(endpoints)]
+        text = ranges_to_text(fill)
+        self.confirm_and_apply(
+            EditCommand('interpolate', dict(track_id=track_id, anchors=anchors, gap_ranges=fill,
+                        override_existing=replace, include_anchor_frames=replace), note=f'Interpolate selection {text}'),
+            preview_override=tr('Interpolate ID {v0} on frames {v1}.', v0=display_track_id(track_id), v1=text),
         )

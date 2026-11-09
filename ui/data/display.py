@@ -3,7 +3,7 @@ from PySide6.QtWidgets import QCheckBox as _I18nNativeQCheckBox
 from app.i18n import tr
 from app.constants import PERFORMANCE_DEFAULTS
 from ui.help_text import help_message, set_help
-from PySide6.QtCore import Qt, QIODevice, QSaveFile, QTimer, QSettings
+from PySide6.QtCore import Qt, QTimer, QSettings
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import QApplication, QAbstractButton, QLineEdit as QtLineEdit, QComboBox as QtComboBox
@@ -857,13 +857,13 @@ class DataDisplayMixin:
         self.class_catalog_editor=ClassCatalogEditor(self)
         others.addWidget(QLabel(tr('Classes:')),2,0,alignment=Qt.AlignLeft|Qt.AlignTop)
         others.addWidget(self.class_catalog_editor,2,1,1,4)
-        from app.i18n import language_label
         self.language_combo = _LanguageComboBox(self.reload_language_choices)
         self.language_combo.setProperty('translateChoices', False)
         self.language_combo.addItem('English', 'en')
-        language = getattr(QApplication.instance(), '_reviewer_language', 'en')
+        app = QApplication.instance()
+        language = getattr(app, '_reviewer_language', 'en')
         if language != 'en':
-            self.language_combo.addItem(language_label(language), language)
+            self.language_combo.addItem(app._reviewer_language_label, language)
         self.language_combo.activated.connect(self.apply_ui_language)
         self.language_browse_btn = QPushButton(tr('Browse'))
         self.language_browse_btn.clicked.connect(self.browse_ui_language)
@@ -947,12 +947,13 @@ class DataDisplayMixin:
             combo.clear()
             for code, name in available_languages():
                 combo.addItem(name, code)
-            combo.setCurrentIndex(max(0, combo.findData(language)))
+            index = combo.findData(language)
+            combo.setCurrentIndex(index if index >= 0 else combo.findData('en'))
         finally:
             combo.blockSignals(blocked)
 
     def browse_ui_language(self):
-        from app.i18n import catalogue_directory, catalogue_paths, parse_catalogue
+        from app.i18n import catalogue_directory, catalogue_paths, is_catalogue_code, parse_catalogue, write_language_file
 
         directory = catalogue_directory()
         filename, _ = get_open_file_name(self, 'Choose language file',
@@ -962,9 +963,9 @@ class DataDisplayMixin:
         source = Path(filename)
         try:
             data = source.read_bytes()
-            if source.suffix.casefold() != '.json' or source.stem.casefold() == 'en' or not parse_catalogue(data):
+            if source.suffix.casefold() != '.json' or not is_catalogue_code(source.stem) or not parse_catalogue(data):
                 QMessageBox.warning(self, tr('Invalid language file'),
-                                    tr('Choose a UTF-8 JSON file with usable translations and a filename other than en.json.'))
+                                    tr('Choose a UTF-8 JSON file with usable translations. The names en.json and languages.json are reserved.'))
                 return
             installed = catalogue_paths().get(source.stem)
             target = installed if installed is not None and installed.parent == directory else directory / source.with_suffix('.json').name
@@ -975,10 +976,7 @@ class DataDisplayMixin:
                     tr('Replace the installed language file {v0}?', v0=target.name),
                 ) != QMessageBox.StandardButton.Yes:
                     return
-                directory.mkdir(parents=True, exist_ok=True)
-                output = QSaveFile(str(target))
-                if not output.open(QIODevice.OpenModeFlag.WriteOnly) or output.write(data) != len(data) or not output.commit():
-                    raise OSError(output.errorString())
+                write_language_file(target, data)
         except OSError as exc:
             QMessageBox.warning(self, tr('Language import failed'), str(exc))
             return
@@ -1387,7 +1385,8 @@ class DataDisplayMixin:
         self._loading_display_settings = True
         s = self.settings
         try:
-            self.language_combo.setCurrentIndex(max(0,self.language_combo.findData(str(s.value('ui/language','en')))))
+            index = self.language_combo.findData(str(s.value('ui/language', 'en')))
+            self.language_combo.setCurrentIndex(index if index >= 0 else self.language_combo.findData('en'))
             bool_items = [
                 (self.ids_check, "display/show_ids", True),
                 (self.ids_while_playing_check, "display/ids_while_playing", True),

@@ -196,6 +196,11 @@ class EditWindowTests(unittest.TestCase):
         self.assertEqual(lab.focused_id(),7)
         self.assertFalse(lab.source.edits.undo_stack)
         self.assertTrue(lab.selected_keys)
+        w.choose_range_add_check.setChecked(True)
+        w.pending_draw_context = 'select_range'
+        w.handle_drawn_box(dict(x=105, y=10, w=20, h=30, shift=True))
+        self.assertFalse(lab.selected_keys)
+        self.assertFalse(lab.source.edits.undo_stack)
 
     def test_add_estimate_apply_raw_idempotent_and_blue(self):
         from ui.preview_editing import PreviewEditing

@@ -139,11 +139,14 @@ class Edit_CommandsMixin:
         *,
         selection_remap: dict[int, int] | None = None,
         command: EditCommand | None = None,
+        history_ops: set[str] | None = None,
     ) -> None:
-        if command is not None:
-            self.mark_command_scope(command)
-        else:
-            self.session.invalidate_incremental_save()
+        if history_ops is None:
+            if command is not None:
+                self.mark_command_scope(command)
+            else:
+                self.session.invalidate_incremental_save()
+        ops = history_ops if history_ops is not None else ({command.op} if command else set())
         edit_selection_state = self.capture_edit_selection_state()
         self._annotation_revision += 1
         if hasattr(self,'filter_controller'):
@@ -154,7 +157,7 @@ class Edit_CommandsMixin:
             "set_info_points", "set_info_events",
         }
         manual_geometry_changed = False
-        if command is not None and command.op == "set_hive":
+        if "set_hive" in ops:
             hx = safe_float(self.session.working_hive_x_px, math.nan)
             hy = safe_float(self.session.working_hive_y_px, math.nan)
             self.axis_origin_x_px = float(hx) if math.isfinite(hx) else None
@@ -163,14 +166,14 @@ class Edit_CommandsMixin:
             self.update_point_buttons()
             if hasattr(self, "canvas"):
                 self.canvas.invalidate_gl_static_overlay()
-        if command is not None and command.op in {"set_scale", "set_scale_calibration"}:
+        if ops & {"set_scale", "set_scale_calibration"}:
             self.update_point_buttons()
             if hasattr(self, "canvas"):
                 self.canvas.invalidate_gl_static_overlay()
             self.refresh_scale_bar_overlay()
-        if command is not None and command.op == "set_info_points":
+        if "set_info_points" in ops:
             self.update_point_buttons()
-        if command is not None and command.op == "set_info_events":
+        if "set_info_events" in ops:
             self.update_info_events_table()
         if self.manual_bundle is not None:
             affected_frames: set[int] = set()
@@ -278,7 +281,7 @@ class Edit_CommandsMixin:
         self.refresh_bounds()
         self.restore_edit_selection_state(edit_selection_state, id_remap=selection_remap)
         changed_layers: list[str] | None = None
-        if command is not None and command.op not in metadata_ops:
+        if ops - metadata_ops:
             changed_layers = ["auto"]
             if manual_geometry_changed:
                 changed_layers.append("manual")
@@ -295,7 +298,11 @@ class Edit_CommandsMixin:
         self.restore_edit_selection_state(edit_selection_state, id_remap=selection_remap)
         self.update_selected_info()
         self.refresh_display()
-        self.update_history_table()
+        if history_ops is not None and self.tabs.currentWidget() is not self.history_table.parentWidget():
+            self.history_table.clearSelection()
+            self._history_table_dirty = True
+        else:
+            self.update_history_table()
         self.update_window_title()
         self.statusBar().showMessage(tr(message))
         QTimer.singleShot(400, lambda: self.schedule_recovery_snapshot("model"))

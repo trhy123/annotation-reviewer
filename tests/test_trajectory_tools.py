@@ -175,6 +175,15 @@ class CurveGeometryTests(unittest.TestCase):
         self.assertEqual(set(original),{1,5,9})
         self.assertEqual(curve.rows[3]['w'],9)
 
+    def test_fill_and_anchor_edits_keep_disjoint_scope(self):
+        original = {f: row for f, row in rows().items() if f not in (4, 6, 8, 10)}
+        curve = CurvePreview(original, 2, 11, fill=True, ranges=[(2,5), (7,9), (11,11)])
+        self.assertEqual(curve.frames, [2,3,4,5,7,8,9,11])
+        self.assertEqual(curve.added, {4,8})
+        curve.move(11, 'point', (65,75))
+        self.assertEqual(curve.changed_positions()[11], (65.,75.))
+        self.assertEqual(set(curve.changed_positions()), {4,8,11})
+
     def test_smooth_handles_are_collinear_corner_handles_independent(self):
         curve=CurvePreview(rows(),1,15)
         curve.add_anchor(8);curve.set_anchor_kind('Smooth')
@@ -597,6 +606,47 @@ class TrajectoryGuiTests(unittest.TestCase):
         self.window.undo()
         self.assertAlmostEqual(self.window.session.frame_rows(5).iloc[0].y,60)
 
+    def test_common_range_preview_commits_incrementally_with_progress(self):
+        w, ctrl = self.window, self.ctrl
+        ctrl.cancel()
+        w.session.base_df = pd.DataFrame([dict(row, track_id=1, interpolated=int(f in (5,7)))
+                                          for f, row in rows(9).items()])
+        w.session.rebuild()
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentIndex(0)
+        w.id_edit.setText('1')
+        w.all_frames_check.setChecked(False)
+        w.range_edit.setText('2-4,6,8-9')
+        tp = w.trajectory_panel
+        w.edit_tabs.setCurrentWidget(tp)
+        self.assertTrue(tp.edit_curve.isEnabled())
+        tp.edit_curve.click()
+        preview = ctrl.curve_preview
+        self.assertEqual(preview.edit_frames, [2,3,4,6,8,9])
+        values = preview.edit_positions()
+        values[2:4, 1] = [95, 100]
+        preview.set_positions(values)
+        add = w.session.add_command
+        before = w.session.working_df.set_index('frame')['y'].copy()
+        materialized = w.session.working_df
+
+        def apply(command):
+            self.assertFalse(w.processing_bar.isHidden())
+            return add(command)
+
+        with patch.object(w.session, 'add_command', side_effect=apply):
+            ctrl.apply_curve()
+        self.assertTrue(w.processing_bar.isHidden())
+        self.assertTrue(w.session.last_incremental)
+        self.assertIs(w.session.working_df, materialized)
+        after = w.session.working_df.set_index('frame')['y'].copy()
+        np.testing.assert_allclose(after.loc[[1,5,7]], before.loc[[1,5,7]])
+        self.assertEqual(after.loc[[4,6]].tolist(), [95,100])
+        w.session.undo()
+        np.testing.assert_allclose(w.session.working_df.set_index('frame')['y'], before)
+        w.session.redo()
+        np.testing.assert_allclose(w.session.working_df.set_index('frame')['y'], after)
+
     def test_drag_middle_point_creates_control_and_one_preview_step(self):
         curve=self.setup_curve()
         self.mouse(QEvent.Type.MouseButtonPress,55,60)
@@ -619,6 +669,20 @@ class TrajectoryGuiTests(unittest.TestCase):
         self.mouse(QEvent.Type.MouseButtonRelease,48,85)
         self.assertEqual(curve.positions()[frame],(35.,60.))
         self.assertTrue(curve.changed_positions())
+
+    def test_selected_handle_wins_over_other_anchor_in_hover_and_soft_edit(self):
+        curve = self.setup_curve()
+        curve.add_anchor(5)
+        curve.selected = 1
+        handle = curve.anchors[5]['point'].copy()
+        curve.anchors[1]['outgoing'] = handle
+        self.window.trajectory_panel.soft_move.setChecked(True)
+        self.mouse(QEvent.Type.MouseMove, *handle)
+        interaction = self.window.tracking_input
+        self.assertEqual((interaction.preview_hover, interaction.preview_hover_part), (1,'outgoing'))
+        self.mouse(QEvent.Type.MouseButtonPress, *handle)
+        self.assertEqual(interaction.curve_drag, (1,'outgoing'))
+        self.mouse(QEvent.Type.MouseButtonRelease, *handle)
 
     def test_smoothing_async_discard_rejects_old_result(self):
         curve=self.setup_curve()

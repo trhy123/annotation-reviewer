@@ -71,6 +71,10 @@ class OperationInputHistory(QObject):
         values={key:(field.text() if isinstance(field,QLineEdit) else field.currentText() if isinstance(field,QComboBox) else field.isChecked())
                 for key,field in self.groups[source].items()}
         if source=='swap':values['mid_anchors']=copy.deepcopy(self.w.identity_review.mid_anchors)
+        if source == 'interpolate' and (scope := self.w.interpolation_range_draft()) is not None:
+            values['selection_ranges'] = [list(pair) for pair in scope[1]]
+            values['range'] = ranges_to_text(scope[1])
+            values['all_frames'] = False
         return values
 
     def available(self):
@@ -120,6 +124,10 @@ class OperationInputHistory(QObject):
             points=[safe_int(part.get('frame'),None) for part in fields.values()]
             points=[point for point in points if point is not None and 1<=point<=self.w.session.total_frames]
             if points:ranges=[(min(points),max(points))];text=ranges_to_text(ranges)
+            if source == 'interpolate' and values.get('selection_ranges'):
+                ranges = values['selection_ranges']
+                text = ranges_to_text(ranges)
+                extra['interpolate_selection'] = True
             id_text=', '.join(dict.fromkeys(part.get('id',part.get('ids','')) for part in fields.values() if part.get('id',part.get('ids',''))))
             extra['anchors' if source=='interpolate' else 'swap']=fields
         elif source=='trajectory':
@@ -154,6 +162,8 @@ class OperationInputHistory(QObject):
             for key in ('all_ids','all_frames'):
                 if key in values:self.w.set_widget_value_quietly(self.groups[source][key],values[key])
             if 'range' in values and source!='match':self.w.range_text_edited()
+            if source == 'interpolate':
+                self.w.restore_interpolation_range_draft(entry.get('ranges') if entry.get('interpolate_selection') else None)
             if source=='swap':
                 review=self.w.identity_review;review.mid_anchors=copy.deepcopy(values.get('mid_anchors',[]));review.invalidate()
                 if review.dialog is not None:
@@ -431,6 +441,7 @@ class OperationStashDialog(QDialog):
             anchors = {key:{name:edit.text() for name,edit in values.items()} for key,values in w.anchor_field_edits.items()}
             swap = {key:{name:edit.text() for name,edit in values.items()} for key,values in w.swap_field_edits.items()}
             id_text = w.id_edit.text()
+            interpolation_scope = None
             if kind in ('endpoints','interpolate','swap'):
                 source = swap if kind == 'swap' or kind == 'endpoints' and w.edit_tabs.currentWidget() is w.swap_tab_widget else anchors
                 frames = [safe_int(values['frame'],None) for values in source.values()]
@@ -444,12 +455,15 @@ class OperationStashDialog(QDialog):
                 else:
                     ids = list(dict.fromkeys(value.get('id','') for value in anchors.values() if value.get('id')))
                     id_text = ', '.join(ids)
+                    interpolation_scope = w.interpolation_range_draft()
+                    if interpolation_scope is not None:
+                        ranges = interpolation_scope[1]
                     swap = {}
             else:
                 anchors,swap = {},{}
             if kind == 'trajectory':
                 bounds = w.trajectory_range()
-                ranges = [bounds] if bounds else [(w.current_frame,w.current_frame)]
+                ranges = w.trajectory_common_ranges() or ([bounds] if bounds else [(w.current_frame,w.current_frame)])
             if kind == 'merge':
                 id_text = ', '.join(value for value in (w.merge_target_edit.text(),w.merge_source_edit.text()) if value.strip())
             if kind == 'segment':
@@ -498,6 +512,8 @@ class OperationStashDialog(QDialog):
                          all_frames=w.all_frames_check.isChecked() if kind in ('range','merge','change_id','position','class') else False,
                          anchors=anchors,swap=swap,auto_ids=sorted(ids),manual_names=sorted(names),auto_name=True,
                          last_frame=int(w.current_frame) if kind == 'point' else ranges[-1][1])
+            if interpolation_scope is not None:
+                draft['interpolate_selection'] = True
             if draft['all_frames']:
                 draft['last_frame'] = int(w.current_frame)
             if kind in ('merge','change_id') or w.edit_tabs.currentWidget() is w.id_tab_widget:
@@ -678,6 +694,7 @@ class OperationStashDialog(QDialog):
             w.clear_filter_edit_scope()
             w.set_selection_id_edit_text()
             w.set_widget_value_quietly(w.all_frames_check,entry.get('all_frames',False))
+            w.range_edit.setText(ranges_to_text(ranges))
             w.edit_tabs.setCurrentWidget(w.trajectory_panel)
             w.trajectory_panel.whole_curve.setChecked(False)
             w.trajectory_panel.curve_start.setValue(min(a for a,b in ranges))
@@ -702,6 +719,8 @@ class OperationStashDialog(QDialog):
                 edit.setText(str(draft.get(name,'')))
             if destination == 'Interpolate':
                 setattr(w,'anchor_'+which,{'point_order':draft.get('point_order')})
+        if destination == 'Interpolate':
+            w.restore_interpolation_range_draft(ranges if entry.get('interpolate_selection') else None)
 
     def remove(self):
         entry = self.selected()

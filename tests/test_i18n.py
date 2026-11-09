@@ -23,7 +23,8 @@ class LanguageTests(unittest.TestCase):
     def tearDown(self):install(self.app,'en')
 
     def test_external_catalogue_preserves_format_fields(self):
-        messages=json.loads((Path(__file__).parents[1]/'translations/zh_CN.json').read_text(encoding='utf-8'))
+        description,messages=json.loads((Path(__file__).parents[1]/'translations/zh_CN.json').read_text(encoding='utf-8-sig'))
+        self.assertEqual(description['name'],'简体中文')
         def fields(text):
             return sorted((name,spec,conv) for _,name,spec,conv in string.Formatter().parse(text) if name is not None)
         for source,translation in messages.items():
@@ -48,12 +49,13 @@ class LanguageTests(unittest.TestCase):
             root = Path(folder)
             translations = root / 'translations'
             translations.mkdir()
-            (translations/'fr_FR.json').write_text('{"Preview":"Aperçu","Save {v0}":"Enregistrer {wrong}"}', encoding='utf-8')
-            (translations/'zh_CN.json').write_text('{"Preview":"预览"}', encoding='utf-8')
+            (translations/'fr_FR.json').write_text('[{},{"Preview":"Aperçu","Save {v0}":"Enregistrer {wrong}"}]', encoding='utf-8')
+            (translations/'zh_CN.json').write_text('[{"name":"中文测试"},{"Preview":"预览"}]', encoding='utf-8-sig')
             (translations/'broken.json').write_text('{', encoding='utf-8')
+            (translations/'languages.json').write_text('{"order":["zh_CN","fr_FR","en"]}', encoding='utf-8')
             internal = root / '_internal' / 'translations'
             internal.mkdir(parents=True)
-            (internal/'de_DE.json').write_text('{"Preview":"Vorschau"}', encoding='utf-8')
+            (internal/'de_DE.json').write_text('[{},{"Preview":"Vorschau"}]', encoding='utf-8')
             install(self.app, 'en')
             with patch('app.i18n.bundled_binary_root', return_value=root), \
                  fixtures.SettingsRoundtripTests.window(self, root/'settings.ini') as w:
@@ -64,12 +66,41 @@ class LanguageTests(unittest.TestCase):
                 w.language_combo.showPopup()
                 w.language_combo.hidePopup()
                 self.assertEqual([w.language_combo.itemData(i) for i in range(w.language_combo.count())],
-                                 ['en','fr_FR','zh_CN'])
-                for code, text in [('fr_FR','Aperçu'), ('zh_CN','预览'), ('en','Preview')]:
+                                 ['zh_CN','fr_FR','en'])
+                self.assertEqual(w.language_combo.itemText(0), '中文测试')
+                for code, text in [('zh_CN','预览'), ('fr_FR','Aperçu'), ('en','Preview')]:
                     QTest.keyClick(w, Qt.Key_L, Qt.AltModifier)
                     self.assertEqual(w.language_combo.currentData(), code)
                     self.assertEqual(w.swap_preview_btn.text(), text)
                     self.assertEqual(tr('Save {v0}', v0=3), 'Save 3')
+
+    def test_language_order_appends_new_catalogues_and_reuses_persisted_validation(self):
+        from app.i18n import available_languages
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            translations = root/'translations'
+            translations.mkdir()
+            index = translations/'languages.json'
+            index.write_text('{"order":["zh_CN","en"]}', encoding='utf-8')
+            catalogue = translations/'zh_CN.json'
+            catalogue.write_text('[{"name":"中文","translator":{"team":["A"]}},{"Preview":"预览"}]', encoding='utf-8')
+            (translations/'fr_FR.json').write_text('[{},{"Preview":"Aperçu"}]', encoding='utf-8')
+            (translations/'bad.json').write_text('{"Preview":"Flat catalogue"}', encoding='utf-8')
+            with patch('app.i18n.bundled_binary_root', return_value=root):
+                first = available_languages()
+                self.assertEqual([code for code, _ in first], ['zh_CN','en','fr_FR'])
+                self.assertEqual(first[0], ('zh_CN','中文'))
+                saved = json.loads(index.read_text(encoding='utf-8-sig'))
+                self.assertEqual(saved['validation_version'], 1)
+                self.assertFalse(saved['validation']['bad']['valid'])
+                saved['order'] = ['fr_FR','zh_CN','en','bad']
+                index.write_text(json.dumps(saved), encoding='utf-8-sig')
+                with patch('app.i18n._read_catalogue', side_effect=AssertionError('Unchanged catalogue revalidated')):
+                    self.assertEqual(available_languages(), [first[2],first[0],first[1]])
+                catalogue.write_text('[{"name":"新的中文名称"},{"Preview":"预览"}]', encoding='utf-8')
+                self.assertEqual(available_languages()[1], ('zh_CN','新的中文名称'))
+                refreshed = json.loads(index.read_text(encoding='utf-8-sig'))
+                self.assertNotEqual(refreshed['validation']['zh_CN']['sha256'], saved['validation']['zh_CN']['sha256'])
 
     def test_startup_loads_only_configured_language_and_caches_validation(self):
         from app.i18n import parse_catalogue
@@ -77,7 +108,7 @@ class LanguageTests(unittest.TestCase):
             root = Path(folder)
             languages = root/'translations'
             languages.mkdir()
-            (languages/'fr_FR.json').write_text('{"Preview":"Aperçu"}', encoding='utf-8')
+            (languages/'fr_FR.json').write_text('[{},{"Preview":"Aperçu"}]', encoding='utf-8')
             (languages/'bad.json').write_text('{', encoding='utf-8')
             settings = QSettings(str(root/'settings.ini'), QSettings.IniFormat)
             with patch('app.config.SETTINGS_INI_PATH', root/'settings.ini'), \
@@ -105,7 +136,7 @@ class LanguageTests(unittest.TestCase):
             root = Path(folder)
             source = root / 'fr_FR.json'
             destination = root / 'translations' / source.name
-            source.write_text('{"Preview":"Aperçu","Save {v0}":"Enregistrer {wrong}"}', encoding='utf-8')
+            source.write_text('[{},{"Preview":"Aperçu","Save {v0}":"Enregistrer {wrong}"}]', encoding='utf-8')
             with patch('app.i18n.bundled_binary_root', return_value=root), \
                  fixtures.SettingsRoundtripTests.window(self, root/'settings.ini') as window, \
                  patch('ui.data.display.get_open_file_name', return_value=(str(source), '')) as choose, \
@@ -119,7 +150,7 @@ class LanguageTests(unittest.TestCase):
                 warn.assert_not_called()
 
                 installed = destination.read_bytes()
-                source.write_text('{"Preview": " "}', encoding='utf-8')
+                source.write_text('[{},{"Preview":" "}]', encoding='utf-8')
                 window.language_browse_btn.click()
                 warn.assert_called_once()
                 self.assertEqual(destination.read_bytes(), installed)

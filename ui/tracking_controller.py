@@ -67,6 +67,7 @@ class TrackingController(QObject):
         self.failure = None
         self.manual_recovery_frame = None
         self.curve_busy = False
+        self.curve_committing = False
         self.alt_state = None
         self.alt_release_pending = False
         self.guided_keyboard = False
@@ -1059,9 +1060,10 @@ class TrackingController(QObject):
         if self.camera_anchor is not None:
             self.status(tr("Finish or cancel Camera tracking before editing an object trajectory."))
             return
-        bounds = self.window.trajectory_range()
+        ranges = self.window.trajectory_common_ranges()
+        bounds = (ranges[0][0], ranges[-1][1]) if ranges else self.window.trajectory_range()
         if bounds is None:
-            self.status(tr("Set A and B, or enable the frame window / All frames before Preview."))
+            self.status(tr("Set a Range, set A and B, or enable the frame window / All frames before Preview."))
             return
         own_buffer = self.buffer is None
         if own_buffer and not self.begin("Curve"):
@@ -1081,7 +1083,7 @@ class TrackingController(QObject):
                 start,end=min(rows),max(rows)
             self.curve_preview=CurvePreview(rows,start,end,mode=panel.curve_mode.currentText(),
                 mapping=panel.mapping.currentText(),fill=fill and not panel.whole_curve.isChecked(),
-                scope=bounds if panel.whole_curve.isChecked() else None)
+                scope=bounds if panel.whole_curve.isChecked() else None, ranges=ranges or None)
             if panel.whole_curve.isChecked():
                 self.curve_preview.added.update(added)
         except ValueError as exc:
@@ -1253,45 +1255,81 @@ class TrackingController(QObject):
         self.window.canvas.update()
 
     def apply_curve(self):
-        if getattr(self.window,'filter_edit_rows',None) is not None and self.window.filter_edit_guard():
+        window = self.window
+        if self.curve_committing:
             return False
-        preview=self.curve_preview
-        if preview is None:
+        if getattr(window, 'filter_edit_rows', None) is not None and window.filter_edit_guard():
+            return False
+        preview, buffer = self.curve_preview, self.buffer
+        if preview is None or buffer is None:
             return
         if self.curve_busy:
             self.status(tr("Wait for the preview, or Discard it."))
             return
-        positions=preview.changed_positions()
-        if not positions:
-            self.discard_curve()
-            return
-        track_id,class_name,mode=self.buffer.track_id,self.buffer.class_name,self.buffer.mode
-        engine,template_box,template_size=self.engine,self.template_box,self.template_size
-        search_offset,fixed_center=self.search_offset,self.fixed_search_center
-        self.curve_preview=None
-        if not self.finish():
-            self.curve_preview=preview
-            return
-        edit=TrackingBuffer(self.window.session,track_id,class_name,"Curve")
-        for frame,(x,y) in positions.items():
-            row=preview.rows[frame]
-            changed=edit.put(frame,centered_box(x,y,row["w"],row["h"],self.window.session.width,self.window.session.height),
-                "curve_fill" if frame in preview.added else "curve_edit")
-            changed["class"]=row["class"]
-        command=edit.command()
-        self.window.session.add_command(command)
-        self.window.after_model_changed(command.describe(),command=command)
-        self.curve_applied=True
-        if mode != 'Curve':
-            self.buffer=TrackingBuffer(self.window.session,track_id,class_name,mode)
-            self.session=self.window.session
-            self.engine,self.template_box,self.template_size=engine,template_box,template_size
-            self.search_offset,self.fixed_search_center=search_offset,fixed_center
-            self.template_ready=engine is not None
-            for widget in self.panel.identity: widget.setEnabled(False)
-        self.window.tracking_input.set_preview_hover(None)
-        self.status(tr('Applied {v0} curve positions. One Undo restores the segment.', v0=(len(positions))))
-        self.window.canvas.update()
+        window._trajectory_smooth_timer.stop()
+        self.curve_committing = True
+        try:
+            window.begin_processing(tr('Applying trajectory...'))
+            if preview is not self.curve_preview or buffer is not self.buffer:
+                return
+            positions = preview.changed_positions()
+            if not positions:
+                self.discard_curve()
+                return
+            track_id, class_name, mode = buffer.track_id, buffer.class_name, buffer.mode
+            engine, template_box, template_size = self.engine, self.template_box, self.template_size
+            search_offset, fixed_center = self.search_offset, self.fixed_search_center
+            reuse = mode == 'Curve' and not buffer.rows and not buffer.deleted
+            if reuse:
+                edit = buffer
+            else:
+                self.curve_preview = None
+                if not self.finish():
+                    self.curve_preview = preview
+                    window.update_trajectory_controls()
+                    return
+                edit = TrackingBuffer(window.session, track_id, class_name, 'Curve')
+            pending = {}
+            for frame, (x, y) in positions.items():
+                row = preview.rows[frame]
+                box = centered_box(x, y, row['w'], row['h'], window.session.width, window.session.height)
+                pending[frame] = edit.position_row(frame, box, 'curve_fill' if frame in preview.added else 'curve_edit')
+                pending[frame]['class'] = row['class']
+            command = edit.command(pending)
+            if getattr(preview, 'ranges', None):
+                command.params['curve_ranges'] = preview.ranges
+            try:
+                window.session.add_command(command)
+            except Exception as exc:
+                self.buffer = edit
+                edit.mode = mode
+                self.curve_preview = preview
+                self.engine, self.template_box, self.template_size = engine, template_box, template_size
+                self.search_offset, self.fixed_search_center = search_offset, fixed_center
+                self.template_ready = engine is not None
+                for widget in self.panel.identity:
+                    widget.setEnabled(False)
+                self.status(tr('Commit failed; pending data retained: {v0}', v0=exc))
+                return False
+            self.curve_preview = None
+            if reuse:
+                self.clear()
+            window.after_model_changed(command.describe(), command=command)
+            self.curve_applied = True
+            if mode != 'Curve':
+                self.buffer = TrackingBuffer(window.session, track_id, class_name, mode)
+                self.session = window.session
+                self.engine, self.template_box, self.template_size = engine, template_box, template_size
+                self.search_offset, self.fixed_search_center = search_offset, fixed_center
+                self.template_ready = engine is not None
+                for widget in self.panel.identity:
+                    widget.setEnabled(False)
+            window.tracking_input.set_preview_hover(None)
+            self.status(tr('Applied {v0} curve positions. One Undo restores the segment.', v0=len(positions)))
+            window.canvas.update()
+        finally:
+            self.curve_committing = False
+            window.end_processing()
 
 
     def navigation(self):

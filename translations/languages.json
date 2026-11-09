@@ -1,0 +1,14 @@
+{
+  "order": [
+    "en",
+    "zh_CN"
+  ],
+  "validation_version": 1,
+  "validation": {
+    "zh_CN": {
+      "sha256": "887fb831e5e2b71e0901315670a1f0020899fab93b086f2977c8171baa4c5def",
+      "valid": true,
+      "name": "简体中文"
+    }
+  }
+}

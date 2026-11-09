@@ -92,9 +92,7 @@ class TrackingBuffer:
         self.recovery_blocks = {}
         self.recovery_dirty = set()
 
-    def put(self, frame, box, source, **scores):
-        frame = int(frame)
-        before = self.snapshot(frame)
+    def position_row(self, frame, box, source, **scores):
         original = self.original.get(frame, [])
         row = dict(original[0]) if original else {
             "_review_uid": f"track:{self.token}:{frame}",
@@ -121,6 +119,12 @@ class TrackingBuffer:
             row['_picture_serial'] = self.version+1
         if bool(row.get("_bind_derived", False)) and pd.notna(row.get("_bind_derived")):
             row["_bind_modified"] = True
+        return row
+
+    def put(self, frame, box, source, **scores):
+        frame = int(frame)
+        before = self.snapshot(frame)
+        row = self.position_row(frame, box, source, **scores)
         self.rows[frame] = row
         self.deleted.discard(frame)
         self.touch(frame)
@@ -209,12 +213,13 @@ class TrackingBuffer:
             rows.pop(frame, None)
         return rows
 
-    def command(self):
-        if not self.rows and not self.deleted:
+    def command(self, pending_rows=None):
+        rows = self.rows if pending_rows is None else pending_rows
+        if not rows and not self.deleted:
             return None
         added, modified, removed = [], [], []
         command = EditCommand("tracking_session", note=f"{self.mode} Track Session")
-        for frame, pending in sorted(self.rows.items()):
+        for frame, pending in sorted(rows.items()):
             row = dict(pending)
             row.update(review_edit_time=command.created_at, review_edit_op="tracking_session",
                        review_edit_note=command.note,
@@ -225,7 +230,7 @@ class TrackingBuffer:
             else:
                 added.append(row)
         command.params = {"track_id": self.track_id, "class": self.class_name,
-                          "ranges": contiguous_ranges(sorted(self.rows.keys() | self.deleted)),
+                          "ranges": contiguous_ranges(rows.keys() | self.deleted),
                           "added_rows": added, "modified_rows": modified,
                           "removed_rows": removed, "mode": self.mode}
         for frame in self.deleted:

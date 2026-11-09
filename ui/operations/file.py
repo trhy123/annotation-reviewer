@@ -2011,7 +2011,8 @@ class OperationsFileMixin:
         if self.session.working_df.empty and not has_annotation_source:
             QMessageBox.warning(self, tr("Nothing to save"), tr("Open or create annotations first."))
             return
-        if self.csv_save_thread is not None and self.csv_save_thread.isRunning():
+        if (getattr(self, 'csv_save_snapshot_pending', False)
+                or self.csv_save_thread is not None and self.csv_save_thread.isRunning()):
             QMessageBox.information(self, tr("Save running"), tr("The annotation database is already being saved."))
             return
         self._review_submission = None
@@ -2063,6 +2064,9 @@ class OperationsFileMixin:
         # its debounce timeout compete with the explicit CSV save.
         if hasattr(self, "recovery_debounce_timer"):
             self.recovery_debounce_timer.stop()
+        progress_key = ('annotation-save', object())
+        self.csv_save_snapshot_pending = True
+        self.set_background_progress(progress_key, tr('Saving annotations...'))
         self.begin_loading("Preparing annotation save...",prominent=True)
         QApplication.processEvents()
         try:
@@ -2111,6 +2115,8 @@ class OperationsFileMixin:
             saved_point_fields=copy.deepcopy(self.current_point_boutlist_fields())
         except Exception as exc:
             self.end_loading()
+            self.csv_save_snapshot_pending = False
+            self.set_background_progress(progress_key)
             if self.session.dirty:
                 self.schedule_recovery_snapshot()
             QMessageBox.critical(self, tr("Save failed"), tr(str(exc)))
@@ -2152,11 +2158,16 @@ class OperationsFileMixin:
                 tr('Writing annotations in background: {v0}', v0=(out_path))
             )
 
+        def show_saved(title: str, message: str) -> None:
+            self.set_background_progress(progress_key)
+            QMessageBox.information(self, tr(title), tr(message))
+
         def show_post_save_dialogs() -> None:
             if not isValid(self):
                 return
             error = post_save.get("error")
             if error:
+                self.set_background_progress(progress_key)
                 QMessageBox.critical(self, tr("Save failed"), tr(str(error)))
                 return
             result = post_save.get("result")
@@ -2169,10 +2180,10 @@ class OperationsFileMixin:
                                                    include_empty=True, saved_review=review_submission)
             if csv_export:
                 msg += f"\n{metadata_out}\n\nCSV exported. The current working file is unchanged. Use Save to persist the complete SQLite project."
-                QMessageBox.information(self, tr("CSV exported"), tr(msg))
+                show_saved("CSV exported", msg)
                 return
             if self.session is not saving_session or getattr(self.session, '_document_generation', 0) != saving_document:
-                QMessageBox.information(self, tr("Saved"), tr(msg))
+                show_saved("Saved", msg)
                 return
 
             prompts: list[Callable[[], None]] = [
@@ -2201,7 +2212,7 @@ class OperationsFileMixin:
                 if not isValid(self):
                     return
                 if index >= len(prompts):
-                    QMessageBox.information(self, tr("Saved"), tr(msg))
+                    show_saved("Saved", msg)
                     return
                 self.raise_()
                 self.activateWindow()

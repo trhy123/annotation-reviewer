@@ -2711,6 +2711,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                         "y": (top + bottom) / 2.0,
                         "w": abs(right - left),
                         "h": abs(bottom - top),
+                        "shift": bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier),
                     }
                 )
             else:

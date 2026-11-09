@@ -73,13 +73,15 @@ class TrajectoryControlsTests(unittest.TestCase):
         p.curve_start.setValue(1);p.curve_end.setValue(10)
         c.previous_selection=({1},1);c.session=w.session;c.buffer=TrackingBuffer(w.session,1,'bee','Curve')
         c.start_curve();self.assertIsNotNone(c.curve_preview)
+        self.assertIn(1,w.trail_ids_for_mode('after'))
+        self.assertNotIn(1,w.trail_ids_for_mode('before'))
         c.curve_preview.add_anchor(5)
         c.curve_preview.move(5,'point',(8,22))
         c.apply_curve()
         self.assertIn(1,w.trail_ids_for_mode('after'))
         self.assertTrue(w.current_trail_render_config().after.enabled)
         self.assertIn(1,w.current_trail_render_config().after.automatic_ids)
-        self.assertNotIn(1,w.trail_ids_for_mode('before'))
+        self.assertIn(1,w.trail_ids_for_mode('before'))
     def test_failed_picture_navigation_retries_a_nearby_actual_frame(self):
         from unittest.mock import Mock
         from media.video_frame_reader import OrdinalVideoCapture

@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 
 import pandas as pd
+from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from core.reviewer_core import AnnotationSession, EditCommand, parse_frame_ranges, contiguous_ranges, ranges_to_text
 
@@ -49,7 +50,7 @@ class PreviewEditing:
         self.lab.refresh()
         self.lab.changed.emit()
 
-    def select_rectangle(self, box):
+    def select_rectangle(self, box, *, subtract=False):
         w,lab = self.window,self.lab
         rows = self.source.all_rows() if w.choose_range_over_time_check.isChecked() else self.source.rows(w.current_frame)
         scope = getattr(w,'_box_select_scope',None) or {}
@@ -69,6 +70,22 @@ class PreviewEditing:
             if matches:
                 selected.append(r)
         keys = lab.selected_keys if w.choose_range_add_check.isChecked() else set()
+        if subtract:
+            remaining = keys - {r['_preview_key'] for r in selected}
+            if remaining == keys:
+                return
+            lab._selected_keys = remaining
+            if not remaining:
+                lab.clear_focus()
+                for widget in (w.id_edit, w.range_edit, w.x_edit, w.y_edit, w.w_edit, w.h_edit):
+                    with QSignalBlocker(widget):
+                        widget.clear()
+                return
+            lab.focus_key = lab.focus_key if lab.focus_key in remaining else min(remaining, key=str)
+            row = min(self.source.track_rows(lab.focus_key), key=lambda r: abs(r['frame']-w.current_frame), default=None)
+            if row is not None:
+                lab.focus(row, accumulate=True)
+            return
         keys.update(r['_preview_key'] for r in selected)
         if selected:
             lab._selected_keys = keys

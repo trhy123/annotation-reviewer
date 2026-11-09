@@ -861,6 +861,8 @@ class MainWindow(
             self.update_info_events_table()
 
     def edit_page_changed(self, _index: int) -> None:
+        if hasattr(self, 'tracking_controller') and self.edit_tabs.currentWidget() is self.trajectory_panel:
+            self.update_trajectory_controls()
         self.canvas.update()
         self.update_slider_marks()
         self.update_point_buttons()

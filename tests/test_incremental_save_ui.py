@@ -57,6 +57,34 @@ class IncrementalSaveUiTests(unittest.TestCase):
         self.assertEqual(loaded.set_index('_review_uid')[columns].sort_index().to_dict('index'),
                          expected.set_index('_review_uid')[columns].sort_index().to_dict('index'))
 
+    def test_recent_edits_undo_redo_without_replaying_and_old_history_rebuilds_once(self):
+        import copy
+        import pandas as pd
+        session = self.session
+        original = session.working_df.copy()
+        commands = [
+            EditCommand('update_box', dict(track_id=1, ranges=[(1,1)], box=dict(x=62.))),
+            EditCommand('class', dict(track_id=1, ranges=[(1,2)], **{'class':'hornet'})),
+            EditCommand('set_id', dict(track_id=1, new_id=7, ranges=[(2,2)])),
+            EditCommand('delete', dict(track_id=7, ranges=[(2,2)])),
+            EditCommand('set_capture', dict(capture_frame=2)),
+        ]
+        for command in commands:
+            session.add_command(command)
+        edited = session.working_df.copy()
+        reopened = copy.deepcopy(session)  # Live patches are transient.
+        with patch.object(session, 'rebuild', side_effect=AssertionError('full replay')):
+            self.assertEqual(session.move_history(len(commands)), list(reversed(commands)))
+            pd.testing.assert_frame_equal(session.working_df, original, check_dtype=False)
+            self.assertIsNone(session.working_capture_frame)
+            self.assertEqual(session.move_history(len(commands), redo=True), commands)
+            pd.testing.assert_frame_equal(session.working_df, edited, check_dtype=False)
+            self.assertEqual(session.working_capture_frame, 2)
+        with patch.object(reopened, 'rebuild', wraps=reopened.rebuild) as rebuild:
+            reopened.move_history(len(commands))
+            rebuild.assert_called_once()
+        pd.testing.assert_frame_equal(reopened.working_df, original, check_dtype=False)
+
     def test_current_save_skips_chooser_even_with_segment_setting(self):
         from ui.operations.file import OperationsFileMixin
         fake = self.dialog_fake()
@@ -171,6 +199,60 @@ class SaveButtonsTests(unittest.TestCase):
                     self.assertNotIn('reviewer', metadata['info_points'])
                     self.assertEqual([command.op for command in window.session.commands], ['set_capture'])
                 self.assertFalse((root/'export_edit_log.txt').exists())
+
+    def test_save_progress_covers_worker_and_follow_up_prompts(self):
+        from threading import Event
+        from time import monotonic
+        from PySide6.QtTest import QTest
+        from core.reviewer_core import AnnotationSession
+        from test_settings_roundtrip import SettingsRoundtripTests
+
+        started, release = Event(), Event()
+        real_write = AnnotationSession.save_edited_as
+
+        def delayed_write(snapshot, *args, **kwargs):
+            started.set()
+            release.wait(5)
+            return real_write(snapshot, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / 'result.sqlite'
+            with ResultStore(path) as store:
+                store.save(rows())
+            with SettingsRoundtripTests.window(self, root/'settings.ini') as window:
+                window.session.load_csv(path)
+                window.verify_before_save_check.setChecked(False)
+
+                def saving():
+                    return any(isinstance(key, tuple) and key[0] == 'annotation-save'
+                               for key in window._processing_jobs)
+
+                def check_prompt(*args, **kwargs):
+                    self.assertTrue(saving())
+
+                with patch.object(window, 'defer_until_picture_index', return_value=False), \
+                     patch.object(window, 'prompt_update_boutlist_fields', side_effect=check_prompt) as prompt, \
+                     patch.object(AnnotationSession, 'save_edited_as', new=delayed_write), \
+                     patch('ui.operations.file.QMessageBox.information') as saved, \
+                     patch('ui.operations.file.QMessageBox.critical') as failed:
+                    try:
+                        window.save_current_annotations()
+                        deadline = monotonic() + 5
+                        while not started.is_set() and monotonic() < deadline:
+                            QTest.qWait(10)
+                        self.assertTrue(started.is_set())
+                        self.assertTrue(saving())
+                        self.assertFalse(window.processing_bar.isHidden())
+                    finally:
+                        release.set()
+                        deadline = monotonic() + 10
+                        while (not saved.called or window.csv_save_thread is not None) and monotonic() < deadline:
+                            QTest.qWait(10)
+                    failed.assert_not_called()
+                    prompt.assert_called()
+                    self.assertEqual(saved.call_args.args[1], 'Saved')
+                    self.assertFalse(saving())
 
     def test_reopen_restores_history_only_for_complete_saves(self):
         import sqlite3

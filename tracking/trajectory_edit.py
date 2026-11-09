@@ -265,22 +265,25 @@ def transform_positions(xy, offset=(0.,0.), center=(0.,0.), scale=1., rotation=0
 
 class CurvePreview:
     """Exact initial points, local editable intervals and a delta-only journal."""
-    def __init__(self, rows, start, end, mode='Bezier', mapping='Keep timing', fill=False, scope=None):
+    def __init__(self, rows, start, end, mode='Bezier', mapping='Keep timing', fill=False, scope=None, ranges=None):
         self.mode, self.mapping = mode, mapping
-        self.rows = {int(f): dict(r) for f, r in rows.items() if start <= f <= end}
-        existing = sorted(self.rows)
-        if len(existing) < 2:
+        self.ranges = ranges
+        frames = sorted(f for f in rows if start <= f <= end)
+        groups = [frames[bisect_left(frames, a):bisect_right(frames, b)] for a, b in ranges] if ranges else [frames]
+        self.rows = {int(f): dict(rows[f]) for group in groups for f in group}
+        if len(self.rows) < 2:
             raise ValueError("Select a range containing at least two existing positions.")
         self.added = set()
         if fill:
-            for first, last in zip(existing[:-1], existing[1:]):
-                for f in range(first+1, last):
-                    t = (f-first)/(last-first)
-                    row = dict(self.rows[first])
-                    row.update({k: (1-t)*self.rows[first][k]+t*self.rows[last][k] for k in ('x','y','w','h')})
-                    row['frame'] = f
-                    self.rows[f] = row
-                    self.added.add(f)
+            for group in groups:
+                for first, last in zip(group[:-1], group[1:]):
+                    for f in range(first+1, last):
+                        t = (f-first)/(last-first)
+                        row = dict(self.rows[first])
+                        row.update({k: (1-t)*self.rows[first][k]+t*self.rows[last][k] for k in ('x','y','w','h')})
+                        row['frame'] = f
+                        self.rows[f] = row
+                        self.added.add(f)
         self.frames = sorted(self.rows)
         self.base = np.array([[self.rows[f]['x'], self.rows[f]['y']] for f in self.frames], float)
         self.original = self.base.copy()
@@ -306,7 +309,7 @@ class CurvePreview:
         return [self.frames[i] for i in self.edit_indices]
 
     def edit_positions(self):
-        return np.array(list(self._positions(self.edit_indices).values())).reshape(-1,2)
+        return self._position_values(self.edit_indices)
 
     @property
     def edit_anchors(self):
@@ -389,6 +392,10 @@ class CurvePreview:
         result.selected = labels.get(result.selected)
         if result.scope is not None:
             result.scope = tuple(int(round(np.interp(f,self.frames,frames))) for f in result.scope)
+        if getattr(result, 'ranges', None):
+            offsets = np.asarray(frames) - self.frames
+            result.ranges = [tuple(int(round(f + np.interp(f, self.frames, offsets))) for f in bounds)
+                             for bounds in result.ranges]
         for name in ('undo_steps', 'redo_steps'):
             setattr(result, name, [({labels[f]: a for f, a in changes.items()}, state(before), state(after))
                                   for changes, before, after in getattr(result, name)])
@@ -550,8 +557,10 @@ class CurvePreview:
         i=frames.index(frame)
         if i==0 or i==len(frames)-1 or self.anchors[frame]['locked']:
             raise ValueError("Endpoints and locked anchors cannot be removed.")
-        self.begin_edit()
         first,last=frames[i-1],frames[i+1]
+        if last-first != self.index[last]-self.index[first]:
+            raise ValueError("Endpoints and locked anchors cannot be removed.")
+        self.begin_edit()
         self.anchors.pop(frame)
         self.edited.discard((first,frame));self.edited.discard((frame,last))
         a,b=self.anchors[first],self.anchors[last]
@@ -575,8 +584,10 @@ class CurvePreview:
         if own: self.begin_edit()
         frames=sorted(self.edit_anchors)
         i=frames.index(frame)
-        if i: self._prepare_interval(frames[i-1],frame)
-        if i<len(frames)-1: self._prepare_interval(frame,frames[i+1])
+        if i and frame-frames[i-1] == self.index[frame]-self.index[frames[i-1]]:
+            self._prepare_interval(frames[i-1],frame)
+        if i<len(frames)-1 and frames[i+1]-frame == self.index[frames[i+1]]-self.index[frame]:
+            self._prepare_interval(frame,frames[i+1])
         anchor=self.anchors[frame]
         point=np.asarray(point,float)
         if part=='point':
@@ -609,11 +620,11 @@ class CurvePreview:
     def positions(self):
         key=(self.revision,id(self.base),self.mapping)
         if getattr(self,'_positions_key',None)!=key:
-            self._positions_value=self._positions()
+            self._positions_value={f:tuple(point) for f,point in zip(self.frames,self._position_values())}
             self._positions_key=key
         return self._positions_value
 
-    def _positions(self, indices=None):
+    def _position_values(self, indices=None):
         begin,stop=(0,len(self.frames)) if indices is None else (int(indices[0]),int(indices[-1])+1) if len(indices) else (0,0)
         xy=self.base[begin:stop].copy()
         frames=sorted(self.anchors)
@@ -638,7 +649,7 @@ class CurvePreview:
             i=self.index[frame]
             if begin<=i<stop:
                 xy[i-begin]=anchor['point']
-        return {f:tuple(point) for f,point in zip(self.frames[begin:stop],xy)}
+        return xy
 
     def set_positions(self, values, tolerance=1.):
         self.begin_edit()
@@ -655,6 +666,9 @@ class CurvePreview:
         self.end_edit()
 
     def changed_positions(self):
-        positions=self.positions()
-        return {f:p for f,p in positions.items() if f in self.added or not np.allclose(p,self.original[self.index[f]],rtol=0,atol=1e-7)}
+        xy = self._position_values()
+        changed = ~np.isclose(xy, self.original, rtol=0, atol=1e-7).all(axis=1)
+        if self.added:
+            changed[[self.index[f] for f in self.added]] = True
+        return {self.frames[i]: tuple(xy[i]) for i in np.flatnonzero(changed)}
 

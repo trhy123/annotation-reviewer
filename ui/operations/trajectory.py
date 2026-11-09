@@ -14,7 +14,15 @@ from PySide6.QtWidgets import QScrollArea
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QStackedWidget
 from PySide6.QtWidgets import QWidget
+from core.reviewer_core import safe_int
 from ui.widgets import OptionalFrameEdit, QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit
+
+
+def _size_action_button(button, *labels):
+    metrics = button.fontMetrics()
+    width = max(metrics.horizontalAdvance(text) for text in (button.text(), *labels))
+    button.setMinimumWidth(width + 8)
+    button.setMaximumWidth(width + 28)
 
 
 class TrajectoryWindowButton(QPushButton):
@@ -61,7 +69,7 @@ class TrajectoryWindowButton(QPushButton):
         if text.isdecimal() and 0<int(text)<=2147483647 and int(text)!=self.radius:
             self.radius=int(text)
             self.setText(tr('<{v0}>', v0=(self.radius)))
-            self.setFixedWidth(self.fontMetrics().horizontalAdvance(self.text())+24)
+            _size_action_button(self)
             self.radiusChanged.emit(self.radius)
 
     def eventFilter(self,watched,event):
@@ -86,12 +94,11 @@ class OperationsTrajectoryMixin:
         set_help(panel.pick_trail, help_message('operations.trajectory.pick_trail'))
         panel.tool = QComboBox()
         panel.tool.addItems(["Edit", "Draw", "Smooth", "Redistribute", "Transform"])
+        panel.tool.setProperty('clipCurrentText', True)
         panel.curve_start, panel.curve_end = OptionalFrameEdit(), OptionalFrameEdit()
         for edit in (panel.curve_start, panel.curve_end):
+            edit.setPreferredWidth(edit.fontMetrics().horizontalAdvance('8888') + 12)
             edit.setRange(1, 2147483647)
-            edit.setAutoMinimumWidth(False)
-            edit.setPreferredWidth(36)
-            edit.setMinimumWidth(0)
         panel.curve_start.clear()
         panel.curve_end.clear()
         panel.whole_curve = TrajectoryWindowButton()
@@ -244,28 +251,25 @@ class OperationsTrajectoryMixin:
         area.setFixedHeight(max(panel.curve_start.sizeHint().height(),panel.redistribute_preset.sizeHint().height())*2+4)
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(3)
-        for widget in (panel.pick_segment, panel.curve_from_current, panel.curve_start, panel.curve_to_current,
-                       panel.curve_end, panel.whole_curve, panel.tool, panel.apply_curve, panel.edit_curve):
-            compact = widget in (panel.pick_segment, panel.curve_from_current, panel.curve_to_current)
-            action = widget in (panel.whole_curve, panel.edit_curve, panel.apply_curve)
-            widget.setMinimumWidth(widget.sizeHint().width() if action else 0)
-            widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-            if compact:
-                widget.setMaximumWidth(widget.fontMetrics().horizontalAdvance(widget.text()) + 20)
-            if action:
-                width = widget.fontMetrics().horizontalAdvance(widget.text()) + 24
-                widget.setMinimumWidth(width)
-                widget.setMaximumWidth(width)
-        row.addWidget(panel.pick_segment,0)
-        row.addWidget(panel.curve_from_current,0)
-        row.addWidget(panel.curve_start,1)
-        row.addWidget(panel.curve_to_current,0)
-        row.addWidget(panel.curve_end,1)
-        row.addWidget(panel.whole_curve,0)
-        row.addWidget(panel.tool,2)
-        row.addWidget(panel.apply_curve,0)
-        row.addWidget(panel.edit_curve,0)
+        row.setSpacing(2)
+        for button, english in ((panel.pick_segment, 'Set'), (panel.curve_from_current, 'A:'),
+                                (panel.curve_to_current, 'B:')):
+            metrics = button.fontMetrics()
+            button.setFixedWidth(max(metrics.horizontalAdvance(button.text()), metrics.horizontalAdvance(english)) + 8)
+        for button in (panel.whole_curve, panel.apply_curve, panel.edit_curve):
+            button.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        _size_action_button(panel.whole_curve)
+        _size_action_button(panel.apply_curve, 'Apply')
+        _size_action_button(panel.edit_curve, 'Preview', 'Discard')
+        row.addWidget(panel.pick_segment, 0)
+        row.addWidget(panel.curve_from_current, 0)
+        row.addWidget(panel.curve_start, 1)
+        row.addWidget(panel.curve_to_current, 0)
+        row.addWidget(panel.curve_end, 1)
+        row.addWidget(panel.whole_curve, 0)
+        row.addWidget(panel.tool, 0)
+        row.addWidget(panel.apply_curve, 0)
+        row.addWidget(panel.edit_curve, 0)
         grid.addLayout(row, 0, 0, 1, 8)
         grid.addWidget(area, 1, 0, 1, 8)
         panel.tool.currentIndexChanged.connect(panel.options.setCurrentIndex)
@@ -273,7 +277,9 @@ class OperationsTrajectoryMixin:
             combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             combo.setMinimumContentsLength(2);combo.setMinimumWidth(0)
         panel.tool.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
-        panel.tool.setMinimumWidth(panel.tool.sizeHint().width())
+        panel.tool.setMinimumWidth(26)
+        panel.tool.setMaximumWidth(96)
+        panel.tool.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         for column in range(8): grid.setColumnStretch(column,1)
         return panel
 
@@ -347,6 +353,17 @@ class OperationsTrajectoryMixin:
         if not panel.curve_start.text().strip() or not panel.curve_end.text().strip():
             return None
         return tuple(sorted((panel.curve_start.value(), panel.curve_end.value())))
+
+    def trajectory_common_ranges(self):
+        if self.trajectory_panel.whole_curve.isChecked() or safe_int(self.id_edit.text(), None) is None:
+            return []
+        return self.explicit_multi_frame_ranges()
+
+    def trajectory_range_text_changed(self, _text):
+        if self.edit_tabs.currentWidget() is self.trajectory_panel and self.tracking_controller.curve_preview is None:
+            self.update_trajectory_controls()
+        if getattr(self, '_local_box_selection', None):
+            self.canvas.update()
 
     def update_trajectory_window(self):
         if not hasattr(self,'trajectory_panel') or not self.trajectory_panel.whole_curve.isChecked():

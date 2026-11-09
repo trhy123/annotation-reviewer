@@ -297,7 +297,14 @@ class QComboBox(_QtQComboBox):
         option.currentText=self.displayText(option.currentText)
         painter=QStylePainter(self)
         painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox,option)
-        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel,option)
+        if self.property('clipCurrentText'):
+            rect = self.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
+                                               QStyle.SubControl.SC_ComboBoxEditField, self)
+            painter.setClipRect(rect)
+            painter.drawItemText(rect, int(Qt.AlignLeft | Qt.AlignVCenter), option.palette, self.isEnabled(),
+                                 option.currentText, _QtGui.QPalette.ColorRole.ButtonText)
+        else:
+            painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel,option)
 
     def showPopup(self):
         width=max((self.fontMetrics().horizontalAdvance(self.displayText(self.itemText(i))) for i in range(self.count())),default=0)+48
@@ -567,6 +574,12 @@ class FrameTimeEdit(SimpleIntEdit):
 
 class OptionalFrameEdit(SimpleIntEdit):
     """An unset trajectory endpoint stays empty after focus leaves the field."""
+    def _update_minimum_width(self):
+        if self._preferred_width is None:
+            super()._update_minimum_width()
+        else:
+            self.setMinimumWidth(self._preferred_width)
+
     def value(self):
         return super().value() if self.text().strip() else 0
 

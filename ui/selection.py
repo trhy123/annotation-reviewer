@@ -1630,6 +1630,7 @@ class SelectionMixin:
     def range_text_edited(self) -> None:
         if self._range_guard:
             return
+        self.range_edit.setModified(True)
         self.clear_filter_edit_scope()
         # The checkbox is authoritative.  Users may leave or paste any text in
         # Range while All frames is enabled; every Edit command still receives
@@ -1639,10 +1640,9 @@ class SelectionMixin:
     def all_frames_changed(self) -> None:
         if self._range_guard:
             return
-        if self.all_frames_check.isChecked() and (self.selected_track_ids or self.selected_manual_keys):
-            frames = sorted(set(int(frame) for frame in self.selected_selection_frames()))
-            if frames:
-                self._range_guard = True
-                self.range_edit.setText(ranges_to_text(contiguous_ranges(frames)))
-                self._range_guard = False
+        if not self.range_edit.isModified():
+            if not self.all_frames_check.isChecked():
+                self.set_range_to_current(preserve_all_frames=True)
+            elif self.selected_track_ids or self.selected_manual_keys:
+                self.set_range_to_selected_all()
         self.update_selected_info()

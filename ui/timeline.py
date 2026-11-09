@@ -14,6 +14,7 @@ from matching.manual_track_matching import manual_points_by_frame
 from pathlib import Path
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import bool_keep_mask
+from core.reviewer_core import normalize_frame_ranges
 from core.reviewer_core import safe_int
 from media.video_timeline import UnresolvedPicture
 from media.video_timeline import capture_picture_refs
@@ -178,6 +179,14 @@ class TimelineMixin:
                 except UnresolvedPicture:
                     value = None
                 endpoint_frames.append((field, value))
+        interpolation_ranges = None
+        if (scope := self.interpolation_range_draft()) is not None:
+            try:
+                interpolation_ranges = normalize_frame_ranges(
+                    tuple(sorted((mapper(book.reference(a)), mapper(book.reference(b))))) for a, b in scope[1]
+                )
+            except UnresolvedPicture:
+                interpolation_ranges = []
         self.session.__dict__.update(prepared.__dict__)
         self.manual_bundle = manual_bundle
         if manual_bundle is not None:
@@ -242,6 +251,10 @@ class TimelineMixin:
             anchor = getattr(self, attr, None)
             if anchor is not None:
                 anchor['frame'] = safe_int(self.anchor_field_edits[which]['frame'].text(), None)
+        if interpolation_ranges:
+            self.anchor_a['selection_ranges'] = interpolation_ranges
+        elif interpolation_ranges is not None:
+            self.clear_interpolation_fields()
         for which, attr in (('begin', 'swap_a'), ('end', 'swap_b')):
             anchor = getattr(self, attr, None)
             if anchor is not None:

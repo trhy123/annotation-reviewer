@@ -7,6 +7,7 @@ import math
 import re
 import time
 import weakref
+from bisect import bisect_left
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -311,6 +312,17 @@ def ranges_to_text(ranges: Iterable[tuple[int, int]]) -> str:
         end_i = int(end)
         parts.append(str(start_i) if start_i == end_i else f"{start_i}-{end_i}")
     return ", ".join(parts)
+
+
+def normalize_frame_ranges(ranges: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Merge overlapping or adjacent inclusive intervals without expanding them."""
+    merged: list[tuple[int, int]] = []
+    for first, last in sorted(ranges):
+        if merged and first <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(last, merged[-1][1]))
+        else:
+            merged.append((first, last))
+    return merged
 
 
 def contiguous_ranges(values: Iterable[Any]) -> list[tuple[int, int]]:
@@ -955,7 +967,7 @@ class AnnotationSession:
         self.scale_px_per_cm = self.base_scale_px_per_cm
         self.scale_calibration = copy_scale_calibration(self.base_scale_calibration)
         for command in self.commands:
-            df = self._apply_command(df, command)
+            df = self._apply_command(df, command, in_place=True)
         self.working_df = self.recompute_derived(df).reset_index(drop=True)
         self.dirty = bool(self.commands) or self._save_generation > self._saved_generation
 
@@ -1293,10 +1305,10 @@ class AnnotationSession:
             return mask
         return None
 
-    def _apply_command(self, df: pd.DataFrame, command: EditCommand) -> pd.DataFrame:
+    def _apply_command(self, df: pd.DataFrame, command: EditCommand, *, in_place: bool = False) -> pd.DataFrame:
         op = command.op
         params = command.params
-        out = df.copy()
+        out = df if in_place else df.copy()
         edit_time = command.created_at
         if op in {"batch_edit", "change_position"}:
             for child_data in list(params.get("commands", []) or []):
@@ -1311,7 +1323,7 @@ class AnnotationSession:
                     note=str(child_data.get("note", "") or ""),
                 )
                 if child.op:
-                    out = self._apply_command(out, child)
+                    out = self._apply_command(out, child, in_place=True)
             return out.reset_index(drop=True)
         if op == "tracking_session":
             if params.get("_picture_rebase"):
@@ -1543,8 +1555,11 @@ class AnnotationSession:
         for _left,_right,inside in self._linear_edit_segments(self.working_df,index):result=result.union(inside)
         return result
 
-    def _refresh_linear_neighbors(self, df, index, command, *, mark_review=True):
-        pieces=self._linear_edit_segments(df,index);changed=pd.Index(index)
+    def _refresh_linear_neighbors(self, df, index, command, *, mark_review=True, pieces=None):
+        if pieces is None:
+            pieces = self._linear_edit_segments(df, index)
+        changed = pd.Index(index)
+        ranges = command.params.get('curve_ranges')
         for key in ('interpolated','is_interpolated'):
             if key in df:df.loc[index,key]=0
         for key in ('source','position_source','association_route','state'):
@@ -1557,6 +1572,10 @@ class AnnotationSession:
             previous=df.loc[index,'review_edit_op'].eq('interpolate')
             df.loc[index[previous],'review_edit_op']=''
         for left,right,inside in pieces:
+            if ranges:
+                inside = inside[mask_for_ranges(df.loc[inside, 'frame'], ranges).to_numpy()]
+                if inside.empty:
+                    continue
             ratio=(df.loc[inside,'frame'].to_numpy(dtype=float)-float(df.at[left,'frame']))/float(df.at[right,'frame']-df.at[left,'frame'])
             for key in ('x','y','w','h'):
                 a,b=safe_float(df.at[left,key],math.nan),safe_float(df.at[right,key],math.nan)
@@ -1806,6 +1825,8 @@ class AnnotationSession:
             tuple(sorted((int(start), int(end))))
             for start, end in params.get("gap_ranges", [])
         ]
+        gap_ranges = normalize_frame_ranges(gap_ranges)
+        gap_ends = [end for _, end in gap_ranges]
         if track_id is None or not anchors_raw:
             return df
 
@@ -1844,13 +1865,15 @@ class AnnotationSession:
         existing_by_frame = {int(frame):group.index for frame,group in existing.groupby("frame",sort=False)}
         changed_indexes = []
 
-        def frame_is_requested(frame: int) -> bool:
+        def requested_frames(first: int, stop: int):
             if not gap_ranges:
-                return True
-            return any(
-                int(start) <= int(frame) <= int(end)
-                for start, end in gap_ranges
-            )
+                yield from range(first, stop)
+                return
+            for i in range(bisect_left(gap_ends, first), len(gap_ranges)):
+                start, end = gap_ranges[i]
+                if start >= stop:
+                    break
+                yield from range(max(first, start), min(stop, end + 1))
 
         for left, right in zip(ordered_frames[:-1], ordered_frames[1:]):
             if right <= left:
@@ -1859,9 +1882,7 @@ class AnnotationSession:
             right_box = points[right]
             first = left if include_anchor_frames else left + 1
             stop = right + 1 if include_anchor_frames else right
-            for frame in range(first, stop):
-                if not frame_is_requested(frame):
-                    continue
+            for frame in requested_frames(first, stop):
                 ratio = (frame - left) / float(right - left)
                 box = {col: float(left_box[col] + (right_box[col] - left_box[col]) * ratio) for col in ["x", "y", "w", "h"]}
                 idx = existing_by_frame.get(frame)
@@ -2244,6 +2265,7 @@ INCREMENTAL_OPS = {
     "swap_range",
     "add",
     "interpolate",
+    "tracking_session",
     "set_window",
     "set_capture",
     "set_hive",
@@ -2251,6 +2273,14 @@ INCREMENTAL_OPS = {
     "set_scale_calibration",
     "set_info_points",
     "set_info_events",
+}
+
+_UNDO_METADATA_FIELDS = {
+    'set_window': ('working_analysis_start_frame', 'working_analysis_end_frame'),
+    'set_capture': ('working_capture_frame',),
+    'set_hive': ('working_hive_x_px', 'working_hive_y_px'),
+    'set_info_points': ('working_info_points',),
+    'set_info_events': ('working_info_events',),
 }
 
 
@@ -2282,6 +2312,8 @@ class IndexedAnnotationSession(AnnotationSession):
         state.pop("_navigation_cache_revision", None)
         state.pop("_navigation_dataframe_ref", None)
         state.pop("_navigation_dataframe_token", None)
+        state.pop("_undo_patches", None)
+        state.pop("_capture_undo_for", None)
         return state
 
     @property
@@ -2341,7 +2373,13 @@ class IndexedAnnotationSession(AnnotationSession):
         self.rebuild_indexes()
         self.last_incremental = False
 
-    def rebuild_indexes(self) -> None:
+    def invalidate_incremental_save(self) -> None:
+        self.__dict__.pop('_undo_patches', None)
+        super().invalidate_incremental_save()
+
+    def rebuild_indexes(self, *, keep_undo: bool = False) -> None:
+        if not keep_undo:
+            self.__dict__.pop('_undo_patches', None)
         self._navigation_index_revision = getattr(self, "_navigation_index_revision", 0) + 1
         self.frame_index = {}
         self.track_index = {}
@@ -2481,7 +2519,7 @@ class IndexedAnnotationSession(AnnotationSession):
         self.commands.append(command)
         self.redo_commands = []
         try:
-            if command.op in INCREMENTAL_OPS and self.apply_incremental(command):
+            if self._apply_history_incremental(command):
                 self.dirty = bool(self.commands)
                 self.last_incremental = True
                 return
@@ -2499,6 +2537,77 @@ class IndexedAnnotationSession(AnnotationSession):
             self.redo_commands = previous_redo
             self.rebuild()
             raise
+
+    def _apply_history_incremental(self, command: EditCommand) -> bool:
+        if command.op not in INCREMENTAL_OPS:
+            return False
+        self._capture_undo_for = command
+        try:
+            return self.apply_incremental(command)
+        finally:
+            self._capture_undo_for = None
+
+    def _remember_undo_patch(self, command: EditCommand, before) -> None:
+        patches = getattr(self, '_undo_patches', None)
+        if patches is None:
+            patches = self._undo_patches = OrderedDict()
+        patches[id(command)] = (command, before)
+        while len(patches) > 64 or sum(value.size for _, value in patches.values()
+                                       if isinstance(value, pd.DataFrame)) > 500_000:
+            patches.popitem(last=False)
+
+    def _remember_undo_rows(self, command: EditCommand, index: pd.Index) -> None:
+        if (getattr(self, '_capture_undo_for', None) is command
+                and len(index) * len(self.working_df.columns) <= 100_000):
+            self._remember_undo_patch(command, self.working_df.loc[index].copy())
+
+    def _geometry_undo_pieces(self, command: EditCommand, index: pd.Index):
+        pieces = self._linear_edit_segments(self.working_df, index)
+        if getattr(self, '_capture_undo_for', None) is command:
+            touched = index.append([inside for _, _, inside in pieces]).unique()
+            self._remember_undo_rows(command, touched)
+        return pieces
+
+    def _restore_undo_patch(self, command: EditCommand) -> bool:
+        patch = getattr(self, '_undo_patches', {}).pop(id(command), None)
+        if patch is None or patch[0] is not command:
+            return False
+        before = patch[1]
+        if isinstance(before, dict):
+            for name, value in before.items():
+                setattr(self, name, value)
+            return True
+        if before.empty:
+            return True
+        df = self.working_df
+        index = before.index
+        frame_counts = command.op in {'delete', 'class', 'swap_range'}
+        identity_edit = command.op in {'split', 'set_id', 'swap_range'}
+        frames = set(before['frame'].astype(int)) if frame_counts else set()
+        tracks = set(before['track_id'].astype(int)) if identity_edit or command.op == 'delete' else set()
+        if command.op == 'delete':
+            if (not df.index.is_monotonic_increasing or not df.index.intersection(index).empty
+                    or any(uid in self.uid_index for uid in before['_review_uid'])):
+                return False
+            self.working_df = pd.concat([df, before]).sort_index()
+            self.rebuild_indexes(keep_undo=True)
+        else:
+            if not index.isin(df.index).all() or not df.loc[index, '_review_uid'].equals(before['_review_uid']):
+                return False
+            if identity_edit:
+                tracks.update(self._tracks_from_index(index))
+            for column, values in before.items():
+                if not df.loc[index, column].equals(values):
+                    df.loc[index, column] = values
+            extra = df.columns.difference(before.columns)
+            if len(extra):
+                df.drop(columns=extra, inplace=True)
+                super().invalidate_incremental_save()
+            if identity_edit:
+                self.rebuild_indexes(keep_undo=True)
+        self._record_dirty_index(index)
+        self._recompute_partial(affected_frames=frames, affected_tracks=tracks)
+        return True
 
     def commit_materialized_command(self, command: EditCommand) -> None:
         """Record a command whose result is already present in working_df.
@@ -2605,15 +2714,39 @@ class IndexedAnnotationSession(AnnotationSession):
             changed_idx=changed_idx,
         )
 
+    def move_history(self, count: int, *, redo: bool = False) -> list[EditCommand]:
+        source, target = (self.redo_commands, self.commands) if redo else (self.commands, self.redo_commands)
+        moved = []
+        rebuild = False
+        try:
+            for _ in range(min(count, len(source))):
+                command = source.pop()
+                target.append(command)
+                moved.append(command)
+                if not rebuild:
+                    try:
+                        apply = self._apply_history_incremental if redo else self._restore_undo_patch
+                        rebuild = not apply(command)
+                    except (KeyError, TypeError, ValueError):
+                        rebuild = True
+            if rebuild:
+                self.rebuild()
+            elif moved:
+                self.mark_metadata_dirty()
+                self.last_incremental = True
+        except Exception:
+            if moved:
+                del target[-len(moved):]
+                source.extend(reversed(moved))
+                self.rebuild()
+            raise
+        return moved
+
     def undo(self) -> EditCommand | None:
-        command = super().undo()
-        self.last_incremental = False
-        return command
+        return next(iter(self.move_history(1)), None)
 
     def redo(self) -> EditCommand | None:
-        command = super().redo()
-        self.last_incremental = False
-        return command
+        return next(iter(self.move_history(1, redo=True)), None)
 
     def _apply_merge_batch_incremental(self, command: EditCommand) -> bool:
         """Resolve a UI Merge batch with one deletion/rename and one index rebuild."""
@@ -2680,6 +2813,11 @@ class IndexedAnnotationSession(AnnotationSession):
             return False
         op = command.op
         params = command.params
+        if op in _UNDO_METADATA_FIELDS and getattr(self, '_capture_undo_for', None) is command:
+            self._remember_undo_patch(command, {name: copy.deepcopy(getattr(self, name))
+                                               for name in _UNDO_METADATA_FIELDS[op]})
+        if op == 'tracking_session':
+            return self._apply_curve_incremental(command)
         if op == 'batch_edit':return self._apply_merge_batch_incremental(command)
         if op == "binding_delta":
             remove_uids = {
@@ -2793,7 +2931,7 @@ class IndexedAnnotationSession(AnnotationSession):
             return True
         if op in {"set_info_points", "set_info_events"}:
             self.mark_metadata_dirty()
-            self._apply_command(self.working_df, command)
+            self._apply_command(self.working_df.iloc[:0], command, in_place=True)
             return True
         if op == "add":
             return self._apply_add_incremental(command)
@@ -2806,19 +2944,22 @@ class IndexedAnnotationSession(AnnotationSession):
                 return True
             first_frame = min(anchor_frames)
             last_frame = max(anchor_frames)
+            ranges = [(int(a), int(b)) for a, b in params.get("gap_ranges", [])] or [(first_frame, last_frame)]
+            affected_frames = {frame for a, b in ranges
+                               for frame in range(max(first_frame, min(a, b)), min(last_frame, max(a, b)) + 1)}
             before_idx = self._index_for_track(track_id).intersection(
-                self._index_for_frames(range(first_frame, last_frame + 1))
+                self._index_for_frames(affected_frames)
             )
             previous_uids = self._uids_at(before_idx)
             self.working_df = self._apply_interpolate(self.working_df, command).reset_index(drop=True)
             self.rebuild_indexes()
             changed_idx = self._index_for_track(track_id).intersection(
-                self._index_for_frames(range(first_frame, last_frame + 1))
+                self._index_for_frames(affected_frames)
             )
             current_uids = self._uids_at(changed_idx)
             self._record_deleted_uids(previous_uids - current_uids)
             self._recompute_partial(
-                affected_frames=set(range(first_frame, last_frame + 1)),
+                affected_frames=affected_frames,
                 affected_tracks={int(track_id)},
                 changed_idx=changed_idx,
             )
@@ -2828,13 +2969,15 @@ class IndexedAnnotationSession(AnnotationSession):
         affected_frames = self._frames_from_index(idx)
         affected_tracks = self._tracks_from_index(idx)
         changed_idx = pd.Index(idx)
+        if op in {'delete', 'class', 'split', 'set_id'}:
+            self._remember_undo_rows(command, idx)
 
         if op == "delete":
             if idx.empty:
                 return True
             self._record_deleted_uids(self._uids_at(idx))
             self.working_df = self.working_df.drop(index=idx).copy()
-            self.rebuild_indexes()
+            self.rebuild_indexes(keep_undo=True)
             self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks)
             return True
         if op == "class":
@@ -2845,6 +2988,7 @@ class IndexedAnnotationSession(AnnotationSession):
             return True
         if op == "update_box":
             if not idx.empty:
+                pieces = self._geometry_undo_pieces(command, idx)
                 box = params.get("box", {})
                 for col in ["x", "y", "w", "h"]:
                     if col in box:
@@ -2852,7 +2996,7 @@ class IndexedAnnotationSession(AnnotationSession):
                         if math.isfinite(value):
                             self.working_df.loc[idx, col] = float(value)
                 self._mark_index(idx, command.created_at, "update_box", command.note)
-                changed_idx=self._refresh_linear_neighbors(self.working_df,idx,command)
+                changed_idx=self._refresh_linear_neighbors(self.working_df,idx,command,pieces=pieces)
                 self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=changed_idx)
             return True
         if op == "merge":
@@ -2902,7 +3046,7 @@ class IndexedAnnotationSession(AnnotationSession):
                 affected_tracks.add(int(new_id))
                 self.working_df.loc[idx, "track_id"] = int(new_id)
                 self._mark_index(idx, command.created_at, op, command.note)
-                self.rebuild_indexes()
+                self.rebuild_indexes(keep_undo=True)
                 self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=changed_idx)
             return True
         if op == "swap_range":
@@ -2920,6 +3064,42 @@ class IndexedAnnotationSession(AnnotationSession):
                 self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=changed_idx)
             return True
         return False
+
+    def _apply_curve_incremental(self, command: EditCommand) -> bool:
+        params = command.params
+        if params.get('mode') != 'Curve' or params.get('_picture_rebase') or params.get('added_rows'):
+            return False
+        modified = params.get('modified_rows', [])
+        removed = params.get('removed_rows', [])
+        if not modified or len(modified) != len(removed):
+            return False
+        uids = [str(row['_review_uid']) for row in modified]
+        if len(set(uids)) != len(uids) or set(uids) != {str(row['_review_uid']) for row in removed}:
+            return False
+        if any(uid not in self.uid_index for uid in uids):
+            return False
+        idx = pd.Index([self.uid_index[uid] for uid in uids])
+        df = self.working_df
+        rows = pd.DataFrame(modified, index=idx)
+        identity = ['frame', 'track_id', 'class']
+        current = df.loc[idx]
+        if (not np.array_equal(current[identity].to_numpy(), rows[identity].to_numpy())
+                or not bool_keep_mask(current).equals(bool_keep_mask(rows))):
+            return False
+        pieces = self._geometry_undo_pieces(command, idx)
+        for column, values in rows.items():
+            if column not in df:
+                df[column] = values.reindex(df.index)
+            elif not current[column].equals(values):
+                dtype = df[column].dtype
+                if pd.api.types.is_integer_dtype(dtype) and pd.api.types.is_float_dtype(values.dtype):
+                    df[column] = df[column].astype(float)
+                elif dtype != values.dtype and not pd.api.types.is_object_dtype(dtype):
+                    df[column] = df[column].astype(object)
+                df.loc[idx, column] = values
+        changed = self._refresh_linear_neighbors(df, idx, command, pieces=pieces)
+        self._recompute_geometry(changed)
+        return True
 
     def _apply_add_incremental(self, command: EditCommand) -> bool:
         params = command.params
@@ -3174,16 +3354,17 @@ class V5AnnotationSession(IndexedAnnotationSession):
         if id_b is not None:
             affected_tracks.add(int(id_b))
         if not idx.empty:
+            self._remember_undo_rows(command, idx)
             self._swap_range_ids_and_classes(self.working_df, idx, command)
             self._mark_index(idx, command.created_at, "swap_range", command.note)
-            self.rebuild_indexes()
+            self.rebuild_indexes(keep_undo=True)
             self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=idx)
         return True
 
-    def _apply_command(self, df: pd.DataFrame, command: EditCommand) -> pd.DataFrame:
+    def _apply_command(self, df: pd.DataFrame, command: EditCommand, *, in_place: bool = False) -> pd.DataFrame:
         if command.op != "swap_range":
-            return super()._apply_command(df, command)
-        out = df.copy()
+            return super()._apply_command(df, command, in_place=in_place)
+        out = df if in_place else df.copy()
         mask = self._affected_mask(out, command)
         if mask is None or not mask.any():
             return out

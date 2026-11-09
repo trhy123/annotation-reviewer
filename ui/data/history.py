@@ -3,7 +3,6 @@ from app.i18n import tr
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QHeaderView
 from ui.widgets import QPushButton
@@ -976,7 +975,7 @@ class DataHistoryMixin:
             return True
         command = self.session.undo()
         if command:
-            self.after_model_changed(f"Undo: {command.describe()}", command=command)
+            self.after_model_changed(f"Undo: {command.describe()}", command=command, history_ops={command.op})
             return True
         return False
 
@@ -1019,57 +1018,44 @@ class DataHistoryMixin:
             return True
         command = self.session.redo()
         if command:
-            self.after_model_changed(f"Redo: {command.describe()}", command=command)
+            self.after_model_changed(f"Redo: {command.describe()}", command=command, history_ops={command.op})
             return True
         return False
 
     def undo(self) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
-        if lab is not None and lab.active():
-            from ui.preview_editing import PreviewEditing
-            return PreviewEditing(lab).undo()
-        if self.tracking_controller.undo_point():
-            return
-        if self.undo_continuous_step():
-            return
-        if not self.finish_tracking():
-            return
-        count = self.history_selected_step_count(redo=False)
-        self.begin_loading(
-            "Undoing change..." if count == 1 else f"Undoing {count} changes..."
-        )
-        QApplication.processEvents()
-        try:
-            for _ in range(count):
-                if not self._undo_once():
-                    break
-        finally:
-            self.end_loading()
-            self.update_history_table()
+        self.move_edit_history(redo=False)
 
     def redo(self) -> None:
+        self.move_edit_history(redo=True)
+
+    def move_edit_history(self, *, redo: bool) -> None:
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
             from ui.preview_editing import PreviewEditing
-            return PreviewEditing(lab).undo(redo=True)
-        if self.tracking_controller.undo_point(redo=True):
+            return PreviewEditing(lab).undo(redo=redo)
+        if self.tracking_controller.undo_point(redo=redo):
             return
-        if self.undo_continuous_step(redo=True):
+        if self.undo_continuous_step(redo=redo):
             return
         if not self.finish_tracking():
             return
-        count = self.history_selected_step_count(redo=True)
-        self.begin_loading(
-            "Redoing change..." if count == 1 else f"Redoing {count} changes..."
-        )
-        QApplication.processEvents()
+        count = self.history_selected_step_count(redo=redo)
+        self.begin_loading(tr("Redoing changes..." if redo else "Undoing changes..."))
         try:
-            for _ in range(count):
-                if not self._redo_once():
-                    break
+            direction = 'redo' if redo else 'undo'
+            if (count > 1 and self.manual_bundle is None
+                    and not any(getattr(self, f'{kind}_{direction}_stack') for kind in ('manual', 'camera'))):
+                moved = self.session.move_history(count, redo=redo)
+                if moved:
+                    message = tr('Redid {v0} changes.' if redo else 'Undid {v0} changes.', v0=len(moved))
+                    self.after_model_changed(message, command=moved[-1], history_ops={c.op for c in moved})
+            else:
+                step = self._redo_once if redo else self._undo_once
+                for _ in range(count):
+                    if not step():
+                        break
         finally:
             self.end_loading()
-            self.update_history_table()
 
     def show_history(self) -> None:
         self.update_history_table()

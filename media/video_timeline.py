@@ -130,7 +130,7 @@ def begin_video_timeline(path, fps, future):
 
 _FRAME_KEYS = {'frame_a', 'frame_b', 'frame', 'start_frame', 'end_frame', 'capture_frame', 'template_frame',
                'analysis_start_frame', 'analysis_end_frame', 'from_frame', 'to_frame'}
-_RANGE_KEYS = {'ranges', 'gap_ranges'}
+_RANGE_KEYS = {'ranges', 'gap_ranges', 'curve_ranges'}
 
 
 def _reference_list(value):

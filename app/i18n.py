@@ -1,11 +1,18 @@
 """One Qt translation boundary; English source text and external UTF-8 catalogues."""
 import json
 import weakref
+from codecs import BOM_UTF8
 from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 from string import Formatter
-from PySide6.QtCore import QCoreApplication, QSettings, QTranslator, QLibraryInfo, QLocale, QObject
+from PySide6.QtCore import QCoreApplication, QIODevice, QSaveFile, QSettings, QTranslator, QLibraryInfo, QLocale, QObject
 from app.paths import application_data_root, bundled_binary_root, macos_bundle
+
+
+LANGUAGE_LIST = 'languages.json'
+VALIDATION_VERSION = 1
+_RESERVED_LANGUAGE_CODES = {'en', Path(LANGUAGE_LIST).stem}
 
 
 class TranslatedText(str):
@@ -157,8 +164,13 @@ def catalogue_directories():
     return tuple(dict.fromkeys(roots))
 
 
+def is_catalogue_code(code):
+    return bool(code and code not in {'.', '..'} and code.casefold() not in _RESERVED_LANGUAGE_CODES
+                and not any(char in code for char in '/\\:'))
+
+
 def catalogue_path(language):
-    if not language or language in {'.', '..'} or any(char in language for char in '/\\:'):
+    if not is_catalogue_code(language):
         return None
     for directory in catalogue_directories():
         path = directory / f'{language}.json'
@@ -172,7 +184,7 @@ def catalogue_paths():
     for directory in catalogue_directories():
         try:
             for path in directory.glob('*.json'):
-                if path.stem.casefold() != 'en' and path.is_file():
+                if is_catalogue_code(path.stem) and path.is_file():
                     paths.setdefault(path.stem, path)
         except OSError:
             continue
@@ -181,11 +193,12 @@ def catalogue_paths():
 
 def parse_catalogue(data):
     try:
-        messages = json.loads(data.decode('utf-8-sig'))
+        content = json.loads(data.decode('utf-8-sig'))
     except (ValueError, RecursionError):
-        return {}
-    if not isinstance(messages, dict):
-        return {}
+        return None
+    if not isinstance(content, list) or len(content) != 2 or not all(isinstance(part, dict) for part in content):
+        return None
+    description, messages = content
 
     def format_fields(text):
         return sorted((name, spec, conversion or '') for _, name, spec, conversion in Formatter().parse(text)
@@ -199,38 +212,107 @@ def parse_catalogue(data):
                     valid[source] = translated
             except ValueError:
                 continue
-    return valid
+    if not valid:
+        return None
+    name = description.get('name')
+    return (name.strip() if isinstance(name, str) else '', valid)
+
+
+def _file_revision(path):
+    stat = path.stat()
+    return stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino
+
+
+@lru_cache(maxsize=16)
+def _catalogue_source(path, revision):
+    data = path.read_bytes()
+    text_bytes = data.removeprefix(BOM_UTF8).replace(b'\r\n', b'\n')
+    return data, sha256(text_bytes).hexdigest()
 
 
 @lru_cache(maxsize=16)
 def _read_catalogue(path, revision):
-    # The file revision is part of the cache key.
-    return parse_catalogue(path.read_bytes())
+    return parse_catalogue(_catalogue_source(path, revision)[0])
 
 
 def read_catalogue(path):
     path = Path(path)
     try:
-        stat = path.stat()
-        return _read_catalogue(path, (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino))
+        return _read_catalogue(path, _file_revision(path))
     except OSError:
-        return {}
+        return None
 
 
-def language_label(code):
+def language_label(code, name=''):
+    if name:
+        return name
     if code == 'en':
         return 'English'
-    if code == 'zh_CN':
-        return '简体中文'
     name = QLocale(code).nativeLanguageName()
     return f'{name} ({code})' if name else code
 
 
+def write_language_file(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    output = QSaveFile(str(path))
+    if not output.open(QIODevice.OpenModeFlag.WriteOnly) or output.write(data) != len(data) or not output.commit():
+        raise OSError(output.errorString())
+
+
+def _read_language_list(path):
+    try:
+        content = json.loads(path.read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError):
+        return None
+    return content if isinstance(content, dict) else None
+
+
 def available_languages():
-    languages = [('en', 'English')]
-    for code, path in sorted(catalogue_paths().items(), key=lambda item: item[0].casefold()):
-        if read_catalogue(path):
+    paths = catalogue_paths()
+    list_path = catalogue_directory() / LANGUAGE_LIST
+    saved = _read_language_list(list_path)
+    preferences = saved or {}
+    stored_order = preferences.get('order')
+    order = list(dict.fromkeys(code for code in stored_order if isinstance(code, str))) if isinstance(stored_order, list) else []
+    if 'en' not in order:
+        order.insert(0, 'en')
+    order.extend(sorted(paths.keys() - set(order), key=lambda code: (code.casefold(), code)))
+    stored_validation = preferences.get('validation') if preferences.get('validation_version') == VALIDATION_VERSION else None
+    if not isinstance(stored_validation, dict):
+        stored_validation = {}
+
+    languages = []
+    validation = {}
+    for code in order:
+        if code == 'en':
             languages.append((code, language_label(code)))
+            continue
+        path = paths.get(code)
+        if path is None:
+            continue
+        try:
+            revision = _file_revision(path)
+            _, digest = _catalogue_source(path, revision)
+            entry = stored_validation.get(code)
+            if (not isinstance(entry, dict) or entry.get('sha256') != digest
+                    or not isinstance(entry.get('valid'), bool) or not isinstance(entry.get('name'), str)):
+                catalogue = _read_catalogue(path, revision)
+                entry = {'sha256': digest, 'valid': catalogue is not None, 'name': catalogue[0] if catalogue else ''}
+        except OSError:
+            continue
+        validation[code] = entry
+        if entry['valid']:
+            languages.append((code, language_label(code, entry['name'])))
+
+    updated = {**preferences, 'order': order, 'validation_version': VALIDATION_VERSION, 'validation': validation}
+    if saved is not None and updated != saved:
+        try:
+            if _read_language_list(list_path) == saved:
+                write_language_file(list_path, (json.dumps(updated, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+        except OSError:
+            pass  # Read-only installations can still list and select languages.
     return languages
 
 
@@ -255,11 +337,14 @@ def install(app, language=None):
         translator.deleteLater()
     app._reviewer_translators=[]
     app._reviewer_language = 'en'
+    app._reviewer_language_label = language_label('en')
     app._reviewer_language_error = ''
     path = catalogue_path(language) if language.casefold() != 'en' else None
-    messages = read_catalogue(path) if path is not None else {}
-    if messages:
+    catalogue = read_catalogue(path) if path is not None else None
+    if catalogue is not None:
+        name, messages = catalogue
         app._reviewer_language = language
+        app._reviewer_language_label = language_label(language, name)
         qt=QTranslator(app)
         if qt.load(QLocale(language), 'qtbase', '_', QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
             app.installTranslator(qt);app._reviewer_translators.append(qt)

@@ -57,6 +57,22 @@ class RangeSelectionStateTests(unittest.TestCase):
                         self.w.cancel_pending_modes()
                     self.assertEqual(self.w.all_frames_check.isChecked(), checked)
 
+    def test_turning_off_all_frames_replaces_automatic_range_and_keeps_typed_range(self):
+        from PySide6.QtTest import QTest
+        w = self.w
+        w.selected_track_ids = {1}
+        w.all_frames_check.setChecked(True)
+        w.current_frame = 8
+        w.all_frames_check.setChecked(False)
+        self.assertEqual(w.range_edit.text(), '8')
+        w.range_edit.selectAll()
+        QTest.keyClicks(w.range_edit, '6-9')
+        self.assertTrue(w.range_edit.isModified())
+        w.all_frames_check.setChecked(True)
+        w.current_frame = 10
+        w.all_frames_check.setChecked(False)
+        self.assertEqual(w.range_edit.text(), '6-9')
+
 
 if __name__ == '__main__':
     unittest.main()

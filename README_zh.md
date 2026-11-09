@@ -216,6 +216,8 @@ Actions 的 `Optional release tag; blank uses build-<run number>` 同时决定 R
 
 界面语言默认英文，可在 Display → Others → Language 选择，或按 **Alt+L** 按列表顺序循环切换。切换即时生效。保存设置可保留下次启动使用的语言。
 
-添加语言时，将 `translations/zh_CN.json` 复制为新的区域代码文件，例如 `fr_FR.json`。翻译值并保留英文键及 `{v0}` 等占位符。Language 右侧的 **Browse** 可导入有效的 JSON 并立即切换。打开语言列表或循环切换时，程序扫描可执行程序或 macOS `.app` 同级的 `translations/`。单独移动 macOS `.app` 后，导入目录为 `~/Library/Application Support/AnnotationReviewer/translations/`。启动时只读取设置指定的语言。缺失或无效的翻译使用英文。
+添加语言时，将 `translations/zh_CN.json` 复制为新的区域代码文件，例如 `fr_FR.json`。在第一个对象中填写显示名称 `name`，在第二个对象中翻译值，保留英文键及 `{v0}` 等占位符。Language 右侧的 **Browse** 可导入有效的 JSON 并立即切换。打开语言列表或循环切换时，程序扫描可执行程序或 macOS `.app` 同级的 `translations/`。单独移动 macOS `.app` 后，导入目录为 `~/Library/Application Support/AnnotationReviewer/translations/`。启动时只读取设置指定的语言。缺失或无效的翻译使用英文。
+
+`settings.ini` 和语言 JSON 文件为 UTF-8 编码，有无 BOM 均可。
 
 Classes 表格可直接维护模型编号、类别和说明。Events／核验说明、下拉选项显示文字均在软件中编辑并保存到 `settings.ini`。

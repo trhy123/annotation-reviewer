@@ -406,6 +406,7 @@ class OperationsTrackingMixin:
         tp.curve_end.textChanged.connect(self.trajectory_scope_changed)
         tp.whole_curve.toggled.connect(self.trajectory_scope_changed)
         tp.whole_curve.radiusChanged.connect(lambda _value:self.update_trajectory_window())
+        self.range_edit.textChanged.connect(self.trajectory_range_text_changed)
         tp.soft_move.toggled.connect(lambda _checked:self.tracking_input.cancel_drag())
         tp.soft_radius.valueChanged.connect(lambda _value:self.tracking_input.cancel_drag())
         self.id_edit.textChanged.connect(self.trajectory_id_changed)
@@ -929,7 +930,9 @@ class OperationsTrackingMixin:
             widget.setEnabled(has_id and not tp.whole_curve.isChecked() and (preview is None or tp.tool.currentText()!='Edit'))
         for widget in (panel.curve_from_current, panel.curve_to_current):
             widget.setEnabled(preview is None or tp.tool.currentText()!='Edit' or not tp.pick_segment.isChecked())
-        scope_ready = tp.whole_curve.isChecked() or self.all_frames_check.isChecked() or bool(tp.curve_start.text().strip() and tp.curve_end.text().strip())
+        scope_ready = (tp.whole_curve.isChecked() or self.all_frames_check.isChecked()
+                       or bool(self.trajectory_common_ranges())
+                       or bool(tp.curve_start.text().strip() and tp.curve_end.text().strip()))
         panel.edit_curve.setEnabled(preview is not None or has_id and scope_ready)
         set_help(panel.edit_curve, help_message('operations.tracking.edit_curve'))
         for widget in (panel.add_anchor, panel.remove_anchor, panel.anchors, tp.kind, tp.lock, tp.mapping):
@@ -1136,8 +1139,10 @@ class OperationsTrackingMixin:
         elif self.command_mode_tabs.currentWidget() is self.edit_tab_widget and self.edit_tabs.currentWidget() is self.trajectory_panel:
             tp=self.trajectory_panel
             if ctrl.curve_preview is not None or tp.whole_curve.isChecked() or self.trajectory_target_id() is not None:
-                bounds = self.trajectory_range()
-                bands=[([bounds],(255,130,40),10)] if bounds else []
+                ranges = getattr(ctrl.curve_preview, 'ranges', None) if ctrl.curve_preview is not None else self.trajectory_common_ranges()
+                if not ranges and (bounds := self.trajectory_range()) is not None:
+                    ranges = [bounds]
+                bands = [(ranges, (255,130,40), 10)] if ranges else []
         elif (self.command_mode_tabs.currentWidget() is self.edit_tab_widget
               and (self.edit_tabs.tabText(self.edit_tabs.currentIndex()) == tr('Box')
                    or self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked())):
