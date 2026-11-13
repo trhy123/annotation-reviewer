@@ -282,6 +282,17 @@ class DataHistoryMixin:
 
     @staticmethod
     def command_history_details_text(command: EditCommand) -> str:
+        if command.op == "set_info_events" and "_event_changes" in command.params:
+            changes = command.params["_event_changes"]
+            before,after = (", ".join(dict.fromkeys(event.get("name",event["type"])
+                for event in changes[side])) for side in ("before","after"))
+            if before and after and before != after:
+                details = f"Event type: {before} → {after}"
+            elif before and not after:
+                details = f"Delete event: {before}"
+            else:
+                details = f"{'Update' if before else 'Set'} event: {after}"
+            return f"{command.created_at} {details}"
         if str(command.op) == "set_scale_calibration":
             display = str(command.params.get("display", "") or "").strip()
             cal_type = str(command.params.get("scale_type", "") or "").strip()
@@ -360,7 +371,7 @@ class DataHistoryMixin:
                              if self.camera_undo_stack or self.camera_redo_stack else None),
         }
 
-    def restore_saved_undo_state(self, state, path: Path) -> None:
+    def restore_saved_undo_state(self, state, path: Path, *, points=None) -> None:
         from core.annotation_import import tag_loaded_sources
 
         self.session.base_df = state['base_df']
@@ -384,6 +395,26 @@ class DataHistoryMixin:
                 self._manual_bundle_metadata_key = self.manual_metadata_key(self.manual_metadata)
         if (camera := state['camera_state']) is not None:
             self.restore_camera_state(camera, from_file=True)
+        if points is not None:
+            from app.config import boutlist_values_equal
+            current = self.current_point_boutlist_fields()
+            changed = {key for key in points
+                       if not boutlist_values_equal(key, current.get(key), points[key])}
+            fields = (
+                ('set_window', {'start_frame': 'analysis_start_frame', 'end_frame': 'analysis_end_frame'}),
+                ('set_capture', {'capture_frame': 'capture_frame'}),
+                ('set_hive', {'x': 'nest_x_px', 'y': 'nest_y_px', 'frame': 'hive_reference_frame'}),
+                ('set_scale_calibration', {'scale_calibration': 'scale_calibration', 'scale_px_per_cm': 'scale_px_per_cm'}),
+            )
+            for op, names in fields:
+                if changed.intersection(names.values()):
+                    self.session.add_command(EditCommand(
+                        op, {name: points.get(key, current.get(key)) for name, key in names.items()}, note='Opened bout metadata',
+                    ))
+            extras = {key: points[key] for key in ('victim_id_at_capture', 'captor_id_at_capture', 'review_notes')
+                      if key in changed}
+            if extras:
+                self.session.add_command(EditCommand('set_info_points', {'values': extras}, note='Opened bout metadata'))
         self.session._restored_undo_history = True
         self.compact_save_check.setCheckState(Qt.CheckState.Unchecked)
 
@@ -601,7 +632,7 @@ class DataHistoryMixin:
             "selected_binding_segment_keys": set(getattr(self, "_selected_binding_segment_keys", set())),
             "match_controls": {
                 "capture": int(self.match_capture_spin.value()) if hasattr(self, "match_capture_spin") else None,
-                "trk_capture": int(self.match_trk_capture_spin.value()) if hasattr(self, "match_trk_capture_spin") else None,
+                "trk_capture": (float(self.match_trk_capture_spin.value()) if self.match_trk_capture_spin.text().strip() else None) if hasattr(self, "match_trk_capture_spin") else None,
                 "trk_first": int(self.match_trk_first_spin.value()) if hasattr(self, "match_trk_first_spin") else None,
                 "trk_last": int(self.match_trk_last_spin.value()) if hasattr(self, "match_trk_last_spin") else None,
                 "trk_fps": float(self.match_trk_fps_spin.value()) if hasattr(self, "match_trk_fps_spin") else None,
@@ -746,6 +777,8 @@ class DataHistoryMixin:
                 widget = getattr(self, widget_name, None)
                 if widget is not None and controls.get(key) is not None:
                     self.set_widget_value_quietly(widget, controls.get(key))
+            if "trk_capture" in controls and controls["trk_capture"] is None:
+                self.match_trk_capture_spin.clear()
             if hasattr(self, "match_trk_fps_spin") and controls.get("trk_fps") is not None:
                 self.set_widget_value_quietly(self.match_trk_fps_spin, controls.get("trk_fps"))
             if hasattr(self, "match_trk_reverse_check"):
@@ -802,7 +835,7 @@ class DataHistoryMixin:
             "camera_controls": {
                 "enabled": bool(self.camera_motion_enable_check.isChecked()) if hasattr(self, "camera_motion_enable_check") else False,
                 "hud": bool(self.camera_motion_hud_check.isChecked()) if hasattr(self, "camera_motion_hud_check") else True,
-                "marker": bool(self.camera_motion_marker_check.isChecked()) if hasattr(self, "camera_motion_marker_check") else True,
+                "marker": self.camera_motion_marker_check.checkState().value if hasattr(self, "camera_motion_marker_check") else 1,
                 "anchor_count": self.camera_anchor_count_combo.currentText() if hasattr(self, "camera_anchor_count_combo") else str(self.camera_anchor_count),
                 "active_anchor": self.camera_active_anchor_combo.currentText() if hasattr(self, "camera_active_anchor_combo") else "",
                 "lock": bool(self.camera_anchor_lock_check.isChecked()) if hasattr(self, "camera_anchor_lock_check") else False,
@@ -849,10 +882,11 @@ class DataHistoryMixin:
             self.camera_anchor_count_combo.blockSignals(False)
         controls = snapshot.get("camera_controls", {})
         if controls:
+            if "marker" in controls:
+                self.set_camera_marker_state(controls["marker"])
             for widget_name, key in [
                 ("camera_motion_enable_check", "enabled"),
                 ("camera_motion_hud_check", "hud"),
-                ("camera_motion_marker_check", "marker"),
                 ("camera_anchor_lock_check", "lock"),
                 ("camera_motion_threshold_spin", "threshold"),
                 ("camera_motion_hud_scale_spin", "hud_scale"),
@@ -875,14 +909,14 @@ class DataHistoryMixin:
         self.refresh_display()
         self.update_window_title()
 
-    def push_camera_undo(self) -> None:
+    def push_camera_undo(self, *, include_session_df: bool = False) -> None:
         book = get_video_timeline(self.session.video_path)
         if book is not None and not book.active:
             if not hasattr(self, '_camera_timeline_base'):
                 self._camera_timeline_base = copy.deepcopy(self.camera_motion_keyframes)
                 self._camera_picture_refs = {}
             self._camera_timeline_last = copy.deepcopy(self.camera_motion_keyframes)
-        self.camera_undo_stack.append(self.camera_state_snapshot())
+        self.camera_undo_stack.append(self.camera_state_snapshot(include_session_df=include_session_df))
         self.camera_redo_stack.clear()
         self.update_history_table()
 
@@ -973,9 +1007,11 @@ class DataHistoryMixin:
             self.statusBar().showMessage(tr("Undo: camera motion edit"))
             self.update_history_table()
             return True
+        previous_capture_frame=self.session.working_capture_frame
         command = self.session.undo()
         if command:
-            self.after_model_changed(f"Undo: {command.describe()}", command=command, history_ops={command.op})
+            self.after_model_changed(f"Undo: {command.describe()}", command=command, history_ops={command.op},
+                                     previous_capture_frame=previous_capture_frame)
             return True
         return False
 
@@ -1016,9 +1052,11 @@ class DataHistoryMixin:
             self.statusBar().showMessage(tr("Redo: camera motion edit"))
             self.update_history_table()
             return True
+        previous_capture_frame=self.session.working_capture_frame
         command = self.session.redo()
         if command:
-            self.after_model_changed(f"Redo: {command.describe()}", command=command, history_ops={command.op})
+            self.after_model_changed(f"Redo: {command.describe()}", command=command, history_ops={command.op},
+                                     previous_capture_frame=previous_capture_frame)
             return True
         return False
 
@@ -1029,6 +1067,8 @@ class DataHistoryMixin:
         self.move_edit_history(redo=True)
 
     def move_edit_history(self, *, redo: bool) -> None:
+        if not self.require_video_index():
+            return
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
             from ui.preview_editing import PreviewEditing
@@ -1045,10 +1085,12 @@ class DataHistoryMixin:
             direction = 'redo' if redo else 'undo'
             if (count > 1 and self.manual_bundle is None
                     and not any(getattr(self, f'{kind}_{direction}_stack') for kind in ('manual', 'camera'))):
+                previous_capture_frame=self.session.working_capture_frame
                 moved = self.session.move_history(count, redo=redo)
                 if moved:
                     message = tr('Redid {v0} changes.' if redo else 'Undid {v0} changes.', v0=len(moved))
-                    self.after_model_changed(message, command=moved[-1], history_ops={c.op for c in moved})
+                    self.after_model_changed(message, command=moved[-1], history_ops={c.op for c in moved},
+                                             previous_capture_frame=previous_capture_frame)
             else:
                 step = self._redo_once if redo else self._undo_once
                 for _ in range(count):

@@ -1,7 +1,7 @@
 from __future__ import annotations
 from app.i18n import tr
 from ui.browse_history import browse_selection
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QEvent, QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QMessageBox
@@ -126,16 +126,12 @@ class SelectionMixin:
     def selected_uids_for_frame(self, frame_id: int) -> set[str]:
         if not self.selected_track_ids:
             return set()
-        out: set[str] = set()
         rows = self.session.frame_rows(int(frame_id), drawable_only=True)
-        if rows.empty:
-            return out
-        for _, row in rows.iterrows():
-            tid = safe_int(row.get("track_id"), None)
-            uid = str(row.get("_review_uid", ""))
-            if tid in self.selected_track_ids and uid:
-                out.add(uid)
-        return out
+        if rows.empty or "_review_uid" not in rows:
+            return set()
+        tracks = pd.to_numeric(rows["track_id"], errors="coerce").round()
+        return {str(uid) for uid in rows.loc[tracks.isin(self.selected_track_ids), "_review_uid"]
+                if str(uid)}
 
     def selection_indicator_target_for_frame(self, frame_id: int | None = None) -> tuple[float, float] | None:
         frame = int(frame_id or self.current_frame)
@@ -1325,6 +1321,8 @@ class SelectionMixin:
 
     @browse_selection
     def handle_canvas_click(self, x: int, y: int, ctrl: bool, shift: bool) -> None:
+        if not self.require_video_index():
+            return
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():
             row = lab.inspect(x, y)
@@ -1344,16 +1342,22 @@ class SelectionMixin:
         if self.handle_scale_left_click(float(x), float(y), ctrl=bool(ctrl)):
             return
         if self.setting_axis_origin:
+            self.axis_origin_reference_frame = int(self.current_frame)
             self.setting_axis_origin = False
             self.canvas.allow_outside_click = False
-            hx = safe_float(self.session.working_hive_x_px, math.nan)
-            hy = safe_float(self.session.working_hive_y_px, math.nan)
-            if math.isfinite(hx) and math.isfinite(hy) and math.hypot(float(x) - float(hx), float(y) - float(hy)) <= 18:
-                self.axis_origin_x_px = float(hx)
-                self.axis_origin_y_px = float(hy)
+            hive = self.hive_point_in_reference()
+            current_hive = (self.camera_canvas_transform_point(
+                self.camera_reference_matrix(self.hive_reference_frame(), expanded=False), *hive)
+                if hive is not None else None)
+            if current_hive is not None and math.hypot(float(x) - current_hive[0], float(y) - current_hive[1]) <= 18:
+                self.axis_origin_x_px, self.axis_origin_y_px = hive
+                self.axis_origin_reference_frame = self.hive_reference_frame()
             else:
                 self.axis_origin_x_px = float(x)
                 self.axis_origin_y_px = float(y)
+            self.commit_info_points({'axis_origin': dict(
+                x=self.axis_origin_x_px, y=self.axis_origin_y_px, frame=self.axis_origin_reference_frame)},
+                note='Set axis origin')
             self.update_axis_origin_label()
             self.refresh_display()
             return
@@ -1363,9 +1367,8 @@ class SelectionMixin:
                 self._hive_point_draft = None
             else:
                 point = (float(x), float(y))
-                if self.camera_hive_uses_canvas_coordinates():
-                    point = self.source_point_to_camera_canvas(float(x), float(y), int(self.current_frame)) or point
                 self._hive_point_draft = tuple(round(value) for value in point)
+                self._hive_reference_frame_draft = int(self.current_frame)
             self.update_point_buttons()
             return
         if self.setting_camera_motion_anchor:
@@ -1384,6 +1387,8 @@ class SelectionMixin:
             self.x_edit.setText(str(int(x)))
             self.y_edit.setText(str(int(y)))
             self.update_change_preview()
+            # Flush paint requests before queued interpolation/trail work.
+            QApplication.sendPostedEvents(None, QEvent.Type.UpdateRequest)
             self.statusBar().showMessage(tr("Box x/y captured. Press Apply to update the selected range."))
             return
         if (self.tracking_input.tracking_input_active() or

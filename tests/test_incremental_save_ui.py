@@ -39,6 +39,39 @@ class IncrementalSaveUiTests(unittest.TestCase):
         self.assertEqual(loaded.loc[loaded._review_uid.eq(uid), 'x'].iloc[0], 70)
         self.assertEqual(meta['info_points']['review_notes'], 'saved')
 
+    def test_save_binding_values_into_legacy_string_columns(self):
+        import pandas as pd
+        from matching.manual_binding_model import ManualBindingModel
+        from ui.operations.binding import OperationsBindingMixin
+
+        frame = self.session.working_df
+        frame['_bind_derived'] = [True, True, False]
+        frame['_bind_manual_track'] = ['A', 'A', '']
+        frame['_bind_manual_only'] = [False, True, False]
+        frame['_bind_source_track_id'] = [7, float('nan'), float('nan')]
+        numeric_columns = ('manual_binding_source_track_id', 'manual_binding_manual_only',
+                           'manual_binding_finalized')
+        for column in numeric_columns:
+            frame[column] = pd.Series(['', '', '12'], index=frame.index, dtype='string')
+        model = ManualBindingModel()
+        model.finalized_tracks['A'] = ()
+        host = SimpleNamespace(session=self.session, manual_binding_model=model)
+        self.session.invalidate_incremental_save()
+        snapshot, _ = self.session.prepare_save(self.path)
+        OperationsBindingMixin.sync_persisted_manual_binding_state(host, frame=snapshot.working_df)
+        worker = AnnotationSaveWorker(snapshot, self.path, [], '{}', '[]', '', {})
+        failures = []
+        worker.failed.connect(failures.append)
+        worker.run()
+        self.assertEqual(failures, [])
+        saved, _ = load_annotations(self.path)
+        self.assertEqual(saved[numeric_columns[0]].iloc[0], 7)
+        self.assertTrue(pd.isna(saved[numeric_columns[0]].iloc[1]))
+        self.assertEqual(saved[numeric_columns[1]].iloc[:2].tolist(), [0, 1])
+        self.assertEqual(saved[numeric_columns[2]].iloc[:2].tolist(), [1, 1])
+        self.assertEqual(saved.loc[2, list(numeric_columns)].tolist(), ['12', '12', '12'])
+        self.assertEqual(frame[numeric_columns[0]].tolist(), ['', '', '12'])
+
     def test_merge_batch_delta_save_matches_live_result(self):
         command=EditCommand('batch_edit',dict(commands=[
             dict(op='delete',params=dict(track_id=1,ranges=[(2,2)])),
@@ -253,6 +286,44 @@ class SaveButtonsTests(unittest.TestCase):
                     prompt.assert_called()
                     self.assertEqual(saved.call_args.args[1], 'Saved')
                     self.assertFalse(saving())
+
+    def test_copy_keeps_full_undo_when_opened_with_new_bout_metadata(self):
+        import shutil
+        import time
+        from PySide6.QtTest import QTest
+        from test_settings_roundtrip import SettingsRoundtripTests
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            result, copied = root / 'result.sqlite', root / 'copied.sqlite'
+            with ResultStore(result) as store:
+                store.save(rows())
+            with SettingsRoundtripTests.window(self, root / 'settings.ini') as window, \
+                 patch.object(window, 'schedule_recovery_snapshot'), \
+                 patch.object(window, 'prompt_update_boutlist_fields'), \
+                 patch.object(window, 'defer_until_picture_index', return_value=False), \
+                 patch('ui.operations.file.QMessageBox.information'), \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                window.load_csv(result, auto_open_video=False, preserve_manual=False)
+                window.verify_before_save_check.setChecked(False)
+                window.session.add_command(EditCommand('delete', {'track_id': 1, 'ranges': [(2, 2)]}))
+                window.save_current_annotations()
+                deadline = time.monotonic() + 10
+                while window.csv_save_thread is not None and time.monotonic() < deadline:
+                    QTest.qWait(10)
+                self.assertIsNone(window.csv_save_thread)
+                failed.assert_not_called()
+                shutil.copyfile(result, copied)
+                with patch.object(window, 'resolve_metadata_conflicts', side_effect=lambda saved, bout: {**saved, **bout}):
+                    window.load_csv(copied, {'analysis_start_frame': 2},
+                                    auto_open_video=False, preserve_manual=False)
+                failed.assert_not_called()
+                self.assertTrue(window.session._restored_undo_history)
+                self.assertEqual(window.session.working_analysis_start_frame, 2)
+                self.assertTrue(window._undo_once())
+                self.assertNotEqual(window.session.working_analysis_start_frame, 2)
+                self.assertTrue(window._undo_once())
+                self.assertEqual(len(window.session.working_df), len(rows()))
 
     def test_reopen_restores_history_only_for_complete_saves(self):
         import sqlite3

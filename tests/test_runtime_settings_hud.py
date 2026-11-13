@@ -4,7 +4,7 @@ import tempfile
 import unittest
 import numpy as np
 from unittest.mock import patch
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QColor
 from app.settings import read_postprocess_settings, write_postprocess_settings, remove_transient_settings
 import test_settings_roundtrip as fixtures
@@ -13,6 +13,47 @@ import test_settings_roundtrip as fixtures
 class RuntimeSettingsHudTests(unittest.TestCase):
     setUpClass = fixtures.SettingsRoundtripTests.__dict__['setUpClass']
     window = fixtures.SettingsRoundtripTests.window
+
+    def test_gpu_preference_preserves_unrelated_windows_flags(self):
+        import sys
+        from unittest.mock import MagicMock
+        from media.gpu import set_render_preference, prepare_render_environment
+        registry=MagicMock()
+        registry.QueryValueEx.return_value=("GpuPreference=1;OtherFlag=enabled;",1)
+        with patch.dict(sys.modules,winreg=registry),patch("media.gpu.sys.platform","win32"):
+            set_render_preference("high")
+            self.assertEqual(registry.SetValueEx.call_args.args[-1],"OtherFlag=enabled;GpuPreference=2;")
+            registry.QueryValueEx.return_value=("GpuPreference=2;OtherFlag=enabled;",1)
+            set_render_preference("auto")
+            self.assertEqual(registry.SetValueEx.call_args.args[-1],"OtherFlag=enabled;")
+        with patch("media.gpu.sys.platform","linux"),patch.dict("os.environ",{},clear=True):
+            from types import SimpleNamespace
+            prepare_render_environment(SimpleNamespace(value=lambda *_args:"1"))
+            import os
+            self.assertEqual(os.environ["DRI_PRIME"],"1")
+
+    def test_editing_existing_ruler_updates_placement_without_rebasing_other_points(self):
+        image=np.zeros((100,200,3),np.uint8)
+        with tempfile.TemporaryDirectory() as folder,self.window(Path(folder)/'settings.ini') as w:
+            w.session.set_video_info('sample.mp4',fps=25,total_frames=9,width=200,height=100)
+            w.session.scale_calibration={'type':'uniform','px_per_cm':20,'lines':[
+                {'id':'L1','points':[[10,20],[50,20],[90,20]],'length_cm':4,
+                 'reference_frame':1,'placement_frame':1}]}
+            w.session.scale_px_per_cm=20
+            w.camera_motion_keyframes={1:[(30,40)],9:[(42,40)]}
+            w.overlay_gl_disabled_for_session=True;w.refresh_bounds()
+            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+            w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+            w.show_frame(6,update_panels=False,frame_override=image)
+            w.begin_scale_edit();w.move_scale_point_to(0,1,60,20)
+            self.assertTrue(w.apply_scale_edit())
+            line=w.session.scale_calibration['lines'][0]
+            self.assertEqual(line['placement_frame'],6);self.assertEqual(line['reference_frame'],1)
+            self.assertEqual(line['points'][0],[10.,20.]);self.assertEqual(line['points'][-1],[90.,20.])
+            w.show_frame(8,update_panels=False,frame_override=image)
+            w.begin_scale_edit();w.move_scale_point_to(0,0,5,20)
+            self.assertTrue(w.apply_scale_edit())
+            self.assertEqual(w.session.scale_calibration['lines'][0]['placement_frame'],8)
 
     def test_camera_hud_alias_and_scoped_save_roundtrip(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -31,6 +72,244 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.save_display_settings()
                 self.assertFalse(w.setting_bool('display/hud_camera',True))
                 self.assertFalse(w.setting_bool('camera/show_hud',True))
+
+    def test_camera_anchor_display_modes_roundtrip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'settings.ini'
+            with self.window(path) as w:
+                self.assertEqual(w.camera_motion_threshold(), 1)
+                self.assertIn('Click Threshold', w.camera_motion_threshold_btn.toolTip())
+                marker = w.camera_motion_marker_check
+                self.assertEqual(marker.checkState(), Qt.CheckState.PartiallyChecked)
+                w.session.set_video_info('sample.mp4', fps=25, total_frames=8, width=200, height=100)
+                w.camera_motion_keyframes = {1: [(30, 40)], 8: [(32, 41)]}
+                w.set_widget_value_quietly(w.camera_motion_enable_check, True)
+                w.refresh_bounds()
+                w.show_frame(1, update_panels=False, frame_override=np.zeros((100, 200, 3), np.uint8))
+                for state in (Qt.CheckState.PartiallyChecked, Qt.CheckState.Unchecked, Qt.CheckState.Checked):
+                    marker.setCheckState(state)
+                    w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+                    self.assertEqual(w.slider.camera_keyframes, [1, 8] if state == Qt.CheckState.Checked else [])
+                    self.assertEqual(bool(w.canvas.overlay_camera_markers), state != Qt.CheckState.Unchecked)
+                    w.command_mode_tabs.setCurrentWidget(w.camera_tab_widget)
+                    self.assertEqual(w.slider.camera_keyframes, [1, 8])
+                    self.assertEqual(bool(w.canvas.overlay_camera_markers), state != Qt.CheckState.Unchecked)
+                    w.save_display_settings(scope='Camera canvas')
+                    self.assertEqual(int(w.settings.value('camera/show_anchor')), state.value)
+                marker.setCheckState(Qt.CheckState.PartiallyChecked)
+                w.settings_scope_combo.setCurrentText('Camera canvas')
+                w.reset_display_settings()
+                self.assertEqual(marker.checkState(), Qt.CheckState.Checked)
+            with self.window(path) as w:
+                self.assertEqual(w.camera_motion_marker_check.checkState(), Qt.CheckState.Checked)
+
+    def test_scale_calibration_bars_only_appear_in_scale(self):
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:
+            w.session.scale_calibration = {
+                'type': 'uniform', 'lines': [{'points': [[10, 20], [90, 20]], 'length_cm': 4}],
+            }
+            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+            w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+            self.assertTrue(w.canvas.scale_bar_overlay_visible)
+            w.command_mode_tabs.setCurrentWidget(w.camera_tab_widget)
+            self.assertFalse(w.canvas.scale_bar_overlay_visible)
+            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+            self.assertTrue(w.canvas.scale_bar_overlay_visible)
+
+    def test_pin_single_scale_bar_preserves_canvas_position_and_length(self):
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:
+            w.session.set_video_info('sample.mp4', fps=25, total_frames=9, width=200, height=100)
+            w.session.scale_calibration = {
+                'type': 'uniform', 'lines': [{'points': [[10, 20], [90, 20]], 'length_cm': 4}],
+            }
+            w.camera_motion_keyframes = {1: [(30, 40)], 9: [(42, 40)]}
+            w.set_widget_value_quietly(w.camera_motion_enable_check, True)
+            w.set_widget_value_quietly(w.camera_canvas_expand_check, True)
+            w.overlay_gl_disabled_for_session = True
+            w.refresh_bounds()
+            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+            w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+            image = np.zeros((100, 200, 3), np.uint8)
+            w.show_frame(4, update_panels=False, frame_override=image)
+            reference = w.canvas.scale_bar_overlay[0]['points']
+            self.assertFalse(w.pin_scale_bar_btn.isEnabled())
+            w.begin_scale_edit()
+            self.assertTrue(w.pin_scale_bar_btn.isEnabled())
+            w.pin_scale_bar_btn.click()
+            self.assertFalse(w.pin_scale_bar_btn.isEnabled())
+            self.assertEqual(w.scale_pending_space, 'source')
+            self.assertEqual(w.canvas.scale_bar_overlay[0]['points'], reference)
+            w.cancel_scale_edit()
+            self.assertNotIn('space', w.session.scale_calibration)
+            w.begin_scale_edit()
+            w.pin_scale_bar_btn.click()
+            self.assertTrue(w.apply_scale_edit())
+            self.assertEqual(w.session.scale_calibration.get('space', 'source'), 'source')
+            self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 1)
+            self.assertEqual(w.session.scale_calibration['lines'][0]['placement_frame'], 4)
+            self.assertAlmostEqual(w.session.scale_px_per_cm, 20)
+            w.show_frame(9, update_panels=False, frame_override=image)
+            self.assertNotEqual(w.source_point_to_camera_canvas(10, 20), tuple(reference[0]))
+            self.assertEqual(w.canvas.scale_bar_overlay[0]['points'], reference)
+
+    def test_pin_scale_bar_uses_calibration_frame_after_reopening(self):
+        image = np.zeros((100, 200, 3), np.uint8)
+        with tempfile.TemporaryDirectory() as folder:
+            settings = Path(folder) / 'settings.ini'
+            annotation = Path(folder) / 'reviewed.sqlite'
+            source = Path(folder) / 'input.csv'
+            source.write_text('frame,track_id,class,detected,confidence,x,y,w,h\n1,1,bee,1,90,45,40,15,15\n',
+                              encoding='utf-8')
+            with self.window(settings) as w:
+                w.session.load_csv(source)
+                w.session.set_video_info('sample.mp4', fps=25, total_frames=9, width=200, height=100)
+                w.overlay_gl_disabled_for_session = True
+                w.refresh_bounds()
+                w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+                w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+                w.show_frame(2, update_panels=False, frame_override=image)
+                w.begin_scale_edit()
+                w.add_scale_bar()
+                self.assertEqual(w.scale_pending_bars[0]['reference_frame'], 2)
+                w.show_frame(4, update_panels=False, frame_override=image)
+                w.move_scale_point_to(0, 0, 10, 20)
+                w.move_scale_point_to(0, 1, 90, 20)
+                w.show_frame(7, update_panels=False, frame_override=image)
+                w.write_scale_length_map(w.scale_pending_bars[0], {0: 4})
+                self.assertTrue(w.apply_scale_edit())
+                from core.reviewer_core import EditCommand
+                w.session.add_command(EditCommand('set_hive', {'x': 50, 'y': 30, 'frame': 3}))
+                w.session.save_edited_as(annotation)
+
+            with self.window(settings) as w:
+                w.session.load_csv(annotation)
+                self.assertEqual(w.session.working_info_points['hive_reference_frame'], 3)
+                self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 4)
+                w.session.set_video_info('sample.mp4', fps=25, total_frames=9, width=200, height=100)
+                w.camera_motion_keyframes = {1: [(30, 40)], 9: [(42, 40)]}
+                w.set_widget_value_quietly(w.camera_motion_enable_check, True)
+                w.set_widget_value_quietly(w.camera_canvas_expand_check, True)
+                w.overlay_gl_disabled_for_session = True
+                w.refresh_bounds()
+                w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+                w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+                w.show_frame(9, update_panels=False, frame_override=image)
+                before = w.canvas.scale_bar_overlay[0]['points']
+                expected = [list(w.source_point_to_camera_canvas(x, 20, 4)) for x in (10, 90)]
+                self.assertEqual(before, expected)
+                w.begin_scale_edit()
+                w.pin_scale_bar_btn.click()
+                self.assertTrue(w.apply_scale_edit())
+                self.assertEqual(w.current_frame, 9)
+                self.assertEqual(w.canvas.scale_bar_overlay[0]['points'], expected)
+                self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 1)
+                self.assertEqual(w.session.scale_calibration['lines'][0]['placement_frame'], 4)
+                self.assertAlmostEqual(w.session.scale_px_per_cm, 20)
+
+    def test_hive_and_scale_stay_with_background_across_canvas_toggle(self):
+        from core.reviewer_core import EditCommand
+        image = np.zeros((100, 200, 3), np.uint8)
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:
+            w.session.set_video_info('sample.mp4', fps=25, total_frames=9, width=200, height=100)
+            w.session.add_command(EditCommand('set_hive', {'x': 50, 'y': 30, 'frame': 3}))
+            metric = np.array([[.05, .002, 0.], [0., .05, 0.], [.0001, 0., 1.]])
+            w.session.scale_calibration = {'type': 'homography', 'matrix_px_to_cm': metric.tolist(), 'lines': [
+                {'id': 'L1', 'points': [[20, 30], [80, 30]], 'length_cm': 3, 'reference_frame': 3},
+                {'id': 'L2', 'points': [[20, 60], [80, 60]], 'length_cm': 3, 'reference_frame': 1},
+            ]}
+            w.camera_motion_keyframes = {1: [(30, 40)], 9: [(42, 58)]}
+            w.set_widget_value_quietly(w.camera_motion_enable_check, True)
+            w.overlay_gl_disabled_for_session = True
+            w.refresh_bounds()
+            w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+            w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+            w.show_frame(3, update_panels=False, frame_override=image)
+            np.testing.assert_allclose(w.canvas.axis_origin_point, (50, 30))
+            w.set_widget_value_quietly(w.camera_canvas_expand_check, True)
+            w.show_frame(3, update_panels=False, frame_override=image)
+            pinned = w.canvas.axis_origin_point
+            bar = w.canvas.scale_bar_overlay[0]['points']
+            np.testing.assert_allclose(pinned, w.source_point_to_camera_canvas(50, 30, 3))
+            w.show_frame(9, update_panels=False, frame_override=image)
+            np.testing.assert_allclose(w.canvas.axis_origin_point, pinned)
+            np.testing.assert_allclose(w.canvas.scale_bar_overlay[0]['points'], bar)
+            effective = np.asarray(w.canvas.overlay_video_info['scale_calibration']['matrix_px_to_cm'])
+            measured = effective @ [*pinned, 1.]
+            expected_metric = metric @ [50., 30., 1.]
+            np.testing.assert_allclose(measured / measured[2], expected_metric / expected_metric[2])
+            w.update_scale_status_labels()
+            self.assertIn('L1 placed at Frame=3', w.scale_condition_label.toolTip())
+            self.assertIn('L2 placed at Frame=1', w.scale_condition_label.toolTip())
+            w.update_point_buttons()
+            self.assertEqual(w.hive_btn.toolTip(), '50, 30 (Frame=3)')
+            w.set_widget_value_quietly(w.camera_canvas_expand_check, False)
+            w.show_frame(9, update_panels=False, frame_override=image)
+            np.testing.assert_allclose(w.source_point_to_camera_canvas(*w.canvas.axis_origin_point, 9), pinned)
+
+    def test_scale_and_axis_placements_work_before_or_after_camera_anchors(self):
+        image = np.zeros((100, 200, 3), np.uint8)
+        for anchors_first in (False, True):
+            with self.subTest(anchors_first=anchors_first), tempfile.TemporaryDirectory() as folder, \
+                    self.window(Path(folder) / 'settings.ini') as w:
+                w.session.set_video_info('sample.mp4', fps=25, total_frames=9, width=200, height=100)
+                w.overlay_gl_disabled_for_session = True
+                def add_anchors():
+                    w.camera_motion_keyframes = {1: [(30, 40)], 9: [(42, 58)]}
+                    w.invalidate_camera_motion_interpolator()
+                    w.set_widget_value_quietly(w.camera_motion_enable_check, True)
+                    w.set_widget_value_quietly(w.camera_canvas_expand_check, True)
+                if anchors_first:
+                    add_anchors()
+                w.refresh_bounds()
+                w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+                w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
+                w.show_frame(3, update_panels=False, frame_override=image)
+                w.begin_scale_edit()
+                w.add_scale_bar()
+                w.move_scale_point_to(0, 0, 20, 30)
+                w.move_scale_point_to(0, 1, 80, 30)
+                w.write_scale_length_map(w.scale_pending_bars[0], {0: 3})
+                self.assertTrue(w.apply_scale_edit())
+                w.show_frame(4, update_panels=False, frame_override=image)
+                w.setting_axis_origin = True
+                w.handle_canvas_click(70, 45, False, False)
+                self.assertEqual(w.session.working_info_points['axis_origin'], dict(x=70., y=45., frame=4))
+                self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 3)
+                if not anchors_first:
+                    add_anchors()
+                w.show_frame(9, update_panels=False, frame_override=image)
+                expected = w.source_point_to_camera_canvas(70, 45, 4)
+                np.testing.assert_allclose(w.canvas.axis_origin_point, expected)
+                np.testing.assert_allclose(w.canvas.scale_bar_overlay[0]['points'], [
+                    w.source_point_to_camera_canvas(x, 30, 3) for x in (20, 80)])
+                w.set_widget_value_quietly(w.camera_canvas_expand_check, False)
+                w.show_frame(9, update_panels=False, frame_override=image)
+                np.testing.assert_allclose(w.source_point_to_camera_canvas(*w.canvas.axis_origin_point, 9), expected)
+
+    def test_default_boutlist_scoped_save_persists_the_file(self):
+        from app.config import resolve_config_path
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:
+            target = Path(folder) / 'chosen.csv'
+            target.write_text('trial_id\n001\n', encoding='utf-8')
+            w.default_boutlist_edit.setText(str(target))
+            w.refresh_settings_dirty_state()
+            self.assertIn('Boutlist fields',w.unsaved_settings_groups)
+            self.assertFalse(w.sync_fields_dialog.save_btn.isEnabled())
+            self.assertFalse(w.review_fields_dialog.save_btn.isEnabled())
+            w.save_display_settings(scope='Boutlist fields')
+            self.assertEqual(resolve_config_path(w.settings.value('paths/default_boutlist'), target).resolve(), target.resolve())
+            self.assertNotIn('Boutlist fields',w.unsaved_settings_groups)
+
+    def test_pending_box_handles_follow_source_to_canvas_mapping(self):
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / 'settings.ini') as w:
+            w.canvas.resize(800, 600)
+            w.canvas.set_frame_bgr(np.zeros((143, 200, 3), np.uint8))
+            matrix = np.array([[1., 0., 0.], [0., 1., 43.], [0., 0., 1.]])
+            w.canvas.set_coordinate_transform(matrix)
+            w.canvas.set_pending_box(dict(x=60, y=50, w=20, h=10), handles=True)
+            pos = w.canvas.video_to_widget_float(*w.canvas.source_to_display_float(50, 45))
+            self.assertEqual(w.canvas.hit_pending_handle(pos), 'tl')
+            np.testing.assert_allclose(w.canvas.widget_to_source_float(pos), (50, 45), atol=.2)
 
     def test_expanded_camera_canvas_preserves_all_hud_styles_and_events(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -96,10 +375,13 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.settings_scope_combo.setCurrentText('All')
                 w.save_display_settings()
                 self.assertFalse(w.settings.contains('boutlist_fields/analysis_end_frame'))
-                w.boutlist_field_edits['analysis_end_frame'].clear()
+                table=w.boutlist_sync_table
+                row=next(i for i in range(table.rowCount()) if table.item(i,0).text()=='analysis_end_frame')
+                table.item(row,1).setCheckState(Qt.Unchecked)
+                table.item(row,2).setText('')
                 w.settings_scope_combo.setCurrentText('Boutlist fields')
                 w.save_display_settings()
-                self.assertEqual(w.settings.value('boutlist_fields/analysis_end_frame'), '')
+                self.assertEqual(w.settings.value('boutlist_sync/analysis_end_frame/column'), '')
             with self.window(path) as w:
                 self.assertEqual(w.hud_settings()['frame']['font_size'], 19)
                 self.assertEqual(w.hud_settings()['frame']['color'], (20, 150, 220))
@@ -109,7 +391,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 self.assertEqual(w.hud_settings()['scale']['font_size'], expected_sizes['scale'])
                 self.assertFalse(w.settings.contains('display/hud_font_size'))
                 self.assertFalse(w.hud_checks['counts'].isChecked())
-                self.assertEqual(w.boutlist_field_edits['analysis_end_frame'].text(), '')
+                self.assertEqual(next(row for row in w.boutlist_sync_table.definitions() if row['key']=='analysis_end_frame')['column'], '')
                 self.assertFalse(w.save_target_only)
                 self.assertIsNone(w.export_selection['frame_rect'])
 

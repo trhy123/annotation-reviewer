@@ -186,6 +186,10 @@ def normalize_line(line: Any, *, fallback_id: str | None = None) -> dict[str, An
     out: dict[str, Any] = {"id": line_id, "points": points}
     if lengths:
         out["lengths_cm"] = lengths
+    for key in ("reference_frame", "placement_frame"):
+        frame = line.get(key)
+        if type(frame) is int and frame > 0:
+            out[key] = frame
     return out
 
 
@@ -1424,6 +1428,9 @@ def calibration_to_json_value(value: Any, fallback_scale_px_per_cm: Any = math.n
             "id": str(line["id"]),
             "points": [[round(float(x), 6), round(float(y), 6)] for x, y in line["points"]],
         }
+        for key in ("reference_frame", "placement_frame"):
+            if key in line:
+                item[key] = line[key]
         lengths = _normalize_length_records(line.get("lengths_cm"), len(line["points"]))
         if lengths:
             item["lengths_cm"] = [

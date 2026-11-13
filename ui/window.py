@@ -166,6 +166,7 @@ class MainWindow(
         super().__init__()
         self.setAcceptDrops(True)
         self.session = V5AnnotationSession()
+        self._opened_annotation_paths = set()
         self.cap: cv2.VideoCapture | None = None
         self.mpv_gl_renderer: LibMpvOpenGLRenderer | None = None
         self.mpv_available = False
@@ -180,7 +181,9 @@ class MainWindow(
         self.selected_boutlist_row_index: int | None = None
         self.selected_boutlist_row_snapshot: dict[str, str] | None = None
         ensure_settings_ini()
-        self.settings = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+        from app.settings import OrderedSettings,apply_ui_theme
+        self.settings = OrderedSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+        apply_ui_theme(QApplication.instance(),str(self.settings.value('ui/theme','system')))
         from core.class_catalog import load_class_catalog
         self.model_class_names, self.id_class_groups = load_class_catalog(self.settings.fileName())
         self.class_names = tuple(self.model_class_names.values())
@@ -364,10 +367,10 @@ class MainWindow(
         ] = {}
         self.camera_motion_by_frame: dict[int, dict[str, Any]] = {}
         self._camera_anchor_samples_cache: list[
-            tuple[tuple[int, ...], tuple[tuple[int, int], ...]]
+            tuple[list[int], list[tuple[int, int]]]
         ] = []
         self._camera_interpolator_signature: tuple[Any, ...] | None = None
-        self._camera_hud_segments: list[tuple[int, int, dict[str, Any]]] = []
+        self._camera_hud_segments: list[tuple[int, int, dict[str, Any]]] | None = None
         self._camera_anchor_drag_state: dict[str, Any] | None = None
         self._camera_anchor_preview_pending = False
         self.camera_undo_stack: list[dict[str, Any]] = []
@@ -527,6 +530,7 @@ class MainWindow(
         self.picking_avoid_color = False
         self.axis_origin_x_px: float | None = None
         self.axis_origin_y_px: float | None = None
+        self.axis_origin_reference_frame: int | None = None
         self.anchor_a: dict[str, Any] | None = None
         self.anchor_b: dict[str, Any] | None = None
         self.pending_draw_box: dict[str, float] | None = None
@@ -668,6 +672,12 @@ class MainWindow(
         self.statusBar().setContentsMargins(8, 0, 8, 0)
         self.statusBar().addPermanentWidget(self.processing_label)
         self.statusBar().addPermanentWidget(self.processing_bar)
+        self.index_retry_btn = QPushButton(tr("Retry indexing"))
+        self.index_retry_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.index_retry_btn.clicked.connect(lambda: self.start_video_pts_index_build(
+            self.session.video_path, retry=True) if self.session.video_path else None)
+        self.index_retry_btn.hide()
+        self.statusBar().addPermanentWidget(self.index_retry_btn)
         self.statusBar().addPermanentWidget(self.mouse_label)
 
     def update_loading_label_geometry(self) -> None:
@@ -969,6 +979,7 @@ class MainWindow(
         self.operation_input_history.flush()
         self.operation_stash.close()
         self._closing = True
+        self.stop_video_index()
         if hasattr(self,'seek_thumbnail'):
             self.seek_thumbnail.close()
         job=getattr(self,'_active_document_load',None)
@@ -978,11 +989,9 @@ class MainWindow(
         self.filter_controller.close()
         self.detection_ui.close()
         from core.annotation_store import finalize_result
-        opened_results = {self.session.csv_path, getattr(self.session, 'last_saved_path', None),
-                          self.detection_ui.raw_cache}
-        opened_results.update(self.file_csv_combo.itemData(i) for i in range(self.file_csv_combo.count()))
-        for path in opened_results:
-            if path:
+        opened = self._opened_annotation_paths | {self.session.csv_path, self.session.last_saved_path}
+        for path in (Path(value) for value in opened if value):
+            if any(path.with_name(path.name + suffix).exists() for suffix in ('-wal', '-shm')):
                 finalize_result(path)
         self._trajectory_smooth_timer.stop()
         QApplication.instance().removeEventFilter(self.tracking_input)
@@ -1023,4 +1032,5 @@ class MainWindow(
             self.idle_layer_cache.shutdown()
         if hasattr(self, "recovery_store"):
             self.recovery_store.complete_clean_shutdown()
+        self.settings.sync()
         event.accept()

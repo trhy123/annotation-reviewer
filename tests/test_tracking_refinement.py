@@ -42,6 +42,21 @@ class RefinementTests(unittest.TestCase):
         self.assertFalse(self.ctrl.running)
         self.assertEqual(self.ctrl.failure['frame'],2)
 
+    def test_trajectory_can_preview_and_commit_negative_coordinates(self):
+        self.populate()
+        tp = self.window.trajectory_panel
+        tp.curve_start.setValue(1)
+        tp.curve_end.setValue(9)
+        self.ctrl.start_curve()
+        preview = self.ctrl.curve_preview
+        preview.move(1, 'point', (35, -20))
+        self.window.tracking_input.update_curve_geometry()
+        screen = self.window.tracking_input.point(35, -20)
+        np.testing.assert_allclose(self.window.tracking_input.curve_screen_points[0, 1:],
+                                   (screen.x(), screen.y()), atol=1)
+        self.ctrl.apply_curve()
+        self.assertAlmostEqual(self.window.session.frame_rows(1).iloc[0].y, -20)
+
     def test_template_selection_cancelled_by_manual_point_preserves_ready_bank(self):
         self.ctrl.arm_keyframe()
         self.assertFalse(self.ctrl.template_ready)
@@ -379,7 +394,9 @@ class OverwriteVideoTests(unittest.TestCase):
                 self.assertTrue(condition(),ctrl.panel.status.text())
             try:
                 w.render_mode_combo.setCurrentText('cpu_frames');w.settings.setValue('decoder/backend','opencv')
-                w.load_video(video,auto_open_csv=False);ctrl.begin('Auto');ctrl.set_keyframe(dict(x=48,y=58,w=16,h=16))
+                w.load_video(video,auto_open_csv=False)
+                pump(lambda:not w.video_index_pending())
+                self.assertTrue(ctrl.begin('Auto'));ctrl.set_keyframe(dict(x=48,y=58,w=16,h=16))
                 pump(lambda:ctrl.template_ready)
                 for f in range(2,13):ctrl.buffer.put(f,dict(x=48+(f-1)*2,y=58,w=16,h=16),'manual_point')
                 ctrl.buffer.put(7,dict(x=140,y=100,w=16,h=16),'template_track')

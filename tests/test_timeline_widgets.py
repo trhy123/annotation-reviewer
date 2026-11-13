@@ -11,6 +11,19 @@ from ui.timeline_widgets import SeekSlider
 
 
 class SeekSliderReviewRangeTests(unittest.TestCase):
+    def test_thumbnail_hover_ends_at_the_vertical_center(self):
+        slider=SeekSlider();slider.resize(600,80);slider.setRange(1,100)
+        hovered=[];left=[]
+        slider.frameHovered.connect(hovered.append);slider.hoverLeft.connect(lambda:left.append(True))
+        def move(y):
+            event=QMouseEvent(QEvent.Type.MouseMove,QPointF(300,y),
+                Qt.MouseButton.NoButton,Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier)
+            slider.mouseMoveEvent(event)
+        move(0);move(slider.height()//2)
+        self.assertEqual(len(hovered),2)
+        move(slider.height()//2+1)
+        self.assertEqual(len(hovered),2);self.assertEqual(len(left),1)
+
     def test_frame_ticks_are_round_and_density_adapts_to_available_width(self):
         slider=SeekSlider();slider.resize(1600,70);slider.setRange(1,10000)
         wide=[(frame,text) for frame,text,major in slider.axis_ticks() if text and frame>1]
@@ -117,6 +130,22 @@ class SeekSliderReviewRangeTests(unittest.TestCase):
         )
 
         self.assertEqual(slider.review_ranges, [])
+
+    def test_event_bands_are_translucent_and_selected_outline_tracks_selection(self):
+        slider=SeekSlider();slider.resize(600,60);slider.setRange(1,100)
+        slider.event_styles={'back':((0,200,0),10),'front':((200,0,0),10)}
+        slider.set_marks(id_ranges=[],analysis_start=None,analysis_end=None,capture_frame=None,
+            event_ranges=[(10,30,'back'),(20,40,'front')])
+        slider.selected_event_ranges={(10,30,'back')}
+        bands=slider.band_layout()
+        self.assertEqual([b.color.alpha() for b in bands],[179,179])
+        self.assertEqual([b.highlighted for b in bands],[True,False])
+        image=QImage(600,60,QImage.Format_ARGB32);image.fill(Qt.transparent)
+        painter=QPainter(image);slider.paint_marks(painter,bands,[]);painter.end()
+        mixed=image.pixelColor(round(slider.x_for_frame(25)),bands[0].y)
+        self.assertGreater(mixed.red(),mixed.green())
+        slider.selected_event_ranges=set()
+        self.assertFalse(any(b.highlighted for b in slider.band_layout()))
 
     def test_event_ranges_are_kept_as_an_independent_timeline_layer(self) -> None:
         slider = SeekSlider()

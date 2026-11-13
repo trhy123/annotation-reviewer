@@ -9,6 +9,9 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtGui import QImage
 import subprocess
 from media.video_frame_reader import _hidden_subprocess_kwargs
+from media.video_pts_index import mpegts_timestamp_filter
+from media.decoding import video_color_metadata, resolve_ffprobe_executable
+from media.color import ffmpeg_color_filter
 
 
 class SeekThumbnailWorker(QObject):
@@ -28,6 +31,7 @@ class SeekThumbnailWorker(QObject):
         self.thread=None
         self.cache=OrderedDict()
         self.cache_bytes=0
+        self.cache_epoch=0
         self.local_cache=OrderedDict()
         self.exact_cache=set()
         self.base_cache=OrderedDict()
@@ -173,6 +177,10 @@ class SeekThumbnailWorker(QObject):
                 command += ['-noaccurate_seek']
         filters=[]
         if verify:
+            if request.get('seek_pts') is not None:
+                unwrap = mpegts_timestamp_filter(request['path'], request['expected_pts'])
+                if unwrap:
+                    filters.append(unwrap)
             cutoff = request['expected_pts'] - pts_tolerance
             filters.append(f"select=gte(t\\,{cutoff:.12f})")
         elif ordinal is not None:
@@ -180,7 +188,10 @@ class SeekThumbnailWorker(QObject):
         if request.get('local'):
             x,y,cw,ch=request['crop'];filters.append(f'crop={cw}:{ch}:{x}:{y}:exact=1')
         width,height=self.decode_size(request)
+        color = ffmpeg_color_filter(video_color_metadata(request['path'], resolve_ffprobe_executable('', request['ffmpeg'] or 'ffmpeg')))
         filters.append(f'scale={width}:{height}')
+        if color:
+            filters.append(color)
         if verify:filters.append('showinfo=checksum=0')
         command+=['-i',request['path'],
             '-map','0:v:0','-an','-sn','-dn','-frames:v','1','-vf',','.join(filters),'-fps_mode','passthrough',
@@ -216,7 +227,7 @@ class SeekThumbnailWorker(QObject):
                 if self.process is process:
                     self.process=None
 
-    def nearest_cached(self,request,radius=None):
+    def nearest_cached(self,request,radius=None, *, baseline_only=False):
         with self.condition:
             if self.document!=request['document']:
                 return None
@@ -226,7 +237,7 @@ class SeekThumbnailWorker(QObject):
                             if k[0]==key[0] and k[2:]==key[2:] and (radius is None or abs(k[1]-request['frame'])<=radius)]
             else:
                 candidates=[(abs(frame-request['frame']),rank,frame,image)
-                        for rank,cache in enumerate((self.cache,self.base_cache))
+                        for rank,cache in enumerate((self.base_cache,) if baseline_only else (self.cache,self.base_cache))
                         for (epoch,frame,width),image in cache.items()
                         if epoch==request['epoch'] and width==request['width']
                         and (radius is None or abs(frame-request['frame'])<=radius)]
@@ -251,6 +262,7 @@ class SeekThumbnailWorker(QObject):
                 self._interrupt()
             self.pending=None
             if clear:
+                self.cache_epoch+=1
                 self.clear_fine_cache();self.document=None
                 self.base_cache.clear();self.base_pending.clear();self.base_scope=None
             self.condition.notify()
@@ -277,6 +289,7 @@ class SeekThumbnailWorker(QObject):
                         request=next(iter(self.base_pending.values()))
                     self.current_base=bool(request.get('base'))
                     serial=self.serial
+                    cache_epoch=self.cache_epoch
                     if self.document != request['document']:
                         self.clear_fine_cache()
                         self.base_cache.clear();self.base_pending.clear();self.base_scope=None
@@ -302,7 +315,7 @@ class SeekThumbnailWorker(QObject):
                             thumbnail=QImage(rgb.data,rgb.shape[1],rgb.shape[0],rgb.strides[0],QImage.Format.Format_RGB888).copy()
                             exact=bool(request.get('cached_exact'))
                         with self.condition:
-                            if not self.closed and self.document==request['document'] and not request.get('base'):
+                            if not self.closed and cache_epoch==self.cache_epoch and self.document==request['document'] and not request.get('base'):
                                 cache=self.local_cache if request.get('local') else self.cache
                                 old=cache.pop(key,None)
                                 if old is not None:self.cache_bytes-=old.sizeInBytes()
@@ -319,7 +332,7 @@ class SeekThumbnailWorker(QObject):
                         image=None
                     with self.condition:
                         scope=(request['document'],request['epoch'],request['width'],request.get('height'))
-                        if request.get('base') and not self.closed and self.base_scope==scope and key in self.base_pending:
+                        if request.get('base') and not self.closed and cache_epoch==self.cache_epoch and self.base_scope==scope and key in self.base_pending:
                             self.base_cache[key]=thumbnail
                             self.base_pending.pop(key,None)
                     self.cache_ready.emit(request['document'])

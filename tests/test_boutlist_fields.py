@@ -26,6 +26,25 @@ class BoutlistFieldTests(unittest.TestCase):
             self.assertNotIn('analysis_start_frame',row);self.assertEqual(row['scale_calibration'],'{"type":"local_field"}')
             self.assertEqual(row['scale_px_per_cm'],'20')
 
+    def test_sync_and_review_definitions_do_not_override_the_same_internal_field(self):
+        from core.boutlist_fields import mapping_from_catalog
+        sync=[dict(key='custom_review',enabled=True,column='Sync column')]
+        review=[dict(key='custom_review',enabled=True,sync=True,column='Review column')]
+        with self.assertRaises(ValueError):
+            mapping_from_catalog(sync,review)
+        sync[0]['enabled']=False
+        self.assertEqual(mapping_from_catalog(sync,review)['custom_review'],'Review column')
+
+    def test_empty_sync_catalog_stays_empty_and_does_not_enable_default_fields(self):
+        from core.type_catalog import load_catalog
+        from core.boutlist_fields import mapping_from_catalog
+        with tempfile.TemporaryDirectory() as folder:
+            settings=QSettings(str(Path(folder)/'settings.ini'),QSettings.IniFormat)
+            settings.setValue('boutlist_sync/_configured',1)
+            rows=load_catalog(settings,'boutlist_sync',settings)
+            self.assertEqual(rows,[])
+            self.assertTrue(all(not column for column in mapping_from_catalog(rows,[]).values()))
+
     def test_duplicate_columns_rejected_and_blank_disables(self):
         with self.assertRaises(ValueError):validate_mapping({'capture_frame':'Same','analysis_start_frame':'Same'})
         with tempfile.TemporaryDirectory() as folder:
@@ -42,16 +61,17 @@ class BoutlistFieldTests(unittest.TestCase):
             with patch('ui.window.SETTINGS_INI_PATH',settings),patch('ui.window.ensure_settings_ini'):
                 w=MainWindow()
             try:
-                w.boutlist_field_edits['capture_frame'].setText('Capture')
+                table=w.boutlist_sync_table
+                table.item(next(i for i in range(table.rowCount()) if table.item(i,0).text()=='capture_frame'),2).setText('Capture')
                 w.settings_scope_combo.setCurrentText('Boutlist fields')
                 w.save_display_settings()
-                self.assertEqual(QSettings(str(settings),QSettings.Format.IniFormat).value('boutlist_fields/capture_frame'),'Capture')
+                self.assertEqual(QSettings(str(settings),QSettings.Format.IniFormat).value('boutlist_sync/capture_frame/column'),'Capture')
                 self.assertIn('scale_calibration',w.current_point_boutlist_fields())
                 payload={'type':'uniform','px_per_cm':20}
                 command=EditCommand('set_scale_calibration',{'scale_calibration':payload,'scale_px_per_cm':20})
                 self.assertEqual(w.boutlist_fields_for_command(command),{'scale_px_per_cm':20,'scale_calibration':payload})
                 self.assertEqual(command.params['scale_calibration'],payload)
-                self.assertTrue(all(edit.toolTip() == edit.text() for edit in w.boutlist_field_edits.values()))
+                self.assertTrue(all(table.item(i,2).toolTip() == table.item(i,2).text() for i in range(table.rowCount())))
             finally:w.close()
 
 if __name__=='__main__':unittest.main()

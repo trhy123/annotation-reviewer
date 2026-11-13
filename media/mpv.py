@@ -104,7 +104,7 @@ class PlaybackState(Enum):
 
 
 class LibMpvOpenGLRenderer:
-    def __init__(self, dll_path: str):
+    def __init__(self, dll_path: str, *, options=None):
         self.dll_path = str(dll_path)
         self.lib = ctypes.CDLL(self.dll_path)
         self.handle = ctypes.c_void_p()
@@ -125,13 +125,21 @@ class LibMpvOpenGLRenderer:
         self.set_option_string("msg-level", "all=no")
         self.set_option_string("config", "no")
         self.set_option_string("vo", "libmpv")
+        # Qt owns presentation; do not block its GUI thread waiting inside render().
+        self.set_option_string("video-timing-offset", "0")
         self.set_option_string("hwdec", "auto-safe")
+        from media.color import mpv_color_options
+        for name, value in {**mpv_color_options(), **(options or {})}.items():
+            self.set_option_string(name, str(value))
         self.set_option_string("idle", "yes")
         self.set_option_string("keep-open", "yes")
         self.set_option_string("pause", "yes")
         rc = self.lib.mpv_initialize(self.handle)
         if rc < 0:
             raise LibMpvError(f"mpv_initialize failed: {self.error_string(rc)}")
+        if self.get_string_property("options/hdr-reference-white"):
+            from media.color import SDR_REFERENCE_WHITE
+            self.set_option_string("hdr-reference-white", str(int(SDR_REFERENCE_WHITE)))
 
     def _setup_api(self) -> None:
         self.lib.mpv_create.restype = ctypes.c_void_p
@@ -146,6 +154,7 @@ class LibMpvOpenGLRenderer:
         self.lib.mpv_set_property.restype = ctypes.c_int
         self.lib.mpv_get_property.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p]
         self.lib.mpv_get_property.restype = ctypes.c_int
+        self.lib.mpv_free.argtypes = [ctypes.c_void_p]
         self.lib.mpv_error_string.argtypes = [ctypes.c_int]
         self.lib.mpv_error_string.restype = ctypes.c_char_p
         self.lib.mpv_render_context_create.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.POINTER(MpvRenderParam)]
@@ -174,6 +183,16 @@ class LibMpvOpenGLRenderer:
     def set_double_property(self, name: str, value: float) -> None:
         number = ctypes.c_double(float(value))
         self.check(self.lib.mpv_set_property(self.handle, name.encode("utf-8"), MPV_FORMAT_DOUBLE, ctypes.byref(number)), f"set property {name}")
+
+    def get_string_property(self, name: str) -> str:
+        value = ctypes.c_char_p()
+        rc = self.lib.mpv_get_property(self.handle, name.encode("utf-8"), 1, ctypes.byref(value))
+        if rc < 0:
+            return ""
+        try:
+            return value.value.decode("utf-8", errors="replace") if value.value else ""
+        finally:
+            self.lib.mpv_free(value)
 
     def get_double_property(self, name: str) -> float:
         number = ctypes.c_double(float("nan"))

@@ -7,13 +7,15 @@ from app.constants import OBSOLETE_REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_C
 POINT_METADATA_COLUMNS = (REVIEWER_METADATA_COLUMN, OBSOLETE_REVIEWER_METADATA_COLUMN)
 
 BOUTLIST_FIELDS = (
-    'bout_id', 'trial_id', 'phase', 'origin_video_file', 'detection_file',
-    'manual_track_file', 'trk_file', 'analysis_start_frame', 'analysis_end_frame',
-    'capture_frame', 'nest_x_px', 'nest_y_px', 'scale_px_per_cm', 'scale_calibration',
-    'victim_id_at_capture', 'captor_id_at_capture',
-    'review_notes', 'info_points', 'info_events', 'camera_motion', 'camera_anchor_keyframes', 'trk_capture_frame', 'trk_align_first_frame',
-    'trk_align_last_frame', 'trk_reverse', 'trk_fps', 'frame_offset', 'x_offset',
-    'y_offset', 'fps', 'resolution_width', 'resolution_height', 'video_width', 'video_height',
+    'bout_id', 'trial_id', 'phase', 'victim_id_at_capture',
+    'captor_id_at_capture', 'resolution_width', 'resolution_height', 'video_width',
+    'video_height', 'fps', 'analysis_start_frame', 'analysis_end_frame',
+    'capture_frame', 'nest_x_px', 'nest_y_px', 'hive_reference_frame',
+    'scale_px_per_cm', 'scale_calibration', 'detection_file', 'origin_video_file',
+    'camera_motion', 'camera_anchor_keyframes', 'trk_file', 'manual_track_file',
+    'trk_capture_frame', 'frame_offset', 'x_offset', 'y_offset',
+    'trk_align_first_frame', 'trk_align_last_frame', 'trk_reverse', 'trk_fps',
+    'review_notes', 'info_points', 'info_events',
 )
 
 
@@ -35,6 +37,16 @@ def validate_mapping(values):
             raise ValueError('Column names must fit on one line.')
         used[column] = key
     return mapping
+
+
+def mapping_from_catalog(sync_fields, verification):
+    enabled={row['key'] for row in sync_fields if row['enabled']}
+    if any(row['key'] in enabled and row['enabled'] and row['sync'] for row in verification):
+        raise ValueError('A field cannot be enabled in both sync fields and review fields.')
+    values=dict.fromkeys(BOUTLIST_FIELDS,'')
+    values.update({row['key']:row['column'] if row['enabled'] else '' for row in sync_fields})
+    values.update({row['key']:row['column'] if row['enabled'] and row['sync'] else '' for row in verification})
+    return validate_mapping(values)
 
 
 def canonical_columns(table, mapping):

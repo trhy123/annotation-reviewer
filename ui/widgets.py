@@ -338,7 +338,7 @@ class ResolvedComboBox(QComboBox):
 
     def displayText(self, value):
         detail = self._resolutions.get(value.lower(), '')
-        return f'{tr(value)} ({detail})' if detail else tr(value)
+        return f'{tr(value)} ({tr(detail)})' if detail else tr(value)
 
     def setResolution(self, value, detail):
         key = value.lower()
@@ -429,6 +429,7 @@ class SimpleIntEdit(QLineEdit):
         self._minimum = -2147483648
         self._maximum = 2147483647
         self._value = 0
+        self._empty_value = None
         self._base_min_width = 34
         self._auto_minimum_width = True
         self._preferred_width: int | None = None
@@ -466,9 +467,19 @@ class SimpleIntEdit(QLineEdit):
             hint.setWidth(self._preferred_width)
         return hint
 
+    def setEmptyValue(self, value: int) -> None:
+        self._empty_value = int(value)
+
+    def focusOutEvent(self, event) -> None:
+        if self._empty_value is not None:
+            self._normalize_text()
+        super().focusOutEvent(event)
+
     def value(self) -> int:
         parsed = safe_int(self.text(), None)
         if parsed is None:
+            if not self.text().strip() and self._empty_value is not None:
+                self._value = self._clamp(self._empty_value)
             return int(self._value)
         self._value = self._clamp(parsed)
         return int(self._value)

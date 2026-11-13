@@ -67,10 +67,14 @@ class OperationsMatchMixin:
         outer.addSpacing(5)
 
         self.match_capture_spin = SimpleIntEdit()
-        self.match_trk_capture_spin = SimpleIntEdit()
+        self.match_trk_capture_spin = SimpleFloatEdit()
+        self.match_trk_capture_spin.setRange(-10000000, 10000000)
+        self.match_trk_capture_spin.setDecimals(6)
+        self.match_trk_capture_spin.setDisplayDecimals(6)
+        self.match_trk_capture_spin.clear()
         self.match_trk_first_spin = SimpleIntEdit()
         self.match_trk_last_spin = SimpleIntEdit()
-        for widget in [self.match_capture_spin, self.match_trk_capture_spin, self.match_trk_first_spin, self.match_trk_last_spin]:
+        for widget in [self.match_capture_spin, self.match_trk_first_spin, self.match_trk_last_spin]:
             widget.setRange(0, 10000000)
             widget.setSpecialValueText("")
         self.match_trk_fps_spin = SimpleFloatEdit()
@@ -293,7 +297,11 @@ class OperationsMatchMixin:
             return
         meta = dict(metadata or {})
         self.set_spin_from_metadata(self.match_capture_spin, meta, "capture_frame", 0.0)
-        self.set_spin_from_metadata(self.match_trk_capture_spin, meta, "trk_capture_frame", 0.0)
+        self.match_trk_capture_spin.blockSignals(True)
+        trk_capture=safe_float(meta.get("trk_capture_frame"),math.nan)
+        if math.isfinite(trk_capture):self.match_trk_capture_spin.setValue(trk_capture)
+        else:self.match_trk_capture_spin.clear()
+        self.match_trk_capture_spin.blockSignals(False)
         self.set_spin_from_metadata(self.match_trk_first_spin, meta, "trk_align_first_frame", 0.0)
         self.set_spin_from_metadata(self.match_trk_last_spin, meta, "trk_align_last_frame", 0.0)
         self.set_spin_from_metadata(self.match_trk_fps_spin, meta, "trk_fps", 0.0)
@@ -311,7 +319,6 @@ class OperationsMatchMixin:
         if hasattr(self, "match_capture_spin"):
             values = {
                 "capture_frame": int(self.match_capture_spin.value()),
-                "trk_capture_frame": int(self.match_trk_capture_spin.value()),
                 "trk_align_first_frame": int(self.match_trk_first_spin.value()),
                 "trk_align_last_frame": int(self.match_trk_last_spin.value()),
             }
@@ -320,6 +327,10 @@ class OperationsMatchMixin:
                     meta[key] = int(value)
                 else:
                     meta.pop(key, None)
+            if self.match_trk_capture_spin.text().strip():
+                meta["trk_capture_frame"]=float(self.match_trk_capture_spin.value())
+            else:
+                meta.pop("trk_capture_frame",None)
             trk_fps = float(self.match_trk_fps_spin.value())
             if trk_fps > 0:
                 meta["trk_fps"] = trk_fps
@@ -357,6 +368,32 @@ class OperationsMatchMixin:
                 self.session.working_hive_x_px = hive_x
                 self.session.working_hive_y_px = hive_y
             self.update_axis_origin_label()
+
+    def preserve_manual_capture_alignment(self, previous_capture_frame):
+        """Move both calibration references without moving prepared manual points."""
+        meta=self.manual_metadata_from_controls(self.manual_metadata)
+        previous=safe_int(previous_capture_frame,None)
+        current=safe_int(self.session.working_capture_frame,None)
+        if previous is None:meta.pop('capture_frame',None)
+        else:meta['capture_frame']=previous
+        old_key=self.manual_metadata_key(meta)
+        trk_capture=safe_float(meta.get('trk_capture_frame'),math.nan)
+        preserved=previous is not None and current is not None and math.isfinite(trk_capture)
+        if preserved:
+            video_fps=safe_float(self.session.fps,25.)
+            if not math.isfinite(video_fps) or video_fps<=0:video_fps=25.
+            trk_fps=safe_float(meta.get('trk_fps'),math.nan)
+            if not math.isfinite(trk_fps) or trk_fps<=0:
+                trk_fps=safe_float(meta.get('fps'),video_fps)
+            if not math.isfinite(trk_fps) or trk_fps<=0:trk_fps=video_fps
+            sign=-1 if self.metadata_bool(meta.get('trk_reverse')) else 1
+            meta['trk_capture_frame']=trk_capture+sign*(current-previous)*trk_fps/video_fps
+        if current is None:meta.pop('capture_frame',None)
+        else:meta['capture_frame']=current
+        self.manual_metadata=meta
+        self.set_manual_metadata_controls(meta)
+        if preserved and self.manual_bundle is not None and self._manual_bundle_metadata_key==old_key:
+            self._manual_bundle_metadata_key=self.manual_metadata_key(meta)
 
     def match_capture_frame_edited(self) -> None:
         if not hasattr(self, "match_capture_spin"):
@@ -588,9 +625,10 @@ class OperationsMatchMixin:
         return float(scale or 0.0)
 
     def manual_metadata_key(self, meta: dict[str, Any]) -> tuple[Any, ...]:
+        trk_capture=safe_float(meta.get("trk_capture_frame"),math.nan)
         return (
             safe_int(meta.get("capture_frame"), None),
-            safe_int(meta.get("trk_capture_frame"), None),
+            round(trk_capture,6) if math.isfinite(trk_capture) else None,
             int(self.metadata_bool(meta.get("trk_reverse", 0))),
             round(safe_float(meta.get("trk_fps"), 0.0), 6),
             safe_int(meta.get("trk_align_first_frame"), None),

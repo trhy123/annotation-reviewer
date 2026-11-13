@@ -18,6 +18,29 @@ class VideoPtsRetryTests(unittest.TestCase):
         return video_pts_index.request_video_pts_index(
             self.path, ffprobe_path=ffprobe, nominal_fps=25., expected_frames=2)
 
+    def test_foreground_reader_marks_a_batch_index_as_shared(self):
+        import threading
+        release=threading.Event()
+        def scan(*args,**kwargs):
+            release.wait(3)
+            return self.index
+        with patch.object(video_pts_index,"_load_or_build_video_pts_index",side_effect=scan):
+            background=video_pts_index.request_video_pts_index(self.path,ffprobe_path="ffprobe",nominal_fps=25,background=True)
+            self.assertFalse(background.foreground_requested)
+            shared=self.request()
+            self.assertIs(shared,background)
+            self.assertTrue(background.foreground_requested)
+            release.set()
+            self.assertIs(shared.result(3),self.index)
+
+    def test_completed_background_queue_can_release_heavy_index_memory(self):
+        with patch.object(video_pts_index, "_load_or_build_video_pts_index",return_value=self.index):
+            future=video_pts_index.request_video_pts_index(self.path,ffprobe_path="ffprobe",nominal_fps=25,background=True)
+            future.result(3)
+            video_pts_index.release_background_index(future)
+            with video_pts_index._index_jobs_lock:
+                self.assertNotIn(future,video_pts_index._index_jobs.values())
+
     def test_failed_scan_retries_with_new_probe_and_success_stays_shared(self):
         with patch.object(video_pts_index, '_load_or_build_video_pts_index',
                           side_effect=[RuntimeError('temporary probe failure'), self.index]) as scan:

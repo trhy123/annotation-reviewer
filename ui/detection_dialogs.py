@@ -41,11 +41,8 @@ from media.video_frame_reader import OrdinalVideoCapture
 import copy
 import cv2
 import json
-import os
-import subprocess
 import time
 from app.config import DEFAULT_DETECTION_OUTPUT_CONFIG, DETECTION_RESULTS_DIR, SCRIPT_DIR, config_path_value, resolve_config_path, video_file_filter
-from media.decoding import hidden_subprocess_kwargs
 from ui.tables import ClipNoEllipsisDelegate, DropVideoTableWidget, TABLE_SOURCE_ROW_ROLE, apply_table_item_alignment, configure_table_headers, schedule_configured_table_sort, table_row_for_source_index
 from ui.widgets import QLineEdit, SimpleIntEdit, QComboBox
 
@@ -67,6 +64,12 @@ class BatchDetectionDialog(QDialog):
         self.completed_indices: set[int] = set()
         self.stop_requested = False
         self.started_at = 0.0
+        from detection.resources import SystemResources
+        self.resource_monitor = SystemResources()
+        self.measured_resources = {}
+        self.gpu_resource_samples = {}
+        self.adaptive_batch_limit = None
+        self.destroyed.connect(self.resource_monitor.close)
         self.summary_timer = QTimer(self)
         self.summary_timer.setInterval(1000)
         self.summary_timer.timeout.connect(self.update_batch_summary)
@@ -116,6 +119,7 @@ class BatchDetectionDialog(QDialog):
         self.parallel_spin.setFixedWidth(42)
         self.parallel_spin.setValue(max(1, safe_int(self.main.settings.value("detection/parallel_jobs", "2"), 2) or 2))
         self.auto_parallel_check = QCheckBox(tr("Auto"))
+        self.auto_parallel_check.setToolTip(tr("Jobs is an upper limit. Auto measures one job at a time through warm-up, reserves its peak RAM / selected-GPU memory before admitting another, and reduces Batch on GPU OOM. Batch=1 can still fail if the model does not fit."))
         self.auto_parallel_check.setChecked(str(self.main.settings.value("detection/auto_parallel_jobs", "0")).lower() not in {"0", "false", "no"})
         self.same_folder_check = QCheckBox(tr("Output beside video"))
         self.same_folder_check.setChecked(str(self.main.settings.value("detection/output_same_video_folder", "0")).lower() not in {"0", "false", "no"})
@@ -314,7 +318,7 @@ class BatchDetectionDialog(QDialog):
 
     def handle_auto_parallel_changed(self, checked: bool) -> None:
         self.main.settings.setValue("detection/auto_parallel_jobs", int(checked))
-        self.parallel_spin.setEnabled(not checked)
+        self.parallel_spin.setEnabled(True)
 
     def choose_output_dir(self) -> None:
         path = QFileDialog.getExistingDirectory(self, tr("Choose detection output folder"), self.out_dir_edit.text())
@@ -403,6 +407,9 @@ class BatchDetectionDialog(QDialog):
         launches = [i for i in targets if i not in self.active_processes.values()]
         if not prepare_batch(self, launches):
             return
+        if not self.active_processes:
+            self.adaptive_batch_limit = None
+            self.measured_resources.clear()
         for proc, index in list(self.active_processes.items()):
             if index in targets and self.jobs[index].get("status") in {"paused", "pausing"}:
                 if self.send_control(proc, "run"):
@@ -423,69 +430,26 @@ class BatchDetectionDialog(QDialog):
         self.refresh_table()
         self.start_more()
 
+    def resource_profile(self):
+        return tuple(str(self.main.settings.value(key, "")) for key in (
+            "detection/model_path", "detection/device", "detection/half",
+            "detection/yolo_imgsz", "detection/pipeline", "detection/predict_workers",
+            "detection/yolo_batch_size"))
+
     def max_parallel_jobs(self) -> int:
         configured = max(1, int(self.parallel_spin.value()))
         if not self.auto_parallel_check.isChecked():
             return max(1, min(configured, len(self.paths) if self.paths else 1))
-        gpu_free_mb = self.query_nvidia_free_memory_mb()
-        ram_free_mb = self.query_ram_available_mb()
-        if gpu_free_mb is not None and gpu_free_mb < 1800:
-            return max(0, min(len(self.active_processes), configured))
-        if ram_free_mb is not None and ram_free_mb < 8192:
-            return max(0, min(len(self.active_processes), configured))
-        if gpu_free_mb is not None:
-            by_gpu = max(1, min(configured, int(gpu_free_mb // 1800)))
-            return max(1, min(by_gpu, len(self.paths) if self.paths else 1))
-        return max(1, min(configured, len(self.paths) if self.paths else 1))
-
-    def query_nvidia_free_memory_mb(self) -> int | None:
-        try:
-            result = subprocess.run(
-                ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                stdin=subprocess.DEVNULL,
-                text=True,
-                timeout=1.0,
-                **hidden_subprocess_kwargs(),
-            )
-            values = [safe_int(line.strip(), None) for line in (result.stdout or "").splitlines()]
-            values = [int(v) for v in values if v is not None]
-            return max(values) if values else None
-        except Exception:
-            return None
-
-    def query_ram_available_mb(self) -> int | None:
-        try:
-            import psutil
-
-            return int(psutil.virtual_memory().available // (1024 * 1024))
-        except Exception:
-            pass
-        if os.name == "nt":
-            try:
-                import ctypes
-
-                class MEMORYSTATUSEX(ctypes.Structure):
-                    _fields_ = [
-                        ("dwLength", ctypes.c_ulong),
-                        ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong),
-                        ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong),
-                        ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong),
-                        ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-                    ]
-
-                stat = MEMORYSTATUSEX()
-                stat.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
-                if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
-                    return int(stat.ullAvailPhys // (1024 * 1024))
-            except Exception:
-                pass
-        return None
+        from detection.resources import admission_limit
+        self.resource_monitor.start()
+        active = [self.jobs[index] for index in self.active_processes.values()]
+        snapshot = dict(self.resource_monitor.data)
+        snapshot['gpus'] = dict(snapshot.get('gpus', {}))
+        for uuid, sample in self.gpu_resource_samples.items():
+            if time.monotonic()-sample['sampled'] < 3. and sample['sampled'] > snapshot.get('sampled',0):
+                snapshot['gpus'][uuid] = sample
+        return admission_limit(configured, active, self.resource_profile(),
+                               self.measured_resources, snapshot)
 
     def output_dir_for_job(self, video_path: str) -> Path:
         if self.same_folder_check.isChecked():
@@ -509,10 +473,12 @@ class BatchDetectionDialog(QDialog):
                     job["status"] = "error"
                     continue
                 job["status"] = "starting"
+                job["warmed"] = False
                 proc = self.main.start_detection_process(Path(job["video"]), self.output_dir_for_job(job["video"]), batch_dialog=self)
                 if proc is not None:
                     proc.setProperty("batch_index", index)
                     self.active_processes[proc] = index
+                    job["resource_profile"] = self.resource_profile()
                 else:
                     job.update(status="error", output="Detection was not started.")
             self.refresh_table()
@@ -532,6 +498,25 @@ class BatchDetectionDialog(QDialog):
             return
         job = self.jobs[idx]
         event = str(payload.get("event", ""))
+        if self.auto_parallel_check.isChecked():
+            if payload.get("resources"):
+                resources = dict(payload["resources"])
+                job["resources"] = resources
+                if resources.get('gpu_uuid') and resources.get('gpu_free') is not None:
+                    self.gpu_resource_samples[resources['gpu_uuid']] = dict(
+                        free=resources['gpu_free'], total=resources['gpu_total'], sampled=resources['sampled'])
+                if payload.get("warmed"):
+                    job["warmed"] = True
+                    profile = job.get("resource_profile", self.resource_profile())
+                    previous = self.measured_resources.get(profile, {})
+                    for field in ("gpu_peak", "ram_peak"):
+                        resources[field] = max(resources.get(field,0), previous.get(field,0))
+                    self.measured_resources[profile] = resources
+            if event == "batch_reduced":
+                size = max(1, int(payload["batch"]))
+                self.adaptive_batch_limit = min(size, self.adaptive_batch_limit or size)
+                job["warmed"] = False
+                self.info_resource(tr("GPU memory limit: Batch reduced to {v0}. Warming up again.", v0=size))
         if payload.get("raw_cache"):
             job["raw_cache"] = str(payload["raw_cache"])
             job["output"] = str(payload["raw_cache"])
@@ -568,6 +553,9 @@ class BatchDetectionDialog(QDialog):
             self.update_job_row(idx)
         self.update_batch_summary()
 
+    def info_resource(self, text):
+        self.auto_parallel_check.setToolTip(text)
+
     def update_batch_summary(self) -> None:
         visible = [job for job in self.jobs if not job.get("removed")]
         total = sum(max(0, int(job.get("total", 0))) for job in visible)
@@ -585,6 +573,7 @@ class BatchDetectionDialog(QDialog):
             QTimer.singleShot(0, self.start_more)
         if not self.active_processes and not pending:
             self.summary_timer.stop()
+            self.resource_monitor.close()
 
     def process_finished(self, proc: QProcess, worker_done: bool) -> None:
         index = self.active_processes.pop(proc, None)

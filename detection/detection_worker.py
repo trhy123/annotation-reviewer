@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import time
+import threading
 import uuid
 from pathlib import Path
 
@@ -80,10 +81,14 @@ def default_model_path() -> Path:
     return SUITE_ROOT_DIR / "models" / "model.pt"
 
 
+_emit_lock = threading.Lock()
+
+
 def emit(event: str, **payload: Any) -> None:
     payload["event"] = event
-    sys.stdout.write(json.dumps(jsonable(payload), ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    with _emit_lock:
+        sys.stdout.write(json.dumps(jsonable(payload), ensure_ascii=False) + "\n")
+        sys.stdout.flush()
 
 
 def jsonable(value: Any) -> Any:
@@ -289,6 +294,14 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     analyzer = None
     raw_writer = None
     last_emit = 0.0
+    from detection.resources import worker_resources
+    resource_peak = worker_resources(device, torch)
+    initial_gpu_free = resource_peak.get('gpu_free')
+    resource_sample_at = 0.
+    resource_snapshot = {}
+    resource_warmup_frame = 0
+    resource_warmup_at = time.perf_counter()
+    resource_warmed = False
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f") + "_" + uuid.uuid4().hex[:8]
@@ -371,7 +384,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         return read_control(args.control_file) == "stop"
 
     def progress(frame_id: int, total_frames: int, rows: list[dict[str, Any]], camera_motion: dict[str, Any]) -> None:
-        nonlocal last_emit, last_seen_frame, paused_seconds
+        nonlocal last_emit, last_seen_frame, paused_seconds, resource_sample_at, resource_snapshot, resource_peak, resource_warmed
         last_seen_frame = int(frame_id)
         if rows:
             append_detection_rows(rows)
@@ -400,6 +413,14 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         raw_metadata = raw_writer.metadata if raw_writer is not None else source_metadata
         fps = float(raw_metadata.get("source_fps") or raw_metadata.get("fps") or 25.0)
         elapsed = max(1e-6, now - processing_started_at - paused_seconds)
+        if now-resource_sample_at >= 1. or frame_id >= total_frames:
+            resource_snapshot = worker_resources(device, torch, peak_ram=resource_peak.get('ram_peak', 0))
+            if not resource_warmed and str(settings['pipeline']) in ('process_integrator', 'process_predict') and initial_gpu_free is not None and resource_snapshot.get('gpu_free') is not None:
+                resource_snapshot['gpu_peak'] = max(resource_snapshot['gpu_peak'], initial_gpu_free-resource_snapshot['gpu_free']+(384<<20))
+            resource_snapshot['gpu_peak'] = max(resource_snapshot['gpu_peak'], resource_peak.get('gpu_peak',0))
+            resource_peak = resource_snapshot
+            resource_sample_at = now
+        resource_warmed = frame_id-resource_warmup_frame >= max(1,int(settings['yolo_batch_size']))*2 and now-resource_warmup_at >= 2.
         interval = float(args.progress_interval)
         if interval <= 0 or now - last_emit >= interval or frame_id >= total_frames:
             emit(
@@ -412,10 +433,27 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
                 camera_motion=camera_motion,
                 video=str(args.video),
                 device=device,
+                resources=resource_snapshot,
+                warmed=resource_warmed,
                 **artifacts(),
             )
             last_emit = now
             preview_frames.clear()
+
+    def diagnostic(event):
+        nonlocal resource_peak, resource_sample_at, resource_warmup_frame, resource_warmup_at, resource_warmed
+        if event.get("event") != "batch_reduced":
+            return
+        size = max(1,min(int(settings["yolo_batch_size"]),int(event["batch"])))
+        settings["yolo_batch_size"] = size
+        resource_warmup_frame = last_seen_frame
+        resource_warmup_at = time.perf_counter()
+        resource_warmed = False
+        if str(device).startswith("cuda") and torch is not None:
+            torch.cuda.reset_peak_memory_stats(device)
+        resource_peak = worker_resources(device, torch, peak_ram=resource_peak.get("ram_peak",0))
+        resource_sample_at = 0.
+        emit("batch_reduced", batch=size)
 
     try:
         provenance = collect_provenance(None if replay else Path(args.model))
@@ -441,6 +479,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
                                        bee_class_id=source_metadata.get("bee_class_id"),
                                        hornet_class_id=source_metadata.get("hornet_class_id"))
         processing_started_at = time.perf_counter()
+        resource_warmup_at = processing_started_at
         all_data, _frame_details, video_info = analyzer.process_video(
             str(args.video),
             scale_value=settings["scale"],
@@ -467,7 +506,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
             raw_only=raw_only,
             preview_end=int(getattr(args, "preview_end", 0)),
             progress_callback=progress,
-            diagnostic_callback=lambda _event: None,
+            diagnostic_callback=diagnostic,
             stop_callback=should_stop,
         )
         if should_stop():

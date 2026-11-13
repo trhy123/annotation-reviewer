@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import pandas as pd
+from core.reviewer_core import EditCommand
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QImage, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QCheckBox, QDialog
@@ -14,6 +15,81 @@ import test_settings_roundtrip
 
 
 class EditInteractionFollowupTests(unittest.TestCase):
+    def test_swap_open_and_huge_endpoints_share_bounded_preview_and_submit(self):
+        w=self.w
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=f,y=20,w=10,h=10,**{'class':'bee'})
+            for tid,start,end in ((848,10002,10300),(959,10002,10354)) for f in (start,end)])
+        w.session.rebuild()
+        w.swap_mode_combo.setCurrentText('Exchange')
+        w.swap_field_edits['begin']['frame'].setText('10002')
+        w.swap_field_edits['begin']['ids'].setText('848,959')
+        w.swap_field_edits['end']['ids'].clear()
+        for end in ('',str(10**30),'99999'):
+            w.swap_field_edits['end']['frame'].setText(end)
+            mode,ids,anchors,ranges=w.identity_review.inputs()
+            self.assertEqual(ranges,[(10002,10354)])
+            with patch.object(w,'confirm_and_apply') as apply:
+                w.command_swap_rows()
+            command=apply.call_args.args[0]
+            self.assertEqual(command.params['ranges'],ranges)
+            self.assertIn('10002-10354',w.session.preview_command(command))
+            if end:
+                self.assertNotIn(end,w.session.preview_command(command))
+        w.swap_field_edits['begin']['frame'].clear()
+        self.assertEqual(w.identity_review.inputs()[3],[(10002,10354)])
+        for fields in w.swap_field_edits.values():
+            fields['frame'].clear();fields['ids'].clear()
+        w.selected_track_ids={848,959};w.id_edit.setText("848,959")
+        self.assertEqual(w.identity_review.inputs()[1:4],([848,959],[10002,10354],[(10002,10354)]))
+
+    def test_open_scope_confirmation_counts_only_actual_selected_frames(self):
+        w=self.w
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=f,y=20,w=10,h=10,**{'class':'bee'})
+            for tid,frames in ((1,[2,4,9]),(2,[1,50])) for f in frames])
+        w.session.rebuild();w.selected_track_ids={1};w.id_edit.setText('1')
+        w.all_frames_check.setChecked(False);w.range_edit.setText('4-')
+        self.assertEqual(w.selected_edit_scope_text(w.current_ranges()),'4-9 (2 frame(s))')
+        text=w.session.preview_command(EditCommand('set_id',dict(track_id=1,ranges=[(4,10**30)],new_id=3)))
+        self.assertIn('4-9 (2 frame(s))',text)
+        self.assertNotIn('50',text)
+
+    def test_post_edit_invalidation_visits_existing_frames_only_with_manual_tracks(self):
+        from contextlib import ExitStack
+        from unittest.mock import Mock
+        import ui.edit_commands
+        w=self.w
+        w.manual_bundle=object()
+        model=Mock()
+        model.candidates=pd.DataFrame(dict(manual_frame_aligned=[1,17]))
+        w.manual_binding_model=model
+        w.manual_points_by_frame={12:[]}
+        w.manual_match_preview_active=False
+        def bounded_range(*args):
+            r=range(*args)
+            if r.stop-r.start>10000:raise AssertionError('expanded an unbounded edit range')
+            return r
+        patched=('capture_edit_selection_state','restore_edit_selection_state','sync_manual_match_button_state',
+            'invalidate_binding_overlay_caches','update_manual_match_summary','refresh_bounds','refresh_filter_fields',
+            'schedule_overlay_snapshot_rebuild','show_frame','update_selected_info','refresh_display',
+            'update_window_title','schedule_local_manual_match','update_history_table')
+        try:
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(ui.edit_commands,'range',bounded_range,create=True))
+                mocks={name:stack.enter_context(patch.object(w,name)) for name in patched}
+                w.after_model_changed('huge range',command=EditCommand('swap_range',dict(id_a=1,id_b=2,ranges=[(1,10**30)])))
+                frames=mocks['schedule_local_manual_match'].call_args.kwargs['frames']
+                self.assertEqual(frames,set(w.session.frame_index)|{12,17})
+                mocks['update_history_table'].assert_not_called()
+        finally:
+            w.manual_bundle=None
+
+    def test_continuous_batch_collects_intervals_without_enumerating_frame_values(self):
+        command=self.w.combined_change_command([
+            EditCommand('update_box',dict(track_id=1,ranges=[(1,10**12)],box=dict(x=1.))),
+            EditCommand('update_box',dict(track_id=2,ranges=[(5,8)],box=dict(x=2.)))],
+            manual_frames={-1,0})
+        self.assertEqual(command.params['ranges'],[(-1,10**12)])
+
     def test_continuity_bands_cover_whole_ids_but_duplicates_keep_matched_frames(self):
         w=self.w;review=w.identity_review
         spans={1:((1,4),(9,11),(21,23)),2:((30,35),(45,48)),3:((60,80),)}
@@ -428,6 +504,38 @@ class EditInteractionFollowupTests(unittest.TestCase):
             w.merge_source_edit.setText('2');w.current_frame=20
             w.keyPressEvent(event(Qt.Key_N))
             self.assertEqual(w.parse_id_text(w.merge_source_edit.text()),{2})
+
+    def test_merge_shortcuts_and_outlines_work_across_all_edit_subpages(self):
+        from PySide6.QtGui import QPainter
+        w = self.w
+        image = QImage(720, 420, QImage.Format.Format_ARGB32)
+        painter = QPainter(image)
+        event = lambda key: QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier)
+        try:
+            with patch.object(w, 'show_frame'), patch.object(w, 'refresh_display'), \
+                    patch.object(w.identity_review, 'frame_items', return_value=[]), \
+                    patch.object(painter, 'drawPolygon') as draw:
+                for page in range(w.edit_tabs.count()):
+                    with self.subTest(page=w.edit_tabs.tabText(page)):
+                        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+                        w.edit_tabs.setCurrentIndex(page)
+                        w.current_frame=5;w.active_track_id=2;w.selected_track_ids={2}
+                        w.merge_target_edit.setText('1');w.merge_source_edit.clear()
+                        w.keyPressEvent(event(Qt.Key_M))
+                        self.assertEqual(w.parse_id_text(w.merge_source_edit.text()), {2})
+                        draw.reset_mock()
+                        w.identity_review.paint(painter)
+                        self.assertEqual(draw.call_count, 2)
+                        w.keyPressEvent(event(Qt.Key_N))
+                        self.assertEqual(w.merge_source_edit.text(), '')
+                w.command_mode_tabs.setCurrentWidget(w.filter_tab_widget)
+                w.keyPressEvent(event(Qt.Key_M))
+                self.assertEqual(w.merge_source_edit.text(), '')
+                draw.reset_mock()
+                w.identity_review.paint(painter)
+                self.assertEqual(draw.call_count, 0)
+        finally:
+            painter.end()
 
     def test_reverse_r_toggles_without_repeating(self):
         w=self.w

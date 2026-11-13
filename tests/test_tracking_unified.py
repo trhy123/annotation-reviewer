@@ -31,15 +31,16 @@ class UnifiedBackendTests(unittest.TestCase):
         engine = fixtures.TemplateBankTests().engine()
         engine.add_template(scene(pattern()), 2, engine.box)
         engine.templates[0]['enabled'] = False
-        with patch('tracking.tracking_engine.match_template', return_value=Match(90,70,.95,.2,.75)) as match:
+        with patch('tracking.tracking_engine.match_templates', return_value=[Match(90,70,.95,.2,.75)]) as match:
             box, result, _ = engine.step(scene(pattern()), 3)
         self.assertIsNotNone(box)
         self.assertEqual(match.call_count, 1)
+        self.assertEqual(len(match.call_args.args[1]), 1)
         self.assertEqual(result.template_frame, 2)
 
     def test_score_and_margin_equality_are_accepted(self):
         engine = fixtures.TemplateBankTests().engine(threshold=.75, margin=.25)
-        with patch('tracking.tracking_engine.match_template', return_value=Match(90,70,.75,.5,.25)):
+        with patch('tracking.tracking_engine.match_templates', return_value=[Match(90,70,.75,.5,.25)]):
             box, _, stop = engine.step(scene(pattern()), 2)
         self.assertIsNotNone(box)
         self.assertFalse(stop)
@@ -109,7 +110,8 @@ class UnifiedGuiTests(unittest.TestCase):
         self.assertEqual(spy.count(),0)
         self.assertFalse(self.ctrl.buffer.rows)
 
-    def test_alt_takeover_then_normal_click_share_manual_flow_and_template_size(self):
+    def test_alt_takeover_then_normal_click_share_manual_flow_and_fixed_size(self):
+        self.panel.manual_width.setValue(20);self.panel.manual_height.setValue(14)
         self.ctrl.buffer.put(1,dict(x=40,y=50,w=13,h=17),'template_track')
         self.window.current_frame=2
         self.ctrl.running=self.ctrl.busy=True
@@ -117,10 +119,10 @@ class UnifiedGuiTests(unittest.TestCase):
         self.assertFalse(self.ctrl.running)
         self.assertTrue(self.ctrl.manual_active)
         self.assertEqual(self.panel.auto_start.text(),'Resume')
-        self.assertEqual((self.panel.manual_width.value(),self.panel.manual_height.value()),(32,24))
+        self.assertEqual((self.panel.manual_width.value(),self.panel.manual_height.value()),(20,14))
         self.window.current_frame=3
         self.mouse(QEvent.Type.MouseButtonPress,55,65)
-        self.assertEqual((self.ctrl.buffer.rows[3]['w'],self.ctrl.buffer.rows[3]['h']),(32,24))
+        self.assertEqual((self.ctrl.buffer.rows[3]['w'],self.ctrl.buffer.rows[3]['h']),(20,14))
         self.assertEqual(len(self.ctrl.engine.templates),1)
         self.assertEqual(self.ctrl.engine.predictor.frame,3)
         np.testing.assert_allclose(self.ctrl.fixed_search_center,(55.,65.))
@@ -308,6 +310,8 @@ class UnifiedGuiTests(unittest.TestCase):
         self.assertIsNone(self.ctrl.buffer)
         self.assertFalse(self.window.session.commands)
         self.ctrl.quick_correct(50,60)
+        # Enter on Tracking starts/resumes; other pages use Enter to Finish.
+        self.window.command_mode_tabs.setCurrentWidget(self.window.edit_tab_widget)
         event=QKeyEvent(QEvent.Type.KeyPress,Qt.Key.Key_Return,Qt.KeyboardModifier.NoModifier)
         with patch.object(QApplication,'focusWidget',return_value=self.window.canvas),patch.object(self.window,'after_model_changed'):
             self.window.keyPressEvent(event)

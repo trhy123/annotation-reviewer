@@ -16,6 +16,72 @@ from rendering.overlay_data_store import (
 )
 
 
+class OverlayTextReuseTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from PySide6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_gl_text_reuses_layout_but_moves_and_recolors_current_labels(self):
+        import numpy as np
+        from dataclasses import replace
+        from rendering.gl_overlay_renderer import Glyph, GlyphAtlas, build_text_instances
+        from rendering.overlay_data_store import TextInstance
+        atlas = GlyphAtlas()
+        atlas.glyphs = {(char, 16, 500, False): Glyph((0, 0, .1, .1), 9, 17, 8, -2, 13)
+                        for char in '12'}
+        first = TextInstance(10, 20, '12', (60, 120, 240, 255), 12)
+        with patch.object(atlas, 'glyph', wraps=atlas.glyph) as glyph:
+            before = build_text_instances((first,), atlas)
+            moved = build_text_instances((replace(first, x=70, y=-10),), atlas)
+            self.assertEqual(glyph.call_count, 2)
+            np.testing.assert_array_equal(before[:, 2:], moved[:, 2:])
+            np.testing.assert_array_equal(moved[:, :2], [[70, -10], [70, -10]])
+            changed = build_text_instances((replace(first, rgba=(255, 0, 0, 255)),), atlas)
+            np.testing.assert_array_equal(changed[:, 10:14], [[1, 0, 0, 1], [1, 0, 0, 1]])
+            self.assertEqual(glyph.call_count, 4)
+
+    def test_axis_labels_are_centered_below_or_beside_tick_endpoints(self):
+        from PySide6.QtCore import QRectF
+        from rendering.gl_overlay_renderer import axis_label_offset
+        metrics = SimpleNamespace(tightBoundingRect=lambda _text: QRectF(-2, -14, 18, 14))
+        with patch('rendering.gl_overlay_renderer.QFontMetricsF', return_value=metrics):
+            self.assertEqual(axis_label_offset('25', 11, 8, horizontal=True, outline_width=1), (-7, 26))
+            self.assertEqual(axis_label_offset('25', 11, 8, horizontal=False, outline_width=1), (14, 7))
+
+    def test_raster_text_cache_refreshes_style_dpi_and_keeps_live_opacity(self):
+        from PySide6.QtCore import QPointF, Qt
+        from PySide6.QtGui import QColor, QImage, QPainter
+        from ui.video_canvas import ZoomVideoCanvas
+        canvas = ZoomVideoCanvas()
+        def render(*, color=QColor(30, 220, 80), dpr=1, opacity=1):
+            image = QImage(300*dpr, 100*dpr, QImage.Format.Format_ARGB32_Premultiplied)
+            image.setDevicePixelRatio(dpr)
+            image.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(image)
+            try:
+                painter.setOpacity(opacity)
+                canvas.draw_outlined_text(painter, QPointF(30, 40), '123', color,
+                    size=12, weight=500, outline=QColor(0, 0, 0), outline_width=1)
+            finally:
+                painter.end()
+            return image
+        try:
+            with patch.object(canvas, '_draw_outlined_text', wraps=canvas._draw_outlined_text) as paint:
+                first = render()
+                self.assertEqual(render(), first)
+                self.assertEqual(paint.call_count, 1)
+                self.assertNotEqual(render(color=QColor(240, 0, 0)), first)
+                render(dpr=2)
+                self.assertEqual(paint.call_count, 3)
+                self.assertNotEqual(render(opacity=.3), first)
+                render(opacity=.3)
+                self.assertEqual(paint.call_count, 5)
+                self.assertLessEqual(canvas._outlined_text_cache_bytes, 16*1024*1024)
+        finally:
+            canvas.close()
+
+
 class OverlayBindingStateTests(unittest.TestCase):
     def test_frame_counts_include_all_classes_and_only_kept_rows_in_that_frame(self) -> None:
         rows = [dict(frame=fid, track_id=index, analysis_keep=keep, **{'class': name})

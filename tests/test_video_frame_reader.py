@@ -17,6 +17,250 @@ from media.video_pts_index import VideoPtsIndex,load_or_build_video_pts_index,_h
 
 
 class OrdinalDecoderTests(unittest.TestCase):
+    def test_color_tags_and_manual_overrides_control_sdr_and_hdr(self):
+        from media.color import source_color, ffmpeg_color_filter, mpv_color_options
+        hdr=dict(width=3840,height=2160,pix_fmt="yuv420p10le",color_space="bt2020nc",
+                 color_primaries="bt2020",color_transfer="smpte2084",color_range="tv",
+                 side_data_list=[dict(max_content=1500)])
+        settings=dict(source="auto",range="auto",hdr="auto",peak=0)
+        info=source_color(hdr,settings)
+        self.assertTrue(info["hdr"]);self.assertEqual(info["peak"],1500)
+        self.assertEqual(mpv_color_options(settings,dict(width=1920,height=1080,color_transfer="bt709"))["vf"],"")
+        shared=mpv_color_options(dict(settings,hdr="sdr"),hdr)
+        self.assertIn("lavfi=[",shared["vf"])
+        self.assertIn("gamma=srgb:light=display:sig-peak=1",shared["vf"])
+        filters=ffmpeg_color_filter(hdr,settings)
+        self.assertIn("format=gbrp16le,lut3d=",filters)
+        self.assertEqual(filters,ffmpeg_color_filter(hdr,settings))
+        self.assertNotEqual(filters,ffmpeg_color_filter(hdr,dict(settings,peak=1000)))
+        self.assertIn("sig-peak=7.389163",mpv_color_options(settings,hdr)["vf"])
+        filters=ffmpeg_color_filter(hdr,dict(source="bt709",range="full",hdr="auto"))
+        self.assertNotIn("tonemap",filters)
+        self.assertIn("in_color_matrix=bt709:in_range=pc",filters)
+        self.assertEqual(source_color(dict(width=720,height=480),settings)["matrix"],"smpte170m")
+
+    def test_pq_and_hlg_grey_ramps_follow_sdr_tone_curve(self):
+        from media.color import ffmpeg_color_filter
+        ffmpeg=shutil.which("ffmpeg")
+        if not ffmpeg:self.skipTest("FFmpeg unavailable")
+        x=np.linspace(0,1,256)
+        pixels=np.repeat((x*65535).astype("<u2")[None,:,None],3,axis=2).repeat(8,axis=0)
+        def hable(v):
+            return (v*(.15*v+.05)+.004)/(v*(.15*v+.5)+.06)-.02/.3
+        for transfer in ("smpte2084","arib-std-b67"):
+            meta=dict(pix_fmt="rgb48le",color_range="pc",color_space="gbr",
+                      color_primaries="bt2020",color_transfer=transfer)
+            filters=ffmpeg_color_filter(meta,dict(source="auto",range="auto",hdr="auto",peak=1000))
+            result=subprocess.run([ffmpeg,"-v","error","-f","rawvideo","-pixel_format","rgb48le",
+                "-video_size","256x8","-i","pipe:0","-vf",filters,"-frames:v","1","-pix_fmt","bgr24",
+                "-f","rawvideo","pipe:1"],input=pixels.tobytes(),capture_output=True,**_hidden_subprocess_kwargs())
+            self.assertEqual(result.returncode,0,result.stderr.decode())
+            output=np.frombuffer(result.stdout,np.uint8).reshape(8,256,3)[0,:,0]
+            if transfer=="smpte2084":
+                power=x**(1/78.84375)
+                lum=(10000/203)*(np.maximum(power-.8359375,0)/(18.8515625-18.6875*power))**(1/.1593017578125)
+            else:
+                scene=np.where(x<=.5,x*x/3,(np.exp((x-.55991073)/.17883277)+.28466892)/12)
+                lum=(1000/203)*scene**1.2
+            linear=np.clip(hable(lum)/hable(1000/203),0,1)
+            expected=255*np.where(linear<=.0031308,12.92*linear,1.055*linear**(1/2.4)-.055)
+            self.assertLess(np.abs(output-expected).max(),4,transfer)
+
+    def test_realtime_worker_coalesces_forward_targets_without_restarting(self):
+        import queue
+        import threading
+        from workers.playback_decode import Playback_DecodeMixin
+        worker=Playback_DecodeMixin();worker.decode_reverse_chunk_frames=64;worker.decode_catchup_frames=12
+        output=worker.decode_queue=queue.Queue();output.realtime=True;output.latest_target=1
+        class Capture:
+            frame=0
+            def set(self, prop, value):self.frame=int(value)
+            def read(self):
+                self.frame+=1
+                if self.frame==3:output.latest_target=150
+                return True,np.full((2,2,3),self.frame,np.uint8)
+        worker.stream_decoded_frames(Capture(),1,152,threading.Event(),output,1)
+        frames=[]
+        while not output.empty():
+            frame,image=output.get_nowait();frames.append(frame)
+            self.assertTrue(np.all(image==frame))
+        self.assertEqual(frames,[1,2,3,150,151,152])
+
+    def test_reverse_start_is_small_and_latest_target_skips_obsolete_blocks(self):
+        import queue
+        import threading
+        from workers.playback_decode import Playback_DecodeMixin
+        worker=Playback_DecodeMixin();worker.decode_reverse_chunk_frames=64
+        class Output(queue.Queue):
+            realtime=True;latest_target=80
+            def put(self, block, **kwargs):
+                super().put(block,**kwargs)
+                self.latest_target=20
+        output=worker.decode_queue=Output()
+        class Capture:
+            frame=0;index=SimpleNamespace(keyframes=(1,21,41,61))
+            def set(self,prop,value):self.frame=int(value)
+            def read(self):
+                self.frame+=1
+                return True,np.full((2,2,3),self.frame,np.uint8)
+        worker.stream_decoded_frames(Capture(),80,80,threading.Event(),output,-1)
+        first=output.get_nowait()
+        self.assertEqual([f for f,_ in first],list(range(80,72,-1)))
+        rest=[]
+        while not output.empty():
+            block=output.get_nowait()
+            self.assertLessEqual(len(block),12)
+            rest.extend(f for f,_ in block)
+        self.assertEqual(rest,list(range(20,0,-1)))
+
+    def test_reverse_budget_is_reclamped_at_every_start_and_does_not_fill_the_budget(self):
+        import queue
+        from workers.playback_decode import Playback_DecodeMixin
+        worker=Playback_DecodeMixin()
+        worker.session=SimpleNamespace(video_path='video.mkv',width=3840,height=2160,max_frame=10000,fps=50)
+        worker.decode_queue=queue.Queue(maxsize=240);worker.decode_buffer_limit=240
+        worker.settings=SimpleNamespace(value=lambda key,default:8192)
+        with patch.object(worker,'stop_decode_worker'),patch('workers.playback_decode.threading.Thread'), \
+             patch('psutil.virtual_memory',return_value=SimpleNamespace(available=8*1024**3)):
+            worker.start_decode_worker(9000,direction=-1)
+            self.assertLess(worker.decode_reverse_memory_budget,2*1024**3)
+            self.assertGreater(worker.decode_reverse_memory_budget,1024**3)
+            self.assertLessEqual(worker.decode_reverse_chunk_frames,64)
+        with patch.object(worker,'stop_decode_worker'),patch('workers.playback_decode.threading.Thread'), \
+             patch('psutil.virtual_memory',return_value=SimpleNamespace(available=1024**3)):
+            worker.start_decode_worker(9000,direction=-1)
+            self.assertEqual(worker.decode_reverse_memory_budget,3*3840*2160*3)
+            self.assertEqual(worker.decode_reverse_chunk_frames,1)
+
+    def test_raw_pipe_reads_are_bounded_and_preserve_partial_transfers(self):
+        import io
+        import queue
+        from unittest.mock import Mock
+        image=np.arange(1024*512*3,dtype=np.uint8).reshape(512,1024,3)
+        requests=[]
+        class Pipe(io.BytesIO):
+            def readinto(self, target):
+                requests.append(len(target))
+                return super().readinto(target[:12345])
+        reader=OrdinalVideoCapture(self.path,cache_limit_bytes=0)
+        reader.index=VideoPtsIndex(str(self.path),(0.,),25,True,(0.,),(1,))
+        reader.process=Mock(stdout=Pipe(image.tobytes()))
+        reader._pipe_decoder_info={};reader.stamps=queue.Queue();reader.stamps.put(0.)
+        try:
+            with patch.object(reader,'cap') as cap:
+                cap.get.side_effect=lambda prop:1024 if prop==cv2.CAP_PROP_FRAME_WIDTH else 512
+                frame,decoded=reader._pipe_read()
+            self.assertEqual(frame,1);np.testing.assert_array_equal(decoded,image)
+            self.assertFalse(decoded.flags.writeable)
+            self.assertGreater(len(requests),2)
+            self.assertLessEqual(max(requests),1024**2)
+        finally:
+            reader.process=None;reader.release()
+
+    def test_color_conversion_respects_tags_and_uses_the_hd_sd_fallback(self):
+        from media.decoding import video_color_scale_options
+        cases=[
+            (dict(pix_fmt='yuv420p',width=1920,height=1080),'bt709','tv'),
+            (dict(pix_fmt='yuv420p',width=720,height=576),'bt601','tv'),
+            (dict(pix_fmt='yuv420p10le',width=3840,height=2160,color_space='bt709',color_range='pc'),'bt709','pc'),
+            (dict(pix_fmt='yuvj420p',width=1920,height=1080,color_space='smpte170m'),'bt601','pc'),
+        ]
+        for stream,matrix,levels in cases:
+            with self.subTest(stream=stream),patch('media.decoding.video_color_metadata',return_value=stream):
+                self.assertEqual(video_color_scale_options(self.path,'ffprobe'),
+                    f'in_color_matrix={matrix}:in_range={levels}:out_range=pc')
+
+    def test_hardware_download_format_preserves_ten_bit_surfaces_and_color_tags(self):
+        from unittest.mock import Mock
+        reader=OrdinalVideoCapture(self.path,prefer_ffmpeg=True,
+            input_args=['-hwaccel','d3d11va','-hwaccel_output_format','d3d11'],
+            output_filter='hwdownload,format=nv12|p010le,format=bgr24,')
+        reader.index=self.index
+        stream=dict(pix_fmt='yuv420p10le',width=3840,height=2160,color_space='bt709',color_range='pc')
+        try:
+            with patch('media.decoding.video_color_metadata',return_value=stream), \
+                 patch('media.video_frame_reader.subprocess.Popen') as launch:
+                launch.return_value.poll.return_value=0
+                reader._start_pipe(31)
+                command=launch.call_args.args[0];filters=command[command.index('-vf')+1]
+                self.assertIn('hwdownload,format=p010le,scale=',filters)
+                self.assertIn('in_color_matrix=bt709:in_range=pc:out_range=pc',filters)
+                self.assertNotIn('format=bgr24,scale=',filters)
+                self.assertIn('-filter_threads',command)
+        finally:reader.release()
+
+    def test_prefetch_overlaps_presentation_without_publishing_an_unrequested_frame(self):
+        from threading import Event
+        from workers.decoding import ExactPausedFrameDecoder
+        ready = Event(); started = Event(); release = Event()
+        received = []; reads = []
+        class Capture:
+            cancelled = None
+            frame = 0
+            def isOpened(self):return True
+            def set(self, prop, value):self.frame = int(value)
+            def get(self, prop):return self.frame
+            def read(self):
+                self.frame += 1
+                reads.append(self.frame)
+                if self.frame == 2:
+                    started.set()
+                    release.wait(2)
+                return True, np.full((8, 8, 3), self.frame, np.uint8)
+            def release(self):pass
+        with patch('workers.decoding.open_video_capture', return_value=Capture()):
+            decoder = ExactPausedFrameDecoder(lambda *result: (received.append(result), ready.set()))
+            try:
+                decoder.request(1, 'video.mkv', 1)
+                self.assertTrue(ready.wait(1))
+                decoder.prefetch('video.mkv', 2)
+                self.assertTrue(started.wait(1))
+                self.assertEqual([r[:2] for r in received], [(1, 1)])
+                ready.clear()
+                decoder.request(2, 'video.mkv', 2)
+                release.set()
+                self.assertTrue(ready.wait(1))
+                self.assertEqual([r[:2] for r in received], [(1, 1), (2, 2)])
+                self.assertEqual(reads, [1, 2])
+                self.assertTrue(np.all(received[-1][2] == 2))
+            finally:
+                release.set()
+                decoder.close()
+
+    def test_explicit_navigation_replaces_queued_prefetch(self):
+        from threading import Event
+        from workers.decoding import ExactPausedFrameDecoder
+        ready = Event(); started = Event(); release = Event()
+        received = []; reads = []
+        class Capture:
+            cancelled = None
+            frame = 0
+            def isOpened(self):return True
+            def set(self, prop, value):self.frame = int(value)
+            def get(self, prop):return self.frame
+            def read(self):
+                self.frame += 1
+                reads.append(self.frame)
+                if self.frame == 1:
+                    started.set()
+                    release.wait(2)
+                return True, np.full((8, 8, 3), self.frame, np.uint8)
+            def release(self):pass
+        with patch('workers.decoding.open_video_capture', return_value=Capture()):
+            decoder = ExactPausedFrameDecoder(lambda *result: (received.append(result), ready.set()))
+            try:
+                decoder.request(1, 'video.mkv', 1)
+                self.assertTrue(started.wait(1))
+                decoder.prefetch('video.mkv', 2)
+                decoder.request(3, 'video.mkv', 8)
+                release.set()
+                self.assertTrue(ready.wait(1))
+                self.assertEqual([r[:2] for r in received], [(3, 8)])
+                self.assertEqual(reads, [1, 8])
+            finally:
+                release.set()
+                decoder.close()
+
     def test_runtime_decoder_details_follow_ffmpeg_output_and_hardware_fallback(self):
         cap=OrdinalVideoCapture.__new__(OrdinalVideoCapture)
         info={}
@@ -29,6 +273,8 @@ class OrdinalDecoderTests(unittest.TestCase):
         self.assertEqual(info['hwaccel'],'none')
         cap._note_decoder_log('  Stream #0:0: h264 (h264_cuvid) -> rawvideo (native)',info)
         self.assertEqual(info,dict(hwaccel='cuda',codec='h264_cuvid'))
+        cap._note_decoder_log('[D3D11VA @ 1234] Using device 10de:2b85 (NVIDIA GeForce RTX 5090).',info)
+        self.assertEqual(info['device'],'NVIDIA GeForce RTX 5090')
 
     def test_hardware_frame_format_uses_d3d11_for_d3d11va(self):
         from media.decoding import ffmpeg_hwaccel_args
@@ -91,6 +337,55 @@ class OrdinalDecoderTests(unittest.TestCase):
                 self.assertEqual(opened.call_count,1)
             finally:release.set();decoder.close()
 
+
+    def test_long_transport_stream_signed_timestamps_restore_the_indexed_picture(self):
+        from media.video_pts_index import mpegts_timestamp_filter
+        target = 64000.08
+        unwrap = mpegts_timestamp_filter("long.MTS", target)
+        # Reproduce a seek exposing the signed 33-bit PTS without a 20-hour fixture.
+        offset = 64000 * 90000 - (1 << 33)
+        filters = (f"settb=1/90000,setpts=PTS+({offset}),{unwrap},"
+                   f"select=gte(t\\,{target-1e-7:.12f}),showinfo=checksum=0")
+        result = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "info", "-i", str(self.path),
+            "-map", "0:v:0", "-an", "-vf", filters, "-frames:v", "1", "-fps_mode", "passthrough",
+            "-threads", "1", "-pix_fmt", "bgr24", "-f", "rawvideo", "pipe:1"],
+            check=True, capture_output=True, timeout=10, **_hidden_subprocess_kwargs())
+        image = np.frombuffer(result.stdout, np.uint8).reshape(48,64,3)
+        np.testing.assert_array_equal(image, self.pictures[2])
+        self.assertIn(b"5760007200", result.stderr)
+        self.assertEqual(mpegts_timestamp_filter("normal.mp4", target), "")
+
+
+    def test_hardware_failure_retries_verified_software_instead_of_counting_from_start(self):
+        reader = OrdinalVideoCapture(self.path, prefer_ffmpeg=True, input_args=[
+            "-hwaccel","d3d11va","-hwaccel_output_format","d3d11","-c:v","hevc_cuvid","-threads","4"],
+            output_filter="hwdownload,format=nv12|p010le,format=bgr24,")
+        original = reader._start_pipe
+        def start(*args, **kwargs):
+            if not reader.software_fallback:
+                raise RuntimeError("hardware unavailable")
+            return original(*args, **kwargs)
+        try:
+            with patch.object(reader, "_start_pipe", side_effect=start):
+                image = reader.read_frame(31)
+            np.testing.assert_array_equal(image, self.pictures[30])
+            self.assertTrue(reader.software_fallback)
+            self.assertEqual(reader.cv_position, 0)
+            self.assertEqual(reader.input_args, ["-threads","4"])
+        finally:
+            reader.release()
+
+    def test_short_verified_seek_uses_the_known_keyframe_without_discarding_it(self):
+        reader = OrdinalVideoCapture(self.path, prefer_ffmpeg=True)
+        try:
+            np.testing.assert_array_equal(reader.read_frame(25), self.pictures[24])
+            command = reader.process.args
+            self.assertIn("-seek_timestamp", command)
+            self.assertIn("-noaccurate_seek", command)
+            self.assertAlmostEqual(float(command[command.index("-ss")+1]), self.index.raw_pts[24]+.000001)
+        finally:
+            reader.release()
+
     def test_short_forward_skips_reuse_one_verified_pipe(self):
         reader=OrdinalVideoCapture(self.path,prefer_ffmpeg=True)
         try:
@@ -132,7 +427,9 @@ class OrdinalDecoderTests(unittest.TestCase):
         try:
             with patch.object(reader,'_start_pipe',wraps=reader._start_pipe) as starts:
                 worker.stream_decoded_frames(reader,60,60,threading.Event(),worker.decode_queue,-1)
-                self.assertEqual(starts.call_count,4)
+                self.assertLessEqual(starts.call_count,len(self.index.keyframes)+1)
+                for call in starts.call_args_list[1:]:
+                    self.assertIn(call.args[0], self.index.keyframes)
             pictures=[]
             while not worker.decode_queue.empty():pictures.extend(worker.decode_queue.get_nowait())
             for frame,(ordinal,image) in zip(range(60,0,-1),pictures):
@@ -148,6 +445,7 @@ class OrdinalDecoderTests(unittest.TestCase):
         from collections import OrderedDict
         from workers.playback_decode import Playback_DecodeMixin
         worker=Playback_DecodeMixin();worker.decode_reverse_chunk_frames=4
+        worker.decode_budget_sample_at=time.monotonic()
         worker.decode_queue=queue.Queue(maxsize=1)
         worker.decode_queue.reverse_slots=threading.BoundedSemaphore(2)
         worker.decode_queue.reverse_block_active=False
@@ -216,6 +514,7 @@ class OrdinalDecoderTests(unittest.TestCase):
         from collections import OrderedDict
         from workers.playback_decode import Playback_DecodeMixin
         worker=Playback_DecodeMixin()
+        worker.decode_budget_sample_at=time.monotonic()
         worker.decode_queue=queue.Queue()
         worker.decoded_frame_buffer=OrderedDict()
         worker.decode_buffer_limit=4
@@ -233,6 +532,7 @@ class OrdinalDecoderTests(unittest.TestCase):
         from collections import OrderedDict
         from workers.playback_decode import Playback_DecodeMixin
         worker=Playback_DecodeMixin()
+        worker.decode_budget_sample_at=time.monotonic()
         worker.decode_queue=queue.Queue()
         worker.decoded_frame_buffer=OrderedDict()
         worker.decode_buffer_limit=4
@@ -253,10 +553,11 @@ class OrdinalDecoderTests(unittest.TestCase):
         with patch.object(worker,'stop_decode_worker'),patch('workers.playback_decode.threading.Thread'):
             worker.start_decode_worker(900000,direction=-1)
         size=3840*2160*3
-        self.assertLessEqual((worker.decode_queue.maxsize+worker.decode_active_buffer_limit)*size,256*1024*1024)
-        self.assertLessEqual(worker.decode_reverse_chunk_frames*size,192*1024*1024)
-        self.assertLessEqual(3*worker.decode_reverse_chunk_frames*size,576*1024*1024)
+        self.assertLessEqual(3*worker.decode_reverse_chunk_frames*size,worker.decode_reverse_memory_budget)
         self.assertEqual(worker.decode_direction,-1)
+        with patch.object(worker,'stop_decode_worker'),patch('workers.playback_decode.threading.Thread'):
+            worker.start_decode_worker(900000,direction=1)
+        self.assertLessEqual((worker.decode_queue.maxsize+worker.decode_active_buffer_limit)*size,256*1024*1024)
 
     def test_exact_decoder_cancels_obsolete_read_and_only_publishes_latest(self):
         from threading import Event

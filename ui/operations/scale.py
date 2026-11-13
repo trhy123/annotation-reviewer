@@ -43,8 +43,6 @@ class OperationsScaleMixin:
         )
 
     def scale_calibration_page_visible(self) -> bool:
-        if self.camera_page_active():
-            return True
         if not (
             hasattr(self, "command_mode_tabs")
             and hasattr(self, "edit_tab_widget")
@@ -58,42 +56,70 @@ class OperationsScaleMixin:
         )
 
     def current_scale_storage_space(self) -> str:
-        return "camera_canvas" if self.camera_expanded_canvas_enabled() else "source"
+        return "source"
 
-    def scale_space_point_from_source(
-        self,
-        x: float,
-        y: float,
-        *,
-        space: str | None = None,
-        frame_id: int | None = None,
-    ) -> tuple[float, float] | None:
+    def scale_reference_frame(self):
+        lines = (self.scale_pending_bars if self.scale_edit_active
+                 else getattr(self.session, 'scale_calibration', {}).get('lines', [])
+                 if isinstance(getattr(self.session, 'scale_calibration', None), dict) else [])
+        return int(lines[0].get('reference_frame', self.current_frame)) if lines else int(self.current_frame)
+
+    def scale_lines_at_reference(self, lines):
+        lines = copy.deepcopy(lines)
+        if not lines or not (self.camera_motion_keyframes or self.camera_motion_by_frame):
+            return lines
+        reference = int(lines[0].get('reference_frame', self.current_frame))
+        for line in lines:
+            frame = int(line.get('reference_frame', reference))
+            line.setdefault('placement_frame', frame)
+            matrix = self.camera_reference_matrix(frame, reference, expanded=False)
+            line['points'] = [list(self.camera_canvas_transform_point(matrix, x, y)) for x, y in line['points']]
+            line['reference_frame'] = reference
+        return lines
+
+    def scale_space_point_from_source(self, x, y, *, space=None, frame_id=None):
         target_space = str(space or self.scale_pending_space or "source")
+        frame = int(self.current_frame if frame_id is None else frame_id)
         if target_space == "camera_canvas":
-            if self.camera_expanded_canvas_enabled():
-                return self.source_point_to_camera_canvas(float(x), float(y), frame_id)
-            # A saved stable-canvas calibration can still be edited after the
-            # camera transform has temporarily been disabled.  With no active
-            # mapping there is no defensible conversion, so leave it untouched.
-            return None
-        return float(x), float(y)
+            return self.source_point_to_camera_canvas(float(x), float(y), frame)
+        matrix = self.camera_reference_matrix(frame, self.scale_reference_frame(), expanded=False)
+        return self.camera_canvas_transform_point(matrix, x, y)
 
-    def scale_space_point_to_display(
-        self,
-        x: float,
-        y: float,
-        *,
-        space: str,
-        frame_id: int | None = None,
-    ) -> tuple[float, float] | None:
-        source_space = str(space or "source")
-        if source_space == "camera_canvas":
+    def scale_space_point_to_display(self, x, y, *, space, frame_id=None, reference_frame=None):
+        frame = int(self.current_frame if frame_id is None else frame_id)
+        if space == "camera_canvas":
             if self.camera_expanded_canvas_enabled():
                 return float(x), float(y)
-            return self.camera_canvas_point_to_source(float(x), float(y), frame_id)
-        if self.camera_expanded_canvas_enabled():
-            return self.source_point_to_camera_canvas(float(x), float(y), frame_id)
-        return float(x), float(y)
+            return self.camera_canvas_point_to_source(float(x), float(y), frame)
+        reference = self.scale_reference_frame() if reference_frame is None else reference_frame
+        matrix = self.camera_reference_matrix(reference, frame)
+        return self.camera_canvas_transform_point(matrix, x, y)
+
+    def scale_calibration_for_display(self, calibration, frame_id):
+        if not isinstance(calibration, dict) or not calibration.get('lines'):
+            return calibration
+        expanded = self.camera_expanded_canvas_enabled()
+        key = (id(calibration), int(frame_id), expanded, self.camera_canvas_signature())
+        cached = getattr(self, '_scale_display_calibration_cache', None)
+        if cached is not None and cached[0] == key and cached[1] is calibration:
+            return cached[2]
+        space = calibration.get('space', 'source')
+        lines = self.scale_lines_at_reference(calibration['lines']) if space == 'source' else copy.deepcopy(calibration['lines'])
+        reference = int(lines[0].get('reference_frame', frame_id))
+        if space == 'camera_canvas':
+            matrix = np.eye(3) if expanded else np.linalg.inv(self.camera_canvas_matrix_for_frame(frame_id))
+        else:
+            matrix = self.camera_reference_matrix(reference, frame_id)
+        for line in lines:
+            line['points'] = [list(self.camera_canvas_transform_point(matrix, x, y)) for x, y in line['points']]
+        if 'matrix_px_to_cm' in calibration:
+            result = dict(calibration, lines=lines, space='source',
+                          matrix_px_to_cm=(np.asarray(calibration['matrix_px_to_cm']) @ np.linalg.inv(matrix)).tolist())
+        else:
+            result = derive_calibration(lines, calibration_mean_scale(calibration),
+                                        constraints=calibration_constraints(calibration))
+        self._scale_display_calibration_cache = (key, calibration, result)
+        return result
 
     def scale_pending_calibration(self) -> Any:
         fallback = calibration_mean_scale(
@@ -210,6 +236,11 @@ class OperationsScaleMixin:
             help_message('operations.scale.diagnostic_6', v0=hr),
             help_message('operations.scale.diagnostic_7', v0=condition),
         ]
+        lines = calibration.get("lines", []) if isinstance(calibration, dict) else []
+        for index, line in enumerate(lines, 1):
+            frame = line.get("placement_frame", line.get("reference_frame"))
+            if frame is not None:
+                details.append(help_message('operations.scale.line_frame', v0=line.get('id', f'L{index}'), v1=frame))
         if math.isfinite(safe_float(diag.get("condition_number"), math.nan)):
             details.append(help_message('operations.scale.diagnostic_11', v0=safe_float(diag.get('condition_number'))))
         if math.isfinite(safe_float(diag.get("fit_rms_cm"), math.nan)):
@@ -243,6 +274,8 @@ class OperationsScaleMixin:
             self.scale_pending_space = str(baseline.get("space", "source") or "source")
         else:
             self.scale_pending_space = self.current_scale_storage_space()
+        if self.scale_pending_space == "source":
+            self.scale_pending_bars = self.scale_lines_at_reference(self.scale_pending_bars)
         self.scale_selected_point = None
         self.scale_selected_lines = []
         self.scale_text_user_dirty = False
@@ -403,6 +436,40 @@ class OperationsScaleMixin:
         line.pop("segments_cm", None)
         line.pop("fit", None)
 
+    def can_pin_scale_bar(self) -> bool:
+        return (
+            self.scale_edit_active
+            and len(self.scale_pending_bars) == 1
+            and not self.scale_pending_constraints
+            and self.scale_pending_space == "source"
+            and ('reference_frame' not in self.scale_pending_bars[0]
+                 or self.scale_pending_bars[0]['reference_frame'] != 1)
+            and self.camera_expanded_canvas_enabled()
+        )
+
+    def pin_scale_bar(self) -> None:
+        if not self.can_pin_scale_bar():
+            return
+        bar = self.scale_pending_bars[0]
+        frame = bar.get("reference_frame", self.current_frame)
+        if not 1 <= frame <= self.session.max_frame:
+            frame = self.current_frame
+        matrix = self.camera_reference_matrix(frame, 1, expanded=False)
+        points = [self.camera_canvas_transform_point(matrix, x, y) for x, y in bar["points"]]
+        if any(point is None or not all(map(math.isfinite, point)) for point in points):
+            self.statusBar().showMessage(tr("The scale bar cannot be mapped to the canvas at this frame."), 5000)
+            return
+        self.close_scale_segment_editor()
+        self.close_scale_angle_editor()
+        bar["points"] = [list(point) for point in points]
+        bar.setdefault("placement_frame", frame)
+        bar["reference_frame"] = 1
+        self.scale_pending_space = "source"
+        self.scale_text_user_dirty = False
+        self.set_scale_field_text(self.scale_pending_calibration())
+        self.update_scale_status_labels()
+        self.refresh_scale_bar_overlay()
+
     def add_scale_bar(self) -> None:
         if not self.scale_edit_active:
             return
@@ -419,8 +486,13 @@ class OperationsScaleMixin:
         top = height / 4.0
         bottom = top + height / 2.0
         # New calibration lines intentionally have no default real length.
+        reference = self.scale_reference_frame()
+        points = [[cx, top], [cx, bottom]]
+        if self.scale_pending_space == "source":
+            points = [list(self.scale_space_point_from_source(x, y)) for x, y in points]
         self.scale_pending_bars.append(
-            {"id": self.next_scale_line_id(), "points": [[cx, top], [cx, bottom]]}
+            {"id": self.next_scale_line_id(), "points": points,
+             "reference_frame": reference, "placement_frame": int(self.current_frame)}
         )
         self.scale_selected_point = None
         self.scale_selected_lines = []
@@ -502,6 +574,7 @@ class OperationsScaleMixin:
             return False
         line=self.scale_pending_bars[int(bar_index)]
         points=[list(map(float,p[:2])) for p in list(line.get("points",[]) or [])]
+        original_points = copy.deepcopy(points)
         if not (0 <= int(point_index) < len(points)):
             return False
         if 0 < int(point_index) < len(points)-1:
@@ -512,9 +585,14 @@ class OperationsScaleMixin:
             line["points"] = points
         else:
             fractions=self.scale_line_point_fractions(int(bar_index))
-            points[int(point_index)] = [float(x),float(y)]
+            target = [float(x), float(y)]
+            points[int(point_index)] = target
             line["points"] = points
             self.scale_reline_middle_points(int(bar_index), fractions)
+        if line["points"] != original_points:
+            line["placement_frame"] = int(self.current_frame)
+            if not (self.camera_motion_keyframes or self.camera_motion_by_frame):
+                line["reference_frame"] = int(self.current_frame)
         line.pop("fit",None)
         self.scale_text_user_dirty=False
         if interactive:
@@ -1184,25 +1262,24 @@ class OperationsScaleMixin:
                 return 0.0, 0.0
         x, y = float(ox), float(oy)
 
-        # Hive/Axis coordinates follow the currently displayed camera canvas
-        # when expanded-camera mode is active.  Convert only when their stored
-        # space and the Scale calibration space differ.
-        origin_is_canvas = bool(self.camera_hive_uses_canvas_coordinates())
-        if space == "source" and origin_is_canvas:
-            mapped = self.camera_canvas_point_to_source(x, y, int(self.current_frame))
-            if mapped is not None:
-                return float(mapped[0]), float(mapped[1])
-        elif space == "camera_canvas" and not origin_is_canvas and self.camera_expanded_canvas_enabled():
-            mapped = self.source_point_to_camera_canvas(x, y, int(self.current_frame))
-            if mapped is not None:
-                return float(mapped[0]), float(mapped[1])
+        frame = self.axis_origin_reference_frame or self.hive_reference_frame()
+        if space == "camera_canvas":
+            mapped = self.source_point_to_camera_canvas(x, y, frame)
+        else:
+            mapped = self.camera_canvas_transform_point(
+                self.camera_reference_matrix(frame, self.scale_reference_frame(), expanded=False), x, y)
+        if mapped is not None:
+            return float(mapped[0]), float(mapped[1])
         return x, y
 
     def refresh_metric_grid_overlay(self, *, preview: bool = False) -> None:
         """Rebuild the optional metric grid from the authoritative Scale model."""
         if not hasattr(self, "canvas"):
             return
-        enabled = bool(hasattr(self, "metric_grid_check") and self.metric_grid_check.isChecked())
+        if not hasattr(self, "metric_grid_check") or not self.metric_grid_check.isChecked():
+            if self.canvas.metric_grid_overlay_visible:
+                self.canvas.set_metric_grid_overlay([], visible=False, style={})
+            return
         calibration = (
             self.scale_interactive_preview_calibration()
             if preview and self.scale_edit_active
@@ -1211,12 +1288,12 @@ class OperationsScaleMixin:
             else self.current_committed_scale_calibration()
         )
         mean = calibration_mean_scale(calibration, math.nan)
-        if not enabled or calibration is None or not math.isfinite(mean) or mean <= 0:
+        if calibration is None or not math.isfinite(mean) or mean <= 0:
             self.canvas.set_metric_grid_overlay([], visible=False, style={})
             return
         space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
         if space == "camera_canvas":
-            info = self.camera_canvas_geometry()
+            info = self.camera_canvas_geometry(frame_id=int(self.current_frame))
             if info is not None:
                 width = float(info.get("width", self.session.width or 1))
                 height = float(info.get("height", self.session.height or 1))
@@ -1282,12 +1359,15 @@ class OperationsScaleMixin:
         if not hasattr(self, "canvas"):
             return
         visible = self.scale_calibration_page_visible()
+        if hasattr(self, "pin_scale_bar_btn"):
+            self.pin_scale_bar_btn.setEnabled(visible and self.can_pin_scale_bar())
         if not visible:
             self.close_scale_segment_editor()
             self.close_scale_angle_editor()
             self.scale_angle_display_overlays = []
             self.canvas.scale_bar_edit_enabled = False
-            self.canvas.set_scale_bar_overlay([], visible=False, angles=[])
+            if self.canvas.scale_bar_overlay_visible or self.canvas.scale_angle_overlay:
+                self.canvas.set_scale_bar_overlay([], visible=False, angles=[])
             self.refresh_metric_grid_overlay()
             return
         if self.scale_edit_active:
@@ -1301,6 +1381,8 @@ class OperationsScaleMixin:
             lines = calibration_lines(calibration)
             constraints = calibration_constraints(calibration)
             space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
+            if space == "source":
+                lines = self.scale_lines_at_reference(lines)
             selected_point = None
             selected_lines = set()
         overlays: list[dict[str, Any]] = []

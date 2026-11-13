@@ -67,6 +67,9 @@ class SelectionHarness(SelectionMixin, TimelineMixin):
     def id_edit_page_active(self):
         return self.id_active
 
+    def camera_keyframe_marks_visible(self):
+        return True
+
     def info_events_page_active(self):
         return True
 
@@ -300,6 +303,14 @@ class SelectionRangeCacheTests(unittest.TestCase):
         self.session.load_csv(self.path)
         self.assertEqual(self.ui.current_selected_ranges(), [(21, 23), (28, 28)])
         self.assertEqual(self.ui._merge_slider_ranges(1, [2])[2], [])
+
+    def test_event_priority_draws_smaller_numbers_above_larger_numbers(self):
+        self.ui.event_type_map=lambda:{
+            'high':dict(enabled=True,color='#FF0000',band=1,priority=1),
+            'low':dict(enabled=True,color='#00FF00',band=1,priority=9)}
+        self.ui.events=[dict(start=2,end=3,type=key) for key in ('high','low')]
+        self.ui.update_slider_marks()
+        self.assertEqual(list(self.ui.slider.event_styles),['low','high'])
 
     def test_update_marks_keeps_live_binding_events_camera_and_tracking_updates(self):
         self.ui.update_slider_marks()

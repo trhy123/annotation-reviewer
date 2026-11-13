@@ -162,6 +162,8 @@ class InputMixin:
         if isinstance(widget, QComboBox):
             return widget.currentText()
         if isinstance(widget, QCheckBox):
+            if widget.isTristate():
+                return str(widget.checkState().value)
             return "1" if widget.isChecked() else "0"
         return ""
 
@@ -534,6 +536,7 @@ class InputMixin:
         ):
             return
         if key == Qt.Key.Key_Escape:
+            self.info_events_table.clearSelection()
             self.cancel_pending_modes()
             self.clear_selection()
             return
@@ -569,7 +572,7 @@ class InputMixin:
         if key == Qt.Key.Key_Delete and (self.active_track_id is not None or self.id_edit.text().strip()):
             self.command_delete()
             return
-        if key in (Qt.Key.Key_M,Qt.Key.Key_N) and self.active_track_id is not None and self.id_edit_page_active():
+        if key in (Qt.Key.Key_M,Qt.Key.Key_N) and self.active_track_id is not None and self.command_mode_tabs.currentWidget() is self.edit_tab_widget:
             if not mods and not event.isAutoRepeat():
                 tid = int(self.active_track_id)
                 sources = self.parse_id_text(self.merge_source_edit.text())

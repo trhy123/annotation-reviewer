@@ -456,6 +456,9 @@ class OperationsDetectionMixin:
             "--reid",
             str(self.settings.value("detection/reid", "0")),
         ]
+        if batch_dialog is not None and batch_dialog.auto_parallel_check.isChecked() and batch_dialog.adaptive_batch_limit:
+            batch_index = args.index("--yolo-batch-size")+1
+            args[batch_index] = str(min(int(args[batch_index]), batch_dialog.adaptive_batch_limit))
         if hasattr(self, "detect_half_check") and self.detect_half_check.isChecked():
             args.append("--half")
         if hasattr(self, "detect_show_frame_check") and self.detect_show_frame_check.isChecked():

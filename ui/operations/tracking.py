@@ -28,7 +28,7 @@ from PySide6.QtWidgets import QWidget
 from PySide6.QtWidgets import QScrollArea, QFrame
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import parse_frame_ranges
-from core.reviewer_core import safe_float
+from core.reviewer_core import safe_float, safe_int
 from typing import Any
 import cv2
 import math
@@ -282,7 +282,7 @@ class OperationsTrackingMixin:
         advanced = QWidget()
         advanced_grid = QGridLayout(advanced)
         advanced_grid.setContentsMargins(3,2,3,2)
-        advanced_grid.setSpacing(3)
+        advanced_grid.setSpacing(2)
         advanced_grid.setAlignment(Qt.AlignmentFlag.AlignTop)
         panel.candidate_strategy,panel.color_method = QComboBox(),QComboBox()
         for combo,name,choices in ((panel.candidate_strategy,'candidate_strategy',['Combined','Multi-channel']),
@@ -320,7 +320,20 @@ class OperationsTrackingMixin:
         panel.update_state = QLabel(tr(''))
         panel.update_state.setMinimumWidth(0)
         panel.update_state.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Fixed)
-        advanced_grid.addWidget(panel.update_state,1,4,1,4)
+        advanced_grid.addWidget(panel.update_state,3,0,1,8)
+        panel.preview_stride = SimpleIntEdit()
+        panel.preview_stride.setRange(1, 999)
+        panel.preview_stride.setValue(safe_int(self.settings.value('tracking/preview_stride', 1), 1) or 1)
+        set_help(panel.preview_stride, help_message('tracking.advanced.preview_stride'))
+        preview_row = QHBoxLayout()
+        preview_row.setContentsMargins(0, 0, 0, 0)
+        preview_row.setSpacing(3)
+        preview_row.addWidget(QLabel(tr('Preview every:')), 0, Qt.AlignRight)
+        preview_row.addWidget(panel.preview_stride)
+        preview_row.addWidget(QLabel(tr('frames')))
+        preview_row.addStretch(1)
+        advanced_grid.addLayout(preview_row, 1, 4, 1, 4)
+        panel.preview_stride.valueChanged.connect(lambda value:self.settings.setValue('tracking/preview_stride', int(value)))
         panel.advanced_page.setWidget(advanced)
         panel.subtabs.addTab(panel.advanced_page,tr('Advanced'))
         for edit, value in ((panel.threshold, 72), (panel.margin, 6), (panel.evolution, 5), (panel.tether, 10)):
@@ -431,6 +444,7 @@ class OperationsTrackingMixin:
         panel.manual_height.valueChanged.connect(ctrl.box_size_changed)
         panel.box_mode.currentTextChanged.connect(ctrl.box_size_changed)
         panel.reverse.toggled.connect(ctrl.direction_changed)
+        panel.preview_stride.valueChanged.connect(ctrl.preview_stride_changed)
         panel.cancel.clicked.connect(ctrl.cancel)
         panel.finish.clicked.connect(ctrl.finish)
         panel.show_trail.toggled.connect(self.trail_before_check.setChecked)
@@ -696,8 +710,12 @@ class OperationsTrackingMixin:
         panel = self.tracking_controller.panel
         for label, name, value, limit in ((panel.score_value, 'Score', match.best_score if match else None, panel.threshold.value()), (panel.margin_value, 'Margin', match.margin if match else None, panel.margin.value())):
             label.setText(tr(f'{name}: {value*100:.1f}%' if value is not None else f'{name}: -'))
-            label.setStyleSheet('color: #18843b;' if value is not None and value*100 >= limit else 'color: #d33838;' if value is not None else '')
-            set_help(label, help_message('operations.tracking.label', v0=name, v1=limit))
+            style = 'color: #18843b;' if value is not None and value*100 >= limit else 'color: #d33838;' if value is not None else ''
+            if label.styleSheet() != style:
+                label.setStyleSheet(style)
+            tip = help_message('operations.tracking.label', v0=name, v1=limit)
+            if label.toolTip() != tip:
+                set_help(label, tip)
 
     def tracking_yolo_launch_spec(self):
         for proc in self.findChildren(QProcess):
@@ -837,19 +855,30 @@ class OperationsTrackingMixin:
             update_score=panel.update_score.value()/100,update_margin=panel.update_margin.value()/100,
             update_streak=panel.update_streak.value())
 
+    def update_tracking_result_controls(self) -> None:
+        ctrl = self.tracking_controller
+        panel = ctrl.panel
+        self.show_tracking_weights()
+        reason = getattr(ctrl.engine, 'template_update_reason', 'waiting')
+        text = help_message('tracking.update.' + reason)
+        panel.update_state.setText(tr(text))
+        panel.update_state.setToolTip(tr(text) + tr('\n') + help_message('tracking.advanced.guard_update'))
+        if ctrl.engine:
+            offset = ctrl.engine.templates[ctrl.engine.active_template]['offset']
+            for edit, value in zip((panel.offset_x, panel.offset_y), offset):
+                edit.blockSignals(True)
+                edit.setValue(value)
+                edit.blockSignals(False)
+
     def update_tracking_controls(self) -> None:
         if not hasattr(self, "tracking_controller"):
             return
         ctrl = self.tracking_controller
         panel = ctrl.panel
         ctrl.sync_idle_templates()
-        self.show_tracking_weights()
+        self.update_tracking_result_controls()
         for control in (*panel.update_labels,panel.update_score,panel.update_margin,panel.update_streak):
             control.setEnabled(panel.guard_update.isChecked())
-        reason = getattr(ctrl.engine,'template_update_reason','waiting') if ctrl.engine else 'waiting'
-        text = help_message('tracking.update.'+reason)
-        panel.update_state.setText(tr(text))
-        panel.update_state.setToolTip(tr(text) + tr('\n') + help_message('tracking.advanced.guard_update'))
         if not self.session.video_path and hasattr(self,'_tracking_delete_dialog') and self._tracking_delete_dialog.isVisible():
             self._tracking_delete_dialog.reject()
         panel.keyframe.setChecked(ctrl.armed)
@@ -901,12 +930,6 @@ class OperationsTrackingMixin:
             panel.template_list.blockSignals(False)
             panel._template_signature = signature
             self.preview_tracking_template()
-        if ctrl.engine:
-            offset = samples[ctrl.engine.active_template]['offset']
-            for edit, value in ((panel.offset_x, offset[0]), (panel.offset_y, offset[1])):
-                edit.blockSignals(True)
-                edit.setValue(value)
-                edit.blockSignals(False)
         self.update_trajectory_controls()
         self.command_mode_tabs.updateGeometry()
         panel.subtabs.updateGeometry()

@@ -6,6 +6,7 @@ import math
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
@@ -1202,6 +1203,7 @@ def merge_original_first_order(flags: np.ndarray) -> np.ndarray:
     return np.argsort(rank, kind="stable")
 
 
+@lru_cache(maxsize=8192)
 def deterministic_track_rgb(track_id: int) -> tuple[int, int, int]:
     # Match reviewer_render._generate_color exactly. The legacy function emits
     # BGR for OpenCV, while retained OpenGL packets need RGB.

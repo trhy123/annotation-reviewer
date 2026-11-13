@@ -1,9 +1,9 @@
 from dataclasses import dataclass
-from itertools import islice
+from itertools import islice, product
 
 import cv2
 import numpy as np
-from .tracking_candidates import candidate_positions, color_descriptor, color_similarity
+from .tracking_candidates import candidate_positions, candidate_search_channels, color_descriptor, color_similarity
 
 
 def features(image):
@@ -46,20 +46,54 @@ class Match:
     support_size: tuple | None = None
 
 
-def match_template(image, template, center, settings):
+def search_region(image, center, width, height):
+    left = max(0, int(round(center[0] - width / 2)))
+    top = max(0, int(round(center[1] - height / 2)))
+    return image[top:top + height, left:left + width], left, top
+
+
+def match_template(image, template, center, settings, *, executor=None):
     if settings.rotation_range > 0 or settings.scale_range > 0:
-        return match_pose(image, template, center, settings)
+        return match_pose(image, template, center, settings, executor=executor)
+    return match_templates(image, (template,), center, settings, executor=executor)[0]
+
+
+def match_templates(image, templates, center, settings, *, executor=None):
+    """Share search features within the frame and keep results in template order."""
+    if not templates:
+        return []
+    if settings.rotation_range > 0 or settings.scale_range > 0:
+        return _match_poses(image, templates, center, settings, executor=executor)
+    searches = {}
+    jobs = []
+    for template in templates:
+        th, tw = template.shape[:2]
+        size = max(tw, settings.search_width), max(th, settings.search_height)
+        if size not in searches:
+            roi, left, top = search_region(image, center, *size)
+            roi_features = features(roi) if roi.size else None
+            channels = candidate_search_channels(roi, roi_features[2], settings) if roi_features else None
+            searches[size] = roi, left, top, roi_features, channels
+        jobs.append((template, size))
+
+    def evaluate(job):
+        template, size = job
+        return _match_upright(template, size, searches[size], center, settings)
+
+    results = executor.map(evaluate, jobs) if executor and len(jobs) > 1 else map(evaluate, jobs)
+    return list(results)
+
+
+def _match_upright(template, size, search, center, settings):
+    sw, sh = size
+    roi, left, top, roi_features, channels = search
     th, tw = template.shape[:2]
-    sw, sh = max(tw, settings.search_width), max(th, settings.search_height)
-    left = max(0, int(round(center[0] - sw / 2)))
-    top = max(0, int(round(center[1] - sh / 2)))
-    roi = image[top:min(image.shape[0], top + sh), left:min(image.shape[1], left + sw)]
     if roi.shape[0] < th or roi.shape[1] < tw:
         return None
     tg, tm, te = features(template)
     if float(tg.std()) < 1.0:
         return None  # A flat template has no unique spatial evidence.
-    gray, gradient, edge = features(roi)
+    gray, gradient, edge = roi_features
     luminance = correlation(gray, tg)
     gradients = correlation(gradient, tm)
     # SIMD/thread scheduling can perturb flat response ties by a few ULPs.
@@ -69,7 +103,8 @@ def match_template(image, template, center, settings):
     weights /= max(float(weights.sum()), 1e-9)
     target_color = color_descriptor(template,settings.color_method)
     target_edge = te > 0
-    for x,y in candidate_positions(luminance,gradients,roi,template,edge,te,settings):
+    for x, y in candidate_positions(luminance, gradients, roi, template, edge, te, settings,
+                                    search_channels=channels):
         patch = roi[y:y + th, x:x + tw]
         color = color_similarity(patch,target_color,settings.color_method)
         pe = edge[y:y + th, x:x + tw] > 0
@@ -120,40 +155,42 @@ def masked_correlation(image, template, mask):
     return np.clip(np.nan_to_num(response, nan=0., posinf=0., neginf=0.), 0, 1)
 
 
-def match_pose(image, template, center, settings):
-    """Bounded coarse-to-fine pose bank; runner-up is another spatial target."""
+def match_pose(image, template, center, settings, *, executor=None):
+    return _match_poses(image, (template,), center, settings, executor=executor)[0]
+
+
+def _match_poses(image, templates, center, settings, *, executor=None):
+    """Share one pool for the coarse and refined poses of every enabled template."""
     sw, sh = max(2, int(settings.search_width)), max(2, int(settings.search_height))
-    left, top = max(0, int(round(center[0]-sw/2))), max(0, int(round(center[1]-sh/2)))
-    roi = image[top:min(image.shape[0], top+sh), left:min(image.shape[1], left+sw)]
+    roi, left, top = search_region(image, center, sw, sh)
     if min(roi.shape[:2]) < 3:
-        return None
+        return [None] * len(templates)
     gray, gradient, edge = features(roi)
+    channels = candidate_search_channels(roi, edge, settings)
     weights = np.asarray(settings.weights, dtype=float)
     weights /= max(float(weights.sum()), 1e-9)
     angle_range = min(180., max(0., float(settings.rotation_range)))
     scale_range = min(.75, max(0., float(settings.scale_range)))
     angles = np.linspace(-angle_range, angle_range, 2*int(np.ceil(angle_range/10))+1) if angle_range else [0.]
     scales = np.linspace(1-scale_range, 1+scale_range, 2*int(np.ceil(scale_range/.1))+1) if scale_range else [1.]
-    candidates, visited = [], set()
 
-    def evaluate(angle, scale):
-        key = (round(float(angle), 6), round(float(scale), 6))
-        if key in visited:
-            return
-        visited.add(key)
-        target, mask = transformed_template(template, angle, scale)
+    def evaluate(job):
+        index, angle, scale = job
+        target, mask = transformed_template(templates[index], angle, scale)
         h, w = target.shape[:2]
         valid = mask > 0
         if h > roi.shape[0] or w > roi.shape[1] or np.count_nonzero(valid) < 9:
-            return
+            return []
         tg, tm, te = features(target)
         if float(tg[valid].std()) < 1.:
-            return
+            return []
         luminance = masked_correlation(gray, tg, mask)
         gradients = masked_correlation(gradient, tm, mask)
         target_color = color_descriptor(target,settings.color_method,mask)
         target_edge = (te > 0) & valid
-        for x,y in candidate_positions(luminance,gradients,roi,target,edge,te,settings,mask):
+        matches = []
+        for x, y in candidate_positions(luminance, gradients, roi, target, edge, te, settings, mask,
+                                        search_channels=channels):
             patch = roi[y:y+h, x:x+w]
             color = color_similarity(patch,target_color,settings.color_method,mask)
             pe = (edge[y:y+h, x:x+w] > 0) & valid
@@ -163,19 +200,44 @@ def match_pose(image, template, center, settings):
             motion = np.exp(-2*(((px-center[0])/sw)**2+((py-center[1])/sh)**2))
             score = float(weights @ [luminance[y, x], gradients[y, x], color, edge_score, motion])
             components = (float(luminance[y,x]), float(gradients[y,x]), color, edge_score, float(motion))
-            candidates.append(Match(px, py, score, 0., 0., float(angle), float(scale), w, h, components=components))
+            matches.append(Match(px, py, score, 0., 0., float(angle), float(scale), w, h, components=components))
+        return matches
 
-    for angle in angles:
-        for scale in scales:
-            evaluate(angle, scale)
-    if not candidates:
-        return None
-    best = max(candidates, key=lambda candidate: candidate.best_score)
+    def evaluate_batch(groups):
+        jobs = []
+        for index, poses in groups:
+            for angle, scale in poses:
+                key = (round(float(angle), 6), round(float(scale), 6))
+                if key not in visited[index]:
+                    visited[index].add(key)
+                    jobs.append((index, angle, scale))
+        results = executor.map(evaluate, jobs) if executor and len(jobs) > 1 else map(evaluate, jobs)
+        for (index, _, _), matches in zip(jobs, results):
+            candidates[index].extend(matches)
+
     angle_step = (angles[1]-angles[0])/2 if len(angles) > 1 else 0.
     scale_step = (scales[1]-scales[0])/2 if len(scales) > 1 else 0.
-    for angle in (best.rotation-angle_step, best.rotation, best.rotation+angle_step):
-        for scale in (best.scale-scale_step, best.scale, best.scale+scale_step):
-            evaluate(np.clip(angle, -angle_range, angle_range), np.clip(scale, 1-scale_range, 1+scale_range))
+    group_size = min(16, max(1, int(settings.match_workers))) if executor else 1
+    results = []
+    for start in range(0, len(templates), group_size):
+        indices = range(start, min(start + group_size, len(templates)))
+        candidates = {index: [] for index in indices}
+        visited = {index: set() for index in indices}
+        evaluate_batch((index, product(angles, scales)) for index in indices)
+        refinement = []
+        for index, matches in candidates.items():
+            if not matches:
+                continue
+            best = max(matches, key=lambda candidate: candidate.best_score)
+            refined_angles = np.clip([best.rotation-angle_step, best.rotation, best.rotation+angle_step], -angle_range, angle_range)
+            refined_scales = np.clip([best.scale-scale_step, best.scale, best.scale+scale_step], 1-scale_range, 1+scale_range)
+            refinement.append((index, product(refined_angles, refined_scales)))
+        evaluate_batch(refinement)
+        results.extend(_pose_result(matches) if matches else None for matches in candidates.values())
+    return results
+
+
+def _pose_result(candidates):
     candidates.sort(key=lambda candidate: candidate.best_score, reverse=True)
     best = candidates[0]
     competitor = next((candidate for candidate in candidates[1:]

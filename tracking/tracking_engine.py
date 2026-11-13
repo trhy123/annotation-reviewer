@@ -3,7 +3,7 @@ import math
 
 import cv2
 import numpy as np
-from .tracking_matcher import match_template, pose_matrix
+from .tracking_matcher import match_template, match_templates, pose_matrix
 from .tracking_predictor import KalmanPredictor
 from .tracking_models import centered_box
 from .tracking_weights import WeightState, contrast_evidence
@@ -132,11 +132,9 @@ class TrackingEngine:
         scoring = (self.settings if self.settings.weight_mode == 'Fixed' else
                    replace(self.settings,weights=self.weight_state.effective))
         center = self.search_center(frame, cursor)
-        def evaluate(sample):
-            return match_template(image, sample["template"], center, scoring)
         enabled = [(i, sample) for i, sample in enumerate(self.templates) if sample.get("enabled", True)]
-        samples = [sample for _, sample in enabled]
-        results = list(executor.map(evaluate, samples)) if executor and len(samples) > 1 else [evaluate(item) for item in samples]
+        templates = [sample["template"] for _, sample in enabled]
+        results = match_templates(image, templates, center, scoring, executor=executor)
         available = [(entry[0], result) for entry, result in zip(enabled, results) if result is not None]
         match = None
         if available:

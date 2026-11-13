@@ -67,7 +67,7 @@ class TemplateBankTests(unittest.TestCase):
     def test_distinct_high_scoring_locations_reject_ambiguity(self):
         engine = self.engine()
         engine.add_template(scene(pattern()), 2, engine.box)
-        with patch('tracking.tracking_engine.match_template', side_effect=[Match(60, 70, .95, .3, .65), Match(110, 70, .94, .3, .64)]):
+        with patch('tracking.tracking_engine.match_templates', return_value=[Match(60, 70, .95, .3, .65), Match(110, 70, .94, .3, .64)]):
             box, match, stop = engine.step(scene(pattern()), 3)
         self.assertIsNone(box)
         self.assertAlmostEqual(match.margin, .01)
@@ -296,6 +296,62 @@ class TrackingInteractiveTests(unittest.TestCase):
         self.assertIn(2, self.ctrl.buffer.rows)
         self.assertTrue(self.panel.rate_label.text().startswith('0.50x'))
 
+    def test_speed_interval_includes_display_preparation(self):
+        self.ctrl.running = self.ctrl.busy = True
+        self.ctrl.last_display_time = 10.
+        self.ctrl.rate_points.append((10., 1))
+        clock = [10.05]
+
+        def display(frame, _image):
+            self.window.current_frame = frame
+            clock[0] += .03
+
+        with (
+            patch.object(self.ctrl, 'display', side_effect=display),
+            patch.object(self.ctrl.worker, 'submit'),
+            patch.object(self.ctrl, 'match_interval', return_value=.04),
+            patch('ui.tracking_controller.time.perf_counter', side_effect=lambda: clock[0]),
+        ):
+            self.ctrl.accept(self.result())
+            following = self.result(3)
+            self.ctrl.accept(following)
+            self.assertIs(self.ctrl.pending_result, following)
+            clock[0] = 10.091
+            self.ctrl.tick()
+        self.assertIn(3, self.ctrl.buffer.rows)
+        self.assertIsNone(self.ctrl.pending_result)
+
+    def test_auto_prepares_next_match_during_display_and_respects_pause(self):
+        self.ctrl.running = self.ctrl.busy = True
+        self.ctrl.last_display_time = 10.
+        self.ctrl.rate_points.append((10., 1))
+        result = self.result()
+        following = dict(self.result(3), origin=2)
+
+        def show_frame(frame, **_):
+            submit.assert_called_once()
+            request = submit.call_args.args[0]
+            self.assertEqual((request['origin'], request['frame']), (2, 3))
+            self.assertIs(request['engine'], result['engine'])
+            self.assertIn(2, self.ctrl.buffer.rows)
+            self.window.current_frame = frame
+            self.ctrl.accept(following)
+            self.ctrl.tick()
+            self.assertNotIn(3, self.ctrl.buffer.rows)
+
+        with (
+            patch.object(self.window, 'show_frame', side_effect=show_frame),
+            patch.object(self.ctrl.worker, 'submit') as submit,
+            patch.object(self.ctrl, 'match_interval', return_value=.04),
+            patch('ui.tracking_controller.time.perf_counter', return_value=10.1),
+        ):
+            self.ctrl.accept(result)
+        self.assertIs(self.ctrl.pending_result, following)
+        self.ctrl.pause()
+        self.ctrl.accept(following)
+        self.assertIsNone(self.ctrl.pending_result)
+        self.assertNotIn(3, self.ctrl.buffer.rows)
+
     def test_alt_click_during_busy_auto_corrects_without_losing_templates(self):
         self.ctrl.running = self.ctrl.busy = True
         token = self.ctrl.buffer.token
@@ -443,6 +499,7 @@ class TrackingInteractiveTests(unittest.TestCase):
             writer.release()
             try:
                 window.load_video(path, auto_open_csv=False)
+                wait(lambda: not window.video_index_pending())
                 window.command_mode_tabs.setCurrentWidget(self.panel)
                 self.panel.threshold.setValue(.6)
                 self.panel.margin.setValue(.03)

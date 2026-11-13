@@ -10,6 +10,7 @@ from core.reviewer_core import EditCommand
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 import math
+import pandas as pd
 
 
 class Edit_CommandsMixin:
@@ -63,6 +64,8 @@ class Edit_CommandsMixin:
         return ranges
 
     def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True, preview_override: str | None = None) -> bool:
+        if not self.require_video_index():
+            return False
         if getattr(self,'_preview_native_edit',False):
             if confirm and QMessageBox.question(self,tr('Edit preview'),tr(command.describe()) + tr('\nApply to this preview source only?')) != QMessageBox.StandardButton.Yes:
                 return False
@@ -92,11 +95,13 @@ class Edit_CommandsMixin:
         applied = False
         try:
             self.begin_processing()
+            previous_capture_frame=self.session.working_capture_frame
             self.session.add_command(command)
             self.after_model_changed(
                 command.describe(),
                 selection_remap=self.edit_selection_remap_for_command(command),
                 command=command,
+                previous_capture_frame=previous_capture_frame,
             )
             applied = True
         except Exception as exc:
@@ -111,14 +116,24 @@ class Edit_CommandsMixin:
                     include_empty=command.op in ('set_window', 'set_capture', 'set_hive', 'set_info_points'))
         return applied
 
-    def set_background_progress(self, key, text=None):
+    def set_background_progress(self, key, text=None, *, value=None):
         jobs=getattr(self,'_processing_jobs',None)
         if jobs is None:jobs=self._processing_jobs={}
-        if text:jobs[key]=text
-        else:jobs.pop(key,None)
+        values=getattr(self,'_processing_values',None)
+        if values is None:values=self._processing_values={}
+        if text:
+            jobs[key]=text
+            values[key]=value
+        else:
+            jobs.pop(key,None)
+            values.pop(key,None)
         visible=bool(jobs)
         if visible:
-            message=next(reversed(jobs.values()))
+            current=next(reversed(jobs))
+            message=jobs[current]
+            progress=values.get(current)
+            self.processing_bar.setRange(0,100 if progress is not None else 0)
+            if progress is not None:self.processing_bar.setValue(int(progress))
             self.processing_label.setText(tr(message));self.processing_label.setToolTip(tr('\n'.join(jobs.values())))
         self.processing_label.setVisible(visible);self.processing_bar.setVisible(visible)
 
@@ -140,6 +155,7 @@ class Edit_CommandsMixin:
         selection_remap: dict[int, int] | None = None,
         command: EditCommand | None = None,
         history_ops: set[str] | None = None,
+        previous_capture_frame: int | None = None,
     ) -> None:
         if history_ops is None:
             if command is not None:
@@ -147,6 +163,8 @@ class Edit_CommandsMixin:
             else:
                 self.session.invalidate_incremental_save()
         ops = history_ops if history_ops is not None else ({command.op} if command else set())
+        if "set_capture" in ops:
+            self.preserve_manual_capture_alignment(previous_capture_frame)
         edit_selection_state = self.capture_edit_selection_state()
         self._annotation_revision += 1
         if hasattr(self,'filter_controller'):
@@ -185,10 +203,16 @@ class Edit_CommandsMixin:
                 and command.op not in metadata_ops
                 and command.op != "binding_delta"
             ):
-                for start, end in command.params.get("ranges", []) or []:
-                    affected_frames.update(range(int(start), int(end) + 1))
-                for start, end in command.params.get("gap_ranges", []) or []:
-                    affected_frames.update(range(int(start), int(end) + 1))
+                ranges=list(command.params.get("ranges",[]) or [])+list(command.params.get("gap_ranges",[]) or [])
+                # Invalidation needs existing annotation/manual pictures, not every
+                # integer in the requested span (an open end can be enormous).
+                known_frames=set(self.session.frame_index)
+                known_frames.update(self.manual_points_by_frame)
+                candidates=self.manual_binding_model.candidates
+                if "manual_frame_aligned" in candidates:
+                    known_frames.update(pd.to_numeric(candidates["manual_frame_aligned"],errors="coerce").dropna().astype(int))
+                affected_frames.update(frame for frame in known_frames
+                    if any(min(a,b)<=frame<=max(a,b) for a,b in ranges))
                 for key in ("frame", "frame_a", "frame_b"):
                     value = safe_int(command.params.get(key), None)
                     if value is not None:
@@ -202,7 +226,7 @@ class Edit_CommandsMixin:
                     for value in command.params.get("source_uids", []) or []
                     if str(value).strip()
                 )
-                for key in ("track_id", "source_track_id"):
+                for key in ("track_id", "source_track_id", "source_id", "target_id", "id_a", "id_b"):
                     value = safe_int(command.params.get(key), None)
                     if value is not None:
                         affected_auto_ids.add(int(value))
@@ -298,14 +322,14 @@ class Edit_CommandsMixin:
         self.restore_edit_selection_state(edit_selection_state, id_remap=selection_remap)
         self.update_selected_info()
         self.refresh_display()
-        if history_ops is not None and self.tabs.currentWidget() is not self.history_table.parentWidget():
+        if self.tabs.currentWidget() is not self.history_table.parentWidget():
             self.history_table.clearSelection()
             self._history_table_dirty = True
         else:
             self.update_history_table()
         self.update_window_title()
         self.statusBar().showMessage(tr(message))
-        QTimer.singleShot(400, lambda: self.schedule_recovery_snapshot("model"))
+        QTimer.singleShot(400, self, lambda: self.schedule_recovery_snapshot("model"))
 
     def after_lightweight_metadata_changed(self, message: str, command: EditCommand) -> None:
         """Commit non-geometric metadata without rebuilding video/binding layers."""

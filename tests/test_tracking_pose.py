@@ -66,6 +66,41 @@ class PoseMatcherTests(unittest.TestCase):
                 self.assertEqual(result.rotation, 0.)
                 self.assertGreater(result.best_score, .72)
 
+    def test_single_template_pose_workers_preserve_the_match(self):
+        from concurrent.futures import ThreadPoolExecutor
+        image = scene(self.template, 30, 1.2)
+        settings = TrackingSettings(rotation_range=30, scale_range=.2)
+        serial = match_template(image, self.template, (90, 70), settings)
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            parallel = match_template(image, self.template, (90, 70), settings, executor=executor)
+        self.assertEqual((serial.x, serial.y, serial.rotation, serial.scale),
+                         (parallel.x, parallel.y, parallel.rotation, parallel.scale))
+        self.assertAlmostEqual(serial.best_score, parallel.best_score, places=6)
+        self.assertAlmostEqual(serial.margin, parallel.margin, places=6)
+
+    def test_shared_search_matches_independent_templates_with_and_without_pose(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from tracking.tracking_matcher import features, match_templates
+
+        image = scene(self.template)
+        center = (90, 70)
+        templates = (self.template, cv2.flip(self.template, 1), np.zeros_like(self.template))
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            for rotation in (0, 30):
+                settings = TrackingSettings(rotation_range=rotation, candidate_strategy='Multi-channel')
+                expected = [match_template(image, sample, center, settings) for sample in templates]
+                with patch('tracking.tracking_matcher.features', wraps=features) as extract:
+                    actual = match_templates(image, templates, center, settings, executor=executor)
+                self.assertEqual(sum(call.args[0].shape[:2] == (90, 90) for call in extract.call_args_list), 1)
+                for want, got in zip(expected, actual):
+                    if want is None:
+                        self.assertIsNone(got)
+                    else:
+                        self.assertEqual((got.x, got.y, got.rotation, got.scale),
+                                         (want.x, want.y, want.rotation, want.scale))
+                        self.assertAlmostEqual(got.best_score, want.best_score, places=6)
+                        self.assertAlmostEqual(got.second_score, want.second_score, places=6)
+
     def test_combined_rotation_and_scale(self):
         result = match_template(scene(self.template, 30, 1.2), self.template, (90, 70),
                                 TrackingSettings(rotation_range=30, scale_range=.2))
@@ -239,7 +274,8 @@ class PoseGuiTests(unittest.TestCase):
                 np.testing.assert_array_equal(engine.template, original)
             finally:
                 worker.close()
-                worker.thread.join(3)
+                worker.thread.join(10)
+                self.assertFalse(worker.thread.is_alive())
 
     def test_pose_auto_through_expanded_canvas_commits_metadata_and_undo(self):
         template = pattern()
@@ -263,6 +299,7 @@ class PoseGuiTests(unittest.TestCase):
                 self.assertTrue(predicate(), self.panel.status.text())
             try:
                 window.load_video(path, auto_open_csv=False)
+                wait(lambda: not window.video_index_pending())
                 window.command_mode_tabs.setCurrentWidget(self.panel)
                 window.camera_motion_by_frame = {frame: dict(active=True, dx=(frame-1)*3, dy=frame-1)
                                                  for frame in range(1, len(poses)+1)}

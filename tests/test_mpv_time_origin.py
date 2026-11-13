@@ -2,15 +2,27 @@ import os
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from media.video_pts_index import VideoPtsIndex
 from pathlib import Path
 from ui.window import MainWindow
-from media.mpv import LibMpvOpenGLRenderer
+from media.mpv import LibMpvOpenGLRenderer, PlaybackState
 
 
 class MpvTimeOriginTests(unittest.TestCase):
+    def test_embedded_render_does_not_wait_for_the_video_target_time_on_the_gui_thread(self):
+        library = SimpleNamespace(mpv_create=lambda: 1, mpv_initialize=lambda handle: 0)
+        with (
+            patch('media.mpv.ctypes.CDLL', return_value=library),
+            patch.object(LibMpvOpenGLRenderer, '_setup_api'),
+            patch.object(LibMpvOpenGLRenderer, 'get_string_property', return_value='auto'),
+            patch.object(LibMpvOpenGLRenderer, 'set_option_string') as option,
+        ):
+            LibMpvOpenGLRenderer('libmpv')
+        option.assert_any_call('video-timing-offset', '0')
+        option.assert_any_call('hdr-reference-white', '203')
+
     def test_transport_seek_preroll_resets_for_other_files(self):
         renderer = Mock()
         LibMpvOpenGLRenderer.loadfile(renderer, Path('sample.MTS'))
@@ -24,7 +36,8 @@ class MpvTimeOriginTests(unittest.TestCase):
         player = SimpleNamespace(active_video_pts_index=lambda: index,
                                  video_pts_to_frame=index.pts_to_frame,
                                  mpv_gl_renderer=Mock(),
-                                 session=SimpleNamespace(max_frame=100))
+                                 session=SimpleNamespace(max_frame=100),
+                                 playback_state=PlaybackState.PAUSED)
         player.mpv_gl_renderer.get_double_property.side_effect = lambda key: start if key == 'demuxer-start-time' else first - start
         player.mpv_gl_video_time_offset = lambda: MainWindow.mpv_gl_video_time_offset(player)
         player.mpv_gl_time_to_frame = lambda seconds, **kw: MainWindow.mpv_gl_time_to_frame(player, seconds, **kw)

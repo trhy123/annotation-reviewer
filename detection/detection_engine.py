@@ -253,6 +253,10 @@ def _result_to_payload(result):
 def _predict_process_worker_main(worker_idx, model_path, predict_kwargs, work_queue, result_queue):
     try:
         model = YOLO(model_path)
+        batch_limit = None
+        def resized(size):
+            nonlocal batch_limit
+            batch_limit = size
         try:
             if torch is not None:
                 allow_tf32 = str(os.environ.get("ANNOTATION_REVIEWER_ALLOW_TF32", "1")).strip().lower() not in {"0", "false", "no", "off"}
@@ -270,9 +274,8 @@ def _predict_process_worker_main(worker_idx, model_path, predict_kwargs, work_qu
             batch_idx, task_batch = item
             try:
                 frames = [entry[1] for entry in task_batch]
-                batch_arg = max(1, len(frames))
-                source = frames[0] if len(frames) == 1 else frames
-                results = model.predict(source, batch=batch_arg, **predict_kwargs)
+                from detection.resources import predict_batches
+                results = predict_batches(model, "predict", frames, predict_kwargs, limit=batch_limit, resized=resized)
                 payloads = [(int(fid), _result_to_payload(result)) for (fid, _frame), result in zip(task_batch, results)]
                 result_queue.put((int(batch_idx), payloads, None))
             except Exception as exc:
@@ -854,21 +857,15 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
             def run_yolo_batch(frames, model_obj=None):
                 raise_if_stopped()
                 model_for_call = model_obj if model_obj is not None else self.model
-                if len(frames) == 1:
-                    source = frames[0]
-                    batch_arg = 1
-                else:
-                    source = frames
-                    batch_arg = len(frames)
-                if pipeline_mode in {"predict", "predict_integrator", "pure_predict", "process_integrator", "process_predict"}:
-                    results = model_for_call.predict(source, batch=batch_arg, **predict_kwargs)
-                    raise_if_stopped()
-                    return results
-                if len(frames) == 1:
-                    results = model_for_call.track(source, **track_kwargs)
-                    raise_if_stopped()
-                    return results
-                results = model_for_call.track(source, batch=batch_arg, **track_kwargs)
+                from detection.resources import predict_batches
+                def resized(size):
+                    nonlocal batch_size
+                    batch_size = min(batch_size, size)
+                    if diagnostic_callback is not None:
+                        diagnostic_callback(dict(event="batch_reduced", batch=size))
+                predict = pipeline_mode in {"predict", "predict_integrator", "pure_predict", "process_integrator", "process_predict"}
+                results = predict_batches(model_for_call, "predict" if predict else "track", frames,
+                    predict_kwargs if predict else track_kwargs, limit=batch_size, resized=resized)
                 raise_if_stopped()
                 return results
 

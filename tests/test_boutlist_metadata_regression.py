@@ -30,6 +30,152 @@ def spatial_scale(factor=0.05):
 
 
 class BoutlistMetadataTests(unittest.TestCase):
+    def test_capture_alignment_preserves_manual_frames_at_different_rates(self):
+        from matching.manual_track_matching import resolve_manual_track_frames
+        from app.config import canonical_boutlist_value
+        raw=pd.DataFrame({'point_order':[1,2,3],'frame_reverse_abs':[1,5,10]})
+        with window_support.SettingsRoundtripTests.window(self,self.root/'alignment.ini') as w:
+            w.session.fps=50
+            for reverse,trk_fps,trk_capture in ((False,50,50),(True,50,50),(False,25,50),(True,25,3.5),(True,25,1)):
+                with self.subTest(reverse=reverse,trk_fps=trk_fps):
+                    old=dict(capture_frame=100,trk_capture_frame=trk_capture,trk_fps=trk_fps,
+                             trk_reverse=int(reverse))
+                    w.manual_metadata=dict(old);w.set_manual_metadata_controls(old)
+                    before=resolve_manual_track_frames(raw,old,1,detection_fps=50,capture_frame=100)
+                    w.session.working_capture_frame=107
+                    w.preserve_manual_capture_alignment(100)
+                    expected=trk_capture+(-1 if reverse else 1)*7*trk_fps/50
+                    self.assertAlmostEqual(w.match_trk_capture_spin.value(),expected)
+                    self.assertAlmostEqual(w.manual_metadata['trk_capture_frame'],expected)
+                    after=resolve_manual_track_frames(raw,w.manual_metadata,1,detection_fps=50,capture_frame=107)
+                    pd.testing.assert_series_equal(before,after)
+                    self.assertEqual(w.manual_metadata_from_controls({})['trk_capture_frame'],expected)
+                    self.assertEqual(canonical_boutlist_value('trk_capture_frame',str(expected)),expected)
+            w.manual_metadata={'capture_frame':100};w.set_manual_metadata_controls(w.manual_metadata)
+            w.session.working_capture_frame=110;w.preserve_manual_capture_alignment(100)
+            self.assertEqual(w.match_trk_capture_spin.text(),'')
+            self.assertNotIn('trk_capture_frame',w.manual_metadata)
+
+    def test_capture_alignment_is_one_undoable_edit(self):
+        from core.reviewer_core import EditCommand
+        with window_support.SettingsRoundtripTests.window(self,self.root/'capture.ini') as w:
+            source=self.root/'capture.csv'
+            source.write_text('frame,track_id,class,detected,confidence,x,y,w,h\n1,1,bee,1,90,40,40,10,10\n')
+            w.session.load_csv(source)
+            w.session.set_video_info('capture.mp4',fps=50,total_frames=200,width=100,height=100)
+            w.session.capture_frame=w.session.working_capture_frame=100
+            old=dict(capture_frame=100,trk_capture_frame=50,trk_fps=25,trk_reverse=1)
+            w.manual_metadata=dict(old);w.set_manual_metadata_controls(old)
+            command=EditCommand('set_capture',{'capture_frame':110})
+            with patch.object(w,'require_video_index',return_value=True), \
+                 patch.object(w,'prepare_for_annotation_edit',return_value=True), \
+                 patch.object(w,'show_frame'),patch.object(w,'refresh_display'), \
+                 patch.object(w,'prompt_update_boutlist_fields') as sync:
+                self.assertTrue(w.confirm_and_apply(command,confirm=False))
+                self.assertEqual(w.session.working_capture_frame,110)
+                self.assertEqual(w.match_trk_capture_spin.value(),45)
+                self.assertEqual(sync.call_args.args[0]['trk_capture_frame'],45)
+                self.assertEqual(len(w.session.commands),1)
+                self.assertTrue(w._undo_once())
+                self.assertEqual(w.session.working_capture_frame,100)
+                self.assertEqual(w.match_trk_capture_spin.value(),50)
+                self.assertTrue(w._redo_once())
+                self.assertEqual(w.session.working_capture_frame,110)
+                self.assertEqual(w.match_trk_capture_spin.value(),45)
+
+    def test_queue_saves_points_and_verification_to_explicit_boutlist(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QCheckBox
+        from core.annotation_store import metadata
+        from core.review_queue import read_queue
+        from core.reviewer_core import EditCommand
+        from ui.review_queue import open_review_queue
+
+        source = self.root/'source.sqlite'
+        with ResultStore(source) as store:
+            store.save(rows())
+        table = self.root/'chosen.csv'
+        default = self.root/'default.csv'
+        contents = 'bout_id,detection_file,capture_frame,nest_x_px,victim_id_at_capture,custom_review\nB1,source.sqlite,1,20,9,0\n'
+        table.write_text(contents, encoding='utf-8')
+        default.write_text(contents, encoding='utf-8')
+        queue = self.root/'queue.csv'
+        queue.write_text('bout_id,detection_file,start_frame,boutlist_file\nB1,other.sqlite,1,default.csv\nB1,,2,default.csv\n',
+                         encoding='utf-8')
+
+        def confirm(dialog):
+            checkbox = dialog.findChild(QCheckBox, 'review_field_custom_review')
+            self.assertTrue(checkbox.isEnabled())
+            checkbox.setChecked(True)
+            return QDialog.DialogCode.Accepted
+
+        with window_support.SettingsRoundtripTests.window(self, self.root/'settings.ini') as window:
+            window._recovery_enabled = False
+            window._bout_is_open = False
+            window.default_boutlist_edit.setText(str(default))
+            window.verification_types = [dict(key='custom_review', enabled=True, sync=True,
+                                              kind='checkbox', question='Check the tracks')]
+            window._boutlist_field_mapping.update(bout_id='bout_id', custom_review='custom_review',
+                                                   victim_id_at_capture='victim_id_at_capture')
+            with patch.object(window, 'auto_open_annotation_video'), \
+                 patch('ui.operations.file.QMessageBox.information') as saved, \
+                 patch('ui.operations.file.QMessageBox.warning') as warning, \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                dock = open_review_queue(window, queue, boutlist=table)
+                dock.go(0)
+                self.assertIn('mismatch', dock.errors[0])
+                self.assertFalse(dock.table.item(0, 0).flags() & Qt.ItemFlag.ItemIsEnabled)
+                self.assertEqual(dock.index, 1)
+                self.assertEqual(window.session.csv_path, source.resolve())
+                self.assertTrue(window._bout_is_open)
+                self.assertEqual(window.selected_boutlist_path, table.resolve())
+                window.commit_info_points({'capture_frame': 2, 'victim_id_at_capture': 1}, note='Review points')
+                window.session.add_command(EditCommand('set_hive', {'x': 42, 'y': 15}))
+                self.assertEqual(table.read_text(encoding='utf-8'), contents)
+                window.verify_before_save_check.setChecked(True)
+                with patch.object(QDialog, 'exec', new=confirm):
+                    window.save_current_annotations()
+                deadline = time.monotonic() + 10
+                while (not saved.called or window.csv_save_thread is not None) and not failed.called and time.monotonic() < deadline:
+                    QTest.qWait(20)
+                failed.assert_not_called()
+                warning.assert_not_called()
+                saved.assert_called_once()
+                row = window.read_mapped_boutlist(table).iloc[0]
+                self.assertEqual([row[key] for key in ('capture_frame', 'nest_x_px', 'victim_id_at_capture', 'custom_review')],
+                                 ['2', '42', '1', '1'])
+                self.assertEqual(metadata(source)['info_points']['capture_frame'], 2)
+                self.assertEqual(default.read_text(encoding='utf-8'), contents)
+                saved_table = table.read_bytes()
+                table.write_bytes(saved_table.replace(b'source.sqlite', b'other.sqlite'))
+                before = source.stat().st_mtime_ns
+                window.save_current_annotations()
+                self.assertIn(1, dock.errors)
+                self.assertEqual(source.stat().st_mtime_ns, before)
+                warning.assert_called_once()
+                table.write_bytes(saved_table)
+
+                queue.write_text('bout_id,detection_file,start_frame,boutlist_file\nB1,source.sqlite,1,default.csv\n',
+                                 encoding='utf-8')
+                standalone = open_review_queue(window, queue)
+                standalone.go(0)
+                self.assertIsNone(window.configured_boutlist_path())
+                chosen = table.read_bytes()
+                window.commit_info_points({'capture_frame': 3}, note='Standalone points')
+                saved.reset_mock()
+                with patch.object(QDialog, 'exec', side_effect=AssertionError('Standalone Save has no Boutlist dialog')):
+                    window.save_current_annotations()
+                deadline = time.monotonic() + 10
+                while (not saved.called or window.csv_save_thread is not None) and not failed.called and time.monotonic() < deadline:
+                    QTest.qWait(20)
+                failed.assert_not_called()
+                saved.assert_called_once()
+                self.assertEqual(metadata(source)['info_points']['capture_frame'], 3)
+                self.assertEqual(table.read_bytes(), chosen)
+                self.assertEqual(default.read_text(encoding='utf-8'), contents)
+                standalone.mark('corrected')
+                self.assertEqual(read_queue(queue)[0]['status'], 'corrected')
+
     def test_explicit_review_boutlist_receives_metadata_writeback_only(self):
         old=self.root/'old.csv';new=self.root/'new.csv'
         content=('bout_id,detection_file,capture_frame,nest_x_px,scale_calibration,scale_px_per_cm,notes\n'
@@ -156,7 +302,8 @@ class BoutlistMetadataTests(unittest.TestCase):
     def test_close_discards_slow_video_open_and_releases_its_late_capture(self):
         started_open=Event();release_open=Event();released=Event()
         capture=SimpleNamespace(release=released.set)
-        def slow_open(path):
+        def slow_open(path, *, preview=False):
+            self.assertFalse(preview)
             started_open.set()
             release_open.wait(2)
             return capture
@@ -328,6 +475,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             incoming_boutlist_scale=OperationsMetadataMixin.incoming_boutlist_scale,
             prepare_for_annotation_edit=lambda: True, begin_processing=lambda: None, end_processing=lambda: None,
             manual_metadata={}, after_model_changed=lambda *_args: None, update_point_buttons=lambda: None,
+            preserve_manual_capture_alignment=lambda _old: fake.manual_metadata.update(capture_frame=session.working_capture_frame),
             statusBar=lambda: SimpleNamespace(showMessage=lambda *_args: None),
             apply_loaded_camera_enable_state=Mock(), _boutlist_field_mapping=validate_mapping({}),
             compact_scale_calibration=lambda: calibration_to_json_value(session.scale_calibration),

@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QFont
+from PySide6.QtGui import QFontMetricsF
 from PySide6.QtGui import QImage
 from PySide6.QtGui import QOpenGLContext
 from PySide6.QtGui import QPainter
@@ -18,7 +19,7 @@ from PySide6.QtOpenGL import QOpenGLFramebufferObject
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QWidget
-from rendering.gl_overlay_renderer import GlOverlayRenderer
+from rendering.gl_overlay_renderer import GlOverlayRenderer, axis_label_offset
 from rendering.gl_video_renderer import GlVideoFrameRenderer
 from rendering.overlay_data_store import FrameOverlayPacket
 from rendering.overlay_data_store import TextInstance
@@ -35,6 +36,7 @@ from core.scale_calibration import calibration_mean_scale
 from core.scale_calibration import calibration_to_json_value
 from core.scale_calibration import compact_json as compact_scale_json
 from core.scale_calibration import normalize_calibration
+from collections import OrderedDict
 from typing import Any
 import math
 import numpy as np
@@ -165,6 +167,11 @@ class ZoomVideoCanvas(QOpenGLWidget):
         self.metric_grid_overlay_visible = False
         self.metric_grid_style: dict[str, Any] = {}
         self.overlay_geometry_rasterized = False
+        self._vector_box_cache = None
+        self.last_painted_frame = None
+        self.overlay_display_enabled = True
+        self._outlined_text_cache = OrderedDict()
+        self._outlined_text_cache_bytes = 0
         self.pending_box: dict[str, float] | None = None
         self.pending_box_color = QColor(255, 230, 0)
         self.pending_box_handles = False
@@ -214,6 +221,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
         self._draw_current_video: tuple[int, int] | None = None
 
     def initializeGL(self) -> None:  # noqa: N802
+        from media.gpu import render_gpu_name
+        self.render_gpu_name = render_gpu_name(QOpenGLContext.currentContext())
         try:
             self.gl_overlay_renderer.initialize()
         except Exception as exc:
@@ -968,7 +977,10 @@ class ZoomVideoCanvas(QOpenGLWidget):
                             x, hy, f"{value_cm:g}", self._qcolor_rgba(label_color),
                             self.overlay_axis_label_font_size, 500,
                             (0, 0, 0, int(self.overlay_axis_alpha)),
-                            self.overlay_axis_label_outline_width, 2.0, 14.0,
+                            self.overlay_axis_label_outline_width,
+                            *axis_label_offset(f"{value_cm:g}", self.overlay_axis_label_font_size,
+                                self.overlay_axis_tick_len, horizontal=True, pixel_font=True,
+                                outline_width=self.overlay_axis_label_outline_width),
                         )
                     )
                 for y, value_cm in y_ticks:
@@ -982,7 +994,10 @@ class ZoomVideoCanvas(QOpenGLWidget):
                             hx, y, f"{value_cm:g}", self._qcolor_rgba(label_color),
                             self.overlay_axis_label_font_size, 500,
                             (0, 0, 0, int(self.overlay_axis_alpha)),
-                            self.overlay_axis_label_outline_width, 7.0, -2.0,
+                            self.overlay_axis_label_outline_width,
+                            *axis_label_offset(f"{value_cm:g}", self.overlay_axis_label_font_size,
+                                self.overlay_axis_tick_len, horizontal=False, pixel_font=True,
+                                outline_width=self.overlay_axis_label_outline_width),
                         )
                     )
 
@@ -1263,6 +1278,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
         class_counts: dict[str, int] | None = None,
         request_update: bool = True,
     ) -> None:
+        self._vector_box_cache = None
         self.overlay_items = list(items or [])
         self.overlay_class_counts = dict(class_counts) if class_counts is not None else None
         self.overlay_selected_uids = set(selected_uids or set())
@@ -1360,7 +1376,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
         if self.pending_box is None or not self.pending_box_handles:
             return None
         for name, (x, y) in self.pending_box_corners().items():
-            point = self.video_to_widget_float(x, y)
+            point = self.video_to_widget_float(*self.source_to_display_float(x, y))
             if abs(point.x() - pos.x()) <= 9 and abs(point.y() - pos.y()) <= 9:
                 return name
         return None
@@ -1454,6 +1470,57 @@ class ZoomVideoCanvas(QOpenGLWidget):
         except Exception:
             font.setWeight(QFont.Weight.Bold if weight_i >= 600 else QFont.Weight.Normal)
         painter.setFont(font)
+        device = painter.device()
+        dpr = float(device.devicePixelRatioF())
+        # Cache only untransformed, fully opaque draws: grouping dimmed strokes
+        # would change how their overlapping alpha is composited.
+        if painter.opacity() == 1.0 and painter.worldTransform().isIdentity():
+            phase = (round((pos.x() * dpr) % 1, 4), round((pos.y() * dpr) % 1, 4))
+            key = (text, font.key(), fill.rgba(), outline.rgba() if outline is not None else None,
+                   float(outline_width), dpr, device.logicalDpiX(), device.logicalDpiY(),
+                   painter.renderHints().value, phase)
+            cached = self._outlined_text_cache.get(key)
+            if cached is None:
+                metrics = QFontMetricsF(font, device)
+                bounds = metrics.boundingRect(text)
+                if bounds.left() >= 99999 or bounds.top() >= 99999:
+                    # Qt's offscreen font engine has no ink bounds for fallback glyphs.
+                    bounds = QRectF(0, -metrics.ascent(), metrics.horizontalAdvance(text), metrics.height())
+                padding = max(0, math.ceil(outline_width)) + 2 if outline is not None else 2
+                left = math.floor((bounds.left() - padding) * dpr)
+                top = math.floor((bounds.top() - padding) * dpr)
+                width = max(1, math.ceil((bounds.right() + padding) * dpr) - left + 2)
+                height = max(1, math.ceil((bounds.bottom() + padding) * dpr) - top + 2)
+                if width * height * 4 <= 16 * 1024 * 1024:
+                    layer = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
+                    layer.setDevicePixelRatio(dpr)
+                    layer.setDotsPerMeterX(round(device.logicalDpiX() / .0254))
+                    layer.setDotsPerMeterY(round(device.logicalDpiY() / .0254))
+                    layer.fill(Qt.GlobalColor.transparent)
+                    baseline = QPointF((-left + phase[0]) / dpr, (-top + phase[1]) / dpr)
+                    layer_painter = QPainter(layer)
+                    try:
+                        layer_painter.setRenderHints(painter.renderHints())
+                        layer_painter.setFont(font)
+                        self._draw_outlined_text(layer_painter, baseline, text, fill, outline, outline_width)
+                    finally:
+                        layer_painter.end()
+                    cached = (layer, baseline)
+                    self._outlined_text_cache[key] = cached
+                    self._outlined_text_cache_bytes += layer.sizeInBytes()
+                    while (len(self._outlined_text_cache) > 2048
+                           or self._outlined_text_cache_bytes > 16 * 1024 * 1024):
+                        _key, (old_image, _baseline) = self._outlined_text_cache.popitem(last=False)
+                        self._outlined_text_cache_bytes -= old_image.sizeInBytes()
+            if cached is not None:
+                self._outlined_text_cache.move_to_end(key)
+                painter.drawImage(QPointF(pos) - cached[1], cached[0])
+                painter.setPen(fill)
+                return
+        self._draw_outlined_text(painter, pos, text, fill, outline, outline_width)
+
+    @staticmethod
+    def _draw_outlined_text(painter, pos, text, fill, outline, outline_width) -> None:
         if outline is not None and outline_width > 0:
             outline_w = float(outline_width)
             offset = max(1, int(math.ceil(outline_w)))
@@ -1789,6 +1856,35 @@ class ZoomVideoCanvas(QOpenGLWidget):
     def draw_vector_annotations(self, painter: QPainter) -> None:
         self.draw_vector_trails(painter)
         self.draw_manual_points(painter)
+        if self.overlay_items:
+            self._update_rects()
+            dpr = float(painter.device().devicePixelRatioF())
+            key = (self.width(), self.height(), dpr, painter.device().logicalDpiX(),
+                   painter.device().logicalDpiY(), painter.renderHints(), self._draw_rect.getRect(),
+                   self.overlay_marker_mode, self.overlay_geometry_rasterized)
+            cached = self._vector_box_cache
+            if cached is None or cached[0] != key:
+                layer = QImage(max(1, math.ceil(self.width() * dpr)),
+                               max(1, math.ceil(self.height() * dpr)),
+                               QImage.Format.Format_ARGB32_Premultiplied)
+                layer.setDevicePixelRatio(dpr)
+                layer.setDotsPerMeterX(round(painter.device().logicalDpiX() / .0254))
+                layer.setDotsPerMeterY(round(painter.device().logicalDpiY() / .0254))
+                layer.fill(Qt.GlobalColor.transparent)
+                layer_painter = QPainter(layer)
+                try:
+                    layer_painter.setRenderHints(painter.renderHints())
+                    self.draw_vector_boxes(layer_painter)
+                finally:
+                    layer_painter.end()
+                self._vector_box_cache = (key, layer)
+            painter.drawImage(QPointF(0, 0), self._vector_box_cache[1])
+        painter.setOpacity(1.0)
+        self.draw_selection_arrow(painter)
+
+    def draw_vector_boxes(self, painter: QPainter) -> None:
+        # The current frame's boxes/text are unchanged by pending-box movement.
+        # Keep trails and transient markers outside this single-frame cache.
         for item in self.overlay_items:
             rect = self.item_rect(item)
             if rect is None:
@@ -1957,7 +2053,6 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
                 )
         painter.setOpacity(1.0)
-        self.draw_selection_arrow(painter)
 
     def display_scale(self) -> float:
         if self._image is None or self._image.width() <= 0:
@@ -2279,8 +2374,11 @@ class ZoomVideoCanvas(QOpenGLWidget):
         for x, value_cm in x_ticks:
             p = self.video_to_widget_float(x, hy)
             painter.drawLine(QPointF(p.x(), p.y() - tick_len), QPointF(p.x(), p.y() + tick_len))
+            offset = axis_label_offset(f"{value_cm:g}", self.overlay_axis_label_font_size,
+                tick_len, horizontal=True, device=painter.device(),
+                outline_width=self.overlay_axis_label_outline_width)
             self.draw_outlined_text(
-                painter, p + QPoint(2, 14), f"{value_cm:g}", label_color,
+                painter, QPointF(p) + QPointF(*offset), f"{value_cm:g}", label_color,
                 size=self.overlay_axis_label_font_size, weight=500,
                 outline=QColor(0, 0, 0, self.overlay_axis_alpha),
                 outline_width=self.overlay_axis_label_outline_width,
@@ -2288,8 +2386,11 @@ class ZoomVideoCanvas(QOpenGLWidget):
         for y, value_cm in y_ticks:
             p = self.video_to_widget_float(hx, y)
             painter.drawLine(QPointF(p.x() - tick_len, p.y()), QPointF(p.x() + tick_len, p.y()))
+            offset = axis_label_offset(f"{value_cm:g}", self.overlay_axis_label_font_size,
+                tick_len, horizontal=False, device=painter.device(),
+                outline_width=self.overlay_axis_label_outline_width)
             self.draw_outlined_text(
-                painter, p + QPoint(7, -2), f"{value_cm:g}", label_color,
+                painter, QPointF(p) + QPointF(*offset), f"{value_cm:g}", label_color,
                 size=self.overlay_axis_label_font_size, weight=500,
                 outline=QColor(0, 0, 0, self.overlay_axis_alpha),
                 outline_width=self.overlay_axis_label_outline_width,
@@ -2437,6 +2538,17 @@ class ZoomVideoCanvas(QOpenGLWidget):
             if not self.native_video_mode or display_exact_video:
                 if not self.render_gl_video(painter):
                     painter.drawImage(self._draw_rect, self._image)
+            if not self.overlay_display_enabled:
+                text = tr("Unconfirmed")
+                font = QFont()
+                font.setPointSizeF(14.)
+                font.setWeight(QFont.Weight.DemiBold)
+                metrics = QFontMetricsF(font, painter.device())
+                self.draw_outlined_text(painter,
+                    QPointF((self.width()-metrics.horizontalAdvance(text))/2, 8+metrics.ascent()),
+                    text, QColor(255,255,255), size=14, weight=600,
+                    outline=QColor(0,0,0), outline_width=2)
+                return
             gl_overlay_drawn = self.render_gl_overlay(painter)
             gl_static_overlay_drawn = self.render_gl_static_overlay(painter)
             if self.hive_point is not None and not gl_static_overlay_drawn:
@@ -2473,32 +2585,31 @@ class ZoomVideoCanvas(QOpenGLWidget):
             else:
                 self.draw_vector_annotations(painter)
             if self.pending_box is not None:
-                box = self.pending_box
-                left = float(box["x"]) - float(box["w"]) / 2.0
-                top = float(box["y"]) - float(box["h"]) / 2.0
-                right = float(box["x"]) + float(box["w"]) / 2.0
-                bottom = float(box["y"]) + float(box["h"]) / 2.0
-                p1 = self.video_to_widget_float(left, top)
-                p2 = self.video_to_widget_float(right, bottom)
-                rect = QRectF(p1, p2).normalized()
+                corners = self.pending_box_corners()
+                polygon = QPolygonF([
+                    QPointF(self.video_to_widget_float(*self.source_to_display_float(*corners[name])))
+                    for name in ("tl", "tr", "br", "bl")
+                ])
                 painter.save()
                 painter.setOpacity(0.20)
                 preview_fill = QColor(self.pending_box_color)
                 preview_fill.setAlpha(80)
-                painter.fillRect(rect, preview_fill)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(preview_fill)
+                painter.drawPolygon(polygon)
                 painter.restore()
                 painter.setPen(QPen(self.pending_box_color, 2, Qt.PenStyle.DashLine))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRect(rect)
+                painter.drawPolygon(polygon)
                 if self.pending_box_handles:
                     painter.setPen(QPen(QColor(20, 20, 20), 1))
                     painter.setBrush(self.pending_box_color)
                     for x, y in self.pending_box_corners().values():
-                        point = self.video_to_widget_float(x, y)
+                        point = self.video_to_widget_float(*self.source_to_display_float(x, y))
                         painter.drawRect(point.x() - 4, point.y() - 4, 8, 8)
             if self._drawing and self._draw_start_video and self._draw_current_video:
-                p1 = self.video_to_widget_float(*self._draw_start_video)
-                p2 = self.video_to_widget_float(*self._draw_current_video)
+                p1 = self.video_to_widget_float(*self.source_to_display_float(*self._draw_start_video))
+                p2 = self.video_to_widget_float(*self.source_to_display_float(*self._draw_current_video))
                 rect = QRectF(p1, p2).normalized()
                 painter.save()
                 painter.setOpacity(0.20)
@@ -2516,6 +2627,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 self.identity_review_paint(painter)
         finally:
             painter.end()
+            if self._image is not None and native_render_error is None:
+                self.last_painted_frame = self.overlay_frame_id
 
     def widget_to_video_float(self, pos: QPoint, *, allow_outside: bool = False) -> tuple[float, float]:
         self._update_rects()
@@ -2605,6 +2718,9 @@ class ZoomVideoCanvas(QOpenGLWidget):
             self._last_mouse = pos
             event.accept()
             return
+        if not self.overlay_display_enabled:
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.RightButton:
             coord = self.widget_to_video(pos, allow_outside=True)
             if coord is not None:
@@ -2658,6 +2774,9 @@ class ZoomVideoCanvas(QOpenGLWidget):
         super().mousePressEvent(event)
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        if not self.overlay_display_enabled:
+            event.accept()
+            return
         if self.property('labPreview') and event.button() == Qt.MouseButton.LeftButton:
             coord = self.widget_to_video(event.position().toPoint(), allow_outside=True)
             if coord is not None:

@@ -71,15 +71,17 @@ class SettingsScopeTests(unittest.TestCase):
                 self.assertEqual(w.settings_scope_combo.currentText(),'All')
                 self.assertFalse(any(b.text()=='Apply fields' for b in w.findChildren(QPushButton)))
                 self.assertEqual(w.unsaved_settings_groups,[])
-                original=w.boutlist_field_edits['capture_frame'].text()
-                w.boutlist_field_edits['capture_frame'].setText('Capture')
+                table=w.boutlist_sync_table
+                field=table.item(next(i for i in range(table.rowCount()) if table.item(i,0).text()=='capture_frame'),2)
+                original=field.text()
+                field.setText('Capture')
                 w.box_thickness_spin.setValue(w.box_thickness_spin.value()+1)
                 w.refresh_settings_dirty_state()
                 self.assertEqual(set(w.unsaved_settings_groups),{'Box','Boutlist fields'})
                 w.settings_scope_combo.setCurrentText('Box');w.save_display_settings()
                 self.assertEqual(w._boutlist_field_mapping['capture_frame'],original)
                 self.assertEqual(w.unsaved_settings_groups,['Boutlist fields'])
-                self.assertNotEqual(QSettings(str(ini),QSettings.IniFormat).value('boutlist_fields/capture_frame'),'Capture')
+                self.assertNotEqual(QSettings(str(ini),QSettings.IniFormat).value('boutlist_sync/capture_frame/column'),'Capture')
                 csv_path=Path(folder)/'b.csv';csv_path.write_text('capture_frame,Capture\n1,2\n')
                 update_boutlist_cells_preserve_text(csv_path,0,{'capture_frame':3},field_mapping=w._boutlist_field_mapping)
                 with csv_path.open(encoding='utf-8-sig') as fh: self.assertEqual(next(csv.DictReader(fh)),{'capture_frame':'3','Capture':'2'})
@@ -93,12 +95,14 @@ class SettingsScopeTests(unittest.TestCase):
 
     def test_restore_values_clears_dirty_and_invalid_other_group_does_not_block(self):
         with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
-            field=w.boutlist_field_edits['capture_frame'];old=field.text()
+            table=w.boutlist_sync_table
+            field=table.item(next(i for i in range(table.rowCount()) if table.item(i,0).text()=='capture_frame'),2)
+            old=field.text()
             field.setText('draft');w.refresh_settings_dirty_state()
             self.assertIn('Boutlist fields',w.unsaved_settings_groups)
             field.setText(old);w.refresh_settings_dirty_state()
             self.assertEqual(w.unsaved_settings_groups,[])
-            field.setText(w.boutlist_field_edits['trial_id'].text())
+            field.setText(next(row['column'] for row in table.definitions() if row['key']=='trial_id'))
             w.axis_width_spin.setValue(w.axis_width_spin.value()+1)
             w.settings_scope_combo.setCurrentText('Axis')
             with patch.object(QMessageBox,'warning') as warning:
@@ -117,3 +121,37 @@ class SettingsScopeTests(unittest.TestCase):
             self.assertEqual(w.settings.value('display/pick_trail'),before)
             w.settings_scope_combo.setCurrentText('Trajectory picking');w.save_display_settings()
             self.assertEqual(int(w.settings.value('display/pick_trail')),int(w.pick_trail_check.isChecked()))
+
+
+class SettingsFileOrderTests(unittest.TestCase):
+    def test_explicit_and_automatic_sync_keep_logical_lines_and_qt_values(self):
+        from app.settings import OrderedSettings
+        from PySide6.QtCore import QByteArray
+        from PySide6.QtWidgets import QApplication
+        app=QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            template=root/'template.ini'
+            template.write_text('[ui]\nlanguage=en\ntheme=system\n\n[paths]\nvideo=\n',encoding='utf-8')
+            with patch('app.config.platform_settings_template_path',return_value=template):
+                settings=OrderedSettings(str(root/'settings.ini'),QSettings.IniFormat)
+                settings.setValue('paths/video','E:/a,b/中文.mp4')
+                settings.setValue('ui/theme','light')
+                settings.setValue('ui/language','en')
+                values={'custom/text':'a=b\n[not a section]\n@String',
+                        'custom/list':['one,two','中文'], 'custom/bytes':QByteArray(b'a=b\x00\n[test]')}
+                for key,value in values.items():settings.setValue(key,value)
+                settings.sync()
+                lines=(root/'settings.ini').read_text(encoding='utf-8-sig').splitlines()
+                self.assertLess(lines.index('[ui]'),lines.index('[paths]'))
+                self.assertLess(lines.index('language=en'),lines.index('theme=light'))
+                before=[line.partition('=')[0] for line in lines if '=' in line]
+                settings.setValue('ui/theme','dark');settings.sync()
+                after=[line.partition('=')[0] for line in (root/'settings.ini').read_text(encoding='utf-8-sig').splitlines() if '=' in line]
+                self.assertEqual(before,after)
+                reopened=QSettings(settings.fileName(),QSettings.IniFormat)
+                for key,value in values.items():self.assertEqual(reopened.value(key),value)
+                settings.setValue('ui/theme','system')
+                app.processEvents()
+                lines=(root/'settings.ini').read_text(encoding='utf-8-sig').splitlines()
+                self.assertLess(lines.index('language=en'),lines.index('theme=system'))

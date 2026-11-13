@@ -36,6 +36,10 @@ class ContinuousRecoveryTests(unittest.TestCase):
         for item in self.patches:
             item.start()
         self.window = MainWindow()
+        # Recover legacy staged edits made before indexing; interactive gating
+        # is covered by timeline UI tests, not this synthetic media fixture.
+        guard = patch.object(self.window, 'require_video_index', return_value=True)
+        guard.start(); self.patches.append(guard)
         self.window._recovery_enabled = False
         self.path = self.root/'gap.mkv'
         self.path.write_bytes(b'test')
@@ -103,6 +107,49 @@ class ContinuousRecoveryTests(unittest.TestCase):
         cache=w.vector_trail_points_cache()
         w.trail_overlay_store.install_snapshot(TrailOverlayStore.compile_sources(w.session.working_df,{},revision=w._annotation_revision))
         return cache
+
+    def test_xywh_click_shows_box_without_fetching_annotation_rows(self):
+        self.prepare_linear_preview()
+        w = self.window
+        w.change_mode_combo.setCurrentIndex(w.change_mode_combo.findData('xywh'))
+        w.set_box_fields_from_box(dict(x=5,y=20,w=12,h=14))
+        original = w.session.working_df.copy(deep=True)
+        w._settings_dirty_timer.stop()
+        from PySide6.QtCore import QEvent
+        def repaint(*_args):
+            self.assertEqual(w.canvas.pending_box, dict(x=45.,y=25.,w=12.,h=14.))
+            self.assertIsNone(w._linear_change_preview)
+        with patch.object(w, 'current_preview_base_box', side_effect=AssertionError('preview waited for rows')), \
+                patch('ui.selection.QApplication.sendPostedEvents', side_effect=repaint) as paint:
+            w.handle_canvas_click(45, 25, False, False)
+        paint.assert_called_once_with(None, QEvent.Type.UpdateRequest)
+        self.assertFalse(w._settings_dirty_timer.isActive())
+        self.assertEqual(w.canvas.pending_box, dict(x=45.,y=25.,w=12.,h=14.))
+        self.assertTrue(w._linear_change_preview_timer.isActive())
+        pd.testing.assert_frame_equal(w.session.working_df, original)
+
+    def test_processing_indicator_covers_staging_and_final_commit(self):
+        w = self.window
+        stage = w.session.stage_position_index
+        def checked_stage(*args, **kwargs):
+            self.assertFalse(w.processing_bar.isHidden())
+            return stage(*args, **kwargs)
+        with patch.object(w.session, 'stage_position_index', side_effect=checked_stage):
+            self.stage()
+        self.assertTrue(w.processing_bar.isHidden())
+        def changed(*args, **kwargs):
+            self.assertFalse(w.processing_bar.isHidden())
+            self.assertIn('Processing edit', w.processing_label.text())
+        with patch.object(w, 'after_model_changed', side_effect=changed):
+            w.finalize_continuous_change()
+        self.assertEqual(len(w.session.commands), 1)
+        self.assertTrue(w.processing_bar.isHidden())
+        self.stage(x=75)
+        with patch.object(w.session, 'finalize_staged_position_commands', side_effect=RuntimeError('cancel test')):
+            with self.assertRaisesRegex(RuntimeError, 'cancel test'):
+                w.finalize_continuous_change()
+        self.assertTrue(w.processing_bar.isHidden())
+        self.assertEqual(w._processing_depth, 0)
 
     def test_live_linear_preview_coalesces_moves_and_restores_without_changing_annotations(self):
         cache=self.prepare_linear_preview();w=self.window

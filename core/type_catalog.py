@@ -2,8 +2,10 @@
 import re
 import math
 
-EVENT_FIELDS=('enabled','name','color','band','tip')
+EVENT_FIELDS=('enabled','name','color','band','priority','tip')
 VERIFY_FIELDS=('enabled','question','column','sync','kind','options','tip','option_labels','empty_label')
+SYNC_FIELDS=('enabled','column','tip')
+CATALOG_FIELDS={'event_types':EVENT_FIELDS,'verify_types':VERIFY_FIELDS,'boutlist_sync':SYNC_FIELDS}
 
 
 def review_bool(value):
@@ -19,6 +21,16 @@ def review_bool(value):
 
 
 def load_catalog(settings,group,template):
+    if group=='boutlist_sync' and not settings.contains(group+'/_configured'):
+        from core.boutlist_fields import BOUTLIST_FIELDS,DEFAULT_MAPPING
+        settings.beginGroup('boutlist_fields')
+        extra=settings.childKeys()
+        settings.endGroup()
+        values={key:str(settings.value('boutlist_fields/'+key,DEFAULT_MAPPING.get(key,''))).strip()
+                for key in dict.fromkeys((*BOUTLIST_FIELDS,*extra))}
+        defaults = {row['key']:row.get('tip','') for row in load_catalog(template,group,template)} if template.contains(group+'/_configured') else {}
+        return validate_catalog([dict(key=key,enabled=bool(column),column=column,tip=defaults.get(key,''))
+                                 for key,column in values.items()],group)
     source=settings if settings.contains(group+'/_configured') else template
     source.beginGroup(group)
     keys=source.childGroups()
@@ -29,7 +41,7 @@ def load_catalog(settings,group,template):
         except (ValueError,TypeError):
             return keys.index(key)
     keys=sorted(keys,key=position)
-    fields=EVENT_FIELDS if group=='event_types' else VERIFY_FIELDS
+    fields=CATALOG_FIELDS[group]
     rows=[]
     for key in keys:
         row={'key':key}
@@ -42,7 +54,7 @@ def load_catalog(settings,group,template):
 
 def validate_catalog(rows,group):
     result=[];seen=set()
-    for original in rows:
+    for index,original in enumerate(rows):
         row=dict(original)
         key=str(row['key']).strip()
         if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]*',key) or key in seen:
@@ -57,8 +69,19 @@ def validate_catalog(rows,group):
             if not row['name'] or not re.fullmatch(r'#[0-9a-fA-F]{6}',str(row['color'])):
                 raise ValueError('Each event needs a name and a color in #RRGGBB format.')
             row['band']=int(row['band'])
+            try:
+                priority=row.get('priority')
+                row['priority']=int(index+1 if priority in ('',None) else priority)
+            except (ValueError,TypeError):
+                raise ValueError('Event priority must be an integer.') from None
             if not 0<=row['band']<=3:
                 raise ValueError('Event band must be 0 (hidden), 1, 2 or 3.')
+        elif group=='boutlist_sync':
+            row['column']=str(row.get('column') or '').strip()
+            if '\n' in row['column'] or '\r' in row['column']:
+                raise ValueError('Column names must fit on one line.')
+            if row['enabled'] and not row['column']:
+                raise ValueError('Specify a Boutlist field before enabling Sync.')
         else:
             row['kind']=row.get('kind') or 'checkbox'
             row['options']=str(row.get('options') or '').strip()
@@ -96,7 +119,7 @@ def validate_catalog(rows,group):
 
 
 def catalog_settings(rows,group):
-    fields=EVENT_FIELDS if group=='event_types' else VERIFY_FIELDS
+    fields=CATALOG_FIELDS[group]
     values={group+'/_configured':1}
     for index,row in enumerate(rows):
         values[group+'/'+row['key']+'/order']=index

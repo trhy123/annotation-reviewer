@@ -1,6 +1,8 @@
 import contextlib
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -87,6 +89,47 @@ class ResultFileLifecycleTests(unittest.TestCase):
             for suffix in ('-wal','-shm'):
                 self.assertFalse(Path(str(path)+suffix).exists())
             self.assertEqual(len(load_annotations(path)[0]), 3)
+
+    def test_browsing_and_closing_a_wal_project_leaves_its_timestamp_unchanged(self):
+        with ResultStore(self.path) as store:
+            store.save(fixtures.rows())
+        before = self.path.stat().st_mtime_ns
+        with settings_fixtures.SettingsRoundtripTests.window(self, self.root/'settings.ini') as window:
+            window._recovery_enabled = False
+            window.load_csv(self.path, metadata_override={}, auto_open_video=False)
+            self.assertEqual(window.session.csv_path.resolve(), self.path.resolve())
+            self.assertEqual(self.path.stat().st_mtime_ns, before)
+        self.assertEqual(self.path.stat().st_mtime_ns, before)
+
+    def test_close_checkpoints_leftover_wal_for_each_opened_project(self):
+        paths = [self.path, self.root/'other.sqlite']
+        for path in paths:
+            with ResultStore(path) as store:
+                store.save(fixtures.rows())
+        subprocess.run([sys.executable, '-c', """
+import os, sqlite3, sys
+connections = []
+for path in sys.argv[1:]:
+    db = sqlite3.connect(path)
+    db.execute('UPDATE reviewed_detections SET x=123 WHERE _row_order=0')
+    db.commit()
+    connections.append(db)
+os._exit(0)
+""", *map(str, paths)], check=True, timeout=15)
+        with settings_fixtures.SettingsRoundtripTests.window(self, self.root/'settings.ini') as window:
+            window._recovery_enabled = False
+            for path in paths:
+                before = path.stat().st_mtime_ns
+                window.load_csv(path, metadata_override={}, auto_open_video=False)
+                self.assertEqual(window.session.working_df.iloc[0].x, 123)
+                self.assertEqual(path.stat().st_mtime_ns, before)
+                self.assertTrue(path.with_name(path.name + '-wal').exists())
+        for path in paths:
+            self.assertFalse(path.with_name(path.name + '-wal').exists())
+            self.assertFalse(path.with_name(path.name + '-shm').exists())
+            self.assertEqual(load_annotations(path)[0].iloc[0].x, 123)
+            with contextlib.closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
 
     def test_reader_sees_live_wal_and_does_not_delete_active_writer_files(self):
         from core.annotation_store import read_connection

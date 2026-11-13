@@ -1,7 +1,7 @@
 from __future__ import annotations
 from app.i18n import tr
 from ui.help_text import help_message, set_help, WINDOW_HELP
-from PySide6.QtCore import QPoint, QEventLoop
+from PySide6.QtCore import QPoint, QEventLoop, QEvent, QItemSelectionModel
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -31,7 +31,7 @@ from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import display_track_id
 from core.reviewer_core import normalize_frame_ranges
 from core.reviewer_core import ranges_to_text
-from core.reviewer_core import parse_frame_ranges
+from core.reviewer_core import parse_frame_ranges, actual_frame_ranges
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from typing import Any
@@ -45,6 +45,43 @@ import pandas as pd
 from ui.type_settings import show_event_types
 from media.mpv import PlaybackState
 from ui.widgets import ContentSizedTabs, CyclicTriStateCheckBox, QComboBox, QLineEdit
+
+
+class EventTable(QTableWidget):
+    """Events are columns; plain clicks toggle, wheel motion pans horizontally."""
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        bar=self.horizontalScrollBar()
+        bar.setStyleSheet(
+            "QScrollBar:horizontal { height: 14px; background: palette(base); }"
+            "QScrollBar::handle:horizontal { background: palette(mid); min-width: 24px; border-radius: 3px; margin: 2px 0; }"
+            "QScrollBar::handle:horizontal:hover { background: palette(highlight); }"
+            "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }"
+            "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }")
+
+    def selectionCommand(self, index, event=None):
+        if (index.isValid() and event is not None and event.type()==QEvent.Type.MouseButtonPress
+                and event.button()==Qt.MouseButton.LeftButton
+                and event.modifiers()==Qt.KeyboardModifier.NoModifier):
+            selected=self.selectionModel().isColumnSelected(index.column(),self.rootIndex())
+            action=QItemSelectionModel.SelectionFlag.Deselect if selected else QItemSelectionModel.SelectionFlag.ClearAndSelect
+            return action | QItemSelectionModel.SelectionFlag.Columns
+        return super().selectionCommand(index,event)
+
+    def keyPressEvent(self,event):
+        if event.key()==Qt.Key.Key_Escape:
+            self.clearSelection()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def wheelEvent(self, event):
+        bar=self.horizontalScrollBar()
+        pixels=event.pixelDelta()
+        angle=event.angleDelta()
+        delta=(pixels.x() or pixels.y()) if not pixels.isNull() else (angle.x() or angle.y())/120*bar.singleStep()*3
+        bar.setValue(bar.value()-round(delta))
+        event.accept()
 
 
 class OperationsEditMixin:
@@ -375,6 +412,9 @@ class OperationsEditMixin:
         self.add_scale_bar_btn = QPushButton(tr("Add bar"))
         self.add_scale_bar_btn.setEnabled(False)
         self.add_scale_bar_btn.clicked.connect(self.add_scale_bar)
+        self.pin_scale_bar_btn = QPushButton(tr("Pin bar"))
+        self.pin_scale_bar_btn.setEnabled(False)
+        self.pin_scale_bar_btn.clicked.connect(self.pin_scale_bar)
         self.apply_point_scale_btn = QPushButton(tr("Changes"))
         self.apply_point_scale_btn.setCheckable(True)
         self.apply_point_scale_btn.clicked.connect(self.apply_point_scale)
@@ -387,8 +427,9 @@ class OperationsEditMixin:
         scl.addWidget(QLabel(tr("Scale (px/cm):")), 0, 0, alignment=Qt.AlignRight)
         scl.addWidget(self.point_scale_edit, 0, 1)
         scl.addWidget(self.add_scale_bar_btn, 0, 2)
-        scl.addWidget(self.apply_point_scale_btn, 0, 3)
-        scl.addWidget(self.scale_condition_label, 0, 4, 1, 2)
+        scl.addWidget(self.pin_scale_bar_btn, 0, 3)
+        scl.addWidget(self.apply_point_scale_btn, 0, 4)
+        scl.addWidget(self.scale_condition_label, 0, 5)
         scl.addWidget(self.scale_metric_status_label, 1, 0, 1, 6)
         scl.addWidget(self.scale_need_label, 2, 0, 1, 6)
         scl.setColumnStretch(5, 1)
@@ -506,34 +547,39 @@ class OperationsEditMixin:
         self.info_event_start_btn.clicked.connect(lambda: self.set_selected_info_event_boundary("start"))
         self.info_event_end_btn.clicked.connect(lambda: self.set_selected_info_event_boundary("end"))
         self.info_event_delete_btn.clicked.connect(self.delete_selected_info_events)
-        self.info_events_table = QTableWidget(2, 0)
+        self.info_events_table = EventTable(2, 0)
         self.info_events_table.setVerticalHeaderLabels(["Event", "Frame"])
         self.info_events_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.info_events_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
-        self.info_events_table.setEditTriggers(
-            QAbstractItemView.EditTrigger.DoubleClicked
-            | QAbstractItemView.EditTrigger.EditKeyPressed
-        )
+        self.info_events_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectColumns)
+        self.info_events_table.setStyleSheet("QTableWidget::item:selected { background: rgb(255, 230, 0); color: black; }")
+        self.info_events_table.setEditTriggers(QAbstractItemView.EditTrigger.EditKeyPressed)
         self.info_events_table.setSortingEnabled(False)
         self.info_events_table.setHorizontalScrollMode(
             QAbstractItemView.ScrollMode.ScrollPerPixel
         )
         event_header = self.info_events_table.horizontalHeader()
+        event_header.setSectionsClickable(True)
         event_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         event_header.setMinimumSectionSize(36)
         event_header.setFixedHeight(19)
         event_vertical_header = self.info_events_table.verticalHeader()
+        event_vertical_header.setSectionsClickable(True)
         event_vertical_header.setMinimumSectionSize(16)
         event_vertical_header.setDefaultSectionSize(18)
-        self.info_events_table.setRowHeight(0, 30)
-        self.info_events_table.setRowHeight(1, 30)
+        self.info_events_table.setRowHeight(0, 26)
+        self.info_events_table.setRowHeight(1, 26)
         self.info_events_table.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.info_events_table.setMinimumHeight(19 + (2 * 30) + 18 + 4)
+        self.info_events_table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        scroll_height=self.info_events_table.horizontalScrollBar().sizeHint().height()
+        self.info_events_table.setMinimumHeight(19 + (2 * 26) + scroll_height + 2*self.info_events_table.frameWidth())
         self._info_event_bold_columns: tuple[int, ...] = ()
         self._info_event_center_key: tuple[Any, ...] | None = None
         self.info_events_table.cellClicked.connect(self.info_event_cell_clicked)
         self.info_events_table.cellDoubleClicked.connect(self.info_event_cell_double_clicked)
         self.info_events_table.itemChanged.connect(self.info_event_item_changed)
+        self.info_events_table.itemSelectionChanged.connect(self.info_event_selection_changed)
+        event_header.sectionClicked.connect(lambda _column:self.info_events_table.clearSelection())
+        event_vertical_header.sectionClicked.connect(lambda _row:self.info_events_table.clearSelection())
         el.addWidget(self.info_event_type_combo, 0, 0, 1, 2)
         el.addWidget(self.info_event_start_btn, 1, 0)
         el.addWidget(self.info_event_end_btn, 1, 1)
@@ -820,6 +866,18 @@ class OperationsEditMixin:
         enabled = self.all_frames_check.isChecked() if all_frames is None else bool(all_frames)
         return tr('All frame ({v0})',v0=text) if enabled else text
 
+    def selected_edit_scope_text(self, ranges, *, all_frames=None):
+        command=EditCommand("delete",dict(track_ids=sorted(self.selected_or_field_ids()),ranges=ranges))
+        self.mark_command_scope(command,all_frames=all_frames)
+        frames=set(self.session._frames_from_index(self.session.affected_index(command)))
+        if self.manual_bundle is not None and self.manual_selection_names_for_edit():
+            for track in self.manual_bundle.tracks:
+                mask=self.manual_track_edit_mask(track,ranges)
+                frames.update(self.manual_aligned_frames_for_track(track).loc[mask].dropna().round().astype(int))
+        actual,count=actual_frame_ranges(ranges,frames)
+        scope=self.edit_scope_text(actual,all_frames=all_frames) if actual else tr("none")
+        return tr('{v0} ({v1} frame(s))',v0=scope,v1=count)
+
     def mark_command_scope(self, command: EditCommand, *, all_frames: bool | None = None) -> None:
         enabled = self.all_frames_check.isChecked() if all_frames is None else bool(all_frames)
         if not enabled:
@@ -999,7 +1057,7 @@ class OperationsEditMixin:
                 tr('{count} manual point(s) from {names}',count=manual_count,
                    names=", ".join(manual_names) if manual_names else tr("the selected manual track"))
             )
-        preview = tr('Delete {v0}\nframes={v1}', v0=('; '.join(parts)), v1=(self.edit_scope_text(ranges)))
+        preview = tr('Delete {v0}\nframes={v1}', v0=('; '.join(parts)), v1=(self.selected_edit_scope_text(ranges,all_frames=all_scope)))
         decision = 'apply' if force_all else self.confirm_edit_scope(preview, 'delete', all_scope)
         if decision == 'all':
             return self.command_delete(force_all=True)
@@ -1115,7 +1173,7 @@ class OperationsEditMixin:
             parts.append(tr('{count} auto ID(s): {ids}',count=len(ids),ids=self.format_id_set(ids)))
         if manual_count:
             parts.append(tr('{count} manual point(s)',count=manual_count))
-        preview = tr('Change class for {v0}\nclass={v1}\nframes={v2}', v0=('; '.join(parts)), v1=(new_class), v2=(self.edit_scope_text(ranges)))
+        preview = tr('Change class for {v0}\nclass={v1}\nframes={v2}', v0=('; '.join(parts)), v1=(new_class), v2=(self.selected_edit_scope_text(ranges,all_frames=all_scope)))
         decision = 'apply' if force_all else self.confirm_edit_scope(preview, 'class', all_scope)
         if decision == 'all':
             return self.command_class(force_all=True)
@@ -1447,7 +1505,7 @@ class OperationsEditMixin:
             if not raw_new:
                 QMessageBox.warning(self, tr("Missing new ID"), tr("Enter the target manual ID/name in the New ID box."))
                 return
-            preview = tr('Rename {v0} manual point(s) to {v1}\nframes={v2}', v0=(manual_count), v1=(raw_new), v2=(self.edit_scope_text(ranges, all_frames=effective_all_frames)))
+            preview = tr('Rename {v0} manual point(s) to {v1}\nframes={v2}', v0=(manual_count), v1=(raw_new), v2=(self.selected_edit_scope_text(ranges, all_frames=effective_all_frames)))
             decision=self.ask_confirm_edit(preview,allow_range=effective_all_frames)
             if decision=='range':ranges=self.use_range_scope();effective_all_frames=False
             elif decision != 'apply':
@@ -1479,7 +1537,7 @@ class OperationsEditMixin:
         scope = {'track_id':tid} if tid is not None else {'track_ids':sorted(ids)}
         if manual_count:
             preview = (
-                tr('Change auto IDs {v0} to {v1} and rename {v2} manual point(s) to {v3}\nframes={v4}', v0=(self.format_id_set(ids)), v1=(display_track_id(new_id)), v2=(manual_count), v3=(raw_new), v4=(self.edit_scope_text(ranges, all_frames=effective_all_frames)))
+                tr('Change auto IDs {v0} to {v1} and rename {v2} manual point(s) to {v3}\nframes={v4}', v0=(self.format_id_set(ids)), v1=(display_track_id(new_id)), v2=(manual_count), v3=(raw_new), v4=(self.selected_edit_scope_text(ranges, all_frames=effective_all_frames)))
             )
             decision=self.ask_confirm_edit(preview,allow_range=effective_all_frames)
             if decision=='range':ranges=self.use_range_scope();effective_all_frames=False
@@ -1609,16 +1667,19 @@ class OperationsEditMixin:
             if self.pending_draw_context is None:
                 self.canvas.set_pending_box(None)
             return
-        base = self.current_preview_base_box()
-        if base is None:
-            self.clear_linear_change_preview()
-            return
         values = self.change_box_values(keys)
         if values is None:
             self.clear_linear_change_preview()
             return
-        preview = dict(base)
-        preview.update(values)
+        if len(keys) == 4:
+            preview = values
+        else:
+            base = self.current_preview_base_box()
+            if base is None:
+                self.clear_linear_change_preview()
+                return
+            preview = dict(base)
+            preview.update(values)
         handles = bool(self.change_wh_check.isChecked() or self.change_xywh_check.isChecked())
         resize_mode = "wh" if self.change_wh_check.isChecked() else "xywh"
         self.canvas.set_pending_box(preview, color=QColor(255, 230, 0), handles=handles, resize_mode=resize_mode)
@@ -1836,10 +1897,14 @@ class OperationsEditMixin:
         # Continuous controls staging.  Auto next only controls navigation and
         # must not select a different commit path.
         continuous_batch = bool(self.change_continuous_check.isChecked())
-        local_before = self.continuous_snapshot(tid, ranges, auto_target) if continuous_batch else None
+        if continuous_batch:
+            self.set_background_progress('position', 'Processing edit...')
+            self.processing_label.repaint()
+            self.processing_bar.repaint()
+        else:
+            self.begin_processing()
         try:
-            if not continuous_batch:
-                self.begin_processing()
+            local_before = self.continuous_snapshot(tid, ranges, auto_target) if continuous_batch else None
             old_auto_rows = pd.DataFrame()
             if auto_target and existing_frames:
                 old_index = self.session.affected_index(
@@ -2054,7 +2119,9 @@ class OperationsEditMixin:
             QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
             return False
         finally:
-            if not continuous_batch:
+            if continuous_batch:
+                self.set_background_progress('position')
+            else:
                 self.end_processing()
 
     def frames_from_ranges(self, ranges: list[tuple[int, int]]) -> list[int]:
@@ -2111,8 +2178,8 @@ class OperationsEditMixin:
         manual_names: set[str] | None = None,
         manual_frames: set[int] | None = None,
     ) -> EditCommand:
-        def expanded_frames(values: Any) -> set[int]:
-            frames: set[int] = set()
+        def collected_ranges(values: Any) -> list[tuple[int,int]]:
+            ranges: list[tuple[int,int]] = []
 
             def visit(value: Any) -> None:
                 if isinstance(value, (list, tuple)):
@@ -2121,7 +2188,7 @@ class OperationsEditMixin:
                         end = safe_int(value[1], None)
                         if start is not None and end is not None:
                             lo, hi = sorted((int(start), int(end)))
-                            frames.update(range(lo, hi + 1))
+                            ranges.append((lo,hi))
                             return
                     for nested in value:
                         visit(nested)
@@ -2132,16 +2199,16 @@ class OperationsEditMixin:
                     return
                 scalar = safe_int(value, None)
                 if scalar is not None:
-                    frames.add(int(scalar))
+                    ranges.append((int(scalar),int(scalar)))
 
             visit(values)
-            return frames
+            return ranges
 
-        frames = expanded_frames(manual_frames or set())
+        ranges = collected_ranges(manual_frames or set())
         track_ids: set[int] = set()
         source_uids: set[str] = set()
         for child in commands:
-            frames.update(expanded_frames(child.params.get("ranges", []) or []))
+            ranges.extend(collected_ranges(child.params.get("ranges", []) or []))
             for key in ("track_id", "source_track_id"):
                 value = safe_int(child.params.get(key), None)
                 if value is not None:
@@ -2156,7 +2223,7 @@ class OperationsEditMixin:
                     self.serialized_edit_command(child)
                     for child in commands
                 ],
-                "ranges": contiguous_ranges(frames),
+                "ranges": normalize_frame_ranges(ranges),
                 "track_ids": sorted(track_ids),
                 "source_uids": sorted(source_uids),
                 "manual_track_names": sorted(manual_names or set()),
@@ -2299,41 +2366,45 @@ class OperationsEditMixin:
         self._continuous_change_frames.clear()
         self._continuous_change_messages.clear()
         self._continuous_draw_preview_by_frame.clear()
-        if commands:
-            self.session.finalize_staged_position_commands(commands)
-            self.session.commit_materialized_command(combined)
-        message = (
-            f"continuous position: {len(messages)} edit(s), "
-            f"frames={self.edit_scope_text(combined.params.get('ranges', []), all_frames=False)}"
-        )
-        if manual_changed and self.manual_bundle is not None:
-            # Per-frame staging keeps only the touched point buckets current.
-            # Materialize the complete manual data once here, then let the
-            # normal model-change path perform one coordinated Match/table/
-            # overlay refresh. Calling rebuild_manual_track_views followed by
-            # after_model_changed duplicated every expensive refresh.
-            self.manual_bundle.tracks = [
-                track.reset_index(drop=True)
-                for track in self.manual_bundle.tracks
-                if not track.empty
-            ]
-            self.manual_bundle.raw_df = (
-                pd.concat(self.manual_bundle.tracks, ignore_index=True)
-                if self.manual_bundle.tracks
-                else pd.DataFrame()
+        self.begin_processing()
+        try:
+            if commands:
+                self.session.finalize_staged_position_commands(commands)
+                self.session.commit_materialized_command(combined)
+            message = (
+                f"continuous position: {len(messages)} edit(s), "
+                f"frames={self.edit_scope_text(combined.params.get('ranges', []), all_frames=False)}"
             )
-            self.manual_points_by_frame = manual_points_by_frame(
-                self.manual_bundle.tracks,
-                self.current_manual_alignment(),
-            )
-            self.invalidate_manual_overlay_caches(
-                refresh=False,
-                schedule=False,
-            )
-        if commands or manual_changed:
-            self.after_model_changed(message, command=combined)
-        else:
-            self.statusBar().showMessage(tr(message), 8000)
+            if manual_changed and self.manual_bundle is not None:
+                # Per-frame staging keeps only the touched point buckets current.
+                # Materialize the complete manual data once here, then let the
+                # normal model-change path perform one coordinated Match/table/
+                # overlay refresh. Calling rebuild_manual_track_views followed by
+                # after_model_changed duplicated every expensive refresh.
+                self.manual_bundle.tracks = [
+                    track.reset_index(drop=True)
+                    for track in self.manual_bundle.tracks
+                    if not track.empty
+                ]
+                self.manual_bundle.raw_df = (
+                    pd.concat(self.manual_bundle.tracks, ignore_index=True)
+                    if self.manual_bundle.tracks
+                    else pd.DataFrame()
+                )
+                self.manual_points_by_frame = manual_points_by_frame(
+                    self.manual_bundle.tracks,
+                    self.current_manual_alignment(),
+                )
+                self.invalidate_manual_overlay_caches(
+                    refresh=False,
+                    schedule=False,
+                )
+            if commands or manual_changed:
+                self.after_model_changed(message, command=combined)
+            else:
+                self.statusBar().showMessage(tr(message), 8000)
+        finally:
+            self.end_processing()
 
     def change_continuous_toggled(self, checked: bool) -> None:
         if hasattr(self, "apply_change_btn") and self.apply_change_btn.isChecked():
@@ -2836,7 +2907,8 @@ class OperationsEditMixin:
         self.setting_identity_point = None
         self.captor_point_btn.setChecked(False)
         self.victim_point_btn.setChecked(False)
-        self._hive_point_draft = (self.session.working_hive_x_px, self.session.working_hive_y_px)
+        self._hive_point_draft = self.hive_point_in_reference() or (None, None)
+        self._hive_reference_frame_draft = self.hive_reference_frame()
         self._hive_preview_cursor = None
         self._hive_preview_fixed = False
         self.setting_hive = True
@@ -2847,7 +2919,7 @@ class OperationsEditMixin:
     def center_view_on_video_point(self, x: float, y: float) -> None:
         if not math.isfinite(float(x)) or not math.isfinite(float(y)):
             return
-        target = self.canvas.video_to_widget_float(float(x), float(y))
+        target = self.canvas.video_to_widget_float(*self.canvas.source_to_display_float(float(x), float(y)))
         center = self.canvas.rect().center()
         self.canvas.pan += QPoint(int(center.x() - target.x()), int(center.y() - target.y()))
         self.canvas.viewChanged.emit()
@@ -2889,11 +2961,13 @@ class OperationsEditMixin:
             self.refresh_hive_axis_preview()
             draft = getattr(self, '_hive_point_draft', None)
             x, y = draft if draft is not None else (None, None)
-            if (x, y) == (self.session.working_hive_x_px, self.session.working_hive_y_px):
+            frame = getattr(self, '_hive_reference_frame_draft', self.current_frame)
+            if (x, y, frame) == (self.session.working_hive_x_px, self.session.working_hive_y_px, self.hive_reference_frame()):
                 self.update_point_buttons()
                 return
-            if self.confirm_and_apply(EditCommand('set_hive', {'x': x, 'y': y}, note='Set Hive'), confirm=False):
+            if self.confirm_and_apply(EditCommand('set_hive', {'x': x, 'y': y, 'frame': frame}, note='Set Hive'), confirm=False):
                 self.axis_origin_x_px, self.axis_origin_y_px = x, y
+                self.axis_origin_reference_frame = frame
                 self.update_axis_origin_label()
             self.update_point_buttons()
             return
@@ -2904,7 +2978,10 @@ class OperationsEditMixin:
             if not (math.isfinite(hx) and math.isfinite(hy)):
                 QMessageBox.information(self, tr("Hive not set"), tr("Hive point is not set yet. Enable Set point, then click Hive and choose a point."))
                 return
-            self.center_view_on_video_point(float(hx), float(hy))
+            mapped = self.camera_canvas_transform_point(
+                self.camera_reference_matrix(self.hive_reference_frame(), expanded=False), hx, hy)
+            if mapped is not None:
+                self.center_view_on_video_point(*mapped)
             return
         self.hive_selected = True
         self.clear_selection()

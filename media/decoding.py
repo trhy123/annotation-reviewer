@@ -8,11 +8,49 @@ import os
 import re
 import shutil
 import subprocess
+import json
+from functools import lru_cache
 from app.config import PROJECT_DIR, SETTINGS_INI_PATH, expand_portable_path
 from app.paths import bundled_candidate
+from app.constants import PERFORMANCE_DEFAULTS
 
 
-def open_video_capture(path: Path | str) -> cv2.VideoCapture:
+_preview_decoder_options = None
+
+
+def configure_preview_decoder(options):
+    global _preview_decoder_options
+    _preview_decoder_options = dict(options)
+
+
+def apply_preview_decoder(capture, options=None):
+    """Paused stepping/tracking use the same FFmpeg device as playback."""
+    if options is None:
+        options = _preview_decoder_options
+    if options is None:
+        settings = QSettings(str(SETTINGS_INI_PATH), QSettings.IniFormat)
+        options = {key:settings.value("decoder/"+key, default) for key, default in
+                   (("backend","ffmpeg"), ("hwaccel","none"), ("video_codec","auto"),
+                    ("device","auto"), ("threads",PERFORMANCE_DEFAULTS["decoder/threads"]))}
+    if options.get("backend") != "ffmpeg" or not capture.ffmpeg:
+        capture.prefer_ffmpeg = capture.managed_color
+        return
+    hw = str(options.get("hwaccel","none"))
+    codec, _ = auto_ffmpeg_codec(capture.path, str(options.get("video_codec","auto")), hw,
+        capture.ffmpeg, capture.ffprobe, source_codec=capture.color_metadata.get("codec_name"))
+    capture.input_args = ffmpeg_hwaccel_args(hw, str(options.get("device","auto")))
+    if codec:
+        capture.input_args += ["-c:v",codec]
+    threads = max(0,int(options.get("threads",PERFORMANCE_DEFAULTS["decoder/threads"]) or 0))
+    if threads:
+        capture.input_args += ["-threads",str(threads)]
+    formatting = ffmpeg_rawvideo_format_args(hw)
+    capture.output_filter = formatting[1]+"," if formatting[0] == "-vf" else ""
+    capture.color_scale_options = None
+    capture.prefer_ffmpeg = True
+
+
+def open_video_capture(path: Path | str, *, preview=True) -> cv2.VideoCapture:
     path_text = str(path)
     cap = None
     settings=QSettings(str(SETTINGS_INI_PATH),QSettings.Format.IniFormat)
@@ -24,7 +62,7 @@ def open_video_capture(path: Path | str) -> cv2.VideoCapture:
         use_ffmpeg = True
     if use_ffmpeg and hasattr(cv2, "CAP_FFMPEG"):
         try:
-            cap = OrdinalVideoCapture(path_text, cv2.CAP_FFMPEG,ffmpeg=ffmpeg,ffprobe=ffprobe,preview=True)
+            cap = OrdinalVideoCapture(path_text, cv2.CAP_FFMPEG,ffmpeg=ffmpeg,ffprobe=ffprobe,preview=preview)
         except Exception:
             cap = None
     if cap is None or not cap.isOpened():
@@ -33,11 +71,13 @@ def open_video_capture(path: Path | str) -> cv2.VideoCapture:
                 cap.release()
         except Exception:
             pass
-        cap = OrdinalVideoCapture(path_text,ffmpeg=ffmpeg,ffprobe=ffprobe,preview=True)
+        cap = OrdinalVideoCapture(path_text,ffmpeg=ffmpeg,ffprobe=ffprobe,preview=preview)
     try:
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 3)
     except Exception:
         pass
+    if isinstance(cap, OrdinalVideoCapture) and preview:
+        apply_preview_decoder(cap)
     return cap
 
 
@@ -75,6 +115,31 @@ def resolve_ffprobe_executable(ffprobe_path_text: str = "", ffmpeg_path_text: st
         if candidate.exists():
             return str(candidate)
     return shutil.which("ffprobe")
+
+
+def video_color_metadata(video_path, ffprobe_path) -> dict:
+    try:
+        path = Path(video_path)
+        stat = path.stat()
+        return _cached_color_metadata(str(path.resolve()), str(ffprobe_path), stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        return {}
+
+
+@lru_cache(maxsize=32)
+def _cached_color_metadata(video_path, ffprobe_path, size, mtime_ns):
+    try:
+        result = subprocess.run([ffprobe_path, "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=codec_name,width,height,pix_fmt,start_time,color_space,color_range,color_primaries,color_transfer:stream_side_data=max_luminance,max_content,max_average", "-of", "json", video_path],
+            capture_output=True, text=True, encoding="utf-8", timeout=5, **hidden_subprocess_kwargs())
+        return json.loads(result.stdout)["streams"][0]
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError):
+        return {}
+
+
+def video_color_scale_options(video_path, ffprobe_path) -> str:
+    from media.color import scale_options
+    return scale_options(video_color_metadata(video_path, ffprobe_path))
 
 
 def probe_video_codec_name(
@@ -144,11 +209,13 @@ def auto_ffmpeg_codec(
     hwaccel: str,
     ffmpeg_path_text: str = "ffmpeg",
     ffprobe_path_text: str = "",
+    *, source_codec: str | None = None,
 ) -> tuple[str, str]:
     """Return (codec_arg, source_codec). Empty codec_arg means let FFmpeg auto-select."""
     requested = str(requested_codec or "auto").strip().lower()
     hw = str(hwaccel or "none").strip().lower()
-    source_codec = probe_video_codec_name(video_path, ffmpeg_path_text, ffprobe_path_text)
+    if source_codec is None:
+        source_codec = probe_video_codec_name(video_path, ffmpeg_path_text, ffprobe_path_text)
     cuvid_map = {
         "h264": "h264_cuvid",
         "avc1": "h264_cuvid",
@@ -190,11 +257,13 @@ def auto_ffmpeg_hwaccel(requested_hwaccel: str, source_codec: str) -> str:
     return hw
 
 
-def ffmpeg_hwaccel_args(hwaccel: str) -> list[str]:
+def ffmpeg_hwaccel_args(hwaccel: str, device: str = "") -> list[str]:
     hw = str(hwaccel or "none").strip().lower()
     if hw not in {"auto", "cuda", "d3d11va", "dxva2", "qsv", "videotoolbox", "vaapi"}:
         return []
     args = ["-hwaccel", hw]
+    if device and device != "auto":
+        args += ["-hwaccel_device", str(device)]
     if hw in {"cuda", "d3d11va", "qsv", "vaapi"}:
         args += ["-hwaccel_output_format", "d3d11" if hw == "d3d11va" else hw]
     return args
@@ -203,7 +272,7 @@ def ffmpeg_hwaccel_args(hwaccel: str) -> list[str]:
 def ffmpeg_rawvideo_format_args(hwaccel: str) -> list[str]:
     hw = str(hwaccel or "none").strip().lower()
     if hw in {"cuda", "d3d11va", "qsv", "vaapi"}:
-        return ["-vf", "hwdownload,format=nv12,format=bgr24"]
+        return ["-vf", "hwdownload,format=nv12|p010le,format=bgr24"]
     return ["-pix_fmt", "bgr24"]
 
 

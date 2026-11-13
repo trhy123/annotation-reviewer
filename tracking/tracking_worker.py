@@ -108,10 +108,9 @@ class TrackingWorker(QObject):
                         # A canceled result must not evolve the accepted template.
                         engine = copy.deepcopy(request["engine"])
                         engine.settings = request["settings"]
-                        # Only independent templates run concurrently; frame state
-                        # is accepted in order after matching and cancellation checks.
-                        parallel = executor if sum(s.get('enabled', True) for s in engine.templates) > 1 else None
-                        result["box"], result["match"], result["stop"] = engine.step(image, frame, request.get("cursor"), parallel)
+                        # Independent templates and poses share the worker pool.
+                        # Accepted frame state still evolves in order.
+                        result["box"], result["match"], result["stop"] = engine.step(image, frame, request.get("cursor"), executor)
                         result["engine"] = engine
                     elif action == "refine":
                         provider = self.providers.get(request["assist"])

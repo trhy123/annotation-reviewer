@@ -224,15 +224,16 @@ class TrackingMotionTests(unittest.TestCase):
         self.assertIsNone(self.ctrl.blocked_frame)
         self.assertEqual(set(self.ctrl.buffer.rows), {1})
 
-    def test_reverse_manual_takeover_uses_template_size_and_autonext(self):
+    def test_reverse_manual_takeover_keeps_fixed_size_and_autonext(self):
         self.reverse_at()
+        self.panel.manual_width.setValue(20);self.panel.manual_height.setValue(14)
         self.panel.auto_next.setChecked(True)
         self.ctrl.buffer.put(9, dict(x=50, y=60, w=15, h=17), "template_track")
         with patch.object(self.ctrl.worker, "submit") as submit:
             self.ctrl.quick_correct(70, 60)
             self.assertEqual(submit.call_args.args[0]["action"], "decode")
             self.assertEqual(submit.call_args.args[0]["frame"], 7)
-            self.assertEqual((self.panel.manual_width.value(), self.panel.manual_height.value()), (32, 24))
+            self.assertEqual((self.panel.manual_width.value(), self.panel.manual_height.value()), (20, 14))
             self.window.current_frame = 7  # decoded after manual Auto next
             self.ctrl.busy = False
             self.ctrl.start_auto()
@@ -279,6 +280,54 @@ class TrackingMotionTests(unittest.TestCase):
         self.assertEqual(search.call_args.args[0], 7)
 
 
+class CameraGeometryTests(unittest.TestCase):
+    def test_canvas_cache_and_live_anchor_preview(self):
+        from types import SimpleNamespace
+        from ui.operations.camera import OperationsCameraMixin
+
+        class Camera(OperationsCameraMixin):
+            def camera_expanded_canvas_enabled(self):
+                return True
+
+        w = Camera()
+        w.session = SimpleNamespace(max_frame=120, width=1920, height=1080)
+        w.camera_anchor_count = 2
+        w.camera_motion_keyframes = {1: [(10, 10), (80, 30)], 120: [(15, 20), (85, 40)]}
+        w.camera_motion_by_frame = {}
+        w.invalidate_camera_motion_interpolator()
+        original = w.camera_canvas_geometry()
+        with patch.object(w, 'camera_point_slots', side_effect=AssertionError('recompiled cached anchors')):
+            self.assertIs(w.camera_canvas_geometry(), original)
+            w.camera_canvas_matrix_for_frame(60)
+        w.tracking_controller = SimpleNamespace(camera_anchor=0)
+        w.camera_motion_keyframes[60] = [(25, 25), (82, 35)]
+        w.invalidate_camera_motion_interpolator(invalidate_canvas=False)
+        with patch.object(w, 'camera_motion_matrix_for_frame', wraps=w.camera_motion_matrix_for_frame) as matrix:
+            preview = w.camera_canvas_geometry(frame_id=60)
+            matrix.assert_called_once_with(60)
+            self.assertIs(w.camera_canvas_geometry(frame_id=60), preview)
+        self.assertEqual(set(preview['matrices']), {60})
+        w.tracking_controller.camera_anchor = None
+        w.invalidate_camera_motion_interpolator()
+        committed = w.camera_canvas_geometry()
+        for geometry in (preview, committed):
+            placement = geometry['matrices'][60].copy()
+            placement[:2] -= np.asarray(geometry['offset'])[:, None] * placement[2]
+            np.testing.assert_allclose(placement @ w.camera_motion_matrix_for_frame(60), np.eye(3), atol=1e-9)
+
+    def test_auto_anchor_duplicates_preserve_plateau_boundaries(self):
+        from tracking.camera_tracking import CameraAnchorBuffer
+        initial = {1: [(0, 0), (8, 0)], 5: [None, (9, 0)]}
+        buffer = CameraAnchorBuffer(initial, 0)
+        for frame in range(2, 10):
+            row = buffer.put(frame, dict(x=.2 if frame < 5 else 20.2, y=.4, w=9., h=9.),
+                             'manual_point' if frame == 7 else 'template_track')
+            self.assertEqual((row['x'], row['y']), (0 if frame < 5 else 20, 0))
+            self.assertIsInstance(row['x'], int)
+        self.assertEqual(buffer.merge(initial, compact=True),
+                         {1: [(0, 0), (8, 0)], 4: [(0, 0)],
+                          5: [(20, 0), (9, 0)], 7: [(20, 0)]})
+
 class ReverseVideoTests(unittest.TestCase):
     def setUp(self):
         from tracking_test_support import accept_tracking_setup
@@ -314,7 +363,7 @@ class ReverseVideoTests(unittest.TestCase):
             ctrl = window.tracking_controller
             try:
                 window.load_video(path, auto_open_csv=False)
-                self.app.processEvents()
+                self.pump(lambda: not window.video_index_pending())
                 window.current_frame = 12
                 window.camera_motion_by_frame = {frame: dict(active=True, dx=(frame-1)*2, dy=0) for frame in range(1, 13)}
                 for check in (window.camera_motion_enable_check, window.camera_canvas_expand_check):
@@ -350,7 +399,8 @@ class ReverseVideoTests(unittest.TestCase):
                 ctrl.cancel()
                 ctrl.shutdown()
                 if ctrl.worker.thread:
-                    ctrl.worker.thread.join(timeout=5)
+                    ctrl.worker.thread.join(timeout=10)
+                    self.assertFalse(ctrl.worker.thread.is_alive())
                 window.session.dirty = False
                 window.close()
                 self.app.processEvents()

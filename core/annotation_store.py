@@ -19,7 +19,9 @@ SQLITE_SUFFIXES = {'.sqlite', '.sqlite3', '.db'}
 COMPACT_COLUMNS = {'info_video', 'info_points', 'info_events', 'scale_calibration',
                    'camera_anchor_keyframes', 'annotation_reviewer_metadata',
                    'manual_binding_ignored_ranges', 'manual_binding_manual_only_ranges'}
-STORAGE_METADATA = {'columns', 'json_columns', 'json_value_columns', 'save_revision'}
+SOURCE_PATH = 'source_annotation_path'
+SOURCE_DEFAULT = 'default_source_annotation_path'
+STORAGE_METADATA = {'columns', 'json_columns', 'json_value_columns', 'save_revision', SOURCE_DEFAULT}
 
 
 def row_video_columns(columns):
@@ -61,6 +63,25 @@ def _row_digest(row):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def _with_source_path(row, default):
+    if row is not None and default and SOURCE_PATH in row and row[SOURCE_PATH] is None:
+        return {**row, SOURCE_PATH: default}
+    return row
+
+
+def _row_audit(before, after, loaded_source=None):
+    """Keep whole inserts/deletes and only changed fields on updates."""
+    if before is None or after is None:
+        return before, after
+    changed = {column for column in after if before.get(column) != after[column]}
+    if loaded_source and before.get(SOURCE_PATH) in (None, '') and after.get(SOURCE_PATH) == loaded_source:
+        changed.discard(SOURCE_PATH)
+    if not changed:
+        return None, None
+    fields = [column for column in after if column in changed or column in ('frame', 'track_id')]
+    return {column: before.get(column) for column in fields}, {column: after[column] for column in fields}
+
+
 def quote(name):
     return '"' + str(name).replace('"', '""') + '"'
 
@@ -74,10 +95,16 @@ def legacy_json_cell(value):
 
 
 def read_connection(path, *, timeout=30):
-    """Read without changing rows; a writable last connection cleans idle WALs."""
-    uri = Path(path).resolve().as_uri()
+    """Read committed rows without checkpointing an existing WAL."""
+    path = Path(path).resolve()
+    uri = path.as_uri()
     try:
-        db = sqlite3.connect(uri + '?mode=rw', uri=True, timeout=timeout)
+        has_wal_frames = path.with_name(path.name + '-wal').stat().st_size > 32
+    except FileNotFoundError:
+        has_wal_frames = False
+    try:
+        mode = 'ro' if has_wal_frames else 'rw'
+        db = sqlite3.connect(uri + '?mode=' + mode, uri=True, timeout=timeout)
     except sqlite3.OperationalError:
         db = sqlite3.connect(uri + '?mode=ro', uri=True, timeout=timeout)
     try:
@@ -122,10 +149,12 @@ def read_save_revision(path):
         return int(json.loads(row[0])) if row else 0
 
 
-def annotation_file_summary(path):
+def annotation_file_summary(path, *, cancelled=None):
     """Count saved annotations without loading their geometry or raw detections."""
     if Path(path).suffix.lower() in SQLITE_SUFFIXES:
         with reader(path) as db:
+            if cancelled is not None:
+                db.set_progress_handler(lambda: int(cancelled()), 10000)
             row = db.execute('SELECT COUNT(DISTINCT frame),COUNT(*),COUNT(DISTINCT track_id),'
                              'COUNT(DISTINCT CASE WHEN LOWER(class)=\'bee\' THEN track_id END),'
                              'COUNT(DISTINCT CASE WHEN LOWER(class)=\'hornet\' THEN track_id END) '
@@ -227,6 +256,8 @@ def _read_reviewed_rows(db, columns, meta):
                 df[col] = df[col].map(lambda v: json.loads(v) if isinstance(v, str) else v)
             else:
                 df[col] = df[col].map(legacy_json_cell)
+    if SOURCE_PATH in df and (default := meta.get(SOURCE_DEFAULT)):
+        df[SOURCE_PATH] = df[SOURCE_PATH].fillna(default)
     return df
 
 
@@ -370,7 +401,7 @@ def annotation_writer(path, *, source=None, replace_existing=False):
 
 
 def finalize_result(path):
-    """Let SQLite remove idle journals; never unlink database or sidecar files."""
+    """Let SQLite's last connection clean up WAL files in the existing journal mode."""
     path = Path(path).resolve()
     if path.suffix.lower() not in SQLITE_SUFFIXES or not path.is_file():
         return False
@@ -378,9 +409,7 @@ def finalize_result(path):
         with contextlib.closing(sqlite3.connect(path.as_uri()+'?mode=rw', uri=True, timeout=0)) as db:
             if db.execute('PRAGMA application_id').fetchone()[0] != APPLICATION_ID:
                 return False
-            if db.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0]:
-                return False
-            return db.execute('PRAGMA journal_mode=DELETE').fetchone()[0] == 'delete'
+        return not any(path.with_name(path.name + suffix).exists() for suffix in ('-wal', '-shm'))
     except (OSError, sqlite3.Error):
         return False
 
@@ -493,7 +522,7 @@ class ResultStore:
             raise SaveRevisionConflict(f'Annotation project changed since it was loaded (expected revision {expected_revision}, found {current}). Reopen it before saving.')
         return current
 
-    def _prepare(self, frame, *, sparse=False):
+    def _prepare(self, frame, *, sparse=False, replace=True):
         data = frame.copy(deep=False)
         meta = {}
         for col in COMPACT_COLUMNS & set(data.columns):
@@ -533,7 +562,8 @@ class ResultStore:
                 typ = 'INTEGER' if col in integer_columns or pd.api.types.is_integer_dtype(data[col]) else 'REAL' if col in real_columns or pd.api.types.is_numeric_dtype(data[col]) else ''
                 self.db.execute('ALTER TABLE reviewed_detections ADD COLUMN '+quote(col)+' '+typ)
         previous = {key: json.loads(value) for key, value in self.db.execute(
-            "SELECT key,value FROM metadata WHERE key IN ('columns','json_columns','json_value_columns')")}
+            "SELECT key,value FROM metadata WHERE key IN ('columns','json_columns','json_value_columns',?)",
+            (SOURCE_DEFAULT,))}
         stored_columns = [col for col in previous.get('columns', []) if col not in COMPACT_COLUMNS and col not in removed_columns] if sparse else []
         meta['columns'] = stored_columns + [col for col in columns if col not in stored_columns]
         old_json = set(previous.get('json_columns', []))
@@ -563,7 +593,20 @@ class ResultStore:
                     self.db.executemany('UPDATE reviewed_detections SET _row_hash=? WHERE _review_uid=?', updates);updates.clear()
             if updates: self.db.executemany('UPDATE reviewed_detections SET _row_hash=? WHERE _review_uid=?', updates)
         meta['json_value_columns'] = list(meta['json_columns'])
-        return data, columns, meta
+        previous_source = default_source = previous.get(SOURCE_DEFAULT)
+        if SOURCE_PATH in data:
+            paths = data[SOURCE_PATH]
+            if not default_source and not sparse and replace:
+                counts = paths[paths.notna() & paths.ne('')].value_counts()
+                if not counts.empty and counts.iloc[0] > 1 and isinstance(counts.index[0], str):
+                    default_source = counts.index[0]
+            if default_source:
+                # NULL refers to the shared path. Explicit empty paths stay empty.
+                paths = paths.astype(object).fillna('')
+                data[SOURCE_PATH] = paths.mask(paths.eq(default_source), None)
+        if default_source and SOURCE_PATH in meta['columns']:
+            meta[SOURCE_DEFAULT] = default_source
+        return data, columns, meta, previous_source
 
     def save(self, frame, *, metadata_values=None, history=None, commands=None, raw_cache=None,
              raw_metadata=None, kind='review', replace=True, audit=True, expected_revision=None, compact=False,
@@ -572,7 +615,7 @@ class ResultStore:
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
             revision = self._check_revision(expected_revision)
-            data, cols, meta = self._prepare(frame)
+            data, cols, meta, previous_source = self._prepare(frame, replace=replace)
             self.db.execute('DROP TABLE IF EXISTS temp.incoming')
             self.db.execute('CREATE TEMP TABLE incoming AS SELECT * FROM reviewed_detections WHERE 0')
             order_start = 0 if replace else self.db.execute('SELECT COALESCE(MAX(_row_order)+1,0) FROM reviewed_detections').fetchone()[0]
@@ -594,14 +637,23 @@ class ResultStore:
             transaction = uuid.uuid4().hex
             initial = self.db.execute('SELECT COUNT(*) FROM save_transactions').fetchone()[0] == 0
             if audit and not initial and not compact:
-                select = ','.join('r.'+quote(c) for c in cols)
+                select = ','.join(alias+'.'+quote(c) for alias in ('r', 'i') for c in cols)
+                loaded_source = (metadata_values or {}).get('source_annotation') if kind == 'review' else None
+                default_source = meta.get(SOURCE_DEFAULT)
+                uid_index = cols.index('_review_uid')
+                size = len(cols)
                 for row in self.db.execute('SELECT '+select+' FROM reviewed_detections r LEFT JOIN incoming i USING(_review_uid) WHERE (i._review_uid IS NULL AND ?) OR i._row_hash<>r._row_hash', (int(replace),)):
-                    before = dict(zip(cols, row));uid = before['_review_uid']
-                    after = self.db.execute('SELECT '+','.join(map(quote, cols))+' FROM incoming WHERE _review_uid=?', (uid,)).fetchone()
-                    self.db.execute('INSERT INTO manual_edits(transaction_id,row_uid,operation,before_json,after_json) VALUES (?,?,?,?,?)',
-                                    (transaction, uid, 'update' if after else 'delete', packed(before), packed(dict(zip(cols, after))) if after else None))
+                    before = _with_source_path(dict(zip(cols, row[:size])), previous_source)
+                    after = None
+                    if row[size+uid_index] is not None:
+                        after = _with_source_path(dict(zip(cols, row[size:])), default_source)
+                    old_fields, new_fields = _row_audit(before, after, loaded_source)
+                    if old_fields is not None:
+                        self.db.execute('INSERT INTO manual_edits(transaction_id,row_uid,operation,before_json,after_json) VALUES (?,?,?,?,?)',
+                                        (transaction, row[uid_index], 'update' if new_fields is not None else 'delete',
+                                         packed(old_fields), packed(new_fields) if new_fields is not None else None))
                 for row in self.db.execute('SELECT '+','.join('i.'+quote(c) for c in cols)+' FROM incoming i LEFT JOIN reviewed_detections r USING(_review_uid) WHERE r._review_uid IS NULL'):
-                    after = dict(zip(cols, row))
+                    after = _with_source_path(dict(zip(cols, row)), default_source)
                     self.db.execute('INSERT INTO manual_edits(transaction_id,row_uid,operation,after_json) VALUES (?,?,?,?)', (transaction, after['_review_uid'], 'insert', packed(after)))
             if replace: self.db.execute('DELETE FROM reviewed_detections WHERE NOT EXISTS(SELECT 1 FROM incoming i WHERE i._review_uid=reviewed_detections._review_uid)')
             updates = ','.join(quote(c)+'=excluded.'+quote(c) for c in insert_cols if c != '_review_uid')
@@ -641,20 +693,25 @@ class ResultStore:
             self.db.execute('BEGIN IMMEDIATE')
             revision = self._check_revision(expected_revision)
             before_changes = self.db.total_changes
-            data, input_columns, meta = self._prepare(frame, sparse=True)
+            data, input_columns, meta, _ = self._prepare(frame, sparse=True)
             columns = meta['columns']
+            default_source = meta.get(SOURCE_DEFAULT)
             source_counts = None
-            if 'source_annotation_path' in columns:
+            if SOURCE_PATH in columns:
                 saved_counts = self.db.execute("SELECT value FROM metadata WHERE key='import_sources'").fetchone()
-                source_counts = dict(json.loads(saved_counts[0])) if saved_counts else {
-                    str(source): count for source, count in self.db.execute(
+                source_counts = dict(json.loads(saved_counts[0])) if saved_counts else {}
+                if not saved_counts:
+                    for source, count in self.db.execute(
                         "SELECT source_annotation_path,COUNT(*) FROM reviewed_detections "
-                        "WHERE source_annotation_path IS NOT NULL AND source_annotation_path<>'' GROUP BY source_annotation_path")
-                }
+                        "WHERE source_annotation_path<>'' OR (source_annotation_path IS NULL AND ? IS NOT NULL) "
+                        "GROUP BY source_annotation_path", (default_source,)
+                    ):
+                        key = str(source if source is not None else default_source)
+                        source_counts[key] = source_counts.get(key, 0) + count
             def update_source_counts(before, after):
                 if source_counts is None: return
-                old_source = str((before or {}).get('source_annotation_path') or '')
-                new_source = str((after or {}).get('source_annotation_path') or '')
+                old_source = str((before or {}).get(SOURCE_PATH) or '')
+                new_source = str((after or {}).get(SOURCE_PATH) or '')
                 if old_source == new_source: return
                 for source, amount in ((old_source, -1), (new_source, 1)):
                     if source:
@@ -673,6 +730,8 @@ class ResultStore:
                 old_values = self.db.execute(select, (uid,)).fetchone()
                 before = dict(zip(columns, old_values)) if old_values is not None else None
                 after = dict(before) if before is not None else dict.fromkeys(columns)
+                if before is None and default_source:
+                    after[SOURCE_PATH] = ''
                 after.update(supplied)
                 digest = _row_digest({col: scalar(value) for col, value in after.items()})
                 if before is not None:
@@ -692,19 +751,25 @@ class ResultStore:
                     next_order += 1
                     counts['added'] += 1
                     operation = 'insert'
+                before = _with_source_path(before, default_source)
+                after = _with_source_path(after, default_source)
                 update_source_counts(before, after)
                 if not initial:
-                    self.db.execute('INSERT INTO manual_edits(transaction_id,row_uid,operation,before_json,after_json) VALUES (?,?,?,?,?)',
-                                    (transaction, uid, operation, packed(before) if before is not None else None, packed(after)))
+                    old_fields, new_fields = _row_audit(before, after)
+                    if new_fields is not None:
+                        self.db.execute('INSERT INTO manual_edits(transaction_id,row_uid,operation,before_json,after_json) VALUES (?,?,?,?,?)',
+                                        (transaction, uid, operation, packed(old_fields) if old_fields is not None else None,
+                                         packed(new_fields)))
             for uid in deleted_uids:
                 old_values = self.db.execute(select, (uid,)).fetchone()
                 if old_values is None: continue
                 self.db.execute('DELETE FROM reviewed_detections WHERE _review_uid=?', (uid,))
                 counts['deleted'] += 1
-                update_source_counts(dict(zip(columns, old_values)), None)
+                before = _with_source_path(dict(zip(columns, old_values)), default_source)
+                update_source_counts(before, None)
                 if not initial:
                     self.db.execute('INSERT INTO manual_edits(transaction_id,row_uid,operation,before_json) VALUES (?,?,?,?)',
-                                    (transaction, uid, 'delete', packed(dict(zip(columns, old_values)))))
+                                    (transaction, uid, 'delete', packed(before)))
             for col in ('frame', 'track_id'):
                 if col in columns: self.db.execute('CREATE INDEX IF NOT EXISTS reviewed_'+col+' ON reviewed_detections('+quote(col)+')')
             meta.update({k: v for k, v in (metadata_values or {}).items() if k not in STORAGE_METADATA | {'import_sources'}})

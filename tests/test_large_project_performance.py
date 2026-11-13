@@ -25,6 +25,61 @@ def rows():
 
 
 class LargeProjectCoreTests(unittest.TestCase):
+    def test_actual_ranges_bound_huge_and_disjoint_requests_without_expansion(self):
+        from core.reviewer_core import actual_frame_ranges
+        self.assertEqual(actual_frame_ranges([(10002,10**40)],[10002,10004,10354]),([(10002,10354)],3))
+        self.assertEqual(actual_frame_ranges([(1,5),(4,8),(20,10**30)],[2,5,8,24]),([(2,8),(24,24)],4))
+        self.assertEqual(actual_frame_ranges([(99999,10**30)],[1,10]),([],0))
+        s=V5AnnotationSession();s.base_df=rows();s.rebuild()
+        self.assertEqual(s._frames_from_ranges([(99999,10**30)]),set())
+
+    def test_geometry_history_replay_matches_original_on_local_tracks(self):
+        from core.reviewer_core import AnnotationSession
+        data=pd.DataFrame([dict(frame=f,track_id=tid,x=f*10.,y=20.,w=5.,h=6.,
+            _review_uid=f'{tid}:{f}',source='interpolated' if f in (2,3,4) else 'detected',
+            **{'class':'bee'}) for tid in range(1,21) for f in range(1,6)])
+        fast=V5AnnotationSession();fast.base_df=data;fast.rebuild()
+        slow=AnnotationSession();slow.base_df=data;slow.rebuild()
+        cmd=EditCommand('change_position',dict(commands=[
+            dict(op='update_box',params=dict(track_id=1,ranges=[(3,3)],box=dict(x=80.,y=30.))),
+            dict(op='update_box',params=dict(track_id=1,ranges=[(4,4)],box=dict(x=85.,y=35.)))]))
+        expected=slow._apply_command(slow.working_df,cmd)
+        sizes=[];original=AnnotationSession._affected_mask
+        def checked(session,frame,command):
+            sizes.append(len(frame));return original(session,frame,command)
+        with patch.object(AnnotationSession,'_affected_mask',new=checked):
+            actual=fast._apply_command(fast.working_df,cmd)
+        pd.testing.assert_frame_equal(actual,expected)
+        self.assertEqual(sizes,[5,5])
+
+    def test_structural_history_batches_match_original_rows_order_and_metadata(self):
+        from core.reviewer_core import AnnotationSession
+        data=pd.DataFrame([dict(frame=f,track_id=tid,x=f*10.,y=20.,w=5.,h=6.,
+            _review_uid=f'{tid}:{f}',source='detected',_bind_derived=tid==2,
+            _bind_source_uid=f'bound:{tid}',raw_track_id=tid,
+            **{'class':'bee' if tid%2 else 'hornet'})
+            for tid in range(1,11) for f in range(1,6)])
+        anchor=lambda f:dict(frame=f,x=f*11.,y=30.,w=5.,h=6.)
+        batches=[
+            [dict(op='add',params=dict(track_id=2,ranges=[(6,6)],box=dict(x=60.,y=30.,w=5.,h=6.))),
+             dict(op='update_box',params=dict(track_id=2,ranges=[(6,6)],box=dict(x=65.))),
+             dict(op='add',params=dict(track_id=99,ranges=[(7,8)],box=dict(x=70.,y=30.,w=5.,h=6.)))],
+            [dict(op='delete',params=dict(track_id=3,ranges=[(1,2)])),
+             dict(op='merge',params=dict(source_id=3,target_id=2,ranges=[(3,5)])),
+             dict(op='interpolate',params=dict(track_id=2,anchors=[anchor(4),anchor(7)],
+                 override_existing=True,include_anchor_frames=True))],
+            [dict(op='delete',params=dict(track_id=1,ranges=[(1,5)])),
+             dict(op='add',params=dict(track_id=99,ranges=[(7,7)],box=dict(x=70.,y=30.,w=5.,h=6.)))],
+        ]
+        for children in batches:
+            with self.subTest(operations=[c['op'] for c in children]):
+                fast=V5AnnotationSession();fast.base_df=data;fast.rebuild()
+                slow=AnnotationSession();slow.base_df=data;slow.rebuild()
+                cmd=EditCommand('batch_edit',dict(commands=children))
+                expected=slow._apply_command(slow.working_df,cmd)
+                actual=fast._apply_command(fast.working_df,cmd)
+                pd.testing.assert_frame_equal(actual,expected)
+
     def test_metadata_stays_in_session_and_save_not_dataframe_views(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'source.sqlite'
@@ -203,6 +258,14 @@ class LargeProjectUiTests(unittest.TestCase):
             self.assertEqual(w.selection_indicator_target_for_frame(5),(1000.,20.))
         self.assertEqual(lookup.call_count,1)
 
+    def test_selected_frame_uids_use_column_arrays_without_building_each_row(self):
+        w = self.w
+        data = pd.DataFrame(dict(track_id=['2', 3.2, None, 4], _review_uid=['a', 'b', 'missing', 'c']))
+        w.selected_track_ids = {2, 3}
+        with patch.object(w.session, 'frame_rows', return_value=data), \
+                patch.object(data, 'iterrows', side_effect=AssertionError('row-by-row selection')):
+            self.assertEqual(w.selected_uids_for_frame(5), {'a', 'b'})
+
     def test_mixed_color_button_stops_at_first_different_color(self):
         w = self.w
         w.selected_track_ids = set(range(1,1001))
@@ -233,6 +296,14 @@ class LargeProjectUiTests(unittest.TestCase):
         with patch('core.annotation_import.source_entries', side_effect=AssertionError('hidden panel scanned')):
             w.update_file_panel()
         w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
+        from PySide6.QtTest import QTest
+        import time
+        def wait_for_summary():
+            deadline = time.monotonic() + 5
+            while getattr(w, '_file_csv_summary_job', None) is not None and time.monotonic() < deadline:
+                QTest.qWait(10)
+            self.assertIsNone(getattr(w, '_file_csv_summary_job', None))
+        wait_for_summary()
         self.assertIn('3 rows', w.file_csv_info_label.text())
         w.session.add_command(EditCommand('delete', {'track_id': 2, 'ranges': [(1, 10)]}))
         with patch('core.annotation_store.annotation_file_summary', side_effect=AssertionError('unchanged file reread')):
@@ -241,6 +312,7 @@ class LargeProjectUiTests(unittest.TestCase):
         with ResultStore(path) as store:
             store.save(rows().iloc[:1])
         w.update_file_panel()
+        wait_for_summary()
         self.assertIn('1 rows', w.file_csv_info_label.text())
 
     def test_gui_load_does_not_rebuild_for_an_empty_event_table(self):
@@ -257,6 +329,50 @@ class LargeProjectUiTests(unittest.TestCase):
              patch.object(type(w.session),'rebuild_indexes',autospec=True,side_effect=rebuild) as indexes:
             w.load_csv(path, auto_open_video=False)
         self.assertEqual(indexes.call_count, 1)
+
+    def test_paused_box_layer_is_reused_and_invalidates_on_view_or_overlay_changes(self):
+        from PySide6.QtGui import QImage, QPainter
+        canvas = self.w.canvas
+        canvas.resize(720, 420)
+        canvas.set_frame_bgr(np.zeros((100, 200, 3), np.uint8))
+        items = [dict(x=60, y=30, w=20, h=20, track_id=2, _review_uid='box', **{'class': 'bee'})]
+        canvas.set_overlay(items, selected_uids={'box'})
+        def render(*, cached=True, dpr=1):
+            image = QImage(canvas.width()*dpr, canvas.height()*dpr, QImage.Format.Format_ARGB32_Premultiplied)
+            image.setDevicePixelRatio(dpr)
+            image.fill(Qt.GlobalColor.transparent)
+            painter = QPainter(image)
+            try:
+                canvas._update_rects()
+                if cached:
+                    canvas.draw_vector_annotations(painter)
+                else:
+                    canvas.draw_vector_boxes(painter)
+            finally:
+                painter.end()
+            return image
+        with patch.object(canvas, 'draw_vector_boxes', wraps=canvas.draw_vector_boxes) as boxes, \
+                patch.object(canvas, 'draw_vector_trails') as trails, \
+                patch.object(canvas, 'draw_manual_points'):
+            first = render()
+            canvas.set_pending_box(dict(x=100, y=60, w=20, h=20))
+            self.assertEqual(render(), first)
+            self.assertEqual(boxes.call_count, 1)
+            self.assertEqual(trails.call_count, 2)
+            for dpr in (1, 2):
+                with self.subTest(dpr=dpr):
+                    self.assertEqual(render(dpr=dpr), render(cached=False, dpr=dpr))
+            before = boxes.call_count
+            canvas.zoom = 1.5
+            render()
+            self.assertEqual(boxes.call_count, before+1)
+            canvas.set_overlay([dict(items[0], x=100)], selected_uids={'box'})
+            changed = render()
+            self.assertEqual(boxes.call_count, before+2)
+            self.assertNotEqual(changed, first)
+            self.assertEqual(changed, render(cached=False))
+            canvas.set_overlay([])
+            self.assertIsNone(canvas._vector_box_cache)
 
     def test_camera_reads_first_motion_row_and_first_keyframe_row_separately(self):
         w = self.w

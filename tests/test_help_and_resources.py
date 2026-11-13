@@ -259,6 +259,7 @@ class ApplicationPathsTest(unittest.TestCase):
         for current in ('C', 'de_DE.UTF-8'):
             with self.subTest(current=current), patch.object(mpv.ctypes, 'CDLL', return_value=library), \
                  patch.object(mpv.LibMpvOpenGLRenderer, '_setup_api'), \
+                 patch.object(mpv.LibMpvOpenGLRenderer, 'get_string_property', return_value=''), \
                  patch.object(mpv.LibMpvOpenGLRenderer, 'set_option_string'), \
                  patch.object(mpv.locale, 'setlocale', return_value=current) as setlocale:
                 renderer = mpv.LibMpvOpenGLRenderer('test')

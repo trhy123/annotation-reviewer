@@ -1,7 +1,7 @@
 from __future__ import annotations
 from app.i18n import tr
 from ui.help_text import help_message, set_help
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSignalBlocker, QTimer
 from PySide6.QtCore import Qt
 from ui.widgets import QAction
 from PySide6.QtGui import QColor
@@ -18,7 +18,11 @@ from PySide6.QtWidgets import QSizePolicy
 from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QWidget
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
+from core.camera_geometry import (
+    expanded_motion_bounds, interpolate_camera_points, inverse_camera_matrices,
+    transform_points_homography, translation_matrices,
+)
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import ranges_to_text
 from core.reviewer_core import safe_float
@@ -34,7 +38,7 @@ import numpy as np
 import pandas as pd
 import re
 from ui.tables import apply_table_item_alignment, configure_table_headers
-from ui.widgets import QComboBox, SimpleFloatEdit, SimpleIntEdit
+from ui.widgets import CyclicTriStateCheckBox, QComboBox, SimpleFloatEdit, SimpleIntEdit
 
 
 class OperationsCameraMixin:
@@ -47,9 +51,9 @@ class OperationsCameraMixin:
 
         self.camera_motion_enable_check = QCheckBox(tr("Enable"))
         self.camera_motion_hud_check = QCheckBox(tr("HUD"))
-        self.camera_motion_marker_check = QCheckBox(tr("Anchor"))
+        self.camera_motion_marker_check = CyclicTriStateCheckBox(tr("Anchor"))
         self.camera_motion_hud_check.setChecked(True)
-        self.camera_motion_marker_check.setChecked(True)
+        self.camera_motion_marker_check.setCheckState(Qt.CheckState.PartiallyChecked)
         self.camera_anchor_count_combo = QComboBox()
         self.camera_anchor_count_combo.addItems(["1", "2", "3", "4", "5", "6", "7", "8"])
         self.camera_anchor_count_combo.setCurrentText("1")
@@ -85,7 +89,7 @@ class OperationsCameraMixin:
         self.camera_motion_hud_check.stateChanged.connect(lambda _state: self.camera_settings_changed(recompute=False))
         self.camera_motion_hud_check.toggled.connect(self.hud_checks['camera'].setChecked)
         self.hud_checks['camera'].toggled.connect(self.camera_motion_hud_check.setChecked)
-        self.camera_motion_marker_check.stateChanged.connect(lambda _state: self.camera_settings_changed(recompute=False))
+        self.camera_motion_marker_check.stateChanged.connect(self.camera_anchor_display_changed)
         self.camera_motion_threshold_spin.valueChanged.connect(lambda _value: self.camera_settings_changed(recompute=True))
         self.camera_motion_hud_scale_spin.valueChanged.connect(lambda _value: self.camera_settings_changed(recompute=False))
 
@@ -94,7 +98,10 @@ class OperationsCameraMixin:
         layout.addWidget(self.camera_motion_hud_check, 0, 2)
         layout.addWidget(QLabel(tr("HUD scale:")), 0, 3, alignment=Qt.AlignRight)
         layout.addWidget(self.camera_motion_hud_scale_spin, 0, 4)
-        layout.addWidget(QLabel(tr("Threshold:")), 0, 5, alignment=Qt.AlignRight)
+        self.camera_motion_threshold_btn = QPushButton(tr("Threshold:"))
+        self.camera_motion_threshold_btn.setFlat(True)
+        self.camera_motion_threshold_btn.clicked.connect(self.prune_camera_motion_anchors)
+        layout.addWidget(self.camera_motion_threshold_btn, 0, 5, alignment=Qt.AlignRight)
         layout.addWidget(self.camera_motion_threshold_spin, 0, 6)
 
         layout.addWidget(QLabel(tr("Set anchor:")), 1, 0, alignment=Qt.AlignRight)
@@ -156,7 +163,7 @@ class OperationsCameraMixin:
         self._loading_camera_settings = True
         try:
             self.set_widget_value_quietly(self.camera_motion_enable_check, self.setting_bool("camera/enabled", False))
-            self.set_widget_value_quietly(self.camera_motion_marker_check, self.setting_bool("camera/show_anchor", True))
+            self.set_camera_marker_state(self.settings.value("camera/show_anchor", 1))
             hud = self.setting_bool("display/hud_camera", self.setting_bool("camera/show_hud", True))
             self.set_widget_value_quietly(self.camera_motion_hud_check, hud)
             self.set_widget_value_quietly(self.hud_checks['camera'], hud)
@@ -176,14 +183,31 @@ class OperationsCameraMixin:
             self.camera_motion_enable_check.isChecked()
         )
 
+    def set_camera_marker_state(self, value) -> None:
+        value = str(value).strip().lower()
+        state = Qt.CheckState.PartiallyChecked
+        if value == "2":
+            state = Qt.CheckState.Checked
+        elif value in ("0", "false", "off", "no"):
+            state = Qt.CheckState.Unchecked
+        with QSignalBlocker(self.camera_motion_marker_check):
+            self.camera_motion_marker_check.setCheckState(state)
+
+    def camera_anchor_display_changed(self, _state: int) -> None:
+        self.update_camera_keyframe_marks()
+        self.refresh_display()
+
+    def camera_keyframe_marks_visible(self) -> bool:
+        marker = getattr(self, "camera_motion_marker_check", None)
+        return self.camera_page_active() or (marker is not None and marker.checkState() == Qt.CheckState.Checked)
+
     def camera_settings_changed(self, *, recompute: bool = False) -> None:
         if getattr(self, "_loading_camera_settings", False):
             return
         self.sync_camera_motion_controls()
         if recompute:
-            self.recompute_camera_motion_from_keyframes(refresh=True)
-        else:
-            self.refresh_display()
+            self.invalidate_camera_motion_interpolator()
+        self.refresh_display()
 
     def camera_motion_enable_changed(self, _state: int) -> None:
         if getattr(self, "_loading_camera_settings", False):
@@ -342,6 +366,7 @@ class OperationsCameraMixin:
         for widget in [
             self.camera_motion_clear_frame_btn,
             self.camera_motion_auto_btn,
+            self.camera_motion_threshold_btn,
             self.camera_motion_threshold_spin,
             self.camera_motion_hud_scale_spin,
             self.camera_anchor_count_combo,
@@ -437,20 +462,11 @@ class OperationsCameraMixin:
 
     def camera_interpolator_signature(self) -> tuple[Any, ...]:
         return (
+            getattr(self, "_camera_motion_revision", 0),
+            id(self.camera_motion_keyframes),
+            len(self.camera_motion_keyframes),
             int(self.camera_anchor_count),
             int(self.camera_motion_threshold()),
-            tuple(
-                (
-                    int(frame),
-                    tuple(
-                        None
-                        if point is None
-                        else (int(point[0]), int(point[1]))
-                        for point in self.camera_point_slots(points)
-                    ),
-                )
-                for frame, points in sorted(self.camera_motion_keyframes.items())
-            ),
         )
 
     def invalidate_camera_motion_interpolator(
@@ -458,15 +474,17 @@ class OperationsCameraMixin:
         *,
         invalidate_canvas: bool = True,
     ) -> None:
+        self._camera_motion_revision = getattr(self, "_camera_motion_revision", 0) + 1
         self._camera_interpolator_signature = None
         self._camera_anchor_samples_cache = []
-        self._camera_hud_segments = []
-        if self.camera_motion_keyframes:
-            # Keyframes are authoritative. This dictionary is only a lazy
-            # per-frame result cache while keyframes exist.
+        self._camera_hud_segments = None
+        if (self.camera_motion_keyframes
+                or self.camera_motion_by_frame is getattr(self, "_camera_derived_motion", None)):
             self.camera_motion_by_frame = {}
+        self._camera_derived_motion = None
         if invalidate_canvas:
             self._camera_canvas_cache = None
+            self._camera_canvas_preview = None
         controller = getattr(self,'filter_controller',None)
         if controller and controller.query is not None and controller.query.get('coordinates') == 'Camera':
             controller.invalidate()
@@ -475,107 +493,71 @@ class OperationsCameraMixin:
         signature = self.camera_interpolator_signature()
         if self._camera_interpolator_signature == signature:
             return
-        samples_by_anchor: list[
-            tuple[tuple[int, ...], tuple[tuple[int, int], ...]]
-        ] = []
-        key_frames = sorted(int(frame) for frame in self.camera_motion_keyframes)
-        for anchor_idx in range(int(self.camera_anchor_count)):
-            samples: list[tuple[int, tuple[int, int]]] = []
-            for key_frame in key_frames:
-                slots = self.camera_point_slots(
-                    self.camera_motion_keyframes.get(int(key_frame))
-                )
-                if anchor_idx < len(slots) and slots[anchor_idx] is not None:
-                    samples.append((int(key_frame), slots[anchor_idx]))
-            samples_by_anchor.append(
-                (
-                    tuple(frame for frame, _point in samples),
-                    tuple(point for _frame, point in samples),
-                )
-            )
-        self._camera_anchor_samples_cache = samples_by_anchor
-        self._camera_hud_segments = self.build_camera_hud_segments(key_frames)
+        key_frames = sorted(self.camera_motion_keyframes)
+        samples = [([], []) for _ in range(int(self.camera_anchor_count))]
+        for frame in key_frames:
+            for slot, point in enumerate(self.camera_point_slots(self.camera_motion_keyframes[frame])):
+                if point is not None:
+                    samples[slot][0].append(frame)
+                    samples[slot][1].append(point)
+        self._camera_key_frames = key_frames
+        self._camera_anchor_samples_cache = samples
+        self._camera_reference_points = [points[0] for _, points in samples if points]
+        self._camera_hud_segments = None
+        if key_frames:
+            self.camera_motion_by_frame = {}
+            self._camera_derived_motion = self.camera_motion_by_frame
         self._camera_interpolator_signature = signature
 
     def build_camera_hud_segments(
         self, key_frames: list[int]
     ) -> list[tuple[int, int, dict[str, Any]]]:
         """Compile compact movement segments without expanding every frame."""
-        if len(key_frames) < 2:
+        if len(key_frames) < 2 or not self._camera_reference_points:
             return []
         threshold = float(self.camera_motion_threshold())
-        intervals: list[dict[str, Any]] = []
-        for left, right in zip(key_frames[:-1], key_frames[1:]):
-            left_points = self._interpolated_camera_anchors_from_cache(left)
-            right_points = self._interpolated_camera_anchors_from_cache(right)
-            count = min(len(left_points), len(right_points))
-            if count <= 0:
-                continue
-            left_array = np.asarray(left_points[:count], dtype=np.float64)
-            right_array = np.asarray(right_points[:count], dtype=np.float64)
-            delta = np.mean(right_array - left_array, axis=0)
-            intervals.append(
-                {
-                    "start": int(left),
-                    "end": int(right),
-                    "delta": np.asarray(delta, dtype=np.float64),
-                }
-            )
+        points = np.stack([
+            interpolate_camera_points(key_frames, frames, values)
+            for frames, values in self._camera_anchor_samples_cache if frames
+        ], axis=1)
+        deltas = np.diff(points, axis=0).mean(axis=1)
+        segments = []
 
-        segments: list[tuple[int, int, dict[str, Any]]] = []
+        def add_segment(start, end, dx, dy):
+            movement = math.hypot(dx, dy)
+            active = movement >= threshold and movement > 0.0
+            segments.append((max(1, start + 1), end, {
+                "active": active, "dx": round(dx) if active else 0, "dy": round(dy) if active else 0,
+                "source": "keyframe_event_segment", "segment_start": start, "segment_end": end,
+                "segment_movement_px": movement,
+            }))
 
-        def flush(pending: list[dict[str, Any]]) -> None:
-            if not pending:
-                return
-            total_delta = np.sum([item["delta"] for item in pending], axis=0)
-            movement = float(np.linalg.norm(total_delta))
-            active = bool(movement >= threshold and movement > 0.0)
-            segments.append(
-                (
-                    max(1, int(pending[0]["start"]) + 1),
-                    int(pending[-1]["end"]),
-                    {
-                        "active": active,
-                        "dx": int(round(float(total_delta[0]))) if active else 0,
-                        "dy": int(round(float(total_delta[1]))) if active else 0,
-                        "source": "keyframe_event_segment",
-                        "segment_start": int(pending[0]["start"]),
-                        "segment_end": int(pending[-1]["end"]),
-                        "segment_movement_px": movement,
-                    },
-                )
-            )
-
-        pending: list[dict[str, Any]] = []
-        pending_delta = np.array([0.0, 0.0], dtype=np.float64)
-        for interval in intervals:
-            delta = np.asarray(interval["delta"], dtype=np.float64)
-            if pending and np.linalg.norm(delta) > 0 and np.linalg.norm(pending_delta) > 0:
-                direction_cos = float(
-                    np.dot(delta, pending_delta)
-                    / (np.linalg.norm(delta) * np.linalg.norm(pending_delta))
-                )
-                if direction_cos < 0.25:
-                    flush(pending)
-                    pending = []
-                    pending_delta = np.array([0.0, 0.0], dtype=np.float64)
-            pending.append(interval)
-            pending_delta = pending_delta + delta
-            if np.linalg.norm(pending_delta) >= threshold:
-                flush(pending)
-                pending = []
-                pending_delta = np.array([0.0, 0.0], dtype=np.float64)
-        flush(pending)
+        start = key_frames[0]
+        sx = sy = 0.0
+        for left, right, (dx, dy) in zip(key_frames, key_frames[1:], deltas.tolist()):
+            norm = math.hypot(dx, dy) * math.hypot(sx, sy)
+            if start < left and norm and (dx*sx + dy*sy) / norm < 0.25:
+                add_segment(start, left, sx, sy)
+                start, sx, sy = left, 0.0, 0.0
+            sx, sy = sx + dx, sy + dy
+            if math.hypot(sx, sy) >= threshold:
+                add_segment(start, right, sx, sy)
+                start, sx, sy = right, 0.0, 0.0
+        if start < key_frames[-1]:
+            add_segment(start, key_frames[-1], sx, sy)
         return segments
 
     def camera_hud_for_frame(self, frame_id: int) -> dict[str, Any]:
         self.compile_camera_motion_interpolator()
+        if self._camera_hud_segments is None:
+            self._camera_hud_segments = self.build_camera_hud_segments(self._camera_key_frames)
+            self._camera_hud_starts = [start for start, _, _ in self._camera_hud_segments]
         frame_i = int(frame_id)
-        for start, end, payload in self._camera_hud_segments:
-            if start <= frame_i <= end:
+        index = bisect_right(self._camera_hud_starts, frame_i) - 1
+        if index >= 0:
+            _, end, payload = self._camera_hud_segments[index]
+            if frame_i <= end:
                 return dict(payload)
-            if start > frame_i:
-                break
         return {"active": False, "dx": 0, "dy": 0}
 
     def _interpolated_camera_anchor_slots_from_cache(
@@ -626,9 +608,8 @@ class OperationsCameraMixin:
     def camera_reference_points(self) -> list[tuple[int, int]] | None:
         if not self.camera_motion_keyframes:
             return None
-        first_frame = min(int(k) for k in self.camera_motion_keyframes)
-        points = self.interpolated_camera_anchors(first_frame)
-        return points or None
+        self.compile_camera_motion_interpolator()
+        return self._camera_reference_points or None
 
     def interpolated_camera_anchors(self, frame_id: int) -> list[tuple[int, int]] | None:
         slots = self.interpolated_camera_anchor_slots(int(frame_id))
@@ -681,9 +662,8 @@ class OperationsCameraMixin:
         model = self.camera_motion_model_name()
         inliers = int(count)
         if absolute_movement > 0.0:
-            if count == 1:
-                abs_centroid_delta = np.mean(absolute_deltas, axis=0) if len(absolute_deltas) else np.array([0.0, 0.0])
-                matrix = np.array([[1.0, 0.0, float(abs_centroid_delta[0])], [0.0, 1.0, float(abs_centroid_delta[1])], [0.0, 0.0, 1.0]], dtype=float)
+            if count == 1 or np.all(absolute_deltas == absolute_deltas[0]):
+                matrix[:2, 2] = np.rint(absolute_deltas[0])
                 model = "translation"
             elif count == 2:
                 ref_vec = ref[1] - ref[0]
@@ -910,7 +890,12 @@ class OperationsCameraMixin:
             if has_h:
                 values = [safe_float(row.get(col), math.nan) for col in h_cols]
                 if all(math.isfinite(v) for v in values):
-                    motion["homography"] = np.array(values, dtype=float).reshape(3, 3).tolist()
+                    matrix = np.array(values, dtype=float).reshape(3, 3)
+                    scale = matrix[2, 2]
+                    if abs(scale) > 1e-9 and np.array_equal(matrix[:, :2], np.eye(3)[:, :2] * scale):
+                        matrix /= scale
+                        matrix[:2, 2] = np.rint(matrix[:2, 2])
+                    motion["homography"] = matrix.tolist()
             else:
                 # Minimal CSVs persist absolute translation directly. Keep it
                 # usable for expanded-canvas placement without treating the
@@ -1206,7 +1191,7 @@ class OperationsCameraMixin:
             while len(points) <= index: points.append(None)
             points[index] = (int(round(x)), int(round(y)))
             self.camera_motion_keyframes[self.current_frame] = points
-            self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
+            self.invalidate_camera_motion_interpolator(invalidate_canvas=False)
             self.camera_anchor_preview_timer.start(16)
             return
         if self.selected_camera_anchor_index is None or int(index) != int(self.selected_camera_anchor_index):
@@ -1241,6 +1226,45 @@ class OperationsCameraMixin:
             self._camera_anchor_preview_pending = True
             self.camera_anchor_preview_timer.start(16)
 
+    def confirm_camera_edit(self, message: str) -> bool:
+        return QMessageBox.question(self, tr("Camera motion"), message,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+    def prune_camera_motion_anchors(self) -> None:
+        from tracking.camera_tracking import redundant_anchor_frames
+
+        threshold = self.camera_motion_threshold()
+        self.compile_camera_motion_interpolator()
+        removals = {
+            (frame, slot)
+            for slot, (frames, points) in enumerate(self._camera_anchor_samples_cache)
+            for frame in redundant_anchor_frames(frames, points, threshold)
+        }
+        if not removals:
+            self.statusBar().showMessage(tr("No camera anchor samples below the threshold can be removed."), 5000)
+            return
+        if not self.confirm_camera_edit(tr(
+                "Remove {count} low-movement camera anchor sample(s) using a {threshold} px threshold?",
+                count=len(removals), threshold=threshold)):
+            return
+        self.push_camera_undo()
+        affected = {frame for frame, _ in removals}
+        for frame in affected:
+            points = self.camera_point_slots(self.camera_motion_keyframes[frame])
+            kept = [None if (frame, slot) in removals else point for slot, point in enumerate(points)]
+            if any(point is not None for point in kept):
+                self.camera_motion_keyframes[frame] = kept
+            else:
+                del self.camera_motion_keyframes[frame]
+        self.add_history_event(
+            "camera_anchor", f"Remove {len(removals)} low-movement camera anchor sample(s)",
+            frames=ranges_to_text(contiguous_ranges(affected)), kind="camera")
+        self.recompute_camera_motion_from_keyframes(refresh=True)
+        self.mark_camera_motion_modified("Camera anchor samples removed")
+        self.statusBar().showMessage(tr("Removed {count} low-movement camera anchor sample(s).",
+                                        count=len(removals)), 5000)
+
     def clear_selected_camera_deltas(self) -> bool:
         """Reset selected derived deltas to zero as one camera edit."""
         if not hasattr(self, "camera_motion_table"):
@@ -1257,13 +1281,11 @@ class OperationsCameraMixin:
         if not selected:
             return False
         frames = sorted(int(frame) for frame in self.camera_motion_keyframes)
+        positions = {frame: index for index, frame in enumerate(frames)}
         changes: list[tuple[int, int]] = []
         new_keyframes = copy.deepcopy(self.camera_motion_keyframes)
         for frame, anchor in sorted(selected):
-            try:
-                frame_pos = frames.index(int(frame))
-            except ValueError:
-                continue
+            frame_pos = positions.get(frame, -1)
             if frame_pos <= 0:
                 continue
             current = self.camera_point_slots(new_keyframes.get(int(frame)))
@@ -1281,6 +1303,9 @@ class OperationsCameraMixin:
             changes.append((int(frame), int(anchor)))
         if not changes:
             self.statusBar().showMessage(tr("Selected camera deltas are already zero or unavailable."))
+            return True
+        if len(selected) > 1 and not self.confirm_camera_edit(tr(
+                "Clear {count} selected camera delta(s)?", count=len(changes))):
             return True
         self.push_camera_undo()
         self.camera_motion_keyframes = new_keyframes
@@ -1328,6 +1353,9 @@ class OperationsCameraMixin:
             )
             if not existing:
                 return False
+            if len(existing) > 1 and not self.confirm_camera_edit(tr(
+                    "Delete {count} selected camera keyframe(s)?", count=len(existing))):
+                return True
             self.push_camera_undo()
             for frame in existing:
                 self.camera_motion_keyframes.pop(int(frame), None)
@@ -1381,6 +1409,9 @@ class OperationsCameraMixin:
             if not cleared:
                 self.statusBar().showMessage(tr("Selected camera anchors are already empty."))
                 return True
+            if len(anchors) > 1 and not self.confirm_camera_edit(tr(
+                    "Clear {count} selected camera anchor value(s)?", count=len(cleared))):
+                return True
             self.push_camera_undo()
             self.camera_motion_keyframes = new_keyframes
             self.add_history_event(
@@ -1426,10 +1457,14 @@ class OperationsCameraMixin:
             self.statusBar().showMessage(tr('Cleared camera-motion keyframe at frame {v0}.', v0=(frame)))
 
     def clear_camera_motion_all(self) -> None:
-        if self.camera_motion_keyframes or self.camera_motion_by_frame:
-            self.push_camera_undo()
-            old_frames = sorted(int(value) for value in self.camera_motion_keyframes)
-            self.add_history_event("camera_clear", "Clear all camera keyframes", ids=", ".join(f"Anchor {i + 1}" for i in range(int(self.camera_anchor_count))), frames=ranges_to_text(contiguous_ranges(old_frames)), kind="camera")
+        legacy_columns = self.camera_csv_column_names(self.session.working_df)
+        if not (self.camera_motion_keyframes or self.camera_motion_by_frame or legacy_columns):
+            return
+        if not self.confirm_camera_edit(tr("Clear all camera anchors and motion vectors?")):
+            return
+        self.push_camera_undo(include_session_df=bool(legacy_columns))
+        old_frames = sorted(int(value) for value in self.camera_motion_keyframes)
+        self.add_history_event("camera_clear", "Clear all camera keyframes", ids=", ".join(f"Anchor {i + 1}" for i in range(int(self.camera_anchor_count))), frames=ranges_to_text(contiguous_ranges(old_frames)), kind="camera")
         self.camera_motion_keyframes = {}
         self.camera_motion_by_frame = {}
         self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
@@ -1475,11 +1510,13 @@ class OperationsCameraMixin:
 
     def camera_motion_for_frame(self, frame_id: int) -> dict[str, Any]:
         frame_id = int(frame_id)
+        if self.camera_motion_keyframes:
+            self.compile_camera_motion_interpolator()
         motion = dict(self.camera_motion_by_frame.get(frame_id, {}))
         if not motion and self.camera_motion_keyframes:
-            points = self.interpolated_camera_anchors(frame_id)
-            reference = self.camera_reference_points()
-            if points is not None and reference is not None:
+            points = self._interpolated_camera_anchors_from_cache(frame_id)
+            reference = self._camera_reference_points
+            if points and reference:
                 motion = self.camera_motion_for_points(points, reference, points)
                 motion.update(self.camera_hud_for_frame(int(frame_id)))
                 self.camera_motion_by_frame[int(frame_id)] = dict(motion)
@@ -1496,15 +1533,15 @@ class OperationsCameraMixin:
         motion["dx"] = int(round(dx)) if is_active else 0
         motion["dy"] = int(round(dy)) if is_active else 0
         motion["scale"] = self.camera_motion_hud_scale()
-        keyframes = sorted(int(frame) for frame in self.camera_motion_keyframes)
+        keyframes = self._camera_key_frames if self.camera_motion_keyframes else []
         if keyframes:
             position = bisect_right(keyframes, frame_id)
-            if frame_id < keyframes[0]:
+            if position == 0:
                 motion["keyframe_label"] = "Before Key 1"
             elif frame_id > keyframes[-1]:
                 motion["keyframe_label"] = f"After Key {len(keyframes)}"
-            elif frame_id in keyframes:
-                motion["keyframe_label"] = f"Key {keyframes.index(frame_id) + 1}"
+            elif keyframes[position - 1] == frame_id:
+                motion["keyframe_label"] = f"Key {position}"
             else:
                 motion["keyframe_label"] = f"Key {position} - {position + 1}"
         return motion
@@ -1535,88 +1572,72 @@ class OperationsCameraMixin:
         return np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)], [0.0, 0.0, 1.0]], dtype=float)
 
     def camera_canvas_signature(self) -> tuple[Any, ...]:
-        keyframes = tuple(
-            (
-                int(frame),
-                tuple(
-                    None if point is None else (int(point[0]), int(point[1]))
-                    for point in self.camera_point_slots(points)
-                ),
-            )
-            for frame, points in sorted(self.camera_motion_keyframes.items())
-        )
-        motion_preview_values = []
-        motion_source = {} if self.camera_motion_keyframes else self.camera_motion_by_frame
-        for frame, data in sorted(motion_source.items())[:20]:
-            dx = safe_float(data.get("dx"), 0.0)
-            dy = safe_float(data.get("dy"), 0.0)
-            if not math.isfinite(dx):
-                dx = 0.0
-            if not math.isfinite(dy):
-                dy = 0.0
-            motion_preview_values.append((int(frame), int(round(dx)), int(round(dy)), int(bool(data.get("active", False)))))
-        motion_preview = tuple(motion_preview_values)
+        legacy_motion = None if self.camera_motion_keyframes else (
+            id(self.camera_motion_by_frame), len(self.camera_motion_by_frame))
         return (
-            int(self.session.max_frame or 0),
-            int(self.session.width or 0),
-            int(self.session.height or 0),
-            int(self.camera_motion_threshold()),
-            keyframes,
-            len(motion_source),
-            motion_preview,
+            max(1, int(self.session.max_frame or 1)),
+            max(1, int(self.session.width or 1)),
+            max(1, int(self.session.height or 1)),
+            self.camera_interpolator_signature(),
+            legacy_motion,
         )
 
-    def camera_canvas_geometry(self) -> dict[str, Any] | None:
-        if not self.camera_expanded_canvas_enabled():
+    def camera_canvas_geometry(self, *, frame_id: int | None = None, include_inactive=False) -> dict[str, Any] | None:
+        if not include_inactive and not self.camera_expanded_canvas_enabled():
             return None
-        width = max(1, int(self.session.width or 1))
-        height = max(1, int(self.session.height or 1))
-        max_frame = max(1, int(self.session.max_frame or 1))
         signature = self.camera_canvas_signature()
         cached = getattr(self, "_camera_canvas_cache", None)
-        if cached and cached.get("signature") == signature:
+        if cached and cached["signature"] == signature:
             return cached
-        corners = np.array([[0.0, 0.0, 1.0], [width, 0.0, 1.0], [width, height, 1.0], [0.0, height, 1.0]], dtype=float).T
-        inv_by_frame: dict[int, np.ndarray] = {}
-        min_x = 0.0
-        min_y = 0.0
-        max_x = float(width)
-        max_y = float(height)
-        for frame in range(1, max_frame + 1):
-            matrix = self.camera_motion_matrix_for_frame(frame)
-            try:
-                inv = np.linalg.inv(matrix)
-            except Exception:
-                inv = np.eye(3, dtype=float)
-            warped = inv @ corners
-            denom = warped[2, :]
-            valid = np.abs(denom) > 1.0e-9
-            if valid.any():
-                xs = warped[0, valid] / denom[valid]
-                ys = warped[1, valid] / denom[valid]
-                min_x = min(min_x, float(np.min(xs)))
-                min_y = min(min_y, float(np.min(ys)))
-                max_x = max(max_x, float(np.max(xs)))
-                max_y = max(max_y, float(np.max(ys)))
-            inv_by_frame[frame] = inv
-        pad = 4
-        min_x = math.floor(min_x) - pad
-        min_y = math.floor(min_y) - pad
-        max_x = math.ceil(max_x) + pad
-        max_y = math.ceil(max_y) + pad
-        canvas_w = max(width, int(max_x - min_x))
-        canvas_h = max(height, int(max_y - min_y))
-        offset = np.array([[1.0, 0.0, -float(min_x)], [0.0, 1.0, -float(min_y)], [0.0, 0.0, 1.0]], dtype=float)
-        matrices = {frame: offset @ inv for frame, inv in inv_by_frame.items()}
+        max_frame, width, height = signature[:3]
+        if frame_id is not None and (getattr(self, "_camera_anchor_drag_state", None) is not None
+                or getattr(getattr(self, "tracking_controller", None), "camera_anchor", None) is not None):
+            return self.preview_camera_canvas_geometry(frame_id, signature, cached)
+        frames = range(1, max_frame + 1)
+        samples = []
+        if self.camera_motion_keyframes:
+            self.compile_camera_motion_interpolator()
+            samples = [(keys, points) for keys, points in self._camera_anchor_samples_cache if keys]
+        if len(samples) == 1:
+            keys, points = samples[0]
+            positions = interpolate_camera_points(frames, keys, points)
+            inverses = translation_matrices(np.asarray(points[0]) - positions)
+        else:
+            transforms = [self.camera_motion_matrix_for_frame(frame) for frame in frames]
+            inverses = inverse_camera_matrices(transforms)
+        min_x, min_y, max_x, max_y = expanded_motion_bounds(inverses, width, height)
+        offset = np.array([[1.0, 0.0, -min_x], [0.0, 1.0, -min_y], [0.0, 0.0, 1.0]], dtype=float)
         result = {
             "signature": signature,
-            "width": int(canvas_w),
-            "height": int(canvas_h),
+            "width": max(width, max_x - min_x),
+            "height": max(height, max_y - min_y),
             "offset": (float(-min_x), float(-min_y)),
-            "matrices": matrices,
+            "matrices": dict(zip(frames, offset @ inverses)),
         }
         self._camera_canvas_cache = result
         return result
+
+    def preview_camera_canvas_geometry(self, frame_id, signature, committed):
+        """Grow the live canvas as needed; recompute full bounds only on commit."""
+        preview = getattr(self, "_camera_canvas_preview", None)
+        if preview and preview["signature"] == signature and frame_id in preview["matrices"]:
+            return preview
+        _, width, height = signature[:3]
+        inverse = inverse_camera_matrices([self.camera_motion_matrix_for_frame(frame_id)])
+        min_x, min_y, max_x, max_y = expanded_motion_bounds(inverse, width, height)
+        previous = preview or committed
+        if previous and previous["signature"][:3] == signature[:3]:
+            x, y = map(int, previous["offset"])
+            min_x, min_y = min(min_x, -x), min(min_y, -y)
+            max_x, max_y = max(max_x, previous["width"]-x), max(max_y, previous["height"]-y)
+        offset = translation_matrices([(-min_x, -min_y)])[0]
+        preview = {
+            "signature": signature, "width": max_x - min_x, "height": max_y - min_y,
+            "offset": (float(-min_x), float(-min_y)),
+            "matrices": {frame_id: offset @ inverse[0]},
+        }
+        self._camera_canvas_preview = preview
+        return preview
 
     def camera_canvas_transform_point(self, matrix: np.ndarray, x: Any, y: Any) -> tuple[float, float] | None:
         xf = safe_float(x, math.nan)
@@ -1664,11 +1685,43 @@ class OperationsCameraMixin:
         )
 
     def camera_canvas_matrix_for_frame(self, frame_id: int | None = None) -> np.ndarray | None:
-        info = self.camera_canvas_geometry()
+        frame = int(frame_id if frame_id is not None else self.current_frame)
+        info = self.camera_canvas_geometry(frame_id=frame, include_inactive=True)
         if info is None:
             return None
-        frame = int(frame_id if frame_id is not None else self.current_frame)
-        return np.asarray(info["matrices"].get(int(frame), np.eye(3, dtype=float)), dtype=float)
+        matrix = info["matrices"].get(frame)
+        return matrix if matrix is not None else np.eye(3, dtype=float)
+
+    def camera_reference_matrix(self, reference_frame, frame_id=None, *, expanded=None):
+        frame = int(self.current_frame if frame_id is None else frame_id)
+        reference = int(reference_frame or 1)
+        expanded = self.camera_expanded_canvas_enabled() if expanded is None else expanded
+        key = (self.camera_interpolator_signature(), reference, frame, bool(expanded),
+               self.camera_canvas_signature() if expanded else None)
+        cached = getattr(self, '_camera_reference_matrix_cache', None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        if expanded:
+            matrix = self.camera_canvas_matrix_for_frame(reference)
+            if matrix is None:
+                matrix = np.eye(3)
+        else:
+            matrix = self.camera_motion_matrix_for_frame(frame) @ np.linalg.inv(
+                self.camera_motion_matrix_for_frame(reference))
+        self._camera_reference_matrix_cache = (key, matrix)
+        return matrix
+
+    def hive_reference_frame(self):
+        return safe_int(self.session.working_info_points.get('hive_reference_frame'), 1) or 1
+
+    def hive_point_in_reference(self):
+        x, y = self.session.working_hive_x_px, self.session.working_hive_y_px
+        if x is None or y is None:
+            return None
+        if ('hive_reference_frame' not in self.session.working_info_points
+                and (self.camera_motion_keyframes or self.camera_motion_by_frame)):
+            return self.camera_canvas_point_to_source(float(x), float(y), 1)
+        return float(x), float(y)
 
     def source_point_to_camera_canvas(self, x: float, y: float, frame_id: int | None = None) -> tuple[float, float] | None:
         matrix = self.camera_canvas_matrix_for_frame(frame_id)
@@ -1697,11 +1750,14 @@ class OperationsCameraMixin:
         *,
         warp_frame: bool = True,
         video_info: dict | None = None,
+        reference_points=None,
     ) -> tuple[np.ndarray | None, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], Any, dict[str, Any], tuple[float, float] | None, tuple[float, float] | None, np.ndarray | None]:
         video_info = dict(self.session.video_info() if video_info is None else video_info)
-        info = self.camera_canvas_geometry()
+        hive_source, axis_source = (reference_points if reference_points is not None
+                                    else (self.canvas.hive_point, self.canvas.axis_origin_point))
+        info = self.camera_canvas_geometry(frame_id=int(frame_id))
         if info is None:
-            return frame, overlay_items, trails, manual_points, camera_marker, video_info, self.canvas.hive_point, self.canvas.axis_origin_point, None
+            return frame, overlay_items, trails, manual_points, camera_marker, video_info, hive_source, axis_source, None
         matrix = np.asarray(info["matrices"].get(int(frame_id), np.eye(3, dtype=float)), dtype=float)
         canvas_size = (int(info["width"]), int(info["height"]))
         out_frame = frame
@@ -1711,12 +1767,8 @@ class OperationsCameraMixin:
         mapped_trails: list[dict[str, Any]] = []
         for trail in trails:
             mapped = dict(trail)
-            mapped_points = []
-            for x, y in trail.get("points", []):
-                point = self.camera_canvas_transform_point(matrix, x, y)
-                if point is not None:
-                    mapped_points.append(point)
-            mapped["points"] = mapped_points
+            points = transform_points_homography(trail.get("points", []), matrix)
+            mapped["points"] = list(map(tuple, points[np.isfinite(points).all(axis=1)].tolist()))
             mapped_trails.append(mapped)
         mapped_manual: list[dict[str, Any]] = []
         for point_row in manual_points:
@@ -1739,17 +1791,11 @@ class OperationsCameraMixin:
         video_info["width"] = int(info["width"])
         video_info["height"] = int(info["height"])
         hive_point = None
-        if self.canvas.hive_point is not None:
-            if self.camera_hive_uses_canvas_coordinates():
-                hive_point = self.canvas.hive_point
-            else:
-                hive_point = self.camera_canvas_transform_point(matrix, self.canvas.hive_point[0], self.canvas.hive_point[1])
+        if hive_source is not None:
+            hive_point = self.camera_canvas_transform_point(matrix, *hive_source)
         axis_point = None
-        if self.canvas.axis_origin_point is not None:
-            if self.camera_hive_uses_canvas_coordinates():
-                axis_point = self.canvas.axis_origin_point
-            else:
-                axis_point = self.camera_canvas_transform_point(matrix, self.canvas.axis_origin_point[0], self.canvas.axis_origin_point[1])
+        if axis_source is not None:
+            axis_point = self.camera_canvas_transform_point(matrix, *axis_source)
         video_info["source_width"] = int(self.session.width or 1)
         video_info["source_height"] = int(self.session.height or 1)
         return out_frame, mapped_items, mapped_trails, mapped_manual, mapped_marker, video_info, hive_point, axis_point, matrix
@@ -1787,6 +1833,8 @@ class OperationsCameraMixin:
             row_labels = ["frame"]
             for idx in range(int(self.camera_anchor_count)):
                 row_labels.extend([f"anchor {idx + 1}", f"delta {idx + 1}"])
+            self._camera_table_frames = frames
+            self._camera_table_bold_column = -1
             self.camera_motion_table.clear()
             self.camera_motion_table.setRowCount(len(row_labels))
             self.camera_motion_table.setColumnCount(len(frames))
@@ -1841,6 +1889,7 @@ class OperationsCameraMixin:
         finally:
             self._updating_camera_motion_table = False
         self.sync_camera_motion_table_current_key(center=self.camera_page_active())
+        self.camera_motion_clear_all_btn.setEnabled(bool(frames or self.camera_motion_by_frame))
         if hasattr(self, "camera_motion_status_label"):
             if frames:
                 model_labels = {
@@ -1966,22 +2015,26 @@ class OperationsCameraMixin:
         if not hasattr(self, "camera_motion_table"):
             return
         table = self.camera_motion_table
-        frames = sorted(int(k) for k in self.camera_motion_keyframes)
-        current_col = frames.index(int(self.current_frame)) if int(self.current_frame) in frames else -1
-        signals_were_blocked = table.blockSignals(True)
-        try:
-            for col in range(table.columnCount()):
-                bold = col == current_col
-                for row in range(table.rowCount()):
-                    item = table.item(row, col)
-                    if item is None:
+        frames = self._camera_table_frames
+        frame = int(self.current_frame)
+        pos = bisect_left(frames, frame)
+        current_col = pos if pos < len(frames) and frames[pos] == frame else -1
+        previous_col = self._camera_table_bold_column
+        if current_col != previous_col:
+            signals_were_blocked = table.blockSignals(True)
+            try:
+                for col in (previous_col, current_col):
+                    if col < 0:
                         continue
-                    font = item.font()
-                    if font.bold() != bold:
-                        font.setBold(bold)
-                        item.setFont(font)
-        finally:
-            table.blockSignals(signals_were_blocked)
+                    for row in range(table.rowCount()):
+                        item = table.item(row, col)
+                        if item is not None:
+                            font = item.font()
+                            font.setBold(col == current_col)
+                            item.setFont(font)
+            finally:
+                table.blockSignals(signals_were_blocked)
+            self._camera_table_bold_column = current_col
         if center and current_col >= 0:
             item = table.item(0, current_col)
             if item is not None:
@@ -2066,6 +2119,8 @@ class OperationsCameraMixin:
         if self.session.video_path is None:
             QMessageBox.information(self, tr("No video"), tr("Open a video before estimating camera motion."))
             return
+        if not self.confirm_camera_edit(tr("Estimate camera motion from this video and replace the current anchors?")):
+            return
         cap = OrdinalVideoCapture(str(self.session.video_path))
         if not cap.isOpened():
             QMessageBox.warning(self, tr("Video open failed"), tr('Could not open:\n{v0}', v0=(self.session.video_path)))
@@ -2119,7 +2174,7 @@ class OperationsCameraMixin:
                     progress.setValue(min(frame_id, total))
                     QApplication.processEvents()
                     if progress.wasCanceled():
-                        break
+                        return
             if frame_id > 1 and base_points is not None and (frame_id not in keyframes) and math.hypot(cumulative_dx, cumulative_dy) >= threshold:
                 shifted = [(int(round(x + cumulative_dx)), int(round(y + cumulative_dy))) for x, y in base_points]
                 keyframes[frame_id] = self.normalise_camera_points(shifted)

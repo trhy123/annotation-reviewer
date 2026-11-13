@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -514,6 +514,24 @@ class RenderMetrics:
     text_glyphs: int = 0
 
 
+def axis_label_offset(text, size, tick_length, *, horizontal, device=None, pixel_font=False, outline_width=0):
+    """Return a baseline offset from a tick, keeping a small visible gap."""
+    font = QFont()
+    if pixel_font:
+        font.setPixelSize(max(6, int(round(float(size) * 1.333333))))
+    else:
+        font.setPointSizeF(max(1.0, float(size)))
+    font.setWeight(QFont.Weight.Medium)
+    metrics = QFontMetricsF(font, device)
+    bounds = metrics.tightBoundingRect(text)
+    if bounds.left() >= 99999 or bounds.top() >= 99999:
+        bounds = QRectF(0, -metrics.ascent(), metrics.horizontalAdvance(text), metrics.height())
+    edge = float(tick_length) + 3.0 + max(0.0, float(outline_width))
+    if horizontal:
+        return -bounds.center().x(), edge - bounds.top()
+    return edge - bounds.left(), -bounds.center().y()
+
+
 @dataclass(frozen=True, slots=True)
 class Glyph:
     uv: tuple[float, float, float, float]
@@ -531,6 +549,7 @@ class GlyphAtlas:
         self.glyphs: dict[tuple[str, int, int, bool], Glyph] = {}
         self._requested: set[tuple[str, int, int, bool]] = set()
         self._dirty = True
+        self.text_runs = OrderedDict()
 
     def ensure(self, text: Iterable[TextInstance]) -> None:
         for instance in text:
@@ -627,6 +646,7 @@ class GlyphAtlas:
         finally:
             painter.end()
         self.glyphs = glyphs
+        self.text_runs.clear()
         if self.texture is not None:
             self.texture.destroy()
         self.texture = QOpenGLTexture(image)
@@ -1404,28 +1424,39 @@ def build_text_instances(
     result = np.empty((estimated, 20), dtype=np.float32)
     index = 0
     for instance in instances:
-        cursor = float(instance.screen_offset_x)
-        base_y = float(instance.screen_offset_y)
-        rgba = np.asarray(instance.rgba, dtype=np.float32) / 255.0
-        outline_rgba = np.asarray(instance.outline_rgba, dtype=np.float32) / 255.0
-        for char in instance.text:
-            glyph = atlas.glyph(char, instance.size, instance.weight, instance.italic)
-            if glyph is None:
-                continue
-            left = cursor + glyph.bearing_x
-            top = base_y - glyph.bearing_y
-            result[index, 0:2] = (float(instance.x), float(instance.y))
-            result[index, 2:6] = (
-                left,
-                top,
-                left + glyph.width,
-                top + glyph.height,
-            )
-            result[index, 6:10] = glyph.uv
-            result[index, 10:14] = rgba
-            result[index, 14:18] = outline_rgba
-            result[index, 18] = max(0.0, float(instance.outline_width))
-            result[index, 19] = 1.0 if instance.screen_space else 0.0
-            index += 1
-            cursor += glyph.advance
+        key = (instance.text, instance.size, instance.weight, instance.italic,
+               instance.rgba, instance.outline_rgba, instance.outline_width,
+               instance.screen_offset_x, instance.screen_offset_y, instance.screen_space)
+        run = atlas.text_runs.get(key)
+        if run is None:
+            run = np.empty((len(instance.text), 20), dtype=np.float32)
+            cursor = float(instance.screen_offset_x)
+            base_y = float(instance.screen_offset_y)
+            rgba = np.asarray(instance.rgba, dtype=np.float32) / 255.0
+            outline_rgba = np.asarray(instance.outline_rgba, dtype=np.float32) / 255.0
+            length = 0
+            for char in instance.text:
+                glyph = atlas.glyph(char, instance.size, instance.weight, instance.italic)
+                if glyph is None:
+                    continue
+                left = cursor + glyph.bearing_x
+                top = base_y - glyph.bearing_y
+                run[length, 2:6] = (left, top, left + glyph.width, top + glyph.height)
+                run[length, 6:10] = glyph.uv
+                run[length, 10:14] = rgba
+                run[length, 14:18] = outline_rgba
+                run[length, 18] = max(0.0, float(instance.outline_width))
+                run[length, 19] = 1.0 if instance.screen_space else 0.0
+                length += 1
+                cursor += glyph.advance
+            run = run[:length].copy()
+            atlas.text_runs[key] = run
+            if len(atlas.text_runs) > 2048:
+                atlas.text_runs.popitem(last=False)
+        else:
+            atlas.text_runs.move_to_end(key)
+        end = index + len(run)
+        result[index:end] = run
+        result[index:end, 0:2] = (float(instance.x), float(instance.y))
+        index = end
     return np.ascontiguousarray(result[:index], dtype=np.float32)

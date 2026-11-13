@@ -56,6 +56,11 @@ class TrackingController(QObject):
         self.timer.timeout.connect(self.tick)
         self.pending_result = None
         self.last_display_time = 0.
+        # Auto can process ahead; the visible frame remains tied to its image.
+        self._run_frame = None
+        self._preview_pending = None
+        self._preview_count = 0
+        self._preview_pose = None
         self.rate_points = deque()
         self.blocked_frame = None
         self.overwrite_run = False
@@ -81,7 +86,7 @@ class TrackingController(QObject):
         self.curve_worker = TrajectoryWorker(self)
         self.curve_worker.completed.connect(self.accept_curve)
 
-    def status(self, text):
+    def status(self, text, *, frame_only=False):
         text=tr(text)
         self.window.set_background_progress('tracking-curve',((text if self.curve_busy else None)))
         count = len(self.buffer.rows) + len(self.buffer.deleted) if self.buffer else 0
@@ -90,16 +95,27 @@ class TrackingController(QObject):
         self.window.trajectory_panel.setToolTip(tr(self.panel.status.text()))
         if self.window.command_mode_tabs.currentWidget() is self.window.edit_tab_widget:
             self.window.statusBar().showMessage(tr(self.panel.status.text()))
-        self.window.update_tracking_controls()
+        if frame_only:
+            self.window.update_tracking_result_controls()
+        else:
+            self.window.update_tracking_controls()
 
     def refresh_choices(self):
         if self.buffer:
             return
-        df = self.window.session.working_df
-        if "class" in df:
-            for name in df["class"].dropna().astype(str).unique():
+        session = self.window.session
+        df = session.working_df
+        key = (id(session), id(df), session.navigation_revision, tuple(self.window.class_names))
+        if getattr(self, '_class_choices_key', None) == key:
+            return
+        names = getattr(session, 'annotation_classes', None)
+        if names is None and "class" in df:
+            names = df["class"].dropna().astype(str).unique()
+        if names is not None:
+            for name in dict.fromkeys([*self.window.class_names, *names]):
                 if self.panel.class_name.findText(name) < 0:
                     self.panel.class_name.addItem(name)
+        self._class_choices_key = key
 
     def new_id(self):
         self.window._tracking_selection_id = None
@@ -144,6 +160,8 @@ class TrackingController(QObject):
         self.engine_token = uuid4().hex if self.engine is not None else ''
 
     def begin(self, mode):
+        if not self.window.require_video_index():
+            return False
         if self.buffer:
             self.buffer.mode = mode
             return True
@@ -313,6 +331,9 @@ class TrackingController(QObject):
             return
         self.auto_paused = False
         self.running = True
+        self._run_frame = None
+        self._preview_count = 0
+        self._preview_pose = (current, self.template_area_box(), self.search_box())
         self.last_display_time = time.perf_counter()
         self.rate_points.clear()
         self.rate_points.append((self.last_display_time, self.window.current_frame))
@@ -320,7 +341,7 @@ class TrackingController(QObject):
         self.status(((tr("Auto running in reverse.") if self.direction < 0 else tr("Auto running."))))
         self.tick()
 
-    def pause(self):
+    def pause(self, *, flush_preview=True):
         self.rapid_manual = False
         self.rapid_timer.stop()
         self.guided_keyboard = False
@@ -339,24 +360,47 @@ class TrackingController(QObject):
         self.yolo.cancel_pending()
         self.window.set_background_progress('tracking-work')
         self.window.set_background_progress('tracking-refine')
+        if flush_preview:
+            self.flush_preview()
+        else:
+            self._preview_pending = None
+            self._preview_count = 0
+        self._run_frame = None
+        self._preview_pose = None
         self.window.update_tracking_controls()
 
-    def request(self, action, frame, **extra):
+    def preview_stride_changed(self, _value):
+        self.flush_preview()
+
+    def flush_preview(self):
+        pending, self._preview_pending = self._preview_pending, None
+        self._preview_count = 0
+        if pending is not None and not self.closed:
+            self.display(*pending)
+            self._preview_pose = (pending[0], self.template_area_box(),
+                                  self.search_box() if self.template_box is not None else None)
+        self._run_frame = None
+
+    def request(self, action, frame, *, origin=None, **extra):
         self.busy = True
         message={'keyframe':'Preparing tracking template...','weights':'Calculating tracking weights...',
                  'match':'Tracking target...','decode':'Loading tracking frame...'}.get(action,'Tracking...')
         self.window.set_background_progress('tracking-work',message)
         source_engine = extra.pop('engine', self.engine)
+        settings = self.settings()
         if action=='match':
-            engine=copy.copy(source_engine);engine.settings=self.settings()
+            engine=copy.copy(source_engine);engine.settings=settings
             center=engine.search_center(frame,extra.get('cursor'))
             extra['search_box']=dict(x=center[0],y=center[1],w=self.search_size[0],h=self.search_size[1])
-        self.worker.submit(dict(action=action, frame=frame, origin=self.window.current_frame,
+        self.worker.submit(dict(action=action, frame=frame,
+            origin=self.window.current_frame if origin is None else origin,
             direction=self.direction,
             generation=self.generation, path=self.path, engine_token=self.engine_token,
-            settings=self.settings(), engine=source_engine, **extra))
+            settings=settings, engine=source_engine, **extra))
 
-    def tick(self):
+    def tick(self, *, origin=None):
+        if self.internal_display:
+            return
         if self.pending_result is not None:
             if time.perf_counter() >= self.last_display_time + self.match_interval():
                 result, self.pending_result = self.pending_result, None
@@ -367,19 +411,23 @@ class TrackingController(QObject):
         if self.panel.guided.isChecked() and (not self.held or self.cursor is None):
             self.pause()
             return
-        target = self.window.current_frame + (0 if getattr(self, "resume_current", False) else self.direction)
+        current = (self.window.current_frame if self._run_frame is None else self._run_frame) if origin is None else origin
+        target = current + (0 if getattr(self, "resume_current", False) else self.direction)
         if not 1 <= target <= self.window.session.total_frames:
-            self.running = self.held = False
-            self.timer.stop()
+            if origin is not None:
+                return
+            self.pause()
             self.status(((tr("Start of video. Finish to commit.") if target < 1 else tr("End of video. Finish to commit."))))
             return
         if target not in self.buffer.deleted and (target in self.buffer.original or target in self.buffer.rows) and not (self.panel.overwrite.isChecked() or self.overwrite_run):
+            if origin is not None:
+                return
             self.pause()
             self.blocked_frame = target
             self.status(tr('Frame {v0} already has this ID. Run Auto to confirm overwriting, or enable Overwrite.', v0=(target)))
             return
         self.resume_current = False
-        self.request("match", target, cursor=self.cursor if self.panel.guided.isChecked() else None)
+        self.request("match", target, origin=current, cursor=self.cursor if self.panel.guided.isChecked() else None)
 
     def settings(self):
         return replace(self.window.tracking_settings(),
@@ -483,6 +531,7 @@ class TrackingController(QObject):
 
     def box_size_changed(self, *_args):
         if self.buffer is None or self.camera_anchor is not None:return
+        self.flush_preview()
         row=self.buffer.rows.get(self.window.current_frame)
         if row is not None and self.panel.box_mode.currentText()=='Fixed box':
             row.update(self.output_box(row,float(row.get('match_rotation_deg',0.) or 0.)))
@@ -596,7 +645,7 @@ class TrackingController(QObject):
         return True
 
     def submit_assist(self, frame, row, anchor=None):
-        self.refresh_camera_preview()
+        self.refresh_camera_preview(frame)
         if self.camera_anchor is not None:
             return
         assist = self.panel.assist.currentText()
@@ -669,16 +718,21 @@ class TrackingController(QObject):
     def accept(self, result, paced=False):
         if not self.valid(result):
             return
-        if result["action"] == "match" and self.running and not paced and time.perf_counter() < self.last_display_time + self.match_interval():
-            self.rate_limited = True
-            self.pending_result = result
-            return
+        if result["action"] == "match" and self.running and not paced:
+            waiting_for_speed = time.perf_counter() < self.last_display_time + self.match_interval()
+            if self.internal_display or waiting_for_speed:
+                self.rate_limited = waiting_for_speed
+                self.pending_result = result
+                return
         if result["action"] == "match" and not paced:
             self.rate_limited = False
         self.busy = False
         self.window.set_background_progress('tracking-work')
-        if result["origin"] != self.window.current_frame:
-            self.pause()
+        origin = self.window.current_frame if self._run_frame is None else self._run_frame
+        visible_moved = (self._run_frame is not None and self._preview_pose is not None
+                         and self.window.current_frame != self._preview_pose[0])
+        if result["origin"] != origin or visible_moved:
+            self.pause(flush_preview=False)
             if self.alt_release_pending:self.end_alt(resume=False)
             return
         if result.get("error"):
@@ -755,7 +809,7 @@ class TrackingController(QObject):
                 scores += f" · {match.rotation:+.1f}° / {match.scale:.3f}x"
             if result["stop"] or (recovery and not result['box']):
                 self.manual_recovery_frame = None
-                self.pause()
+                self.pause(flush_preview=False)
                 candidate=dict(self.template_box)
                 if match:
                     candidate.update(x=match.x,y=match.y,w=match.width or candidate['w'],h=match.height or candidate['h'])
@@ -769,19 +823,39 @@ class TrackingController(QObject):
                 detail = (' · manual position confirmed; mark the next frame to verify recovery.'
                     if recovery and self.manual_recovery_frame is not None else
                     " · rejected, no row" if not result["box"] else "")
-                self.status(tr('Frame {v0}: {v1}', v0=(frame), v1=(scores)) + detail)
+                self.status(tr('Frame {v0}: {v1}', v0=(frame), v1=(scores)) + detail,
+                            frame_only=self.running and not recovery)
         self.window.schedule_recovery_snapshot("tracking-pending")
-        self.display(frame, result["image"])
+        self._run_frame = frame if action == "match" and self.running else None
+        if (
+            action == "match" and self.running and not result.get("recovery")
+            and result.get("advance_after") is None and not self.alt_release_pending
+            and not self.panel.guided.isChecked()
+        ):
+            # The accepted engine can start the next frame while Qt prepares this one.
+            self.tick(origin=frame)
+        display_started = time.perf_counter()
+        if action == "match":
+            # Presentation work counts toward the interval between frames.
+            self.last_display_time = display_started
+        self._preview_pending = (frame, result["image"])
+        self._preview_count += 1
+        force_preview = (action != "match" or not self.running or result.get("recovery")
+                         or result.get("advance_after") is not None or self.alt_release_pending)
+        if force_preview or self._preview_count >= self.panel.preview_stride.value():
+            self.flush_preview()
         if action == "match":
             now = time.perf_counter()
-            self.last_display_time = now
             self.rate_points.append((now, frame))
             while len(self.rate_points) > 2 and now-self.rate_points[0][0] > 2:
                 self.rate_points.popleft()
             first_time, first_frame = self.rate_points[0]
             speed = abs(frame-first_frame)/max(.001, now-first_time)/max(1., self.session.fps)
             self.panel.rate_label.setText(tr('{v0:.2f}x', v0=(speed)) + tr(f" (limit {self.window.playback_speed():g}x)" if self.rate_limited else ""))
-            set_help(self.panel.rate_label, help_message('tracking_controller.rate_label', v0=result.get('decode_wait_ms',0), v1=result.get('compute_ms',0)))
+            set_help(self.panel.rate_label, help_message(
+                'tracking_controller.rate_label', v0=result.get('decode_wait_ms', 0),
+                v1=result.get('compute_ms', 0), v2=(now - display_started) * 1000,
+            ))
             if result.get('advance_after') is not None:
                 self.request('decode',result['advance_after'],resume_match=self.running)
             elif self.running:
@@ -802,9 +876,6 @@ class TrackingController(QObject):
         canvas.set_defer_mpv_repaint(True, request_update=False)
         try:
             self.window.show_frame(frame, update_panels=False, frame_override=image, force_gl_video=True)
-            if canvas.native_video_mode:
-                canvas.set_exact_paused_video_active(True, request_update=False)
-            self.window.set_navigation_widgets_to_frame(frame)
         finally:
             canvas.set_defer_mpv_repaint(False, request_update=True)
             self.internal_display = False
@@ -1023,16 +1094,23 @@ class TrackingController(QObject):
         self.manual_active = True
         self.status(tr('Click to correct Camera Anchor {v0}; Resume continues.', v0=(self.camera_anchor+1)))
 
-    def refresh_camera_preview(self):
+    def refresh_camera_preview(self, frame=None):
         if self.camera_anchor is None or self.buffer is None:
             return
-        self.window.camera_motion_keyframes = self.buffer.merge(self.camera_snapshot["camera_motion_keyframes"])
-        self.window.invalidate_camera_motion_interpolator(invalidate_canvas=True)
+        keyframes = self.window.camera_motion_keyframes
+        if frame is None:
+            updated = self.buffer.merge(self.camera_snapshot["camera_motion_keyframes"])
+            if updated == keyframes:
+                return
+            self.window.camera_motion_keyframes = updated
+        elif not self.buffer.merge_frame(keyframes, frame):
+            return
+        self.window.invalidate_camera_motion_interpolator(invalidate_canvas=False)
 
     def finish_camera(self, commit):
         window, buffer, snapshot = self.window, self.buffer, self.camera_snapshot
         self.pause()
-        keyframes = buffer.merge(snapshot["camera_motion_keyframes"])
+        keyframes = buffer.merge(snapshot["camera_motion_keyframes"], compact=True)
         changed = keyframes != snapshot["camera_motion_keyframes"]
         window.restore_camera_state(snapshot)
         if commit and changed:
@@ -1292,7 +1370,7 @@ class TrackingController(QObject):
             pending = {}
             for frame, (x, y) in positions.items():
                 row = preview.rows[frame]
-                box = centered_box(x, y, row['w'], row['h'], window.session.width, window.session.height)
+                box = dict(x=float(x), y=float(y), w=float(row['w']), h=float(row['h']))
                 pending[frame] = edit.position_row(frame, box, 'curve_fill' if frame in preview.added else 'curve_edit')
                 pending[frame]['class'] = row['class']
             command = edit.command(pending)
@@ -1337,7 +1415,7 @@ class TrackingController(QObject):
             if self.alt_state is not None:
                 self.alt_state['running'] = False
             self.window.tracking_input.set_hover(None)
-            self.pause()
+            self.pause(flush_preview=False)
             self.armed = False
             self.window.tracking_input.cancel_drag()
             self.status(tr("Navigation paused tracking; pending rows retained."))
@@ -1380,6 +1458,8 @@ class TrackingController(QObject):
         self.window.tracking_input.cancel_drag()
         self.window.reset_tracking_canvas_tools()
         self.buffer = None
+        self._run_frame = self._preview_pending = self._preview_pose = None
+        self._preview_count = 0
         self.curve_applied = False
         self.curve_preview = None
         self.blocked_frame = None
@@ -1415,7 +1495,7 @@ class TrackingController(QObject):
     def shutdown(self):
         self.curve_worker.close()
         self.closed = True
-        self.pause()
+        self.pause(flush_preview=False)
         self.worker.close()
         self.refiner.close()
         self.yolo.stop_then()

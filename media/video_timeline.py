@@ -68,6 +68,35 @@ class VideoTimeline:
     def mapper(self, index):
         return PictureMapper(index)
 
+    def indexed_frame_at(self, seconds, *, nearest=False):
+        raw = getattr(self.future, "partial_raw_pts", ())
+        if not getattr(self.future, "partial_valid", False) or not raw:
+            return None
+        size = len(raw)
+        if not getattr(self.future, "partial_valid", False):
+            return None
+        value = float(seconds) + raw[0]
+        if value < raw[0]-1e-7 or value > raw[size-1]+1e-7:
+            return None
+        pos = max(0, bisect.bisect_right(raw, value+1e-7, hi=size)-1)
+        if nearest and pos+1 < size and abs(raw[pos+1]-value) < abs(raw[pos]-value):
+            pos += 1
+        return pos+1
+
+    def indexed_seconds(self, frame):
+        raw = getattr(self.future, "partial_raw_pts", ())
+        size = len(raw)
+        if getattr(self.future, "partial_valid", False) and 1 <= frame <= size:
+            return raw[frame-1]-raw[0]
+        return None
+
+    def preview_picture_known(self, frame):
+        with self.lock:
+            ref = self.identities.get(int(frame), {})
+        if "ordinal" in ref:
+            return ref["ordinal"] == frame
+        return "seconds" in ref and self.indexed_frame_at(ref["seconds"]) == frame
+
     def snapshot_identities(self):
         with self.lock:
             return {f: dict(ref) for f, ref in self.identities.items()} if not self.active else {}
@@ -84,16 +113,17 @@ class PictureMapper:
         self.index = index
         raw = index.raw_pts or index.pts
         first = next((t for t in raw if t is not None and math.isfinite(t)), 0.)
-        self.pictures = sorted((float(t)-first, i+1) for i, t in enumerate(raw)
-                               if t is not None and math.isfinite(t))
-        self.times = [t for t, _ in self.pictures]
+        self.origin = first if index.seekable else 0.
+        self.pictures = None if index.seekable else sorted(
+            (float(t)-first, i+1) for i, t in enumerate(raw) if t is not None and math.isfinite(t))
+        self.times = raw if self.pictures is None else [t for t, _ in self.pictures]
 
     def __call__(self, ref):
         if 'ordinal' in ref:
             return int(ref['ordinal'])
         if 'seconds' not in ref or not self.times:
             raise UnresolvedPicture('A preview picture has no usable timestamp; its edits remain pending.')
-        t = float(ref['seconds'])
+        t = float(ref['seconds']) + self.origin
         i = bisect.bisect_left(self.times, t)
         candidates = range(max(0, i-1), min(len(self.times), i+2))
         nearest = min(candidates, key=lambda j: abs(self.times[j]-t))
@@ -104,10 +134,11 @@ class PictureMapper:
             hi = bisect.bisect_right(self.times, t+.00001)
             if hi-lo != 1:
                 raise UnresolvedPicture(f'Preview timestamp {t:.6f} identifies multiple pictures.')
-        return self.pictures[nearest][1]
+        return nearest+1 if self.pictures is None else self.pictures[nearest][1]
 
 
 _timelines = {}
+_timeline_paths = {}
 _lock = threading.Lock()
 
 
@@ -115,12 +146,19 @@ def get_video_timeline(path):
     if not path:
         return None
     with _lock:
-        return _timelines.get(str(Path(path).resolve()))
+        text = str(path)
+        key = _timeline_paths.get(text)
+        if key is None:
+            key = str(Path(path).resolve())
+            _timeline_paths[text] = key
+        return _timelines.get(key)
 
 
 def begin_video_timeline(path, fps, future):
     key = str(Path(path).resolve())
     with _lock:
+        _timeline_paths[str(path)] = key
+        _timeline_paths[key] = key
         book = _timelines.get(key)
         if book is None or book.future is not future:
             book = VideoTimeline(path, fps, future)

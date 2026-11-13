@@ -120,6 +120,41 @@ class BatchQueueTests(unittest.TestCase):
         self.assertEqual(self.launched[-1][2]['parameters']['MAX_INTERP_SECONDS'], old + .1)
         self.assertEqual(self.launched[1][2]['parameters']['MAX_INTERP_SECONDS'], old)
 
+    def test_auto_measures_before_admitting_and_uses_selected_gpu(self):
+        import time
+        from detection.resources import admission_limit, gpu_uuid
+        self.assertEqual(gpu_uuid('GPU-0840A652'), gpu_uuid('0840a652'))
+        gib=1<<30;profile=("model",)
+        resources=dict(sampled=time.monotonic(), ram_total=64*gib, ram_free=48*gib,
+            gpus={"selected":dict(total=12*gib,free=2*gib),"other":dict(total=80*gib,free=75*gib)})
+        measured={profile:dict(ram_peak=gib,gpu_peak=4*gib,gpu_uuid="selected")}
+        self.assertEqual(admission_limit(4,[],profile,{},resources),1)
+        self.assertEqual(admission_limit(4,[dict(warmed=False)],profile,measured,resources),1)
+        self.assertEqual(admission_limit(4,[dict(warmed=True)],profile,measured,resources),1)
+        resources["gpus"]["selected"]["free"]=10*gib
+        self.assertEqual(admission_limit(4,[dict(warmed=True)],profile,measured,resources),2)
+        resources["ram_free"]=2*gib
+        self.assertEqual(admission_limit(4,[dict(warmed=True)],profile,measured,resources),1)
+
+    def test_oom_retry_halves_batches_without_losing_or_reordering_frames(self):
+        from detection.resources import predict_batches
+        class Model:
+            predictor=None
+            calls=[]
+            def predict(self, source, batch, **kwargs):
+                self.calls.append(batch)
+                if batch>2:raise RuntimeError("CUDA out of memory")
+                return source if isinstance(source,list) else [source]
+        model=Model();changes=[]
+        result=predict_batches(model,"predict",list(range(8)),{},resized=changes.append)
+        self.assertEqual(result,list(range(8)))
+        self.assertEqual(changes,[4,2])
+        self.assertEqual(model.calls,[8,4,2,2,2,2])
+        class Bad:
+            def predict(self, *args, **kw):raise RuntimeError("bad model")
+        with self.assertRaisesRegex(RuntimeError,"bad model"):
+            predict_batches(Bad(),"predict",[1,2],{})
+
     def test_delete_key_removes_selected_queued_task(self):
         self.batch.show()
         self.select(2)

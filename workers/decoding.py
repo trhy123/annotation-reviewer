@@ -21,6 +21,7 @@ class ExactPausedFrameDecoder:
         self._result_callback = result_callback
         self._condition = threading.Condition()
         self._pending: tuple[int, str, int] | None = None
+        self._prefetch: tuple[int, str, int] | None = None
         self._closed = False
         self._reset_requested = False
         self._capture: cv2.VideoCapture | None = None
@@ -52,7 +53,16 @@ class ExactPausedFrameDecoder:
             if self._active and not nearby:
                 self._cancel_serial += 1
                 self._interrupt_decode()
+            self._prefetch = None
             self._pending = (int(generation), str(video_path), int(frame_id))
+            self._condition.notify()
+
+    def prefetch(self, video_path: Path | str, frame_id: int) -> None:
+        """Read at most one following picture while the GUI presents this one."""
+        with self._condition:
+            if self._closed or self._pending is not None:
+                return
+            self._prefetch = (0, str(video_path), int(frame_id))
             self._condition.notify()
 
     def reset(self) -> None:
@@ -61,6 +71,7 @@ class ExactPausedFrameDecoder:
             self._cancel_serial += 1
             self._interrupt_decode()
             self._pending = None
+            self._prefetch = None
             self._reset_requested = True
             self._condition.notify()
 
@@ -69,6 +80,7 @@ class ExactPausedFrameDecoder:
             self._serial += 1
             self._cancel_serial += 1
             self._pending = None
+            self._prefetch = None
             if self._active:
                 self._interrupt_decode()
             self._condition.notify()
@@ -80,6 +92,7 @@ class ExactPausedFrameDecoder:
             self._cancel_serial += 1
             self._interrupt_decode()
             self._pending = None
+            self._prefetch = None
             self._condition.notify_all()
         self._thread.join(timeout=1.0)
 
@@ -149,7 +162,7 @@ class ExactPausedFrameDecoder:
     def _run(self) -> None:
         while True:
             with self._condition:
-                while self._pending is None and not self._closed and not self._reset_requested:
+                while self._pending is None and self._prefetch is None and not self._closed and not self._reset_requested:
                     self._condition.wait()
                 if self._closed:
                     self._release_capture()
@@ -159,11 +172,15 @@ class ExactPausedFrameDecoder:
                     self._cache.clear()
                     self._cache_bytes = 0
                     self._release_capture()
-                if self._pending is None:
+                if self._pending is None and self._prefetch is None:
                     continue
-                generation, path, frame_id = self._pending
+                prefetch = self._pending is None
+                generation, path, frame_id = self._prefetch if prefetch else self._pending
                 serial = self._serial
-                self._pending = None
+                if prefetch:
+                    self._prefetch = None
+                else:
+                    self._pending = None
                 self._active = True
                 self._active_request = (path, frame_id)
                 cancel_serial = self._cancel_serial
@@ -185,5 +202,5 @@ class ExactPausedFrameDecoder:
             with self._condition:
                 self._active = False
                 self._active_request = None
-                if not self._closed and not self._reset_requested and serial == self._serial:
+                if not prefetch and not self._closed and not self._reset_requested and serial == self._serial:
                     self._result_callback(int(generation), int(frame_id), frame, error)

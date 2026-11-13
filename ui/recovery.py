@@ -243,7 +243,11 @@ class RecoveryMixin:
         if self.timer.isActive() or not self.idle_layer_cache_enabled():
             self.idle_layer_timer.stop()
             return
-        if self._idle_layer_future is not None:
+        if (
+            self._idle_layer_future is not None
+            or self.tracking_controller.running
+            or self.tracking_controller.rapid_manual
+        ):
             return
         if not self._idle_layer_queue:
             self.idle_layer_timer.stop()

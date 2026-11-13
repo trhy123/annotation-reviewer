@@ -491,6 +491,9 @@ class OperationsBindingMixin:
         for column, default in defaults.items():
             if column not in df.columns:
                 df[column] = default
+            elif not isinstance(default, str) and isinstance(df[column].dtype, pd.StringDtype):
+                # Legacy blanks can be inferred as a string column in the save snapshot.
+                df[column] = df[column].astype(object)
 
         internal_names = df["_bind_manual_track"].fillna("").astype(str)
         has_internal_name = derived & internal_names.str.strip().ne("")

@@ -982,6 +982,10 @@ class Playback_SeekMixin:
             origin = getattr(self, '_nearby_picture_origin', frame_id)
             self.statusBar().showMessage(tr('Could not decode frame {v0}; showing verified nearby frame {v1}. Annotations were not moved.', v0=(origin), v1=(frame_id)), 10000)
             self._nearby_picture_failed = set()
+        if (return_state == PlaybackState.PLAYING and self.mpv_gl_playback_enabled()
+                and self.playback_preserves_every_frame() and not self.reverse_playback_active()
+                and int(frame_id) < self.session.max_frame):
+            self.exact_paused_decoder.prefetch(self.session.video_path, int(frame_id) + 1)
         started_at = time.perf_counter()
         frame_array = np.ascontiguousarray(frame)
         self.frame_cache[int(frame_id)] = frame_array

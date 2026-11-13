@@ -4,10 +4,12 @@ from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from media.video_frame_reader import OrdinalVideoCapture
 import cv2
+import bisect
 import math
 import numpy as np
 import queue
 import threading
+import time
 from media.decoding import auto_ffmpeg_codec, auto_ffmpeg_hwaccel, ffmpeg_hwaccel_args, ffmpeg_rawvideo_format_args, open_video_capture, resolve_ffmpeg_executable, resolve_ffprobe_executable
 
 
@@ -108,7 +110,9 @@ class Playback_DecodeMixin:
         ffprobe_text = self.decoder_ffprobe_edit.text().strip() if hasattr(self, "decoder_ffprobe_edit") else str(self.settings.value("decoder/ffprobe_path", "ffprobe"))
         codec, source_codec = auto_ffmpeg_codec(video_path, requested_codec, hwaccel, ffmpeg, ffprobe_text)
         effective_hwaccel = auto_ffmpeg_hwaccel(hwaccel, source_codec)
-        input_args = ffmpeg_hwaccel_args(effective_hwaccel)
+        device_combo = getattr(self, 'decoder_device_combo', None)
+        device = self.decoder_device_value() if device_combo is not None else 'auto'
+        input_args = ffmpeg_hwaccel_args(effective_hwaccel, device)
         if codec:
             input_args += ['-c:v', codec]
         if threads > 0:
@@ -164,11 +168,10 @@ class Playback_DecodeMixin:
             cap.release()
 
     def stream_decoded_frames(self, capture, start_frame, max_frame, stop, output, direction=1):
-        """Publish complete reverse blocks so the next block can decode immediately."""
+        """Decode bounded reverse image blocks and coalesce Correct speed targets."""
         end = min(int(max_frame), max(1, int(start_frame)))
+        initial = True
         while not stop.is_set():
-            begin = max(1, end-int(self.decode_reverse_chunk_frames)+1) if direction < 0 else end
-            limit = end if direction < 0 else int(max_frame)
             slots = getattr(output, 'reverse_slots', None) if direction < 0 else None
             reserved = False
             if slots is not None:
@@ -179,11 +182,38 @@ class Playback_DecodeMixin:
                 if not reserved:
                     return
             try:
+                if getattr(output, 'realtime', False):
+                    requested = max(1, min(max_frame, int(getattr(output, 'latest_target', end))))
+                    if (requested-end)*direction > 0:
+                        end = requested
+                count = min(8, self.decode_reverse_chunk_frames) if initial else self.decode_reverse_chunk_frames
+                if getattr(output, 'realtime', False):
+                    count = min(count, 12)
+                begin = max(1, end-int(count)+1) if direction < 0 else end
+                if direction < 0:
+                    index = getattr(capture, 'index', None)
+                    timeline = getattr(capture, 'timeline', None)
+                    if index is None and timeline is not None and timeline.active:
+                        index = timeline.future.result()
+                    keys = index.keyframes if index is not None else ()
+                    key = bisect.bisect_left(keys, begin)
+                    if key < len(keys) and keys[key] <= end:
+                        begin = keys[key]
+                limit = end if direction < 0 else int(max_frame)
+                decoding_started = time.perf_counter()
                 capture.set(cv2.CAP_PROP_POS_FRAMES, begin-1)
                 block = []
-                for frame_id in range(begin, limit+1):
+                frame_id = begin
+                while frame_id <= limit:
                     if stop.is_set():
                         return
+                    if direction > 0 and getattr(output, 'realtime', False):
+                        requested = min(limit, int(getattr(output, 'latest_target', frame_id)))
+                        if requested-frame_id > int(getattr(self, 'decode_catchup_frames', 24)):
+                            if isinstance(capture, OrdinalVideoCapture):
+                                capture._stop_pipe()
+                            frame_id = requested
+                            capture.set(cv2.CAP_PROP_POS_FRAMES, frame_id-1)
                     ok, frame = capture.read()
                     if not ok or stop.is_set():
                         return
@@ -191,14 +221,18 @@ class Playback_DecodeMixin:
                         self.decoder_runtime_info = (capture.runtime_request, dict(capture.decoder_info))
                     if direction < 0:
                         block.append((frame_id, frame))
-                    else:
-                        self.put_decoded_frame(output, stop, frame_id, frame)
+                    elif not self.put_decoded_frame(output, stop, frame_id, frame):
+                        return
+                    frame_id += 1
                 if direction > 0:
                     return
+                interval = (time.perf_counter()-decoding_started)/max(1,len(block))
+                previous = getattr(output, 'reverse_decode_interval', 0.)
+                output.reverse_decode_interval = .5*(previous+interval) if previous else interval
                 block.reverse()
                 if not self.put_decoded_block(output, stop, block):
                     return
-                reserved = False  # The GUI releases the slot after consuming the block.
+                reserved = False
                 del block, frame
             finally:
                 if reserved:
@@ -206,11 +240,13 @@ class Playback_DecodeMixin:
             if begin == 1:
                 return
             end = begin-1
+            initial = False
 
     def put_decoded_block(self, output, stop, block):
         while not stop.is_set():
             try:
                 output.put(block, timeout=.02)
+                output.produced = True
                 if output is self.decode_queue:
                     self.decode_last_frame = block[-1][0]
                 return True
@@ -222,13 +258,15 @@ class Playback_DecodeMixin:
         while not stop.is_set():
             try:
                 output.put((frame_id, frame), timeout=.02)
-                # An old, cancelled worker must never replace the new
-                # worker's cursor after a navigation restart.
+                output.produced = True
                 if output is self.decode_queue:
                     self.decode_last_frame = frame_id
-                return
+                return True
             except queue.Full:
-                continue
+                if (getattr(output, 'realtime', False) and getattr(output, 'produced', False)
+                        and getattr(output, 'latest_target', frame_id)-frame_id > 24):
+                    return True
+        return False
 
     def start_decode_worker(self, start_frame: int, *, direction=1) -> None:
         self.stop_decode_worker()
@@ -236,13 +274,21 @@ class Playback_DecodeMixin:
             return
         self.decode_stop = threading.Event()
         frame_bytes = max(1, int(self.session.width or 1)*int(self.session.height or 1)*3)
-        # Forward queues stay below 256 MiB. Reverse uses three blocks of at
-        # most 192 MiB each, including whichever block is being decoded.
+        # The reverse budget includes the displayed, ready and decoding blocks.
         requested_queue = int(getattr(self, 'decode_queue_limit', self.decode_queue.maxsize))
         frames = max(2, min(requested_queue+int(self.decode_buffer_limit), 256*1024*1024//frame_bytes))
         queue_frames = max(1, min(requested_queue, frames//2))
         self.decode_active_buffer_limit = max(1, min(int(self.decode_buffer_limit), frames-queue_frames))
-        self.decode_reverse_chunk_frames = max(1, min(128, 192*1024*1024//frame_bytes))
+        configured = (self.decoder_reverse_cache_spin.value() if hasattr(self, 'decoder_reverse_cache_spin')
+                      else safe_int(self.settings.value('decoder/reverse_cache_mib', 0), 0) if hasattr(self, 'settings') else 0)
+        from media.resources import reverse_budget
+        budget = reverse_budget(configured)
+        self.decode_reverse_configured_mib = int(configured)
+        self.decode_budget_sample_at = 0.
+        self.decode_reverse_memory_budget = max(3*frame_bytes, budget)
+        self.decode_reverse_chunk_frames = max(1, min(64, self.decode_reverse_memory_budget//(3*frame_bytes)))
+        fps = safe_float(getattr(self.session, 'fps', 25.), 25.)
+        self.decode_catchup_frames = max(8, min(32, int(fps*.5))) if math.isfinite(fps) and fps > 0 else 24
         self.decode_direction = -1 if direction < 0 else 1
         self.decode_queue = queue.Queue(maxsize=queue_frames)
         if direction < 0:
@@ -252,6 +298,10 @@ class Playback_DecodeMixin:
             self.decode_queue.reverse_slots = threading.BoundedSemaphore(3)
             self.decode_queue.reverse_block_active = False
             self.decode_active_buffer_limit = self.decode_reverse_chunk_frames
+        self.decode_queue.produced = False
+        self.decode_queue.realtime = not getattr(self, 'playback_preserves_every_frame', lambda: True)()
+        self.decode_queue.latest_target = int(start_frame)
+        self.decode_started_at = time.perf_counter()
         self.decode_start_frame = max(1, int(start_frame))
         self.decode_last_frame = self.decode_start_frame - 1
         self.decode_error_message = ""
@@ -265,6 +315,17 @@ class Playback_DecodeMixin:
         self.decode_thread.start()
 
     def drain_decode_queue(self) -> None:
+        now = time.monotonic()
+        if now - getattr(self, 'decode_budget_sample_at', 0.) >= 1.:
+            self.decode_budget_sample_at = now
+            from media.resources import reverse_budget, memory_status, memory_reserve
+            frame_bytes = max(1, int(self.session.width or 1)*int(self.session.height or 1)*3)
+            budget = reverse_budget(getattr(self, 'decode_reverse_configured_mib', 0))
+            self.decode_reverse_memory_budget = max(3*frame_bytes, budget)
+            self.decode_reverse_chunk_frames = max(1, min(64, self.decode_reverse_memory_budget//(3*frame_bytes)))
+            total, available = memory_status()
+            if available < memory_reserve(total):
+                self.frame_cache.clear()
         slots = getattr(self.decode_queue, 'reverse_slots', None)
         if slots is not None:
             if self.decoded_frame_buffer:

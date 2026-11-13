@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QMessageBox
 from pathlib import Path
+from concurrent.futures import Future
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 from media.video_pts_index import VideoPtsIndex
@@ -16,13 +17,45 @@ import cv2
 import math
 import time
 from app.config import expand_portable_path
-from media.decoding import hidden_subprocess_kwargs, resolve_ffprobe_executable
+from media.decoding import hidden_subprocess_kwargs, resolve_ffprobe_executable, resolve_ffmpeg_executable
 from media.mpv import LibMpvOpenGLRenderer, PlaybackState, resolve_libmpv_library
 from ui.browse_history import browse_navigation
 from ui.help_text import help_message
 
 
 class PlaybackMixin:
+    def reload_preview_decoders(self):
+        """Discard images from the previous color/device policy, preserving position."""
+        from media.decoding import configure_preview_decoder, apply_preview_decoder
+        options = self.preview_decoder_options()
+        configure_preview_decoder(options)
+        was_playing = self.playback_is_running()
+        if was_playing:
+            self.toggle_play()
+        self.stop_decode_worker()
+        self.cancel_exact_paused_request(clear_visible=False)
+        self.exact_paused_decoder.reset()
+        self.frame_cache.clear()
+        self.last_cap_frame = -1
+        if isinstance(self.cap, OrdinalVideoCapture):
+            from media.color import color_settings
+            self.cap._stop_pipe()
+            self.cap.color_settings = color_settings()
+            self.cap.prepare_color()
+            apply_preview_decoder(self.cap, options)
+            self.cap.color_scale_options = None
+            self.cap.cache.clear()
+            self.cap.cache_bytes = 0
+            self.cap.cv_position = -1
+        if hasattr(self, "seek_thumbnail"):
+            self.seek_thumbnail.reset()
+        if self.mpv_gl_renderer is not None:
+            self.stop_mpv_gl_player()
+        if self.session.video_path is not None:
+            self.apply_render_mode(restart=True)
+            if was_playing:
+                self.toggle_play()
+
     def set_playback_state(self, state: PlaybackState) -> None:
         previous = getattr(self, "playback_state", None)
         self.playback_state = state
@@ -71,9 +104,10 @@ class PlaybackMixin:
                     and self.playback_is_running())
 
     def note_video_presented(self) -> None:
+        frame = self.canvas.last_painted_frame
+        self._last_presented_video_frame = frame
         if not self.playback_metrics_visible():
             return
-        frame = self.canvas.overlay_frame_id
         if frame is None:
             return
         if not getattr(self, '_playback_rate_started', 0.):
@@ -103,11 +137,14 @@ class PlaybackMixin:
         path = self.session.video_path
         if path is None:
             return None
-        return VideoPtsIndex.fallback(
-            Path(path),
-            nominal_fps=safe_float(self.session.fps, 25.0),
-            frame_count=int(self.session.max_frame),
-        )
+        fps = safe_float(self.session.fps, 25.0)
+        fps = fps if math.isfinite(fps) and fps > 0 else 25.0
+        key = (str(path), fps, int(self.session.max_frame))
+        cached = getattr(self, '_fallback_video_pts_cache', None)
+        if cached is None or cached[0] != key:
+            index = VideoPtsIndex.fallback(Path(path), nominal_fps=key[1], frame_count=key[2])
+            self._fallback_video_pts_cache = (key, index)
+        return self._fallback_video_pts_cache[1]
 
     def active_video_pts_index(self) -> VideoPtsIndex | None:
         path = self.session.video_path
@@ -121,6 +158,9 @@ class PlaybackMixin:
         return self.fallback_video_pts_index()
 
     def frame_to_video_pts(self, frame: int) -> float:
+        book = get_video_timeline(self.session.video_path)
+        if book is not None and not book.active and (seconds := book.indexed_seconds(frame)) is not None:
+            return seconds
         index = self.active_video_pts_index()
         if index is not None:
             return index.frame_to_pts(frame)
@@ -130,6 +170,9 @@ class PlaybackMixin:
         return max(0.0, (max(1, int(frame)) - 1) / fps)
 
     def frame_to_video_seek_pts(self, frame: int) -> float:
+        book = get_video_timeline(self.session.video_path)
+        if book is not None and not book.active and (seconds := book.indexed_seconds(frame)) is not None:
+            return seconds + min(.001, .02/max(1., self.session.fps))
         index = self.active_video_pts_index()
         if index is not None:
             return index.frame_to_seek_pts(frame)
@@ -140,6 +183,9 @@ class PlaybackMixin:
         return base + min(0.001, 0.02 / fps)
 
     def video_pts_to_frame(self, seconds: float, *, nearest: bool = False) -> int:
+        book = get_video_timeline(self.session.video_path)
+        if book is not None and not book.active and (frame := book.indexed_frame_at(seconds, nearest=nearest)) is not None:
+            return frame
         index = self.active_video_pts_index()
         if index is not None:
             return max(
@@ -154,6 +200,7 @@ class PlaybackMixin:
         return max(1, min(offset + 1, self.session.max_frame))
 
     def start_video_pts_index_build(self, path: Path, *, retry: bool = False) -> None:
+        self.stop_video_index()
         self.video_pts_generation += 1
         generation = int(self.video_pts_generation)
         self.video_pts_index = None
@@ -181,8 +228,11 @@ class PlaybackMixin:
         )
         ffprobe = resolve_ffprobe_executable(ffprobe_text, ffmpeg_text)
         if not ffprobe:
-            self.video_pts_index = self.fallback_video_pts_index()
             self._timeline_index_error = help_message('timeline.ffprobe_missing')
+            self.video_pts_future = Future()
+            self.video_pts_future.set_exception(RuntimeError(self._timeline_index_error))
+            begin_video_timeline(path, self.session.fps, self.video_pts_future)
+            self.update_index_interface()
             return
         self.video_pts_future_generation = generation
         self.video_pts_future = request_video_pts_index(
@@ -190,6 +240,10 @@ class PlaybackMixin:
             ffprobe_path=str(ffprobe),
             nominal_fps=safe_float(self.session.fps, 25.0),
             expected_frames=int(self.session.max_frame),
+            ffmpeg_path=resolve_ffmpeg_executable(ffmpeg_text),
+            hwaccel=self.decoder_hwaccel_combo.currentText(),
+            threads=min(4, self.decoder_threads_spin.value() or 4),
+            workers=self.decoder_index_workers_spin.value(),
         )
         book = get_video_timeline(path) if retry else None
         if book is not None:
@@ -200,6 +254,7 @@ class PlaybackMixin:
         self.video_pts_poll_timer.setInterval(80)
         if not self.video_pts_poll_timer.isActive():
             self.video_pts_poll_timer.start()
+        self.update_index_interface()
 
     def defer_until_picture_index(self, action: str) -> bool:
         book = get_video_timeline(self.session.video_path)
@@ -245,10 +300,6 @@ class PlaybackMixin:
         return "complete" if value in {"complete", "no_drop", "no-frame-drop"} else "speed"
 
     def playback_preserves_every_frame(self) -> bool:
-        book = get_video_timeline(self.session.video_path)
-        # Pending edits must refer to the decoded picture, including during playback.
-        if book is not None and not book.active:
-            return True
         return self.playback_frame_policy() == "complete"
 
     def apply_native_playback_policy(self) -> None:
@@ -430,10 +481,24 @@ class PlaybackMixin:
         if self.playback_state != PlaybackState.LOADING:
             self.set_playback_state(PlaybackState.PAUSED)
 
+    def native_preview_options(self, path):
+        from media.color import mpv_color_options
+        from media.decoding import video_color_metadata
+        from media.gpu import mpv_device_options
+        info = video_color_metadata(path, resolve_ffprobe_executable(self.decoder_ffprobe_edit.text(), self.decoder_ffmpeg_edit.text()))
+        options = {**mpv_color_options(stream=info),
+                   **mpv_device_options(self.native_hwaccel_combo.currentText(), self.decoder_device_value(native=True))}
+        if options.get("vf", "").startswith("lavfi="):
+            options["hwdec"] = {"auto-safe":"auto-copy-safe", "videotoolbox":"videotoolbox-copy"}.get(options["hwdec"], options["hwdec"])
+        return options
+
     def start_mpv_gl_player(self, path: Path) -> bool:
         self.set_playback_state(PlaybackState.LOADING)
+        options = self.native_preview_options(path)
         if self.mpv_gl_renderer is not None:
             try:
+                for key, value in options.items():
+                    self.mpv_gl_renderer.set_option_string(key, value)
                 self.mpv_gl_renderer.loadfile(path)
                 self.mpv_available = True
                 self.canvas.set_mpv_gl_renderer(self.mpv_gl_renderer)
@@ -457,7 +522,7 @@ class PlaybackMixin:
             return False
         try:
             self.stop_decode_worker()
-            renderer = LibMpvOpenGLRenderer(dll_path)
+            renderer = LibMpvOpenGLRenderer(dll_path, options=options)
             self.mpv_gl_renderer = renderer
             self.mpv_available = True
             self.canvas.set_video_dimensions(int(self.session.width or 1), int(self.session.height or 1))
@@ -536,14 +601,26 @@ class PlaybackMixin:
         mpv_time = self.mpv_gl_renderer.get_double_property("time-pos")
         if not math.isfinite(mpv_time):
             return None
-        return self.mpv_gl_time_to_frame(mpv_time, nearest=nearest)
+        frame = self.mpv_gl_time_to_frame(mpv_time, nearest=nearest)
+        book = get_video_timeline(getattr(self.session, "video_path", None))
+        if book is not None and not book.active:
+            seconds = mpv_time - self.mpv_gl_video_time_offset()
+            if book.indexed_frame_at(seconds) == frame:
+                book.remember(frame, seconds=seconds, ordinal=frame)
+            elif self.playback_state == PlaybackState.PLAYING and not self.playback_preserves_every_frame():
+                book.remember(frame, seconds=seconds)
+        return frame
 
     def mpv_gl_video_time_offset(self) -> float:
         """mpv rebases to the container start, our index to the first picture."""
         index = self.active_video_pts_index()
-        if self.mpv_gl_renderer is None or index is None or not index.raw_pts:
+        if self.mpv_gl_renderer is None or index is None:
             return 0.0
-        first = index.raw_pts[0]
+        if index.raw_pts:
+            first = index.raw_pts[0]
+        else:
+            book = get_video_timeline(self.session.video_path)
+            first = getattr(book.future, 'first_pts', None) if book is not None else None
         start = self.mpv_gl_renderer.get_double_property('demuxer-start-time')
         if first is None or not math.isfinite(first) or not math.isfinite(start):
             return 0.0
@@ -1109,7 +1186,10 @@ class PlaybackMixin:
             measured = abs(index.frame_to_pts(adjacent) - index.frame_to_pts(frame_i))
             if math.isfinite(measured) and measured > 0:
                 duration = measured
-        return max(0.001, duration / self.playback_speed())
+        interval = max(0.001, duration / self.playback_speed())
+        if self.reverse_playback_active() and self.playback_preserves_every_frame() and self.decode_queue.empty():
+            interval = max(interval, float(getattr(self.decode_queue, 'reverse_decode_interval', 0.)))
+        return interval
 
     def playback_interval_ms(self) -> int:
         return max(1, int(round(self.playback_interval_sec() * 1000.0)))
@@ -1159,6 +1239,10 @@ class PlaybackMixin:
             hasattr(self, "mpv_gl_correct_speed_warmup_timer")
             and self.mpv_gl_correct_speed_warmup_timer.isActive()
         ):
+            return
+        if (self.playback_preserves_every_frame() and self.canvas.isVisible()
+                and self.canvas.isValid() and self.windowHandle().isExposed()
+                and getattr(self, '_last_presented_video_frame', None) != int(self.current_frame)):
             return
         self.update_play_timer_interval()
         self.ensure_mpv_gl_correct_speed_video_surface()
@@ -1323,13 +1407,7 @@ class PlaybackMixin:
             self.schedule_next_playback_tick()
             return
         allow_frame_skip = bool(realtime)
-        if (reverse and realtime and getattr(self, 'reverse_playback_warmup', False)
-                and hasattr(self.decode_queue, 'reverse_slots') and self.decode_queue.qsize() < 2
-                and self.decode_thread is not None and self.decode_thread.is_alive()
-                and not self.decode_error_message):
-            # Keep one complete block ahead before starting the wall clock.
-            # Short clips may finish decoding with just one block available.
-            return
+        self.decode_queue.latest_target = int(target)
         if reverse:
             decoded = (self.take_decoded_frame_at_or_before(target, direction=-1) if allow_frame_skip
                        else self.take_decoded_frame(target, direction=-1))
@@ -1368,9 +1446,12 @@ class PlaybackMixin:
                 restart_needed = True
             elif (int(target)-int(self.decode_start_frame))*direction < 0:
                 restart_needed = True
-            elif (int(self.decode_last_frame)-int(target))*direction > int(self.decode_buffer_limit):
+            elif (not getattr(self.decode_queue, 'realtime', False)
+                    and (int(self.decode_last_frame)-int(target))*direction > int(self.decode_buffer_limit)):
                 restart_needed = True
-            elif (int(target)-int(self.decode_last_frame))*direction > max(24, int(self.decode_buffer_limit) // 2):
+            elif (not getattr(self.decode_queue, 'realtime', False) and getattr(self.decode_queue, 'produced', False)
+                    and now-getattr(self, 'decode_started_at', 0.) >= .25
+                    and (int(target)-int(self.decode_last_frame))*direction > max(24, int(self.decode_buffer_limit) // 2)):
                 # If playback has jumped far ahead, restart near the requested point.
                 # Do not restart just because the worker is a few frames behind.
                 restart_needed = True

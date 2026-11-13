@@ -182,6 +182,26 @@ class AnnotationDeltaStoreTests(unittest.TestCase):
                 self.assertEqual(old.execute("SELECT x FROM reviewed_detections WHERE _review_uid='row:1'").fetchone()[0], 12.)
         self.assertEqual(metadata(self.path)['state'], 'after')
 
+    def test_shared_provenance_and_sparse_audit_keep_logical_rows(self):
+        original = rows(4)
+        original['source_annotation_path'] = ['source-a.csv', 'source-a.csv', 'source-b.sqlite', '']
+        with ResultStore(self.path) as store:
+            store.save(original)
+            self.assertEqual(store.db.execute(
+                'SELECT source_annotation_path FROM reviewed_detections ORDER BY _row_order'
+            ).fetchall(), [(None,), (None,), ('source-b.sqlite',), ('',)])
+            store.save_delta(pd.DataFrame([{'_review_uid': 'row:0', 'x': 77.}]))
+            before, after = store.db.execute(
+                "SELECT before_json,after_json FROM manual_edits WHERE operation='update'"
+            ).fetchone()
+            self.assertEqual(json.loads(before), {'frame': 1, 'track_id': 1, 'x': 11})
+            self.assertEqual(json.loads(after), {'frame': 1, 'track_id': 1, 'x': 77})
+        loaded, meta = load_annotations(self.path)
+        self.assertEqual(loaded['source_annotation_path'].tolist(), original['source_annotation_path'].tolist())
+        self.assertEqual(meta['import_sources'], {'source-a.csv': 2, 'source-b.sqlite': 1})
+        with ResultStore(self.path) as store:
+            self.assertEqual(store.save(loaded), dict(added=0, modified=0, deleted=0))
+
     def test_source_counts_follow_sparse_insert_update_delete_without_rescanning(self):
         original = rows()
         original['source_annotation_path'] = ['source-a.csv', 'source-a.csv', 'source-b.sqlite']

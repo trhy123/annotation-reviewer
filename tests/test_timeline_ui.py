@@ -16,12 +16,103 @@ from PySide6.QtGui import QImage
 from ui.window import MainWindow
 from media.mpv import PlaybackState
 from media.video_pts_index import VideoPtsIndex
-from media.video_timeline import begin_video_timeline
+from media.video_timeline import begin_video_timeline, reconcile_session
 from tracking.tracking_models import TrackingBuffer
 from workers.seek_thumbnail import SeekThumbnailWorker
 
 
 class TimelineGuiTests(unittest.TestCase):
+    def test_hover_prefers_nearest_baseline_over_old_fine_images(self):
+        c=self.window.seek_thumbnail
+        sample=c.make_request(20);worker=c.worker;worker.document=c.document
+        for frame,color in ((1,40),(50,180)):
+            image=QImage(16,8,QImage.Format_RGB888);image.fill(color)
+            worker.base_cache[(sample['epoch'],frame,sample['width'])]=image
+        old=QImage(16,8,QImage.Format_RGB888);old.fill(100)
+        worker.cache[(sample['epoch'],19,sample['width'])]=old
+        with patch.object(worker,'submit'):
+            c.hover(20);c.fine_timer.stop()
+            self.assertEqual(c.caption.text(),'Near frame 1 (approximate)')
+            first_token=c.token
+            c.hover(48);c.fine_timer.stop()
+            self.assertEqual(c.caption.text(),'Near frame 50 (approximate)')
+            c.accept(dict(sample,token=first_token,frame=20,image=old,exact=True))
+            self.assertEqual(c.caption.text(),'Near frame 50 (approximate)')
+
+    def test_pointer_below_timeline_center_hides_preview_and_rejects_late_results(self):
+        from PySide6.QtGui import QMouseEvent
+        from PySide6.QtCore import QEvent,QPoint
+        w=self.window;c=w.seek_thumbnail
+        with patch.object(c.worker,'submit'):
+            c.hover(20);c.fine_timer.stop()
+            request=c.current_request.copy()
+            position=w.slider.mapToGlobal(QPoint(10,w.slider.height()//2+1))
+            event=QMouseEvent(QEvent.Type.MouseMove,QPointF(0,0),QPointF(position),
+                Qt.MouseButton.NoButton,Qt.MouseButton.NoButton,Qt.KeyboardModifier.NoModifier)
+            QApplication.sendEvent(w,event)
+            self.assertIsNone(c.frame)
+            self.assertFalse(c.popup.isVisible())
+            with patch.object(c.popup,'show') as show:
+                c.accept(dict(request,image=QImage(16,8,QImage.Format_RGB888),exact=True))
+                c.refresh_cached_preview(c.document)
+                show.assert_not_called()
+
+    def test_resource_fields_treat_blank_as_auto_and_normalize_invalid_pastes(self):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtGui import QFocusEvent
+        for field,upper in ((self.window.decoder_index_workers_spin,8),(self.window.decoder_reverse_cache_spin,16384)):
+            field.setValue(4);field.clear()
+            self.assertEqual(field.value(),0)
+            field.focusOutEvent(QFocusEvent(QEvent.Type.FocusOut))
+            self.assertEqual(field.text(),'0')
+            field.setText(str(upper+999))
+            field.focusOutEvent(QFocusEvent(QEvent.Type.FocusOut))
+            self.assertEqual(field.value(),upper);self.assertEqual(field.text(),str(upper))
+        self.window.trajectory_panel.curve_start.clear()
+        self.assertEqual(self.window.trajectory_panel.curve_start.text(),'')
+
+    def test_unconfirmed_indicator_remains_visible_with_hud_disabled(self):
+        from PySide6.QtGui import QPainter
+        from app.i18n import install
+        canvas=self.window.canvas
+        canvas._image=QImage(100,100,QImage.Format_RGB888);canvas._image.fill(0)
+        canvas.overlay_display_enabled=False;canvas.native_video_mode=False;canvas.hud_enabled=False
+        output=QImage(600,300,QImage.Format_RGB888);output.fill(0)
+        previous=getattr(self.app,'_reviewer_language','en')
+        try:
+            for language,text in (('en','Unconfirmed'),('zh_CN','未确认')):
+                install(self.app,language)
+                painter=QPainter(output)
+                with patch('ui.video_canvas.QPainter',return_value=painter), \
+                     patch.object(canvas,'render_gl_video',return_value=False), \
+                     patch.object(canvas,'draw_outlined_text') as draw, \
+                     patch.object(canvas,'render_gl_overlay') as overlay:
+                    canvas.paintGL()
+                self.assertEqual(draw.call_args.args[2],text)
+                self.assertLess(draw.call_args.args[1].y(),50)
+                overlay.assert_not_called()
+        finally:install(self.app,previous)
+
+    def test_correct_speed_does_not_cancel_an_unfinished_realtime_worker(self):
+        from types import SimpleNamespace
+        w=self.window
+        w.playback_frame_policy_changed('speed',True);w.reverse_play_check.setChecked(False)
+        w.current_frame=1;w.play_start_frame=1
+        w.play_start_time=time.perf_counter()-.5;w.play_next_due_time=time.perf_counter()-.01
+        w.decode_start_frame=1;w.decode_last_frame=0;w.decode_direction=1
+        w.decode_queue.realtime=True;w.decode_queue.produced=False
+        w.decode_thread=SimpleNamespace(is_alive=lambda:True,join=lambda **kwargs:None)
+        w.playback_state=PlaybackState.PLAYING
+        try:
+            with patch.object(w,'playback_speed',return_value=4), \
+                 patch.object(w,'native_playback_enabled',return_value=False), \
+                 patch.object(w,'take_decoded_frame_at_or_before',return_value=None), \
+                 patch.object(w,'start_decode_worker') as start:
+                w.advance_playback()
+                start.assert_not_called()
+                self.assertGreater(w.decode_queue.latest_target,24)
+        finally:w.decode_thread=None;w.playback_state=PlaybackState.PAUSED
+
     def test_accurate_request_upgrades_previously_cached_approximate_image(self):
         worker=SeekThumbnailWorker();worker.document=('upgrade',1)
         request=dict(document=worker.document,epoch=0,frame=5,width=16,height=8,accurate=True,expected_pts=.16)
@@ -213,6 +304,7 @@ class TimelineGuiTests(unittest.TestCase):
         seek, ordinal = [call.args[0] for call in start.call_args_list]
         self.assertEqual(seek[seek.index('-ss') + 1], '1.450000000')
         self.assertIn('-seek_timestamp', seek)
+        self.assertIn('setpts=PTS+floor(', seek[seek.index('-vf')+1])
         self.assertNotIn('-ss', ordinal)
         self.assertIn('select=eq(n\\,26)', ordinal[ordinal.index('-vf') + 1])
         self.assertTrue(request['exact'])
@@ -475,11 +567,74 @@ class TimelineGuiTests(unittest.TestCase):
         w.restore_camera_state(mapped)
         self.assertEqual(w.session.track_frames(1), [41])
 
-    def test_pending_playback_uses_identifiable_decoded_pictures(self):
-        with patch.object(self.window, 'playback_frame_policy', return_value='realtime'):
-            self.assertTrue(self.window.playback_preserves_every_frame())
-            self.book.activate()
-            self.assertFalse(self.window.playback_preserves_every_frame())
+    def test_pending_index_keeps_the_requested_playback_policy(self):
+        w = self.window
+        for active in (False, True):
+            if active:
+                self.book.activate()
+            for policy, no_drop in (('speed', False), ('complete', True)):
+                with self.subTest(active=active, policy=policy), \
+                        patch.object(w, 'playback_frame_policy', return_value=policy):
+                    self.assertEqual(w.playback_preserves_every_frame(), no_drop)
+
+    def test_nominal_time_index_is_reused_and_refreshes_with_video_parameters(self):
+        w = self.window
+        w.video_pts_index = None
+        w.session.total_frames = 266424
+        with patch.object(VideoPtsIndex, 'fallback', wraps=VideoPtsIndex.fallback) as build:
+            first = w.active_video_pts_index()
+            for _ in range(20):
+                self.assertIs(w.active_video_pts_index(), first)
+                self.assertAlmostEqual(w.frame_to_video_pts(26), 1.)
+                self.assertEqual(w.video_pts_to_frame(1.), 26)
+            self.assertEqual(build.call_count, 1)
+            w.session.fps = 50
+            second = w.active_video_pts_index()
+            self.assertIsNot(second, first)
+            self.assertAlmostEqual(w.frame_to_video_pts(26), .5)
+            w.session.total_frames = 100
+            self.assertEqual(w.active_video_pts_index().frame_count, 100)
+            w.session.video_path = Path('another.mp4')
+            self.assertNotEqual(w.active_video_pts_index().video_path, second.video_path)
+            self.assertEqual(build.call_count, 4)
+
+    def test_pending_native_playback_records_the_picture_timestamp_for_edits(self):
+        from types import SimpleNamespace
+        w = self.window
+        w.mpv_gl_renderer = SimpleNamespace(get_double_property=lambda name: 2.36)
+        w.set_playback_state(PlaybackState.PLAYING)
+        with patch.object(w, 'playback_frame_policy', return_value='speed'):
+            frame = w.mpv_gl_frame_from_time()
+        self.assertEqual(frame, 60)
+        self.assertEqual(self.book.reference(frame), {'seconds': 2.36})
+        point = TrackingBuffer(w.session, 1, 'bee', 'Manual')
+        point.put(frame, dict(x=20, y=10, w=5, h=5), 'manual_point')
+        w.session.add_command(point.command())
+        reconcile_session(w.session, self.book, self.index)
+        self.assertEqual(w.session.track_frames(1), [41])
+
+    def test_pending_cpu_correct_speed_selects_by_wall_clock_and_can_drop_frames(self):
+        w = self.window
+        w.current_frame = 1
+        w.play_start_frame = 1
+        w.play_start_time = 100.
+        w.play_next_due_time = .001
+        w.set_playback_state(PlaybackState.PLAYING)
+        frame = np.zeros((8, 8, 3), np.uint8)
+        with (
+            patch.object(w, 'playback_frame_policy', return_value='speed'),
+            patch.object(w, 'native_playback_enabled', return_value=False),
+            patch.object(w, 'mpv_gl_playback_enabled', return_value=False),
+            patch.object(w, 'playback_speed', return_value=1.),
+            patch('ui.playback.time.perf_counter', return_value=101.),
+            patch.object(w, 'take_decoded_frame_at_or_before', return_value=(26, frame)) as dropped,
+            patch.object(w, 'take_decoded_frame') as no_drop,
+            patch.object(w, 'show_frame') as display,
+        ):
+            w.advance_playback()
+        dropped.assert_called_once_with(26)
+        no_drop.assert_not_called()
+        display.assert_called_once_with(26, update_panels=False)
 
     def test_play_while_seek_pending_preserves_requested_target(self):
         w = self.window
@@ -543,9 +698,9 @@ class TimelineGuiTests(unittest.TestCase):
     def test_actual_playback_rate_counts_new_presented_frames_and_stops_when_hidden(self):
         w=self.window
         with patch.object(w,'playback_metrics_visible',return_value=True), patch('ui.playback.time.perf_counter',return_value=10):
-            w.canvas.overlay_frame_id=1;w.note_video_presented();w.note_video_presented()
+            w.canvas.last_painted_frame=1;w.note_video_presented();w.note_video_presented()
             for frame in range(2,27):
-                w.canvas.overlay_frame_id=frame;w.note_video_presented()
+                w.canvas.last_painted_frame=frame;w.note_video_presented()
         with patch.object(w,'playback_metrics_visible',return_value=True), patch('ui.playback.time.perf_counter',return_value=11):
             w.refresh_playback_rate()
         self.assertEqual(w.playback_rate_label.text(),'25.00 fps / 1.00×')
@@ -561,6 +716,101 @@ class TimelineGuiTests(unittest.TestCase):
         self.assertEqual(self.window._pending_index_outputs, ['save_edited_csv', 'export_video'])
         self.book.activate()
         self.assertFalse(self.window.defer_until_picture_index('save_edited_csv'))
+
+
+    def test_index_progress_blocks_edits_then_restores_controls_and_overlays(self):
+        w = self.window
+        w.video_pts_future = self.future
+        w.video_pts_future_generation = w.video_pts_generation
+        self.future.progress = {"stage": "scanning", "frames": 40}
+        w.update_index_interface()
+        self.assertFalse(w.edit_tab_widget.isEnabled())
+        self.assertFalse(w.tracking_controller.panel.isEnabled())
+        self.assertTrue(w.ids_table_widget.isEnabled())
+        self.assertFalse(w.save_btn.isEnabled())
+        self.assertFalse(w.require_video_index())
+        self.assertIn("40", w.processing_label.text())
+        self.assertEqual(w.processing_bar.maximum(), 100)
+        self.assertEqual(w.processing_bar.value(), 50)
+        with patch.object(w.session, "frame_rows", side_effect=AssertionError("unverified annotations")):
+            w.show_frame(60, frame_override=np.zeros((100,100,3),np.uint8))
+        self.assertFalse(w.canvas.overlay_display_enabled)
+        self.future.set_result(self.index)
+        w.poll_video_pts_index()
+        self.assertTrue(self.book.active)
+        self.assertTrue(w.edit_tab_widget.isEnabled())
+        self.assertTrue(w.tracking_controller.panel.isEnabled())
+        self.assertTrue(w.save_btn.isEnabled())
+        self.assertNotIn("video-index", w._processing_jobs)
+        w.show_frame(41, frame_override=np.zeros((100,100,3),np.uint8))
+        self.assertTrue(w.canvas.overlay_display_enabled)
+
+    def test_index_failure_keeps_edits_blocked_and_exposes_retry(self):
+        w = self.window
+        w.video_pts_future = self.future
+        w.video_pts_future_generation = w.video_pts_generation
+        self.future.set_exception(RuntimeError("decoder unavailable"))
+        w.poll_video_pts_index()
+        self.assertFalse(w.edit_tab_widget.isEnabled())
+        self.assertFalse(w.index_retry_btn.isHidden())
+        self.assertIn("decoder unavailable", w.processing_label.toolTip())
+        self.assertFalse(w.require_video_index())
+
+    def test_missing_index_tool_reports_the_error_without_allowing_edits(self):
+        w = self.window
+        with patch("ui.playback.resolve_ffprobe_executable", return_value=None):
+            w.start_video_pts_index_build(self.path)
+        self.assertTrue(w.video_index_pending())
+        self.assertFalse(w.edit_tab_widget.isEnabled())
+        self.assertFalse(w.index_retry_btn.isHidden())
+        self.assertTrue(w.video_pts_future.done())
+
+
+    def test_verified_prefix_shows_annotations_and_hud_before_the_complete_index(self):
+        w = self.window
+        self.future.partial_raw_pts = list(self.index.raw_pts[:45])
+        self.future.partial_valid = True
+        self.book.remember(41, seconds=2.36)
+        w.update_index_interface()
+        self.assertFalse(w.edit_tab_widget.isEnabled())
+        self.assertEqual(w.video_pts_to_frame(2.36), 41)
+        self.assertAlmostEqual(w.frame_to_video_pts(41), 2.36)
+        w.frame_cache[41] = np.zeros((100,100,3),np.uint8)
+        w.current_frame = 41
+        w.canvas.overlay_display_enabled = False
+        w.video_pts_future = self.future
+        w.poll_video_pts_index()
+        self.assertTrue(w.canvas.overlay_display_enabled)
+        self.book.remember(78, seconds=10.)
+        w.show_frame(78, frame_override=np.zeros((100,100,3),np.uint8))
+        self.assertFalse(w.canvas.overlay_display_enabled)
+        self.assertFalse(w.require_video_index())
+
+    def test_monotone_timeline_mapping_reuses_timestamps_without_per_frame_objects(self):
+        mapper = self.book.mapper(self.index)
+        self.assertIs(mapper.times, self.index.raw_pts)
+        self.assertEqual(mapper({"seconds": 2.36}), 41)
+
+
+
+    def test_index_finishing_during_annotation_loading_restores_the_save_buttons(self):
+        from PySide6.QtCore import QTimer
+        from workers.document_load import DocumentLoadJob
+        w = self.window
+        w.video_pts_future = self.future
+        w.video_pts_future_generation = w.video_pts_generation
+        w.update_index_interface()
+        self.assertFalse(w.save_btn.isEnabled())
+        def complete():
+            self.future.set_result(self.index)
+            w.poll_video_pts_index()
+        QTimer.singleShot(0, complete)
+        w.wait_document_load(DocumentLoadJob(lambda cancelled:time.sleep(.05)),
+            getattr(w,"_document_load_generation",0))
+        self.assertTrue(self.book.active)
+        self.assertTrue(w.save_btn.isEnabled())
+        self.assertTrue(w.edit_tab_widget.isEnabled())
+
 
 
 if __name__ == '__main__':

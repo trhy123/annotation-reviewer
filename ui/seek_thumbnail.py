@@ -40,8 +40,8 @@ class SeekThumbnailController(QObject):
         self.background_timer.setInterval(300)
         self.background_timer.timeout.connect(self.preload_when_idle)
         self.background_timer.start()
-        window.installEventFilter(self)
-        self.popup=QFrame(window,Qt.WindowType.ToolTip | Qt.WindowType.WindowDoesNotAcceptFocus)
+        QApplication.instance().installEventFilter(self)
+        self.popup=QFrame(window,Qt.WindowType.ToolTip | Qt.WindowType.WindowDoesNotAcceptFocus | Qt.WindowType.WindowTransparentForInput)
         self.popup.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.popup.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.popup.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -153,8 +153,16 @@ class SeekThumbnailController(QObject):
         self.fine_timer.start(0 if slow and now-self.last_fine_at>=.25 else 90)
 
     def eventFilter(self,watched,event):
-        if event.type() in (QEvent.Type.Hide,QEvent.Type.WindowDeactivate):
+        kind=event.type()
+        if watched is self.window and kind in (QEvent.Type.Hide,QEvent.Type.WindowDeactivate):
             self.hide()
+        elif watched is self.window.slider and kind==QEvent.Type.Leave:
+            self.hide()
+        elif self.frame is not None and kind==QEvent.Type.MouseMove:
+            slider=self.window.slider
+            point=slider.mapFromGlobal(event.globalPosition().toPoint())
+            if not slider.rect().contains(point) or point.y()>slider.height()//2:
+                self.hide()
         return False
 
     def configure(self):
@@ -210,7 +218,13 @@ class SeekThumbnailController(QObject):
             return False
         if self.document_key!=(str(self.window.session.video_path),self.window.video_pts_generation):
             return False
-        nearby=self.worker.nearest_cached(request)
+        cached=self.worker.cached(request,include_base=False)
+        if cached is not None:
+            self.show_image(self.frame,cached,exact=self.worker.is_exact(request))
+            return True
+        nearby=self.worker.nearest_cached(request,baseline_only=not request.get('local',False))
+        if nearby is None:
+            nearby=self.worker.nearest_cached(request)
         if nearby is None:
             return False
         frame,image=nearby
@@ -286,5 +300,5 @@ class SeekThumbnailController(QObject):
     def close(self):
         self.closed=True
         self.background_timer.stop()
-        self.window.removeEventFilter(self)
+        QApplication.instance().removeEventFilter(self)
         self.hide();self.worker.close()

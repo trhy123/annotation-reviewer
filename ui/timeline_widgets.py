@@ -25,6 +25,7 @@ class _Band:
     width: int
     label: str
     label_color: QColor | None = None
+    highlighted: bool = False
 
 
 @dataclass
@@ -61,6 +62,7 @@ class SeekSlider(QSlider):
         self.event_ranges: list[tuple[int, int, str]] = []
         self.extra_bands = []
         self.event_styles = {}
+        self.selected_event_ranges = set()
         self.analysis_start: int | None = None
         self.analysis_end: int | None = None
         self.capture_frame: int | None = None
@@ -221,7 +223,7 @@ class SeekSlider(QSlider):
                    self.match_manual_ranges, self.match_overlap_ranges, self.event_ranges)),
                tuple(self.merge_candidates),
                tuple((tuple(ranges), rgb, offset) for ranges, rgb, offset in self.extra_bands),
-               tuple(self.event_styles.items()))
+               tuple(self.event_styles.items()), tuple(sorted(self.selected_event_ranges)))
         if key == self._band_key:
             return self._bands
         bands = []
@@ -230,7 +232,7 @@ class SeekSlider(QSlider):
         left, right = self.axis_bounds()
         scale = (right-left)/max(1, maximum_frame-minimum_frame)
 
-        def add(ranges, rgb, offset, width=5, minimum=0, label_rgb=None, alpha=255):
+        def add(ranges, rgb, offset, width=5, minimum=0, label_rgb=None, alpha=255, highlighted=False):
             color = QColor(*rgb)
             color.setAlpha(min(color.alpha(),alpha))
             for values in ranges:
@@ -244,7 +246,7 @@ class SeekSlider(QSlider):
                     x1, x2 = mid-minimum, mid+minimum
                 label = str(values[3]) if len(values) > 3 else ''
                 bands.append(_Band(first, last, x1, x2, center+offset, color, width, label,
-                                   QColor(*label_rgb) if label_rgb is not None else None))
+                                   QColor(*label_rgb) if label_rgb is not None else None, highlighted))
 
         lane_ends = [float('-inf')]*3
         for candidate in self.merge_candidates:
@@ -267,7 +269,9 @@ class SeekSlider(QSlider):
         add(self.match_manual_ranges, (150, 220, 150), 15)
         add(self.match_overlap_ranges, (220, 180, 180), 20, minimum=5)
         for event_type, (rgb, offset) in self.event_styles.items():
-            add([event for event in self.event_ranges if event[2] == event_type], rgb, offset)
+            for event in self.event_ranges:
+                if event[2] == event_type:
+                    add([event],rgb,offset,alpha=179,highlighted=event in self.selected_event_ranges)
         for ranges, rgb, offset in self.extra_bands:
             add(ranges, rgb, offset, minimum=1)
         if self.merge_candidates:
@@ -386,6 +390,7 @@ class SeekSlider(QSlider):
         return candidates
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
+        self.hoverLeft.emit()
         if event.button() != Qt.MouseButton.LeftButton:
             event.accept()
             return
@@ -401,6 +406,7 @@ class SeekSlider(QSlider):
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if event.buttons() & Qt.MouseButton.LeftButton:
+            self.hoverLeft.emit()
             if self._dragging:
                 frame = self.frame_for_x(event.position().x())
                 self.setValue(frame)
@@ -408,7 +414,13 @@ class SeekSlider(QSlider):
             event.accept()
             return
         if event.buttons() != Qt.MouseButton.NoButton:
+            self.hoverLeft.emit()
             event.accept()
+            return
+        if event.position().y() > self.height() // 2:
+            self._hover_snap_frame = None
+            self.hoverLeft.emit()
+            super().mouseMoveEvent(event)
             return
         snapped = self.mark_frame_at(event.position()) if not self.track_rect().contains(event.position().toPoint()) else None
         if snapped != self._hover_snap_frame:
@@ -452,6 +464,7 @@ class SeekSlider(QSlider):
         preview=bool(self.property('labPreview'))
         dpr = self.devicePixelRatioF()
         key = (id(bands), id(symbols), self.size(), self.font().toString(), dpr,
+               self.palette().color(QPalette.ColorRole.Window).rgba(),
                self.minimum(), self.maximum(),lab,preview,self._time_axis,self._time_hours,
                self._time_for_frame(self.maximum()) if self._time_axis else None)
         if key != self._marks_key:
@@ -477,6 +490,13 @@ class SeekSlider(QSlider):
         for band in bands:
             painter.setPen(QPen(band.color, band.width))
             painter.drawLine(QPointF(band.x1, band.y), QPointF(band.x2, band.y))
+        outline=QColor("black" if self.palette().color(QPalette.ColorRole.Window).lightness()>128 else "white")
+        painter.setPen(QPen(outline,1))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for band in bands:
+            if band.highlighted:
+                painter.drawRect(QRectF(band.x1-band.width/2,band.y-band.width/2-1,
+                                       band.x2-band.x1+band.width,band.width+2))
         painter.setPen(QPen(QColor(190, 190, 190), 1))
         base_font = painter.font()
         major_font = QFont(base_font)

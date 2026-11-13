@@ -62,6 +62,9 @@ class ManualMergeResult:
 
 
 def parse_bool_flag(value: object) -> bool:
+    number=safe_float(value,math.nan)
+    if math.isfinite(number):
+        return bool(int(round(number)))
     text = str(value).strip().lower() if value is not None else ""
     return text in {"1", "true", "yes", "y", "reverse", "reversed"}
 

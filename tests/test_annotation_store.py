@@ -156,6 +156,21 @@ class AnnotationStoreTests(unittest.TestCase):
             # Temporary staging inserts are expected; no persistent working rows change.
             self.assertLessEqual(store.db.total_changes-before,len(changed)+2)
 
+    def test_full_save_does_not_audit_source_backfill_as_an_edit(self):
+        initial = rows()
+        source = str(self.path)
+        changed = initial.assign(source_annotation_path=source)
+        changed.loc[1, 'x'] = 100
+        changed.loc[2, 'source_annotation_path'] = 'imported.sqlite'
+        with ResultStore(self.path) as store:
+            store.save(initial)
+            store.save(changed, metadata_values={'source_annotation': source})
+            edits = store.db.execute('SELECT row_uid,operation FROM manual_edits ORDER BY row_uid').fetchall()
+        self.assertEqual(edits, [('orig:2', 'update'), ('orig:3', 'update')])
+        saved, _ = load_annotations(self.path)
+        self.assertEqual(saved['source_annotation_path'].tolist(), [source, source, 'imported.sqlite'])
+        self.assertEqual(saved.loc[1, 'x'], 100)
+
     def test_mixed_json_column_preserves_text_scalars_and_structures(self):
         values = [{'a': 1}, [2, 3], 'ordinary text', 'null', '001', '[4]', '', 7, True, None]
         frame = pd.concat([rows().iloc[:1]] * len(values), ignore_index=True)

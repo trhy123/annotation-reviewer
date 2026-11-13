@@ -16,6 +16,80 @@ from app.config import DEFAULT_COMMAND_PANEL_HEIGHT
 
 
 class SettingsRoundtripTests(unittest.TestCase):
+    def test_color_and_device_settings_roundtrip_and_index_cancel_ownership(self):
+        from concurrent.futures import Future
+        import threading
+        from media.color import color_settings
+        with tempfile.TemporaryDirectory() as folder,self.window(Path(folder)/'settings.ini') as w:
+            color=w.color_controls
+            color.source.setCurrentIndex(color.source.findData("pq"))
+            color.levels.setCurrentIndex(color.levels.findData("limited"))
+            color.peak.setValue(1500)
+            with patch.object(w,"reload_preview_decoders") as restart:
+                color.apply()
+                restart.assert_called_once()
+            self.assertEqual(color_settings()["source"],"pq")
+            w.settings_scope_combo.setCurrentText("Color")
+            with patch.object(w,"reload_preview_decoders"):
+                w.save_display_settings()
+            self.assertEqual(w.settings.value("color/peak"),1500)
+            color.peak.setValue(400)
+            with patch.object(w,"reload_preview_decoders"):
+                w.reset_display_settings()
+            self.assertEqual(color.peak.value(),1500)
+            w.native_hwaccel_combo.setCurrentText("auto")
+            self.assertEqual(w.display_settings_values()["decoder/native_hwaccel"],"auto")
+            w.decoder_device_combo.setEditText('/dev/dri/renderD129')
+            self.assertEqual(w.decoder_device_value(),'/dev/dri/renderD129')
+            w.open_video_indexes()
+            dialog=w.video_index_dialog
+            self.assertFalse(dialog.isModal())
+            future=Future();future.foreground_requested=True
+            job=dict(path="video.mp4",status="scanning",frames=5,total=10,cancel=threading.Event(),index=future)
+            dialog.jobs=[job];dialog.active=job
+            with patch("ui.video_index_dialog.cancel_video_pts_index") as cancel:
+                dialog.cancel_current()
+                cancel.assert_not_called()
+            self.assertEqual(job["status"],"cancelled")
+            job["cancel"]=threading.Event()
+            future.foreground_requested=False
+            dialog.active=job
+            with patch("ui.video_index_dialog.cancel_video_pts_index") as cancel:
+                dialog.cancel_current()
+                cancel.assert_called_once_with(future)
+            dialog.shutdown();dialog.close()
+
+    def test_index_queue_cancel_restart_keeps_new_attempt(self):
+        import threading
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as folder,self.window(Path(folder)/"settings.ini") as w:
+            w.open_video_indexes();dialog=w.video_index_dialog
+            path=Path(folder)/"clip.mp4";path.touch()
+            dialog.add_paths([str(path)])
+            job=dialog.jobs[0];dialog.active=job
+            first_started=threading.Event();release_first=threading.Event()
+            calls=[]
+            def probe(*args,**kwargs):
+                calls.append(1)
+                if len(calls)==1:
+                    first_started.set();release_first.wait(3)
+                return SimpleNamespace(returncode=0,stdout='{"streams":[{"avg_frame_rate":"30/1","nb_frames":"10"}]}',stderr="")
+            child=Future();child.foreground_requested=False
+            with patch("ui.video_index_dialog._run_probe",side_effect=probe),patch("ui.video_index_dialog.request_video_pts_index",return_value=child):
+                dialog.launch(job);old=job["prepare"]
+                self.assertTrue(first_started.wait(1))
+                dialog.cancel_current()
+                job.update(cancel=threading.Event(),status="probing")
+                dialog.active=job
+                dialog.launch(job);new=job["prepare"]
+                self.assertIs(new.result(3),child)
+                release_first.set()
+                with self.assertRaises(InterruptedError):old.result(3)
+                self.assertIs(job["prepare"],new)
+                self.assertIs(job["index"],child)
+            dialog.shutdown();dialog.close()
+
     def test_verification_input_types_options_validation_and_resizable_question(self):
         from core.type_catalog import validate_catalog
         from PySide6.QtWidgets import QHeaderView
@@ -95,6 +169,12 @@ class SettingsRoundtripTests(unittest.TestCase):
         from PySide6.QtWidgets import QDialog,QDialogButtonBox,QLineEdit,QComboBox as NativeCombo
         from app.i18n import tr
         with tempfile.TemporaryDirectory() as folder,self.window(Path(folder)/'settings.ini') as w:
+            # This scenario owns its catalog; platform templates are project-specific.
+            w.verification_types=[dict(key=key,enabled=True,question=key,column=key,sync=True,
+                kind='dropdown' if key.endswith('_pass') else 'text',
+                options='1|0' if key.endswith('_pass') else '')
+                for key in ('response_qc_pass','spatial_qc_pass','reviewer','review_date')]
+            w._boutlist_field_mapping.update({row['key']:row['column'] for row in w.verification_types})
             w.settings.setValue('review/last_reviewer','WTY')
             path = Path(folder) / 'bouts.csv'
             path.write_text('trial_id,phase,analysis_start_frame,analysis_end_frame,response_qc_pass,spatial_qc_pass,reviewer,review_date\n'
@@ -208,9 +288,12 @@ class SettingsRoundtripTests(unittest.TestCase):
             with self.window(path) as w:
                 show_event_types(w);dialog=w.event_types_dialog;table=dialog.table
                 original=[dict(row) for row in w.event_types]
+                self.assertEqual([row['priority'] for row in original],list(range(1,len(original)+1)))
                 table.item(0,2).setText('Preview name')
                 table.item(0,3).setText('#112233')
                 table.item(0,4).setText('3')
+                table.item(0,table.fields.index('priority')).setText('0')
+                self.assertEqual(w.event_types[0]['priority'],0)
                 self.assertEqual(w.event_types[0]['name'],'Preview name')
                 combo=w.info_event_type_combo;index=combo.findData(original[0]['key'])
                 self.assertEqual(combo.itemText(index),'Preview name')
@@ -218,6 +301,7 @@ class SettingsRoundtripTests(unittest.TestCase):
                 self.assertEqual(w.settings.value('event_types/'+original[0]['key']+'/name'),original[0]['name'])
                 dialog.reject();self.assertEqual(w.event_types,original)
                 show_event_types(w);table.item(0,2).setText('Accepted')
+                table.item(0,table.fields.index('priority')).setText('0')
                 dialog.accept();self.assertEqual(w.event_types[0]['name'],'Accepted')
                 show_event_types(w);table.selectRow(0);dialog.move(1)
                 expected=[row['key'] for row in table.definitions()]
@@ -225,7 +309,43 @@ class SettingsRoundtripTests(unittest.TestCase):
                 self.assertNotEqual(w.event_types[0]['name'],'Canceled after save')
             with self.window(path) as w:
                 self.assertEqual([row['key'] for row in w.event_types],expected)
-                self.assertEqual(next(row for row in w.event_types if row['key']==original[0]['key'])['name'],'Accepted')
+                accepted=next(row for row in w.event_types if row['key']==original[0]['key'])
+                self.assertEqual(accepted['name'],'Accepted')
+                self.assertEqual(accepted['priority'],0)
+
+    def test_boutlist_save_persists_only_its_group_and_moves_the_current_row(self):
+        from core.type_catalog import load_catalog
+        from PySide6.QtCore import QItemSelectionModel
+        from PySide6.QtWidgets import QPushButton
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
+            table, save = w.verify_types_table, w.review_fields_dialog.save_btn
+            buttons = {button.text(): button for button in save.parentWidget().findChildren(QPushButton)}
+            keys = [row['key'] for row in table.definitions()]
+            self.assertFalse(save.isEnabled())
+            w.settings_scope_combo.setCurrentText('Others')
+            other = w.settings.value('ui/right_panel_width')
+            w.ui_right_width_spin.setValue(w.ui_right_width_spin.value() + 30)
+            self.app.processEvents()
+            self.assertFalse(save.isEnabled())
+            table.setCurrentCell(0, 2)
+            table.selectionModel().select(table.model().index(1, 0),
+                QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+            buttons['Down'].click()
+            self.app.processEvents()
+            self.assertEqual(table.currentRow(), 1)
+            self.assertEqual([row['key'] for row in table.definitions()], [keys[1], keys[0], *keys[2:]])
+            self.assertTrue(save.isEnabled())
+            buttons['Up'].click()
+            self.app.processEvents()
+            self.assertFalse(save.isEnabled())
+            buttons['Down'].click()
+            self.app.processEvents()
+            save.click()
+            self.assertEqual([row['key'] for row in load_catalog(w.settings, 'verify_types', w.settings)],
+                             [keys[1], keys[0], *keys[2:]])
+            self.assertEqual(w.settings.value('ui/right_panel_width'), other)
+            self.assertEqual(w.settings_scope_combo.currentText(), 'Others')
+            self.assertFalse(save.isEnabled())
 
     def test_verify_has_no_ask_and_sync_requires_a_column(self):
         from core.type_catalog import validate_catalog
@@ -247,7 +367,7 @@ class SettingsRoundtripTests(unittest.TestCase):
         from ui.type_settings import show_event_types
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'settings.ini'
-            event=dict(key='custom_motion',enabled=True,name='Custom motion',color='#1234AB',band=3)
+            event=dict(key='custom_motion',enabled=True,name='Custom motion',color='#1234AB',band=3,priority=17)
             review=dict(key='custom_review',enabled=True,question='Check the custom condition',column='reviewed_custom',sync=True)
             with self.window(path) as w:
                 show_event_types(w)
@@ -472,6 +592,8 @@ class SettingsRoundtripTests(unittest.TestCase):
                     window.reverse_play_check.setChecked(True)
                 window.box_thickness_spin.setValue(3)
                 window.id_font_size_spin.setValue(17)
+                window.decoder_index_workers_spin.setValue(2)
+                window.decoder_reverse_cache_spin.setValue(512)
                 window.save_display_settings()
             settings = QSettings(str(path), QSettings.Format.IniFormat)
             self.assertEqual(str(settings.value('playback/default_speed')), '1.25')
@@ -481,6 +603,8 @@ class SettingsRoundtripTests(unittest.TestCase):
                 self.assertTrue(window.reverse_play_check.isChecked())
                 self.assertEqual(window.box_thickness_spin.value(), 3)
                 self.assertEqual(window.id_font_size_spin.value(), 17)
+                self.assertEqual(window.decoder_index_workers_spin.value(), 2)
+                self.assertEqual(window.decoder_reverse_cache_spin.value(), 512)
                 window.save_display_settings()
             settings.sync()
             self.assertEqual(str(settings.value('playback/default_speed')), '1.25')

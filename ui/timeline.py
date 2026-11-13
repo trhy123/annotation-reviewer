@@ -60,6 +60,62 @@ class TrajectoryTimelineMarker(QWidget):
 
 
 class TimelineMixin:
+    def video_index_pending(self):
+        book = get_video_timeline(self.session.video_path)
+        return book is not None and not book.active
+
+    def require_video_index(self):
+        if not self.video_index_pending():
+            return True
+        self.statusBar().showMessage(tr("Video indexing must finish before annotation editing."), 4000)
+        return False
+
+    def stop_video_index(self):
+        from media.video_pts_index import cancel_video_pts_index
+        cancel_video_pts_index(getattr(self, "video_pts_future", None))
+        self.video_pts_future = None
+        self.video_pts_poll_timer.stop()
+        self.set_background_progress("video-index")
+        if hasattr(self, "index_retry_btn"):
+            self.index_retry_btn.hide()
+
+    def update_index_interface(self, *, force=False):
+        pending = self.video_index_pending()
+        if force or pending != getattr(self, "_index_ui_pending", None):
+            self._index_ui_pending = pending
+            for name in ("edit_tab_widget", "filter_tab_widget", "match_tab_widget", "camera_tab_widget"):
+                widget = getattr(self, name, None)
+                if widget is not None:
+                    widget.setEnabled(not pending)
+            self.tracking_controller.panel.setEnabled(not pending)
+            saving = getattr(self, "csv_save_thread", None) is not None
+            for name in ("save_btn", "save_current_btn", "export_btn"):
+                widget = getattr(self, name, None)
+                if widget is not None:
+                    widget.setEnabled(not pending and not saving)
+        future = self.video_pts_future
+        error = getattr(self, "_timeline_index_error", "")
+        if hasattr(self, "index_retry_btn"):
+            self.index_retry_btn.setVisible(bool(pending and error))
+        if not pending:
+            self.set_background_progress("video-index")
+            return
+        info = getattr(future, "progress", {}) or {}
+        frames = int(info.get("frames", 0))
+        if error:
+            text = tr("Video indexing failed. Retry to enable annotation editing.")
+            value = None
+        elif info.get("stage") in ("finalizing", "ready"):
+            text = tr("Finalizing video index...")
+            value = None
+        else:
+            value = min(99., frames * 100. / max(1, self.session.max_frame))
+            text = tr("Indexing video: {v0:.1f}% ({v1:,} frames)", v0=value, v1=frames)
+        self.set_background_progress("video-index", text, value=value)
+        self.processing_label.setToolTip(error or (tr(
+            "Annotations appear for verified pictures during indexing. Editing is disabled until the complete index is ready.")
+            + "\n" + tr("Index workers: {v0}", v0=getattr(future, "index_workers", 1))))
+
     def reconcile_picture_timeline(self, book, index):
         mapper = book.mapper(index)
         frame = mapper(book.reference(self.current_frame))
@@ -280,11 +336,21 @@ class TimelineMixin:
             controller.timer.start()
 
     def poll_video_pts_index(self) -> None:
+        self.update_index_interface()
         future = self.video_pts_future
         if future is None:
             self.video_pts_poll_timer.stop()
             return
         if not future.done():
+            if (self.playback_state == PlaybackState.PAUSED and not self.canvas.overlay_display_enabled
+                    and self.exact_paused_pending_frame is None and getattr(self, '_active_document_load', None) is None
+                    and QApplication.mouseButtons() == Qt.MouseButton.NoButton):
+                book = get_video_timeline(self.session.video_path)
+                if book is not None and book.preview_picture_known(self.current_frame):
+                    frame = self.frame_cache.get(self.current_frame)
+                    if self.native_playback_enabled() and self.mpv_available:
+                        frame = None
+                    self.show_frame(self.current_frame, frame_override=frame)
             return
         if int(self.video_pts_future_generation) != int(self.video_pts_generation):
             self.video_pts_future = None
@@ -324,10 +390,12 @@ class TimelineMixin:
             if message != getattr(self, '_timeline_index_error', ''):
                 self._timeline_index_error = message
                 self.statusBar().showMessage(tr(message), 10000)
+            self.update_index_interface()
             return
         self.video_pts_future = None
         self.video_pts_poll_timer.stop()
         self._timeline_index_error = ''
+        self.update_index_interface()
         if getattr(self, "_video_count_warning", ""):
             self.statusBar().showMessage(tr(self._video_count_warning), 12000)
         self._pending_boutlist_updates = []
@@ -520,7 +588,6 @@ class TimelineMixin:
             self._merge_slider_ranges(target_id, source_ids) if show_id_tab_marks else ([], [], [])
         )
         merge_candidates = self.identity_review.candidate_segments() if hasattr(self,'identity_review') else []
-        show_camera_marks = hasattr(self, "camera_tab_widget") and hasattr(self, "command_mode_tabs") and self.command_mode_tabs.currentWidget() is self.camera_tab_widget
         match_auto_ranges, match_manual_ranges, match_overlap_ranges = self.match_comparison_slider_ranges()
         event_ranges = (
             [
@@ -530,8 +597,10 @@ class TimelineMixin:
             if self.info_events_page_active()
             else []
         )
+        event_types=list(self.event_type_map().items())
+        event_types=sorted(enumerate(event_types),key=lambda item:(safe_int(item[1][1].get('priority'),item[0]+1),item[0]),reverse=True)
         self.slider.event_styles = {key:(tuple(bytes.fromhex(row['color'].lstrip('#'))),5*int(row['band'])+5)
-            for key,row in self.event_type_map().items() if row['enabled'] and int(row['band'])>0}
+            for _index,(key,row) in event_types if row['enabled'] and int(row['band'])>0}
         self.slider.set_marks(
             id_ranges=self.current_selected_ranges(),
             id_coverage=self.selected_timeline_coverage(),
@@ -542,7 +611,7 @@ class TimelineMixin:
             source_ranges=source_ranges,
             overlap_ranges=overlap_ranges,
             merge_candidates=merge_candidates,
-            camera_keyframes=sorted(self.camera_motion_keyframes) if show_camera_marks else [],
+            camera_keyframes=sorted(self.camera_motion_keyframes) if self.camera_keyframe_marks_visible() else [],
             binding_ranges=self.binding_slider_ranges(),
             review_ranges=self.binding_review_slider_ranges(),
             match_auto_ranges=match_auto_ranges,
@@ -570,14 +639,7 @@ class TimelineMixin:
         """Update only Camera key marks without rebuilding Binding ranges."""
         if not hasattr(self, "slider"):
             return
-        show_camera_marks = bool(
-            hasattr(self, "camera_tab_widget")
-            and hasattr(self, "command_mode_tabs")
-            and self.command_mode_tabs.currentWidget() is self.camera_tab_widget
-        )
         self.slider.camera_keyframes = (
-            sorted(int(frame) for frame in self.camera_motion_keyframes)
-            if show_camera_marks
-            else []
+            sorted(int(frame) for frame in self.camera_motion_keyframes) if self.camera_keyframe_marks_visible() else []
         )
         self.slider.update()

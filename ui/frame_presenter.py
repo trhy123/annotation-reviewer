@@ -2,9 +2,10 @@ from __future__ import annotations
 from app.i18n import tr
 from rendering.overlay_data_store import FrameOverlayPacket
 from rendering.class_counts import count_classes
-from core.reviewer_core import safe_int
+from core.reviewer_core import safe_float, safe_int
 from typing import Any
 from media.video_frame_reader import OrdinalVideoCapture
+from media.video_timeline import get_video_timeline
 import copy
 import numpy as np
 import time
@@ -73,6 +74,19 @@ class Frame_PresenterMixin:
         )
         profile_mark("read")
         self.current_frame = frame_id
+        pending_index = self.video_index_pending()
+        book = get_video_timeline(self.session.video_path) if pending_index else None
+        picture_known = book is not None and book.preview_picture_known(frame_id)
+        self.canvas.overlay_display_enabled = not pending_index or picture_known
+        if pending_index and not picture_known:
+            self.canvas.clear_gl_overlay()
+            self.canvas.overlay_frame_id = frame_id
+            if native:
+                self.canvas.set_video_dimensions(int(self.session.width or 1), int(self.session.height or 1))
+            elif frame is not None:
+                self.canvas.set_frame_bgr(frame)
+            self.set_navigation_widgets_to_frame(frame_id)
+            return
         self.update_trajectory_window()
         if hasattr(self, 'browse_history'):
             self.browse_history.observe_frame(frame_id)
@@ -104,6 +118,9 @@ class Frame_PresenterMixin:
                 manual_snapshot_ready = False
                 trail_snapshot_ready = False
             gl_path = bool(self.opengl_overlay_requested())
+            gl_video = self.opengl_video_requested() or (force_gl_video and not self.overlay_gl_disabled_for_session)
+            expanded_canvas = self.camera_expanded_canvas_enabled()
+            expanded_gl_video = expanded_canvas and gl_video
             if profile_on and gl_path:
                 jit_signature = (
                     int(revision),
@@ -135,7 +152,7 @@ class Frame_PresenterMixin:
             # CPU raster/vector paths modify the frame in place. Decoded frames
             # may come from the seek/frame cache, so never draw into that
             # shared cache entry.
-            if frame is not None and not gl_path:
+            if frame is not None and not gl_path and not expanded_canvas:
                 frame = np.ascontiguousarray(frame).copy()
 
             overlay_items: list[dict[str, Any]] = []
@@ -202,16 +219,15 @@ class Frame_PresenterMixin:
                     'preview', lab.source.signature(), frozenset(lab.selected_keys),
                     frame_id, self.vector_trail_style_signature())
             profile_mark("build_overlay")
-            hx = safe_int(self.session.working_hive_x_px, None)
-            hy = safe_int(self.session.working_hive_y_px, None)
-            hive_point = (
-                (float(hx), float(hy))
-                if hx is not None and hy is not None
-                else None
-            )
-            if hive_point is not None and self.axis_origin_x_px is None and self.axis_origin_y_px is None:
+            hive_point = self.hive_point_in_reference()
+            stored_origin = self.session.working_info_points.get('axis_origin')
+            if isinstance(stored_origin, dict):
+                self.axis_origin_x_px = safe_float(stored_origin.get('x'), None)
+                self.axis_origin_y_px = safe_float(stored_origin.get('y'), None)
+                self.axis_origin_reference_frame = safe_int(stored_origin.get('frame'), 1)
+            elif hive_point is not None:
                 self.axis_origin_x_px, self.axis_origin_y_px = hive_point
-                self.update_axis_origin_label()
+                self.axis_origin_reference_frame = self.hive_reference_frame()
             axis_origin_point = (
                 (float(self.axis_origin_x_px), float(self.axis_origin_y_px))
                 if self.axis_origin_x_px is not None
@@ -221,11 +237,17 @@ class Frame_PresenterMixin:
             axis_origin_label = (
                 "hive" if axis_origin_point == hive_point else "origin"
             )
-            self.canvas.set_static_overlay_reference_points(
-                hive_point,
-                axis_origin_point,
-                axis_origin_label,
-            )
+            if self.camera_motion_enable_check.isChecked():
+                if hive_point is not None:
+                    hive_point = self.camera_canvas_transform_point(
+                        self.camera_reference_matrix(self.hive_reference_frame(), frame_id, expanded=False),
+                        *hive_point,
+                    )
+                if axis_origin_point is not None:
+                    reference = self.axis_origin_reference_frame or self.hive_reference_frame()
+                    axis_origin_point = self.camera_canvas_transform_point(
+                        self.camera_reference_matrix(reference, frame_id, expanded=False), *axis_origin_point,
+                    )
             video_info = self.session.video_info()
             video_info['hud'] = self.hud_settings()
             if self.video_pts_index is not None:
@@ -249,8 +271,6 @@ class Frame_PresenterMixin:
                 else None
             )
             camera_canvas_matrix = None
-            expanded_canvas = self.camera_expanded_canvas_enabled()
-            expanded_gl_video = bool(expanded_canvas and self.opengl_video_requested())
             if expanded_canvas:
                 frame, overlay_items, trails, manual_points, camera_marker, video_info, mapped_hive, mapped_axis, camera_canvas_matrix = self.transform_overlay_to_camera_canvas(
                     frame,
@@ -261,52 +281,23 @@ class Frame_PresenterMixin:
                     camera_marker,
                     warp_frame=not expanded_gl_video,
                     video_info=video_info,
+                    reference_points=(hive_point, axis_origin_point),
                 )
                 self.canvas.set_static_overlay_reference_points(
                     mapped_hive,
                     mapped_axis,
                     axis_origin_label,
                 )
-            elif (
-                hasattr(self, "camera_motion_enable_check")
-                and self.camera_motion_enable_check.isChecked()
-                and (self.camera_motion_keyframes or self.camera_motion_by_frame)
-            ):
-                # Without the stabilised expanded canvas the video remains in
-                # current-frame coordinates. Move the reference-space origin
-                # and Hive through the same forward Camera motion so they stay
-                # attached to the physical location in the source image.
-                camera_reference_matrix = self.camera_motion_matrix_for_frame(
-                    frame_id
-                )
-                mapped_hive = (
-                    self.camera_canvas_transform_point(
-                        camera_reference_matrix,
-                        hive_point[0],
-                        hive_point[1],
-                    )
-                    if hive_point is not None
-                    else None
-                )
-                mapped_axis = (
-                    self.camera_canvas_transform_point(
-                        camera_reference_matrix,
-                        axis_origin_point[0],
-                        axis_origin_point[1],
-                    )
-                    if axis_origin_point is not None
-                    else None
-                )
-                self.canvas.set_static_overlay_reference_points(
-                    mapped_hive,
-                    mapped_axis,
-                    axis_origin_label,
-                )
+            else:
+                self.canvas.set_static_overlay_reference_points(hive_point, axis_origin_point, axis_origin_label)
+            if self.camera_motion_enable_check.isChecked():
+                video_info['scale_calibration'] = self.scale_calibration_for_display(
+                    self.current_committed_scale_calibration(), frame_id)
             self.canvas.set_coordinate_transform(camera_canvas_matrix)
             self.refresh_hive_axis_preview()
             profile_mark("camera_canvas")
             rasterized_trails = False
-            if not gl_path and frame is not None and trails:
+            if not gl_path and not expanded_gl_video and frame is not None and trails:
                 try:
                     frame, rasterized_trails = self.preview_rasterize_trails(frame, trails)
                 except Exception as exc:
@@ -314,7 +305,7 @@ class Frame_PresenterMixin:
                     self.statusBar().showMessage(tr('Trail raster overlay failed; using vector overlay: {v0}', v0=(exc)), 6000)
             profile_mark("trail")
             geometry_rasterized = False
-            if not gl_path and frame is not None:
+            if not gl_path and not expanded_gl_video and frame is not None:
                 try:
                     frame, geometry_rasterized = self.preview_rasterize_geometry(
                         frame,
@@ -488,7 +479,7 @@ class Frame_PresenterMixin:
                     gl_packet,
                     frame_bgr=(
                         frame
-                        if self.opengl_video_requested() or force_gl_video
+                        if gl_video
                         else None
                     ),
                     source_to_output=(
@@ -513,7 +504,7 @@ class Frame_PresenterMixin:
                     ),
                 )
             elif frame is not None:
-                if self.opengl_video_requested() or force_gl_video or self.canvas.native_video_mode:
+                if gl_video or self.canvas.native_video_mode:
                     self.canvas.set_frame_bgr(
                         frame,
                         source_to_output=camera_canvas_matrix if expanded_gl_video else None,

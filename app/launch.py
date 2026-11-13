@@ -81,6 +81,10 @@ def main() -> int:
             print("GUI startup imports verified", flush=True)
             return 0
         set_windows_app_user_model_id()
+        from media.gpu import prepare_render_environment
+        from PySide6.QtCore import QSettings
+        from app.config import SETTINGS_INI_PATH
+        prepare_render_environment(QSettings(str(SETTINGS_INI_PATH), QSettings.IniFormat))
         app = QApplication(sys.argv)
         from app.i18n import install as install_language
         install_language(app)

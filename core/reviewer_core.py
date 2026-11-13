@@ -7,7 +7,7 @@ import math
 import re
 import time
 import weakref
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -323,6 +323,21 @@ def normalize_frame_ranges(ranges: Iterable[tuple[int, int]]) -> list[tuple[int,
         else:
             merged.append((first, last))
     return merged
+
+
+def actual_frame_ranges(ranges, frames):
+    """Trim each requested interval to existing pictures, without expanding gaps."""
+    frames=sorted({int(frame) for frame in frames})
+    if not frames:
+        return [],0
+    ranges=normalize_frame_ranges(sorted((int(a),int(b))) for a,b in ranges) if ranges else [(frames[0],frames[-1])]
+    trimmed=[];count=0
+    for first,last in ranges:
+        left,right=bisect_left(frames,first),bisect_right(frames,last)
+        if left<right:
+            trimmed.append((frames[left],frames[right-1]))
+            count+=right-left
+    return trimmed,count
 
 
 def contiguous_ranges(values: Iterable[Any]) -> list[tuple[int, int]]:
@@ -775,7 +790,9 @@ class AnnotationSession:
         checkpoint()
         ensure_required_columns(df)
         df = normalize_core_columns(df)
-        df = df[df["frame"].notna()].copy()
+        valid_frames = df["frame"].notna()
+        if not valid_frames.all():
+            df = df.loc[valid_frames].copy()
         df["frame"] = pd.to_numeric(df["frame"], errors="coerce").round().astype(int)
         checkpoint()
         self.csv_path = path
@@ -785,7 +802,8 @@ class AnnotationSession:
             df = df.drop(columns=list(POINT_METADATA_COLUMNS), errors='ignore')
         self.original_columns = list(df.columns)
         df = restore_persisted_binding_markers(df)
-        self.base_df = df.reset_index(drop=True)
+        df.reset_index(drop=True, inplace=True)
+        self.base_df = df
         bout_metadata = find_bout_metadata(path, df, self.boutlist_path, field_mapping=getattr(self, "boutlist_field_mapping", None))
         fields = set(getattr(self, '_verification_fields', ())) | legacy_fields
         fields.update(set(getattr(self, 'boutlist_field_mapping', None) or ()) - set(BOUTLIST_FIELDS))
@@ -873,10 +891,12 @@ class AnnotationSession:
         self.info_points = {}
         if meta.get('review_notes') is not None:
             self.info_points['review_notes'] = meta['review_notes']
-        for key in ('victim_id_at_capture', 'captor_id_at_capture'):
+        for key in ('victim_id_at_capture', 'captor_id_at_capture', 'hive_reference_frame'):
             number = safe_int(meta.get(key), None)
             if number is not None:
                 self.info_points[key] = number
+        if isinstance(meta.get('axis_origin'), dict):
+            self.info_points['axis_origin'] = dict(meta['axis_origin'])
         self.working_info_points = dict(self.info_points)
         raw_events = meta.get("info_events", [])
         self.info_events = [
@@ -983,7 +1003,10 @@ class AnnotationSession:
         frames = []
         if affected is not None and count:
             frames = list(pd.to_numeric(df.loc[affected, "frame"], errors="coerce").dropna().astype(int).unique())
-        frame_text = ranges_to_text(contiguous_ranges(frames)) if frames else "none"
+        actual_ranges,frame_count=actual_frame_ranges(command.params.get("ranges"),frames)
+        frame_text = ranges_to_text(actual_ranges) if frames else "none"
+        if command.op in {"delete","class","set_id","split"}:
+            frame_text=translate('{v0} ({v1} frame(s))',v0=frame_text,v1=frame_count)
         if command.params.get("_all_frames_scope") and frame_text != "none":
             frame_text = translate('All frame ({v0})', v0=frame_text)
         if command.op == "set_window":
@@ -1019,7 +1042,7 @@ class AnnotationSession:
             ranges = command.params.get("ranges", [])
             id_a = command.params.get("id_a")
             id_b = command.params.get("id_b")
-            scope = ranges_to_text(ranges)
+            scope = ranges_to_text(actual_ranges) if actual_ranges else 'none'
             if command.params.get("_all_frames_scope"):
                 scope = translate('All frame ({v0})', v0=scope)
             return translate('Swap IDs {v0} and {v1} on frames {v2}; {v3} row(s) will change.', v0=id_a, v1=id_b, v2=scope, v3=count)
@@ -1466,6 +1489,11 @@ class AnnotationSession:
             y = safe_float(params.get("y"), math.nan)
             self.working_hive_x_px = int(round(x)) if math.isfinite(x) else None
             self.working_hive_y_px = int(round(y)) if math.isfinite(y) else None
+            if math.isfinite(x) and math.isfinite(y):
+                self.working_info_points['hive_reference_frame'] = safe_int(params.get('frame'), 1) or 1
+                self.working_info_points.pop('axis_origin', None)
+            else:
+                self.working_info_points.pop('hive_reference_frame', None)
             return out
         if op == "set_scale":
             scale = safe_float(params.get("scale_px_per_cm"), math.nan)
@@ -2194,6 +2222,8 @@ class AnnotationSession:
         from core.boutlist_fields import annotation_metadata_without_verification, is_verification_log_entry, point_command_without_verification
         remove_metadata = {'verify_types'} | self._annotation_verification_fields(values)
         values = annotation_metadata_without_verification(values, remove_metadata)
+        values.update(nest_x_px=self.working_hive_x_px, nest_y_px=self.working_hive_y_px,
+                      hive_x_px=self.working_hive_x_px, hive_y_px=self.working_hive_y_px)
         values.update(video=video['video_path'], origin_video_file=video['video_path'],
                       info_video=video, state='complete', format='annotation-reviewer',
                       has_reviewed=True,
@@ -2278,7 +2308,7 @@ INCREMENTAL_OPS = {
 _UNDO_METADATA_FIELDS = {
     'set_window': ('working_analysis_start_frame', 'working_analysis_end_frame'),
     'set_capture': ('working_capture_frame',),
-    'set_hive': ('working_hive_x_px', 'working_hive_y_px'),
+    'set_hive': ('working_hive_x_px', 'working_hive_y_px', 'working_info_points'),
     'set_info_points': ('working_info_points',),
     'set_info_events': ('working_info_events',),
 }
@@ -2304,6 +2334,57 @@ class IndexedAnnotationSession(AnnotationSession):
         self._navigation_index_revision = 0
         self._navigation_cache_revision = None
         self._navigation_queries = OrderedDict()
+
+    def _apply_command(self, df, command, *, in_place=False):
+        children=command.params.get("commands") or []
+        ids=set()
+        if command.op in {"change_position","batch_edit"} and children:
+            for child in children:
+                op=child.get("op") if isinstance(child,dict) else None
+                keys=("source_id","target_id") if op=="merge" else ("track_id",)
+                params=child.get("params",{}) if isinstance(child,dict) else {}
+                values=[safe_int(params.get(key),None) for key in keys]
+                if op not in {"update_box","add","interpolate","delete","merge"} or any(v is None for v in values):
+                    break
+                ids.update(values)
+            else:
+                if df.index.is_unique and "_review_uid" in df and df["_review_uid"].is_unique:
+                    # Whole affected tracks retain interpolation neighbors and
+                    # binding metadata. Replaying each click/merge must not copy
+                    # or scan the entire project again.
+                    geometry_only=all(child["op"]=="update_box" for child in children)
+                    removes_rows=any(child["op"] in {"delete","merge"} for child in children)
+                    if not removes_rows or df.empty or safe_int(df.iloc[0]["track_id"],None) not in ids:
+                        out=df if in_place else df.copy()
+                        ensure_review_columns_text(out)
+                        mask=pd.to_numeric(out["track_id"],errors="coerce").isin(ids)
+                        if not geometry_only and len(mask):
+                            mask.iloc[0]=True  # Add's default row template.
+                        local=out.loc[mask].copy()
+                        state_added=False
+                        for child in children:
+                            had_state="state" in local
+                            step=EditCommand(child["op"],dict(child["params"]),
+                                created_at=child.get("created_at",command.created_at),note=child.get("note",""))
+                            local=super()._apply_command(local,step,in_place=True)
+                            if not had_state and "state" in local and step.op in {"interpolate","merge"}:
+                                state_added=True
+                        if geometry_only:
+                            for column in local:
+                                if not out.loc[local.index,column].equals(local[column]):
+                                    out.loc[local.index,column]=local[column]
+                            return out.reset_index(drop=True)
+                        if local["_review_uid"].is_unique:
+                            if state_added:
+                                out["state"]="active"
+                            positions=pd.Series(np.flatnonzero(mask.to_numpy()),index=out.loc[mask,"_review_uid"])
+                            order=positions.reindex(local["_review_uid"]).to_numpy(dtype=float,copy=True)
+                            new_rows=np.isnan(order)
+                            order[new_rows]=len(out)+np.arange(new_rows.sum())
+                            order=np.concatenate((np.flatnonzero(~mask.to_numpy()),order))
+                            result=pd.concat([out.loc[~mask],local],ignore_index=True,sort=False)
+                            return result.iloc[np.argsort(order,kind="stable")].reset_index(drop=True)
+        return super()._apply_command(df,command,in_place=in_place)
 
     def __getstate__(self) -> dict:
         """Keep derived query results out of copies and recovery snapshots."""
@@ -2494,10 +2575,9 @@ class IndexedAnnotationSession(AnnotationSession):
     def _frames_from_ranges(self, ranges: Iterable[tuple[int, int]] | None) -> set[int]:
         frames: set[int] = set()
         for start, end in list(ranges or []):
-            start_i = max(self.min_frame, int(start))
-            end_i = min(self.max_frame, int(end))
-            if start_i > end_i:
-                start_i, end_i = end_i, start_i
+            first,last=sorted((int(start),int(end)))
+            start_i = max(self.min_frame, first)
+            end_i = min(self.max_frame, last)
             frames.update(range(start_i, end_i + 1))
         return frames
 
@@ -2911,6 +2991,11 @@ class IndexedAnnotationSession(AnnotationSession):
             y = safe_float(params.get("y"), math.nan)
             self.working_hive_x_px = int(round(x)) if math.isfinite(x) else None
             self.working_hive_y_px = int(round(y)) if math.isfinite(y) else None
+            if math.isfinite(x) and math.isfinite(y):
+                self.working_info_points['hive_reference_frame'] = safe_int(params.get('frame'), 1) or 1
+                self.working_info_points.pop('axis_origin', None)
+            else:
+                self.working_info_points.pop('hive_reference_frame', None)
             return True
         if op == "set_scale":
             self.mark_metadata_dirty()

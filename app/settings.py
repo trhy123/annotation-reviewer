@@ -4,6 +4,7 @@ import os
 import json
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from app.paths import bundled_binary_root
@@ -156,3 +157,129 @@ def save_overlay_worker_settings(settings: QSettings, preview_workers: Any, expo
 def settings_path_text(settings: QSettings) -> str:
     path = str(settings.fileName() or "").strip()
     return str(Path(path)) if path else "(unknown settings path)"
+
+
+def _ini_sections(text):
+    """Keep Qt's serialized values intact; only move complete setting records."""
+    import re
+    preamble, sections = [], []
+    for line in text.splitlines(keepends=True):
+        header = re.fullmatch(r'\s*\[([^\]]+)\]\s*',line.rstrip('\r\n'))
+        if header:
+            sections.append([header[1],line,[]])
+        elif not sections:
+            preamble.append(line)
+        else:
+            records=sections[-1][2]
+            key=line.partition('=')[0].strip()
+            if '=' in line and key and not key.startswith((';','#')):
+                records.append([key,[line]])
+            elif records:
+                records[-1][1].append(line)
+            else:
+                sections[-1][1]+=line
+    return ''.join(preamble),sections
+
+
+@lru_cache(maxsize=8)
+def _ini_order_schema(path, modified, size):
+    return _ini_sections(Path(path).read_text(encoding='utf-8-sig'))[1]
+
+
+def order_settings_ini(path, template=None):
+    """Use the platform template as the single source of settings-file order."""
+    from PySide6.QtCore import QSaveFile,QIODevice
+    import re
+    if template is None:
+        from app.config import platform_settings_template_path
+        template=platform_settings_template_path()
+    path,template=Path(path),Path(template)
+    if not path.is_file() or not template.is_file():
+        return
+    data=path.read_bytes()
+    text=data.decode('utf-8-sig')
+    stat=template.stat()
+    schema=_ini_order_schema(str(template),stat.st_mtime_ns,stat.st_size)
+    section_order={name:i for i,(name,_,_) in enumerate(schema)}
+    trees,depths={},{}
+    for name,_,records in schema:
+        tree,levels=trees.setdefault(name,{}),depths.setdefault(name,{})
+        for key,_ in records:
+            parts=key.split('\\')
+            for depth,part in enumerate(parts):
+                children=tree.setdefault(tuple(parts[:depth]),{})
+                children.setdefault(part,len(children))
+                children=levels.setdefault(depth,{})
+                children.setdefault(part,len(children))
+    def natural(value):
+        return tuple((0,int(part)) if part.isdigit() else (1,part.casefold()) for part in re.split(r'(\d+)',value))
+    def record_order(section,key):
+        parts=key.split('\\')
+        tree,levels=trees.get(section,{}),depths.get(section,{})
+        result=[]
+        for depth,part in enumerate(parts):
+            children=tree.get(tuple(parts[:depth]),levels.get(depth,{}))
+            result.append((children.get(part,len(children)),natural(part)))
+        return result
+    preamble,sections=_ini_sections(text)
+    sections.sort(key=lambda section:(section_order.get(section[0],len(section_order)),natural(section[0])))
+    newline='\r\n' if '\r\n' in text else '\n'
+    result=[preamble.rstrip('\r\n')] if preamble.strip() else []
+    for name,header,records in sections:
+        records.sort(key=lambda record:record_order(name,record[0]))
+        result.append(header.rstrip('\r\n')+newline+
+            newline.join(''.join(lines).rstrip('\r\n') for _,lines in records))
+    ordered=(newline*2).join(result).rstrip('\r\n')+newline
+    encoded=(b'\xef\xbb\xbf' if data.startswith(b'\xef\xbb\xbf') else b'')+ordered.encode('utf-8')
+    if encoded!=data:
+        output=QSaveFile(str(path))
+        if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+            raise OSError(output.errorString())
+        if output.write(encoded)!=len(encoded) or not output.commit():
+            raise OSError(output.errorString())
+
+
+class OrderedSettings(QSettings):
+    def sync(self):
+        super().sync()
+        if self.status()==QSettings.Status.NoError:
+            order_settings_ini(self.fileName())
+
+    def event(self,event):
+        from PySide6.QtCore import QEvent
+        result=super().event(event)
+        if event.type()==QEvent.Type.UpdateRequest and self.status()==QSettings.Status.NoError:
+            order_settings_ini(self.fileName())
+        return result
+
+
+def apply_ui_theme(app,theme):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor,QPalette
+    if getattr(app,'_reviewer_theme_fallback',False):
+        app.setPalette(app._reviewer_system_palette)
+        app._reviewer_theme_fallback=False
+    app._reviewer_system_palette=QPalette(app.palette())
+    scheme={'light':Qt.ColorScheme.Light,'dark':Qt.ColorScheme.Dark}.get(theme,Qt.ColorScheme.Unknown)
+    app.styleHints().setColorScheme(scheme)
+    if scheme==Qt.ColorScheme.Unknown or app.styleHints().colorScheme()==scheme:
+        return
+    # Some platform plugins cannot override the native scheme. Use a palette
+    # only there; normal desktop plugins retain their native styling.
+    dark=theme=='dark'
+    palette=QPalette(app.palette())
+    for role,night,day in (
+        (QPalette.Window,'#202020','#f3f3f3'),(QPalette.WindowText,'#eeeeee','#202020'),
+        (QPalette.Base,'#181818','#ffffff'),(QPalette.AlternateBase,'#292929','#eeeeee'),
+        (QPalette.Text,'#eeeeee','#202020'),(QPalette.Button,'#303030','#efefef'),
+        (QPalette.ButtonText,'#eeeeee','#202020'),(QPalette.ToolTipBase,'#303030','#ffffff'),
+        (QPalette.ToolTipText,'#eeeeee','#202020'),(QPalette.Highlight,'#3daee9','#0078d7'),
+        (QPalette.HighlightedText,'#ffffff','#ffffff'),(QPalette.PlaceholderText,'#999999','#808080'),
+        (QPalette.Light,'#525252','#ffffff'),(QPalette.Midlight,'#404040','#dadada'),
+        (QPalette.Mid,'#3a3a3a','#b8b8b8'),(QPalette.Dark,'#121212','#808080'),
+        (QPalette.Shadow,'#000000','#606060')):
+        palette.setColor(role,QColor(night if dark else day))
+    for role in (QPalette.Text,QPalette.ButtonText,QPalette.WindowText):
+        palette.setColor(QPalette.Disabled,role,QColor('#777777' if dark else '#999999'))
+    app.setPalette(palette)
+    app._reviewer_theme_fallback=True

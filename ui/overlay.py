@@ -1094,7 +1094,6 @@ class OverlayMixin:
             self.cancel_vector_trail_prefetch()
         self._preview_trail_layer_cache_key = None
         self._preview_trail_layer_cache = []
-        self._camera_canvas_cache = None
         if (
             schedule
             and
@@ -1282,6 +1281,24 @@ class OverlayMixin:
                 self.set_overlay_render_mode_cpu()
             return frame, False
 
+    @staticmethod
+    def warp_camera_canvas_cpu(frame: np.ndarray, matrix: np.ndarray, canvas_size: tuple[int, int]) -> np.ndarray:
+        dx, dy = map(float, matrix[:2, 2])
+        if (dx.is_integer() and dy.is_integer() and matrix[2, 2] == 1.0
+                and matrix[:, :2].tolist() == [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0]]):
+            # A translation by whole pixels needs no resampling.
+            width, height = canvas_size
+            src_x, src_y = max(0, -int(dx)), max(0, -int(dy))
+            dst_x, dst_y = max(0, int(dx)), max(0, int(dy))
+            span_w = min(frame.shape[1] - src_x, width - dst_x)
+            span_h = min(frame.shape[0] - src_y, height - dst_y)
+            result = np.zeros((height, width, *frame.shape[2:]), dtype=frame.dtype)
+            if span_w > 0 and span_h > 0:
+                result[dst_y:dst_y+span_h, dst_x:dst_x+span_w] = frame[src_y:src_y+span_h, src_x:src_x+span_w]
+            return result
+        return cv2.warpPerspective(frame, matrix, canvas_size, flags=cv2.INTER_LINEAR,
+                                   borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+
     def warp_camera_canvas_frame(self, frame: np.ndarray, matrix: np.ndarray, canvas_size: tuple[int, int]) -> np.ndarray:
         if not (
             hasattr(self, "gpu_overlay_check")
@@ -1289,7 +1306,7 @@ class OverlayMixin:
             and hasattr(self, "gpu_canvas_warp_check")
             and self.gpu_canvas_warp_check.isChecked()
         ):
-            return cv2.warpPerspective(frame, matrix, canvas_size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+            return self.warp_camera_canvas_cpu(frame, matrix, canvas_size)
         ok, reason = self.cuda_warp_available()
         if not ok:
             answer = QMessageBox.question(
@@ -1301,7 +1318,7 @@ class OverlayMixin:
             )
             if answer == QMessageBox.StandardButton.Yes:
                 self.set_overlay_render_mode_cpu()
-                return cv2.warpPerspective(frame, matrix, canvas_size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+                return self.warp_camera_canvas_cpu(frame, matrix, canvas_size)
             raise RuntimeError(f"GPU warp requested but unavailable: {reason}")
         try:
             return warp_perspective_gpu(frame, matrix, canvas_size)
@@ -1315,5 +1332,5 @@ class OverlayMixin:
             )
             if answer == QMessageBox.StandardButton.Yes:
                 self.set_overlay_render_mode_cpu()
-                return cv2.warpPerspective(frame, matrix, canvas_size, flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+                return self.warp_camera_canvas_cpu(frame, matrix, canvas_size)
             raise RuntimeError(f"GPU warp failed: {exc}") from exc

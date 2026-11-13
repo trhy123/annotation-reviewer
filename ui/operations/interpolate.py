@@ -472,24 +472,15 @@ class OperationsInterpolateMixin:
         from ui.preview_editing import editor
         if (preview := editor(self)) is not None:
             return preview.native_command('command_swap_rows')
-        swap_a = self.read_swap_anchor_fields("begin")
-        if swap_a is None:
+        try:
+            _mode,ids,anchors,ranges=self.identity_review.inputs()
+        except ValueError as exc:
+            QMessageBox.warning(self,tr("Invalid swap anchor"),tr(str(exc)))
             return
-        swap_b = self.read_swap_anchor_fields("end")
-        if swap_b is None:
-            return
-        self.swap_a = swap_a
-        self.swap_b = swap_b
-        begin_ids = {safe_int(self.swap_a.get("id_a"), None), safe_int(self.swap_a.get("id_b"), None)}
-        end_ids = {safe_int(self.swap_b.get("id_a"), None), safe_int(self.swap_b.get("id_b"), None)}
-        if None in begin_ids or None in end_ids or len(begin_ids) != 2 or begin_ids != end_ids:
-            QMessageBox.warning(self, tr("Swap IDs mismatch"), tr("Swap Begin and Swap End must use the same two IDs."))
-            return
-        id_a = safe_int(self.swap_a.get("id_a"), None)
-        id_b = safe_int(self.swap_a.get("id_b"), None)
-        start = min(int(self.swap_a["frame"]), int(self.swap_b["frame"]))
-        end = max(int(self.swap_a["frame"]), int(self.swap_b["frame"]))
-        ranges = [(start, end)]
+        id_a,id_b=ids
+        start,end=ranges[0]
+        self.swap_a=dict(frame=start,id_a=id_a,id_b=id_b)
+        self.swap_b=dict(frame=end,id_a=id_a,id_b=id_b)
         self.confirm_and_apply(
             EditCommand(
                 "swap_range",

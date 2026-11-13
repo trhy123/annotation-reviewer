@@ -95,6 +95,56 @@ class DataIdsMixin:
                 table.scrollToItem(item, QTableWidget.ScrollHint.PositionAtCenter)
         return selected_rows
 
+    def build_ids_summary(self, df, *, cancelled=None):
+        tracks = pd.to_numeric(df["track_id"], errors="coerce")
+        positions = np.flatnonzero(tracks.notna().to_numpy())
+        valid_tracks = tracks.iloc[positions].astype(int)
+        groups = valid_tracks.groupby(valid_tracks, sort=True).indices
+        frame_values = pd.to_numeric(df["frame"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        coordinates = {axis: pd.to_numeric(df[axis], errors='coerce').to_numpy(dtype=float, na_value=np.nan)
+                       for axis in ('x', 'y') if axis in df}
+        values = {col: df[col].to_numpy() for col in ('class', 'manual_track_name', 'manual_identity', 'raw_track_id') if col in df}
+        interpolated = interpolation_mask(df).to_numpy(dtype=bool)
+        bucket_rows: dict[str, list[dict[str, Any]]] = {bucket: [] for bucket in self.ids_tables}
+        bucket_counts = {bucket:0 for bucket in self.ids_tables}
+        for tid, indices in groups.items():
+            if cancelled is not None and cancelled():
+                raise InterruptedError('IDs summary cancelled.')
+            indices = positions[indices]
+            frames = frame_values[indices]
+            valid_frames = np.isfinite(frames)
+            frames = frames[valid_frames].astype(int).tolist()
+            class_text = self.compact_values_text(pd.unique(values['class'][indices])) if 'class' in values else ''
+            manual_values: list[Any] = []
+            for manual_col in ["manual_track_name", "manual_identity"]:
+                if manual_col in values:
+                    manual_values.extend(pd.unique(values[manual_col][indices]))
+            manual_text = self.compact_values_text(manual_values)
+            raw_text = self.compact_values_text(pd.unique(values["raw_track_id"][indices]), numeric_ranges=True) if "raw_track_id" in values else ""
+            row = {
+                "_track_id": int(tid),
+                "class": class_text,
+                "ID(track_id)": display_track_id(int(tid)),
+                "frame": ranges_to_text(contiguous_ranges(frames)),
+                "Frames": len(set(frames)),
+                "Interpolated frames": int(len(np.unique(frame_values[indices][valid_frames & interpolated[indices]]))),
+                "manual_track_name": manual_text,
+                "raw_track_id": raw_text,
+                **{axis: self.coordinate_range_text(values[indices]) for axis, values in coordinates.items()},
+            }
+            bucket = self.ids_class_bucket(class_text)
+            bucket_rows[bucket].append(row)
+            bucket_counts[bucket] += len(indices)
+        return bucket_rows, bucket_counts
+
+    def cache_loaded_ids_summary(self, loaded):
+        prepared = getattr(loaded, '_prepared_ids_summary', None)
+        groups = tuple((key, tuple(names)) for key, names in self.id_class_groups)
+        if (prepared is not None and not self.filter_result_ready()
+                and getattr(loaded, '_prepared_ids_groups', groups) == groups):
+            self._ids_summary_rows, self._ids_summary_bucket_counts = prepared
+            self._ids_summary_key = (self.session.navigation_revision, getattr(self, '_filter_revision', 0))
+
     def update_ids_table(self) -> None:
         if not hasattr(self, "ids_tables"):
             return
@@ -150,43 +200,7 @@ class DataIdsMixin:
             return
         summary_key = (self.session.navigation_revision,getattr(self,'_filter_revision',0))
         if getattr(self,'_ids_summary_key',None) != summary_key:
-            tracks = pd.to_numeric(df["track_id"], errors="coerce")
-            positions = np.flatnonzero(tracks.notna().to_numpy())
-            valid_tracks = tracks.iloc[positions].astype(int)
-            groups = valid_tracks.groupby(valid_tracks, sort=True).indices
-            frame_values = pd.to_numeric(df["frame"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-            coordinates = {axis: pd.to_numeric(df[axis], errors='coerce').to_numpy(dtype=float, na_value=np.nan)
-                           for axis in ('x', 'y') if axis in df}
-            values = {col: df[col].to_numpy() for col in ('class', 'manual_track_name', 'manual_identity', 'raw_track_id') if col in df}
-            interpolated = interpolation_mask(df).to_numpy(dtype=bool)
-            bucket_rows: dict[str, list[dict[str, Any]]] = {bucket: [] for bucket in self.ids_tables}
-            bucket_counts = {bucket:0 for bucket in self.ids_tables}
-            for tid, indices in groups.items():
-                indices = positions[indices]
-                frames = frame_values[indices]
-                valid_frames = np.isfinite(frames)
-                frames = frames[valid_frames].astype(int).tolist()
-                class_text = self.compact_values_text(pd.unique(values['class'][indices])) if 'class' in values else ''
-                manual_values: list[Any] = []
-                for manual_col in ["manual_track_name", "manual_identity"]:
-                    if manual_col in values:
-                        manual_values.extend(pd.unique(values[manual_col][indices]))
-                manual_text = self.compact_values_text(manual_values)
-                raw_text = self.compact_values_text(pd.unique(values["raw_track_id"][indices]), numeric_ranges=True) if "raw_track_id" in values else ""
-                row = {
-                    "_track_id": int(tid),
-                    "class": class_text,
-                    "ID(track_id)": display_track_id(int(tid)),
-                    "frame": ranges_to_text(contiguous_ranges(frames)),
-                    "Frames": len(set(frames)),
-                    "Interpolated frames": int(len(np.unique(frame_values[indices][valid_frames & interpolated[indices]]))),
-                    "manual_track_name": manual_text,
-                    "raw_track_id": raw_text,
-                    **{axis: self.coordinate_range_text(values[indices]) for axis, values in coordinates.items()},
-                }
-                bucket = self.ids_class_bucket(class_text)
-                bucket_rows[bucket].append(row)
-                bucket_counts[bucket] += len(indices)
+            bucket_rows, bucket_counts = self.build_ids_summary(df)
             self._ids_summary_rows = bucket_rows
             self._ids_summary_bucket_counts = bucket_counts
             self._ids_summary_key = summary_key

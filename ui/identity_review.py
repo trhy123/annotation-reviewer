@@ -566,14 +566,28 @@ class IdentityReview(QObject):
         frames, identities = [],[]
         for which in ('begin','end'):
             fields = w.swap_field_edits[which]
-            frame = safe_int(fields['frame'].text(),None)
-            ids = sorted(w.parse_id_text(fields['ids'].text()))
-            if frame is None or not 1 <= frame <= w.session.max_frame:
+            text=fields['frame'].text().strip()
+            frame=int(text) if text.isdigit() else None
+            if text and (frame is None or frame<1):
                 raise ValueError('Set valid Begin and End anchor frames.')
-            frames.append(frame);identities.append(ids)
+            frames.append(frame);identities.append(sorted(w.parse_id_text(fields['ids'].text())))
         mode = w.swap_mode_combo.currentText()
+        if not identities[0]:identities[0]=identities[1] or sorted(w.selected_or_field_ids())
+        if not identities[1]:identities[1]=identities[0]
         if len(identities[0]) < 2 or identities[0] != identities[1]:
             raise ValueError('Begin and End need the same two or more IDs.')
+        available=sorted({int(frame) for tid in identities[0] for frame in w.session.track_frames(tid,kept_only=False)})
+        if not available:
+            raise ValueError('No annotations for these IDs in the requested range.')
+        first=available[0] if frames[0] is None else frames[0]
+        last=available[-1] if frames[1] is None else frames[1]
+        if None not in frames:first,last=sorted((first,last))
+        first,last=max(first,available[0]),min(last,available[-1])
+        from core.reviewer_core import actual_frame_ranges
+        actual,_count=actual_frame_ranges([(first,last)],available) if first<=last else ([],0)
+        if not actual:
+            raise ValueError('No annotations for these IDs in the requested range.')
+        frames=list(actual[0])
         if mode == 'Position' and frames[0] == frames[1]:
             raise ValueError('Position needs different Begin and End anchor frames.')
         if mode == 'Exchange' and len(identities[0]) != 2:
@@ -658,7 +672,7 @@ class IdentityReview(QObject):
         w = self.w;items = self.frame_items(w.current_frame)
         painter.save()
         from ui.preview_editing import editor
-        if (w.id_edit_page_active() and editor(w) is None
+        if (w.command_mode_tabs.currentWidget() is w.edit_tab_widget and editor(w) is None
                 and w.canvas.overlay_marker_mode == 'box' and w.canvas.overlay_box_thickness > 0):
             key = w.merge_target_edit.text(),w.merge_source_edit.text()
             if getattr(self,'merge_highlight_key',None) != key:

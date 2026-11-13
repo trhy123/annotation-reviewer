@@ -33,9 +33,11 @@ def interpolation_mask(frame):
             result |= frame[column].fillna('').astype(str).str.strip().str.lower().isin(['true','yes','on'])
     for column in ('source', 'state', 'position_source'):
         if column in frame:
-            result |= frame[column].fillna('').astype(str).str.contains('interp', case=False, regex=False)
+            values = frame[column].dropna().unique()
+            matching = [value for value in values if 'interp' in str(value).lower()]
+            result |= frame[column].isin(matching)
     if 'position_source' in frame:
-        result |= frame['position_source'].fillna('').astype(str).eq('curve_fill')
+        result |= frame['position_source'].eq('curve_fill').fillna(False)
     return result
 
 

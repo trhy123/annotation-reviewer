@@ -101,6 +101,52 @@ class ResultRoutingTests(unittest.TestCase):
                 w.close_selected_csv_source();detach.assert_not_called();apply.assert_called_once()
                 self.assertEqual(len(apply.call_args.args[0].params['remove_uids']),3)
 
+    def test_file_select_can_cancel_append_and_replace_with_incoming_history(self):
+        from core.annotation_store import ResultStore
+        from test_annotation_store import rows
+        from ui.widgets import QMessageBox
+
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
+            first = Path(folder)/'first.sqlite'
+            second = Path(folder)/'second.sqlite'
+            for path, x, details in ((first, 20, 'First history'), (second, 80, 'Second history')):
+                with ResultStore(path) as store:
+                    store.save(rows().assign(x=x), history=[dict(op='update_box', details=details)])
+            w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
+
+            def choose(dialog):
+                roles = {dialog.buttonRole(button): button for button in dialog.buttons()}
+                self.assertIn(QMessageBox.ButtonRole.AcceptRole, roles)
+                self.assertIn(QMessageBox.ButtonRole.DestructiveRole, roles)
+                roles[choice].click()
+                return dialog.result()
+
+            with patch.object(w, 'auto_open_annotation_video', return_value=''), \
+                 patch.object(w, 'find_bout_metadata_for_csv', return_value={}), \
+                 patch.object(QMessageBox, 'critical', side_effect=AssertionError('load failed')):
+                w.load_csv(first)
+                with patch('ui.operations.file.get_open_file_name', return_value=(str(second), '')), \
+                     patch.object(QMessageBox, 'exec', new=choose):
+                    choice = QMessageBox.ButtonRole.RejectRole
+                    w.file_csv_select_btn.click()
+                    self.assertEqual(w.session.csv_path, first)
+                    self.assertEqual(len(w.session.working_df), 3)
+                    choice = QMessageBox.ButtonRole.AcceptRole
+                    w.file_csv_select_btn.click()
+                    self.assertEqual(w.session.csv_path, first)
+                    self.assertEqual(len(w.session.working_df), 6)
+                    self.assertEqual(w.file_csv_combo.count(), 2)
+                    self.assertEqual(w.prior_history_entries[0]['details'], 'First history')
+                    choice = QMessageBox.ButtonRole.DestructiveRole
+                    with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as confirm:
+                        w.file_csv_select_btn.click()
+                        confirm.assert_called_once()
+            self.assertEqual(w.session.csv_path, second)
+            self.assertEqual(w.session.working_df['x'].tolist(), [80, 80, 80])
+            self.assertEqual(w.file_csv_combo.count(), 1)
+            self.assertEqual([row['details'] for row in w.prior_history_entries], ['Second history'])
+            self.assertEqual(w.history_table.rowCount(), 1)
+
     def test_result_database_is_loaded_and_raw_cache_is_mounted(self):
         from core.annotation_store import ResultStore
         from test_annotation_store import rows

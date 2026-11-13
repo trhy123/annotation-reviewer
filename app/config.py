@@ -48,7 +48,7 @@ INTEGER_BOUTLIST_FIELDS = {
     "capture_frame",
     "nest_x_px",
     "nest_y_px",
-    "trk_capture_frame",
+    "hive_reference_frame",
     "trk_align_first_frame",
     "trk_align_last_frame",
     "trk_reverse",
@@ -552,6 +552,7 @@ def ensure_settings_ini() -> None:
             template.endGroup()
     defaults = {
         "paths/default_boutlist": DEFAULT_BOUTLIST_CONFIG,
+        "ui/theme": "system",
         "paths/auto_open_video": "0",
         "review/verify_before_save": "1",
         "paths/last_video_dir": ".",
@@ -601,6 +602,14 @@ def ensure_settings_ini() -> None:
         "decoder/ffmpeg_path": "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg",
         "decoder/ffprobe_path": "ffprobe.exe" if sys.platform == "win32" else "ffprobe",
         "decoder/hwaccel": "none",
+        "decoder/device": "auto",
+        "decoder/native_hwaccel": "auto",
+        "decoder/native_device": "auto",
+        "decoder/render_gpu": "auto",
+        "color/source": "auto",
+        "color/range": "auto",
+        "color/hdr": "auto",
+        "color/peak": "0",
         "decoder/video_codec": "auto",
         "decoder/ffmpeg_seek": "fast",
         "display/show_ids": "1",
@@ -740,6 +749,8 @@ def ensure_settings_ini() -> None:
         if settings.value(key, None) is None:
             settings.setValue(key, value)
     settings.sync()
+    from app.settings import order_settings_ini
+    order_settings_ini(SETTINGS_INI_PATH)
 
 
 def video_file_filter() -> str:

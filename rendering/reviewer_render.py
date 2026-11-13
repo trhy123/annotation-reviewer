@@ -12,6 +12,7 @@ import threading
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
 
@@ -29,6 +30,7 @@ from core.scale_calibration import (
     normalize_calibration,
 )
 from rendering.gpu_overlay_engine import global_gpu_overlay_engine
+from rendering.gl_overlay_renderer import axis_label_offset
 from rendering.gl_export_renderer import (
     OffscreenFrameRequest,
     OffscreenGlCompositor,
@@ -274,6 +276,7 @@ def _draw_camera_markers(frame: np.ndarray, markers: list[dict[str, Any]]) -> No
             _put_text_alpha_outline(frame, label[:24], (px + 10, max(14, py - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color_bgr, 1)
 
 
+@lru_cache(maxsize=8192)
 def _generate_color(track_id: int) -> tuple[int, int, int]:
     rng = np.random.default_rng(int(track_id) * 9973 + 17)
     return tuple(int(v) for v in rng.integers(70, 255, size=3))
@@ -2581,11 +2584,15 @@ def _draw_display_axes(frame: np.ndarray, video_info: dict[str, Any], options: d
     for x_px, value_cm in x_ticks:
         x = int(round(x_px))
         cv2.line(frame, (x, int(round(hy - tick_len))), (x, int(round(hy + tick_len))), color, max(1, width - 1), cv2.LINE_AA)
-        _put_text_alpha_outline(frame, f"{value_cm:g}", (x + 2, int(round(hy + tick_len + 13))), cv2.FONT_HERSHEY_SIMPLEX, label_scale, label_color, 1)
+        text = f"{value_cm:g}"
+        (text_w, text_h), _baseline = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, label_scale, 1)
+        _put_text_alpha_outline(frame, text, (int(round(x - text_w / 2)), int(round(hy + tick_len + 4 + text_h))), cv2.FONT_HERSHEY_SIMPLEX, label_scale, label_color, 1)
     for y_px, value_cm in y_ticks:
         y = int(round(y_px))
         cv2.line(frame, (int(round(hx - tick_len)), y), (int(round(hx + tick_len)), y), color, max(1, width - 1), cv2.LINE_AA)
-        _put_text_alpha_outline(frame, f"{value_cm:g}", (int(round(hx + tick_len + 3)), y - 2), cv2.FONT_HERSHEY_SIMPLEX, label_scale, label_color, 1)
+        text = f"{value_cm:g}"
+        (_text_w, text_h), _baseline = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, label_scale, 1)
+        _put_text_alpha_outline(frame, text, (int(round(hx + tick_len + 4)), int(round(y + text_h / 2))), cv2.FONT_HERSHEY_SIMPLEX, label_scale, label_color, 1)
 
 
 def _draw_manual_points(frame: np.ndarray, frame_id: int, options: dict[str, Any]) -> None:
@@ -2711,6 +2718,7 @@ def _augment_gl_export_packet(
         screen: bool = False,
         weight: int = 600,
         outline_width: float = 1.5,
+        offset: tuple[float, float] = (0.0, 0.0),
     ) -> None:
         if not str(value):
             return
@@ -2725,6 +2733,8 @@ def _augment_gl_export_packet(
                 outline_rgba=(0, 0, 0, 255),
                 outline_width=max(0.0, float(outline_width)),
                 screen_space=bool(screen),
+                screen_offset_x=offset[0],
+                screen_offset_y=offset[1],
             )
         )
 
@@ -2784,10 +2794,16 @@ def _augment_gl_export_packet(
             )
             for x, value_cm in x_ticks:
                 add_segment((x, origin_y - tick_len), (x, origin_y + tick_len), (*rgb, axis_alpha), max(1.0, axis_width - 1.0))
-                add_text((x, origin_y), f"{value_cm:g}", (*label_rgb, 255), label_size, outline_width=1.0)
+                add_text((x, origin_y), f"{value_cm:g}", (*label_rgb, 255), label_size,
+                    weight=500, outline_width=1.0,
+                    offset=axis_label_offset(f"{value_cm:g}", label_size, tick_len,
+                        horizontal=True, pixel_font=True, outline_width=1.0))
             for y, value_cm in y_ticks:
                 add_segment((origin_x - tick_len, y), (origin_x + tick_len, y), (*rgb, axis_alpha), max(1.0, axis_width - 1.0))
-                add_text((origin_x, y), f"{value_cm:g}", (*label_rgb, 255), label_size, outline_width=1.0)
+                add_text((origin_x, y), f"{value_cm:g}", (*label_rgb, 255), label_size,
+                    weight=500, outline_width=1.0,
+                    offset=axis_label_offset(f"{value_cm:g}", label_size, tick_len,
+                        horizontal=False, pixel_font=True, outline_width=1.0))
 
     if bool(display_options.get("show_camera_markers", False)):
         markers_by_frame = display_options.get("camera_markers_by_frame", {}) or {}

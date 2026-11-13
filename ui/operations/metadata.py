@@ -21,7 +21,7 @@ from core.reviewer_core import bout_identifier
 from core.reviewer_core import display_track_id
 from core.reviewer_core import infer_bout_id_from_csv
 from core.reviewer_core import safe_float
-from core.reviewer_core import safe_int
+from core.reviewer_core import safe_int, normalize_frame_ranges
 from core.scale_calibration import calibration_display_text
 from core.scale_calibration import calibration_mean_scale
 from core.scale_calibration import calibration_to_json_value
@@ -105,6 +105,7 @@ class OperationsMetadataMixin:
             "capture_frame": int_field("capture_frame"),
             "nest_x_px": int_field("nest_x_px"),
             "nest_y_px": int_field("nest_y_px"),
+            "hive_reference_frame": int_field("hive_reference_frame"),
             "scale_px_per_cm": float_field("scale_px_per_cm"),
             "scale_calibration": scale_calibration_field(),
             "victim_id_at_capture": int_field("victim_id_at_capture"),
@@ -155,14 +156,16 @@ class OperationsMetadataMixin:
                     )
                 )
             if 'capture_frame' in changes:
+                previous_capture_frame=self.session.working_capture_frame
                 self.session.add_command(EditCommand("set_capture", {"capture_frame": incoming["capture_frame"]}, note="Sync Points from boutlist"))
-                self.manual_metadata["capture_frame"] = incoming["capture_frame"]
-            if {'nest_x_px', 'nest_y_px'} & changes.keys():
+                self.preserve_manual_capture_alignment(previous_capture_frame)
+            if {'nest_x_px', 'nest_y_px', 'hive_reference_frame'} & changes.keys():
                 self.session.add_command(
                     EditCommand(
                         "set_hive",
                         {"x": incoming.get("nest_x_px", current.get("nest_x_px")),
-                         "y": incoming.get("nest_y_px", current.get("nest_y_px"))},
+                         "y": incoming.get("nest_y_px", current.get("nest_y_px")),
+                         "frame": incoming.get("hive_reference_frame", current.get("hive_reference_frame"))},
                         note="Sync Points from boutlist",
                     )
                 )
@@ -216,11 +219,16 @@ class OperationsMetadataMixin:
                     (("start_frame", "analysis_start_frame"), ("end_frame", "analysis_end_frame"))
                     if source in command.params}
         if command.op == "set_capture":
-            return {"capture_frame": command.params.get("capture_frame")}
+            fields={"capture_frame": command.params.get("capture_frame")}
+            if hasattr(self,"match_trk_capture_spin") and self.match_trk_capture_spin.text().strip():
+                fields["trk_capture_frame"]=float(self.match_trk_capture_spin.value())
+            return fields
         if command.op == "set_hive":
             return {
                 "nest_x_px": command.params.get("x"),
                 "nest_y_px": command.params.get("y"),
+                "hive_reference_frame": (command.params.get("frame", 1)
+                    if all(math.isfinite(safe_float(command.params.get(key), math.nan)) for key in ('x','y')) else None),
             }
         if command.op == "set_scale":
             return {"scale_px_per_cm": command.params.get("scale_px_per_cm")}
@@ -248,7 +256,7 @@ class OperationsMetadataMixin:
             return {}
         return {
             "capture_frame": int(self.match_capture_spin.value()),
-            "trk_capture_frame": int(self.match_trk_capture_spin.value()),
+            "trk_capture_frame": float(self.match_trk_capture_spin.value()) if self.match_trk_capture_spin.text().strip() else None,
             "trk_align_first_frame": int(self.match_trk_first_spin.value()),
             "trk_align_last_frame": int(self.match_trk_last_spin.value()),
             "trk_reverse": int(self.match_trk_reverse_check.isChecked()),
@@ -294,7 +302,7 @@ class OperationsMetadataMixin:
         row = table.loc[row_idx]
         incoming = {
             "capture_frame": safe_int(row.get("capture_frame"), 0) or 0,
-            "trk_capture_frame": safe_int(row.get("trk_capture_frame"), 0) or 0,
+            "trk_capture_frame": safe_float(row.get("trk_capture_frame"), None),
             "trk_align_first_frame": safe_int(row.get("trk_align_first_frame"), 0) or 0,
             "trk_align_last_frame": safe_int(row.get("trk_align_last_frame"), 0) or 0,
             "trk_reverse": int(self.metadata_bool(row.get("trk_reverse", 0))),
@@ -419,7 +427,7 @@ class OperationsMetadataMixin:
                         continue
                     if key in {
                         "analysis_start_frame", "analysis_end_frame", "capture_frame",
-                        "hive_x_px", "hive_y_px",
+                        "hive_x_px", "hive_y_px", "hive_reference_frame",
                         "victim_id_at_capture", "captor_id_at_capture",
                     }:
                         parsed = safe_int(value, None)
@@ -477,6 +485,7 @@ class OperationsMetadataMixin:
             "capture_frame": ["capture_frame"],
             "nest_x_px": ["nest_x_px", "hive_x_px", "hive_x"],
             "nest_y_px": ["nest_y_px", "hive_y_px", "hive_y"],
+            "hive_reference_frame": ["hive_reference_frame"],
             "scale_px_per_cm": ["scale_px_per_cm"],
         }
         out: dict[str, Any] = {}
@@ -521,6 +530,7 @@ class OperationsMetadataMixin:
                 "capture_frame": source.get("capture_frame"),
                 "nest_x_px": source.get("nest_x_px", source.get("hive_x_px")),
                 "nest_y_px": source.get("nest_y_px", source.get("hive_y_px")),
+                "hive_reference_frame": source.get("hive_reference_frame"),
                 "scale_px_per_cm": source.get("scale_px_per_cm"),
                 "scale_calibration": source.get("scale_calibration"),
                 "info_events": source.get("info_events"),
@@ -562,7 +572,7 @@ class OperationsMetadataMixin:
                 continue
             if key in {
                 "analysis_start_frame", "analysis_end_frame", "capture_frame",
-                "hive_x_px", "hive_y_px",
+                "hive_x_px", "hive_y_px", "hive_reference_frame",
                 "victim_id_at_capture", "captor_id_at_capture",
             }:
                 parsed = safe_int(value, None)
@@ -743,7 +753,11 @@ class OperationsMetadataMixin:
             following = not getattr(self, '_hive_preview_fixed', False) and cursor is not None
             point = cursor if following else getattr(self, '_hive_point_draft', None)
             if point is not None and all(math.isfinite(safe_float(value, math.nan)) for value in point):
-                if following or not self.camera_hive_uses_canvas_coordinates():
+                if not following:
+                    frame = getattr(self, '_hive_reference_frame_draft', self.current_frame)
+                    point = self.camera_canvas_transform_point(
+                        self.camera_reference_matrix(frame, expanded=False), *point)
+                if point is not None:
                     point = self.canvas.source_to_display_float(*point)
             else:
                 point = None
@@ -778,22 +792,13 @@ class OperationsMetadataMixin:
             return str(frame) if frame is not None and frame > 0 else "-"
 
         def hive_text() -> str:
-            draft = getattr(self, '_hive_point_draft', None) if self.setting_hive else (
-                self.session.working_hive_x_px, self.session.working_hive_y_px)
+            draft = getattr(self, '_hive_point_draft', None) if self.setting_hive else self.hive_point_in_reference()
             if draft is None:
                 return '-, -'
             hx = safe_float(draft[0], math.nan)
             hy = safe_float(draft[1], math.nan)
             if not (math.isfinite(hx) and math.isfinite(hy)):
                 return "-, -"
-            if (
-                self.camera_hive_uses_canvas_coordinates()
-                and hasattr(self, "points_tab_widget")
-                and self.edit_tabs.currentWidget() is self.points_tab_widget
-            ):
-                source_point = self.camera_canvas_point_to_source(float(hx), float(hy), int(self.current_frame))
-                if source_point is not None:
-                    return f"{int(round(source_point[0]))}, {int(round(source_point[1]))}"
             return f"{int(round(hx))}, {int(round(hy))}"
 
         self.set_start_btn.setText(tr(frame_text(self.session.working_analysis_start_frame)))
@@ -816,6 +821,10 @@ class OperationsMetadataMixin:
             button = getattr(self, name)
             button.setToolTip(tr(button.text()))
             button.setMinimumWidth(button.fontMetrics().horizontalAdvance(button.text()) + 12)
+        if hive_text() != '-, -':
+            frame = (getattr(self, '_hive_reference_frame_draft', self.current_frame)
+                     if self.setting_hive else self.session.working_info_points.get('hive_reference_frame', '?'))
+            self.hive_btn.setToolTip(f"{hive_text()} (Frame={frame})")
         blocked = self.save_target_only_check.blockSignals(True)
         self.save_target_only_check.setChecked(bool(self.save_target_only))
         self.save_target_only_check.blockSignals(blocked)
@@ -915,9 +924,27 @@ class OperationsMetadataMixin:
                 str(event["type"]).casefold(),
             )
         )
-        if normalized == self.normalized_info_events() or not self.prepare_for_annotation_edit():
+        previous = self.normalized_info_events()
+        if normalized == previous or not self.prepare_for_annotation_edit():
             return False
-        command = EditCommand("set_info_events", {"events": normalized}, note=note)
+        from collections import Counter
+        definitions = self.event_type_map()
+        def changed(items, other):
+            counts = Counter((event["type"],event["start"],event["end"]) for event in other)
+            result = []
+            for event in items:
+                key = event["type"],event["start"],event["end"]
+                if counts[key]:
+                    counts[key] -= 1
+                else:
+                    definition = definitions.get(event["type"],{})
+                    result.append({**event,"name":definition.get("name",event["type"])})
+            return result
+        changes = {"before":changed(previous,normalized),"after":changed(normalized,previous)}
+        ranges = normalize_frame_ranges([(event["start"],event["end"])
+            for items in changes.values() for event in items])
+        command = EditCommand("set_info_events", {"events": normalized, "ranges":ranges,
+            "_event_changes":changes}, note=note)
         self.session.add_command(command)
         self.after_lightweight_metadata_changed(note, command)
         return True
@@ -971,6 +998,7 @@ class OperationsMetadataMixin:
             table.setColumnWidth(column, max(90, table.columnWidth(column)))
         table.blockSignals(False)
         self.select_info_event_columns(preserve_columns)
+        self.info_event_selection_changed()
         self._info_event_center_key = None
         self.update_info_event_focus(center=False)
 
@@ -997,8 +1025,11 @@ class OperationsMetadataMixin:
             self._info_event_bold_columns = active_columns
         if not center or not events:
             return
-        focus_columns = list(active_columns)
-        if focus_columns:
+        selected=self.selected_info_event_columns()
+        focus_columns = selected or list(active_columns)
+        if selected:
+            focus_key=("selected",*selected)
+        elif focus_columns:
             focus_key: tuple[Any, ...] = ("active", *focus_columns)
         else:
             previous_column = next(
@@ -1045,8 +1076,6 @@ class OperationsMetadataMixin:
         if not (0 <= int(column) < len(events)):
             return
         event = events[int(column)]
-        target = max(int(event["start"]), min(int(self.current_frame), int(event["end"])))
-        self.sync_video_to_frame(target, update_panels=True)
         combo_index = self.info_event_type_combo.findData(event["type"])
         if combo_index >= 0:
             self.info_event_type_combo.blockSignals(True)
@@ -1054,9 +1083,25 @@ class OperationsMetadataMixin:
             self.info_event_type_combo.blockSignals(False)
 
     def info_event_cell_double_clicked(self, row: int, column: int) -> None:
-        item = self.info_events_table.item(row, column)
-        if item is not None:
-            self.info_events_table.editItem(item)
+        events=self.normalized_info_events()
+        if 0 <= column < len(events):
+            self.select_info_event_columns([column])
+            event=events[column]
+            target=max(int(event["start"]),min(int(self.current_frame),int(event["end"])))
+            self.sync_video_to_frame(target,update_panels=True)
+
+    def info_event_selection_changed(self) -> None:
+        if not hasattr(self,"slider"):
+            return
+        events=self.normalized_info_events()
+        self.slider.selected_event_ranges={
+            (int(events[column]["start"]),int(events[column]["end"]),str(events[column]["type"]))
+            for column in self.selected_info_event_columns() if column < len(events)}
+        self.slider.update()
+        if self.selected_info_event_columns():
+            self.update_info_event_focus(center=True,force_center=True)
+        else:
+            self._info_event_center_key=None
 
     def info_event_item_changed(self, item: QTableWidgetItem) -> None:
         column = int(item.column())
@@ -1134,14 +1179,28 @@ class OperationsMetadataMixin:
         columns = set(self.selected_info_event_columns())
         if columns:
             events = [event for index, event in enumerate(self.normalized_info_events()) if index not in columns]
-            self.commit_info_events(events, note="Delete information event")
+            self.select_info_event_columns([])
+            if not self.commit_info_events(events, note="Delete information event"):
+                self.select_info_event_columns(columns)
 
     def show_review_verification_dialog(self, *, after_save: bool = False) -> bool:
         from datetime import date
         from html import escape
 
         self._review_submission = None
-        if getattr(self, '_bout_is_open', True):
+        review_target = getattr(self.session, 'review_queue_target', None)
+        if review_target is not None:
+            path = review_target[1]
+            if path is None:
+                self.statusBar().showMessage(tr('Use the review queue buttons to save this review status.'), 6000)
+                return True
+            from ui.review_queue import validate_active_review
+            try:
+                validate_active_review(self)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, tr('Boutlist update failed'), tr(str(exc)))
+                return False
+        elif getattr(self, '_bout_is_open', True):
             path = getattr(self, 'selected_boutlist_path', None) or self.configured_boutlist_path()
         elif self.session.csv_path is not None or self.session.video_path is not None:
             # Close retains the previous row for the next Select bout session.

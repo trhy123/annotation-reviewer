@@ -38,6 +38,8 @@ REVIEWER_METADATA_KEYS = (
     "capture_frame",
     "hive_x_px",
     "hive_y_px",
+    "hive_reference_frame",
+    "axis_origin",
     "scale_px_per_cm",
     "victim_id_at_capture",
     "captor_id_at_capture",

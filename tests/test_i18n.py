@@ -183,7 +183,8 @@ class LanguageTests(unittest.TestCase):
         from core.reviewer_core import EditCommand
         install(self.app,'zh_CN')
         with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
-            target=dict(detection_file='data.sqlite',start_frame=1,end_frame=2,track_id=1,status='corrected',phase='baseline')
+            source=Path(folder)/'data.sqlite';source.touch()
+            target=dict(detection_file=str(source),start_frame=1,end_frame=2,track_id=1,status='corrected',phase='baseline')
             queue=ReviewQueue(w,None,target=target);queue.initial_jump.stop()
             self.assertEqual(queue.table.item(0,4).text(),'已修正')
             self.assertEqual(queue.rows[0]['status'],'corrected');queue.close()
@@ -239,6 +240,33 @@ class LanguageTests(unittest.TestCase):
             item=w.verify_types_table.item(0,2)
             item.setText('Preview')
             self.assertEqual(item.toolTip(),'Preview')
+
+    def test_color_and_gpu_choices_return_to_english_and_show_resolved_auto(self):
+        from ui.color_settings import ColorControls
+        from types import SimpleNamespace
+        from PySide6.QtWidgets import QLineEdit
+        install(self.app,'zh_CN')
+        main=SimpleNamespace(session=SimpleNamespace(video_path=Path('video.mp4')),
+            decoder_ffprobe_edit=QLineEdit(),decoder_ffmpeg_edit=QLineEdit())
+        controls=ColorControls(main)
+        controls.applied_values=controls.values()
+        with patch('media.decoding.video_color_metadata',return_value=dict(width=1920,height=1080,pix_fmt='yuv420p')):
+            controls.refresh_info()
+        install(self.app,'en')
+        self.assertEqual(controls.source.displayText(controls.source.currentText()),'Auto (BT.709)')
+        self.assertEqual(controls.levels.displayText(controls.levels.currentText()),'Auto (Limited)')
+        self.assertEqual(controls.hdr.displayText(controls.hdr.currentText()),'Auto → SDR (SDR)')
+        self.assertIn('inferred',controls.info.toolTip())
+        self.assertFalse(any('\u4e00'<=c<='\u9fff' for c in controls.info.text()+controls.info.toolTip()))
+        with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
+            for language in ('zh_CN','en'):
+                install(self.app,language);w.refresh_auto_choices()
+            self.assertEqual(w.render_gpu_combo.itemText(0),'Auto')
+            self.assertTrue(w.render_gpu_combo.displayText('Auto').startswith('Auto ('))
+            for combo in (w.color_controls.source,w.color_controls.levels,w.color_controls.hdr,w.render_gpu_combo):
+                for i in range(combo.count()):
+                    self.assertFalse(any('\u4e00'<=c<='\u9fff' for c in combo.displayText(combo.itemText(i))))
+        controls.deleteLater()
 
     def test_domain_terms_and_dynamic_scale_status(self):
         install(self.app,'zh_CN')
@@ -306,7 +334,8 @@ class LanguageTests(unittest.TestCase):
         from ui.review_queue import ReviewQueue
         install(self.app,'en')
         with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
-            target=dict(detection_file='data.sqlite',start_frame=1,end_frame=2,track_id=1,status='corrected',phase='baseline')
+            source=Path(folder)/'data.sqlite';source.touch()
+            target=dict(detection_file=str(source),start_frame=1,end_frame=2,track_id=1,status='corrected',phase='baseline')
             queue=ReviewQueue(w,None,target=target);queue.initial_jump.stop();queue.select_current_row()
             for locale,status,title in [('zh_CN','已修正','核验列表'),('en','Fixed','Review queue')]:
                 install(self.app,locale)

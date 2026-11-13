@@ -21,7 +21,7 @@ from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
 from app.settings import load_overlay_worker_settings
-from core.boutlist_fields import validate_mapping
+from core.boutlist_fields import mapping_from_catalog
 from app.settings import settings_path_text
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import display_track_id
@@ -50,9 +50,17 @@ from ui.widgets import QComboBox, ResolvedComboBox, QLineEdit, SimpleFloatEdit, 
 from ui.file_picker import get_open_file_name
 
 
-DISPLAY_SETTINGS_GROUPS = ['Box', 'Axis', 'Metric grid', 'Trail before', 'Trail after',
-                           'Trajectory picking', 'HUD', 'Overlay renderer', 'Playback', 'Decoder',
-                           'Camera canvas', 'Event types', 'Boutlist fields', 'Others']
+DISPLAY_SETTINGS_GROUPS = ['Box', 'Trail before', 'Trail after', 'Trajectory picking',
+                           'Axis', 'Metric grid', 'Camera canvas', 'HUD', 'Overlay renderer',
+                           'Playback', 'Decoder', 'Color', 'Event types', 'Boutlist fields', 'Others']
+
+
+def settings_scope_contains(key, scope):
+    if scope == 'Boutlist sync fields':
+        return key.startswith('boutlist_sync/')
+    if scope == 'Review fields':
+        return key.startswith('verify_types/')
+    return scope == 'All' or display_settings_group(key) == scope
 
 
 class _LanguageComboBox(QComboBox):
@@ -66,9 +74,10 @@ class _LanguageComboBox(QComboBox):
 
 
 def display_settings_group(key):
+    if key.startswith('color/'): return 'Color'
     if key.startswith('event_types/'): return 'Event types'
     if key.startswith('verify_types/'): return 'Boutlist fields'
-    if key.startswith(('boutlist_fields/', 'review/')) or key in ('paths/default_boutlist', 'paths/auto_open_video'):
+    if key.startswith(('boutlist_sync/', 'boutlist_fields/', 'review/')) or key in ('paths/default_boutlist', 'paths/auto_open_video'):
         return 'Boutlist fields'
     if key.startswith('display/trail_before_'): return 'Trail before'
     if key.startswith('display/trail_after_'): return 'Trail after'
@@ -240,7 +249,6 @@ class DataDisplayMixin:
         axis.addWidget(self.axis_label_font_spin, 4, 1)
         axis.addWidget(QLabel(tr("Text outline:")), 4, 2, alignment=Qt.AlignRight)
         axis.addWidget(self.axis_label_outline_spin, 4, 3)
-        outer.addWidget(axis_group)
 
         metric_grid_group = QGroupBox(tr("Metric grid"))
         mg = QGridLayout(metric_grid_group)
@@ -274,7 +282,6 @@ class DataDisplayMixin:
         mg.addWidget(self.metric_grid_style_combo, 1, 3)
         mg.addWidget(QLabel(tr("Outline:")), 1, 4, alignment=Qt.AlignRight)
         mg.addWidget(self.metric_grid_outline_spin, 1, 5)
-        outer.addWidget(metric_grid_group)
 
         self.before_start_color = QColor(255, 255, 0)
         self.before_end_color = QColor(140, 70, 0)
@@ -309,6 +316,8 @@ class DataDisplayMixin:
             picking.addWidget(widget)
         picking.addStretch(1)
         outer.addWidget(self.trajectory_pick_group)
+        outer.addWidget(axis_group)
+        outer.addWidget(metric_grid_group)
         for field in (self.pick_before_edit, self.pick_after_edit):
             self.pick_all_check.toggled.connect(lambda value, field=field: field.setEnabled(not value))
             field.setEnabled(not self.pick_all_check.isChecked())
@@ -385,6 +394,16 @@ class DataDisplayMixin:
         self.decoder_threads_spin = SimpleIntEdit()
         self.decoder_threads_spin.setRange(0, 128)
         self.decoder_threads_spin.setValue(max(0, safe_int(self.settings.value("decoder/threads", PERFORMANCE_DEFAULTS["decoder/threads"]), PERFORMANCE_DEFAULTS["decoder/threads"]) or 0))
+        self.decoder_index_workers_spin = SimpleIntEdit()
+        self.decoder_index_workers_spin.setRange(0, 8)
+        self.decoder_index_workers_spin.setEmptyValue(0)
+        self.decoder_index_workers_spin.setValue(safe_int(self.settings.value("decoder/index_workers", 0), 0) or 0)
+        self.decoder_index_workers_spin.setToolTip(tr("Blank / 0 = Auto: start one segment, then adjust up to 4 workers using measured throughput and current RAM. Under memory pressure, wait before starting another segment. Manual: 1–8, still subject to RAM. Applies on the next index job."))
+        self.decoder_reverse_cache_spin = SimpleIntEdit()
+        self.decoder_reverse_cache_spin.setRange(0, 16384)
+        self.decoder_reverse_cache_spin.setEmptyValue(0)
+        self.decoder_reverse_cache_spin.setValue(safe_int(self.settings.value("decoder/reverse_cache_mib", 0), 0) or 0)
+        self.decoder_reverse_cache_spin.setToolTip(tr("Reverse-frame buffer budget, 0–16384 MiB. Blank / 0 = Auto: up to 4 GiB or one eighth of RAM remaining after the system reserve. Manual requests are capped at one quarter. RAM is checked during playback; future blocks shrink under pressure. Decoder/display memory is extra."))
         self.decoder_ffmpeg_edit = QLineEdit(str(self.settings.value("decoder/ffmpeg_path", "ffmpeg")))
         self.decoder_ffmpeg_browse_btn = QPushButton(tr("Browse"))
         self.decoder_ffmpeg_browse_btn.clicked.connect(self.choose_ffmpeg_path)
@@ -421,15 +440,15 @@ class DataDisplayMixin:
         decoder.addWidget(QLabel(tr("Render:")), 0, 0)
         decoder.addWidget(self.render_mode_combo, 0, 1)
         decoder.addWidget(QLabel(tr("Backend:")), 0, 2)
-        decoder.addWidget(self.decoder_backend_combo, 0, 3)
+        decoder.addWidget(self.decoder_backend_combo, 0, 3, 1, 2)
         decoder.addWidget(QLabel(tr("HW accel:")), 1, 0)
         decoder.addWidget(self.decoder_hwaccel_combo, 1, 1)
         decoder.addWidget(QLabel(tr("Codec:")), 1, 2)
-        decoder.addWidget(self.decoder_codec_combo, 1, 3)
+        decoder.addWidget(self.decoder_codec_combo, 1, 3, 1, 2)
         decoder.addWidget(QLabel(tr("Threads:")),2, 0)
         decoder.addWidget(self.decoder_threads_spin, 2, 1)
         decoder.addWidget(QLabel(tr("Seek:")), 2, 2)
-        decoder.addWidget(self.decoder_seek_combo, 2, 3)
+        decoder.addWidget(self.decoder_seek_combo, 2, 3, 1, 2)
         decoder.addWidget(QLabel(tr("FFmpeg:")), 3, 0)
         decoder.addWidget(self.decoder_ffmpeg_edit, 3, 1, 1, 3)
         decoder.addWidget(self.decoder_ffmpeg_browse_btn, 3, 4)
@@ -439,8 +458,58 @@ class DataDisplayMixin:
         decoder.addWidget(QLabel(tr("libmpv library:")), 5, 0)
         decoder.addWidget(self.libmpv_path_edit, 5, 1, 1, 3)
         decoder.addWidget(self.libmpv_path_browse_btn, 5, 4)
+        decoder.addWidget(QLabel(tr("Index workers:")), 6, 0)
+        decoder.addWidget(self.decoder_index_workers_spin, 6, 1)
+        decoder.addWidget(QLabel(tr("Reverse MiB:")), 6, 2)
+        decoder.addWidget(self.decoder_reverse_cache_spin, 6, 3)
+
+        self.native_hwaccel_combo = ResolvedComboBox()
+        self.native_hwaccel_combo.addItems(["auto"]+[value for value in hwaccel_items if value not in ("auto", "qsv")])
+        self.native_hwaccel_combo.setCurrentText(str(self.settings.value("decoder/native_hwaccel", "auto")))
+        configure_decoder_combo(self.native_hwaccel_combo)
+        self.native_hwaccel_combo.setToolTip(tr("Hardware API for native libmpv forward playback. HW accel above controls FFmpeg / reverse decoding. Auto keeps libmpv's safe automatic selection."))
+        self.native_hwaccel_combo.currentTextChanged.connect(lambda _value:self.reload_decoder_devices(native=True))
+        self.decoder_device_combo = QComboBox()
+        self.decoder_device_combo.setEditable(True)
+        configure_decoder_combo(self.decoder_device_combo)
+        self.native_device_combo = QComboBox()
+        self.native_device_combo.setEditable(True)
+        configure_decoder_combo(self.native_device_combo)
+        self.native_device_combo.setToolTip(tr("Select a native hardware API first. Device selection is available for D3D11VA, DXVA2, CUDA and VAAPI; Auto / VideoToolbox remain system-managed."))
+        self.decoder_device_combo.setToolTip(tr("FFmpeg device: Auto or an API-specific adapter index / device path. Changing hardware API resets the device to Auto. Select an explicit API before choosing a device."))
+        self.render_gpu_combo = ResolvedComboBox()
+        configure_decoder_combo(self.render_gpu_combo)
+        self.render_gpu_combo.addItem("Auto", "auto")
+        if sys.platform == "win32":
+            self.render_gpu_combo.addItem("Power saving", "low")
+            self.render_gpu_combo.addItem("High performance", "high")
+        elif sys.platform.startswith("linux"):
+            self.render_gpu_combo.addItem("Primary GPU", "0")
+            self.render_gpu_combo.addItem("Secondary GPU", "1")
+        self.render_gpu_combo.setToolTip(tr("Save Decoder settings and restart to change the rendering GPU. Windows uses a per-executable preference (source runs share Python); the OS / driver makes the final choice. macOS manages GPU selection."))
+        self.decoder_device_apply = QPushButton(tr("Apply"))
+        self.decoder_device_apply.clicked.connect(self.reload_preview_decoders)
+        self.decoder_hwaccel_combo.currentTextChanged.connect(lambda _value:self.reload_decoder_devices())
+        self.gpu_status_label = QLabel()
+        self.gpu_status_label.setWordWrap(True)
+        decoder.addWidget(QLabel(tr("Render GPU:")), 7, 0)
+        decoder.addWidget(self.render_gpu_combo, 7, 1)
+        decoder.addWidget(QLabel(tr("FFmpeg device:")), 7, 2, alignment=Qt.AlignRight)
+        decoder.addWidget(self.decoder_device_combo, 7, 3)
+        decoder.addWidget(self.decoder_device_apply, 7, 4, 2, 1)
+        decoder.addWidget(QLabel(tr("Native HW:")), 8, 0)
+        decoder.addWidget(self.native_hwaccel_combo, 8, 1)
+        decoder.addWidget(QLabel(tr("Native device:")), 8, 2, alignment=Qt.AlignRight)
+        decoder.addWidget(self.native_device_combo, 8, 3)
+        decoder.addWidget(self.gpu_status_label, 9, 0, 1, 5)
+        self.indexes_btn = QPushButton(tr("Indexes…"))
+        self.indexes_btn.clicked.connect(self.open_video_indexes)
+        decoder.addWidget(self.indexes_btn, 6, 4)
+        from ui.color_settings import ColorControls
+        self.color_controls = ColorControls(self)
 
         canvas_group = QGroupBox(tr("Camera canvas"))
+        outer.insertWidget(outer.indexOf(self.hud_group),canvas_group)
         canvas_layout = QGridLayout(canvas_group)
         canvas_layout.setContentsMargins(6, 5, 6, 5)
         canvas_layout.setHorizontalSpacing(5)
@@ -756,7 +825,7 @@ class DataDisplayMixin:
         self.playback_rate_timer.start()
         outer.addWidget(playback_group)
         outer.addWidget(decoder_group)
-        outer.addWidget(canvas_group)
+        outer.addWidget(self.color_controls)
         self.default_boutlist_edit = QLineEdit(str(resolve_config_path(self.settings.value("paths/default_boutlist", DEFAULT_BOUTLIST_CONFIG), DEFAULT_BOUTLIST_PATH)))
         self.auto_open_video_check = QCheckBox(tr("Auto open corresponding file"))
         self.auto_open_video_check.setChecked(str(self.settings.value("paths/auto_open_video", "1")).lower() not in {"0", "false", "no"})
@@ -844,19 +913,19 @@ class DataDisplayMixin:
         for widget in [self.ui_window_width_spin, self.ui_window_height_spin, self.ui_info_height_spin]:
             widget.valueChanged.connect(self.apply_ui_geometry_from_controls)
         self.ui_right_width_spin.valueChanged.connect(self.apply_right_panel_width)
-        others.addWidget(QLabel(tr("UI size:")), 0, 0)
-        others.addWidget(QLabel(tr("Right panel W:")), 0, 1, alignment=Qt.AlignRight)
-        others.addWidget(self.ui_right_width_spin, 0, 2)
-        others.addWidget(QLabel(tr("Info panel H:")), 0, 3, alignment=Qt.AlignRight)
-        others.addWidget(self.ui_info_height_spin, 0, 4)
-        others.addWidget(QLabel(tr("Window W/H:")), 1, 1, alignment=Qt.AlignRight)
-        others.addWidget(self.ui_window_width_spin, 1, 2)
-        others.addWidget(self.ui_window_height_spin, 1, 3)
-        others.addWidget(self.sync_ui_geometry_btn, 1, 4)
+        others.addWidget(QLabel(tr("UI size:")), 1, 0)
+        others.addWidget(QLabel(tr("Right panel W:")), 1, 1, alignment=Qt.AlignRight)
+        others.addWidget(self.ui_right_width_spin, 1, 2)
+        others.addWidget(QLabel(tr("Info panel H:")), 1, 3, alignment=Qt.AlignRight)
+        others.addWidget(self.ui_info_height_spin, 1, 4)
+        others.addWidget(QLabel(tr("Window W/H:")), 2, 1, alignment=Qt.AlignRight)
+        others.addWidget(self.ui_window_width_spin, 2, 2)
+        others.addWidget(self.ui_window_height_spin, 2, 3)
+        others.addWidget(self.sync_ui_geometry_btn, 2, 4)
         from ui.class_catalog import ClassCatalogEditor
         self.class_catalog_editor=ClassCatalogEditor(self)
-        others.addWidget(QLabel(tr('Classes:')),2,0,alignment=Qt.AlignLeft|Qt.AlignTop)
-        others.addWidget(self.class_catalog_editor,2,1,1,4)
+        others.addWidget(QLabel(tr('Classes:')),0,0,alignment=Qt.AlignLeft|Qt.AlignTop)
+        others.addWidget(self.class_catalog_editor,0,1,1,4)
         self.language_combo = _LanguageComboBox(self.reload_language_choices)
         self.language_combo.setProperty('translateChoices', False)
         self.language_combo.addItem('English', 'en')
@@ -867,15 +936,22 @@ class DataDisplayMixin:
         self.language_combo.activated.connect(self.apply_ui_language)
         self.language_browse_btn = QPushButton(tr('Browse'))
         self.language_browse_btn.clicked.connect(self.browse_ui_language)
-        others.addWidget(QLabel(tr('Language:')),3,0)
-        others.addWidget(self.language_combo,3,1,1,2)
-        others.addWidget(self.language_browse_btn,3,3,1,2,alignment=Qt.AlignLeft)
+        others.addWidget(QLabel(tr('Language:')), 3, 0)
+        others.addWidget(self.language_combo, 3, 1)
+        others.addWidget(self.language_browse_btn, 3, 2)
+        others.addWidget(QLabel(tr('Theme:')), 3, 3, alignment=Qt.AlignRight)
+        self.theme_combo=QComboBox()
+        self.theme_combo.addItem('Follow system','system')
+        self.theme_combo.addItem('Light','light')
+        self.theme_combo.addItem('Dark','dark')
+        self.theme_combo.currentIndexChanged.connect(self.apply_ui_theme)
+        others.addWidget(self.theme_combo,3,4)
         others.addWidget(QLabel(tr("Accessibility:")), 4, 0)
         others.addWidget(self.selection_arrow_check, 4, 1, 1, 2)
         others.addWidget(self.selection_arrow_always_check, 4, 3, 1, 2)
-        others.addWidget(self.seek_preview_check,5,1,1,2)
-        others.addWidget(self.seek_preview_width_label,5,3,alignment=Qt.AlignRight)
-        others.addWidget(self.seek_preview_width,5,4)
+        others.addWidget(self.seek_preview_check, 5, 1, 1, 2)
+        others.addWidget(self.seek_preview_width_label, 5, 3, alignment=Qt.AlignRight)
+        others.addWidget(self.seek_preview_width, 5, 4)
         others.addWidget(self.idle_layer_cache_check, 6, 0)
         others.addWidget(self.overlay_cache_dir_edit, 6, 1, 1, 3)
         others.addWidget(self.overlay_cache_dir_browse_btn, 6, 4)
@@ -916,6 +992,43 @@ class DataDisplayMixin:
         scroll.setWidget(tab)
         return scroll
 
+    def preview_decoder_options(self):
+        return dict(backend=self.decoder_backend_combo.currentText(),
+                    hwaccel=self.decoder_hwaccel_combo.currentText(),
+                    video_codec=self.decoder_codec_combo.currentText(),
+                    device=self.decoder_device_value(), threads=self.decoder_threads_spin.value())
+
+    def decoder_device_value(self, *, native=False):
+        combo = self.native_device_combo if native else self.decoder_device_combo
+        if combo.currentText() == combo.itemText(combo.currentIndex()):
+            return str(combo.currentData() or "auto")
+        return combo.currentText().strip() or "auto"
+
+    def reload_decoder_devices(self, value="auto", *, native=False):
+        from media.gpu import decode_devices
+        combo = self.native_device_combo if native else self.decoder_device_combo
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem("Auto", "auto")
+        hw = self.native_hwaccel_combo.currentText() if native else self.decoder_hwaccel_combo.currentText()
+        for device, name in decode_devices(hw):
+            combo.addItem(device+": "+name, device)
+        selected = combo.findData(str(value))
+        if selected >= 0:
+            combo.setCurrentIndex(selected)
+        else:
+            combo.setEditText(str(value))
+        combo.setEnabled(hw in ('d3d11va', 'dxva2', 'cuda', 'vaapi', 'qsv') and (not native or hw != 'qsv'))
+        combo.blockSignals(False)
+
+    def open_video_indexes(self):
+        from ui.video_index_dialog import VideoIndexDialog
+        dialog = getattr(self, "video_index_dialog", None)
+        if dialog is None:
+            dialog = self.video_index_dialog = VideoIndexDialog(self)
+        dialog.show()
+        dialog.raise_()
+
     def refresh_auto_choices(self, *_args) -> None:
         canvas = getattr(self, 'canvas', None)
         if getattr(self, 'overlay_gl_disabled_for_session', False):
@@ -926,6 +1039,20 @@ class DataDisplayMixin:
             preview = 'pending'
         for combo in (self.overlay_preview_backend_combo, self.overlay_export_backend_combo):
             combo.setResolution('auto', preview)
+        actual = getattr(canvas, "render_gpu_name", "") or tr("pending")
+        self.render_gpu_combo.setResolution("Auto", actual)
+        info = getattr(self, "decoder_runtime_info", (None, {}))[1]
+        native = getattr(self, "mpv_gl_renderer", None) if self.native_playback_enabled() else None
+        hw = native.get_string_property("hwdec-current") if native is not None else info.get("hwaccel", "")
+        self.native_hwaccel_combo.setResolution("auto", (hw or tr("pending")) if native is not None else tr("not in use"))
+        device = info.get("device") or tr("Auto (not reported)")
+        if native is not None:
+            from media.gpu import decode_devices
+            api = {"d3d11va-copy":"d3d11va", "dxva2-copy":"dxva2", "nvdec-copy":"cuda"}.get(hw, hw)
+            selected = self.decoder_device_value(native=True)
+            device = dict(decode_devices(api)).get(selected, selected) if selected != "auto" else tr("Auto (not reported)")
+        self.gpu_status_label.setText(tr("Active render: {v0} · Decode: {v1} / {v2}", v0=actual, v1=hw or "?", v2=device))
+        self.color_controls.refresh_info()
         path = getattr(getattr(self, 'session', None), 'video_path', None)
         requested = (str(path), self.decoder_hwaccel_combo.currentText(), self.decoder_codec_combo.currentText())
         runtime_request, info = getattr(self, 'decoder_runtime_info', (None, {}))
@@ -988,6 +1115,10 @@ class DataDisplayMixin:
         self.reload_language_choices(combo.currentData())
         combo.setCurrentIndex((combo.currentIndex() + 1) % combo.count())
         self.apply_ui_language()
+
+    def apply_ui_theme(self, *_args):
+        from app.settings import apply_ui_theme
+        apply_ui_theme(QApplication.instance(),self.theme_combo.currentData())
 
     def apply_ui_language(self, *_args):
         from app.i18n import install
@@ -1385,8 +1516,11 @@ class DataDisplayMixin:
         self._loading_display_settings = True
         s = self.settings
         try:
+            self.color_controls.load(s)
+            self.render_gpu_combo.setCurrentIndex(max(0, self.render_gpu_combo.findData(str(s.value('decoder/render_gpu', 'auto')))))
             index = self.language_combo.findData(str(s.value('ui/language', 'en')))
             self.language_combo.setCurrentIndex(index if index >= 0 else self.language_combo.findData('en'))
+            self.theme_combo.setCurrentIndex(max(0,self.theme_combo.findData(str(s.value('ui/theme','system')))))
             bool_items = [
                 (self.ids_check, "display/show_ids", True),
                 (self.ids_while_playing_check, "display/ids_while_playing", True),
@@ -1471,6 +1605,8 @@ class DataDisplayMixin:
                 (self.idle_layer_cache_frames_spin, "display/idle_layer_cache_frames", 4),
                 (self.idle_layer_cache_mb_spin, "display/idle_layer_cache_mb", PERFORMANCE_DEFAULTS["display/idle_layer_cache_mb"]),
                 (self.decoder_threads_spin, "decoder/threads", PERFORMANCE_DEFAULTS["decoder/threads"]),
+                (self.decoder_index_workers_spin, "decoder/index_workers", 0),
+                (self.decoder_reverse_cache_spin, "decoder/reverse_cache_mib", 0),
                 (self.ui_window_width_spin, "ui/window_width", self.width()),
                 (self.ui_window_height_spin, "ui/window_height", self.height()),
                 (self.ui_right_width_spin, "ui/right_panel_width", 550),
@@ -1527,6 +1663,7 @@ class DataDisplayMixin:
             combo_items = [
                 (self.decoder_backend_combo, "decoder/backend", "opencv"),
                 (self.decoder_hwaccel_combo, "decoder/hwaccel", "none"),
+                (self.native_hwaccel_combo, "decoder/native_hwaccel", "auto"),
                 (self.decoder_codec_combo, "decoder/video_codec", "auto"),
                 (self.decoder_seek_combo, "decoder/ffmpeg_seek", "fast"),
                 (self.render_mode_combo, "playback/render_mode", "cpu_frames"),
@@ -1552,6 +1689,10 @@ class DataDisplayMixin:
                         "qt raster": "Qt raster",
                     }.get(raw, "Auto")
                 self.set_widget_value_quietly(widget, value)
+            self.reload_decoder_devices(str(s.value('decoder/device', 'auto')))
+            self.reload_decoder_devices(str(s.value('decoder/native_device', 'auto')), native=True)
+            from media.decoding import configure_preview_decoder
+            configure_preview_decoder(self.preview_decoder_options())
             self.gpu_overlay_check.blockSignals(True)
             self.gpu_overlay_check.setChecked(self.overlay_render_mode_combo.currentText().strip().lower() in {"gpu", "cuda", "auto"})
             self.gpu_overlay_check.blockSignals(False)
@@ -1723,15 +1864,22 @@ class DataDisplayMixin:
             "display/trail_after_persistent_ids": "",
             "display/camera_expanded_canvas": int(self.camera_canvas_expand_check.isChecked()),
             "camera/enabled": int(self.camera_motion_enable_check.isChecked()),
-            "camera/show_anchor": int(self.camera_motion_marker_check.isChecked()),
+            "camera/show_anchor": self.camera_motion_marker_check.checkState().value,
             "camera/show_hud": int(self.camera_motion_hud_check.isChecked()),
             "camera/anchor_count": int(self.camera_anchor_count),
             "camera/threshold_px": int(self.camera_motion_threshold_spin.value()),
             "camera/hud_scale": f"{float(self.camera_motion_hud_scale_spin.value()):.3f}",
+            **self.color_controls.values(),
+            "decoder/native_hwaccel": self.native_hwaccel_combo.currentText(),
+            "decoder/native_device": self.decoder_device_value(native=True),
+            "decoder/device": self.decoder_device_value(),
+            "decoder/render_gpu": self.render_gpu_combo.currentData(),
             "decoder/backend": self.decoder_backend_combo.currentText(),
             "decoder/hwaccel": self.decoder_hwaccel_combo.currentText(),
             "decoder/video_codec": self.decoder_codec_combo.currentText(),
             "decoder/threads": int(self.decoder_threads_spin.value()),
+            "decoder/index_workers": int(self.decoder_index_workers_spin.value()),
+            "decoder/reverse_cache_mib": int(self.decoder_reverse_cache_spin.value()),
             "decoder/ffmpeg_path": config_path_value(
                 self.decoder_ffmpeg_edit.text().strip() or ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
             ),
@@ -1747,6 +1895,7 @@ class DataDisplayMixin:
             "playback/default_speed": self.speed_combo.currentText().strip() or "1",
             "playback/libmpv_path": config_path_value(self.libmpv_path_edit.text().strip()),
             "paths/default_boutlist": config_path_value(self.default_boutlist_edit.text()),
+            "ui/theme":self.theme_combo.currentData(),
             "paths/auto_open_video": int(self.auto_open_video_check.isChecked()),
             "display/selection_arrow": int(self.selection_arrow_check.isChecked()),
             "display/selection_arrow_always": int(self.selection_arrow_always_check.isChecked()),
@@ -1813,12 +1962,12 @@ class DataDisplayMixin:
                 'display/hud_'+name+'_color': self.color_setting(self.hud_colors[name]),
                 'display/hud_'+name+'_outline_color': self.color_setting(self.hud_outline_colors[name]),
             })
-        values.update({'boutlist_fields/'+key: edit.text().strip() for key, edit in self.boutlist_field_edits.items()})
         values['review/verify_before_save'] = int(self.verify_before_save_check.isChecked())
         from core.type_catalog import catalog_settings
         event_table=getattr(self,'event_types_table',None)
         values.update(catalog_settings(event_table.definitions() if event_table is not None else self.event_types,'event_types'))
         values.update(catalog_settings(self.verify_types_table.definitions(),'verify_types'))
+        values.update(catalog_settings(self.boutlist_sync_table.definitions(),'boutlist_sync'))
         return values
 
     def initialize_settings_save_state(self):
@@ -1828,12 +1977,14 @@ class DataDisplayMixin:
         self._settings_dirty_timer.setInterval(0)
         self._settings_dirty_timer.timeout.connect(self.refresh_settings_dirty_state)
         for widget in self.findChildren(QtLineEdit):
-            widget.textChanged.connect(self.schedule_settings_dirty_state)
+            if widget not in (self.x_edit, self.y_edit, self.w_edit, self.h_edit):
+                widget.textChanged.connect(self.schedule_settings_dirty_state)
         for widget in self.findChildren(QtComboBox):
             widget.currentTextChanged.connect(self.schedule_settings_dirty_state)
         for widget in self.findChildren(QAbstractButton):
             widget.toggled.connect(self.schedule_settings_dirty_state)
             widget.clicked.connect(self.schedule_settings_dirty_state)
+        self.camera_motion_marker_check.stateChanged.connect(self.schedule_settings_dirty_state)
         self.refresh_settings_dirty_state()
 
     def schedule_settings_dirty_state(self, *_args):
@@ -1844,15 +1995,16 @@ class DataDisplayMixin:
         changed = {display_settings_group(key) for key in current.keys() | self._saved_display_values.keys()
                    if current.get(key) != self._saved_display_values.get(key)}
         self.unsaved_settings_groups = [group for group in DISPLAY_SETTINGS_GROUPS if group in changed]
+        for prefix,dialog in (('boutlist_sync/',self.sync_fields_dialog),('verify_types/',self.review_fields_dialog)):
+            dialog.save_btn.setEnabled(any(current.get(key) != self._saved_display_values.get(key)
+                for key in current.keys() | self._saved_display_values.keys() if key.startswith(prefix)))
+        self.update_field_settings_summaries()
         text = tr('Unsaved: {groups}',groups=', '.join(tr(group) for group in self.unsaved_settings_groups) or tr('None'))
         self.unsaved_settings_label.setText(tr(text))
         self.unsaved_settings_label.setToolTip(tr(text))
 
     def save_type_settings(self):
-        previous=self.settings_scope_combo.currentText()
-        self.settings_scope_combo.setCurrentText('Event types')
-        self.save_display_settings()
-        self.settings_scope_combo.setCurrentText(previous)
+        self.save_display_settings(scope='Event types')
 
     def reset_display_settings(self):
         scope = self.settings_scope_combo.currentText()
@@ -1869,13 +2021,20 @@ class DataDisplayMixin:
             restored = QSettings(str(Path(folder)/'settings.ini'), QSettings.Format.IniFormat)
             for key in original.allKeys():
                 restored.setValue(key, original.value(key))
-            for group in ('event_types', 'verify_types'):
+            for group in ('event_types', 'verify_types', 'boutlist_sync'):
                 restored.remove(group)
             for key, value in values.items():
                 restored.setValue(key, value)
             self.settings = restored
             try:
                 self.load_display_settings_from_ini()
+                if scope in ('All', 'Camera canvas'):
+                    self.set_camera_marker_state(restored.value('camera/show_anchor', 1))
+                    threshold = safe_int(restored.value('camera/threshold_px', 1), 1)
+                    if threshold != self.camera_motion_threshold():
+                        self.set_widget_value_quietly(self.camera_motion_threshold_spin, threshold)
+                        self.invalidate_camera_motion_interpolator()
+                    self.update_camera_keyframe_marks()
                 if scope in ('All', 'Trajectory picking'):
                     for key, control in (('trail', self.pick_trail_check), ('progress', self.pick_progress_check),
                                          ('all', self.pick_all_check)):
@@ -1893,8 +2052,12 @@ class DataDisplayMixin:
                     self.verification_types = load_catalog(restored, 'verify_types', restored)
                     self.verify_types_table.reset_definitions(self.verification_types)
                     self.verify_before_save_check.setChecked(self.setting_bool('review/verify_before_save', True))
-                    for key, edit in self.boutlist_field_edits.items():
-                        edit.setText(str(restored.value('boutlist_fields/'+key, '')))
+                    self.boutlist_sync_types = load_catalog(restored, 'boutlist_sync', restored)
+                    self.boutlist_sync_table.reset_definitions(self.boutlist_sync_types)
+                    mapping = mapping_from_catalog(self.boutlist_sync_types,self.verification_types)
+                    if mapping != self._boutlist_field_mapping:
+                        self.selected_boutlist_row_snapshot = None
+                    self._boutlist_field_mapping = self.session.boutlist_field_mapping = mapping
                 if scope in ('All', 'Others'):
                     index = max(0, self.frame_units_combo.findData(str(restored.value('ui/timeline_units', 'frame'))))
                     self.set_widget_value_quietly(self.frame_units_combo, self.frame_units_combo.itemText(index))
@@ -1909,6 +2072,8 @@ class DataDisplayMixin:
             self.apply_render_mode(restart=True)
         if self.playback_frame_policy() != previous_policy:
             self.playback_frame_policy_changed(self.playback_frame_policy(), True)
+        if scope in ('All', 'Color'):
+            self.reload_preview_decoders()
         if scope in ('All','Others'):
             self.apply_ui_language()
         self.refresh_settings_dirty_state()
@@ -1931,46 +2096,55 @@ class DataDisplayMixin:
         self.update_slider_marks()
         self.refresh_display()
 
-    def save_display_settings(self) -> None:
-        scope = self.settings_scope_combo.currentText()
+    def save_display_settings(self, *, scope: str | None = None) -> None:
+        scope = self.settings_scope_combo.currentText() if scope is None else scope
         for mode in ('before', 'after'):
             if scope in ('All', 'Trail '+mode) and self.trail_allowed_frame_ranges(mode) == ((0, 0),):
                 QMessageBox.warning(self, tr('Invalid trail frame range'), help_message('data.display.trail_frame_ranges'))
                 return
         values = {key: value for key, value in self.display_settings_values().items()
-                  if scope == 'All' or display_settings_group(key) == scope}
+                  if settings_scope_contains(key,scope)}
         if 'display/hud_camera' in values or 'camera/show_hud' in values:
             enabled=int(self.hud_checks['camera'].isChecked())
             values.update({'display/hud_camera':enabled,'camera/show_hud':enabled})
         from core.type_catalog import validate_catalog
-        events=verification=None
+        events=verification=sync_fields=None
         try:
             if scope in ('All','Event types'):
                 table=getattr(self,'event_types_table',None)
                 events=validate_catalog(table.definitions() if table is not None else self.event_types,'event_types')
-            if scope in ('All','Boutlist fields'):
+            if scope in ('All','Boutlist fields','Review fields'):
                 verification=validate_catalog(self.verify_types_table.definitions(),'verify_types')
+            if scope in ('All','Boutlist fields','Boutlist sync fields'):
+                sync_fields=validate_catalog(self.boutlist_sync_table.definitions(),'boutlist_sync')
         except (ValueError,TypeError) as exc:
             QMessageBox.warning(self,tr('Invalid type settings'),tr(str(exc)))
             return
         mapping = None
-        if scope in ('All', 'Boutlist fields'):
+        if verification is not None or sync_fields is not None:
             try:
-                mapping = validate_mapping({**{key: edit.text() for key, edit in self.boutlist_field_edits.items()}, **{row['key']:row['column'] if row['enabled'] and row['sync'] else '' for row in verification}})
+                mapping = mapping_from_catalog(sync_fields if sync_fields is not None else self.boutlist_sync_types,
+                    verification if verification is not None else self.verification_types)
             except ValueError as exc:
                 QMessageBox.warning(self, tr('Invalid boutlist fields'), tr(str(exc)))
                 return
         if verification is not None:
-            from core.boutlist_fields import BOUTLIST_FIELDS
             for key in list(self.settings.allKeys()):
-                if key.startswith('review/ask_') or (key.startswith('boutlist_fields/') and key.split('/',1)[1] not in BOUTLIST_FIELDS):
+                if key.startswith('review/ask_'):
                     self.settings.remove(key)
-        for group,rows in (('event_types',events),('verify_types',verification)):
+        if sync_fields is not None:
+            self.settings.remove('boutlist_fields')
+        if "decoder/render_gpu" in values and values["decoder/render_gpu"] != self.settings.value("decoder/render_gpu", "auto"):
+            from media.gpu import set_render_preference
+            try:
+                set_render_preference(values["decoder/render_gpu"])
+            except OSError as exc:
+                QMessageBox.warning(self, tr("GPU preference failed"), str(exc))
+                return
+        for group,rows in (('event_types',events),('verify_types',verification),('boutlist_sync',sync_fields)):
             if rows is not None:
                 self.settings.remove(group)
         for key, value in values.items():
-            if key.startswith('boutlist_fields/') and value == self._saved_display_values.get(key):
-                continue
             self.settings.setValue(key, value)
         if scope in ('All', 'Camera canvas'):
             self.settings.remove('camera/active_anchor')
@@ -1980,6 +2154,8 @@ class DataDisplayMixin:
         if scope in ('All', 'Others'):
             self.save_registered_table_column_widths()
         self.settings.sync()
+        if scope in ('All', 'Color'):
+            self.color_controls.apply()
         if self.settings.status() != self.settings.Status.NoError:
             QMessageBox.warning(self, tr('Settings save failed'), tr(settings_path_text(self.settings)))
             return
@@ -1990,6 +2166,8 @@ class DataDisplayMixin:
                 self.event_types_dialog.settings_saved()
         if verification is not None:
             self.verification_types=verification
+        if sync_fields is not None:
+            self.boutlist_sync_types=sync_fields
         if mapping is not None:
             changed = mapping != self._boutlist_field_mapping
             self._boutlist_field_mapping = mapping
@@ -2001,7 +2179,9 @@ class DataDisplayMixin:
         if scope in ('All', 'Overlay renderer'):
             self.reconfigure_overlay_packet_runtime()
         for key in list(self._saved_display_values):
-            if (events is not None and key.startswith('event_types/')) or (verification is not None and key.startswith('verify_types/')):
+            if ((events is not None and key.startswith('event_types/'))
+                    or (verification is not None and key.startswith('verify_types/'))
+                    or (sync_fields is not None and key.startswith('boutlist_sync/'))):
                 del self._saved_display_values[key]
         self._saved_display_values.update(values)
         self.refresh_settings_dirty_state()

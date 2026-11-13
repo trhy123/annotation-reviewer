@@ -28,7 +28,8 @@ def target_ids(row):
 def normalize_target(target, base):
     row=dict(target)
     source=row.get('detection_file') or row.get('annotation_file')
-    if not source:raise ValueError('Review target requires detection_file.')
+    if not source and not (row.get('bout_id') or row.get('trial_id')):
+        raise ValueError('Review target requires a bout ID or detection_file.')
     for field,value in (('detection_file',source),('origin_video_file',row.get('origin_video_file')),
                         ('manual_track_file',row.get('manual_track_file') or row.get('trk_file')),
                         ('raw_cache',row.get('raw_cache')),
@@ -49,6 +50,6 @@ def read_queue(path):
     path=Path(path).resolve()
     with path.open(encoding='utf-8-sig',newline='') as stream:
         reader=csv.DictReader(stream)
-        if not {'detection_file','annotation_file'}.intersection(reader.fieldnames or []):
-            raise ValueError('Review queue requires a detection_file or annotation_file column.')
+        if not {'bout_id','trial_id','detection_file','annotation_file'}.intersection(reader.fieldnames or []):
+            raise ValueError('Review queue requires a bout ID or detection_file column.')
         return [normalize_target(row,path.parent) for row in reader if any(row.values())]

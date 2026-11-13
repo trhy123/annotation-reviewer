@@ -4,8 +4,8 @@ from ui.file_picker import get_open_file_name
 from PySide6.QtCore import QEvent, QItemSelectionModel, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import QAbstractItemView, QApplication, QHBoxLayout, QLineEdit, QMessageBox, QStyle, QTableWidgetItem, QToolTip, QVBoxLayout, QWidget
-from ui.widgets import QDialog, QDialogButtonBox, QMenu, QPushButton
-from ui.widgets import QTableWidget
+from PySide6.QtWidgets import QHeaderView, QTableWidget as QtTableWidget
+from ui.widgets import QDialog, QDialogButtonBox, QMenu, QPushButton, QTableWidget
 from pathlib import Path
 import os
 import pandas as pd
@@ -21,6 +21,7 @@ class BoutlistTable(QTableWidget):
 
     def __init__(self, parent):
         super().__init__(parent)
+        self.setHorizontalHeader(QHeaderView(Qt.Orientation.Horizontal, self))
         self.open_source_row = None
         self.fill_enabled = False
         self._fill_hover = False
@@ -28,6 +29,9 @@ class BoutlistTable(QTableWidget):
         self._fill_columns = ()
         self.setMouseTracking(True)
         self.currentCellChanged.connect(lambda *_: self.viewport().update())
+
+    def setHorizontalHeaderLabels(self, labels):
+        QtTableWidget.setHorizontalHeaderLabels(self, labels)
 
     def set_open_source_row(self, row):
         if row != self.open_source_row:

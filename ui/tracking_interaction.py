@@ -553,9 +553,6 @@ class TrackingCanvasInteraction(QObject):
             frames=preview.edit_frames
             self.curve_frame_index={f:i for i,f in enumerate(frames)}
             xy=preview.edit_positions()
-            bounds=np.array([self.window.session.width,self.window.session.height],float)
-            half=np.minimum(np.maximum(1.,np.array([[preview.rows[f]['w'],preview.rows[f]['h']] for f in frames]).reshape(-1,2)),bounds)/2
-            xy=np.clip(xy,half,bounds-half)
             original, _ = _trajectory_path(np.column_stack((frames, preview.original[preview.edit_indices])), matrix)
             path, self.curve_pick_segments = _trajectory_path(np.column_stack((frames, xy)), matrix, pick=True)
             self.curve_paths = [original, path]
@@ -835,8 +832,10 @@ class TrackingCanvasInteraction(QObject):
             return True
         if kind not in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease):
             return False
+        if kind == QEvent.Type.MouseButtonPress:
+            ctrl.flush_preview()
         pos = event.position().toPoint()
-        source = self.source_point(pos)
+        source = self.source_point(pos, allow_outside=ctrl.curve_preview is not None)
         ctrl.cursor = source
         if ctrl.camera_anchor is not None and self.window.camera_page_active() and not ctrl.manual_active:
             return False
@@ -1076,9 +1075,11 @@ class TrackingCanvasInteraction(QObject):
                 painter.setPen(QPen(QColor(0, 200, 0), 2, Qt.PenStyle.DashLine))
                 self.paint_box(painter, ctrl.box(*ctrl.cursor, *ctrl.manual_box_size()))
             failed_pose = ctrl.failure is not None and ctrl.failure['frame']==self.window.current_frame
-            current_pose = failed_pose or (ctrl.engine is not None and ctrl.engine.predictor.frame == self.window.current_frame)
+            pose = (ctrl._preview_pose if ctrl._run_frame is not None and ctrl._preview_pose is not None
+                    and ctrl._preview_pose[0] == self.window.current_frame else None)
+            current_pose = failed_pose or pose is not None or (ctrl.engine is not None and ctrl.engine.predictor.frame == self.window.current_frame)
             if current_pose or ctrl.armed or ctrl.panel.edit_template.isChecked() or ctrl.panel.edit_search.isChecked():
-                template = ctrl.template_area_box()
+                template = pose[1] if pose is not None else ctrl.template_area_box()
                 if ctrl.armed and ctrl.cursor:
                     template = ctrl.box(*ctrl.cursor, *ctrl.template_size)
                 if template and (failed_pose or ctrl.armed or editing_template):
@@ -1086,7 +1087,7 @@ class TrackingCanvasInteraction(QObject):
                     # A coincident mark/template uses one outline.
                     if not row or editing_template or any(abs(row[k]-template[k]) > .01 for k in ('x', 'y', 'w', 'h')):
                         self.paint_box(painter, template, handles=ctrl.panel.edit_template.isChecked() and not ctrl.running)
-                search = ctrl.search_box()
+                search = pose[2] if pose is not None else ctrl.search_box()
                 if search:
                     painter.setPen(QPen(QColor(255, 215, 0), 1, Qt.PenStyle.DashLine))
                     self.paint_box(painter, search, handles=ctrl.panel.edit_search.isChecked() and not ctrl.running)

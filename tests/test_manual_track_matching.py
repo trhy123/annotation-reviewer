@@ -8,6 +8,13 @@ from matching.manual_track_matching import ManualAlignment, match_manual_tracks
 
 
 class ManualTrackMatchingTests(unittest.TestCase):
+    def test_reversed_flag_survives_numeric_dataframe_coercion(self):
+        from matching.manual_track_matching import parse_bool_flag
+        for value in (1,1.0,'1.0',True,'reversed'):
+            self.assertTrue(parse_bool_flag(value))
+        for value in (0,0.0,'0.0',False,'false',None):
+            self.assertFalse(parse_bool_flag(value))
+
     @staticmethod
     def manual_point(name: str = "bee-target") -> pd.DataFrame:
         return pd.DataFrame(

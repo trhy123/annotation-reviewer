@@ -261,6 +261,8 @@ WINDOW_HELP = {
     'swap_btn': 'Exchange the two specified IDs, or apply the high-confidence result identity corrections from Position preview. Uncertain frames remain unchanged.',
     'point_scale_edit': 'Spatial scale specification. Use a known physical distance to calibrate image pixels.',
     'add_scale_bar_btn': 'Draw a scale bar between two image points with a known physical separation.',
+    'pin_scale_bar_btn': 'Fix the single scale bar to the expanded canvas using its reference frame. '
+                         'For a bar without a reference frame, use the current frame. Click Apply to commit.',
     'apply_point_scale_btn': 'Apply the current calibration changes.',
     'goto_point_check': 'Point buttons navigate to their stored frame or position.',
     'set_point_check': 'Point buttons assign the current frame or a clicked image location.',
@@ -291,7 +293,7 @@ WINDOW_HELP = {
     'detect_yolo_max_det': 'Maximum detections retained per picture. Too low a value can truncate crowded scenes.',
     'detect_yolo_nms': 'Auto follows the model default. Explicit On/Off is available only when supported by the model/runtime.',
     'match_capture_spin': 'Capture reference frame in the video timeline for manual-track alignment.',
-    'match_trk_capture_spin': 'Capture reference frame in the imported Tracker timeline.',
+    'match_trk_capture_spin': 'Tracker calibration reference. Blank means unset; fractional and out-of-range references are allowed. Changing video Capture updates it to preserve alignment.',
     'match_trk_first_spin': 'First source frame represented in the imported manual trajectory.',
     'match_trk_last_spin': 'Last source frame represented in the imported manual trajectory.',
     'match_trk_fps_spin': 'Frame rate of the imported manual trajectory for time-to-frame conversion.',
@@ -318,7 +320,7 @@ WINDOW_HELP = {
     'match_link_selection_check': 'Link Match ID and range fields to the current binding/table selection.',
     'camera_motion_enable_check': 'Apply camera-motion compensation to display and supported coordinate operations. Stored source-image box coordinates are retained.',
     'camera_motion_hud_check': 'Show camera compensation status and interpolated motion information on the video. This is the same switch as Display > HUD > Camera.',
-    'camera_motion_marker_check': 'Show camera anchor markers for positioning and inspection.',
+    'camera_motion_marker_check': 'Checked shows anchor points and + marks on all pages. Half checked shows points on all pages and + marks only in Camera. Unchecked shows only + marks in Camera.',
     'camera_anchor_count_combo': 'Number of anchors used by the camera motion model; additional independent anchors support richer transforms.',
     'camera_active_anchor_combo': 'Camera anchor affected by manual placement, locking or automatic tracking.',
     'camera_anchor_lock_check': 'Lock the selected camera anchor against unintended interactive movement.',
@@ -508,6 +510,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
         'tracking.advanced.guard_update': 'When enabled, accepting a position and learning its appearance are separate decisions. Evolution/Tether update only after the same template wins the required consecutive matches and both update thresholds pass. Accepted positions are still recorded. Poor matches, manual corrections and template changes reset the streak. Disabled preserves the original update-after-every-accepted-match behavior.',
         'tracking.advanced.update_score': 'Minimum match Score required for learning template appearance, expressed as a percentage. The normal Track Motion Score threshold still controls whether a position is accepted.',
         'tracking.advanced.update_margin': 'Minimum spatial runner-up score difference required for learning template appearance, expressed in percentage points. The normal Track Motion Margin threshold still controls position acceptance.',
+        'tracking.advanced.preview_stride': 'Preview one picture every N automatically tracked frames (1 = every frame). Matching and template updates still process every frame. Pauses, failures and manual actions refresh immediately.',
         'tracking.advanced.update_streak': 'Number of consecutive reliable matches won by the same template before allowing appearance updates. Values below the update thresholds reset the count. This does not delay recording accepted positions.',
         'tracking.update.waiting': 'Waiting',
         'tracking.update.updating': 'Update allowed',
@@ -541,7 +544,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
         'boutlist.fill_handle': 'In Edit mode, move to the lower-right corner of the current cell and drag along its row or column. On release, choose Copy fill or Fill series. Copy fill repeats the original text. Fill series increments numeric values by 1 down or right, decrements them by 1 up or left, and preserves leading zeros and decimal places; other text is copied. The entire fill is saved together and can be undone in one step. Select adjacent cells in one row to fill several columns together up or down, independently per column.',
         'timeline.ffprobe_missing': 'FFprobe is unavailable. Check Display > Decoder > FFprobe.',
         'timeline.output_waiting': 'Output queued until picture identities are verified. Preview and editing remain available.',
-        'timeline.index_error': 'Frame mapping pending: {v0}. Edits are retained; click Save to retry.',
+        'timeline.index_error': 'Frame mapping pending: {v0}. Edits are retained; click Retry indexing.',
         'timeline.recovery_advice': '{v0}\n\nEdits are retained. Save a recovery snapshot with Display > Others > Manual snapshot > Save as... before closing. Correct the index error, then click Save or Save as to retry.',
         'file.save_failed': 'Save failed: {v0}',
         'boutlist.redo': 'Redo a Boutlist cell edit (Ctrl+Y). Available in Edit mode. Changes are written to the Boutlist immediately.',
@@ -609,8 +612,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                              'annotations.',
  'detection_dialogs.reference': 'Temporary reference value only. Use reference copies it into Current for '
                                 'preview; the source preset/trial is unchanged.',
- 'tracking_controller.rate_label': 'Decode wait: {v0:.1f} ms; match: {v1:.1f} ms. Decoding the next picture '
-                                   'overlaps matching this picture.',
+ 'tracking_controller.rate_label': 'Decode wait {v0:.1f} ms · match {v1:.1f} ms · display preparation {v2:.1f} ms.',
  'data.display.settings_scope': 'Choose All or one Display group. Save settings writes only this scope. Other unsaved groups remain pending.',
  'data.boutlist_fields.edit': 'Bout-list CSV column for {v0}. Enter the exact header, including case. Blank '
                               'disables reading and writing this item. Save settings (All or Boutlist fields) activates and saves the mapping; '
@@ -768,10 +770,9 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                   'next unused ID.',
  'operations.edit.split_btn': 'Change the selected ID only inside the public Range.',
  'operations.edit.find_duplicate_id_btn': 'List IDs that occur more than once in the same frame.',
- 'operations.file.file_csv_select_btn': 'Select a source, then Select to replace it or Close to remove its rows. '
-                                   'Annotation changes can be undone. Closing a raw cache only detaches it. '
-                                   'Disk files remain unchanged. Saving a result preserves available raw '
-                                   'detections as well as reviewed annotations.',
+ 'operations.file.file_csv_select_btn': 'Select opens an annotation file and offers Append or Replace. '
+                                   'Replace loads that file and its saved history. Close removes the selected '
+                                   'source from this review. Selecting a raw cache opens it for preview.',
  'operations.match.widget': 'Alignment is shared by all manual tracks. Reopen every finalized track before '
                             'changing it.',
  'operations.metadata.target_only': 'Apply Start–End inclusively to reviewed annotations for both Save and Save as. '
@@ -780,6 +781,8 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                     'history retain their source coverage. Clear this option to save all working annotations.',
  'operations.profiler.profiler_enable_check': 'When enabled, records show_frame phase timings. When '
                                               'disabled, it does not collect samples.',
+ 'operations.scale.reference_frame': 'Ruler reference frame: {v0}',
+ 'operations.scale.line_frame': '{v0} placed at Frame={v1}',
  'operations.scale.diagnostic': 'Selected model: {v0}',
  'operations.scale.diagnostic_2': 'Lines: {v0}',
  'operations.scale.diagnostic_3': 'Metric lengths: {v0}',
@@ -1130,19 +1133,20 @@ WINDOW_HELP.update({
 WINDOW_HELP.update({
     'decoder_ffmpeg_edit': 'FFmpeg executable for FFmpeg video decoding. A path or an executable available on PATH is accepted.',
     'camera_motion_hud_scale_spin': 'Display scale of the camera-motion control overlay. Stored anchor coordinates are unchanged.',
-    'camera_motion_threshold_spin': 'Minimum anchor movement in source pixels required to record a camera-motion update.',
+    'camera_motion_threshold_spin': 'Threshold in source pixels for HUD movement, Estimate keyframes, and robust fitting. Click Threshold to review and remove redundant low-movement anchors.',
 })
+WINDOW_HELP['camera_motion_threshold_btn'] = WINDOW_HELP['camera_motion_threshold_spin']
 for direction in ('before', 'after'):
     WINDOW_HELP[direction + '_start_width_spin'] = 'Trail width near the current frame in display pixels.'
     WINDOW_HELP[direction + '_end_width_spin'] = 'Trail width at the far end in display pixels.'
 
 TEXT.update({
-    'types.event_types': 'Valid edits preview immediately. Close keeps them for this session; Cancel or the window close button restores the previous definitions. Save settings (Event types or All) persists them. Internal keys identify stored events; changing a key does not rename existing events. Band: 0 hides the band; 1–3 choose a timeline row. Disabled definitions hide their events without deleting them. Colors use #RRGGBB.',
+    'types.event_types': 'Valid edits preview immediately. Close keeps them for this session; Cancel or the window close button restores the previous definitions. Save settings (Event types or All) persists them. Internal keys identify stored events; changing a key does not rename existing events. Band: 0 hides the band; 1–3 choose a timeline row. Priority: smaller numbers draw on top; defaults follow type order. Disabled definitions hide their events without deleting them. Colors use #RRGGBB.',
     'types.verify_types': 'Save settings (Boutlist fields or All) activates these definitions. Every enabled definition appears in Verify. Sync is available only after specifying a Boutlist column and updates only an existing mapped column. Disabling a definition preserves stored bout values. Internal fields identify stored values; changing a field does not rename existing values.',
     'types.verify': 'Confirm review to write answers directly to the current Boutlist row.',
     'types.sync': 'Specify a non-empty Boutlist field before enabling synchronization. Only existing mapped columns are updated.',
-    'types.up': 'Move the selected event definitions up.',
-    'types.down': 'Move the selected event definitions down.',
+    'types.up': 'Move the selected definitions up.',
+    'types.down': 'Move the selected definitions down.',
     'types.close': 'Keep these event definitions for this session without saving settings.',
     'types.cancel': 'Discard changes made since opening this window or the last Save settings.',
     'types.add': 'Add a definition to the settings draft.',

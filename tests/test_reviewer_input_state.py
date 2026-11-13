@@ -76,6 +76,9 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.recovery_timer.stop()
         self.window.recovery_debounce_timer.stop()
         self.window.close()
+        self.window.deleteLater()
+        from PySide6.QtCore import QCoreApplication,QEvent
+        QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
         self.app.processEvents()
 
     def test_normalized_user_id_is_not_replaced_by_range_refresh(self) -> None:
@@ -830,11 +833,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.all_frames_check.setChecked(True)
 
         with (
-            patch.object(
-                QMessageBox,
-                "question",
-                return_value=QMessageBox.StandardButton.Yes,
-            ),
+            patch.object(self.window, "ask_confirm_edit", return_value="apply"),
             patch.object(self.window, "after_model_changed"),
         ):
             self.window.command_merge()
@@ -904,6 +903,98 @@ class ReviewerInputStateTests(unittest.TestCase):
             self.window.normalized_info_events(),
             [{"type": event_type, "start": 1, "end": 2}],
         )
+
+    def test_events_click_toggles_selection_double_click_jumps_and_wheel_scrolls(self) -> None:
+        from PySide6.QtCore import QPoint,QPointF
+        from PySide6.QtGui import QWheelEvent
+        from PySide6.QtTest import QTest
+        w=self.window
+        w.session.working_info_events=[dict(type='bee_slip',start=frame,end=frame+2) for frame in range(2,80,4)]
+        w.update_info_events_table()
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(w.events_tab_widget)
+        w.resize(1100,800);w.show();self.app.processEvents()
+        table=w.info_events_table
+        table.scrollToItem(table.item(0,1))
+        point=table.visualItemRect(table.item(0,1)).center()
+        with patch.object(w,'sync_video_to_frame') as seek:
+            QTest.mouseClick(table.viewport(),Qt.LeftButton,Qt.NoModifier,point)
+            self.assertEqual(w.selected_info_event_columns(),[1])
+            self.assertEqual(w.slider.selected_event_ranges,{(6,8,'bee_slip')})
+            QTest.mouseClick(table.viewport(),Qt.LeftButton,Qt.NoModifier,point)
+            self.assertEqual(w.selected_info_event_columns(),[])
+            self.assertEqual(w.slider.selected_event_ranges,set())
+            seek.assert_not_called()
+            w.current_frame=1
+            QTest.mouseDClick(table.viewport(),Qt.LeftButton,Qt.NoModifier,point)
+            seek.assert_called_once_with(6,update_panels=True)
+            self.assertEqual(w.selected_info_event_columns(),[1])
+        bar=table.horizontalScrollBar()
+        self.assertEqual(table.horizontalScrollBarPolicy(),Qt.ScrollBarAlwaysOn)
+        self.assertTrue(bar.isVisible())
+        from PySide6.QtWidgets import QStyle
+        self.assertFalse(bar.style().styleHint(QStyle.StyleHint.SH_ScrollBar_Transient,None,bar))
+        self.assertLessEqual(table.viewport().geometry().bottom(),bar.parentWidget().geometry().top()+bar.geometry().top())
+        bar.setValue(0)
+        wheel=QWheelEvent(QPointF(30,30),QPointF(30,30),QPoint(),QPoint(0,-120),
+            Qt.NoButton,Qt.NoModifier,Qt.NoScrollPhase,False)
+        QApplication.sendEvent(table.viewport(),wheel)
+        self.assertGreater(bar.value(),0)
+        self.assertEqual(w.selected_info_event_columns(),[1])
+
+    def test_event_history_records_changed_frames_and_types_only(self):
+        w=self.window
+        w.session.total_frames=200
+        w.session.working_info_events=[dict(type='first',start=30,end=40),dict(type='unchanged',start=100,end=110)]
+        w.event_types=[dict(key='first',name='Type A',enabled=True,color='#FF0000',band=1),
+                       dict(key='second',name='Type B',enabled=True,color='#00FF00',band=1)]
+        w.commit_info_events([dict(type='second',start=30,end=40),dict(type='unchanged',start=100,end=110)],
+                             note='Change information event type')
+        command=w.session.commands[-1]
+        self.assertEqual(w.command_history_frames(command),'30-40')
+        self.assertIn('Type A → Type B',w.command_history_details_text(command))
+        self.assertNotIn('unchanged',w.command_history_details_text(command))
+        w.commit_info_events([dict(type='unchanged',start=100,end=110)],note='Delete information event')
+        command=w.session.commands[-1]
+        self.assertEqual(w.command_history_frames(command),'30-40')
+        self.assertIn('Delete event: Type B',w.command_history_details_text(command))
+        self.assertEqual(w.history_entries_for_log()[-1]['frames'],'30-40')
+
+    def test_event_selection_centers_freezes_and_clears_after_escape_header_or_delete(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtCore import QPoint, QEvent
+        from PySide6.QtGui import QKeyEvent
+        w=self.window
+        w.session.working_info_events=[dict(type='bee_slip',start=f,end=f+1) for f in range(1,160,4)]
+        w.update_info_events_table()
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+        w.edit_tabs.setCurrentWidget(w.events_tab_widget)
+        w.resize(1100,800);w.show();self.app.processEvents()
+        table=w.info_events_table;bar=table.horizontalScrollBar()
+        w.select_info_event_columns([12])
+        center=table.visualItemRect(table.item(0,12)).center().x()
+        self.assertLess(abs(center-table.viewport().width()/2),3)
+        self.assertIn('255, 230, 0',table.styleSheet())
+        selected=bar.value()
+        for frame in (1,150,80):
+            w.current_frame=frame;w.update_info_event_focus(center=True)
+            self.assertEqual(bar.value(),selected)
+        QTest.keyClick(table,Qt.Key_Escape)
+        self.assertEqual(w.selected_info_event_columns(),[])
+        w.select_info_event_columns([12])
+        header=table.horizontalHeader()
+        QTest.mouseClick(header.viewport(),Qt.LeftButton,Qt.NoModifier,
+            QPoint(header.sectionViewportPosition(12)+header.sectionSize(12)//2,header.height()//2))
+        self.assertEqual(w.selected_info_event_columns(),[])
+        self.app.processEvents()
+        w.select_info_event_columns([12])
+        w.keyPressEvent(QKeyEvent(QEvent.KeyPress,Qt.Key_Escape,Qt.NoModifier))
+        self.assertEqual(w.selected_info_event_columns(),[])
+        w.select_info_event_columns([12])
+        w.delete_selected_info_events()
+        self.assertEqual(w.selected_info_event_columns(),[])
+        self.assertEqual(w.slider.selected_event_ranges,set())
+        self.assertEqual(table.columnCount(),39)
 
     def test_information_event_focus_does_not_recenter_on_every_frame(self) -> None:
         self.window.session.working_info_events = [
@@ -1504,7 +1595,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             path = Path(temp_dir) / "boutlist.csv"
             path.write_text("bout_id,scale_px_per_cm\nexample,\n", encoding="utf-8-sig")
             self.window.configured_boutlist_path = lambda: path
-            self.window.locate_current_boutlist_row = lambda _table: 0
+            self.window.locate_current_boutlist_row = lambda _table, **_kwargs: 0
             with patch(
                 "PySide6.QtWidgets.QMessageBox.question",
                 return_value=QMessageBox.StandardButton.Yes,
@@ -1559,7 +1650,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.assertAlmostEqual(payload["scale_px_per_cm"], 50.123456789012)
         self.assertEqual(payload["victim_id_at_capture"], 7)
         self.assertEqual(payload["captor_id_at_capture"], 9)
-        self.assertTrue(payload["verified_capture_pair"])
+        self.assertNotIn("verified_capture_pair",payload)
         self.assertEqual(payload["review_notes"], "checked")
         self.assertEqual(
             json.loads(saved.loc[0, "info_events"]),
@@ -1574,7 +1665,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.assertAlmostEqual(restored["scale_px_per_cm"], 50.123456789012)
         self.assertEqual(restored["victim_id_at_capture"], 7)
         self.assertEqual(restored["captor_id_at_capture"], 9)
-        self.assertTrue(restored["verified_capture_pair"])
+        self.assertNotIn("verified_capture_pair",restored)
         self.assertEqual(restored["review_notes"], "checked")
         self.assertEqual(
             restored["info_events"],
@@ -1788,6 +1879,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             Path("unused.csv"),
             history_entries=[],
             copy_working=False,
+            replace_existing=False,
         )
 
     def test_save_edited_as_writes_all_rows_and_compact_metadata(self) -> None:
@@ -1851,7 +1943,7 @@ class ReviewerInputStateTests(unittest.TestCase):
 
         self.assertEqual(fields["captor_id_at_capture"], 9)
         self.assertIsNone(fields["victim_id_at_capture"])
-        self.assertEqual(fields["response_qc_pass"],'')
+        self.assertNotIn("response_qc_pass",fields)
         self.assertEqual(fields["nest_x_px"], 123)
         self.assertEqual(fields["nest_y_px"], 457)
         self.assertEqual(fields["camera_motion"], 0)
@@ -1996,7 +2088,7 @@ class ReviewerInputStateTests(unittest.TestCase):
                 encoding="utf-8-sig",
             )
             self.window.configured_boutlist_path = lambda: path
-            self.window.locate_current_boutlist_row = lambda _table: 0
+            self.window.locate_current_boutlist_row = lambda _table, **_kwargs: 0
             with patch(
                 "PySide6.QtWidgets.QMessageBox.question",
                 return_value=QMessageBox.StandardButton.Yes,
@@ -2202,6 +2294,41 @@ class ReviewerInputStateTests(unittest.TestCase):
             [(12, 22), None],
         )
         self.assertEqual(self.window.camera_motion_keyframes[2][1], (30, 40))
+
+    def test_camera_prune_and_bulk_actions_confirm_before_changing_data(self) -> None:
+        w = self.window
+        w.set_widget_value_quietly(w.camera_motion_enable_check, True)
+        w.set_widget_value_quietly(w.camera_motion_threshold_spin, 3)
+        w.session.set_video_info('camera-test.avi', fps=25, total_frames=8, width=180, height=140)
+        original = {frame: [(10 if frame < 5 else 40, 20)] for frame in range(1, 9)}
+        w.camera_motion_keyframes = original.copy()
+        w.sync_camera_motion_controls()
+        w.recompute_camera_motion_from_keyframes()
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.No) as confirm:
+            w.camera_motion_threshold_btn.click()
+            w.camera_motion_clear_all_btn.click()
+            w.camera_motion_table.setRangeSelected(QTableWidgetSelectionRange(0, 0, 2, 1), True)
+            self.assertTrue(w.delete_camera_table_selection())
+            with patch('ui.operations.camera.OrdinalVideoCapture') as open_video:
+                w.camera_motion_auto_btn.click()
+                open_video.assert_not_called()
+            self.assertEqual(confirm.call_count, 4)
+        self.assertEqual(w.camera_motion_keyframes, original)
+        self.assertFalse(w.camera_undo_stack)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            w.camera_motion_threshold_btn.click()
+        self.assertEqual(w.camera_motion_keyframes, {f: original[f] for f in (1, 4, 5, 8)})
+        self.assertNotIn('session_working_df', w.camera_undo_stack[-1])
+        self.assertTrue(w._undo_once())
+        self.assertEqual(w.camera_motion_keyframes, original)
+        w.camera_motion_for_frame(5)
+        self.assertTrue(w.camera_motion_by_frame)
+        table = w.camera_motion_table
+        table.setRangeSelected(QTableWidgetSelectionRange(0, 0, table.rowCount()-1, table.columnCount()-1), True)
+        with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+            self.assertTrue(w.delete_camera_table_selection())
+        self.assertFalse(w.camera_motion_keyframes)
+        self.assertFalse(w.camera_motion_by_frame)
 
     def test_camera_delta_delete_resets_selected_delta_only(self) -> None:
         self.window.camera_anchor_count = 2
@@ -2936,6 +3063,55 @@ class ReviewerInputStateTests(unittest.TestCase):
             sync_native=False,
         )
 
+    def test_no_drop_next_decode_starts_before_current_frame_ui_preparation(self) -> None:
+        w = self.window
+        w.session.video_path = Path("video.mp4")
+        w.session.total_frames = 10
+        w.exact_paused_generation = 5
+        w.exact_paused_pending_frame = 7
+        w.exact_paused_update_panels = False
+        w.exact_paused_return_state = PlaybackState.PLAYING
+        order = []
+        with (
+            patch.object(w, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(w, "playback_preserves_every_frame", return_value=True),
+            patch.object(w, "reverse_playback_active", return_value=False),
+            patch.object(w.exact_paused_decoder, "prefetch",
+                         side_effect=lambda *args: order.append(("decode", args))),
+            patch.object(w, "show_frame", side_effect=lambda *args, **kwargs: order.append(("ui", args))),
+            patch.object(w, "schedule_next_playback_tick"),
+        ):
+            w.handle_exact_paused_frame_ready(5, 7, np.zeros((8, 8, 3), np.uint8), "")
+        self.assertEqual(order[0], ("decode", (Path("video.mp4"), 8)))
+        self.assertEqual(order[1][0], "ui")
+        w.timer.stop()
+
+    def test_no_drop_waits_for_presentation_before_committing_the_next_frame(self) -> None:
+        w = self.window
+        w.session.total_frames = 10
+        w.current_frame = 3
+        w.play_next_due_time = .001
+        w.canvas.last_painted_frame = 3
+        w._last_presented_video_frame = 2
+        w.mpv_available = True
+        w.mpv_gl_renderer = SimpleNamespace()
+        w.set_playback_state(PlaybackState.PLAYING)
+        with (
+            patch.object(w, "playback_preserves_every_frame", return_value=True),
+            patch.object(w.canvas, "isVisible", return_value=True),
+            patch.object(w.canvas, "isValid", return_value=True),
+            patch.object(w, "windowHandle", return_value=SimpleNamespace(isExposed=lambda: True)),
+            patch.object(w, "native_playback_enabled", return_value=True),
+            patch.object(w, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(w, "playback_metrics_visible", return_value=False),
+            patch.object(w, "request_exact_paused_frame") as request,
+        ):
+            w.advance_playback()
+            request.assert_not_called()
+            w.note_video_presented()
+            w.advance_playback()
+            self.assertEqual(request.call_args.args, (4,))
+
     def test_no_drop_exact_decode_keeps_playing_and_does_not_seek_mpv(self) -> None:
         self.window.session.video_path = Path("video.mp4")
         self.window.session.total_frames = 10
@@ -3103,6 +3279,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.mpv_available = True
         self.window.mpv_gl_renderer = SimpleNamespace(
             seek_pts=lambda seconds: sought.append(float(seconds)),
+            get_double_property=lambda _name: float("nan"),
         )
 
         with (

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import json
+import io
+import threading
+from concurrent.futures import Future
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import media.video_pts_index as video_pts_index
 from media.video_pts_index import VideoPtsIndex
@@ -150,6 +153,156 @@ class VideoPtsIndexTests(unittest.TestCase):
         self.assertAlmostEqual(first.pts[1], 0.04)
         self.assertEqual(first.pts, second.pts)
         self.assertEqual(run.call_count, 1)  # A new decoded-picture disk cache skips the second scan.
+
+
+    def test_nominal_index_for_a_very_long_video_does_not_allocate_per_frame(self):
+        index = VideoPtsIndex.fallback(Path("long.MTS"), nominal_fps=25, frame_count=90_000_000)
+        self.assertEqual(index.pts, ())
+        self.assertEqual(index.frame_count, 90_000_000)
+        self.assertEqual(index.frame_to_pts(90_000_001), 3_599_999.96)
+        self.assertEqual(index.pts_to_frame(9_000_000), 90_000_000)
+        self.assertEqual(index.pts_to_frame(.021, nearest=True), 2)
+        self.assertEqual(index.pts_to_frame(.02, nearest=True), 1)
+
+    def test_streaming_index_keeps_each_picture_timestamp_and_keyframe(self):
+        process = Mock()
+        process.stderr = io.StringIO(
+            "[showinfo] config in time_base: 1/1000, frame_rate: 25/1\n"
+            "[showinfo] n: 0 pts: 1440 pts_time:1.44 iskey:1 type:I\n"
+            "[showinfo] n: 1 pts: 1480 pts_time:1.48 iskey:0 type:B\n"
+            "[showinfo] n: 2 pts: NOPTS pts_time:NOPTS iskey:0 type:P\n")
+        process.wait.return_value = process.poll.return_value = 0
+        progress = Mock()
+        with patch.object(video_pts_index.subprocess, "Popen", return_value=process) as start:
+            raw, keys = video_pts_index._scan_picture_index("long.MTS", "ffmpeg",
+                hwaccel="none", threads=4, progress=progress)
+        self.assertEqual(raw, [1.44, 1.48, None])
+        self.assertEqual(keys, [1])
+        progress.assert_any_call("scanning", 1, 1.44)
+        command = start.call_args.args[0]
+        self.assertIn("showinfo=checksum=0", command)
+        self.assertEqual(command[command.index("-threads")+1], "4")
+        process.kill.assert_not_called()
+
+    def test_cancelled_index_does_not_launch_a_decoder(self):
+        future = Future()
+        future.cancel_requested = threading.Event()
+        future.cancel_requested.set()
+        with patch.object(video_pts_index.subprocess, "Popen") as start:
+            with self.assertRaises(InterruptedError):
+                video_pts_index._scan_picture_index("long.MTS", "ffmpeg", job=future)
+        start.assert_not_called()
+
+    def test_hardware_index_failure_retries_software_then_reuses_the_cache(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"video.MTS"
+            ffmpeg = Path(folder)/"ffmpeg"
+            path.write_bytes(b"video")
+            ffmpeg.touch()
+            with patch.object(video_pts_index, "_cache_root", return_value=Path(folder)), \
+                 patch.object(video_pts_index, "_scan_picture_index",
+                     side_effect=[RuntimeError("unsupported hardware"), ([1.44, 1.48], [1])]) as scan:
+                first = video_pts_index._load_or_build_video_pts_index(path,
+                    ffprobe_path="ffprobe", ffmpeg_path=ffmpeg, nominal_fps=25, expected_frames=3)
+                second = video_pts_index._load_or_build_video_pts_index(path,
+                    ffprobe_path="ffprobe", ffmpeg_path=ffmpeg, nominal_fps=25, expected_frames=3)
+            self.assertEqual([call.kwargs["hwaccel"] for call in scan.call_args_list], ["auto", "none"])
+            self.assertEqual(first, second)
+            self.assertEqual(first.frame_count, 2)
+
+    def test_cancel_index_stops_only_its_owned_scan(self):
+        future = Future()
+        future.set_running_or_notify_cancel()
+        future.cancel_requested = threading.Event()
+        future.index_process = Mock()
+        future.index_process.poll.return_value = None
+        other = Mock()
+        other.poll.return_value = None
+        future.index_processes = {other}
+        video_pts_index.cancel_video_pts_index(future)
+        other.kill.assert_called_once()
+        self.assertTrue(future.cancel_requested.is_set())
+        future.index_process.kill.assert_called_once()
+
+
+    def test_custom_ffmpeg_without_index_output_still_uses_ffprobe(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"video.MTS"
+            ffmpeg = Path(folder)/"ffmpeg"
+            path.write_bytes(b"video")
+            ffmpeg.touch()
+            with patch.object(video_pts_index, "_cache_root", return_value=Path(folder)), \
+                 patch.object(video_pts_index, "_scan_picture_index", side_effect=RuntimeError("missing null muxer")), \
+                 patch.object(video_pts_index, "_scan_probe_index", return_value=([1.44, 1.48], [1])) as probe:
+                index = video_pts_index._load_or_build_video_pts_index(path,
+                    ffprobe_path="ffprobe", ffmpeg_path=ffmpeg, nominal_fps=25, expected_frames=2)
+            self.assertTrue(index.exact)
+            probe.assert_called_once()
+
+
+    def test_parallel_scan_checks_and_deduplicates_the_decoded_overlap(self):
+        layout = json.dumps({"streams":[{"width":100,"height":100,"duration":"20","start_time":"0"}]})
+        def scan(path, ffmpeg, **kw):
+            return ([float(i) for i in range(13)], [1,11]) if kw["start_seconds"] == 0 else ([float(i) for i in range(10,20)], [1])
+        with patch.object(video_pts_index, "_run_probe", return_value=subprocess.CompletedProcess([],0,layout,"")), \
+             patch.object(video_pts_index, "_scan_picture_index", side_effect=scan):
+            raw, keys = video_pts_index._scan_parallel_index("movie","ffmpeg",ffprobe_path="ffprobe",workers=2)
+        self.assertEqual(raw, list(map(float, range(20))))
+        self.assertEqual(keys, [1,11])
+        def wrong(path, ffmpeg, **kw):
+            values, keys = scan(path,ffmpeg,**kw)
+            if kw["start_seconds"]:values[1] += .1
+            return values,keys
+        with patch.object(video_pts_index, "_run_probe", return_value=subprocess.CompletedProcess([],0,layout,"")), \
+             patch.object(video_pts_index, "_scan_picture_index", side_effect=wrong):
+            with self.assertRaisesRegex(RuntimeError,"same pictures"):
+                video_pts_index._scan_parallel_index("movie","ffmpeg",ffprobe_path="ffprobe",workers=2)
+
+    def test_pts_cache_directory_roundtrips_unicode_from_qsettings(self):
+        from PySide6.QtCore import QSettings
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder)
+            cache=root/"索引缓存"
+            settings=QSettings(str(root/"settings.ini"),QSettings.IniFormat)
+            settings.setValue("paths/pts_cache_dir",str(cache))
+            settings.sync()
+            with patch.object(video_pts_index,"application_data_root",return_value=root):
+                self.assertEqual(video_pts_index._cache_root(),cache)
+
+    def test_auto_index_capacity_tracks_current_ram_and_throughput(self):
+        from media.resources import IndexConcurrency
+        with patch("media.resources.os.cpu_count",return_value=24), patch("media.resources.memory_status",return_value=(32<<30,24<<30)):
+            control=IndexConcurrency(0,3840*2160)
+            self.assertEqual(control.capacity(0),1)
+            control.completed(100)
+            self.assertEqual(control.capacity(0),2)
+            control.completed(190)
+            self.assertEqual(control.capacity(0),3)
+            control.completed(120)
+            self.assertEqual(control.capacity(0),2)
+        with patch("media.resources.memory_status",return_value=(32<<30,1<<30)):
+            self.assertEqual(control.capacity(0),0)
+        with patch("media.resources.memory_status",return_value=(32<<30,24<<30)):
+            self.assertEqual(control.capacity(0),2)
+
+    def test_reverse_budget_samples_current_pressure_and_leaves_reserve(self):
+        from media.resources import reverse_budget
+        with patch("media.resources.memory_status",return_value=(32<<30,24<<30)):
+            generous=reverse_budget()
+            self.assertLess(generous,3<<30)
+        with patch("media.resources.memory_status",return_value=(32<<30,4<<30)):
+            self.assertLess(reverse_budget(),generous)
+            self.assertLess(reverse_budget(16384),1<<30)
+
+    def test_index_parallelism_is_reduced_when_memory_is_limited(self):
+        from types import SimpleNamespace
+        layout = json.dumps({"streams":[{"width":5376,"height":3024,"duration":"20"}]})
+        with patch.object(video_pts_index, "_run_probe", return_value=subprocess.CompletedProcess([],0,layout,"")), \
+             patch("psutil.virtual_memory",return_value=SimpleNamespace(available=128*1024*1024)), \
+             patch.object(video_pts_index, "_scan_picture_index", return_value=([0.,.04],[1])) as scan:
+            video_pts_index._scan_parallel_index("movie","ffmpeg",ffprobe_path="ffprobe",workers=8)
+        scan.assert_called_once()
+
 
 
 if __name__ == "__main__":
