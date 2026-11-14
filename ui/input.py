@@ -326,7 +326,8 @@ class InputMixin:
     def cancel_pending_modes(self) -> None:
         if hasattr(self, "tracking_controller"):
             self.tracking_controller.pause()
-        self.finalize_continuous_change()
+        if self.finalize_continuous_change() is False:
+            return False
         self.id_pick_mode = False
         self.id_pick_first = None
         self.setting_hive = False
@@ -537,8 +538,8 @@ class InputMixin:
             return
         if key == Qt.Key.Key_Escape:
             self.info_events_table.clearSelection()
-            self.cancel_pending_modes()
-            self.clear_selection()
+            if self.cancel_pending_modes() is not False:
+                self.clear_selection()
             return
         if key in {Qt.Key.Key_Return, Qt.Key.Key_Enter}:
             self.apply_current_pending_operation()

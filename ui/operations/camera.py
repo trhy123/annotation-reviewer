@@ -37,7 +37,7 @@ import math
 import numpy as np
 import pandas as pd
 import re
-from ui.tables import apply_table_item_alignment, configure_table_headers
+from ui.tables import TABLE_ANCHOR_ROW_ROLE, apply_table_item_alignment, configure_table_headers
 from ui.widgets import CyclicTriStateCheckBox, QComboBox, SimpleFloatEdit, SimpleIntEdit
 
 
@@ -1863,7 +1863,7 @@ class OperationsCameraMixin:
                     anchor_item = QTableWidgetItem(anchor_text)
                     anchor_item.setData(Qt.ItemDataRole.UserRole, {"frame": int(frame), "kind": "anchor", "anchor": int(anchor_idx)})
                     apply_table_item_alignment(anchor_item, f"anchor {anchor_idx + 1}")
-                    anchor_item.setBackground(QColor(232, 232, 232))
+                    anchor_item.setData(TABLE_ANCHOR_ROW_ROLE, True)
                     self.camera_motion_table.setItem(row_anchor, col_idx, anchor_item)
                     if (
                         has_point
@@ -1963,7 +1963,7 @@ class OperationsCameraMixin:
                         Qt.ItemDataRole.UserRole,
                         {"frame": frame, "kind": "anchor", "anchor": anchor_idx},
                     )
-                    anchor_item.setBackground(QColor(232, 232, 232))
+                    anchor_item.setData(TABLE_ANCHOR_ROW_ROLE, True)
                     delta_item = table.item(row_delta, col)
                     if delta_item is None:
                         delta_item = QTableWidgetItem()

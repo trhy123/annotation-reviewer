@@ -167,12 +167,17 @@ class SelectionMixin:
             row = None
             if self.active_uid:
                 candidate = self.session.row_by_uid(self.active_uid)
-                if candidate is not None and safe_int(candidate.get("frame"), None) == frame:
+                if (candidate is not None and safe_int(candidate.get("frame"), None) == frame
+                        and safe_int(candidate.get("analysis_keep"),1) == 1):
                     row = candidate
             if row is None and self.active_track_id is not None:
                 row = self.row_for_track_frame(int(self.active_track_id), frame)
             if row is None:
                 row = self.row_for_selected_tracks_frame(frame)
+            if row is not None and safe_int(row.get("analysis_keep"),1) != 1:
+                rows = self.session.frame_rows(frame,drawable_only=True)
+                rows = rows[pd.to_numeric(rows['track_id'],errors='coerce').isin(self.selected_track_ids)]
+                row = rows.iloc[0] if not rows.empty else None
             if row is None:
                 return None
             x = safe_float(row.get("x"), math.nan)
@@ -193,7 +198,7 @@ class SelectionMixin:
 
     def selection_indicator_target_for_uid(self, uid: str) -> tuple[float, float] | None:
         row = self.session.row_by_uid(str(uid))
-        if row is None:
+        if row is None or safe_int(row.get("analysis_keep"),1) != 1:
             return None
         x = safe_float(row.get("x"), math.nan)
         y = safe_float(row.get("y"), math.nan)
@@ -333,6 +338,7 @@ class SelectionMixin:
         if entry is not None and entry[0] == key:
             return entry[1]
         counts={}
+        by_id={}
         if self.session.working_df.empty:
             data = (frozenset(), frozenset())
         elif len(key[1]) > 24:
@@ -346,13 +352,17 @@ class SelectionMixin:
             counts = pairs.groupby('frame', sort=False).size()
             data = (frozenset(int(frame) for frame in counts.index),
                     frozenset(int(frame) for frame in counts.index[counts.eq(len(key[1]))]))
-            if kept_only:counts=counts.to_dict()
+            if kept_only:
+                counts=counts.to_dict()
+                by_id={int(tid):tuple(contiguous_ranges(group['frame'])) for tid,group in pairs.groupby('track_id',sort=False)}
         else:
             frame_sets = [frozenset(self.session.track_frames(track_id, kept_only=kept_only))
                           for track_id in key[1]]
             if kept_only and len(frame_sets)>1:
                 counts=Counter()
                 for frames in frame_sets:counts.update(frames)
+            if kept_only:
+                by_id={tid:tuple(contiguous_ranges(frames)) for tid,frames in zip(key[1],frame_sets)}
             if len(frame_sets) == 1:
                 data = (frame_sets[0], frame_sets[0])
             elif frame_sets:
@@ -361,7 +371,9 @@ class SelectionMixin:
                 data = (frozenset(), frozenset())
         cache[kept_only] = (key, data)
         self._selected_auto_frames_cache = cache
-        if kept_only:self._selected_auto_counts_cache=(key,counts)
+        if kept_only:
+            self._selected_auto_counts_cache=(key,counts)
+            self._selected_auto_ranges_by_id=(key,by_id)
         return data
 
     def selected_entity_frame_intersection(self) -> set[int]:
@@ -1603,6 +1615,14 @@ class SelectionMixin:
         self.update_id_color_button()
         self.update_slider_marks()
         self.show_frame(self.current_frame, update_panels=True)
+
+    def reset_range_to_current(self) -> None:
+        self.clear_filter_edit_scope()
+        self._local_box_selection = None
+        self.set_range_to_current(preserve_all_frames=True)
+        self.range_edit.setModified(False)
+        self.update_selected_info()
+        self.update_slider_marks()
 
     def set_range_to_selected_all(self) -> None:
         if not self.selected_track_ids and not self.selected_manual_keys:

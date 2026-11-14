@@ -166,6 +166,41 @@ class SeekSliderReviewRangeTests(unittest.TestCase):
 
 
 class SeekSliderPickingTests(unittest.TestCase):
+
+    def test_narrow_band_geometry_preserves_gaps_joins_and_one_frame_overlaps(self):
+        self.slider.setRange(1,1000000)
+        cases=[([(10000,10010),(10012,10020)],'gap'),
+               ([(10000,10010),(10011,10020)],'join'),
+               ([(10000,10010),(10010,10020)],'overlap')]
+        for ranges,relation in cases:
+            self.marks(id_segments=[(*r,(180,50,50)) for r in ranges])
+            a,b=self.slider.band_layout()
+            self.assertGreaterEqual(a.x2-a.x1,3-1e-6)
+            self.assertGreaterEqual(b.x2-b.x1,3-1e-6)
+            if relation=='gap':self.assertGreaterEqual(b.x1-a.x2,2-1e-6)
+            elif relation=='join':self.assertAlmostEqual(a.x2,b.x1)
+            else:self.assertGreaterEqual(min(a.x2,b.x2)-max(a.x1,b.x1),4-1e-6)
+            self.assertEqual(a.color.alpha(),153)
+        self.marks(overlap_ranges=[(10000,10000)])
+        red=self.slider.band_layout()[0];self.assertGreaterEqual(red.x2-red.x1,6-1e-6)
+        self.marks(target_ranges=[(100000,400000)])
+        band=self.slider.band_layout()[0]
+        self.assertAlmostEqual(band.x1,(self.slider.x_for_frame(99999)+self.slider.x_for_frame(100000))/2)
+        self.assertAlmostEqual(band.x2,(self.slider.x_for_frame(400000)+self.slider.x_for_frame(400001))/2)
+
+    def test_selection_color_contrast_tracks_theme_without_changing_alpha_or_ranges(self):
+        from PySide6.QtGui import QPalette
+        original=[(10,20,(255,255,255)),(20,30,(0,0,0))]
+        for dark in (False,True):
+            palette=self.slider.palette();palette.setColor(QPalette.Window,QColor('#202020' if dark else '#ffffff'))
+            self.slider.setPalette(palette);self.marks(id_segments=original)
+            bands=self.slider.band_layout()
+            self.assertEqual([(b.first,b.last,b.width,b.color.alpha()) for b in bands],[(10,20,4,153),(20,30,4,153)])
+            for band in bands:
+                light=(299*band.color.red()+587*band.color.green()+114*band.color.blue())/1000
+                self.assertTrue(light>=100 if dark else light<=201)
+        self.assertEqual(self.slider.id_segments,original)
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])

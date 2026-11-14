@@ -154,6 +154,115 @@ class DisplayBoutlistTests(unittest.TestCase):
                 self.assertEqual(w.theme_combo.currentData(),'light')
                 w.theme_combo.setCurrentIndex(w.theme_combo.findData('system'))
 
+
+    def test_live_theme_recolors_existing_tables_without_replacing_data_or_selection(self):
+        from app.settings import apply_ui_theme
+        from ui.tables import configure_table_headers,PreserveForegroundDelegate
+        from ui.widgets import QTableWidget,QPushButton
+        from PySide6.QtGui import QColor,QPalette
+        from PySide6.QtWidgets import QWidget,QVBoxLayout,QTableWidgetItem
+        host=QWidget();host.setAttribute(Qt.WA_ShowWithoutActivating)
+        host.move(-10000,-10000);layout=QVBoxLayout(host)
+        table=QTableWidget(4,2);table.setSelectionBehavior(table.SelectionBehavior.SelectRows)
+        table.setItemDelegate(PreserveForegroundDelegate(table));configure_table_headers(table)
+        for row in range(4):
+            for col in range(2):table.setItem(row,col,QTableWidgetItem(f'row {row}'))
+        table.item(2,1).setForeground(QColor(20,100,200))
+        table.item(0,1).setBackground(QColor(255,220,220))
+        original=table.item(0,0)
+        button=QPushButton('▷');button.setStyleSheet('border: none; font-size: 24px;')
+        layout.addWidget(table);layout.addWidget(button);host.resize(420,260);host.show();table.selectRow(2)
+        self.addCleanup(host.deleteLater);self.addCleanup(host.close)
+        self.addCleanup(apply_ui_theme,self.app,'system')
+        def pixel(row):
+            image=table.viewport().grab().toImage();rect=table.visualItemRect(table.item(row,0))
+            scale=image.devicePixelRatio()
+            return image.pixelColor(round((rect.right()-5)*scale),round((rect.top()+5)*scale))
+        for mode,dark in (('light',False),('dark',True),('light',False)):
+            apply_ui_theme(self.app,mode)
+            for _ in range(3):self.app.processEvents()
+            normal,alternate,selected=pixel(0),pixel(1),pixel(2)
+            self.assertEqual(normal.lightness()<128,dark)
+            self.assertEqual(alternate.lightness()<128,dark)
+            self.assertNotEqual(normal,alternate)
+            self.assertLess(abs(normal.lightness()-alternate.lightness()),50)
+            self.assertGreater(selected.red(),selected.blue()+70)
+            self.assertIs(table.item(0,0),original)
+            self.assertEqual([i.row() for i in table.selectionModel().selectedRows()],[2])
+            self.assertEqual(table.item(2,1).foreground().color(),QColor(20,100,200))
+            from PySide6.QtWidgets import QStyleOptionViewItem
+            option=QStyleOptionViewItem();table.initViewItemOption(option)
+            table.itemDelegate().initStyleOption(option,table.model().index(0,1))
+            self.assertLess(option.palette.color(QPalette.Text).lightness(),128)
+            self.assertIsNone(table.item(0,1).data(Qt.ForegroundRole))
+            button.grab()
+            self.assertEqual(button.palette().color(QPalette.ButtonText).lightness()>128,dark)
+
+
+    def test_file_information_and_camera_anchor_fill_follow_theme(self):
+        from app.settings import apply_ui_theme
+        from ui.tables import TABLE_ANCHOR_ROW_ROLE
+        from PySide6.QtGui import QPalette
+        from PySide6.QtWidgets import QStyleOptionViewItem
+        with tempfile.TemporaryDirectory() as folder,self.window(Path(folder)/'settings.ini') as w:
+            w.camera_motion_keyframes={1:[(10,20)],9:[(15,25)]}
+            w.update_camera_motion_table()
+            table=w.camera_motion_table;original=table.item(1,0)
+            self.addCleanup(apply_ui_theme,self.app,'system')
+            for mode,dark in (('light',False),('dark',True),('light',False)):
+                apply_ui_theme(self.app,mode)
+                for _ in range(3):self.app.processEvents()
+                for label in (w.file_video_info_label,w.file_csv_info_label,w.file_manual_info_label,w.file_demo_info_label):
+                    self.assertEqual(label.palette().color(label.foregroundRole()).lightness()>128,dark)
+                option=QStyleOptionViewItem();table.initViewItemOption(option)
+                table.itemDelegate().initStyleOption(option,table.model().index(1,0))
+                self.assertEqual(option.backgroundBrush.color().lightness()<128,dark)
+                self.assertEqual(option.palette.color(QPalette.Text).lightness()>128,dark)
+                self.assertIs(table.item(1,0),original)
+            w.camera_motion_keyframes[9]=[(20,30)]
+            w.update_camera_motion_table_columns({9})
+            self.assertTrue(table.item(1,1).data(TABLE_ANCHOR_ROW_ROLE))
+
+    def test_inactive_checked_and_partial_indicators_remain_accent_colored(self):
+        from app.settings import apply_ui_theme
+        from ui.widgets import QCheckBox,CyclicTriStateCheckBox,QTableWidget
+        from ui.tables import configure_table_headers
+        from PySide6.QtGui import QPalette
+        from PySide6.QtWidgets import QWidget,QHBoxLayout,QStyle,QStyleOptionButton,QStyleOptionViewItem,QTableWidgetItem
+        host=QWidget();host.setAttribute(Qt.WA_ShowWithoutActivating);host.move(-10000,-10000)
+        layout=QHBoxLayout(host)
+        checked=QCheckBox('checked');checked.setChecked(True)
+        partial=CyclicTriStateCheckBox('partial');partial.setCheckState(Qt.PartiallyChecked)
+        disabled=QCheckBox('disabled');disabled.setChecked(True);disabled.setEnabled(False)
+        table=QTableWidget(1,1);item=QTableWidgetItem('enabled');item.setCheckState(Qt.Checked);table.setItem(0,0,item)
+        configure_table_headers(table)
+        for widget in (checked,partial,disabled,table):layout.addWidget(widget)
+        host.resize(740,180);host.show()
+        self.addCleanup(host.deleteLater);self.addCleanup(host.close)
+        self.addCleanup(apply_ui_theme,self.app,'system')
+        def check_accent(image,rect,expected):
+            scale=image.devicePixelRatio()
+            pixels=[image.pixelColor(x,y) for y in range(round(rect.top()*scale),round((rect.bottom()+1)*scale))
+                    for x in range(round(rect.left()*scale),round((rect.right()+1)*scale))]
+            matches=sum(max(abs(a-b) for a,b in zip(color.getRgb()[:3],expected.getRgb()[:3]))<8 for color in pixels)
+            self.assertGreater(matches,len(pixels)*.3)
+        for mode in ('light','dark'):
+            apply_ui_theme(self.app,mode)
+            for _ in range(3):self.app.processEvents()
+            expected=self.app.palette().color(QPalette.Active,QPalette.Highlight)
+            for box in (checked,partial):
+                option=QStyleOptionButton();box.initStyleOption(option)
+                rect=box.style().subElementRect(QStyle.SE_CheckBoxIndicator,option,box)
+                check_accent(box.grab().toImage(),rect,expected)
+            option=QStyleOptionViewItem();table.initViewItemOption(option)
+            index=table.model().index(0,0);table.itemDelegate().initStyleOption(option,index)
+            option.rect=table.visualRect(index)
+            rect=table.style().subElementRect(QStyle.SE_ItemViewItemCheckIndicator,option,table)
+            check_accent(table.viewport().grab().toImage(),rect,expected)
+            self.assertEqual(checked.checkState(),Qt.Checked)
+            self.assertEqual(partial.checkState(),Qt.PartiallyChecked)
+            self.assertFalse(disabled.isEnabled())
+
     def test_independent_field_save_ignores_invalid_draft_in_the_other_window(self):
         with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
             sync,review=w.boutlist_sync_table,w.verify_types_table

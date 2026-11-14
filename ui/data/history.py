@@ -1,5 +1,6 @@
 from __future__ import annotations
 from app.i18n import tr
+from workers.annotation_edit import EditCancelled
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -1080,7 +1081,7 @@ class DataHistoryMixin:
         if not self.finish_tracking():
             return
         count = self.history_selected_step_count(redo=redo)
-        self.begin_loading(tr("Redoing changes..." if redo else "Undoing changes..."))
+        self.begin_processing(tr("Redoing changes..." if redo else "Undoing changes..."))
         try:
             direction = 'redo' if redo else 'undo'
             if (count > 1 and self.manual_bundle is None
@@ -1096,8 +1097,10 @@ class DataHistoryMixin:
                 for _ in range(count):
                     if not step():
                         break
+        except EditCancelled:
+            self.handle_edit_cancelled()
         finally:
-            self.end_loading()
+            self.end_processing()
 
     def show_history(self) -> None:
         self.update_history_table()

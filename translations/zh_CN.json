@@ -2927,6 +2927,7 @@
     "Follow system": "跟随系统",
     "Light": "浅色",
     "Dark": "深色",
-    "Enabled/Sync": "启用/同步"
+    "Enabled/Sync": "启用/同步",
+    "Reset Range to the current frame.": "将范围重置为当前帧。"
   }
 ]

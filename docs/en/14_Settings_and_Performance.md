@@ -6,7 +6,7 @@
 
 Display settings primarily affect display, decoding, playback, and runtime resources. Some take effect immediately; use Save settings for persistent changes. The root-level `settings.ini` stores appearance, decoding and inference parameters, path preferences, field mappings, and encoding configuration. The current video's postprocessing test cache and start/end frames, video export time range and image crop, and target-only annotation-saving option are session state, not written to the INI, and are recreated when videos change.
 
-Settings sections and keys retain the logical order defined by the platform template; changing a value does not move its key to the end. New custom keys follow the known settings.
+Settings sections and keys retain the logical order defined by the platform template. New custom keys follow the known settings.
 
 Hover over a window label for a setting explanation, or over a field/drop-down for its full current content. Buttons and checkboxes describe their actions. Ordinary mouse-wheel movement should not accidentally change input values.
 
@@ -120,7 +120,7 @@ More templates, wider rotation/scale searches, larger search regions, or Assist 
 
 ## 14.5 Others and cache directories
 
-### 14.5.1 Classes, language, and theme
+### 14.5.1 Classes, language, and interface
 
 **Classes** is a horizontal table with three rows: YOLO model class number, annotation class name, and Tip, such as `0 / bee` and `1 / hornet`. Tips are optional, appear on class choices exactly as entered, and are not translated. Click **Edit** to begin; **Add / Remove** adds/removes selected columns. **Apply** validates and immediately writes `[classes]` and `[class_tips]` in `settings.ini` (tips are keyed by model number), updating editing/tracking class options and IDs subtables. Numbers must be unique nonnegative integers; names must be nonempty and unique and cannot contain `, ; |`. This defines class mappings without batch-renaming classes in existing annotations; use Change class to modify annotations.
 

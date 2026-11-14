@@ -25,6 +25,23 @@ def rows():
 
 
 class LargeProjectCoreTests(unittest.TestCase):
+
+    def test_interpolation_restores_deleted_gap_without_reviving_duplicates(self):
+        s=V5AnnotationSession()
+        s.base_df=pd.DataFrame([dict(frame=f,track_id=212,x=float(f),y=20.,w=10.,h=12.,analysis_keep=keep,**{'class':'bee'})
+                               for f,keep in ((739,1),(740,0),(740,0),(741,1))])
+        s.rebuild()
+        command=EditCommand('interpolate',dict(track_id=212,anchors=[
+            dict(frame=739,x=10.,y=20.,w=10.,h=12.),dict(frame=741,x=14.,y=24.,w=14.,h=16.)],
+            gap_ranges=[(740,740)],override_existing=False))
+        s.add_command(command)
+        row=s.frame_rows(740,drawable_only=True)
+        self.assertEqual(len(row),1);self.assertEqual(row.iloc[0].x,12.)
+        self.assertEqual(len(s.working_df),4)
+        s.undo();self.assertTrue(s.frame_rows(740,drawable_only=True).empty)
+        s.redo();self.assertEqual(len(s.frame_rows(740,drawable_only=True)),1)
+        s.add_command(command);self.assertEqual(len(s.frame_rows(740,drawable_only=True)),1)
+
     def test_actual_ranges_bound_huge_and_disjoint_requests_without_expansion(self):
         from core.reviewer_core import actual_frame_ranges
         self.assertEqual(actual_frame_ranges([(10002,10**40)],[10002,10004,10354]),([(10002,10354)],3))

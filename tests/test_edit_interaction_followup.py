@@ -15,6 +15,150 @@ import test_settings_roundtrip
 
 
 class EditInteractionFollowupTests(unittest.TestCase):
+
+    def test_range_label_resets_frame_and_selection_does_not_enable_all_frames(self):
+        w=self.w
+        for checked in (False,True):
+            w.all_frames_check.setChecked(checked);w.range_edit.setText('1-3,8-9');w.range_edit.setModified(True)
+            w._local_box_selection={'old':True}
+            w.range_current_btn.click()
+            self.assertEqual(w.range_edit.text(),'5')
+            self.assertFalse(w.range_edit.isModified());self.assertIsNone(w._local_box_selection)
+            self.assertEqual(w.all_frames_check.isChecked(),checked)
+        w.all_frames_check.setChecked(False);w.range_edit.setText('2-3');w.range_edit.setModified(True)
+        w.id_edit.setText('2')
+        for select in (w.id_edit.returnPressed.emit,w.id_jump_btn.click):
+            with patch.object(w,'sync_video_to_frame'):
+                select()
+            self.assertEqual(w.selected_track_ids,{2})
+            self.assertFalse(w.all_frames_check.isChecked())
+            self.assertEqual(w.range_edit.text(),'2-3')
+
+    def test_escape_cancels_edit_without_publishing_data_history_or_late_results(self):
+        from threading import Event
+        from PySide6.QtCore import QTimer
+        from core.reviewer_core import V5AnnotationSession
+        import time
+        w=self.w;started=Event();release=Event();finished=Event()
+        before=w.session.working_df.copy();revision=w.session.navigation_revision
+        redo=EditCommand('class',dict(track_id=1,**{'class':'bee'}));w.session.redo_commands=[redo]
+        def slow(session,command):
+            try:
+                self.assertIsNot(session,w.session)
+                session.working_df.loc[:,'x']=-999.
+                session.working_info_points['pending']='discard'
+                started.set();release.wait(3)
+                return True
+            finally:finished.set()
+        def cancel_when_started():
+            if not started.is_set():
+                QTimer.singleShot(2,cancel_when_started);return
+            QApplication.sendEvent(w.id_edit,QKeyEvent(QEvent.KeyPress,Qt.Key_Escape,Qt.NoModifier))
+        QTimer.singleShot(2,cancel_when_started)
+        try:
+            with patch.object(V5AnnotationSession,'apply_incremental',slow),patch.object(w,'after_model_changed') as changed, \
+                 patch.object(w,'prepare_for_annotation_edit',return_value=True),patch('ui.edit_commands.QMessageBox.critical') as error:
+                start=time.perf_counter()
+                self.assertFalse(w.confirm_and_apply(EditCommand('class',dict(track_id=1,**{'class':'hornet'})),confirm=False))
+                self.assertLess(time.perf_counter()-start,1)
+                changed.assert_not_called();error.assert_not_called()
+                pd.testing.assert_frame_equal(w.session.working_df,before)
+                self.assertEqual(w.session.commands,[]);self.assertEqual(w.session.redo_commands,[redo])
+                self.assertEqual(w.session.navigation_revision,revision)
+                self.assertNotIn('pending',w.session.working_info_points)
+                self.assertIn('canceled',w.statusBar().currentMessage())
+                release.set();self.assertTrue(finished.wait(2));self.app.processEvents()
+                pd.testing.assert_frame_equal(w.session.working_df,before)
+        finally:
+            release.set()
+
+    def test_successful_isolated_edit_keeps_fast_undo_and_does_not_copy_old_commands(self):
+        w=self.w;before=w.session.working_df
+        command=EditCommand('class',dict(track_id=1,**{'class':'hornet'}))
+        with patch.object(w,'prepare_for_annotation_edit',return_value=True),patch.object(w,'after_model_changed'), \
+             patch('ui.edit_commands.QMessageBox.critical') as error:
+            self.assertTrue(w.confirm_and_apply(command,confirm=False));error.assert_not_called()
+        self.assertIs(w.session.commands[-1],command)
+        self.assertTrue(w.session.track_rows(1)['class'].eq('hornet').all())
+        self.assertTrue(before.loc[before.track_id.eq(1),'class'].eq('bee').all())
+        w.begin_processing()
+        try:
+            with patch.object(type(w.session),'rebuild',side_effect=AssertionError('undo replayed History')):
+                self.assertIs(w.session.undo(),command)
+        finally:w.end_processing()
+        self.assertTrue(w.session.track_rows(1)['class'].eq('bee').all())
+
+
+    def test_canceled_continuous_finalize_retains_pending_commands_and_step_undo(self):
+        from workers.annotation_edit import EditCancelled
+        w=self.w
+        command=EditCommand('update_box',dict(track_id=1,ranges=[(5,5)],box={'x':88.}))
+        w.session.stage_position_command(command)
+        w._continuous_change_commands=[command];w._continuous_change_track_id=1
+        step={'pending':True};w._continuous_steps=[step]
+        before=w.session.working_df.copy()
+        with patch.object(w,'run_session_edit',side_effect=EditCancelled()),patch.object(w,'after_model_changed') as changed:
+            self.assertFalse(w.finalize_continuous_change())
+            changed.assert_not_called()
+        self.assertEqual(w._continuous_change_commands,[command])
+        self.assertEqual(w._continuous_steps,[step]);self.assertEqual(w._continuous_change_track_id,1)
+        self.assertFalse(w.session.commands)
+        pd.testing.assert_frame_equal(w.session.working_df,before)
+
+    def test_edit_error_discards_partial_mutations(self):
+        from core.reviewer_core import V5AnnotationSession
+        w=self.w;before=w.session.working_df.copy()
+        def broken(session,command):
+            session.working_df.loc[:,'x']=-1.
+            session.working_info_points['temporary']='not published'
+            raise ValueError('test edit failure')
+        with patch.object(V5AnnotationSession,'apply_incremental',broken),patch.object(w,'prepare_for_annotation_edit',return_value=True), \
+             patch('ui.edit_commands.QMessageBox.critical') as error:
+            self.assertFalse(w.confirm_and_apply(EditCommand('delete',dict(track_id=1)),confirm=False))
+            error.assert_called_once()
+        pd.testing.assert_frame_equal(w.session.working_df,before)
+        self.assertFalse(w.session.commands);self.assertNotIn('temporary',w.session.working_info_points)
+
+
+    def test_deleted_merge_rows_do_not_produce_overlap_or_arrow_and_gaps_can_refill(self):
+        w=self.w
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=float(f),y=20.,w=10.,h=10.,analysis_keep=keep,**{'class':'bee'})
+            for tid,f,keep in ((1,1,1),(1,2,0),(1,3,1),(2,2,0),(2,4,1))])
+        w.session.rebuild();w.current_frame=2;w.active_track_id=1;w.selected_track_ids={1}
+        w.active_uid=str(w.session.track_rows(1).loc[lambda x:x.frame.eq(2)].iloc[0]['_review_uid'])
+        self.assertEqual(w._merge_slider_ranges(1,[2]), ([(1,1),(3,3)],[(4,4)],[]))
+        self.assertIsNone(w.selection_indicator_target_for_frame(2))
+        self.assertIsNone(w.selection_indicator_target_for_uid(w.active_uid))
+        w.anchor_field_edits['a']['id'].setText('1');w.anchor_field_edits['b']['id'].setText('1')
+        w.anchor_field_edits['a']['frame'].setText('1');w.anchor_field_edits['b']['frame'].setText('3')
+        with patch.object(w,'after_model_changed'),patch.object(w,'ask_confirm_edit',return_value='apply'):
+            w.command_interpolate()
+        self.assertEqual(len(w.session.frame_rows(2,drawable_only=True)),1)
+
+    def test_merge_interpolation_ignores_range_but_skips_target_to_target_gaps(self):
+        w=self.w
+        frames={1:(1,2,7,8,14,15,18,19),2:(4,5),3:(11,12)}
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=float(f),y=20.,w=10.,h=10.,**{'class':'bee'})
+                                      for tid,values in frames.items() for f in values]+
+                                     [dict(frame=f,track_id=1,x=0.,y=0.,w=10.,h=10.,analysis_keep=0,**{'class':'bee'}) for f in (3,6,9,10,13,16,17)])
+        w.session.base_df['analysis_keep']=w.session.base_df.analysis_keep.fillna(1)
+        w.session.rebuild();w.id_interpolate_between_check.setChecked(True)
+        anchors,gaps=w.merge_interpolation_plan(1,[2,3],[(100,100)])
+        self.assertEqual(gaps,[(3,3),(6,6),(9,10),(13,13)])
+        w.session.add_command(EditCommand('interpolate',dict(track_id=1,anchors=anchors,gap_ranges=gaps,override_existing=False)))
+        self.assertTrue({3,6,9,10,13}.issubset(w.session.track_frames(1)))
+        self.assertTrue({16,17}.isdisjoint(w.session.track_frames(1)))
+
+    def test_multiple_selection_uses_id_colors_and_merge_bands_have_id_labels(self):
+        w=self.w
+        w.selected_track_ids={1,2};w.merge_target_edit.setText('1');w.merge_source_edit.setText('2')
+        w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget);w.edit_tabs.setCurrentWidget(w.id_tab_widget)
+        w.id_color_overrides={1:(240,10,10),2:(10,180,50)}
+        w.update_slider_marks()
+        self.assertEqual({rgb for a,b,rgb in w.slider.id_segments},{(240,10,10),(10,180,50)})
+        self.assertEqual({segment[3] for segment in w.slider.merge_id_segments},{'001','002'})
+        w.selected_track_ids={1};w.update_slider_marks();self.assertEqual(w.slider.id_segments,[])
+
     def test_swap_open_and_huge_endpoints_share_bounded_preview_and_submit(self):
         w=self.w
         w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=f,y=20,w=10,h=10,**{'class':'bee'})

@@ -8,6 +8,10 @@ This volume covers Box, ID, Interpolate, and Swap. Trajectory, Scale, and Points
 
 Enter an identity in ID; All IDs extends the scope to all identities. Range uses video frame numbers and supports a single frame, an inclusive interval, or multiple comma-separated intervals, such as `120-150,180,200-230`; All frames includes all valid frames. Check both switches before a batch operation to avoid applying a correction intended for one frame to the entire video. An open endpoint such as `120-` extends to existing annotations. Delete, Change ID, and Change class confirmations show the actual first/last affected frame in each interval and the number of distinct affected frames, rather than an unused video tail.
 
+Click the shared **Range:** text button to reset Range to the current frame. Selecting IDs with Enter in the ID field or **S** preserves the current All frames state; with All frames off, existing Range input is retained.
+
+Press **Esc** during edit submission calculations to cancel, including while an input field has focus. The status bar reports “Operation canceled.” Results are discarded without changing annotations or History. Pending Continuous, Tracking, and Trajectory edits remain available for adjustment and retry. Successful calculations are still recorded as undoable operations.
+
 x/y specifies the bounding box center and w/h its dimensions, in original-image pixels. Changing only the display zoom or pan does not modify these values. Link selection controls how ordinary selections are linked to the associated identities/ranges. After entering values explicitly, check the operation scope against the final displayed ID/Range.
 
 When confirmation is enabled and All frames is off, the range confirmation dialog offers **Apply on all** to apply the operation to all frames. When All frames is on, it offers **Apply on Range** to turn All frames off and apply this operation only to the range displayed in the shared Range field. Yes retains the original scope; No cancels. Deletion, class changes, ID changes, merging, and box addition retain their respective confirmation switches; no additional confirmation is introduced when confirmation is disabled. Change position still modifies only the current frame and does not copy one frame's coordinates to the entire trajectory.
@@ -112,7 +116,7 @@ On any Edit subpage, the **M** keyboard shortcut adds the active automatic ID to
 
 Merge primarily unifies identities. It does not automatically determine which of two boxes in the same frame corresponds to the real target, and must not be used to conceal two distinct individuals present simultaneously. Inspect conflicting frames first; narrow the range, delete duplicate boxes, or use Swap as necessary.
 
-Interpolate between fills gaps between the relevant identity segments. When checked, it finds and interpolates gaps using the complete occurrence segments of the listed Target/Source identities. Interpolation is not restricted by the shared Range, although the ID merge itself still follows the current Range or All frames. For example, if Target occurs in frames 100–120, Source in 140–160, and Range is 140–160, merging Source also fills frames 121–139.
+Interpolate between fills gaps between the relevant identity segments when at least one endpoint belongs to a Source. Gaps with Target at both endpoints remain unchanged. Deleted annotations count as gaps and can be filled again. When checked, it finds and interpolates gaps using the complete occurrence segments of the listed Target/Source identities. Interpolation is not restricted by the shared Range, although the ID merge itself still follows the current Range or All frames. For example, if Target occurs in frames 100–120, Source in 140–160, and Range is 140–160, merging Source also fills frames 121–139.
 
 #### Automatically finding continuable fragments
 

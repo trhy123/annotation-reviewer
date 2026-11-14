@@ -590,6 +590,11 @@ class AnnotationSession:
         self._saved_command_signature: tuple | None = None
         self._save_command_signatures: dict[int, tuple] = {}
 
+    def edit_checkpoint(self) -> None:
+        check = getattr(self, '_edit_cancel_check', None)
+        if check is not None:
+            check()
+
     def _command_signature(self) -> tuple:
         persisted = getattr(self, "persisted_commands", None)
         records = getattr(self, "command_records", None)
@@ -613,7 +618,9 @@ class AnnotationSession:
             self.invalidate_incremental_save()
             return
         self._save_generation += 1
-        for uid in self.working_df.loc[idx, "_review_uid"].dropna().astype(str):
+        for n, uid in enumerate(self.working_df.loc[idx, "_review_uid"].dropna().astype(str)):
+            if n % 512 == 0:
+                self.edit_checkpoint()
             self._dirty_uids[uid] = self._save_generation
             self._deleted_uids.pop(uid, None)
         self.dirty = True
@@ -629,7 +636,9 @@ class AnnotationSession:
         if not uids:
             return
         self._save_generation += 1
-        for uid in uids:
+        for n, uid in enumerate(uids):
+            if n % 512 == 0:
+                self.edit_checkpoint()
             self._deleted_uids[uid] = self._save_generation
             self._dirty_uids.pop(uid, None)
         self.dirty = True
@@ -939,6 +948,7 @@ class AnnotationSession:
         }
 
     def rebuild(self) -> None:
+        self.edit_checkpoint()
         self.invalidate_incremental_save()
         if self.base_df.empty and not any(command.op == "tracking_session" for command in self.commands):
             self.working_df = self.base_df.copy()
@@ -987,6 +997,7 @@ class AnnotationSession:
         self.scale_px_per_cm = self.base_scale_px_per_cm
         self.scale_calibration = copy_scale_calibration(self.base_scale_calibration)
         for command in self.commands:
+            self.edit_checkpoint()
             df = self._apply_command(df, command, in_place=True)
         self.working_df = self.recompute_derived(df).reset_index(drop=True)
         self.dirty = bool(self.commands) or self._save_generation > self._saved_generation
@@ -1329,6 +1340,7 @@ class AnnotationSession:
         return None
 
     def _apply_command(self, df: pd.DataFrame, command: EditCommand, *, in_place: bool = False) -> pd.DataFrame:
+        self.edit_checkpoint()
         op = command.op
         params = command.params
         out = df if in_place else df.copy()
@@ -1844,6 +1856,7 @@ class AnnotationSession:
         return pd.concat([df, pd.DataFrame(rows)], ignore_index=True, sort=False)
 
     def _apply_interpolate(self, df: pd.DataFrame, command: EditCommand) -> pd.DataFrame:
+        self.edit_checkpoint()
         params = command.params
         track_id = safe_int(params.get("track_id"), None)
         anchors_raw = params.get("anchors", [])
@@ -1891,6 +1904,7 @@ class AnnotationSession:
         template = existing.iloc[0].to_dict() if not existing.empty else (out.iloc[0].to_dict() if not out.empty else {col: "" for col in self.original_columns})
         added_rows: list[dict[str, Any]] = []
         existing_by_frame = {int(frame):group.index for frame,group in existing.groupby("frame",sort=False)}
+        kept_frames = set(pd.to_numeric(visible_existing["frame"],errors="coerce").dropna().astype(int))
         changed_indexes = []
 
         def requested_frames(first: int, stop: int):
@@ -1910,13 +1924,19 @@ class AnnotationSession:
             right_box = points[right]
             first = left if include_anchor_frames else left + 1
             stop = right + 1 if include_anchor_frames else right
-            for frame in requested_frames(first, stop):
+            for n, frame in enumerate(requested_frames(first, stop)):
+                if n % 64 == 0:
+                    self.edit_checkpoint()
                 ratio = (frame - left) / float(right - left)
                 box = {col: float(left_box[col] + (right_box[col] - left_box[col]) * ratio) for col in ["x", "y", "w", "h"]}
                 idx = existing_by_frame.get(frame)
                 if idx is not None and len(idx):
                     if not override_existing:
-                        continue
+                        if frame in kept_frames:
+                            continue
+                        # A deleted row is a gap, not an existing annotation.
+                        # Reuse one row/UID without reviving deleted duplicates.
+                        idx = idx[:1]
                     for col, value in box.items():
                         out.loc[idx, col] = value
                     if "analysis_keep" in out.columns:
@@ -2336,6 +2356,7 @@ class IndexedAnnotationSession(AnnotationSession):
         self._navigation_queries = OrderedDict()
 
     def _apply_command(self, df, command, *, in_place=False):
+        self.edit_checkpoint()
         children=command.params.get("commands") or []
         ids=set()
         if command.op in {"change_position","batch_edit"} and children:
@@ -2395,6 +2416,8 @@ class IndexedAnnotationSession(AnnotationSession):
         state.pop("_navigation_dataframe_token", None)
         state.pop("_undo_patches", None)
         state.pop("_capture_undo_for", None)
+        state.pop("_edit_runner", None)
+        state.pop("_edit_cancel_check", None)
         return state
 
     @property
@@ -2450,6 +2473,7 @@ class IndexedAnnotationSession(AnnotationSession):
         return max(1, *(int(value) for value in candidates if value))
 
     def rebuild(self) -> None:
+        self.edit_checkpoint()
         super().rebuild()
         self.rebuild_indexes()
         self.last_incremental = False
@@ -2459,6 +2483,7 @@ class IndexedAnnotationSession(AnnotationSession):
         super().invalidate_incremental_save()
 
     def rebuild_indexes(self, *, keep_undo: bool = False) -> None:
+        self.edit_checkpoint()
         if not keep_undo:
             self.__dict__.pop('_undo_patches', None)
         self._navigation_index_revision = getattr(self, "_navigation_index_revision", 0) + 1
@@ -2592,6 +2617,10 @@ class IndexedAnnotationSession(AnnotationSession):
         self._record_dirty_index(idx)
 
     def add_command(self, command: EditCommand) -> None:
+        runner = getattr(self, '_edit_runner', None)
+        if runner is not None:
+            return runner('add_command', command)
+        self.edit_checkpoint()
         from media.video_timeline import capture_command_pictures
         capture_command_pictures(self, command)
         previous_redo = list(self.redo_commands)
@@ -2605,6 +2634,7 @@ class IndexedAnnotationSession(AnnotationSession):
                 return
             self.rebuild()
         except Exception:
+            self.edit_checkpoint()
             # Incremental edits mutate working_df in place. Roll back a failed
             # command so the data, table and overlay cannot disagree.
             if self.commands and self.commands[-1] is command:
@@ -2773,10 +2803,14 @@ class IndexedAnnotationSession(AnnotationSession):
         commands: Iterable[EditCommand],
     ) -> None:
         """Recompute all derived data touched by staged position edits once."""
+        runner = getattr(self, '_edit_runner', None)
+        if runner is not None:
+            return runner('finalize_staged_position_commands', list(commands))
         affected_frames: set[int] = set()
         affected_tracks: set[int] = set()
         changed_idx = pd.Index([], dtype="int64")
         for command in commands:
+            self.edit_checkpoint()
             if command.op != "update_box":
                 continue
             idx = self.affected_index(command)
@@ -2795,11 +2829,16 @@ class IndexedAnnotationSession(AnnotationSession):
         )
 
     def move_history(self, count: int, *, redo: bool = False) -> list[EditCommand]:
+        runner = getattr(self, '_edit_runner', None)
+        if runner is not None:
+            return runner('move_history', count, redo=redo)
+        self.edit_checkpoint()
         source, target = (self.redo_commands, self.commands) if redo else (self.commands, self.redo_commands)
         moved = []
         rebuild = False
         try:
             for _ in range(min(count, len(source))):
+                self.edit_checkpoint()
                 command = source.pop()
                 target.append(command)
                 moved.append(command)
@@ -2815,6 +2854,7 @@ class IndexedAnnotationSession(AnnotationSession):
                 self.mark_metadata_dirty()
                 self.last_incremental = True
         except Exception:
+            self.edit_checkpoint()
             if moved:
                 del target[-len(moved):]
                 source.extend(reversed(moved))
@@ -2881,6 +2921,7 @@ class IndexedAnnotationSession(AnnotationSession):
         return True
 
     def apply_incremental(self, command: EditCommand) -> bool:
+        self.edit_checkpoint()
         metadata_ops = {
             "set_window", "set_capture", "set_hive", "set_scale", "set_scale_calibration",
             "set_info_points", "set_info_events",
@@ -3151,6 +3192,7 @@ class IndexedAnnotationSession(AnnotationSession):
         return False
 
     def _apply_curve_incremental(self, command: EditCommand) -> bool:
+        self.edit_checkpoint()
         params = command.params
         if params.get('mode') != 'Curve' or params.get('_picture_rebase') or params.get('added_rows'):
             return False
@@ -3223,6 +3265,7 @@ class IndexedAnnotationSession(AnnotationSession):
             self._recompute_track_edges(int(track_id))
 
     def _recompute_geometry(self, idx: pd.Index) -> None:
+        self.edit_checkpoint()
         df = self.working_df
         self._record_dirty_index(idx)
         for column in ("x1", "y1", "x2", "y2", "area", "x_cm", "y_cm"):
@@ -3251,6 +3294,7 @@ class IndexedAnnotationSession(AnnotationSession):
                 df.loc[idx, "y_cm"] = metric[:, 1]
 
     def _recompute_frame_counts(self, frame: int) -> None:
+        self.edit_checkpoint()
         df = self.working_df
         idx = self.frame_index.get(int(frame), pd.Index([], dtype="int64"))
         if idx.empty:
@@ -3271,6 +3315,7 @@ class IndexedAnnotationSession(AnnotationSession):
         self._record_dirty_index(changed.index[changed])
 
     def _recompute_track_edges(self, track_id: int) -> None:
+        self.edit_checkpoint()
         df = self.working_df
         idx = self.track_index.get(int(track_id), pd.Index([], dtype="int64"))
         if idx.empty:
@@ -3427,6 +3472,7 @@ class V5AnnotationSession(IndexedAnnotationSession):
         return text
 
     def apply_incremental(self, command: EditCommand) -> bool:
+        self.edit_checkpoint()
         if command.op != "swap_range":
             return super().apply_incremental(command)
         idx = self.affected_index(command)
@@ -3447,6 +3493,7 @@ class V5AnnotationSession(IndexedAnnotationSession):
         return True
 
     def _apply_command(self, df: pd.DataFrame, command: EditCommand, *, in_place: bool = False) -> pd.DataFrame:
+        self.edit_checkpoint()
         if command.op != "swap_range":
             return super()._apply_command(df, command, in_place=in_place)
         out = df if in_place else df.copy()

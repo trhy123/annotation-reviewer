@@ -61,9 +61,9 @@ class BoutlistFieldsMixin:
         layout = QGridLayout(group)
         layout.setVerticalSpacing(4)
         layout.addWidget(QLabel(tr('Boutlist:')), 0, 0)
-        layout.addWidget(self.default_boutlist_edit, 0, 1, 1, 2)
-        layout.addWidget(self.default_boutlist_browse_btn, 0, 3)
-        layout.addWidget(self.auto_open_video_check, 1, 1, 1, 3)
+        layout.addWidget(self.default_boutlist_edit, 0, 1, 1, 3)
+        layout.addWidget(self.default_boutlist_browse_btn, 0, 4)
+        layout.addWidget(self.auto_open_video_check, 1, 1, 1, 4)
         from PySide6.QtCore import QSettings
         from app.config import platform_settings_template_path
         template=QSettings(str(platform_settings_template_path()),QSettings.IniFormat)
@@ -86,11 +86,11 @@ class BoutlistFieldsMixin:
         layout.addWidget(self.edit_sync_fields_btn, 2, 0)
         layout.addWidget(self.sync_fields_summary, 2, 1, 1, 3)
         layout.addWidget(self.edit_review_fields_btn, 3, 0)
-        layout.addWidget(self.review_fields_summary, 3, 1)
+        layout.addWidget(self.review_fields_summary, 3, 1, 1, 2)
         self.verify_before_save_check = QCheckBox(tr('Verify review status before saving'))
         self.verify_before_save_check.setChecked(str(self.settings.value('review/verify_before_save','1')).lower() in ('1','true'))
         set_help(self.verify_before_save_check, help_message('review.before_save'))
-        layout.addWidget(self.verify_before_save_check, 3, 2, 1, 2)
+        layout.addWidget(self.verify_before_save_check, 3, 3, 1, 2)
         layout.setColumnStretch(1, 1)
         return group
 

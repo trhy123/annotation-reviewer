@@ -8,10 +8,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QPainter
-from PySide6.QtGui import QPalette
-from PySide6.QtWidgets import QListWidget
-from PySide6.QtWidgets import QStyledItemDelegate
-from ui.widgets import QTableWidget
+from PySide6.QtGui import QPalette, QBrush
+from PySide6.QtWidgets import QListWidget, QApplication, QTableView
+from PySide6.QtWidgets import QStyledItemDelegate, QStyle, QStyleOptionViewItem
+from ui.widgets import QTableWidget, paint_checked_indicator
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QToolTip
 from PySide6.QtWidgets import QWidget
@@ -50,6 +50,7 @@ TABLE_ROW_PAYLOAD_ROLE = int(Qt.ItemDataRole.UserRole) + 20
 
 
 TABLE_DUPLICATE_FRAME_ROLE = int(Qt.ItemDataRole.UserRole) + 21
+TABLE_ANCHOR_ROW_ROLE = int(Qt.ItemDataRole.UserRole) + 22
 
 
 @lru_cache(maxsize=256)
@@ -67,6 +68,35 @@ def value_looks_fileish(value: Any) -> bool:
     return bool(re.search(r"(^[A-Za-z]:[\\/])|(^\\\\)|([\\/].+\.[A-Za-z0-9]{2,5}$)", text))
 
 
+def apply_table_theme(table: QTableView) -> None:
+    palette = QApplication.palette()
+    key = (palette.cacheKey(), getattr(table, "_review_table_styled", False),
+           isinstance(table.itemDelegate(), PreserveForegroundDelegate))
+    if getattr(table, "_review_theme_key", None) == key:
+        return
+    palette = QPalette(palette)
+    base = palette.color(QPalette.ColorRole.Base)
+    dark = base.lightness() < 128
+    palette.setColor(QPalette.ColorRole.AlternateBase, base.lighter(112) if dark else base.darker(104))
+    palette.setColor(QPalette.ColorRole.Highlight, QColor(210,184,76) if dark else QColor(255,230,0))
+    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(0,0,0))
+    if table.palette() != palette:
+        table.setPalette(palette)
+    if getattr(table, "_review_table_styled", False):
+        selected_color = "" if isinstance(table.itemDelegate(), PreserveForegroundDelegate) else " color: black;"
+        highlight = palette.color(QPalette.ColorRole.Highlight)
+        gridline = "gridline-color: palette(mid);" if dark else ""
+        style = (
+            "QTableView { background: palette(base); alternate-background-color: palette(alternate-base); "
+            + gridline + " } "
+            "QTableView::item:selected, QTableView::item:selected:active, QTableView::item:selected:!active "
+            f"{{ background: rgb({highlight.red()}, {highlight.green()}, {highlight.blue()});" + selected_color + " outline: none; }"
+        )
+        if table.styleSheet() != style:
+            table.setStyleSheet(style)
+    table._review_theme_key = key
+
+
 def configure_table_headers(table: QTableWidget, *, enable_sort: bool = True) -> None:
     header = table.horizontalHeader()
     header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -76,15 +106,8 @@ def configure_table_headers(table: QTableWidget, *, enable_sort: bool = True) ->
     table.setTextElideMode(Qt.TextElideMode.ElideNone)
     table.setWordWrap(False)
     table.setAlternatingRowColors(True)
-    delegate = table.itemDelegate()
-    selected_color = "" if isinstance(delegate, PreserveForegroundDelegate) else " color: black;"
-    style = (
-        "QTableWidget { alternate-background-color: rgb(246, 246, 246); } "
-        "QTableWidget::item:selected, QTableWidget::item:selected:active, QTableWidget::item:selected:!active "
-        "{ background: rgb(255, 230, 0);" + selected_color + " outline: none; }"
-    )
-    if table.styleSheet() != style:
-        table.setStyleSheet(style)
+    table._review_table_styled = True
+    apply_table_theme(table)
     if not isinstance(table.itemDelegate(), ClipNoEllipsisDelegate):
         table.setItemDelegate(ClipNoEllipsisDelegate(table))
     if not getattr(table, "_review_tooltip_filters_installed", False):
@@ -178,6 +201,13 @@ class ClipNoEllipsisDelegate(QStyledItemDelegate):
     def initStyleOption(self, option, index) -> None:  # noqa: N802
         super().initStyleOption(option, index)
         option.textElideMode = Qt.TextElideMode.ElideNone
+        if index.data(TABLE_ANCHOR_ROW_ROLE):
+            base = option.palette.color(QPalette.ColorRole.Base)
+            option.backgroundBrush = QBrush(base.lighter(145) if base.lightness() < 128 else QColor(232,232,232))
+        if option.backgroundBrush.style() != Qt.BrushStyle.NoBrush and index.data(Qt.ItemDataRole.ForegroundRole) is None:
+            background = option.backgroundBrush.color()
+            if background.alpha() == 255:
+                option.palette.setColor(QPalette.ColorRole.Text, QColor('black' if background.lightness() >= 128 else 'white'))
 
     def paint(self, painter: QPainter, option, index) -> None:
         if bool(index.data(TABLE_DUPLICATE_FRAME_ROLE)):
@@ -187,6 +217,12 @@ class ClipNoEllipsisDelegate(QStyledItemDelegate):
         painter.save()
         painter.setClipRect(option.rect.adjusted(1, 0, -1, 0))
         super().paint(painter, option, index)
+        check = index.data(Qt.ItemDataRole.CheckStateRole)
+        if check is not None and Qt.CheckState(check) != Qt.CheckState.Unchecked and index.flags() & Qt.ItemFlag.ItemIsEnabled:
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            rect = opt.widget.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, opt.widget)
+            paint_checked_indicator(painter, rect, check)
         painter.restore()
 
 
@@ -390,6 +426,8 @@ def toggle_configured_table_sort(table: QTableWidget, section: int) -> None:
 
 
 def restore_configured_table_sort_indicator(table: QTableWidget) -> None:
+    if not isValid(table):
+        return
     section = safe_int(getattr(table, "_review_sort_section", None), None)
     header = table.horizontalHeader()
     if section is None:

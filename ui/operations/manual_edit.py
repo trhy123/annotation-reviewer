@@ -154,6 +154,7 @@ class OperationsManual_EditMixin:
         affected_names: set[str] = set()
         affected_frames: set[int] = set()
         for track in self.manual_bundle.tracks:
+            self.processing_checkpoint()
             if names is None:
                 mask = self.manual_track_edit_mask(track, ranges)
             else:
@@ -205,6 +206,7 @@ class OperationsManual_EditMixin:
         affected_names: set[str] = set()
         affected_frames: set[int] = set()
         for idx, track in enumerate(self.manual_bundle.tracks):
+            self.processing_checkpoint()
             mask = self.manual_track_edit_mask(track, ranges)
             if not mask.any():
                 continue
@@ -257,6 +259,7 @@ class OperationsManual_EditMixin:
         affected_names: set[str] = set()
         affected_frames: set[int] = set()
         for idx, track in enumerate(self.manual_bundle.tracks):
+            self.processing_checkpoint()
             mask = self.manual_track_edit_mask(track, ranges)
             if not mask.any():
                 continue
@@ -350,6 +353,7 @@ class OperationsManual_EditMixin:
         self.push_manual_undo()
         target_idx = None
         for idx, track in enumerate(self.manual_bundle.tracks):
+            self.processing_checkpoint()
             if not track.empty and str(track.get("manual_track_name", pd.Series([""])).iloc[0]) == name:
                 target_idx = idx
                 break
@@ -401,6 +405,7 @@ class OperationsManual_EditMixin:
         affected_names: set[str] = {new_name}
         affected_frames: set[int] = set()
         for idx, track in enumerate(self.manual_bundle.tracks):
+            self.processing_checkpoint()
             mask = self.manual_track_edit_mask(track, ranges)
             if not mask.any():
                 continue

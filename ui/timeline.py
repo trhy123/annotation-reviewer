@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QWidget
 from collections import Counter, OrderedDict
 from matching.manual_track_matching import manual_points_by_frame
 from pathlib import Path
-from core.reviewer_core import contiguous_ranges
+from core.reviewer_core import contiguous_ranges, display_track_id
 from core.reviewer_core import bool_keep_mask
 from core.reviewer_core import normalize_frame_ranges
 from core.reviewer_core import safe_int
@@ -496,13 +496,37 @@ class TimelineMixin:
         if not names:self._timeline_auto_coverage=(data,result)
         return result
 
+    def selected_timeline_segments(self):
+        names=set(self.selected_manual_names())
+        if len(self.selected_track_ids)+len(names)<2:
+            return []
+        if (scope:=self.local_box_selection_scope()) is not None:
+            cached=getattr(self,'_local_timeline_id_ranges',None)
+            if cached is None or cached[0] is not scope or cached[1]!=self.session.navigation_revision:
+                indices=[self.session.uid_index[uid] for uid in scope['uids'] if uid in self.session.uid_index]
+                rows=self.session.working_df.loc[indices]
+                rows=rows[bool_keep_mask(rows)]
+                by_id={int(tid):tuple(contiguous_ranges(group['frame'])) for tid,group in rows.groupby('track_id',sort=False)}
+                self._local_timeline_id_ranges=(scope,self.session.navigation_revision,by_id)
+            else:by_id=cached[2]
+        else:
+            self._selected_auto_frame_data(kept_only=True)
+            by_id=self._selected_auto_ranges_by_id[1]
+        result=[(a,b,self.id_rgb(tid)) for tid,ranges in by_id.items() for a,b in ranges]
+        if names:
+            rows=self.manual_track_rows()
+            if not rows.empty:
+                for name,group in rows[rows['manual_track_name'].astype(str).isin(names)].groupby('manual_track_name',sort=False):
+                    result.extend((a,b,self.manual_name_rgb(name)) for a,b in contiguous_ranges(group['manual_frame_aligned'].dropna()))
+        return result
+
     def ranges_for_track_id(self, track_id: int | None) -> list[tuple[int, int]]:
         if track_id is None:
             return []
         key = (self.session.navigation_revision, int(track_id))
         entry = getattr(self, '_track_ranges_cache', None)
         if entry is None or entry[0] != key:
-            entry = (key, tuple(contiguous_ranges(self.session.track_frames(int(track_id), kept_only=False))))
+            entry = (key, tuple(contiguous_ranges(self.session.track_frames(int(track_id), kept_only=True))))
             self._track_ranges_cache = entry
         return list(entry[1])
 
@@ -513,8 +537,8 @@ class TimelineMixin:
         entry = getattr(self, '_overlap_ranges_cache', None)
         if entry is not None and entry[0] == key:
             return list(entry[1])
-        target_frames = set(self.session.track_frames(int(target_id), kept_only=False))
-        source_frames = set(self.session.track_frames(int(source_id), kept_only=False))
+        target_frames = set(self.session.track_frames(int(target_id), kept_only=True))
+        source_frames = set(self.session.track_frames(int(source_id), kept_only=True))
         ranges = tuple(contiguous_ranges(target_frames & source_frames))
         self._overlap_ranges_cache = (key, ranges)
         return list(ranges)
@@ -557,18 +581,21 @@ class TimelineMixin:
         key = (self.session.navigation_revision, target_id, tuple(source_ids))
         entry = getattr(self, '_merge_slider_ranges_cache', None)
         if entry is None or entry[0] != key:
-            target_frames = (set(self.session.track_frames(int(target_id), kept_only=False))
+            target_frames = (set(self.session.track_frames(int(target_id), kept_only=True))
                              if target_id is not None else set())
             source_frames = set()
+            id_ranges={target_id:contiguous_ranges(target_frames)} if target_id is not None else {}
             seen, overlaps = set(target_frames), set()
             for source_id in source_ids:
                 if source_id == target_id:
                     continue
-                frames = set(self.session.track_frames(int(source_id), kept_only=False))
+                frames = set(self.session.track_frames(int(source_id), kept_only=True))
+                id_ranges[source_id]=contiguous_ranges(frames)
                 overlaps.update(seen & frames)
                 seen.update(frames)
                 source_frames.update(frames)
-            data = (tuple(self.ranges_for_track_id(target_id)), tuple(contiguous_ranges(source_frames)),
+            self._merge_slider_id_ranges=tuple((a,b,tid) for tid,ranges in id_ranges.items() for a,b in ranges)
+            data = (tuple(id_ranges.get(target_id,())), tuple(contiguous_ranges(source_frames)),
                     tuple(contiguous_ranges(overlaps)))
             entry = (key, data)
             self._merge_slider_ranges_cache = entry
@@ -604,6 +631,9 @@ class TimelineMixin:
         self.slider.set_marks(
             id_ranges=self.current_selected_ranges(),
             id_coverage=self.selected_timeline_coverage(),
+            id_segments=self.selected_timeline_segments(),
+            merge_id_segments=[(a,b,(70,140,255) if tid==target_id else (40,210,80),display_track_id(tid),self.id_rgb(tid))
+                               for a,b,tid in self._merge_slider_id_ranges] if show_id_tab_marks else [],
             analysis_start=self.session.working_analysis_start_frame,
             analysis_end=self.session.effective_analysis_end(),
             capture_frame=self.session.working_capture_frame,

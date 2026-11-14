@@ -51,6 +51,9 @@ class SelectionHarness(SelectionMixin, TimelineMixin):
         self.id_active = True
         self.match_active = True
 
+    def id_rgb(self, tid):
+        return (int(tid)*30,100,180)
+
     def manual_track_rows(self, track_name=None):
         rows = self.manual_rows
         return rows.copy() if track_name is None else rows[rows.manual_track_name.eq(track_name)].copy()

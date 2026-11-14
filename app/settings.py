@@ -253,9 +253,31 @@ class OrderedSettings(QSettings):
         return result
 
 
+def refresh_ui_theme_widgets(app):
+    from PySide6.QtWidgets import QAbstractButton, QTableView
+    from ui.tables import apply_table_theme
+    palette = app.palette()
+    for widget in app.allWidgets():
+        if isinstance(widget, QTableView):
+            apply_table_theme(widget)
+        elif widget.styleSheet() or isinstance(widget, QAbstractButton):
+            # Qt's stylesheet style retains the palette from when it was polished.
+            widget.setPalette(palette)
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
+            widget.update()
+
+
 def apply_ui_theme(app,theme):
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor,QPalette
+    from PySide6.QtCore import QTimer
+    if not hasattr(app, '_reviewer_theme_timer'):
+        app._reviewer_theme_timer = QTimer(app)
+        app._reviewer_theme_timer.setSingleShot(True)
+        app._reviewer_theme_timer.timeout.connect(lambda: refresh_ui_theme_widgets(app))
+        app.paletteChanged.connect(lambda _palette: app._reviewer_theme_timer.start(0))
+    app._reviewer_theme_timer.start(0)
     if getattr(app,'_reviewer_theme_fallback',False):
         app.setPalette(app._reviewer_system_palette)
         app._reviewer_theme_fallback=False

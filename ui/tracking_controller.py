@@ -1,4 +1,5 @@
 from app.i18n import tr
+from workers.annotation_edit import EditCancelled
 from ui.help_text import help_message, set_help
 import copy
 import math
@@ -178,7 +179,8 @@ class TrackingController(QObject):
         self.sync_idle_templates()
         if not window.prepare_for_annotation_edit():
             return False
-        window.finalize_continuous_change()
+        if window.finalize_continuous_change() is False:
+            return False
         if window.playback_is_running():
             window.toggle_play()
         window.cancel_exact_paused_request(clear_visible=False)
@@ -1368,7 +1370,9 @@ class TrackingController(QObject):
                     return
                 edit = TrackingBuffer(window.session, track_id, class_name, 'Curve')
             pending = {}
-            for frame, (x, y) in positions.items():
+            for n, (frame, (x, y)) in enumerate(positions.items()):
+                if n % 128 == 0:
+                    window.processing_checkpoint()
                 row = preview.rows[frame]
                 box = dict(x=float(x), y=float(y), w=float(row['w']), h=float(row['h']))
                 pending[frame] = edit.position_row(frame, box, 'curve_fill' if frame in preview.added else 'curve_edit')
@@ -1387,7 +1391,10 @@ class TrackingController(QObject):
                 self.template_ready = engine is not None
                 for widget in self.panel.identity:
                     widget.setEnabled(False)
-                self.status(tr('Commit failed; pending data retained: {v0}', v0=exc))
+                if isinstance(exc, EditCancelled):
+                    window.handle_edit_cancelled()
+                else:
+                    self.status(tr('Commit failed; pending data retained: {v0}', v0=exc))
                 return False
             self.curve_preview = None
             if reuse:
@@ -1405,6 +1412,9 @@ class TrackingController(QObject):
             window.tracking_input.set_preview_hover(None)
             self.status(tr('Applied {v0} curve positions. One Undo restores the segment.', v0=len(positions)))
             window.canvas.update()
+        except EditCancelled:
+            window.handle_edit_cancelled()
+            return False
         finally:
             self.curve_committing = False
             window.end_processing()
@@ -1431,11 +1441,17 @@ class TrackingController(QObject):
         self.pause()
         command = self.buffer.command()
         if command is not None:
+            self.window.begin_processing()
             try:
                 self.session.add_command(command)
+            except EditCancelled:
+                self.window.handle_edit_cancelled()
+                return False
             except Exception as exc:
                 self.status(tr('Commit failed; pending data retained: {v0}', v0=(exc)))
                 return False
+            finally:
+                self.window.end_processing()
             if self.buffer.mode in ('Manual', 'Auto'):
                 self.completed_track_id = self.buffer.track_id
         self.clear()

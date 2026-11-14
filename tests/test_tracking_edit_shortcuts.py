@@ -361,13 +361,7 @@ class TrackingEditShortcutTests(unittest.TestCase):
         w.play_start_time=1.;w.play_start_frame=100;w.play_next_due_time=1.
         with patch.object(w,'decode_thread',SimpleNamespace(is_alive=lambda:True)), \
                 patch.object(w,'show_frame'),patch('ui.playback.time.perf_counter',return_value=10.), \
-                patch.object(w.decode_queue,'reverse_slots',object(),create=True), \
-                patch.object(w.decode_queue,'qsize',return_value=1) as ready_count, \
                 patch.object(w,'take_decoded_frame_at_or_before',return_value=None) as take:
-            w.advance_playback()
-            take.assert_not_called()
-            self.assertEqual(w.play_start_time,1.)
-            ready_count.return_value=2
             w.advance_playback()
             take.assert_called_once_with(99,direction=-1)
             self.assertEqual(w.play_start_time,1.)

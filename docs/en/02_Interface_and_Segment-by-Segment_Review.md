@@ -54,14 +54,14 @@ Cross-check table rows, timeline bands, and canvas diagnostic layers: the appear
 
 ## 2.5 Progress Bar, Bands, and Hovering
 
-The current progress position is used for playback/frame stepping. Yellow identity bands indicate the appearance ranges of selected identities; gaps correspond to continuous segments in the table. Each identity's yellow band has opacity 0.6, so overlapping portions where multiple selected identities coexist appear darker.
+The current progress position is used for playback/frame stepping. One selected identity uses a yellow band; two or more use their assigned identity colors, with brightness adjusted for visibility against the theme. Each band retains opacity 0.6, so coexisting portions blend. Bands follow actual kept frame ranges, including both endpoints. Very short segments, gaps, and overlaps are widened just enough to remain visible; red overlaps have a wider minimum. Consecutive segments with no missing frame join without a gap. These display adjustments do not change frame ranges or seeking targets.
 
 | Type | When Enabled | Band Appearance and Purpose |
 | --- | --- | --- |
-| Selected ID | Global | Thin yellow bands indicating selected identities' appearance ranges, with gaps corresponding to track interruptions |
+| Selected ID | Global | One identity yellow; multiple identities use their assigned colors, all at opacity 0.6; gaps correspond to trajectory breaks |
 | Change position | Box page or continuous editing session | Green, indicating frame segments added/staged in this operation |
 | Tracking | Tracking page | Added range in green; Delete selection range in black, portions with actual annotations pending deletion in red; original identity range remains yellow |
-| Merge ID | ID page | Target blue, Source green, same-frame overlap red; Find candidates use opaque cyclic-color bands underneath, with candidate ID numbers in identity colors. When both coexist, original Merge bands are above with opacity 0.67, and red overlap bands are drawn last |
+| Merge ID | ID page | Target blue, Source green, each labeled with its ID; same-frame overlap red, counting kept annotations only. Find candidates use opaque cyclic-color bands underneath, with candidate ID numbers in identity colors. When both coexist, original Merge bands are above with opacity 0.67, and red overlap bands are drawn last |
 | Staged record | Staging window open with a record selected | Black at opacity 0.3, indicating that record's staged range; updates when another record is selected |
 | Swap preview | Swap page | Changed orange; Position Uncertain purple; uncertain frames are skipped by default on commitment |
 | Trajectory | Trajectory page | Orange, indicating the currently editable trajectory range, matching Preview colors |

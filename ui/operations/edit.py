@@ -1,5 +1,6 @@
 from __future__ import annotations
 from app.i18n import tr
+from workers.annotation_edit import EditCancelled
 from ui.help_text import help_message, set_help, WINDOW_HELP
 from PySide6.QtCore import QPoint, QEventLoop, QEvent, QItemSelectionModel
 from PySide6.QtCore import QTimer
@@ -123,7 +124,13 @@ class OperationsEditMixin:
         grid.addWidget(QLabel(tr("ID:")), 0, 0)
         grid.addWidget(self.id_edit, 0, 1, 1, 2)
         grid.addWidget(self.all_ids_check, 0, 3)
-        grid.addWidget(QLabel(tr("Range:")), 1, 0)
+        self.range_current_btn = QPushButton(tr("Range:"))
+        self.range_current_btn.setFlat(True)
+        self.range_current_btn.setStyleSheet('QPushButton { padding: 0; border: none; background: transparent; text-align: left; }')
+        self.range_current_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        set_help(self.range_current_btn, tr('Reset Range to the current frame.'))
+        self.range_current_btn.clicked.connect(self.reset_range_to_current)
+        grid.addWidget(self.range_current_btn, 1, 0)
         grid.addWidget(self.range_edit, 1, 1, 1, 2)
         grid.addWidget(self.all_frames_check, 1, 3)
 
@@ -808,7 +815,8 @@ class OperationsEditMixin:
             self.set_selection_id_edit_text(force=True)
             frames = self.selected_selection_frames()
             if frames:
-                self.set_range_to_selected_all()
+                if self.all_frames_check.isChecked():
+                    self.set_range_to_selected_all()
                 target = self.current_frame if self.current_frame in frames else (self.nearest_frame_value(frames, self.current_frame) or self.current_frame)
                 self.selected_uids = self.selected_uids_for_frame(target)
                 self.schedule_selection_indicator(target)
@@ -1141,6 +1149,9 @@ class OperationsEditMixin:
                 tr('delete: {v0} frames={v1}', v0=('; '.join(status_parts)), v1=(self.edit_scope_text(ranges))),
                 8000,
             )
+        except EditCancelled:
+            self.handle_edit_cancelled()
+            return False
         except Exception as exc:
             QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
         finally:
@@ -1217,6 +1228,9 @@ class OperationsEditMixin:
                 self.update_selected_info()
                 self.update_slider_marks()
                 self.show_frame(self.current_frame, update_panels=True)
+        except EditCancelled:
+            self.handle_edit_cancelled()
+            return False
         except Exception as exc:
             QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
         finally:
@@ -1517,6 +1531,9 @@ class OperationsEditMixin:
                 self.apply_manual_rename(raw_new, ranges)
                 self.update_selected_info()
                 self.show_frame(self.current_frame, update_panels=True)
+            except EditCancelled:
+                self.handle_edit_cancelled()
+                return False
             finally:
                 self.end_processing()
             return
@@ -1559,6 +1576,9 @@ class OperationsEditMixin:
                     command=set_id_command,
                     selection_remap={int(source): int(new_id) for source in ids},
                 )
+            except EditCancelled:
+                self.handle_edit_cancelled()
+                return False
             except Exception as exc:
                 QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
             finally:
@@ -1789,6 +1809,9 @@ class OperationsEditMixin:
                 self.update_selected_info()
                 self.show_frame(self.current_frame, update_panels=True)
                 return ok
+            except EditCancelled:
+                self.handle_edit_cancelled()
+                return False
             finally:
                 self.end_processing()
         if tid is None:
@@ -2115,6 +2138,9 @@ class OperationsEditMixin:
                 return True
             self.statusBar().showMessage(tr("No position change: no selected annotation was affected."), 5000)
             return False
+        except EditCancelled:
+            self.handle_edit_cancelled()
+            return False
         except Exception as exc:
             QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
             return False
@@ -2336,16 +2362,16 @@ class OperationsEditMixin:
         return True
 
     def finalize_continuous_change(self) -> None:
-        self.clear_linear_change_preview()
-        self._continuous_change_track_id = None
-        self._continuous_steps.clear()
-        self._continuous_redo_steps.clear()
         commands = list(self._continuous_change_commands)
         manual_changed = bool(self._continuous_change_manual_changed)
         manual_names = set(self._continuous_change_manual_names)
         manual_frames = set(self._continuous_change_frames)
         messages = list(self._continuous_change_messages)
         if not commands and not manual_changed:
+            self.clear_linear_change_preview()
+            self._continuous_change_track_id = None
+            self._continuous_steps.clear()
+            self._continuous_redo_steps.clear()
             if self._continuous_change_manual_snapshot_saved and self.manual_undo_stack:
                 self.manual_undo_stack.pop()
             self._continuous_change_manual_snapshot_saved = False
@@ -2359,18 +2385,22 @@ class OperationsEditMixin:
             manual_names=manual_names,
             manual_frames=manual_frames,
         )
-        self._continuous_change_commands = []
-        self._continuous_change_manual_snapshot_saved = False
-        self._continuous_change_manual_changed = False
-        self._continuous_change_manual_names.clear()
-        self._continuous_change_frames.clear()
-        self._continuous_change_messages.clear()
-        self._continuous_draw_preview_by_frame.clear()
         self.begin_processing()
         try:
             if commands:
                 self.session.finalize_staged_position_commands(commands)
                 self.session.commit_materialized_command(combined)
+            self.clear_linear_change_preview()
+            self._continuous_change_track_id = None
+            self._continuous_steps.clear()
+            self._continuous_redo_steps.clear()
+            self._continuous_change_commands = []
+            self._continuous_change_manual_snapshot_saved = False
+            self._continuous_change_manual_changed = False
+            self._continuous_change_manual_names.clear()
+            self._continuous_change_frames.clear()
+            self._continuous_change_messages.clear()
+            self._continuous_draw_preview_by_frame.clear()
             message = (
                 f"continuous position: {len(messages)} edit(s), "
                 f"frames={self.edit_scope_text(combined.params.get('ranges', []), all_frames=False)}"
@@ -2403,6 +2433,9 @@ class OperationsEditMixin:
                 self.after_model_changed(message, command=combined)
             else:
                 self.statusBar().showMessage(tr(message), 8000)
+        except EditCancelled:
+            self.handle_edit_cancelled()
+            return False
         finally:
             self.end_processing()
 
@@ -2420,9 +2453,8 @@ class OperationsEditMixin:
         return bool(keys and self.change_box_values(keys) is not None)
 
     def set_change_edit_active(self, active: bool) -> None:
-        if not active:self.clear_linear_change_preview()
-        if not active:
-            self.finalize_continuous_change()
+        if not active and self.finalize_continuous_change() is False:
+            return False
         mode = str(self.change_mode_combo.currentData() or "xy")
         checks = {
             "xy": self.change_xy_check,
@@ -2463,7 +2495,9 @@ class OperationsEditMixin:
             ):
                 self.step_continuous_change_frame()
             if trigger_name in {"apply", "enter"}:
-                self.finalize_continuous_change()
+                if self.finalize_continuous_change() is False:
+                    self.set_change_edit_active(True)
+                    return False
             if trigger_name == "apply":
                 self.set_change_edit_active(False)
             else:
@@ -2566,7 +2600,9 @@ class OperationsEditMixin:
             self.statusBar().showMessage(tr("Range selection canceled."))
             return
         self.choose_range_btn.setChecked(True)
-        self.set_change_edit_active(False)
+        if self.set_change_edit_active(False) is False:
+            self.choose_range_btn.setChecked(False)
+            return
         for widget in [self.change_xy_check, self.change_wh_check, self.change_xywh_check, self.change_draw_check, self.add_draw_check]:
             widget.blockSignals(True)
             widget.setChecked(False)

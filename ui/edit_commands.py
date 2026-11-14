@@ -1,6 +1,6 @@
 from __future__ import annotations
 from app.i18n import tr
-from PySide6.QtCore import QTimer, QSignalBlocker
+from PySide6.QtCore import QTimer, QSignalBlocker, QObject, QEvent, QEventLoop
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QMessageBox
@@ -11,6 +11,32 @@ from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
 import math
 import pandas as pd
+from workers.annotation_edit import AnnotationEditJob, EditCancelled
+
+
+class ProcessingInputFilter(QObject):
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+
+    def eventFilter(self, obj, event):
+        if QApplication.activeModalWidget() is not None:
+            return False
+        kind = event.type()
+        if kind == QEvent.Type.ShortcutOverride:
+            event.accept()
+            return True
+        if kind == QEvent.Type.KeyPress:
+            if event.key() == Qt.Key.Key_Escape:
+                self.window.cancel_processing()
+            event.accept()
+            return True
+        if kind in (QEvent.Type.KeyRelease, QEvent.Type.MouseButtonPress,
+                    QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
+                    QEvent.Type.Wheel, QEvent.Type.Close):
+            event.accept()
+            return True
+        return False
 
 
 class Edit_CommandsMixin:
@@ -104,6 +130,9 @@ class Edit_CommandsMixin:
                 previous_capture_frame=previous_capture_frame,
             )
             applied = True
+        except EditCancelled:
+            self.handle_edit_cancelled()
+            return False
         except Exception as exc:
             QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
             return False
@@ -137,7 +166,77 @@ class Edit_CommandsMixin:
             self.processing_label.setText(tr(message));self.processing_label.setToolTip(tr('\n'.join(jobs.values())))
         self.processing_label.setVisible(visible);self.processing_bar.setVisible(visible)
 
+    def cancel_processing(self) -> bool:
+        if not getattr(self, '_processing_depth', 0):
+            return False
+        self._edit_cancel_requested = True
+        worker = getattr(self, '_active_edit_worker', None)
+        if worker is not None:
+            worker.cancel()
+            self._edit_wait_loop.quit()
+        self.statusBar().showMessage(tr('Operation canceled.'), 8000)
+        return True
+
+    def processing_checkpoint(self) -> None:
+        if getattr(self, '_processing_depth', 0):
+            QApplication.processEvents()
+            if self._edit_cancel_requested:
+                raise EditCancelled()
+
+    def run_session_edit(self, method, *args, **kwargs):
+        self.processing_checkpoint()
+        source = self.session
+        revision = source.navigation_revision
+        worker = AnnotationEditJob(source, method, args, kwargs)
+        loop = QEventLoop(self)
+        poll = QTimer(loop)
+        poll.setInterval(10)
+        poll.timeout.connect(lambda: loop.quit() if worker.done.is_set() else None)
+        self._active_edit_worker, self._edit_wait_loop = worker, loop
+        try:
+            worker.start()
+            poll.start()
+            loop.exec()
+            if (self._edit_cancel_requested or not worker.done.is_set()
+                    or source is not self.session or source.navigation_revision != revision):
+                worker.cancel()
+                raise EditCancelled()
+            if worker.error is not None:
+                raise worker.error
+            source.__dict__.update(worker.changes)
+            return worker.result
+        finally:
+            poll.stop()
+            if worker.done.is_set():
+                worker.changes = {}
+            self._active_edit_worker = self._edit_wait_loop = None
+            loop.deleteLater()
+
+    def handle_edit_cancelled(self) -> None:
+        # Manual edits already keep their own before-state. Reuse it instead
+        # of copying manual data or all previous undo payloads again.
+        before = getattr(self, '_processing_manual_state', None)
+        if before is not None:
+            prior = {id(item) for item in before['undo']}
+            added = next((item for item in self.manual_undo_stack if id(item) not in prior), None)
+            if added is not None:
+                self.restore_manual_state(added)
+                self.manual_undo_stack = before['undo']
+                self.manual_redo_stack = before['redo']
+                self.manual_history_entries = before['history']
+                self._history_sequence = before['sequence']
+                self.update_history_table()
+        self.statusBar().showMessage(tr('Operation canceled.'), 8000)
+
     def begin_processing(self, text="Processing edit...") -> None:
+        if not getattr(self, '_processing_depth', 0):
+            self._edit_cancel_requested = False
+            self._processing_session = self.session
+            self.session._edit_runner = self.run_session_edit
+            self._processing_manual_state = dict(undo=list(self.manual_undo_stack), redo=list(self.manual_redo_stack),
+                history=[dict(entry) for entry in self.manual_history_entries], sequence=self._history_sequence)
+            self._processing_input_filter = ProcessingInputFilter(self)
+            QApplication.instance().installEventFilter(self._processing_input_filter)
         self._processing_depth=getattr(self,'_processing_depth',0)+1
         self.set_background_progress('edit',text)
         self.statusBar().showMessage(tr(text))
@@ -145,7 +244,12 @@ class Edit_CommandsMixin:
 
     def end_processing(self) -> None:
         self._processing_depth=max(0,getattr(self,'_processing_depth',0)-1)
-        if not self._processing_depth:self.set_background_progress('edit')
+        if not self._processing_depth:
+            self.set_background_progress('edit')
+            self._processing_session.__dict__.pop('_edit_runner', None)
+            QApplication.instance().removeEventFilter(self._processing_input_filter)
+            self._processing_input_filter.deleteLater()
+            self._processing_manual_state = None
         QApplication.processEvents()
 
     def after_model_changed(

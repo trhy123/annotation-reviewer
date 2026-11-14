@@ -1,5 +1,5 @@
 from __future__ import annotations
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QSize, QRectF, QPointF
 from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal
 from PySide6.QtCore import Slot
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QLineEdit
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QTabWidget
 from PySide6.QtWidgets import QWidget
-from PySide6.QtWidgets import QStyledItemDelegate, QStyle, QStyleOptionComboBox, QStylePainter
+from PySide6.QtWidgets import QStyledItemDelegate, QStyle, QStyleOptionComboBox, QStyleOptionButton, QStylePainter
 from PySide6.QtWidgets import QTableWidget as _QtTableWidget, QTableView as _QtTableView
 from PySide6 import QtWidgets as _QtWidgets, QtGui as _QtGui
 from app.i18n import tr, TranslatedText, display_text, bind_text, bind_item_text, bound_text
@@ -71,8 +71,39 @@ class QPushButton(_LocalizedWidget, _QtWidgets.QPushButton):
     _initial_text = ('setText', 'text')
 
 
+def paint_checked_indicator(painter, rect, state):
+    """Keep checked/partial indicators readable even in inactive native windows."""
+    area = QRectF(rect)
+    if area.isEmpty():
+        return
+    painter.save()
+    painter.setRenderHint(_QtGui.QPainter.RenderHint.Antialiasing)
+    color = _QtWidgets.QApplication.palette().color(_QtGui.QPalette.ColorGroup.Active, _QtGui.QPalette.ColorRole.Highlight)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(color)
+    painter.drawRoundedRect(area, 3, 3)
+    painter.setPen(_QtGui.QPen(Qt.GlobalColor.white, max(1.4, area.width()/10),
+                             Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    def point(x, y):
+        return QPointF(area.left()+area.width()*x, area.top()+area.height()*y)
+    if Qt.CheckState(state) == Qt.CheckState.PartiallyChecked:
+        painter.drawLine(point(.26,.5), point(.74,.5))
+    else:
+        painter.drawPolyline(_QtGui.QPolygonF([point(.24,.5),point(.43,.7),point(.77,.3)]))
+    painter.restore()
+
+
 class QCheckBox(_LocalizedWidget, _QtWidgets.QCheckBox):
     _initial_text = ('setText', 'text')
+
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        painter = QStylePainter(self)
+        painter.drawControl(QStyle.ControlElement.CE_CheckBox, option)
+        if self.isEnabled() and self.checkState() != Qt.CheckState.Unchecked:
+            rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
+            paint_checked_indicator(painter, rect, self.checkState())
 
 
 class QToolButton(_LocalizedWidget, _QtWidgets.QToolButton):
