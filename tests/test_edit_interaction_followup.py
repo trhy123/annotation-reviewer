@@ -16,6 +16,135 @@ import test_settings_roundtrip
 
 class EditInteractionFollowupTests(unittest.TestCase):
 
+
+    def test_label_actions_camera_widths_and_header_double_click(self):
+        from PySide6.QtCore import QPoint
+        w=self.w
+        w.split_new_id_edit.setText('123');w.clear_change_id_btn.click()
+        self.assertEqual(w.split_new_id_edit.text(),'')
+        w.merge_target_edit.setText('1');w.merge_source_edit.setText('2')
+        w.merge_label_btn.click()
+        self.assertEqual((w.merge_target_edit.text(),w.merge_source_edit.text()),('2','1'))
+        w.all_frames_check.setChecked(False);w.range_edit.setText('2-3')
+        with patch.object(w,'sync_video_to_frame'):
+            w.merge_target_label_btn.click();self.assertEqual(w.selected_track_ids,{2})
+            w.merge_source_label_btn.click();self.assertEqual(w.selected_track_ids,{1})
+        self.assertFalse(w.all_frames_check.isChecked())
+        table=w.camera_motion_table
+        w.camera_motion_keyframes={1:[(1,2)],3:[(2,3)],5:[(3,4)]};w.update_camera_motion_table()
+        table.horizontalHeader().resizeSection(1,137)
+        self.assertEqual([table.columnWidth(i) for i in range(3)],[137]*3)
+        w.camera_motion_keyframes[7]=[(4,5)];w.update_camera_motion_table()
+        self.assertEqual([table.columnWidth(i) for i in range(4)],[137]*4)
+        r=w.identity_review;r.show_source_table(w.merge_source_edit)
+        header=r.source_table.horizontalHeader().viewport()
+        QApplication.sendEvent(header,QMouseEvent(QEvent.MouseButtonDblClick,QPointF(header.rect().center()),Qt.LeftButton,Qt.LeftButton,Qt.NoModifier))
+        self.assertFalse(r.source_popup.isVisible())
+
+    def test_unit_name_is_text_undoable_persisted_and_syncs_only_identity(self):
+        from core.reviewer_core import V5AnnotationSession
+        w=self.w
+        w.session.base_df=w.session.base_df.assign(detected=1.,confidence=.9)
+        w.session.original_columns=list(w.session.base_df.columns);w.session.rebuild()
+        w.session.metadata['bout_id']='old'
+        w._boutlist_field_mapping['bout_id']='Event'
+        w.command_mode_tabs.setCurrentWidget(w.file_tab_widget);w.refresh_unit_name()
+        self.assertEqual(w.unit_name_label.text(),'Event:')
+        name='00012345678901234567890'
+        w.unit_name_edit.setText(name)
+        with patch.object(w,'prepare_for_annotation_edit',return_value=True),patch.object(w,'after_model_changed'):
+            self.assertTrue(w.apply_unit_name())
+        w.update_window_title();self.assertIn(name,w.windowTitle())
+        self.assertEqual(w.compact_session_metadata()['bout_id'],name)
+        with patch.object(w,'prompt_update_boutlist_fields',return_value=True) as sync:
+            w.sync_unit_name();self.assertEqual(sync.call_args.args[0],{'bout_id':name})
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'named.sqlite'
+            snapshot,_=w.session.prepare_save(path)
+            snapshot.save_edited_as(path)
+            loaded=V5AnnotationSession();loaded.load_csv(path)
+            self.assertEqual(loaded.metadata['bout_id'],name)
+            state=w.capture_saved_undo_state()
+            self.assertEqual(state['session_fields']['info_points']['bout_id'],'old')
+        w.session.undo();w.refresh_unit_name();self.assertEqual(w.unit_name_edit.text(),'old')
+        w.session.redo();w.refresh_unit_name();self.assertEqual(w.unit_name_edit.text(),name)
+
+    def test_partial_merge_interpolates_after_merge_without_taking_unmerged_source_endpoints(self):
+        w=self.w
+        w.session.commands=[];w.session.redo_commands=[]
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=x,y=20.,w=10.,h=10.,analysis_keep=1,raw_track_id=tid*10,**{'class':'bee'})
+            for tid,f,x in ((1,1,10.),(1,2,20.),(2,4,99.),(2,5,50.))])
+        w.session.rebuild();w.merge_target_edit.setText('1');w.merge_source_edit.setText('2')
+        w.all_frames_check.setChecked(False);w.range_edit.setText('5');w.id_interpolate_between_check.setChecked(True)
+        with patch.object(w,'confirm_partial_merge',return_value='apply'),patch.object(w,'prepare_for_annotation_edit',return_value=True),patch.object(w,'after_model_changed'):
+            w.command_merge()
+        target=w.session.track_rows(1,kept_only=True).set_index('frame')
+        self.assertEqual(target.index.tolist(),[1,2,3,4,5])
+        self.assertEqual(target.loc[[3,4],'x'].tolist(),[30.,40.])
+        source=w.session.track_rows(2,kept_only=True)
+        self.assertEqual(source.frame.tolist(),[4]);self.assertEqual(source.iloc[0].x,99.)
+        self.assertEqual(source.iloc[0].raw_track_id,20)
+        w.session.undo();self.assertEqual(w.session.track_frames(1),[1,2])
+        w.session.redo();self.assertEqual(w.session.track_frames(1),[1,2,3,4,5])
+
+    def test_partial_merge_multiple_ranges_only_uses_transferred_source_endpoints(self):
+        w=self.w
+        w.session.base_df=pd.DataFrame([dict(frame=f,track_id=tid,x=float(f)*10,y=20.,w=10.,h=10.,**{'class':'bee'})
+            for tid,frames in ((1,[1,2,12,14]),(2,[4,5,7,8,10])) for f in frames])
+        w.session.commands=[];w.session.redo_commands=[];w.session.rebuild()
+        w.merge_target_edit.setText('1');w.merge_source_edit.setText('2')
+        w.all_frames_check.setChecked(False);w.range_edit.setText('5,8')
+        with patch.object(w,'confirm_partial_merge',return_value='apply'),patch.object(w,'prepare_for_annotation_edit',return_value=True),patch.object(w,'after_model_changed'):
+            w.command_merge()
+        self.assertEqual(w.session.track_frames(1),list(range(1,13))+[14])
+        self.assertEqual(w.session.track_frames(2),[4,7,10])
+
+    def test_color_buttons_and_clear_class_and_shared_event_width(self):
+        from PySide6.QtGui import QColor
+        w=self.w
+        for color,foreground in (('#ffff00','black'),('#000080','white')):
+            for button in (w.point_fill_color_btn,w.axis_color_btn,w.before_start_color_btn,w.after_end_color_btn):
+                w.update_color_button(button,QColor(color))
+                self.assertIn('color: '+foreground+';',button.styleSheet())
+        w.class_combo.setCurrentIndex(0);w.clear_class_btn.click();self.assertEqual(w.class_combo.currentText(),'')
+        table=w.info_events_table;table.setColumnCount(4);table.horizontalHeader().resizeSection(2,123)
+        self.assertEqual([table.columnWidth(i) for i in range(4)],[123]*4)
+        table.setColumnCount(5);self.assertEqual(table.columnWidth(4),123)
+
+    def test_mini_table_header_drag_pins_until_closed_then_resets(self):
+        from PySide6.QtCore import QPoint
+        from PySide6.QtTest import QTest
+        w=self.w;r=w.identity_review
+        for edit in (w.id_edit,w.range_edit,w.merge_source_edit):
+            edit.setText('1-2' if edit is w.range_edit else '1,2')
+            r.show_source_table(edit);self.app.processEvents();origin=QPoint(r.source_popup.pos())
+            header=r.source_table.horizontalHeader().viewport();local=header.rect().center();global_start=header.mapToGlobal(local)
+            QApplication.sendEvent(header,QMouseEvent(QEvent.MouseButtonPress,QPointF(local),QPointF(global_start),Qt.LeftButton,Qt.LeftButton,Qt.NoModifier))
+            delta=QPoint(45,25)
+            QApplication.sendEvent(header,QMouseEvent(QEvent.MouseMove,QPointF(local+delta),QPointF(global_start+delta),Qt.NoButton,Qt.LeftButton,Qt.NoModifier))
+            QApplication.sendEvent(header,QMouseEvent(QEvent.MouseButtonRelease,QPointF(local+delta),QPointF(global_start+delta),Qt.LeftButton,Qt.NoButton,Qt.NoModifier))
+            self.assertTrue(r._mini_pinned);self.assertEqual(r.source_popup.pos(),origin+delta)
+            r.mini_tab_changed();self.assertTrue(r.source_popup.isVisible())
+            r.hide_source_table();r.show_source_table(edit);self.assertEqual(r.source_popup.pos(),origin)
+            self.assertFalse(r._mini_pinned);self.assertFalse(r.source_table.selectedItems())
+            r.mini_tab_changed();self.assertFalse(r.source_popup.isVisible())
+
+    def test_escape_cancels_match_with_text_focus_and_late_match_is_ignored(self):
+        from unittest.mock import Mock
+        w=self.w;worker=Mock()
+        w.manual_worker=worker;w._manual_match_context={'_source_annotation_revision':w._annotation_revision}
+        w.begin_loading('Matching manual track...')
+        try:
+            with patch.object(w,'manual_worker_running',return_value=True),patch.object(w,'manual_local_match_running',return_value=False):
+                QApplication.sendEvent(w.id_edit,QKeyEvent(QEvent.KeyPress,Qt.Key_Escape,Qt.NoModifier))
+                worker.cancel.assert_called_once()
+            self.assertIsNone(w._manual_match_context);self.assertEqual(w._loading_depth,0)
+            with patch.object(w,'finish_manual_match') as commit:
+                w.handle_manual_match_finished(None,pd.DataFrame(),{})
+                commit.assert_not_called()
+        finally:
+            w.manual_worker=None;w._manual_loading_released=False
+
     def test_range_label_resets_frame_and_selection_does_not_enable_all_frames(self):
         w=self.w
         for checked in (False,True):
@@ -36,10 +165,17 @@ class EditInteractionFollowupTests(unittest.TestCase):
 
     def test_escape_cancels_edit_without_publishing_data_history_or_late_results(self):
         from threading import Event
-        from PySide6.QtCore import QTimer
+        from PySide6.QtCore import QPoint, QTimer
+        from PySide6.QtTest import QTest
         from core.reviewer_core import V5AnnotationSession
         import time
         w=self.w;started=Event();release=Event();finished=Event()
+        w.edit_tabs.setCurrentIndex(0)
+        w.slider.setRange(1,100)
+        w.slider.resize(300,w.slider.height())
+        track=w.slider.track_rect()
+        seeks=[]
+        w.slider.seekRequested.connect(seeks.append)
         before=w.session.working_df.copy();revision=w.session.navigation_revision
         redo=EditCommand('class',dict(track_id=1,**{'class':'bee'}));w.session.redo_commands=[redo]
         def slow(session,command):
@@ -53,6 +189,13 @@ class EditInteractionFollowupTests(unittest.TestCase):
         def cancel_when_started():
             if not started.is_set():
                 QTimer.singleShot(2,cancel_when_started);return
+            tabs=w.edit_tabs.tabBar()
+            QTest.mouseClick(tabs,Qt.LeftButton,pos=tabs.tabRect(2).center())
+            start=QPoint(track.left()+track.width()//4,track.center().y())
+            end=QPoint(track.left()+track.width()//2,track.center().y())
+            QTest.mousePress(w.slider,Qt.LeftButton,pos=start)
+            QTest.mouseMove(w.slider,end)
+            QTest.mouseRelease(w.slider,Qt.LeftButton,pos=end)
             QApplication.sendEvent(w.id_edit,QKeyEvent(QEvent.KeyPress,Qt.Key_Escape,Qt.NoModifier))
         QTimer.singleShot(2,cancel_when_started)
         try:
@@ -61,6 +204,9 @@ class EditInteractionFollowupTests(unittest.TestCase):
                 start=time.perf_counter()
                 self.assertFalse(w.confirm_and_apply(EditCommand('class',dict(track_id=1,**{'class':'hornet'})),confirm=False))
                 self.assertLess(time.perf_counter()-start,1)
+                self.assertEqual(w.edit_tabs.currentIndex(),2)
+                self.assertGreaterEqual(len(seeks),2)
+                self.assertGreater(seeks[-1],seeks[0])
                 changed.assert_not_called();error.assert_not_called()
                 pd.testing.assert_frame_equal(w.session.working_df,before)
                 self.assertEqual(w.session.commands,[]);self.assertEqual(w.session.redo_commands,[redo])
@@ -71,6 +217,101 @@ class EditInteractionFollowupTests(unittest.TestCase):
                 pd.testing.assert_frame_equal(w.session.working_df,before)
         finally:
             release.set()
+
+    def test_loading_allows_tab_click_and_escape_before_the_worker_finishes(self):
+        from threading import Event
+        from PySide6.QtCore import QTimer
+        from PySide6.QtTest import QTest
+        from workers.document_load import DocumentLoadJob
+
+        w = self.w
+        started, release = Event(), Event()
+        observed = []
+        source = w.session
+        def slow(_cancelled):
+            started.set()
+            release.wait(3)
+        job = DocumentLoadJob(slow)
+        def use_controls():
+            if not started.is_set():
+                QTimer.singleShot(2, use_controls)
+                return
+            tabs = w.command_mode_tabs
+            position = tabs.tabBar().tabRect(tabs.indexOf(w.file_tab_widget)).center()
+            QTest.mouseClick(tabs.tabBar(), Qt.LeftButton, pos=position)
+            observed.append(tabs.currentWidget() is w.file_tab_widget)
+            observed.append(not job.done.is_set())
+            observed.append(not w.confirm_and_apply(EditCommand('delete', {}), confirm=False))
+            QTest.keyClick(w.canvas, Qt.Key_Escape)
+        QTimer.singleShot(2, use_controls)
+        try:
+            with self.assertRaises(InterruptedError):
+                w.wait_document_load(job, getattr(w, '_document_load_generation', 0))
+            self.assertEqual(observed, [True, True, True])
+            self.assertTrue(job.cancelled.is_set())
+            self.assertIs(w.session, source)
+        finally:
+            release.set()
+            job.done.wait(3)
+
+    def test_change_and_split_scopes_in_both_directions(self):
+        w = self.w
+        cases = ((False, False, '5', [5]), (True, False, '5', list(range(5, 11))),
+                 (True, True, '5', list(range(1, 6))), (True, True, '4-6,8', [4, 5, 6, 8]))
+        for split, reverse, text, expected in cases:
+            with self.subTest(split=split, reverse=reverse, text=text):
+                w.session.commands.clear()
+                w.session.rebuild()
+                w.selected_track_ids = {1}
+                w.id_edit.setText('1')
+                w.range_edit.setText(text)
+                w.split_new_id_edit.setText('9')
+                w.all_frames_check.setChecked(False)
+                w.reverse_play_check.setChecked(reverse)
+                with patch.object(w,'ask_confirm_edit',return_value='apply') as confirm, \
+                        patch.object(w,'after_model_changed'):
+                    (w.split_btn if split else w.change_id_btn).click()
+                self.assertEqual(w.session.track_frames(9), expected)
+                self.assertTrue(confirm.call_args.kwargs['allow_all'])
+                self.assertTrue(confirm.call_args.kwargs['default_yes'])
+
+    def test_apply_on_all_checks_new_conflicts_and_can_keep_either_or_skip(self):
+        from PySide6.QtWidgets import QMessageBox
+        w = self.w
+        df = w.session.base_df
+        w.session.base_df = df.loc[df.track_id.ne(2) | df.frame.between(7, 8)].copy()
+        choices = ((QMessageBox.Yes, (2, 7), False), (QMessageBox.No, (1, 7), False),
+                   (QMessageBox.Ignore, (2, 7), True), (QMessageBox.Cancel, (2, 7), True))
+        for answer, keep, preserve_source in choices:
+            with self.subTest(answer=answer):
+                w.session.commands.clear()
+                w.session.rebuild()
+                w.selected_track_ids = {1}
+                w.id_edit.setText('1')
+                w.range_edit.setText('5')
+                w.split_new_id_edit.setText('2')
+                w.all_frames_check.setChecked(False)
+                source_uid = w.session.track_rows(1).loc[lambda rows:rows.frame.eq(7),'_review_uid'].iloc[0]
+                target_uid = w.session.track_rows(2).loc[lambda rows:rows.frame.eq(7),'_review_uid'].iloc[0]
+                with patch.object(w, 'ask_confirm_edit', return_value='all'), \
+                        patch.object(w,'after_model_changed'), \
+                        patch.object(w,'confirm_merge_overlap',return_value=answer) as conflict:
+                    w.change_id_btn.click()
+                self.assertEqual(conflict.call_args.args, (2,1,(7,8)))
+                row = w.session.track_rows(2).loc[lambda rows: rows.frame.eq(keep[1])]
+                self.assertEqual(row['_review_uid'].tolist(),[source_uid if keep[0]==1 else target_uid])
+                self.assertEqual(7 in w.session.track_frames(1), preserve_source)
+                if answer != QMessageBox.Cancel:
+                    self.assertEqual(len(w.session.commands), 1)
+                    with patch.object(w.session, 'rebuild', side_effect=AssertionError('Undo replayed history')):
+                        w.session.undo()
+                    self.assertEqual(w.session.track_frames(1), list(range(1, 11)))
+                    self.assertEqual(w.session.track_frames(2), [7, 8])
+                    w.session.redo()
+                    self.assertEqual(w.session.track_rows(2).loc[lambda rows:rows.frame.eq(7),'_review_uid'].tolist(),
+                                     [source_uid if keep[0] == 1 else target_uid])
+                else:
+                    self.assertFalse(w.session.commands)
 
     def test_successful_isolated_edit_keeps_fast_undo_and_does_not_copy_old_commands(self):
         w=self.w;before=w.session.working_df
@@ -143,7 +384,7 @@ class EditInteractionFollowupTests(unittest.TestCase):
                                      [dict(frame=f,track_id=1,x=0.,y=0.,w=10.,h=10.,analysis_keep=0,**{'class':'bee'}) for f in (3,6,9,10,13,16,17)])
         w.session.base_df['analysis_keep']=w.session.base_df.analysis_keep.fillna(1)
         w.session.rebuild();w.id_interpolate_between_check.setChecked(True)
-        anchors,gaps=w.merge_interpolation_plan(1,[2,3],[(100,100)])
+        anchors,gaps=w.merge_interpolation_plan(1,[2,3],[(4,5),(11,12)])
         self.assertEqual(gaps,[(3,3),(6,6),(9,10),(13,13)])
         w.session.add_command(EditCommand('interpolate',dict(track_id=1,anchors=anchors,gap_ranges=gaps,override_existing=False)))
         self.assertTrue({3,6,9,10,13}.issubset(w.session.track_frames(1)))

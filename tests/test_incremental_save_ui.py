@@ -287,6 +287,61 @@ class SaveButtonsTests(unittest.TestCase):
                     self.assertEqual(saved.call_args.args[1], 'Saved')
                     self.assertFalse(saving())
 
+    def test_save_preparation_keeps_gui_live_and_accepts_escape_before_writing(self):
+        from threading import Event, get_ident
+        from time import monotonic
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from test_settings_roundtrip import SettingsRoundtripTests
+
+        main_thread = get_ident()
+        started, release = Event(), Event()
+        threads = []
+        prepare = V5AnnotationSession.prepare_save
+
+        def slow(source, *args, **kwargs):
+            threads.append(get_ident())
+            started.set()
+            release.wait(3)
+            return prepare(source, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root/'result.sqlite'
+            with ResultStore(path) as store:
+                store.save(rows())
+            original = path.read_bytes()
+            with SettingsRoundtripTests.window(self,root/'settings.ini') as w, \
+                 patch.object(V5AnnotationSession,'prepare_save',new=slow), \
+                 patch('ui.operations.file.QMessageBox.information') as saved, \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                w.session.load_csv(path)
+                w.verify_before_save_check.setChecked(False)
+                try:
+                    w.save_current_annotations()
+                    deadline = monotonic() + 3
+                    while not started.is_set() and monotonic() < deadline:
+                        QTest.qWait(10)
+                    self.assertTrue(started.is_set())
+                    self.assertEqual(len(threads),1)
+                    self.assertNotEqual(threads[0],main_thread)
+                    self.assertTrue(w.csv_save_snapshot_pending)
+                    tabs = w.command_mode_tabs
+                    position = tabs.tabBar().tabRect(tabs.indexOf(w.file_tab_widget)).center()
+                    QTest.mouseClick(tabs.tabBar(),Qt.LeftButton,pos=position)
+                    self.assertIs(tabs.currentWidget(),w.file_tab_widget)
+                    QTest.keyClick(w.canvas,Qt.Key_Escape)
+                finally:
+                    release.set()
+                    deadline = monotonic() + 8
+                    while w.csv_save_thread is not None and monotonic() < deadline:
+                        QTest.qWait(10)
+                self.assertIsNone(w.csv_save_thread)
+                self.assertIn('save canceled',w.statusBar().currentMessage().lower())
+                self.assertEqual(path.read_bytes(),original)
+                failed.assert_not_called()
+                saved.assert_not_called()
+
     def test_copy_keeps_full_undo_when_opened_with_new_bout_metadata(self):
         import shutil
         import time

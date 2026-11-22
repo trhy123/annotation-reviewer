@@ -8,7 +8,8 @@ from pathlib import Path
 import pandas as pd
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QFileDialog, QMessageBox
-from core.reviewer_core import AnnotationSession, EditCommand, parse_frame_ranges, contiguous_ranges, ranges_to_text
+from core.reviewer_core import AnnotationSession, EditCommand, parse_frame_ranges, contiguous_ranges, ranges_to_text, display_track_id
+from app.config import resolve_config_path, DETECTION_RESULTS_DIR
 
 
 def editor(window):
@@ -152,7 +153,7 @@ class PreviewEditing:
             w._preview_native_edit = False
             self.refresh('Preview edit finished; review annotations are unchanged.')
 
-    def command(self, op, *, keys=None, all_frames=False, confirm=True):
+    def command(self, op, *, keys=None, all_frames=False, confirm=True, split=False):
         w = self.window
         try:
             if self.lab._pending_parts is not None:
@@ -162,14 +163,36 @@ class PreviewEditing:
             token = self.token()
             self.validate_selection_source(token)
             ranges = [(1,self.lab.last)] if all_frames else self.ranges()
-            frames = self.frames(token, ranges)
-            if not frames:
-                raise ValueError('The edit range does not intersect this source.')
             ids = sorted(w.parse_id_text(w.id_edit.text()))
             if not ids and self.lab.focus_key:
                 ids = [self.lab.focused_id()]
             if not ids and op != 'add':
                 raise ValueError('Select an ID or enter IDs from the same source.')
+            if op == 'set_id':
+                target = int(w.split_new_id_edit.text()) if w.split_new_id_edit.text().strip() else self.next_id(token)
+                ids = [tid for tid in ids if tid != target]
+                if not ids:
+                    raise ValueError('New ID is the same as the current ID.')
+                if split and not all_frames:
+                    ranges = w.split_id_ranges(ranges, self.lab.last)
+                if confirm:
+                    decision = w.ask_confirm_edit(
+                        tr('Change IDs {v0} to {v1} on {v2}.', v0=w.format_id_set(ids),
+                           v1=display_track_id(target), v2=w.edit_scope_text(ranges, all_frames=all_frames)),
+                        allow_all=not all_frames, allow_range=all_frames, default_yes=True)
+                    if decision == 'all':
+                        ranges = [(1, self.lab.last)]
+                    elif decision == 'range':
+                        w.use_range_scope()
+                        ranges = self.ranges()
+                        if split:
+                            ranges = w.split_id_ranges(ranges, self.lab.last)
+                    elif decision != 'apply':
+                        return False
+                confirm = False
+            frames = self.frames(token, ranges)
+            if not frames:
+                raise ValueError('The edit range does not intersect this source.')
             before = {f:[] for f in frames}
             for row in self.source.bulk_rows(min(frames),max(frames),token):
                 if row['frame'] in before:
@@ -197,14 +220,17 @@ class PreviewEditing:
                     params['class'] = w.class_combo.currentText()
                     if params['class'].lower() == 'multiple':
                         raise ValueError('Choose a single class.')
+                if self.lab.focus_key and self.lab.focus_key[0] == 'untracked':
+                    matches = df[(df.frame == self.lab.focus_key[2]) & (df.raw_det_index == self.lab.focus_key[3])]
+                    params['uid'] = matches.iloc[0]['_review_uid'] if len(matches) else '__absent__'
                 if op == 'set_id':
-                    params['new_id'] = int(w.split_new_id_edit.text()) if w.split_new_id_edit.text().strip() else self.next_id(token)
-                for track in ids:
-                    p = dict(params,track_id=track)
-                    if self.lab.focus_key and self.lab.focus_key[0] == 'untracked':
-                        matches = df[(df.frame == self.lab.focus_key[2]) & (df.raw_det_index == self.lab.focus_key[3])]
-                        p['uid'] = matches.iloc[0]['_review_uid'] if len(matches) else '__absent__'
-                    commands.append(EditCommand(op,p))
+                    command = w.resolve_change_id_overlaps(EditCommand(op, dict(params, track_ids=ids, new_id=target)),
+                                                             session=session)
+                    if command is None:
+                        return False
+                    commands.append(command)
+                else:
+                    commands.extend(EditCommand(op, dict(params, track_id=tid)) for tid in ids)
             if confirm and QMessageBox.question(w,tr('Edit preview'),
                     tr('{v0}: {v1}\nFrames: {v2}\nApply this edit?', v0=(op), v1=('Raw cache' if token is None else 'postprocess result only'), v2=(ranges_to_text(contiguous_ranges(frames))))) != QMessageBox.StandardButton.Yes:
                 return False
@@ -248,7 +274,7 @@ class PreviewEditing:
                 raise ValueError('Wait for calculation to finish, or Stop to save the previous completed result.')
             if path is None:
                 path, _ = QFileDialog.getSaveFileName(self.window,tr('Save preview as annotations'),
-                    str(Path(self.window.detect_output_edit.text())/'preview-edited.sqlite'), tr('Annotation database (*.sqlite)'))
+                    str(resolve_config_path(self.window.detect_output_edit.text(), DETECTION_RESULTS_DIR)/'preview-edited.sqlite'), tr('Annotation database (*.sqlite)'))
             if not path:
                 return
             target = Path(path).resolve().with_suffix('.sqlite')

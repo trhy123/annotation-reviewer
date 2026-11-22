@@ -345,7 +345,8 @@ class SeekSlider(QSlider):
         return bands
 
     def symbol_layout(self) -> list[_Symbol]:
-        key = (self.axis_bounds(), self.minimum(), self.maximum(), self.height(), self.font().toString(),
+        dark = self.palette().color(QPalette.ColorRole.Window).lightness() < 128
+        key = (self.axis_bounds(), self.minimum(), self.maximum(), self.height(), self.font().toString(), dark,
                self.analysis_start, self.analysis_end, self.capture_frame, tuple(self.camera_keyframes),
                tuple(self.interpolation_anchors), tuple(self.swap_anchors))
         if key == self._symbol_key:
@@ -372,8 +373,9 @@ class SeekSlider(QSlider):
                     lower_bounds = lower_bounds.united(lower_glyph.translated(origin.x(), center))
             symbols.append(_Symbol(frame, text, origins, font, QColor(*rgb), bounds, lower_bounds))
 
-        add(self.analysis_start, '【', (-10, -9, -8), center-13, (0, 0, 0), lower=True)
-        add(self.analysis_end, '】', (-3, -2, -1), center-13, (0, 0, 0), lower=True)
+        bracket_rgb = (255, 255, 255) if dark else (0, 0, 0)
+        add(self.analysis_start, '【', (-10, -9, -8), center-13, bracket_rgb, lower=True)
+        add(self.analysis_end, '】', (-3, -2, -1), center-13, bracket_rgb, lower=True)
         add(self.capture_frame, '↑', (-2, -1), center, (255, 90, 0))
         camera_font = QFont(base_font)
         camera_font.setBold(True)

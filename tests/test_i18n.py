@@ -330,6 +330,19 @@ class LanguageTests(unittest.TestCase):
             self.assertEqual(spy.count(),0)
             w.settings.sync();self.assertEqual(path.read_bytes(),before,'Language applies without silently saving the other drafts')
 
+    def test_export_summary_updates_its_nested_overlay_names(self):
+        with tempfile.TemporaryDirectory() as folder, fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
+            install(self.app,'en')
+            w.trail_before_check.setChecked(True)
+            w.before_trail_simple_check.setChecked(True)
+            w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
+            self.assertIn('Trail Before (simple)',w.file_demo_info_label.text())
+            install(self.app,'zh_CN')
+            self.assertIn('叠加层：',w.file_demo_info_label.text())
+            self.assertIn('轨迹（已经过，单色）',w.file_demo_info_label.text())
+            install(self.app,'en')
+            self.assertIn('Trail Before (simple)',w.file_demo_info_label.text())
+
     def test_live_review_queue_status_context_and_dock_title(self):
         from ui.review_queue import ReviewQueue
         install(self.app,'en')

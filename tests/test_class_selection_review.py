@@ -310,8 +310,11 @@ class ClassSelectionReviewTests(unittest.TestCase):
                                          for tid,f in ((1,1),(2,3),(3,9),(9,7))])
         w.session.rebuild()
         w.id_edit.setText('1,2')
+        w.range_edit.setText('1-10')
         w.split_new_id_edit.setText('9')
-        with patch.object(w,'confirm_and_apply',return_value=True) as apply, \
+        with patch.object(w,'ask_confirm_edit',return_value='apply'), \
+             patch.object(w,'prepare_for_annotation_edit',return_value=True), \
+             patch.object(w,'confirm_and_apply',return_value=True) as apply, \
              patch('ui.operations.edit.QMessageBox.question') as question, \
              patch('ui.operations.edit.QMessageBox.warning') as warning:
             w.command_change_id()
@@ -327,11 +330,14 @@ class ClassSelectionReviewTests(unittest.TestCase):
         self.assertEqual(set(w.session.working_df.track_id),{1,2,3,9})
 
     def test_overlapping_sources_warn_even_when_target_is_new(self):
+        from core.reviewer_core import EditCommand
+        from PySide6.QtWidgets import QMessageBox
         w = self.w
-        with patch('ui.operations.edit.QMessageBox.question',return_value=0) as question:
-            self.assertFalse(w.confirm_new_id_reuse({1,2},9,[(1,10)]))
+        command = EditCommand('set_id', dict(track_ids=[1, 2], new_id=9, ranges=[(1, 10)]))
+        with patch.object(w, 'confirm_merge_overlap', return_value=QMessageBox.StandardButton.Cancel) as question:
+            self.assertIsNone(w.resolve_change_id_overlaps(command))
         question.assert_called_once()
-        self.assertIn('1-10',question.call_args.args[2])
+        self.assertEqual(question.call_args.args, (1, 2, (1, 10)))
 
     def test_progress_hover_is_not_limited_by_trail_visibility_or_ranges(self):
         w = self.w

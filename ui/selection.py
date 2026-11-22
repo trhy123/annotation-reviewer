@@ -1198,20 +1198,16 @@ class SelectionMixin:
                 return cached[1] or str(fallback or '').strip()
             entry = getattr(self, '_selection_auto_classes_cache', None)
             if entry is None or entry[0] != key:
-                df = self.session.working_df
-                values = {}
-                for tid, name in df[['track_id','class']].dropna().drop_duplicates().itertuples(index=False, name=None):
-                    if isinstance(tid,(float,np.floating)) and not float(tid).is_integer():
-                        continue
-                    tid = safe_int(tid, None)
-                    text = str(name).strip().casefold()
-                    if tid is not None and text and text.lower() not in {'nan','none'}:
-                        previous = values.get(tid)
-                        values[tid] = text if previous is None or previous == text else 'multiple'
-                entry = (key, values)
+                entry = (key, {})
                 self._selection_auto_classes_cache = entry
+            classes_by_id = entry[1]
+            df = self.session.working_df
             for tid in self.selected_track_ids:
-                value = entry[1].get(tid)
+                if tid not in classes_by_id:
+                    index = self.session._index_for_track(tid)
+                    names = {name.casefold() for name in self._clean_class_values(df.loc[index, 'class'].unique())}
+                    classes_by_id[tid] = 'multiple' if len(names) > 1 else next(iter(names), '')
+                value = classes_by_id[tid]
                 if value == 'multiple':
                     self._selection_class_value_cache = (selection_key,'multiple')
                     return 'multiple'
@@ -1351,37 +1347,13 @@ class SelectionMixin:
                 self.append_avoid_color((int(r), int(g), int(b)))
                 self.statusBar().showMessage(tr('Added avoided color rgb({v0}, {v1}, {v2}).', v0=(int(r)), v1=(int(g)), v2=(int(b))))
             return
-        if self.handle_scale_left_click(float(x), float(y), ctrl=bool(ctrl)):
-            return
-        if self.setting_axis_origin:
-            self.axis_origin_reference_frame = int(self.current_frame)
-            self.setting_axis_origin = False
-            self.canvas.allow_outside_click = False
-            hive = self.hive_point_in_reference()
-            current_hive = (self.camera_canvas_transform_point(
-                self.camera_reference_matrix(self.hive_reference_frame(), expanded=False), *hive)
-                if hive is not None else None)
-            if current_hive is not None and math.hypot(float(x) - current_hive[0], float(y) - current_hive[1]) <= 18:
-                self.axis_origin_x_px, self.axis_origin_y_px = hive
-                self.axis_origin_reference_frame = self.hive_reference_frame()
-            else:
-                self.axis_origin_x_px = float(x)
-                self.axis_origin_y_px = float(y)
-            self.commit_info_points({'axis_origin': dict(
-                x=self.axis_origin_x_px, y=self.axis_origin_y_px, frame=self.axis_origin_reference_frame)},
-                note='Set axis origin')
-            self.update_axis_origin_label()
-            self.refresh_display()
-            return
         if self.setting_hive:
             self._hive_preview_fixed = True
-            if not (0 <= x < self.session.width and 0 <= y < self.session.height):
-                self._hive_point_draft = None
-            else:
-                point = (float(x), float(y))
-                self._hive_point_draft = tuple(round(value) for value in point)
-                self._hive_reference_frame_draft = int(self.current_frame)
+            self._hive_point_draft = (round(x), round(y))
+            self._hive_reference_frame_draft = int(self.current_frame)
             self.update_point_buttons()
+            return
+        if self.handle_scale_left_click(float(x), float(y), ctrl=bool(ctrl)):
             return
         if self.setting_camera_motion_anchor:
             self.set_camera_motion_anchor_at(float(x), float(y))

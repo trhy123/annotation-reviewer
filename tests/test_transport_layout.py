@@ -19,11 +19,12 @@ class Controls(InputMixin, QWidget, TransportMixin):
         self.video_pts_to_frame = lambda seconds, nearest=False: max(1,round(seconds*25)+1)
         self.schedule_settings_dirty_state = noop
         self.tracking_input = SimpleNamespace(progress_hover=noop, progress_leave=noop)
+        self.seek_preview_check = SimpleNamespace(isChecked=lambda:False)
         self.canvas = SimpleNamespace(zoom_at=noop, reset_view=noop)
         for name in ('begin_timeline_seek', 'queue_seek_frame', 'commit_timeline_seek',
                      'seek_frame', 'close_current_bout', 'jump_edge', 'step_frame', 'toggle_play',
                      'reverse_playback_changed', 'playback_speed_changed', 'open_boutlist_dialog',
-                     'open_video_dialog', 'open_csv_dialog', 'open_trk_dialog', 'save_current_annotations',
+                     'open_video_dialog', 'open_csv_dialog', 'open_trk_dialog', 'open_review_queue_dialog', 'save_current_annotations',
                      'save_edited_csv', 'sync_reverse_playback_state'):
             setattr(self, name, noop)
         self.panel = self._build_controls()

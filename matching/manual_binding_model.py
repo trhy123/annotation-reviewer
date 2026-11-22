@@ -3263,7 +3263,14 @@ class ManualBindingModel:
         Final UIDs that no longer exist in it. This method deliberately does not
         mutate annotation rows; it repairs the model/view state around them.
         """
-        work = self.ensure_working_columns(working_df)
+        # Candidate state is stored separately. Only Final annotation rows
+        # participate in reconciling transactions and rendering Binding state.
+        final = (working_df["_bind_derived"].fillna(False).astype(bool)
+                 if "_bind_derived" in working_df else pd.Series(False, index=working_df.index))
+        for column, value in (("manual_binding_state", "final"), ("manual_match_status", "matched_final")):
+            if column in working_df:
+                final |= working_df[column].fillna("").astype(str).str.strip().str.lower().eq(value)
+        work = self.ensure_working_columns(working_df.loc[final])
         changed = False
         derived = work["_bind_derived"].fillna(False).astype(bool)
         transaction_ids = work["_bind_transaction_id"].fillna("").astype(str)

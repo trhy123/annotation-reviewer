@@ -133,7 +133,7 @@ class RecoveryMixin:
             if hasattr(self, "recovery_dir_edit")
             else collapse_portable_path(DEFAULT_RECOVERY_DIR)
         )
-        portable_directory = collapse_portable_path(raw_directory or DEFAULT_RECOVERY_DIR)
+        portable_directory = self.display_file_path(raw_directory or DEFAULT_RECOVERY_DIR)
         directory = runtime_path(portable_directory, DEFAULT_RECOVERY_DIR)
         if hasattr(self, "recovery_dir_edit") and self.recovery_dir_edit.text().strip() != portable_directory:
             self.recovery_dir_edit.setText(portable_directory)
@@ -172,7 +172,7 @@ class RecoveryMixin:
             if hasattr(self, "overlay_cache_dir_edit")
             else collapse_portable_path(DEFAULT_LAYER_CACHE_DIR)
         )
-        portable_cache_dir = collapse_portable_path(raw_cache_dir or DEFAULT_LAYER_CACHE_DIR)
+        portable_cache_dir = self.display_file_path(raw_cache_dir or DEFAULT_LAYER_CACHE_DIR)
         cache_dir = runtime_path(portable_cache_dir, DEFAULT_LAYER_CACHE_DIR)
         if hasattr(self, "overlay_cache_dir_edit") and self.overlay_cache_dir_edit.text().strip() != portable_cache_dir:
             self.overlay_cache_dir_edit.setText(portable_cache_dir)
@@ -373,6 +373,10 @@ class RecoveryMixin:
 
     def flush_recovery_snapshot(self, reason: str = "periodic") -> None:
         if not self._recovery_enabled or self._recovery_restoring or not hasattr(self, "recovery_store"):
+            return
+        # Capturing recovery copies live history and tables. Keep it out of
+        # an edit, document load, or database save on the same large dataset.
+        if self.annotation_commit_busy() or self.csv_save_thread is not None or self._loading_depth:
             return
         generation = int(self._recovery_generation)
         if generation <= int(self._recovery_scheduled_generation):

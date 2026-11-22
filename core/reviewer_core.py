@@ -691,10 +691,11 @@ class AnnotationSession:
         else:
             snapshot.working_df = self.working_df.copy(deep=True)
         # DataFrame deep=True does not isolate mutable values in object cells.
-        for column in snapshot.working_df.select_dtypes(include="object"):
-            snapshot.working_df[column] = snapshot.working_df[column].map(
-                lambda value: copy.deepcopy(value) if isinstance(value, (dict, list, set)) else value
-            )
+        for column, dtype in snapshot.working_df.dtypes.items():
+            if dtype == object:
+                snapshot.working_df[column] = snapshot.working_df[column].map(
+                    lambda value: copy.deepcopy(value) if isinstance(value, (dict, list, set)) else value
+                )
         for attr in ("metadata", "working_info_points", "working_info_events",
                      "scale_calibration", "persisted_history", "store_metadata"):
             if hasattr(self, attr):
@@ -898,6 +899,9 @@ class AnnotationSession:
         self.working_hive_x_px = self.hive_x_px
         self.working_hive_y_px = self.hive_y_px
         self.info_points = {}
+        for key in ('bout_id', 'trial_id'):
+            if key in meta:
+                self.info_points[key] = str(meta.get(key) or '')
         if meta.get('review_notes') is not None:
             self.info_points['review_notes'] = meta['review_notes']
         for key in ('victim_id_at_capture', 'captor_id_at_capture', 'hive_reference_frame'):
@@ -1439,6 +1443,8 @@ class AnnotationSession:
             if mask is not None and mask.any() and new_id is not None:
                 out.loc[mask, "track_id"] = int(new_id)
                 self._mark_rows(out, mask, edit_time, "set_id", command.note)
+                if params.get('remove_uids'):
+                    out = out.loc[~out['_review_uid'].isin(params['remove_uids'])]
             return out
         if op == "swap_rows":
             uid_a = str(params.get("uid_a", ""))
@@ -1503,9 +1509,9 @@ class AnnotationSession:
             self.working_hive_y_px = int(round(y)) if math.isfinite(y) else None
             if math.isfinite(x) and math.isfinite(y):
                 self.working_info_points['hive_reference_frame'] = safe_int(params.get('frame'), 1) or 1
-                self.working_info_points.pop('axis_origin', None)
             else:
                 self.working_info_points.pop('hive_reference_frame', None)
+            self.working_info_points.pop('axis_origin', None)
             return out
         if op == "set_scale":
             scale = safe_float(params.get("scale_px_per_cm"), math.nan)
@@ -2067,10 +2073,9 @@ class AnnotationSession:
         csv_out = out_dir / f"{self.csv_path.stem}.sqlite"
         return self.save_edited_as(csv_out)
 
-    def export_legacy_csv(self, csv_out: str | Path) -> tuple[Path, None, Path]:
+    def export_legacy_csv(self, csv_out: str | Path, *, progress=None) -> tuple[Path, None, Path]:
         """Export rows and metadata without history or a change of working store."""
         import os
-        import tempfile
         from core.annotation_store import COMPACT_COLUMNS, STORAGE_METADATA, packed, row_video_columns
         from core.boutlist_fields import annotation_metadata_without_verification
         from media.video_timeline import has_picture_refs
@@ -2086,7 +2091,6 @@ class AnnotationSession:
         csv_out = Path(csv_out)
         if csv_out.suffix.lower() != '.csv':
             raise ValueError('Legacy CSV export requires a .csv destination.')
-        csv_out.parent.mkdir(parents=True, exist_ok=True)
         excluded = set(INTERNAL_COLUMNS) | OBSOLETE_BIND_SOURCE_COLUMNS | {
             'camera_motion_active', 'import_source_csv', 'annotation_reviewer_metadata',
         }
@@ -2107,6 +2111,7 @@ class AnnotationSession:
         values.update(info_points=points, info_events=list(self.working_info_events),
                       scale_calibration=calibration_to_json_value(self.scale_calibration))
         values.update(getattr(self, 'store_metadata', {}))
+        values.update({key: points[key] for key in ('bout_id', 'trial_id') if key in points})
         values = annotation_metadata_without_verification(values, self._annotation_verification_fields(values))
         video = self.video_info()
         source_video = video['video_path'] or self.metadata.get('video') or self.metadata.get('origin_video_file') or self.metadata.get('info_video', {}).get('video_path', '')
@@ -2133,33 +2138,28 @@ class AnnotationSession:
             columns.insert(columns.index('info_points'), 'info_video')
         log_out = csv_out.with_name(f'{csv_out.stem}_edit_log.txt')
         metadata_out = csv_out.with_suffix('.metadata.json')
-        temporary = []
+        content = packed(values)
+        if progress is not None:
+            progress('write')
+        csv_out.parent.mkdir(parents=True, exist_ok=True)
+        with csv_out.open('w', encoding='utf-8-sig', newline='') as stream:
+            export.to_csv(stream, index=False, columns=columns, chunksize=5000)
+            stream.flush()
+            os.fsync(stream.fileno())
+        with metadata_out.open('w', encoding='utf-8') as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if progress is not None:
+            progress('finish')
         try:
-            for destination, content in ((metadata_out, packed(values)), (csv_out, None)):
-                with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8-sig' if content is None else 'utf-8',
-                                                 newline='', dir=csv_out.parent, prefix=destination.name + '.',
-                                                 suffix='.tmp', delete=False) as stream:
-                    temp_path = Path(stream.name)
-                    temporary.append((temp_path, destination))
-                    if content is None:
-                        export.to_csv(stream, index=False, columns=columns, chunksize=5000)
-                    else:
-                        stream.write(content)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-            for temp_path, destination in temporary:
-                os.replace(temp_path, destination)
-            try:
-                with log_out.open(encoding='utf-8-sig', errors='replace') as stream:
-                    legacy_log = all(stream.readline().startswith(prefix)
-                                     for prefix in ('source_csv=', 'edited_csv=', 'history_count='))
-                if legacy_log:
-                    log_out.unlink()
-            except OSError:
-                pass
-        finally:
-            for temp_path, _ in temporary:
-                temp_path.unlink(missing_ok=True)
+            with log_out.open(encoding='utf-8-sig', errors='replace') as stream:
+                legacy_log = all(stream.readline().startswith(prefix)
+                                 for prefix in ('source_csv=', 'edited_csv=', 'history_count='))
+            if legacy_log:
+                log_out.unlink()
+        except OSError:
+            pass
         return csv_out, None, metadata_out
 
     def _annotation_verification_fields(self, values):
@@ -2175,6 +2175,7 @@ class AnnotationSession:
         history_entries: list[dict[str, Any]] | None = None,
         copy_working: bool = True,
         replace_existing: bool = False,
+        progress=None,
     ) -> tuple[Path, Path | None, Path | None]:
         from core.annotation_store import SQLITE_SUFFIXES, empty_result_shell
         csv_out = Path(csv_out)
@@ -2183,7 +2184,10 @@ class AnnotationSession:
         current_path = self.last_saved_path
         if current_path is None and self.csv_path and self.csv_path.suffix.lower() in SQLITE_SUFFIXES:
             current_path = self.csv_path
-        if not replace_existing and csv_out.exists() and (current_path is None or current_path.resolve() != csv_out.resolve()) and not empty_result_shell(csv_out):
+        same_target = current_path is not None and current_path.resolve() == csv_out.resolve()
+        target_exists = csv_out.exists()
+        replace_shell = target_exists and not (same_target or replace_existing) and empty_result_shell(csv_out)
+        if target_exists and not (same_target or replace_existing or replace_shell):
             raise ValueError("The target already exists and is not the current annotation project. Choose a new filename.")
         if not getattr(self, "_prepared_save", False):
             if copy_working:
@@ -2201,7 +2205,7 @@ class AnnotationSession:
                 snapshot.expected_store_revision = self._store_revision if same_store else None
                 token = self._save_generation
                 self._save_command_signatures[token] = self._command_signature()
-            result = snapshot.save_edited_as(csv_out, copy_working=False, replace_existing=replace_existing)
+            result = snapshot.save_edited_as(csv_out, copy_working=False, replace_existing=replace_existing, progress=progress)
             self.mark_saved(token, snapshot.saved_store_revision, result[0])
             return result
         if history_entries is None:
@@ -2212,8 +2216,6 @@ class AnnotationSession:
         if '_picture_refs' in self.working_df and any(has_picture_refs({'_picture_refs': v}) for v in self.working_df['_picture_refs']):
             raise RuntimeError('Some annotation pictures have not been mapped to decoded frame numbers yet.')
         csv_out = Path(csv_out)
-        out_dir = csv_out.parent
-        out_dir.mkdir(parents=True, exist_ok=True)
         from core.annotation_store import SQLITE_SUFFIXES, annotation_writer, resolve_raw_source
         if csv_out.suffix.lower() not in SQLITE_SUFFIXES: csv_out = csv_out.with_suffix('.sqlite')
         export = self.working_df
@@ -2239,6 +2241,7 @@ class AnnotationSession:
         values.update(info_points=points, info_events=list(self.working_info_events),
                       scale_calibration=calibration_to_json_value(self.scale_calibration))
         values.update(getattr(self, 'store_metadata', {}))
+        values.update({key: points[key] for key in ('bout_id', 'trial_id') if key in points})
         from core.boutlist_fields import annotation_metadata_without_verification, is_verification_log_entry, point_command_without_verification
         remove_metadata = {'verify_types'} | self._annotation_verification_fields(values)
         values = annotation_metadata_without_verification(values, remove_metadata)
@@ -2278,7 +2281,10 @@ class AnnotationSession:
             values.get('raw_cache'), self.csv_path or csv_out,
             project=source, expected=values.get('raw_metadata'))
         compact = bool(getattr(self, 'compact_save', False))
-        with annotation_writer(csv_out, source=source, replace_existing=replace_existing or compact) as store:
+        with annotation_writer(csv_out, source=source if not replace_existing else None,
+                               replace_existing=replace_existing and not same_target,
+                               allow_existing=same_target or replace_shell or (replace_existing and target_exists),
+                               require_empty=replace_shell, progress=progress) as store:
             clone_source = getattr(self, '_save_clone_source', None)
             if clone_source is not None and store.copied_source != Path(clone_source).resolve():
                 from core.annotation_store import SaveRevisionConflict
@@ -2289,13 +2295,13 @@ class AnnotationSession:
                                  expected_revision=self.expected_store_revision,
                                  raw_cache=raw_cache, raw_metadata=values.get('raw_metadata'),
                                  remove_metadata=remove_metadata,
-                                 undo_state=undo_state)
+                                 undo_state=undo_state, progress=progress)
             else:
                 store.save(export, metadata_values=values, history=entries, commands=commands,
                            expected_revision=self.expected_store_revision,
                            raw_cache=raw_cache, raw_metadata=values.get('raw_metadata'), compact=compact,
                            remove_metadata=remove_metadata,
-                           undo_state=undo_state)
+                           undo_state=undo_state, progress=progress)
             self.saved_store_revision = store.revision
         self.last_saved_path = csv_out
         self.dirty = False
@@ -2691,11 +2697,23 @@ class IndexedAnnotationSession(AnnotationSession):
             return True
         df = self.working_df
         index = before.index
-        frame_counts = command.op in {'delete', 'class', 'swap_range'}
+        resolved_collision = command.op == 'set_id' and bool(command.params.get('remove_uids'))
+        frame_counts = resolved_collision or command.op in {'delete', 'class', 'swap_range'}
         identity_edit = command.op in {'split', 'set_id', 'swap_range'}
         frames = set(before['frame'].astype(int)) if frame_counts else set()
         tracks = set(before['track_id'].astype(int)) if identity_edit or command.op == 'delete' else set()
-        if command.op == 'delete':
+        if resolved_collision:
+            retained = before.loc[~before['_review_uid'].isin(command.params['remove_uids'])]
+            removed = index.difference(retained.index)
+            if (any(uid in self.uid_index for uid in before.loc[removed, '_review_uid'])
+                    or not removed.intersection(df.index).empty
+                    or not retained.index.isin(df.index).all()
+                    or not df.loc[retained.index, '_review_uid'].equals(retained['_review_uid'])):
+                return False
+            tracks.update(self._tracks_from_index(retained.index))
+            self.working_df = pd.concat([df.drop(index=retained.index), before]).sort_index()
+            self.rebuild_indexes(keep_undo=True)
+        elif command.op == 'delete':
             if (not df.index.is_monotonic_increasing or not df.index.intersection(index).empty
                     or any(uid in self.uid_index for uid in before['_review_uid'])):
                 return False
@@ -3034,9 +3052,9 @@ class IndexedAnnotationSession(AnnotationSession):
             self.working_hive_y_px = int(round(y)) if math.isfinite(y) else None
             if math.isfinite(x) and math.isfinite(y):
                 self.working_info_points['hive_reference_frame'] = safe_int(params.get('frame'), 1) or 1
-                self.working_info_points.pop('axis_origin', None)
             else:
                 self.working_info_points.pop('hive_reference_frame', None)
+            self.working_info_points.pop('axis_origin', None)
             return True
         if op == "set_scale":
             self.mark_metadata_dirty()
@@ -3095,8 +3113,11 @@ class IndexedAnnotationSession(AnnotationSession):
         affected_frames = self._frames_from_index(idx)
         affected_tracks = self._tracks_from_index(idx)
         changed_idx = pd.Index(idx)
+        drop_idx = pd.Index([], dtype='int64')
+        if op == 'set_id' and params.get('remove_uids') and not idx.empty:
+            drop_idx = pd.Index([self.uid_index[uid] for uid in params['remove_uids'] if uid in self.uid_index])
         if op in {'delete', 'class', 'split', 'set_id'}:
-            self._remember_undo_rows(command, idx)
+            self._remember_undo_rows(command, idx.union(drop_idx))
 
         if op == "delete":
             if idx.empty:
@@ -3170,10 +3191,16 @@ class IndexedAnnotationSession(AnnotationSession):
             new_id = safe_int(params.get("new_id"), None)
             if new_id is not None and not idx.empty:
                 affected_tracks.add(int(new_id))
+                if not drop_idx.empty:
+                    affected_tracks.update(self._tracks_from_index(drop_idx))
+                    affected_frames.update(self._frames_from_index(drop_idx))
+                    self._record_deleted_uids(self._uids_at(drop_idx))
+                    self.working_df = self.working_df.drop(index=drop_idx)
+                    idx = idx.difference(drop_idx)
                 self.working_df.loc[idx, "track_id"] = int(new_id)
                 self._mark_index(idx, command.created_at, op, command.note)
                 self.rebuild_indexes(keep_undo=True)
-                self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=changed_idx)
+                self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=idx)
             return True
         if op == "swap_range":
             id_a = safe_int(params.get("id_a"), None)
@@ -3234,10 +3261,10 @@ class IndexedAnnotationSession(AnnotationSession):
         track_id = safe_int(params.get("track_id"), None)
         if track_id is None:
             track_id = self.next_available_track_id()
-        affected_frames = self._frames_from_ranges(ranges)
         affected_tracks = {int(track_id)}
         self.working_df = self._apply_add(self.working_df, command)
         self.rebuild_indexes()
+        affected_frames = self._frames_from_ranges(ranges)
         changed_idx = self._index_for_track(track_id).intersection(self._index_for_frames(affected_frames))
         self._recompute_partial(affected_frames=affected_frames, affected_tracks=affected_tracks, changed_idx=changed_idx)
         return True

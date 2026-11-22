@@ -159,8 +159,6 @@ WINDOW_HELP = {
     'avoid_colors_edit': 'Colors to avoid during ID color assignment. Enter hexadecimal colors or RGB triples, separated by semicolons.',
     'pick_avoid_color_btn': 'Click the video to sample a background color to exclude from ID colors.',
     'axis_check': 'Display coordinate axes. The axes are a visual reference and do not rewrite annotation coordinates.',
-    'axis_origin_edit': 'Current axis origin in source-image pixels. Use Set to choose it on the video.',
-    'set_axis_origin_btn': 'Click a point on the video to place the displayed axis origin.',
     'axis_width_spin': 'Width of the displayed axis lines.',
     'axis_color_btn': 'Choose the axis line color.',
     'axis_outline_width_spin': 'Outline width around the axis lines.',
@@ -768,7 +766,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                      'applies the edit.',
  'operations.edit.add_apply_btn': 'Add a box using the shared ID field when present; blank ID creates the '
                                   'next unused ID.',
- 'operations.edit.split_btn': 'Change the selected ID only inside the public Range.',
+ 'operations.edit.split_btn': 'Change ID within Range. A single frame splits from that frame forward, or backward when Reverse is on.',
  'operations.edit.find_duplicate_id_btn': 'List IDs that occur more than once in the same frame.',
  'operations.file.file_csv_select_btn': 'Select opens an annotation file and offers Append or Replace. '
                                    'Replace loads that file and its saved history. Close removes the selected '
@@ -924,7 +922,7 @@ TEXT.update({
     'detection.preview.apply_raw': 'Copy manual box/class edits, additions and deletions to Raw. Stable ID renumbering is not copied.',
     'detection.preview.reprocess': 'Recompute loaded ranges containing directly edited Raw frames, using each range\'s config and preceding context.',
     'points.identity_pick': 'Select an ID in the video. Click outside the video image to clear the candidate, then click the same Captor/Victim button again to apply. Escape cancels the draft.',
-    'points.hive_pick': 'Move the pointer to preview the Hive coordinate axes, then click inside the video to fix the candidate. Click Hive again to apply. Click elsewhere in the main window to clear the candidate. Escape cancels the draft. The Axis display setting is unchanged.',
+    'points.hive_pick': 'Move the pointer to preview the Hive coordinate axes, then click in the canvas, including outside the video, to fix the candidate. Click Hive again to apply. Click elsewhere in the main window to clear the candidate. Escape cancels the draft. The Axis display setting is unchanged.',
     'points.clear': 'Clear this point value. The change is recorded in History and can be undone.',
     'display.hud.frame': 'Show the current decoded frame number and total frame count in the fixed HUD. Video export uses the same setting.',
     'display.hud.time': 'Show the elapsed time and total duration of the source video in the HUD. Video export uses the same setting.',
@@ -1074,7 +1072,6 @@ TEXT.update({
     'ids.selected': 'Selected {count} ID(s).',
     'ids.selection_cancelled': 'Selection canceled; the previous selection is retained.',
     'review.before_save': 'Show the review verification dialog before Save or Save as. After a successful save, confirmed answers are written to the current Boutlist row. Save settings to retain this preference.',
-    'edit.id_overlap': 'Changing to ID {target} would leave multiple annotations with that ID on frames:\n{frames}\n\nContinue anyway?',
 })
 
 TEXT.update({

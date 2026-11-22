@@ -11,7 +11,7 @@ from PySide6.QtGui import QPainter
 from PySide6.QtGui import QPalette, QBrush
 from PySide6.QtWidgets import QListWidget, QApplication, QTableView
 from PySide6.QtWidgets import QStyledItemDelegate, QStyle, QStyleOptionViewItem
-from ui.widgets import QTableWidget, paint_checked_indicator
+from ui.widgets import QTableWidget, paint_check_indicator
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QToolTip
 from PySide6.QtWidgets import QWidget
@@ -218,11 +218,12 @@ class ClipNoEllipsisDelegate(QStyledItemDelegate):
         painter.setClipRect(option.rect.adjusted(1, 0, -1, 0))
         super().paint(painter, option, index)
         check = index.data(Qt.ItemDataRole.CheckStateRole)
-        if check is not None and Qt.CheckState(check) != Qt.CheckState.Unchecked and index.flags() & Qt.ItemFlag.ItemIsEnabled:
+        if check is not None:
             opt = QStyleOptionViewItem(option)
             self.initStyleOption(opt, index)
-            rect = opt.widget.style().subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, opt.widget)
-            paint_checked_indicator(painter, rect, check)
+            style = opt.widget.style() if opt.widget is not None else QApplication.style()
+            rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, opt, opt.widget)
+            paint_check_indicator(painter, rect, check, enabled=bool(opt.state & QStyle.StateFlag.State_Enabled))
         painter.restore()
 
 

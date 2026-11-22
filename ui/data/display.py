@@ -77,7 +77,7 @@ def display_settings_group(key):
     if key.startswith('color/'): return 'Color'
     if key.startswith('event_types/'): return 'Event types'
     if key.startswith('verify_types/'): return 'Boutlist fields'
-    if key.startswith(('boutlist_sync/', 'boutlist_fields/', 'review/')) or key in ('paths/default_boutlist', 'paths/auto_open_video'):
+    if key.startswith(('boutlist_sync/', 'boutlist_fields/', 'review/')) or key in ('paths/default_boutlist', 'paths/auto_open_video', 'paths/relative_paths'):
         return 'Boutlist fields'
     if key.startswith('display/trail_before_'): return 'Trail before'
     if key.startswith('display/trail_after_'): return 'Trail after'
@@ -210,14 +210,7 @@ class DataDisplayMixin:
         axis.setVerticalSpacing(4)
         self.axis_check = QCheckBox(tr("Axis"))
         self.axis_check.stateChanged.connect(self.refresh_display)
-        self.axis_origin_edit = QLineEdit()
-        self.axis_origin_edit.setReadOnly(True)
-        self.set_axis_origin_btn = QPushButton(tr("Set"))
-        self.set_axis_origin_btn.clicked.connect(self.start_set_axis_origin)
         axis.addWidget(self.axis_check, 0, 0)
-        axis.addWidget(QLabel(tr("Origin:")), 1, 0)
-        axis.addWidget(self.axis_origin_edit, 1, 1, 1, 4)
-        axis.addWidget(self.set_axis_origin_btn, 1, 5)
         self.axis_width_spin = dspin(3.0, 0.0, 12.0)
         self.axis_color = QColor(255, 255, 255)
         self.axis_color_btn = QPushButton(tr("Axis color"))
@@ -1132,6 +1125,7 @@ class DataDisplayMixin:
             self.update_navigation_units()
         if hasattr(self, '_saved_display_values'):
             self.refresh_settings_dirty_state()
+        self.update_file_panel()
         self.invalidate_trail_preview_cache()
 
     def _build_trail_group(self, which: str) -> QGroupBox:
@@ -1517,6 +1511,7 @@ class DataDisplayMixin:
         s = self.settings
         try:
             self.color_controls.load(s)
+            self.use_relative_path_check.setCheckState(Qt.CheckState(max(0, min(2, safe_int(s.value('paths/relative_paths', 2), 2)))))
             self.render_gpu_combo.setCurrentIndex(max(0, self.render_gpu_combo.findData(str(s.value('decoder/render_gpu', 'auto')))))
             index = self.language_combo.findData(str(s.value('ui/language', 'en')))
             self.language_combo.setCurrentIndex(index if index >= 0 else self.language_combo.findData('en'))
@@ -1762,6 +1757,7 @@ class DataDisplayMixin:
             index = max(0,self.frame_units_combo.findData(str(s.value('ui/timeline_units','frame'))))
             self.set_widget_value_quietly(self.frame_units_combo,self.frame_units_combo.itemText(index))
             self.update_navigation_units()
+        self.path_format_changed()
         self.sync_display_control_states()
 
     def hud_settings(self) -> dict:
@@ -1897,6 +1893,7 @@ class DataDisplayMixin:
             "paths/default_boutlist": config_path_value(self.default_boutlist_edit.text()),
             "ui/theme":self.theme_combo.currentData(),
             "paths/auto_open_video": int(self.auto_open_video_check.isChecked()),
+            "paths/relative_paths": self.use_relative_path_check.checkState().value,
             "display/selection_arrow": int(self.selection_arrow_check.isChecked()),
             "display/selection_arrow_always": int(self.selection_arrow_always_check.isChecked()),
             "display/seek_preview_enabled": int(self.seek_preview_check.isChecked()),
@@ -1968,7 +1965,10 @@ class DataDisplayMixin:
         values.update(catalog_settings(event_table.definitions() if event_table is not None else self.event_types,'event_types'))
         values.update(catalog_settings(self.verify_types_table.definitions(),'verify_types'))
         values.update(catalog_settings(self.boutlist_sync_table.definitions(),'boutlist_sync'))
-        return values
+        from app.config import format_settings_path, is_path_setting
+        relative = self.use_relative_path_check.checkState() != Qt.CheckState.Unchecked
+        return {key: format_settings_path(value, relative=relative) if is_path_setting(key) else value
+                for key, value in values.items()}
 
     def initialize_settings_save_state(self):
         self._saved_display_values = self.display_settings_values()
@@ -2066,6 +2066,7 @@ class DataDisplayMixin:
                     self.apply_ui_geometry_from_controls()
             finally:
                 self.settings = original
+                self.path_format_changed()
                 restored.sync()
                 del restored
         if self.render_mode_combo.currentText() != previous_renderer:
@@ -2404,8 +2405,6 @@ class DataDisplayMixin:
         axis_enabled = self.axis_check.isChecked()
         self.set_controls_enabled(
             [
-                self.axis_origin_edit,
-                self.set_axis_origin_btn,
                 self.axis_width_spin,
                 self.axis_color_btn,
                 self.axis_outline_width_spin,
@@ -2559,9 +2558,9 @@ class DataDisplayMixin:
 
     def update_color_button(self, button: QPushButton, color: QColor) -> None:
         style = f"background-color: rgb({color.red()}, {color.green()}, {color.blue()});"
+        style += 'color: white;' if color.lightness() < 128 else 'color: black;'
         if any(button is controls[key] for controls in getattr(self, 'hud_controls', {}).values()
                for key in ('color_btn', 'outline_color_btn')):
-            style += 'color: white;' if color.lightness() < 128 else 'color: black;'
             style += 'padding: 2px 4px;'
         if button.styleSheet() != style:
             button.setStyleSheet(style)
@@ -2948,28 +2947,3 @@ class DataDisplayMixin:
         addition = f"{int(rgb[0])},{int(rgb[1])},{int(rgb[2])}"
         self.avoid_colors_edit.setText((text + "; " + addition) if text else addition)
         self.avoid_colors_check.setChecked(True)
-
-    def update_axis_origin_from_hive(self) -> None:
-        hx = safe_float(self.session.working_hive_x_px, math.nan)
-        hy = safe_float(self.session.working_hive_y_px, math.nan)
-        if math.isfinite(hx) and math.isfinite(hy) and self.axis_origin_x_px is None and self.axis_origin_y_px is None:
-            self.axis_origin_x_px = float(hx)
-            self.axis_origin_y_px = float(hy)
-        self.update_axis_origin_label()
-
-    def update_axis_origin_label(self) -> None:
-        if not hasattr(self, "axis_origin_edit"):
-            return
-        if self.axis_origin_x_px is None or self.axis_origin_y_px is None:
-            self.axis_origin_edit.setText(tr("not set"))
-            return
-        hx = safe_float(self.session.working_hive_x_px, math.nan)
-        hy = safe_float(self.session.working_hive_y_px, math.nan)
-        is_hive = math.isfinite(hx) and math.isfinite(hy) and abs(float(hx) - self.axis_origin_x_px) < 0.5 and abs(float(hy) - self.axis_origin_y_px) < 0.5
-        suffix = " (hive)" if is_hive else ""
-        self.axis_origin_edit.setText(tr('x={v0:.1f}, y={v1:.1f}{v2}', v0=(self.axis_origin_x_px), v1=(self.axis_origin_y_px), v2=(suffix)))
-
-    def start_set_axis_origin(self) -> None:
-        self.setting_axis_origin = True
-        self.canvas.allow_outside_click = True
-        self.statusBar().showMessage(tr("Click the axis origin in or outside the video image."))

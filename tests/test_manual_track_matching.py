@@ -8,6 +8,45 @@ from matching.manual_track_matching import ManualAlignment, match_manual_tracks
 
 
 class ManualTrackMatchingTests(unittest.TestCase):
+    def test_matching_honors_cancellation_before_and_during_lookup(self):
+        from concurrent.futures import CancelledError
+        from matching.manual_track_matching import build_class_frame_lookup
+        detections = pd.DataFrame([dict(frame=f, track_id=1, x=100., y=120., w=20., h=24., **{'class':'bee'})
+                                   for f in range(1,130)])
+        with self.assertRaises(CancelledError):
+            match_manual_tracks(detections,[self.manual_point()],ManualAlignment(),50.,cancelled=lambda:True)
+        calls = []
+        def cancelled():
+            calls.append(1)
+            return len(calls) == 2
+        with self.assertRaises(CancelledError):
+            build_class_frame_lookup(detections,'bee',cancelled=cancelled)
+        self.assertEqual(len(calls),2)
+
+    def test_matching_process_returns_expected_rows_and_rejects_cancelled_results(self):
+        from concurrent.futures import CancelledError
+        from pathlib import Path
+        from threading import Timer
+        from matching.manual_track_matching import ManualTrackBundle
+        from workers.matching import ManualTaskWorker, _match_manual_tracks_in_process
+        detections = pd.DataFrame([dict(frame=10,track_id=7,_review_uid='source',x=100.,y=120.,w=20.,h=24.,**{'class':'bee'})])
+        alignment = ManualAlignment()
+        bundle = ManualTrackBundle(Path('manual.csv'),pd.DataFrame(),[self.manual_point()],alignment,pd.DataFrame(),pd.DataFrame(),{})
+        args = ('manual.csv',detections,{},50.,25.,alignment,bundle)
+        worker = ManualTaskWorker()
+        _,result,points = worker.run_process(_match_manual_tracks_in_process,args)
+        self.assertEqual(result.iloc[0]['source_uid'],'source')
+        self.assertIn(10,points)
+        worker = ManualTaskWorker()
+        timer = Timer(.05,worker.cancel)
+        timer.start()
+        try:
+            with self.assertRaises(CancelledError):
+                worker.run_process(_match_manual_tracks_in_process,args)
+        finally:
+            timer.join()
+        self.assertTrue(worker._process_cancel.is_set())
+
     def test_reversed_flag_survives_numeric_dataframe_coercion(self):
         from matching.manual_track_matching import parse_bool_flag
         for value in (1,1.0,'1.0',True,'reversed'):

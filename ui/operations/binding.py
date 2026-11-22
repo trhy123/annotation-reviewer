@@ -441,16 +441,23 @@ class OperationsBindingMixin:
         df = self.session.working_df if live else frame
         if live:
             self.session.invalidate_incremental_save()
+        OperationsBindingMixin.project_persisted_manual_binding_state(df, self.manual_binding_model, persist_ranges=persist_ranges)
+        if live and not df.empty:
+            self._persisted_manual_ignored_frames = {name: set(frames) for name, frames in self.manual_binding_model.ignored_frames.items()}
+            self._persisted_manual_only_frames = {name: set(frames) for name, frames in self.manual_binding_model.manual_only_frames.items()}
+
+    @staticmethod
+    def project_persisted_manual_binding_state(df: pd.DataFrame, model: ManualBindingModel, *, persist_ranges: bool) -> None:
         if df.empty:
             return
         persisted_ranges = (
             (
                 PERSISTED_MANUAL_IGNORE_COLUMN,
-                self.manual_binding_model.ignored_frames,
+                model.ignored_frames,
             ),
             (
                 PERSISTED_MANUAL_ONLY_COLUMN,
-                self.manual_binding_model.manual_only_frames,
+                model.manual_only_frames,
             ),
         )
         for column, values in persisted_ranges if persist_ranges else ():
@@ -462,22 +469,10 @@ class OperationsBindingMixin:
             payload = encode_ignored_frame_ranges(values)
             if payload:
                 df.at[df.index[0], column] = payload
-        self._persisted_manual_ignored_frames = {
-            name: set(frames)
-            for name, frames in self.manual_binding_model.ignored_frames.items()
-        }
-        self._persisted_manual_only_frames = {
-            name: set(frames)
-            for name, frames in self.manual_binding_model.manual_only_frames.items()
-        }
         if "_bind_derived" not in df.columns:
-            if live:
-                self.session.working_df = df
             return
         derived = df["_bind_derived"].fillna(False).astype(bool)
         if not bool(derived.any()):
-            if live:
-                self.session.working_df = df
             return
         defaults: dict[str, Any] = {
             "manual_binding_state": "",
@@ -514,7 +509,7 @@ class OperationsBindingMixin:
 
         transaction_sources = {
             transaction_id: str(transaction.position_source or "detected")
-            for transaction_id, transaction in self.manual_binding_model.transactions.items()
+            for transaction_id, transaction in model.transactions.items()
         }
         if "_bind_transaction_id" in df.columns and transaction_sources:
             transaction_ids = df["_bind_transaction_id"].fillna("").astype(str)
@@ -547,24 +542,22 @@ class OperationsBindingMixin:
         known_names = {
             str(name)
             for name in (
-                set(self.manual_binding_model.final_id_by_manual)
+                set(model.final_id_by_manual)
                 | {
                     transaction.manual_track_name
-                    for transaction in self.manual_binding_model.transactions.values()
+                    for transaction in model.transactions.values()
                 }
-                | set(self.manual_binding_model.finalized_tracks)
+                | set(model.finalized_tracks)
             )
             if str(name).strip()
         }
         if known_names:
             public_names = df["manual_track_name"].fillna("").astype(str)
             known_mask = derived & public_names.isin(known_names)
-            finalized = public_names.isin(self.manual_binding_model.finalized_tracks)
+            finalized = public_names.isin(model.finalized_tracks)
             df.loc[known_mask, "manual_binding_finalized"] = (
                 finalized.loc[known_mask].astype(int)
             )
-        if live:
-            self.session.working_df = df
 
     def retain_manual_selection_after_binding_action(
         self,

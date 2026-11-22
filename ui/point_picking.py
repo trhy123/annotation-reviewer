@@ -1,4 +1,4 @@
-"""Draft point picking; clicks outside the video clear the active draft."""
+"""Draft point picking; Hive can also be placed in the canvas outside the video."""
 from app.i18n import tr
 from PySide6.QtCore import QObject, QEvent, Qt
 from PySide6.QtWidgets import QApplication, QWidget
@@ -25,7 +25,10 @@ class PointPickingFilter(QObject):
         canvas = w.canvas
         local = canvas.mapFromGlobal(event.globalPosition().toPoint())
         canvas._update_rects()
-        if canvas.rect().contains(local) and canvas._draw_rect.contains(local):
+        if w.setting_hive:
+            if obj is canvas or canvas.isAncestorOf(obj):
+                return False
+        elif canvas.rect().contains(local) and canvas._draw_rect.contains(local):
             return False
         if w.setting_hive:
             w._hive_point_draft = None

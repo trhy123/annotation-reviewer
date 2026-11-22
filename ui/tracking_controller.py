@@ -1431,6 +1431,8 @@ class TrackingController(QObject):
             self.status(tr("Navigation paused tracking; pending rows retained."))
 
     def finish(self):
+        if self.buffer is not None and self.window.annotation_commit_busy():
+            return False
         if self.curve_preview is not None:
             self.status(tr("Apply or discard the curve preview before finishing/saving."))
             return False

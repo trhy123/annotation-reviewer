@@ -279,7 +279,8 @@ class LabUITests(unittest.TestCase):
         names = {'prepare_for_annotation_edit': (), 'confirm_and_apply': (None,),
                  'handle_canvas_right_click': (1, 1, False, False)}
         fake = SimpleNamespace(detection_ui=SimpleNamespace(lab=self.lab), statusBar=lambda: Mock(),
-                               clear_linear_change_preview=Mock())
+                               clear_linear_change_preview=Mock(), require_video_index=lambda *_args:True,
+                               annotation_commit_busy=lambda:False)
         for method in methods:
             if isinstance(method, ast.FunctionDef) and method.name in names:
                 method.returns = None

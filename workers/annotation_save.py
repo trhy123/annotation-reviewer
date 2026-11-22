@@ -1,20 +1,69 @@
 """Write a frozen full or sparse annotation snapshot on the save thread."""
 import copy
 import json
+from threading import Lock
 
 import pandas as pd
-from PySide6.QtCore import Slot
+from PySide6.QtCore import Signal, Slot
 
 from core.annotation_store import COMPACT_COLUMNS
 from workers.csv_save import CsvSaveWorker, expand_camera_motion_for_save
 
 
+class SaveCancelled(Exception):
+    pass
+
+
+class SaveGate:
+    """Synchronize the last cancellation check with the start of writing."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._cancelled = False
+        self._writing = False
+
+    def cancel(self):
+        with self._lock:
+            if self._writing:
+                return False
+            self._cancelled = True
+            return True
+
+    def check(self):
+        with self._lock:
+            if self._cancelled:
+                raise SaveCancelled()
+
+    def start_writing(self):
+        with self._lock:
+            if self._cancelled:
+                raise SaveCancelled()
+            self._writing = True
+
+
 class AnnotationSaveWorker(CsvSaveWorker):
     """Ordinary saves touch only rows already frozen by prepare_save()."""
+
+    stageChanged = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, *args, save_gate=None, prepare_snapshot=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.save_gate = save_gate if save_gate is not None else SaveGate()
+        self.prepare_snapshot = prepare_snapshot
+
+    def report_stage(self, stage):
+        if stage == 'write':
+            self.save_gate.start_writing()
+        self.stageChanged.emit(stage)
 
     @Slot()
     def run(self) -> None:
         try:
+            self.save_gate.check()
+            if self.prepare_snapshot is not None:
+                self.session_snapshot = self.prepare_snapshot()
+                self.prepare_snapshot = None
             snapshot = self.session_snapshot
             if self.frame_range is not None and getattr(snapshot, 'save_mode', 'full') == 'delta':
                 raise ValueError('A segment save requires a full snapshot.')
@@ -24,6 +73,7 @@ class AnnotationSaveWorker(CsvSaveWorker):
                 if hasattr(snapshot, 'command_records'):
                     snapshot.command_records = copy.deepcopy(snapshot.command_records)
             self.snapshotReady.emit()
+            self.save_gate.check()
             stored = dict(getattr(snapshot, 'store_metadata', {}))
             if getattr(snapshot, 'save_mode', 'full') == 'delta':
                 out = snapshot.working_df.drop(columns=list(COMPACT_COLUMNS & set(snapshot.working_df.columns)))
@@ -49,10 +99,13 @@ class AnnotationSaveWorker(CsvSaveWorker):
                 stored.update(snapshot.store_metadata)
             snapshot.store_metadata = stored
             if self.output_path.suffix.lower() == '.csv':
-                result = snapshot.export_legacy_csv(self.output_path)
+                result = snapshot.export_legacy_csv(self.output_path, progress=self.report_stage)
             else:
                 result = snapshot.save_edited_as(self.output_path, history_entries=self.history_entries,
-                                                copy_working=False, replace_existing=self.replace_existing)
+                                                copy_working=False, replace_existing=self.replace_existing,
+                                                progress=self.report_stage)
             self.finished.emit(result)
+        except SaveCancelled:
+            self.cancelled.emit()
         except Exception as exc:
             self.failed.emit(str(self.output_path)+'\n\n'+str(exc))

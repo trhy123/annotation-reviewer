@@ -2,7 +2,7 @@ from __future__ import annotations
 from app.i18n import tr
 from workers.annotation_edit import EditCancelled
 from ui.help_text import help_message, set_help, WINDOW_HELP
-from PySide6.QtCore import QPoint, QEventLoop, QEvent, QItemSelectionModel
+from PySide6.QtCore import QPoint, QEventLoop, QEvent, QItemSelectionModel, QSignalBlocker
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
@@ -41,6 +41,7 @@ from media.video_timeline import capture_picture_refs
 from media.video_timeline import get_video_timeline
 import copy
 import math
+from bisect import bisect_left, bisect_right
 import numpy as np
 import pandas as pd
 from ui.type_settings import show_event_types
@@ -52,6 +53,9 @@ class EventTable(QTableWidget):
     """Events are columns; plain clicks toggle, wheel motion pans horizontally."""
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
+        self._shared_column_width = 90
+        self.horizontalHeader().setDefaultSectionSize(self._shared_column_width)
+        self.horizontalHeader().sectionResized.connect(self.sync_column_widths)
         bar=self.horizontalScrollBar()
         bar.setStyleSheet(
             "QScrollBar:horizontal { height: 14px; background: palette(base); }"
@@ -59,6 +63,14 @@ class EventTable(QTableWidget):
             "QScrollBar::handle:horizontal:hover { background: palette(highlight); }"
             "QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }"
             "QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: transparent; }")
+
+    def sync_column_widths(self, _column, _old, width):
+        header = self.horizontalHeader()
+        self._shared_column_width = width
+        with QSignalBlocker(header):
+            header.setDefaultSectionSize(width)
+            for column in range(self.columnCount()):
+                header.resizeSection(column, width)
 
     def selectionCommand(self, index, event=None):
         if (index.isValid() and event is not None and event.type()==QEvent.Type.MouseButtonPress
@@ -272,7 +284,12 @@ class OperationsEditMixin:
         bg.addWidget(self.apply_change_btn, 1, 2)
         bg.addWidget(self.change_continuous_check, 1, 3)
         bg.addWidget(self.change_next_frame_check, 1, 4)
-        bg.addWidget(QLabel(tr("Change class:")), 2, 0)
+        self.clear_class_btn = QPushButton(tr("Change class:"))
+        self.clear_class_btn.setFlat(True)
+        self.clear_class_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.clear_class_btn.setStyleSheet('QPushButton { padding: 0; border: none; background: transparent; text-align: left; }')
+        self.clear_class_btn.clicked.connect(lambda: self.class_combo.setCurrentIndex(-1))
+        bg.addWidget(self.clear_class_btn, 2, 0)
         bg.addWidget(self.class_combo, 2, 1)
         bg.addWidget(self.class_btn, 2, 2)
         bg.addWidget(self.change_confirm_check, 2, 3)
@@ -307,21 +324,29 @@ class OperationsEditMixin:
         self.merge_btn = QPushButton(tr("Merge"))
         self.merge_btn.clicked.connect(self.command_merge)
         self.split_new_id_edit = QLineEdit()
-        self.split_btn = QPushButton(tr("Change range"))
+        self.split_btn = QPushButton(tr("Split"))
         set_help(self.split_btn, help_message('operations.edit.split_btn'))
         self.split_btn.clicked.connect(self.command_split)
-        self.change_id_btn = QPushButton(tr("Change entire"))
+        self.change_id_btn = QPushButton(tr("Change"))
         self.change_id_btn.clicked.connect(self.command_change_id)
         self.find_duplicate_id_btn = QPushButton(tr("Find"))
         self.find_duplicate_id_btn.clicked.connect(self.show_duplicate_ids)
         set_help(self.find_duplicate_id_btn, help_message('operations.edit.find_duplicate_id_btn'))
         self.id_tab_widget = merge_split
-        ms.addWidget(QLabel(tr("Merge ID:")), 0, 0)
-        ms.addWidget(QLabel(tr("Target: ")), 0, 1, alignment=Qt.AlignCenter)
+        def label_button(text, callback):
+            button = QPushButton(tr(text))
+            button.setFlat(True)
+            button.setFocusPolicy(Qt.NoFocus)
+            button.setStyleSheet('QPushButton { padding: 0; border: none; background: transparent; text-align: left; }')
+            button.clicked.connect(callback)
+            return button
+        self.merge_label_btn = label_button('Merge ID:', self.swap_merge_fields)
+        set_help(self.merge_label_btn, help_message('operations.merge.swap_fields'))
+        self.merge_target_label_btn = label_button('Target:', lambda: self.select_merge_field(self.merge_target_edit))
+        ms.addWidget(self.merge_label_btn, 0, 0)
+        ms.addWidget(self.merge_target_label_btn, 0, 1, alignment=Qt.AlignCenter)
         ms.addWidget(self.merge_target_edit, 0, 2)
-        self.merge_source_label_btn = QPushButton(tr('Source:'))
-        self.merge_source_label_btn.clicked.connect(self.swap_merge_fields)
-        set_help(self.merge_source_label_btn, help_message('operations.merge.swap_fields'))
+        self.merge_source_label_btn = label_button('Source:', lambda: self.select_merge_field(self.merge_source_edit))
         ms.addWidget(self.merge_source_label_btn, 0, 3, alignment=Qt.AlignCenter)
         ms.addWidget(self.merge_source_edit, 0, 4)
         ms.addWidget(self.merge_btn, 0, 5)
@@ -335,7 +360,8 @@ class OperationsEditMixin:
         ms.addWidget(self.id_pair_select_btn, 2, 3)
         ms.addWidget(self.id_source_clear_btn, 2, 4)
         ms.addWidget(self.id_pair_clear_btn, 2, 5)
-        ms.addWidget(QLabel(tr("Change ID:")), 3, 0)
+        self.clear_change_id_btn = label_button('Change ID:', self.split_new_id_edit.clear)
+        ms.addWidget(self.clear_change_id_btn, 3, 0)
         ms.addWidget(self.split_new_id_edit, 3, 1)
         ms.addWidget(self.change_id_btn, 3, 2, 1, 1)
         ms.addWidget(self.split_btn, 3, 3, 1, 1)
@@ -521,7 +547,7 @@ class OperationsEditMixin:
         pl.addWidget(self.review_notes_edit, 2, 7, 1, 3)
         self.info_event_verify_btn = QPushButton(tr('Verify'))
         set_help(self.info_event_verify_btn, help_message('types.verify'))
-        self.info_event_verify_btn.clicked.connect(self.show_review_verification_dialog)
+        self.info_event_verify_btn.clicked.connect(lambda: self.show_review_verification_dialog())
         pl.addWidget(self.info_event_verify_btn, 2, 4, 1, 2)
         for column in (1, 3, 5, 7, 9):
             pl.setColumnStretch(column, 2 if column == 7 else 1)
@@ -618,6 +644,11 @@ class OperationsEditMixin:
         self.update_slider_marks()
         self.statusBar().showMessage(tr("Merge source ID Select cleared."))
 
+    def select_merge_field(self, field):
+        if field.text().strip():
+            self.id_edit.setText(field.text())
+            self.jump_select_id()
+
     def swap_merge_fields(self):
         target, source = self.merge_target_edit.text(), self.merge_source_edit.text()
         self.merge_target_edit.setText(source)
@@ -701,9 +732,9 @@ class OperationsEditMixin:
         target_id: int,
         source_ids: Iterable[int],
         ranges: list[tuple[int, int]],
-        *, winners=None,
+        *, winners=None, source_ranges=None,
     ) -> tuple[list[dict[str, float]], list[tuple[int, int]]]:
-        """Build chronological interpolation gaps that involve a source ID."""
+        """Plan gaps in the resulting Target using each endpoint's original ID."""
         if not getattr(self, "id_interpolate_between_check", None) or not self.id_interpolate_between_check.isChecked():
             return [], []
         target_id = int(target_id)
@@ -715,10 +746,17 @@ class OperationsEditMixin:
             )
         )
         ids = [target_id, *source_ids]
-        frames_by_id = {
-            track_id: set(self.session.track_frames(track_id, kept_only=True))
-            for track_id in ids
-        }
+        frames_by_id = {}
+        for track_id in ids:
+            frames = set(self.session.track_frames(track_id, kept_only=True))
+            if track_id != target_id:
+                scope = (source_ranges or {}).get(track_id, ranges)
+                ordered = sorted(frames)
+                frames = {frame for first, last in normalize_frame_ranges(scope)
+                          for frame in ordered[bisect_left(ordered, first):bisect_right(ordered, last)]}
+            if winners:
+                frames = {frame for frame in frames if frame not in winners or winners[frame] == track_id}
+            frames_by_id[track_id] = frames
         occupied_frames = sorted(set().union(*frames_by_id.values())) if frames_by_id else []
         components = contiguous_ranges(occupied_frames)
         if len(components) < 2:
@@ -891,6 +929,7 @@ class OperationsEditMixin:
         if not enabled:
             scope = self.local_box_selection_scope()
             if (scope and not command.params.get('_all_frames_scope')
+                    and not command.params.get("_directional_split")
                     and command.op in {'delete','class','set_id','update_box'} and 'target_uids' not in command.params):
                 command.params['target_uids'] = list(scope['uids'])
             return
@@ -1236,39 +1275,70 @@ class OperationsEditMixin:
         finally:
             self.end_processing()
 
-    def overlapping_frames_for_ids(self, id_a: int, id_b: int, ranges: list[tuple[int, int]]) -> set[int]:
-        frame_set = set(self.frames_from_ranges(ranges))
-        a_frames = set(self.session.track_frames(int(id_a), kept_only=False)) & frame_set
-        b_frames = set(self.session.track_frames(int(id_b), kept_only=False)) & frame_set
-        return a_frames & b_frames
-
-    def confirm_new_id_reuse(
-        self,
-        source_id: int | set[int],
-        new_id: int,
-        ranges: list[tuple[int, int]],
-    ) -> bool:
-        """Warn before reusing an ID that already exists in the edit range."""
-        sources = {source_id} if isinstance(source_id,int) else set(source_id)
-        sources.discard(int(new_id))
-        indexes = self.session._index_for_ranges(ranges)
-        tracks = pd.to_numeric(self.session.working_df.loc[indexes,'track_id'],errors='coerce')
-        frames = pd.to_numeric(self.session.working_df.loc[indexes,'frame'],errors='coerce')
-        source_frames = set(frames[tracks.isin(sources)].dropna().astype(int))
-        counts = frames[tracks.isin(sources | {int(new_id)})].value_counts()
-        overlap_frames = set(int(frame) for frame in counts.index[counts.gt(1)]) & source_frames
-        if not overlap_frames:
-            return True
-        message = help_message('edit.id_overlap',target=display_track_id(new_id),
-                               frames=ranges_to_text(contiguous_ranges(overlap_frames)))
-        answer = QMessageBox.question(
-            self,
-            tr("New ID already exists"),
-            tr(message),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        return answer == QMessageBox.StandardButton.Yes
+    def resolve_change_id_overlaps(self, command: EditCommand, *, session=None) -> EditCommand | None:
+        """Resolve conflicts on the final chosen scope before changing any rows."""
+        session = self.session if session is None else session
+        data = session.working_df
+        if data.empty:
+            return command
+        target = int(command.params['new_id'])
+        affected_index = getattr(session, 'affected_index', None)
+        affected = affected_index(command) if affected_index is not None else session._affected_mask(data, command)
+        source = data.loc[affected, ['frame', 'track_id', '_review_uid']]
+        if source.empty:
+            return command
+        repeated = source.duplicated(['frame', 'track_id'], keep=False)
+        skipped = set(source.loc[repeated, 'frame'].astype(int))
+        if skipped and QMessageBox.question(self, tr('Duplicate ID'),
+                tr('A selected ID already has multiple boxes on {v0}. Skip these frames? Choose No to cancel.',
+                   v0=ranges_to_text(contiguous_ranges(skipped))),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return None
+        source = source.loc[~source['frame'].isin(skipped)]
+        target_rows = (session._index_for_track(target) if affected_index is not None
+                       else data['track_id'].eq(target))
+        destination = data.loc[target_rows, source.columns]
+        destination = destination.loc[destination['frame'].isin(source['frame'])]
+        rows = pd.concat([source, destination]) if not destination.empty else source
+        from core.identity_review import merge_overlap_intervals
+        overlaps = merge_overlap_intervals({int(tid): set(group['frame'].astype(int))
+                                            for tid, group in rows.groupby('track_id', sort=False)})
+        document = self.session
+        revision = self._annotation_revision
+        dropped = set()
+        total = sum(len(ids) - 1 for _, _, ids in overlaps)
+        number = 0
+        for first, last, ids in overlaps:
+            winner = target if target in ids else ids[0]
+            others = [tid for tid in ids if tid != winner]
+            for index, other in enumerate(others):
+                number += 1
+                answer = self.confirm_merge_overlap(winner, other, (first, last),
+                                                    index=number, total=total, change_id=True)
+                if document is not self.session or revision != self._annotation_revision:
+                    self.statusBar().showMessage(tr('Annotations changed. Change ID was canceled.'), 8000)
+                    return None
+                if answer == QMessageBox.StandardButton.Ignore:
+                    skipped.update(range(first, last + 1))
+                    number += len(others) - index - 1
+                    break
+                if answer == QMessageBox.StandardButton.No:
+                    winner = other
+                elif answer != QMessageBox.StandardButton.Yes:
+                    return None
+            else:
+                losers = rows['track_id'].isin(set(ids) - {winner})
+                dropped.update(rows.loc[losers & rows['frame'].between(first, last), '_review_uid'].astype(str))
+        if skipped:
+            remaining = set(source['frame'].astype(int)) - skipped
+            if not remaining:
+                self.statusBar().showMessage(tr('All overlapping ranges were skipped; annotations unchanged.'), 6000)
+                return None
+            command.params['ranges'] = contiguous_ranges(remaining)
+        if dropped:
+            command.params['remove_uids'] = sorted(dropped)
+        return command
 
     def duplicate_id_frames(self) -> dict[int, list[int]]:
         """Return IDs mapped to frames where that ID has multiple rows."""
@@ -1415,8 +1485,10 @@ class OperationsEditMixin:
                 "ranges": excluding_skipped(source_scopes.get(source_id,merge_ranges)),
             }
             child_commands.append({"op": "merge", "params": params})
+        actual_source_ranges = {source_id: excluding_skipped(source_scopes.get(source_id, merge_ranges))
+                                for source_id in source_ids}
         interpolate_anchors, interpolate_gap_ranges = self.merge_interpolation_plan(
-            int(target_id), source_ids, merge_ranges, winners=winners)
+            int(target_id), source_ids, merge_ranges, winners=winners, source_ranges=actual_source_ranges)
         interpolate_gap_ranges=excluding_skipped(interpolate_gap_ranges)
         if interpolate_enabled and interpolate_anchors and interpolate_gap_ranges:
             child_commands.append(
@@ -1442,9 +1514,9 @@ class OperationsEditMixin:
         self.mark_command_scope(command, all_frames=all_scope)
         self.confirm_and_apply(command, confirm=False, preview_override=summary(merge_ranges))
 
-    def confirm_merge_overlap(self, first_id, second_id, interval, *, index=1, total=1):
+    def confirm_merge_overlap(self, first_id, second_id, interval, *, index=1, total=1, change_id=False):
         dialog = QDialog(self)
-        dialog.setWindowTitle(tr('IDs overlap'))
+        dialog.setWindowTitle(tr('Duplicate ID' if change_id else 'IDs overlap'))
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(help_message('operations.merge.overlap',index=index,total=total,frames=ranges_to_text([interval]))))
         buttons = QDialogButtonBox()
@@ -1452,14 +1524,14 @@ class OperationsEditMixin:
         first = dialog.keep_first_btn = buttons.addButton(tr('Keep ID {v0}', v0=(display_track_id(first_id))),QDialogButtonBox.ButtonRole.ActionRole)
         second = dialog.keep_second_btn = buttons.addButton(tr('Keep ID {v0}', v0=(display_track_id(second_id))),QDialogButtonBox.ButtonRole.ActionRole)
         skip = buttons.addButton(tr('Skip range'),QDialogButtonBox.ButtonRole.ActionRole)
-        cancel = buttons.addButton(tr('Cancel merge'),QDialogButtonBox.ButtonRole.RejectRole)
+        cancel = buttons.addButton(tr('Cancel change' if change_id else 'Cancel merge'),QDialogButtonBox.ButtonRole.RejectRole)
         cancel.setDefault(True);layout.addWidget(buttons)
-        answer = {'value':QMessageBox.StandardButton.Ignore}
+        answer = {'value': QMessageBox.StandardButton.Cancel if change_id else QMessageBox.StandardButton.Ignore}
         goto.clicked.connect(lambda:self.seek_frame(interval[0]))
-        set_help(goto,help_message('operations.merge.goto_overlap'))
+        set_help(goto, tr('Go to the first frame of this overlap.') if change_id else help_message('operations.merge.goto_overlap'))
         first.clicked.connect(lambda:(answer.update(value=QMessageBox.StandardButton.Yes),dialog.accept()))
         second.clicked.connect(lambda:(answer.update(value=QMessageBox.StandardButton.No),dialog.accept()))
-        skip.clicked.connect(dialog.accept)
+        skip.clicked.connect(lambda: (answer.update(value=QMessageBox.StandardButton.Ignore), dialog.accept()))
         cancel.clicked.connect(lambda:(answer.update(value=QMessageBox.StandardButton.Cancel),dialog.reject()))
         dialog.setWindowModality(Qt.WindowModality.NonModal)
         dialog.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -1489,111 +1561,117 @@ class OperationsEditMixin:
         return self.ask_confirm_edit(preview, allow_all=True)
 
     def command_split(self) -> None:
-        self.command_change_id_with_scope(all_frames=False)
+        self.command_change_id_with_scope(split=True)
 
     def command_change_id(self) -> None:
-        self.command_change_id_with_scope(all_frames=True)
+        self.command_change_id_with_scope(split=False)
 
-    def command_change_id_with_scope(self, *, all_frames: bool) -> None:
+    def split_id_ranges(self, ranges, last_frame):
+        if not self.range_edit.text().strip().isdigit():
+            return ranges
+        pivot = ranges[0][0]
+        return [(1, pivot)] if self.reverse_play_check.isChecked() else [(pivot, max(pivot, last_frame))]
+
+    def command_change_id_with_scope(self, *, split: bool) -> None:
+        if self.annotation_commit_busy():
+            return
+        if getattr(self, '_merge_overlap_dialog', None) is not None:
+            self._merge_overlap_dialog.raise_()
+            return
         from ui.preview_editing import editor
+        effective_all = self.all_frames_check.isChecked()
         if (preview := editor(self)) is not None:
-            return preview.command('set_id', all_frames=all_frames)
+            return preview.command('set_id', all_frames=effective_all, split=split)
+        if not self.prepare_for_annotation_edit():
+            return
         ids = self.selected_or_field_ids()
-        tid = next(iter(ids)) if len(ids) == 1 else None
         raw_new = self.split_new_id_edit.text().strip()
         new_id = safe_int(raw_new, None) if raw_new else None
-        effective_all_frames = bool(all_frames or self.all_frames_check.isChecked())
-        ranges = (
-            self.all_frame_edit_ranges(ids)
-            if effective_all_frames and ids
-            else self.all_frame_edit_ranges()
-            if effective_all_frames
-            else (
-                self.command_ranges_for_track(tid, default_all=False)
-                if tid is not None
-                else self.current_ranges(default_all=False)
-            )
-        )
-        manual_count = self.manual_selected_row_count(ranges)
-        if manual_count and not ids:
-            if not raw_new:
-                QMessageBox.warning(self, tr("Missing new ID"), tr("Enter the target manual ID/name in the New ID box."))
-                return
-            preview = tr('Rename {v0} manual point(s) to {v1}\nframes={v2}', v0=(manual_count), v1=(raw_new), v2=(self.selected_edit_scope_text(ranges, all_frames=effective_all_frames)))
-            decision=self.ask_confirm_edit(preview,allow_range=effective_all_frames)
-            if decision=='range':ranges=self.use_range_scope();effective_all_frames=False
-            elif decision != 'apply':
-                return
-            if not self.prepare_for_annotation_edit():
-                return
-            self.begin_processing()
-            try:
-                self.apply_manual_rename(raw_new, ranges)
-                self.update_selected_info()
-                self.show_frame(self.current_frame, update_panels=True)
-            except EditCancelled:
-                self.handle_edit_cancelled()
-                return False
-            finally:
-                self.end_processing()
-            return
-        if not ids:
-            QMessageBox.warning(self, tr("Missing ID"), tr("Select the ID to change first."))
-            return
-        if new_id is None:
+        if ids and new_id is None:
             if raw_new:
                 QMessageBox.warning(self, tr("Invalid new ID"), tr("New ID must be numeric."))
                 return
             new_id = self.session.next_available_track_id()
-            raw_new = str(int(new_id))
-        if ids == {int(new_id)}:
+            raw_new = str(new_id)
+        if ids and ids == {new_id}:
             QMessageBox.information(self, tr("No ID change"), tr("New ID is the same as the current ID."))
             return
-        if not self.confirm_new_id_reuse(ids, int(new_id), ranges):
+        sources = ids - {new_id}
+        scope = {'track_id': next(iter(sources))} if len(sources) == 1 else {'track_ids': sorted(sources)}
+
+        def requested_ranges(all_frames):
+            if all_frames:
+                return self.all_frame_edit_ranges(ids or None)
+            ranges = self.current_ranges(default_all=False)
+            return self.split_id_ranges(ranges, self.session.max_frame) if split else ranges
+
+        def new_command(ranges, all_frames):
+            params = {**scope, 'ranges': ranges, 'new_id': new_id}
+            if split and not all_frames and self.range_edit.text().strip().isdigit():
+                params['_directional_split'] = True
+            command = EditCommand('set_id', params)
+            self.mark_command_scope(command, all_frames=all_frames)
+            return command
+
+        ranges = requested_ranges(effective_all)
+        manual_count = self.manual_selected_row_count(ranges)
+        if not ids and not self.manual_selection_names_for_edit():
+            QMessageBox.warning(self, tr("Missing ID"), tr("Select the ID to change first."))
             return
-        scope = {'track_id':tid} if tid is not None else {'track_ids':sorted(ids)}
+        if not raw_new:
+            QMessageBox.warning(self, tr("Missing new ID"), tr("Enter the target manual ID/name in the New ID box."))
+            return
+        command = new_command(ranges, effective_all)
         if manual_count:
-            preview = (
-                tr('Change auto IDs {v0} to {v1} and rename {v2} manual point(s) to {v3}\nframes={v4}', v0=(self.format_id_set(ids)), v1=(display_track_id(new_id)), v2=(manual_count), v3=(raw_new), v4=(self.selected_edit_scope_text(ranges, all_frames=effective_all_frames)))
-            )
-            decision=self.ask_confirm_edit(preview,allow_range=effective_all_frames)
-            if decision=='range':ranges=self.use_range_scope();effective_all_frames=False
-            elif decision != 'apply':
-                return
-            if not self.prepare_for_annotation_edit():
-                return
-            self.begin_processing()
-            try:
-                self.apply_manual_rename(raw_new, ranges)
-                set_id_command = EditCommand(
-                    "set_id",
-                    {**scope, "ranges": ranges, "new_id": new_id},
-                )
-                self.mark_command_scope(set_id_command, all_frames=effective_all_frames)
-                self.session.add_command(set_id_command)
-                self.after_model_changed(
-                    f"set_id: {tid}->{new_id} frames={self.edit_scope_text(ranges, all_frames=effective_all_frames)}",
-                    command=set_id_command,
-                    selection_remap={int(source): int(new_id) for source in ids},
-                )
-            except EditCancelled:
-                self.handle_edit_cancelled()
-                return False
-            except Exception as exc:
-                QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
-            finally:
-                self.end_processing()
+            frame_text = self.selected_edit_scope_text(ranges, all_frames=effective_all)
+            if ids:
+                preview = tr('Change auto IDs {v0} to {v1} and rename {v2} manual point(s) to {v3}\nframes={v4}',
+                             v0=self.format_id_set(sources), v1=display_track_id(new_id), v2=manual_count, v3=raw_new, v4=frame_text)
+            else:
+                preview = tr('Rename {v0} manual point(s) to {v1}\nframes={v2}',
+                             v0=manual_count, v1=raw_new, v2=frame_text)
+        else:
+            preview = self.session.preview_command(command, translate=tr)
+        decision = self.ask_confirm_edit(preview, allow_all=not effective_all, allow_range=effective_all,
+                                         default_yes=True)
+        if decision == 'range':
+            self.use_range_scope()
+            effective_all = False
+        elif decision == 'all':
+            effective_all = True
+        elif decision != 'apply':
             return
-        command = EditCommand(
-                "set_id",
-                {
-                    **scope,
-                    "ranges": ranges,
-                    "new_id": new_id,
-                },
-            )
-        self.mark_command_scope(command, all_frames=effective_all_frames)
-        self.confirm_and_apply(command)
+        if decision in ('range', 'all'):
+            ranges = requested_ranges(effective_all)
+            command = new_command(ranges, effective_all)
+        if ids:
+            command = self.resolve_change_id_overlaps(command)
+            if command is None:
+                return
+            ranges = command.params['ranges']
+        if not self.manual_selected_row_count(ranges):
+            if ids:
+                self.confirm_and_apply(command, confirm=False)
+            return
+        if not self.prepare_for_annotation_edit():
+            return
+        self.begin_processing()
+        try:
+            self.processing_checkpoint()
+            self.apply_manual_rename(raw_new, ranges)
+            if ids:
+                self.session.add_command(command)
+                self.after_model_changed(command.describe(), command=command,
+                                         selection_remap={source: new_id for source in sources})
+            else:
+                self.update_selected_info()
+                self.show_frame(self.current_frame, update_panels=True)
+        except EditCancelled:
+            self.handle_edit_cancelled()
+        except Exception as exc:
+            QMessageBox.critical(self, tr("Edit failed"), tr(str(exc)))
+        finally:
+            self.end_processing()
 
     def box_values(self, keys: list[str] | None = None) -> dict[str, float] | None:
         widgets = {"x": self.x_edit, "y": self.y_edit, "w": self.w_edit, "h": self.h_edit}
@@ -2998,13 +3076,13 @@ class OperationsEditMixin:
             draft = getattr(self, '_hive_point_draft', None)
             x, y = draft if draft is not None else (None, None)
             frame = getattr(self, '_hive_reference_frame_draft', self.current_frame)
-            if (x, y, frame) == (self.session.working_hive_x_px, self.session.working_hive_y_px, self.hive_reference_frame()):
+            if ((x, y, frame) == (self.session.working_hive_x_px, self.session.working_hive_y_px, self.hive_reference_frame())
+                    and not self.session.working_info_points.get('axis_origin')):
                 self.update_point_buttons()
                 return
             if self.confirm_and_apply(EditCommand('set_hive', {'x': x, 'y': y, 'frame': frame}, note='Set Hive'), confirm=False):
                 self.axis_origin_x_px, self.axis_origin_y_px = x, y
                 self.axis_origin_reference_frame = frame
-                self.update_axis_origin_label()
             self.update_point_buttons()
             return
         if not self.set_point_check.isChecked():

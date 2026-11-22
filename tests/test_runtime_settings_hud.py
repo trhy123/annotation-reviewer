@@ -271,14 +271,19 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.write_scale_length_map(w.scale_pending_bars[0], {0: 3})
                 self.assertTrue(w.apply_scale_edit())
                 w.show_frame(4, update_panels=False, frame_override=image)
-                w.setting_axis_origin = True
-                w.handle_canvas_click(70, 45, False, False)
-                self.assertEqual(w.session.working_info_points['axis_origin'], dict(x=70., y=45., frame=4))
+                w.edit_tabs.setCurrentWidget(w.points_tab_widget)
+                w.set_point_check.setChecked(True)
+                w.hive_btn.click()
+                w.handle_canvas_click(70, -15, False, False)
+                w.hive_btn.click()
+                self.assertEqual((w.session.working_hive_x_px, w.session.working_hive_y_px), (70, -15))
+                self.assertEqual(w.hive_reference_frame(), 4)
                 self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 3)
                 if not anchors_first:
                     add_anchors()
+                w.edit_tabs.setCurrentWidget(w.scale_tab_widget)
                 w.show_frame(9, update_panels=False, frame_override=image)
-                expected = w.source_point_to_camera_canvas(70, 45, 4)
+                expected = w.source_point_to_camera_canvas(70, -15, 4)
                 np.testing.assert_allclose(w.canvas.axis_origin_point, expected)
                 np.testing.assert_allclose(w.canvas.scale_bar_overlay[0]['points'], [
                     w.source_point_to_camera_canvas(x, 30, 3) for x in (20, 80)])

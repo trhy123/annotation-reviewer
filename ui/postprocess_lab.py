@@ -13,7 +13,8 @@ from detection.preview_source import PreviewSource
 
 
 def output_root(value):
-    path = Path(value)
+    from app.config import resolve_config_path, DETECTION_RESULTS_DIR
+    path = resolve_config_path(value, DETECTION_RESULTS_DIR)
     if path.suffix.lower() in {'.csv', '.sqlite', '.sqlite3', '.db'}:
         path = path.parent
     if path.name.lower() == 'csv':

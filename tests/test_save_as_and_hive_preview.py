@@ -7,8 +7,9 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
-from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QImage, QMouseEvent, QPainter
+from PySide6.QtWidgets import QApplication
 
 from core.annotation_import import tag_loaded_sources
 from core.annotation_store import (ResultStore, SaveRevisionConflict, _row_digest, load_annotations,
@@ -264,6 +265,21 @@ class SummaryAndHivePreviewTests(unittest.TestCase):
         w.cancel_pending_modes()
         self.assertIsNone(w.canvas.axis_preview_point)
         self.assertIsNone(w.session.working_hive_x_px)
+
+    def test_canvas_click_in_letterbox_sets_a_hive_candidate(self):
+        w = self.hive()
+        w.canvas.setFixedSize(320, 180)
+        w.canvas.set_video_dimensions(120, 120)
+        w.canvas.zoom = .75
+        w.canvas.pan = QPoint()
+        w.canvas._update_rects()
+        point = w.canvas.rect().topLeft() + QPoint(2, w.canvas.height() // 2)
+        self.assertFalse(w.canvas._draw_rect.contains(point))
+        event = QMouseEvent(QEvent.MouseButtonPress, QPointF(point), QPointF(w.canvas.mapToGlobal(point)),
+                            Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
+        QApplication.sendEvent(w.canvas, event)
+        self.assertTrue(w._hive_preview_fixed)
+        self.assertLess(w._hive_point_draft[0], 0)
 
     def test_expanded_canvas_preview_is_transformed_exactly_once(self):
         w = self.hive()

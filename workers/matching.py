@@ -2,7 +2,9 @@ from __future__ import annotations
 from PySide6.QtCore import QObject
 from PySide6.QtCore import Signal
 from PySide6.QtCore import Slot
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, CancelledError
+from multiprocessing import get_context
+from threading import Event
 from matching.manual_track_matching import ManualAlignment
 from matching.manual_track_matching import ManualTrackBundle
 from matching.manual_track_matching import manual_points_by_frame
@@ -13,8 +15,52 @@ from typing import Any
 import pandas as pd
 
 
+_PROCESS_CANCEL = None
+
+
+def _init_cancel_event(event):
+    global _PROCESS_CANCEL
+    _PROCESS_CANCEL = event
+
+
+def _process_cancelled():
+    return _PROCESS_CANCEL is not None and _PROCESS_CANCEL.is_set()
+
+
+class ManualTaskWorker(QObject):
+    canceled = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self._cancelled = Event()
+        self._process_cancel = None
+
+    def cancel(self):
+        self._cancelled.set()
+        if self._process_cancel is not None:
+            self._process_cancel.set()
+
+    def checkpoint(self):
+        if self._cancelled.is_set():
+            raise CancelledError()
+
+    def run_process(self, operation, args):
+        self.checkpoint()
+        context = get_context('spawn')
+        self._process_cancel = context.Event()
+        if self._cancelled.is_set():
+            self._process_cancel.set()
+        with ProcessPoolExecutor(max_workers=1, mp_context=context,
+                                 initializer=_init_cancel_event, initargs=(self._process_cancel,)) as executor:
+            result = executor.submit(operation, args).result()
+        self.checkpoint()
+        return result
+
+
 def _prepare_manual_tracks_in_process(args: tuple[Any, ...]) -> ManualTrackBundle:
     path, detection_df, metadata, scale_px_per_cm, detection_fps = args
+    if _process_cancelled():
+        raise CancelledError()
     return prepare_manual_tracks(
         Path(path),
         detection_df,
@@ -50,6 +96,8 @@ def _attach_match_source_uids(
 
 def _match_manual_tracks_in_process(args: tuple[Any, ...]) -> tuple[ManualTrackBundle, pd.DataFrame, dict[int, pd.DataFrame]]:
     path, detection_df, metadata, scale_px_per_cm, detection_fps, alignment, bundle = args
+    if _process_cancelled():
+        raise CancelledError()
     if bundle is None:
         bundle = prepare_manual_tracks(
             Path(path),
@@ -58,7 +106,7 @@ def _match_manual_tracks_in_process(args: tuple[Any, ...]) -> tuple[ManualTrackB
             scale_px_per_cm=float(scale_px_per_cm or 0.0),
             detection_fps=float(detection_fps or 25.0),
         )
-    match_df = match_manual_tracks(detection_df, bundle.tracks, alignment, float(scale_px_per_cm or 0.0))
+    match_df = match_manual_tracks(detection_df, bundle.tracks, alignment, float(scale_px_per_cm or 0.0), cancelled=_process_cancelled)
     match_df = _attach_match_source_uids(detection_df, match_df)
     points = manual_points_by_frame(bundle.tracks, alignment)
     return bundle, match_df, points
@@ -71,6 +119,7 @@ def _match_manual_tracks_window(
     scale_px_per_cm: float,
     manual_track_names: set[str],
     frames: set[int],
+    *, cancelled=None,
 ) -> pd.DataFrame:
     if not manual_track_names or not frames:
         return pd.DataFrame()
@@ -103,11 +152,12 @@ def _match_manual_tracks_window(
         selected_tracks,
         alignment,
         float(scale_px_per_cm or 0.0),
+        cancelled=cancelled,
     )
     return _attach_match_source_uids(detection_subset, result)
 
 
-class ManualPrepareWorker(QObject):
+class ManualPrepareWorker(ManualTaskWorker):
     finished = Signal(object)
     failed = Signal(str)
 
@@ -122,17 +172,16 @@ class ManualPrepareWorker(QObject):
     @Slot()
     def run(self) -> None:
         try:
-            with ProcessPoolExecutor(max_workers=1) as executor:
-                bundle = executor.submit(
-                    _prepare_manual_tracks_in_process,
-                    (self.path, self.detection_df, self.metadata, self.scale_px_per_cm, self.detection_fps),
-                ).result()
+            bundle = self.run_process(_prepare_manual_tracks_in_process,
+                (self.path, self.detection_df, self.metadata, self.scale_px_per_cm, self.detection_fps))
             self.finished.emit(bundle)
+        except CancelledError:
+            self.canceled.emit()
         except Exception as exc:
             self.failed.emit(str(exc))
 
 
-class ManualMatchWorker(QObject):
+class ManualMatchWorker(ManualTaskWorker):
     finished = Signal(object, object, object)
     failed = Signal(str)
 
@@ -158,17 +207,16 @@ class ManualMatchWorker(QObject):
     @Slot()
     def run(self) -> None:
         try:
-            with ProcessPoolExecutor(max_workers=1) as executor:
-                bundle, match_df, points = executor.submit(
-                    _match_manual_tracks_in_process,
-                    (self.path, self.detection_df, self.metadata, self.scale_px_per_cm, self.detection_fps, self.alignment, self.bundle),
-                ).result()
+            bundle, match_df, points = self.run_process(_match_manual_tracks_in_process,
+                (self.path, self.detection_df, self.metadata, self.scale_px_per_cm, self.detection_fps, self.alignment, self.bundle))
             self.finished.emit(bundle, match_df, points)
+        except CancelledError:
+            self.canceled.emit()
         except Exception as exc:
             self.failed.emit(str(exc))
 
 
-class ManualLocalMatchWorker(QObject):
+class ManualLocalMatchWorker(ManualTaskWorker):
     finished = Signal(int, object, object, object)
     failed = Signal(int, str)
 
@@ -201,12 +249,16 @@ class ManualLocalMatchWorker(QObject):
                 self.scale_px_per_cm,
                 self.manual_track_names,
                 self.frames,
+                cancelled=self._cancelled.is_set,
             )
+            self.checkpoint()
             self.finished.emit(
                 self.generation,
                 result,
                 set(self.manual_track_names),
                 set(self.frames),
             )
+        except CancelledError:
+            self.canceled.emit()
         except Exception as exc:
             self.failed.emit(self.generation, str(exc))

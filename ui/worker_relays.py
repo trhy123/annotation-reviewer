@@ -9,12 +9,22 @@ class CsvSaveGuiRelay(QObject):
     """Forward save notifications through a receiver owned by the GUI thread."""
 
     snapshotReady = Signal()
+    stageChanged = Signal(str)
+    cancelled = Signal()
     finished = Signal(object)
     failed = Signal(str)
 
     @Slot()
     def accept_snapshot_ready(self) -> None:
         self.snapshotReady.emit()
+
+    @Slot(str)
+    def accept_stage(self, stage: str) -> None:
+        self.stageChanged.emit(stage)
+
+    @Slot()
+    def accept_cancelled(self) -> None:
+        self.cancelled.emit()
 
     @Slot(object)
     def accept_finished(self, result: object) -> None:

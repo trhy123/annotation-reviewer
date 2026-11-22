@@ -367,7 +367,6 @@ class OperationsMatchMixin:
             if self.session.working_hive_x_px is None and self.session.working_hive_y_px is None:
                 self.session.working_hive_x_px = hive_x
                 self.session.working_hive_y_px = hive_y
-            self.update_axis_origin_label()
 
     def preserve_manual_capture_alignment(self, previous_capture_frame):
         """Move both calibration references without moving prepared manual points."""
@@ -641,6 +640,31 @@ class OperationsMatchMixin:
             safe_int(meta.get("target_height", meta.get("video_height", meta.get("resolution_height"))), None),
         )
 
+    def cancel_manual_tasks(self) -> bool:
+        worker = getattr(self, 'manual_worker', None)
+        local = getattr(self, 'manual_local_match_worker', None)
+        active = self.manual_worker_running()
+        local_active = self.manual_local_match_running()
+        pending = bool(self._manual_local_match_pending_frames)
+        if not (active or local_active or pending):
+            return False
+        if active:
+            worker.cancel()
+            self._manual_prepare_context = self._manual_match_context = None
+            if not getattr(self, '_manual_loading_released', False):
+                self._manual_loading_released = True
+                self.end_loading()
+        if local_active:
+            local.cancel()
+        self._manual_local_match_generation += 1
+        self._manual_local_match_pending_frames.clear()
+        self._manual_local_match_pending_names.clear()
+        if self._manual_local_match_loading:
+            self._manual_local_match_loading = False
+            self.end_loading()
+        self.statusBar().showMessage(tr('Operation canceled.'), 8000)
+        return True
+
     def cleanup_manual_worker(self) -> None:
         self.manual_worker = None
         self.manual_worker_thread = None
@@ -846,6 +870,8 @@ class OperationsMatchMixin:
         )
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
+        worker.canceled.connect(thread.quit)
+        worker.canceled.connect(worker.deleteLater)
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
@@ -955,6 +981,8 @@ class OperationsMatchMixin:
         worker.failed.connect(self.handle_manual_prepare_failed, Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
+        worker.canceled.connect(thread.quit)
+        worker.canceled.connect(worker.deleteLater)
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
@@ -1061,6 +1089,8 @@ class OperationsMatchMixin:
         worker.failed.connect(self.handle_manual_match_failed, Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
+        worker.canceled.connect(thread.quit)
+        worker.canceled.connect(worker.deleteLater)
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
         thread.finished.connect(thread.deleteLater)
@@ -1071,7 +1101,9 @@ class OperationsMatchMixin:
 
     @Slot(object, object, object)
     def handle_manual_match_finished(self, bundle: ManualTrackBundle, match_df: pd.DataFrame, points: dict[int, list[dict[str, Any]]]) -> None:
-        meta = dict(self._manual_match_context or {})
+        if self._manual_match_context is None:
+            return
+        meta = dict(self._manual_match_context)
         self._manual_match_context = None
         source_revision = int(meta.pop("_source_annotation_revision", -1))
         if source_revision != self._annotation_revision:
@@ -1530,6 +1562,8 @@ class OperationsMatchMixin:
         self.schedule_recovery_snapshot("manual-match-disabled")
 
     def run_manual_match_preview(self, *, record_undo: bool = True) -> None:
+        if self.annotation_commit_busy():
+            return
         if self.manual_bundle is None:
             self.manual_match_enabled = False
             self.sync_manual_match_button_state()

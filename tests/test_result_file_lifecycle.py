@@ -24,7 +24,7 @@ class ResultFileLifecycleTests(unittest.TestCase):
         self.root=Path(self.temp.name)
         self.path=self.root/'result.sqlite'
 
-    def test_publish_never_unlinks_the_destination_or_exposes_an_empty_placeholder(self):
+    def test_new_save_writes_directly_to_destination_without_unlinking_it(self):
         original=Path.unlink
         paths=[]
         def remove(path,*args,**kwargs):
@@ -33,7 +33,8 @@ class ResultFileLifecycleTests(unittest.TestCase):
         with patch('core.annotation_store.Path.unlink',remove):
             with annotation_writer(self.path) as store:
                 store.save(fixtures.rows())
-                self.assertFalse(self.path.exists())
+                self.assertTrue(self.path.is_file())
+                self.assertFalse(list(self.root.glob('.ar-save-*')))
         self.assertNotIn(self.path,paths)
         self.assertEqual(len(load_annotations(self.path)[0]),3)
 

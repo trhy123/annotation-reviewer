@@ -73,10 +73,10 @@ class OperationsDetectionMixin:
         dl.setContentsMargins(4, 1, 2, 0)
         dl.setHorizontalSpacing(5)
         dl.setVerticalSpacing(3)
-        self.detect_model_edit = QLineEdit(str(resolve_config_path(self.settings.value("detection/model_path", DEFAULT_MODEL_CONFIG), DEFAULT_MODEL_PATH)))
+        self.detect_model_edit = QLineEdit(self.display_file_path(resolve_config_path(self.settings.value("detection/model_path", DEFAULT_MODEL_CONFIG), DEFAULT_MODEL_PATH)))
         self.detect_model_browse_btn = QPushButton(tr("Browse"))
         self.detect_model_browse_btn.clicked.connect(self.choose_detection_model_file)
-        self.detect_output_edit = QLineEdit(str(self.detection_output_dir))
+        self.detect_output_edit = QLineEdit(self.display_file_path(self.detection_output_dir))
         self.detect_device_combo = ResolvedComboBox()
         self.detect_device_combo.setResolution('auto', 'pending')
         detection_devices = ["auto", "cpu"]
@@ -273,15 +273,15 @@ class OperationsDetectionMixin:
             "Model files (*.pt *.pth *.onnx *.engine);;All files (*.*)",
         )
         if path:
-            self.detect_model_edit.setText(path)
+            self.detect_model_edit.setText(self.display_file_path(path))
             self.settings.setValue("detection/model_path", config_path_value(path))
             self.remember_dir("paths/last_model_dir", path)
             self.settings.sync()
 
     def choose_detection_output_dir(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, tr("Choose detection output folder"), self.detect_output_edit.text())
+        path = QFileDialog.getExistingDirectory(self, tr("Choose detection output folder"), str(resolve_config_path(self.detect_output_edit.text(), DETECTION_RESULTS_DIR)))
         if path:
-            self.detect_output_edit.setText(path)
+            self.detect_output_edit.setText(self.display_file_path(path))
             self.detection_output_dir = Path(path)
             self.settings.setValue("detection/output_dir", config_path_value(path))
             self.remember_dir("paths/last_save_dir", path)
@@ -350,7 +350,7 @@ class OperationsDetectionMixin:
         if self.session.video_path is None:
             QMessageBox.information(self, tr("No video"), tr("Open a video before starting detection."))
             return
-        output_dir = Path(self.detect_output_edit.text().strip() or str(DETECTION_RESULTS_DIR))
+        output_dir = resolve_config_path(self.detect_output_edit.text(), DETECTION_RESULTS_DIR)
         self.start_detection_process(Path(self.session.video_path), output_dir)
 
     def start_detection_process(self, video_path: Path, output_dir: Path, *, batch_dialog: BatchDetectionDialog | None = None) -> QProcess | None:
@@ -414,7 +414,7 @@ class OperationsDetectionMixin:
             "--output-dir",
             str(output_dir),
             "--model",
-            self.detect_model_edit.text().strip() if hasattr(self, "detect_model_edit") else str(DEFAULT_MODEL_PATH),
+            str(resolve_config_path(self.detect_model_edit.text(), DEFAULT_MODEL_PATH)) if hasattr(self, "detect_model_edit") else str(DEFAULT_MODEL_PATH),
             "--device",
             launch_device,
             "--control-file",

@@ -33,6 +33,8 @@ PERFORMANCE_DEFAULTS = {
 
 
 REVIEWER_METADATA_KEYS = (
+    "bout_id",
+    "trial_id",
     "analysis_start_frame",
     "analysis_end_frame",
     "capture_frame",

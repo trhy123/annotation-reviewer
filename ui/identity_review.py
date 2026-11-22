@@ -58,7 +58,7 @@ def candidate_colors(records):
 
 class CandidateIdDelegate(ClipNoEllipsisDelegate):
     def paint(self, painter, option, index):
-        if index.column()!=CANDIDATE_ID and not index.data(MERGE_BRANCH_ROLE):
+        if index.column() == CANDIDATE_USE or (index.column() != CANDIDATE_ID and not index.data(MERGE_BRANCH_ROLE)):
             return super().paint(painter,option,index)
         foreground=index.data(Qt.ForegroundRole)
         if foreground is None:return super().paint(painter,option,index)
@@ -287,8 +287,9 @@ def build_swap_panel(w, layout):
     w.range_edit.installEventFilter(w.identity_review)
     w.id_edit.textEdited.connect(w.identity_review.refresh_source_table)
     w.range_edit.textEdited.connect(w.identity_review.refresh_source_table)
-    w.edit_tabs.currentChanged.connect(lambda _index:w.identity_review.hide_source_table() if not w.id_edit_page_active() else None)
-    w.command_mode_tabs.currentChanged.connect(lambda _index:w.identity_review.hide_source_table() if not w.id_edit_page_active() else None)
+    w.edit_tabs.currentChanged.connect(w.identity_review.mini_tab_changed)
+    w.command_mode_tabs.currentChanged.connect(w.identity_review.mini_tab_changed)
+    w.tabs.tabBar().tabBarClicked.connect(w.identity_review.mini_tab_changed)
     for which, fields in w.swap_field_edits.items():
         for name,edit in fields.items():
             edit.setAlignment(Qt.AlignCenter);edit.setMinimumWidth(35)
@@ -441,6 +442,23 @@ class IdentityReview(QObject):
             self.merge_dialog.focus_playback()
 
     def eventFilter(self, obj, event):
+        if self.source_popup is not None and obj is self.source_table.horizontalHeader().viewport():
+            if event.type() == QEvent.MouseButtonDblClick and event.button() == Qt.LeftButton:
+                self.hide_source_table()
+                return True
+            if event.type() == QEvent.MouseButtonPress and event.button() == Qt.LeftButton:
+                self._mini_drag = (event.globalPosition().toPoint(), self.source_popup.pos())
+                return True
+            if event.type() == QEvent.MouseMove and getattr(self, '_mini_drag', None):
+                start, position = self._mini_drag
+                delta = event.globalPosition().toPoint() - start
+                if self._mini_pinned or delta.manhattanLength() >= QApplication.startDragDistance():
+                    self._mini_pinned = True
+                    self.source_popup.move(position + delta)
+                return True
+            if event.type() == QEvent.MouseButtonRelease:
+                self._mini_drag = None
+                return True
         if obj in (self.w.merge_source_edit,self.w.id_edit,self.w.range_edit) and event.type()==QEvent.MouseButtonDblClick:
             if self.source_popup is not None and self.source_popup.isVisible() and self.mini_edit is obj:
                 self.hide_source_table()
@@ -462,13 +480,26 @@ class IdentityReview(QObject):
                 self.hide_source_table();return True
         return super().eventFilter(obj,event)
 
+    def mini_tab_changed(self, *_args):
+        if not getattr(self, '_mini_pinned', False):
+            self.hide_source_table()
+
     def hide_source_table(self):
-        if self.source_popup is not None:self.source_popup.hide()
+        self._mini_pinned = False
+        self._mini_drag = None
+        if self.source_popup is not None:
+            self.source_popup.hide()
+            with QSignalBlocker(self.source_table):
+                self.source_table.clearSelection()
+                self.source_table.setCurrentCell(-1, -1)
+                self.source_table.source_ids = None
 
     def show_source_table(self, edit=None):
         w = self.w
         edit=edit or w.merge_source_edit
         if not edit.text().strip():return
+        self._mini_pinned = False
+        self._mini_drag = None
         self.mini_edit=edit
         self.mini_kind='range' if edit is w.range_edit else 'ids' if edit is w.id_edit else 'source'
         if self.source_popup is None:
@@ -481,6 +512,8 @@ class IdentityReview(QObject):
             table.setSelectionBehavior(QAbstractItemView.SelectRows);table.setSelectionMode(QAbstractItemView.ExtendedSelection)
             table.setEditTriggers(QAbstractItemView.NoEditTriggers)
             table.horizontalHeader().setStretchLastSection(True)
+            table.horizontalHeader().viewport().installEventFilter(self)
+            table.horizontalHeader().viewport().setCursor(Qt.SizeAllCursor)
             table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
             layout.addWidget(table);self.connect_merge_table(table)
         self.refresh_source_table()

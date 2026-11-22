@@ -108,7 +108,7 @@ class BatchDetectionDialog(QDialog):
         row = QHBoxLayout()
         self.add_btn = QPushButton(tr("Add videos"))
         self.clear_btn = QPushButton(tr("Remove"))
-        self.out_dir_edit = QLineEdit(str(resolve_config_path(self.main.settings.value("detection/output_dir", DEFAULT_DETECTION_OUTPUT_CONFIG), DETECTION_RESULTS_DIR)))
+        self.out_dir_edit = QLineEdit(self.main.display_file_path(resolve_config_path(self.main.settings.value("detection/output_dir", DEFAULT_DETECTION_OUTPUT_CONFIG), DETECTION_RESULTS_DIR)))
         self.browse_btn = QPushButton(tr("Choose"))
         self.start_btn = QPushButton(tr("Start processing"))
         self.delay_btn = QPushButton(tr("Delay"))
@@ -321,9 +321,9 @@ class BatchDetectionDialog(QDialog):
         self.parallel_spin.setEnabled(True)
 
     def choose_output_dir(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, tr("Choose detection output folder"), self.out_dir_edit.text())
+        path = QFileDialog.getExistingDirectory(self, tr("Choose detection output folder"), str(resolve_config_path(self.out_dir_edit.text(), DETECTION_RESULTS_DIR)))
         if path:
-            self.out_dir_edit.setText(path)
+            self.out_dir_edit.setText(self.main.display_file_path(path))
             self.main.settings.setValue("detection/output_dir", config_path_value(path))
             self.main.settings.sync()
 
@@ -454,7 +454,7 @@ class BatchDetectionDialog(QDialog):
     def output_dir_for_job(self, video_path: str) -> Path:
         if self.same_folder_check.isChecked():
             return Path(video_path).parent
-        return Path(self.out_dir_edit.text())
+        return resolve_config_path(self.out_dir_edit.text(), DETECTION_RESULTS_DIR)
 
     def start_more(self) -> None:
         if self.stop_requested or self._dispatching:

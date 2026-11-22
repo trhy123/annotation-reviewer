@@ -223,6 +223,8 @@ def canonical_boutlist_value(field: Any, value: Any, boutlist_path: Path | None 
     text = boutlist_text_value(value)
     if not text:
         return None
+    if key in {'bout_id', 'trial_id', 'phase', 'review_notes'}:
+        return text
     if key in BOOLEAN_BOUTLIST_FIELDS:
         if text.lower() in {'true', 'yes', 'on', '1'}:
             return True
@@ -294,13 +296,15 @@ def boutlist_field_text(field: Any, value: Any) -> str:
     return boutlist_display_value(field, value)
 
 
-def boutlist_path_value(field: Any, value: Any, boutlist_path: Path) -> Any:
+def boutlist_path_value(field: Any, value: Any, boutlist_path: Path, *, relative: bool = True) -> Any:
     """Store known file fields portably without changing unrelated cells."""
     key = str(field or "").strip()
     text = str(value or "").strip()
     if key not in BOUTLIST_PATH_FIELDS or not text:
         return value
     expanded = Path(os.path.expandvars(text)).expanduser()
+    if not relative:
+        return str(resolve_boutlist_path(text, boutlist_path))
     if not expanded.is_absolute():
         return text
     try:
@@ -413,6 +417,27 @@ def resolve_config_path(value: Any, fallback: Path) -> Path:
     if path.is_absolute():
         return path
     return bundled_candidate(path).resolve()
+
+
+PATH_SETTING_KEYS = frozenset({
+    'decoder/ffmpeg_path', 'decoder/ffprobe_path', 'playback/libmpv_path',
+    'detection/model_path', 'detection/output_dir', 'detection/worker_path', 'detection/worker_python',
+    'export/ffmpeg_path',
+})
+
+
+def is_path_setting(key: str) -> bool:
+    return key in PATH_SETTING_KEYS or (key.startswith('paths/') and key.endswith(('_dir', '_file', '_path', '_boutlist')))
+
+
+def format_settings_path(value: Any, *, relative: bool = True) -> str:
+    text = str(value or '').strip()
+    # Command names retain PATH lookup semantics.
+    if not text or text.lower() in {'ffmpeg', 'ffmpeg.exe', 'ffprobe', 'ffprobe.exe', 'python', 'python.exe'}:
+        return text
+    if relative:
+        return collapse_portable_path(text)
+    return str(resolve_config_path(text, PROJECT_DIR))
 
 
 def config_path_value(path_text: Any) -> str:
@@ -554,6 +579,7 @@ def ensure_settings_ini() -> None:
         "paths/default_boutlist": DEFAULT_BOUTLIST_CONFIG,
         "ui/theme": "system",
         "paths/auto_open_video": "0",
+        "paths/relative_paths": "2",
         "review/verify_before_save": "1",
         "paths/last_video_dir": ".",
         "paths/last_csv_dir": "detection_results",

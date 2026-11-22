@@ -526,7 +526,6 @@ class MainWindow(
         self.video_pts_poll_timer.timeout.connect(self.poll_video_pts_index)
         self.setting_hive = False
         self.setting_identity_point = None
-        self.setting_axis_origin = False
         self.picking_avoid_color = False
         self.axis_origin_x_px: float | None = None
         self.axis_origin_y_px: float | None = None
@@ -882,7 +881,9 @@ class MainWindow(
             self.update_info_event_focus(center=True, force_center=True)
 
     def command_mode_changed(self, _index: int) -> None:
-        if hasattr(self, "tracking_controller"):
+        # Entering a tab is navigation. Only an idle window can start a
+        # tracking submission as a side effect of leaving its tab.
+        if hasattr(self, "tracking_controller") and not self.annotation_commit_busy():
             if self.command_mode_tabs.currentWidget() is self.tracking_controller.panel:
                 self.tracking_controller.refresh_choices()
             elif self.command_mode_tabs.currentWidget() in (self.edit_tab_widget, self.filter_tab_widget) or (
@@ -911,6 +912,9 @@ class MainWindow(
             self.update_info_event_focus(center=True, force_center=True)
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        if getattr(self, '_processing_depth', 0) or getattr(self, 'csv_save_snapshot_pending', False):
+            event.ignore()
+            return
         if not self.finish_tracking():
             event.ignore()
             return

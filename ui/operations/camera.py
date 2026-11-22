@@ -126,6 +126,8 @@ class OperationsCameraMixin:
         self.camera_motion_table = QTableWidget(0, 0)
         configure_table_headers(self.camera_motion_table, enable_sort=False)
         self.camera_motion_table.horizontalHeader().setSortIndicatorShown(False)
+        self.camera_motion_table.horizontalHeader().setDefaultSectionSize(100)
+        self.camera_motion_table.horizontalHeader().sectionResized.connect(self.sync_camera_column_widths)
         self.camera_motion_table.setMaximumHeight(118)
         self.camera_motion_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectItems)
         self.camera_motion_table.cellClicked.connect(self.camera_motion_table_clicked)
@@ -1040,6 +1042,8 @@ class OperationsCameraMixin:
             self.clear_camera_anchor_selection(refresh=True)
 
     def set_camera_motion_anchor_at(self, x: float, y: float) -> None:
+        if self.annotation_commit_busy():
+            return
         ctrl = self.tracking_controller
         if ctrl.camera_anchor is not None:
             ctrl.quick_correct(x, y)
@@ -1141,6 +1145,8 @@ class OperationsCameraMixin:
         )
 
     def add_camera_motion_keyframe(self) -> None:
+        if self.annotation_commit_busy():
+            return
         if hasattr(self, "camera_motion_enable_check") and not self.camera_motion_enable_check.isChecked():
             return
         frame = int(self.current_frame)
@@ -1227,6 +1233,8 @@ class OperationsCameraMixin:
             self.camera_anchor_preview_timer.start(16)
 
     def confirm_camera_edit(self, message: str) -> bool:
+        if self.annotation_commit_busy():
+            return False
         return QMessageBox.question(self, tr("Camera motion"), message,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
@@ -1445,6 +1453,8 @@ class OperationsCameraMixin:
         return False
 
     def clear_camera_motion_current_frame(self) -> None:
+        if self.annotation_commit_busy():
+            return
         if hasattr(self, "camera_motion_enable_check") and not self.camera_motion_enable_check.isChecked():
             return
         frame = int(self.current_frame)
@@ -1824,6 +1834,14 @@ class OperationsCameraMixin:
             })
         return markers
 
+    def sync_camera_column_widths(self, _column, _old, width):
+        table = self.camera_motion_table
+        header = table.horizontalHeader()
+        with QSignalBlocker(header):
+            header.setDefaultSectionSize(width)
+            for column in range(table.columnCount()):
+                header.resizeSection(column, width)
+
     def update_camera_motion_table(self) -> None:
         if not hasattr(self, "camera_motion_table"):
             return
@@ -1882,7 +1900,10 @@ class OperationsCameraMixin:
                     delta_item.setData(Qt.ItemDataRole.UserRole, {"frame": int(frame), "kind": "delta", "anchor": int(anchor_idx)})
                     apply_table_item_alignment(delta_item, f"delta {anchor_idx + 1}")
                     self.camera_motion_table.setItem(row_delta, col_idx, delta_item)
-            self.camera_motion_table.resizeColumnsToContents()
+            header = self.camera_motion_table.horizontalHeader()
+            with QSignalBlocker(header):
+                for column in range(self.camera_motion_table.columnCount()):
+                    header.resizeSection(column, header.defaultSectionSize())
             restore_callback = getattr(self.camera_motion_table, "_review_restore_widths_callback", None)
             if callable(restore_callback):
                 QTimer.singleShot(0, restore_callback)

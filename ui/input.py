@@ -45,12 +45,19 @@ class PlaybackFocusFilter(QObject):
     def eventFilter(self,obj,event):
         w=self.window
         kind=event.type()
-        if kind not in (QEvent.Type.MouseButtonPress,QEvent.Type.KeyPress):
+        if kind not in (QEvent.Type.MouseButtonPress,QEvent.Type.KeyPress,QEvent.Type.ShortcutOverride):
             return False
         if not isinstance(obj,QWidget) or obj.window() not in (w,w.canvas):
             return False
         if playback_input_popup(obj):
             return False
+        if kind in (QEvent.Type.KeyPress, QEvent.Type.ShortcutOverride) and event.key() == Qt.Key.Key_Escape:
+            if kind == QEvent.Type.ShortcutOverride:
+                if w.manual_worker_running() or w.manual_local_match_running():
+                    event.accept()
+                    return True
+            elif w.cancel_manual_tasks():
+                return True
         if kind==QEvent.Type.MouseButtonPress:
             current=obj
             while current is not None:
@@ -59,7 +66,7 @@ class PlaybackFocusFilter(QObject):
                 current=current.parentWidget()
             w.focus_playback()
         if kind==QEvent.Type.KeyPress and not text_editor(QApplication.focusWidget()):
-            if getattr(w,'_active_document_load',None) is None and w.playback_shortcut(event):
+            if w.playback_shortcut(event):
                 return True
         return False
 
@@ -333,7 +340,6 @@ class InputMixin:
         self.setting_hive = False
         self.canvas.set_axis_preview_point(None)
         self.setting_identity_point = None
-        self.setting_axis_origin = False
         self.setting_camera_motion_anchor = False
         self.clear_camera_anchor_selection(refresh=False)
         self.picking_avoid_color = False
@@ -457,14 +463,11 @@ class InputMixin:
         self.show_frame(self.current_frame, update_panels=True)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
-        if getattr(self,'_active_document_load',None) is not None:
-            event.ignore()
-            return
         if not text_editor(QApplication.focusWidget()) and self.playback_shortcut(event):
             return
         key = event.key()
         mods = event.modifiers()
-        if key == Qt.Key.Key_Escape and self.cancel_ids_selection():
+        if key == Qt.Key.Key_Escape and (self.cancel_manual_tasks() or self.cancel_ids_selection()):
             return
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active() and key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace, Qt.Key.Key_Return, Qt.Key.Key_Enter):

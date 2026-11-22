@@ -899,7 +899,7 @@ class TrackingCanvasInteraction(QObject):
             window,canvas=self.window,self.window.canvas
             # Default trail picking must not take clicks from an explicit native edit tool.
             if (canvas.draw_mode or window.scale_edit_active or window.active_change_keys() or
-                    any(getattr(window,name,False) for name in ('picking_avoid_color','setting_axis_origin','setting_hive','setting_camera_motion_anchor','id_pick_mode')) or
+                    any(getattr(window,name,False) for name in ('picking_avoid_color','setting_hive','setting_camera_motion_anchor','id_pick_mode')) or
                     (window.camera_page_active() and window.selected_camera_anchor_index is not None) or
                     canvas._active_handle or canvas._active_camera_anchor_index is not None or canvas._active_scale_point is not None or
                     canvas.hit_pending_handle(pos) is not None or canvas.hit_camera_anchor_marker(pos) is not None or canvas.hit_scale_point_marker(pos) is not None):

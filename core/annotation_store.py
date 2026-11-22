@@ -7,7 +7,6 @@ import math
 import os
 from pathlib import Path, PureWindowsPath
 import sqlite3
-import tempfile
 import time
 import uuid
 import numpy as np
@@ -248,8 +247,18 @@ def read_commands(path):
         return [restore_command_value(json.loads(row[0])) for row in db.execute('SELECT command_json FROM history_commands ORDER BY position')]
 
 
-def _read_reviewed_rows(db, columns, meta):
-    df = pd.read_sql_query('SELECT '+','.join(map(quote, columns))+' FROM reviewed_detections ORDER BY '+('frame,' if 'frame' in columns else '')+'_row_order', db)
+def _read_reviewed_rows(db, columns, meta, *, cancelled=None):
+    query = 'SELECT '+','.join(map(quote, columns))+' FROM reviewed_detections ORDER BY '+('frame,' if 'frame' in columns else '')+'_row_order'
+    if cancelled is None:
+        df = pd.read_sql_query(query, db)
+    else:
+        # Avoid one uninterruptible fetch and conversion of every annotation.
+        chunks = []
+        for chunk in pd.read_sql_query(query, db, chunksize=50_000):
+            if cancelled():
+                raise InterruptedError('Annotation loading cancelled.')
+            chunks.append(chunk)
+        df = pd.concat(chunks, ignore_index=True)
     for col in meta.get('json_columns', []):
         if col in df:
             if col in meta.get('json_value_columns', []):
@@ -278,7 +287,7 @@ def load_annotations(path, *, cancelled=None, read_undo=False):
         for key in ('columns', 'json_columns', 'json_value_columns'):
             if key in meta:
                 meta[key] = [col for col in meta[key] if col not in video_columns]
-        df = _read_reviewed_rows(db, cols, meta)
+        df = _read_reviewed_rows(db, cols, meta, cancelled=cancelled)
         if read_undo:
             meta['_saved_history'] = _read_history_rows(db)
         if read_undo and db.execute("SELECT 1 FROM sqlite_master WHERE name='history_undo' AND type='table'").fetchone():
@@ -314,15 +323,21 @@ def load_annotations(path, *, cancelled=None, read_undo=False):
         return df, meta
 
 
+RESULT_TABLES = ('metadata', 'reviewed_detections', 'raw_sources', 'events', 'history',
+                 'history_commands', 'history_undo', 'save_transactions', 'manual_edits')
+
+
+def _empty_result_shell(db):
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    return bool(tables) and tables <= set(RESULT_TABLES) and all(
+        db.execute('SELECT 1 FROM '+quote(table)+' LIMIT 1').fetchone() is None for table in tables)
+
+
 def empty_result_shell(path):
     """Only an initialized, never-committed result with no stored data is replaceable."""
     try:
         with reader(path) as db:
-            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            expected = {'metadata', 'reviewed_detections', 'raw_sources', 'events', 'history',
-                        'history_commands', 'history_undo', 'save_transactions', 'manual_edits'}
-            return bool(tables) and tables <= expected and all(
-                db.execute('SELECT 1 FROM '+quote(table)+' LIMIT 1').fetchone() is None for table in tables)
+            return _empty_result_shell(db)
     except (OSError, ValueError, sqlite3.Error):
         return False
 
@@ -361,43 +376,35 @@ def resolve_raw_source(raw_path, annotation_path=None, *, project=None, expected
 
 
 @contextlib.contextmanager
-def annotation_writer(path, *, source=None, replace_existing=False):
-    """Stage new/explicit replacement projects; ordinary saves use transactions."""
+def annotation_writer(path, *, source=None, replace_existing=False, allow_existing=True,
+                      require_empty=False, progress=None):
+    """Open the destination directly; overwrite existing results inside the save transaction."""
     target = Path(path).resolve()
+    if progress is not None:
+        progress('write')
     target.parent.mkdir(parents=True, exist_ok=True)
-    replace_shell = target.exists() and empty_result_shell(target)
-    if target.exists() and not replace_shell and not replace_existing:
-        with ResultStore(target, source=source, finalize=True) as store:
-            yield store
-        return
-    previous = target.stat() if target.exists() else None
-    wal = Path(str(target)+'-wal')
-    previous_wal = (wal.stat().st_mtime_ns,wal.stat().st_size) if wal.exists() else None
-    descriptor, name = tempfile.mkstemp(prefix='.ar-save-', suffix='.sqlite', dir=target.parent)
-    os.close(descriptor)
-    temporary = Path(name)
     try:
-        with ResultStore(temporary, source=source, finalize=True) as store:
+        descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        if not allow_existing:
+            raise SaveRevisionConflict('The destination appeared during saving. Choose a new filename.') from None
+        created = False
+    else:
+        os.close(descriptor)
+        created = True
+    store = None
+    try:
+        with ResultStore(target, source=source if created else None, finalize=True) as store:
+            store.replace_existing = not created and replace_existing
+            store.require_empty = not created and require_empty
             yield store
-        if previous is not None:
-            now = target.stat()
-            current_wal = (wal.stat().st_mtime_ns,wal.stat().st_size) if wal.exists() else None
-            if ((now.st_ino, now.st_mtime_ns, now.st_size) != (previous.st_ino, previous.st_mtime_ns, previous.st_size)
-                    or current_wal != previous_wal
-                    or (replace_shell and not empty_result_shell(target))):
-                raise SaveRevisionConflict('The destination changed during saving. Choose a new filename.')
-        else:
-            # Publish without an empty destination or any destination deletion.
-            # Windows rename refuses an existing target; POSIX link is exclusive.
-            if os.name == 'nt':
-                os.rename(temporary, target)
-            else:
-                os.link(temporary, target)
-            return
-        os.replace(temporary, target)
-    finally:
-        for leftover in (temporary, Path(str(temporary)+'-wal'), Path(str(temporary)+'-shm')):
-            leftover.unlink(missing_ok=True)
+    except BaseException:
+        if created and (store is None or not store.committed):
+            try:
+                target.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def finalize_result(path):
@@ -420,6 +427,7 @@ class ResultStore:
         self.path = Path(path).resolve()
         self.finalize = finalize
         self.copied_source = None
+        self.committed = self.replace_existing = self.require_empty = False
         self.path.parent.mkdir(parents=True, exist_ok=True)
         if exclusive:
             descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -450,7 +458,13 @@ class ResultStore:
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA synchronous=FULL')
         self.db.execute('PRAGMA cache_size=-65536')
-        self.db.executescript('''
+        self._create_schema()
+        self.db.execute(f'PRAGMA application_id={APPLICATION_ID}')
+        self.db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
+        self.db.commit()
+
+    def _create_schema(self):
+        schema = '''
             CREATE TABLE IF NOT EXISTS metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS reviewed_detections(_review_uid TEXT PRIMARY KEY,
                 _row_hash TEXT NOT NULL, _row_order INTEGER NOT NULL);
@@ -467,10 +481,10 @@ class ResultStore:
                 transaction_id TEXT NOT NULL, row_uid TEXT NOT NULL, operation TEXT NOT NULL,
                 before_json TEXT, after_json TEXT);
             CREATE INDEX IF NOT EXISTS reviewed_row_order ON reviewed_detections(_row_order);
-        ''')
-        self.db.execute(f'PRAGMA application_id={APPLICATION_ID}')
-        self.db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
-        self.db.commit()
+        '''
+        for statement in schema.split(';'):
+            if statement.strip():
+                self.db.execute(statement)
 
     def set_metadata(self, values):
         self.db.executemany('INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value',
@@ -610,11 +624,20 @@ class ResultStore:
 
     def save(self, frame, *, metadata_values=None, history=None, commands=None, raw_cache=None,
              raw_metadata=None, kind='review', replace=True, audit=True, expected_revision=None, compact=False,
-             undo_state=None, remove_metadata=()):
+             undo_state=None, remove_metadata=(), progress=None):
         """Stage a snapshot, then write only changed persistent rows. Append is used for inference batches."""
         with self.db:
             self.db.execute('BEGIN IMMEDIATE')
             revision = self._check_revision(expected_revision)
+            if self.require_empty and not _empty_result_shell(self.db):
+                raise SaveRevisionConflict('The destination changed during saving. Choose a new filename.')
+            if self.replace_existing:
+                tables = RESULT_TABLES
+                if not raw_cache or Path(raw_cache).resolve() != self.path:
+                    tables += ('raw_detections', 'frames', 'raw_metadata')
+                for table in tables:
+                    self.db.execute('DROP TABLE IF EXISTS '+quote(table))
+                self._create_schema()
             data, cols, meta, previous_source = self._prepare(frame, replace=replace)
             self.db.execute('DROP TABLE IF EXISTS temp.incoming')
             self.db.execute('CREATE TEMP TABLE incoming AS SELECT * FROM reviewed_detections WHERE 0')
@@ -679,12 +702,17 @@ class ResultStore:
                 if not compact:
                     self.db.execute('INSERT INTO save_transactions VALUES (?,?,?,?,?,?)', (transaction, time.time(), kind, added, modified, deleted))
             self.db.execute('DROP TABLE incoming')
+            if progress is not None:
+                progress('commit')
+        self.committed = True
+        if progress is not None:
+            progress('finish')
         if compact:
             self.db.execute('VACUUM')
         return dict(added=added, modified=modified, deleted=deleted)
 
     def save_delta(self, frame, *, deleted_uids=(), metadata_values=None, history=None, commands=None,
-                   expected_revision=None, raw_cache=None, raw_metadata=None, kind='review', undo_state=None, remove_metadata=()):
+                   expected_revision=None, raw_cache=None, raw_metadata=None, kind='review', undo_state=None, remove_metadata=(), progress=None):
         """Commit only submitted UIDs; omitted rows and columns keep their values."""
         deleted_uids = list(dict.fromkeys(map(str, deleted_uids)))
         if any(not uid for uid in deleted_uids): raise ValueError('Deleted result rows require nonempty review UIDs.')
@@ -785,6 +813,11 @@ class ResultStore:
                 self.set_metadata({'save_revision': revision+1})
                 self.db.execute('INSERT INTO save_transactions VALUES (?,?,?,?,?,?)',
                                 (transaction, time.time(), kind, counts['added'], counts['modified'], counts['deleted']))
+            if progress is not None:
+                progress('commit')
+        self.committed = True
+        if progress is not None:
+            progress('finish')
         return dict(counts, revision=self.revision)
 
     def _save_undo_state(self, state, metadata, revision, changed):

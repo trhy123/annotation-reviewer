@@ -372,11 +372,12 @@ class OperationsMetadataMixin:
             keys.update(v.lower() for v in vals.tolist() if v)
         return keys
 
-    def find_bout_metadata_for_csv(self, csv_path: Path, boutlist_path: Path) -> dict[str, Any]:
+    def find_bout_metadata_for_csv(self, csv_path: Path, boutlist_path: Path, *, session=None) -> dict[str, Any]:
         table = self.read_mapped_boutlist(boutlist_path)
         if table.empty:
             return {}
-        df = self.session.base_df if not self.session.base_df.empty else None
+        session = self.session if session is None else session
+        df = session.base_df if not session.base_df.empty else None
         keys = self.normalized_csv_keys(csv_path, df)
         scored: list[tuple[int, dict[str, Any]]] = []
         for _, row in table.iterrows():
@@ -404,9 +405,10 @@ class OperationsMetadataMixin:
         matches = [metadata for score, metadata in scored if score == highest]
         return matches[0] if len(matches) == 1 else {}
 
-    def infer_unique_metadata_from_loaded_csv(self) -> dict[str, Any]:
-        df = self.session.working_df
-        stored = self.essential_metadata_from_mapping(getattr(self.session, 'annotation_metadata', {}))
+    def infer_unique_metadata_from_loaded_csv(self, *, session=None) -> dict[str, Any]:
+        session = self.session if session is None else session
+        df = session.working_df
+        stored = self.essential_metadata_from_mapping(getattr(session, 'annotation_metadata', {}))
         if df is None or df.empty:
             return stored
         compact: dict[str, Any] = {}
@@ -431,7 +433,7 @@ class OperationsMetadataMixin:
                         "victim_id_at_capture", "captor_id_at_capture",
                     }:
                         parsed = safe_int(value, None)
-                    elif key == "review_notes":
+                    elif key in {"review_notes", "bout_id", "trial_id"}:
                         parsed = str(value)
                     else:
                         number = safe_float(value, math.nan)
@@ -576,7 +578,7 @@ class OperationsMetadataMixin:
                 "victim_id_at_capture", "captor_id_at_capture",
             }:
                 parsed = safe_int(value, None)
-            elif key == "review_notes":
+            elif key in {"review_notes", "bout_id", "trial_id"}:
                 parsed = str(value).strip() or None
             else:
                 number = safe_float(value, math.nan)
@@ -995,7 +997,7 @@ class OperationsMetadataMixin:
             table.setItem(0, column, type_item)
             frame_text = str(event["start"]) if event["start"] == event["end"] else f"{event['start']}-{event['end']}"
             table.setItem(1, column, QTableWidgetItem(frame_text))
-            table.setColumnWidth(column, max(90, table.columnWidth(column)))
+            table.setColumnWidth(column, table._shared_column_width)
         table.blockSignals(False)
         self.select_info_event_columns(preserve_columns)
         self.info_event_selection_changed()
@@ -1187,16 +1189,15 @@ class OperationsMetadataMixin:
         from datetime import date
         from html import escape
 
+        if self.annotation_commit_busy() or (not after_save and self.csv_save_thread is not None):
+            return False
         self._review_submission = None
         review_target = getattr(self.session, 'review_queue_target', None)
         if review_target is not None:
-            path = review_target[1]
-            if path is None:
-                self.statusBar().showMessage(tr('Use the review queue buttons to save this review status.'), 6000)
-                return True
+            path = review_target[1] or self.configured_boutlist_path()
             from ui.review_queue import validate_active_review
             try:
-                validate_active_review(self)
+                review_source = validate_active_review(self)
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(self, tr('Boutlist update failed'), tr(str(exc)))
                 return False
@@ -1215,7 +1216,15 @@ class OperationsMetadataMixin:
             path = Path(path).resolve()
             try:
                 table = self.read_mapped_boutlist(path)
-                row_idx = self.locate_or_choose_current_boutlist_row(table, allow_changed=True)
+                if review_target is not None and review_target[1] is None:
+                    # A standalone queue must not write to a row guessed by name.
+                    from app.config import resolve_boutlist_path
+                    matches = [int(index) for index, value in table.get('detection_file', {}).items()
+                               if resolve_boutlist_path(value, path) == review_source]
+                    if len(matches) == 1:
+                        row_idx = matches[0]
+                else:
+                    row_idx = self.locate_or_choose_current_boutlist_row(table, allow_changed=True)
             except (OSError, ValueError) as exc:
                 self.statusBar().showMessage(tr(str(exc)), 6000)
             if row_idx is not None:
@@ -1235,13 +1244,18 @@ class OperationsMetadataMixin:
         layout = QVBoxLayout(dialog)
         layout.setSpacing(4)
         if definitions and not writable:
-            message = (tr("Open or select a Boutlist row to save verification.") if row_idx is None else
-                       tr("Verification needs Sync and an existing Boutlist column."))
+            if row_idx is not None:
+                message = tr("Verification needs Sync and an existing Boutlist column.")
+            elif review_target is not None:
+                message = tr("Link a Boutlist or set one with a unique row for this annotation file to save verification.")
+            else:
+                message = tr("Open or select a Boutlist row to save verification.")
             note=QLabel(message)
             note.setWordWrap(True)
             layout.addWidget(note)
-        phase=str(snapshot.get('phase',''))
-        title=QLabel(f"{snapshot.get('trial_id',snapshot.get('bout_id',''))}  {phase}".strip() or tr("Annotation file"))
+        target = snapshot or (review_target[0] if review_target is not None else {})
+        phase = str(target.get('phase', ''))
+        title = QLabel(f"{target.get('trial_id') or target.get('bout_id', '')}  {phase}".strip() or tr("Annotation file"))
         title.setWordWrap(True)
         layout.addWidget(title)
         if snapshot:

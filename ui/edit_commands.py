@@ -4,7 +4,7 @@ from PySide6.QtCore import QTimer, QSignalBlocker, QObject, QEvent, QEventLoop
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QMessageBox
-from PySide6.QtWidgets import QVBoxLayout
+from PySide6.QtWidgets import QVBoxLayout, QWidget
 from ui.widgets import QDialog, QDialogButtonBox, QLabel, QPlainTextEdit
 from core.reviewer_core import EditCommand
 from core.reviewer_core import safe_float
@@ -15,32 +15,27 @@ from workers.annotation_edit import AnnotationEditJob, EditCancelled
 
 
 class ProcessingInputFilter(QObject):
-    def __init__(self, window):
+    def __init__(self, window, cancel=None):
         super().__init__(window)
         self.window = window
+        self.cancel = cancel if cancel is not None else window.cancel_processing
 
     def eventFilter(self, obj, event):
-        if QApplication.activeModalWidget() is not None:
-            return False
         kind = event.type()
-        if kind == QEvent.Type.ShortcutOverride:
-            event.accept()
-            return True
+        if kind not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+            return False
+        if event.key() != Qt.Key.Key_Escape or QApplication.activeModalWidget() is not None:
+            return False
+        if obj is not self.window and not (isinstance(obj, QWidget) and self.window.isAncestorOf(obj)):
+            return False
         if kind == QEvent.Type.KeyPress:
-            if event.key() == Qt.Key.Key_Escape:
-                self.window.cancel_processing()
-            event.accept()
-            return True
-        if kind in (QEvent.Type.KeyRelease, QEvent.Type.MouseButtonPress,
-                    QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
-                    QEvent.Type.Wheel, QEvent.Type.Close):
-            event.accept()
-            return True
-        return False
-
+            self.cancel()
+        event.accept()
+        return True
 
 class Edit_CommandsMixin:
-    def ask_confirm_edit(self, message: str, *, allow_all: bool = False, allow_range: bool = False) -> str:
+    def ask_confirm_edit(self, message: str, *, allow_all: bool = False, allow_range: bool = False,
+                         default_yes: bool = False) -> str:
         explanation = ('Current Range is not All frames.\n' if allow_all else 'Current scope is All frames.\n' if allow_range else '') + 'Apply this command?'
         if not (allow_all or allow_range) and message.count('\n') < 12 and len(message) < 1600:
             answer = QMessageBox.question(self, tr('Confirm edit'), tr(message) + tr('\n\n') + tr(explanation))
@@ -71,7 +66,7 @@ class Edit_CommandsMixin:
         available = self.screen().availableGeometry()
         body_height = max(90, min(360, (message.count('\n') + 2) * text.fontMetrics().lineSpacing()))
         dialog.resize(min(360, available.width() - 60), min(body_height + buttons.sizeHint().height() + notice.sizeHint().height() + 48, available.height() - 80))
-        default = apply_all if allow_all else yes
+        default = apply_all if allow_all and not default_yes else yes
         default.setDefault(True)
         default.setFocus()
         dialog.exec()
@@ -89,8 +84,13 @@ class Edit_CommandsMixin:
         self.update_slider_marks()
         return ranges
 
+    def annotation_commit_busy(self) -> bool:
+        return bool(getattr(self, '_processing_depth', 0)
+                    or getattr(self, '_active_document_load', None) is not None
+                    or getattr(self, 'csv_save_snapshot_pending', False))
+
     def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True, preview_override: str | None = None) -> bool:
-        if not self.require_video_index():
+        if self.annotation_commit_busy() or not self.require_video_index():
             return False
         if getattr(self,'_preview_native_edit',False):
             if confirm and QMessageBox.question(self,tr('Edit preview'),tr(command.describe()) + tr('\nApply to this preview source only?')) != QMessageBox.StandardButton.Yes:
@@ -250,7 +250,6 @@ class Edit_CommandsMixin:
             QApplication.instance().removeEventFilter(self._processing_input_filter)
             self._processing_input_filter.deleteLater()
             self._processing_manual_state = None
-        QApplication.processEvents()
 
     def after_model_changed(
         self,
@@ -284,7 +283,6 @@ class Edit_CommandsMixin:
             hy = safe_float(self.session.working_hive_y_px, math.nan)
             self.axis_origin_x_px = float(hx) if math.isfinite(hx) else None
             self.axis_origin_y_px = float(hy) if math.isfinite(hy) else None
-            self.update_axis_origin_label()
             self.update_point_buttons()
             if hasattr(self, "canvas"):
                 self.canvas.invalidate_gl_static_overlay()
@@ -327,10 +325,10 @@ class Edit_CommandsMixin:
                         affected_uids.add(uid)
                 affected_uids.update(
                     str(value).strip()
-                    for value in command.params.get("source_uids", []) or []
+                    for value in [*command.params.get("source_uids", []), *command.params.get("remove_uids", [])]
                     if str(value).strip()
                 )
-                for key in ("track_id", "source_track_id", "source_id", "target_id", "id_a", "id_b"):
+                for key in ("track_id", "source_track_id", "source_id", "target_id", "new_id", "id_a", "id_b"):
                     value = safe_int(command.params.get(key), None)
                     if value is not None:
                         affected_auto_ids.add(int(value))
@@ -349,7 +347,7 @@ class Edit_CommandsMixin:
                 # candidates are built. Unknown-scope and metadata edits must
                 # never invalidate every manual track.
                 if affected_frames or affected_uids or affected_auto_ids:
-                    if command.op == "delete":
+                    if command.op == "delete" or command.params.get('remove_uids'):
                         invalid_names, invalid_frames = (
                             self.manual_binding_model.invalidate_candidate_sources(
                                 source_uids=affected_uids,
@@ -425,7 +423,8 @@ class Edit_CommandsMixin:
         # refresh the current-frame overlay so selected styling appears immediately.
         self.restore_edit_selection_state(edit_selection_state, id_remap=selection_remap)
         self.update_selected_info()
-        self.refresh_display()
+        # Coalesce the selection repaint with the next Qt event turn.
+        QTimer.singleShot(0, self, lambda: self.refresh_display())
         if self.tabs.currentWidget() is not self.history_table.parentWidget():
             self.history_table.clearSelection()
             self._history_table_dirty = True

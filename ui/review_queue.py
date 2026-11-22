@@ -254,7 +254,9 @@ class ReviewQueue(QDockWidget):
                 max(self.host.session.total_frames,self.host.session.max_frame)))
 
     def mark(self,status):
-        if not self.rows or self.busy or self.index in self.errors or not self.has_open_target():return
+        if (not self.rows or self.busy or self.host.annotation_commit_busy()
+                or self.index in self.errors or not self.has_open_target()):
+            return
         try:
             validate_active_review(self.host)
         except (OSError, ValueError) as exc:
@@ -294,7 +296,7 @@ class ReviewQueue(QDockWidget):
 
     def go(self,index):
         if self.busy:return
-        if getattr(self.host, 'csv_save_snapshot_pending', False) or getattr(self.host, 'csv_save_thread', None) is not None:
+        if self.host.annotation_commit_busy() or getattr(self.host, 'csv_save_thread', None) is not None:
             if self.loaded_target is None:
                 self.initial_jump.start(150)
             self.select_current_row()

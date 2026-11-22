@@ -32,6 +32,7 @@ from ui.window import MainWindow
 
 class DetectionHarness(QWidget):
     """Use the real Detection panel/process methods without unrelated video backends."""
+    display_file_path = MainWindow.display_file_path
     _build_detection_panel = MainWindow._build_detection_panel
     sync_detection_pipeline_controls = MainWindow.sync_detection_pipeline_controls
     detection_worker_command = MainWindow.detection_worker_command

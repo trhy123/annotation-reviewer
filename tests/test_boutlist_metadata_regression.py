@@ -159,11 +159,15 @@ class BoutlistMetadataTests(unittest.TestCase):
                                  encoding='utf-8')
                 standalone = open_review_queue(window, queue)
                 standalone.go(0)
-                self.assertIsNone(window.configured_boutlist_path())
+                self.assertEqual(window.configured_boutlist_path(), default)
                 chosen = table.read_bytes()
+                with patch.object(QDialog, 'exec', new=confirm):
+                    window.info_event_verify_btn.click()
+                self.assertEqual(window.read_mapped_boutlist(default).iloc[0]['custom_review'], '1')
+                default.write_text(contents, encoding='utf-8')
                 window.commit_info_points({'capture_frame': 3}, note='Standalone points')
                 saved.reset_mock()
-                with patch.object(QDialog, 'exec', side_effect=AssertionError('Standalone Save has no Boutlist dialog')):
+                with patch.object(QDialog, 'exec', new=confirm):
                     window.save_current_annotations()
                 deadline = time.monotonic() + 10
                 while (not saved.called or window.csv_save_thread is not None) and not failed.called and time.monotonic() < deadline:
@@ -172,9 +176,48 @@ class BoutlistMetadataTests(unittest.TestCase):
                 saved.assert_called_once()
                 self.assertEqual(metadata(source)['info_points']['capture_frame'], 3)
                 self.assertEqual(table.read_bytes(), chosen)
-                self.assertEqual(default.read_text(encoding='utf-8'), contents)
+                row = window.read_mapped_boutlist(default).iloc[0]
+                self.assertEqual(row['custom_review'], '1')
+                self.assertEqual(row['capture_frame'], '1')
+                self.assertNotIn('custom_review', metadata(source)['info_points'])
                 standalone.mark('corrected')
                 self.assertEqual(read_queue(queue)[0]['status'], 'corrected')
+
+    def test_save_sync_uses_output_path_and_never_points_path_metadata(self):
+        from PySide6.QtTest import QTest
+        actual = (self.root/'actual.sqlite').resolve()
+        stale = self.root/'original.sqlite'
+        with ResultStore(actual) as store:
+            store.save(rows(), metadata_values=dict(detection_file=str(stale), origin_video_file='old.mp4', trk_file='old.trk'))
+        table = self.root/'boutlist.csv'
+        with table.open('w',encoding='utf-8',newline='') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(['bout_id','detection_file','origin_video_file','trk_file'])
+            writer.writerow(['B1',str(actual),'current.mp4','current.trk'])
+        with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as w:
+            w.session.load_csv(actual)
+            w._recovery_enabled = False
+            w._boutlist_field_mapping.update({key:key for key in ('detection_file','origin_video_file','trk_file')})
+            w.default_boutlist_edit.setText(str(table))
+            w.verify_before_save_check.setChecked(False)
+            w.use_relative_path_check.setCheckState(Qt.CheckState.Unchecked)
+            self.assertEqual(w.session.metadata['detection_file'], str(stale))
+            sync = w.prompt_update_boutlist_fields
+            with patch.object(w, 'prompt_update_boutlist_fields', wraps=sync) as prompt, \
+                 patch('ui.operations.file.QMessageBox.critical') as failed, \
+                 patch('ui.operations.file.QMessageBox.question', return_value=QMessageBox.Yes), \
+                 patch('ui.operations.file.QMessageBox.information') as saved:
+                w.save_current_annotations()
+                deadline = time.monotonic() + 8
+                while not saved.called and not failed.called and time.monotonic() < deadline:
+                    QTest.qWait(20)
+            failed.assert_not_called()
+            saved.assert_called_once()
+            self.assertEqual(prompt.call_args_list[0].args[0], {'detection_file':str(actual)})
+            self.assertFalse({'detection_file','origin_video_file','trk_file'} & prompt.call_args_list[-1].args[0].keys())
+            row = w.read_mapped_boutlist(table).iloc[0]
+            self.assertEqual([row[key] for key in ('detection_file','origin_video_file','trk_file')],
+                             [str(actual),'current.mp4','current.trk'])
 
     def test_explicit_review_boutlist_receives_metadata_writeback_only(self):
         old=self.root/'old.csv';new=self.root/'new.csv'
@@ -388,6 +431,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             self.assertEqual(factory.call_args.args[0].columns.tolist(), raw_headers)
             factory.return_value.exec.assert_not_called()
             factory.return_value.show.assert_called_once()
+            fake.annotation_commit_busy = lambda: False
             OperationsFileMixin.open_selected_bout(fake, factory.return_value)
             failed.assert_not_called()
         self.assertEqual(fake.pending_bout_metadata['camera_motion'], '1')

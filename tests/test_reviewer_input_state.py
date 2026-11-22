@@ -759,7 +759,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.session.rebuild()
         self.window.id_interpolate_between_check.setChecked(True)
 
-        anchors, gaps = self.window.merge_interpolation_plan(1, [2, 3], [(5, 5)])
+        anchors, gaps = self.window.merge_interpolation_plan(1, [2, 3], [(5, 10)])
 
         self.assertEqual(gaps, [(2, 4), (6, 9)])
         self.assertEqual(
@@ -807,7 +807,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             w.command_merge()
         frame=w.session.working_df
         kept=frame.loc[pd.to_numeric(frame.analysis_keep,errors='coerce').fillna(1).eq(1)]
-        self.assertEqual(kept.loc[kept.track_id.eq(1)].frame.astype(int).sort_values().tolist(),list(range(1,10)))
+        self.assertEqual(kept.loc[kept.track_id.eq(1)].frame.astype(int).sort_values().tolist(),list(range(1,6)))
         self.assertEqual(kept.loc[kept.frame.eq(10)].track_id.tolist(),[3])
 
     def test_merge_all_sources_interpolates_each_chronological_gap(self) -> None:
@@ -974,7 +974,9 @@ class ReviewerInputStateTests(unittest.TestCase):
         w.select_info_event_columns([12])
         center=table.visualItemRect(table.item(0,12)).center().x()
         self.assertLess(abs(center-table.viewport().width()/2),3)
-        self.assertIn('255, 230, 0',table.styleSheet())
+        from PySide6.QtGui import QPalette
+        dark = self.app.palette().color(QPalette.ColorRole.Base).lightness() < 128
+        self.assertIn('210, 184, 76' if dark else '255, 230, 0', table.styleSheet())
         selected=bar.value()
         for frame in (1,150,80):
             w.current_frame=frame;w.update_info_event_focus(center=True)
@@ -1093,18 +1095,14 @@ class ReviewerInputStateTests(unittest.TestCase):
             {"bee-target": {2, 3, 4}, "hornet": {8}},
         )
 
-    def test_change_id_and_change_range_use_distinct_scopes(self) -> None:
-        scopes: list[bool] = []
-        self.window.command_change_id_with_scope = (
-            lambda *, all_frames: scopes.append(bool(all_frames))
-        )
-
-        self.window.command_change_id()
-        self.window.command_split()
-
-        self.assertEqual(scopes, [True, False])
-        self.assertEqual(self.window.change_id_btn.text(), "Change entire")
-        self.assertEqual(self.window.split_btn.text(), "Change range")
+    def test_change_id_and_split_buttons(self) -> None:
+        actions = []
+        self.window.command_change_id_with_scope = lambda *, split: actions.append(split)
+        self.window.change_id_btn.click()
+        self.window.split_btn.click()
+        self.assertEqual(actions, [False, True])
+        self.assertEqual(self.window.change_id_btn.text(), "Change")
+        self.assertEqual(self.window.split_btn.text(), "Split")
 
     def test_binding_requests_with_same_pair_are_coalesced(self) -> None:
         requests = self.window.coalesce_binding_action_requests(

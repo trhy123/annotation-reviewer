@@ -20,7 +20,7 @@ from typing import Any
 import math
 import os
 import pandas as pd
-from app.config import config_path_value
+from app.config import config_path_value, format_settings_path
 from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit
 
 
@@ -199,7 +199,7 @@ class ExportSettingsDialog(QDialog):
         set_help(self.crop_pick_btn, help_message('export.crop_pick'))
         self.crop_pick_btn.toggled.connect(self.pickRequested)
         crop_row.addWidget(self.crop_pick_btn)
-        self.ffmpeg_edit = QLineEdit(str(settings.value("export/ffmpeg_path", "ffmpeg")))
+        self.ffmpeg_edit = QLineEdit(format_settings_path(settings.value("export/ffmpeg_path", "ffmpeg"), relative=getattr(settings, "path_mode", settings.value("paths/relative_paths", 2)) not in (0, "0")))
         browse = QPushButton(tr("Browse"))
         browse.clicked.connect(self.choose_ffmpeg)
         ffmpeg_widget = QWidget()
@@ -256,7 +256,7 @@ class ExportSettingsDialog(QDialog):
         file_filter = "Executable (*.exe);;All files (*.*)" if os.name == "nt" else "All files (*)"
         path, _ = get_open_file_name(self, tr("Choose ffmpeg executable"), current, file_filter)
         if path:
-            self.ffmpeg_edit.setText(path)
+            self.ffmpeg_edit.setText(format_settings_path(path, relative=getattr(self.settings, 'path_mode', self.settings.value('paths/relative_paths', 2)) not in (0, '0')))
 
     def encoder_changed(self, encoder: str) -> None:
         old = str(self.settings.value("export/preset", "medium")).strip()

@@ -1,16 +1,14 @@
 import contextlib
 import json
-import os
-from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
-from unittest.mock import patch
 
 from core.annotation_store import (ResultStore, annotation_writer, load_annotations,
                                    empty_result_shell, resolve_raw_source, metadata)
 from core.reviewer_core import AnnotationSession, EditCommand
 from detection.raw_detection_cache import RawCacheReader, read_metadata
+from workers.annotation_save import SaveCancelled, SaveGate
 import test_annotation_store as fixtures
 
 
@@ -78,26 +76,28 @@ class SavePathSafetyTests(unittest.TestCase):
         self.assertFalse(empty_result_shell(self.path))
         self.assertEqual(len(load_annotations(self.path)[0]),3)
 
-    def test_failed_publish_does_not_leave_reservation_or_lose_existing_project(self):
-        publisher = 'os.rename' if os.name == 'nt' else 'os.link'
-        with patch('core.annotation_store.'+publisher,side_effect=PermissionError('sharing violation')):
-            with self.assertRaises(PermissionError):
-                with annotation_writer(self.path) as store:
+    def test_cancel_before_writing_leaves_destination_untouched(self):
+        for existing in (False, True):
+            if existing:
+                with ResultStore(self.path, finalize=True) as store:
                     store.save(fixtures.rows())
-        self.assertFalse(self.path.exists())
-        with ResultStore(self.path) as store:
-            store.save(fixtures.rows())
-        with self.assertRaises(TypeError):
-            with annotation_writer(self.path) as store:
-                store.save(fixtures.rows().assign(x=99),commands=[object()])
-        self.assertEqual(load_annotations(self.path)[0].x.tolist(),[11,12,13])
+            original = self.path.read_bytes() if existing else None
+            gate = SaveGate()
+            self.assertTrue(gate.cancel())
+            with self.assertRaises(SaveCancelled):
+                with annotation_writer(self.path, progress=lambda stage: gate.start_writing()):
+                    self.fail('Writer opened after cancellation')
+            self.assertEqual(self.path.read_bytes() if self.path.exists() else None, original)
 
-    def test_publication_does_not_overwrite_a_file_created_by_another_process(self):
-        with self.assertRaises(FileExistsError):
-            with annotation_writer(self.path) as store:
-                store.save(fixtures.rows())
-                self.path.write_bytes(b'other process')
-        self.assertEqual(self.path.read_bytes(),b'other process')
+    def test_new_save_does_not_overwrite_a_file_created_by_another_process(self):
+        def create_destination(stage):
+            self.assertEqual(stage, 'write')
+            self.path.write_bytes(b'other process')
+
+        with self.assertRaisesRegex(ValueError, 'appeared'):
+            with annotation_writer(self.path, allow_existing=False, progress=create_destination):
+                self.fail('Unexpected destination was opened for writing')
+        self.assertEqual(self.path.read_bytes(), b'other process')
 
     def test_explicit_replacement_copies_source_raw_and_drops_destination_data(self):
         raw=self.raw_cache()
@@ -117,21 +117,38 @@ class SavePathSafetyTests(unittest.TestCase):
         session.save_edited_as(self.path,replace_existing=True)
         self.assertEqual(load_annotations(self.path)[0].frame.tolist(),[1,2,3])
 
-    def test_failed_explicit_replacement_keeps_destination_and_no_temporary_files(self):
-        self.path.write_bytes(b'existing destination')
-        with self.assertRaises(TypeError):
-            with annotation_writer(self.path,replace_existing=True) as store:
-                store.save(fixtures.rows(),commands=[object()])
-        self.assertEqual(self.path.read_bytes(),b'existing destination')
+    def test_failed_explicit_replacement_rolls_back_destination(self):
+        with ResultStore(self.path, finalize=True) as store:
+            store.save(fixtures.rows())
+
+        def fail_at_commit(stage):
+            if stage == 'commit':
+                raise RuntimeError('could not commit')
+
+        with self.assertRaisesRegex(RuntimeError, 'could not commit'):
+            with annotation_writer(self.path, replace_existing=True) as store:
+                store.save(fixtures.rows().assign(x=99), progress=fail_at_commit)
+        self.assertEqual(load_annotations(self.path)[0].x.tolist(), [11, 12, 13])
         self.assertFalse(list(self.root.glob('.ar-save-*')))
 
-    def test_replacement_does_not_ignore_new_destination_wal_writes(self):
-        self.path.write_bytes(b'existing destination')
-        with self.assertRaisesRegex(ValueError,'destination changed'):
-            with annotation_writer(self.path,replace_existing=True) as store:
-                store.save(fixtures.rows())
-                Path(str(self.path)+'-wal').write_bytes(b'concurrent write')
-        self.assertEqual(self.path.read_bytes(),b'existing destination')
+    def test_direct_write_reports_commit_and_cannot_be_cancelled(self):
+        with ResultStore(self.path, finalize=True) as store:
+            store.save(fixtures.rows())
+        gate = SaveGate()
+        seen = []
+
+        def report(stage):
+            seen.append(stage)
+            if stage == 'write':
+                gate.start_writing()
+            elif stage == 'commit':
+                self.assertFalse(gate.cancel())
+                self.assertEqual(load_annotations(self.path)[0].x.tolist(), [11, 12, 13])
+
+        with annotation_writer(self.path, replace_existing=True, progress=report) as store:
+            store.save(fixtures.rows().assign(x=99), progress=report)
+        self.assertEqual(seen, ['write', 'commit', 'finish'])
+        self.assertEqual(load_annotations(self.path)[0].x.tolist(), [99, 99, 99])
 
     def test_relocated_raw_with_different_provenance_is_rejected(self):
         raw = self.raw_cache()

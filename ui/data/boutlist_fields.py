@@ -1,8 +1,8 @@
 """Boutlist synchronization and verification preferences."""
 from app.i18n import tr
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QSignalBlocker
 from PySide6.QtWidgets import QGridLayout, QVBoxLayout, QSizePolicy, QHeaderView
-from ui.widgets import QGroupBox, QLabel, QCheckBox, QPushButton, QDialog
+from ui.widgets import QGroupBox, QLabel, QCheckBox, QPushButton, QDialog, CyclicTriStateCheckBox
 from core.boutlist_fields import mapping_from_catalog
 from core.type_catalog import load_catalog
 from core.reviewer_core import read_boutlist
@@ -63,7 +63,14 @@ class BoutlistFieldsMixin:
         layout.addWidget(QLabel(tr('Boutlist:')), 0, 0)
         layout.addWidget(self.default_boutlist_edit, 0, 1, 1, 3)
         layout.addWidget(self.default_boutlist_browse_btn, 0, 4)
-        layout.addWidget(self.auto_open_video_check, 1, 1, 1, 4)
+        layout.addWidget(self.auto_open_video_check, 1, 0, 1, 3)
+        self.use_relative_path_check = CyclicTriStateCheckBox(tr('Use relative path'))
+        from app.settings import read_int
+        self.use_relative_path_check.setCheckState(Qt.CheckState(read_int(self.settings, 'paths/relative_paths', 2, minimum=0, maximum=2)))
+        self.settings.path_mode = self.use_relative_path_check.checkState().value
+        self.use_relative_path_check.stateChanged.connect(self.path_format_changed)
+        set_help(self.use_relative_path_check, tr('Checked: relative paths everywhere. Partial: absolute paths in Boutlist, relative elsewhere. Unchecked: absolute paths everywhere.'))
+        layout.addWidget(self.use_relative_path_check, 1, 3, 1, 2)
         from PySide6.QtCore import QSettings
         from app.config import platform_settings_template_path
         template=QSettings(str(platform_settings_template_path()),QSettings.IniFormat)
@@ -93,6 +100,31 @@ class BoutlistFieldsMixin:
         layout.addWidget(self.verify_before_save_check, 3, 3, 1, 2)
         layout.setColumnStretch(1, 1)
         return group
+
+    def path_format_changed(self, *_args):
+        self.settings.path_mode = self.use_relative_path_check.checkState().value
+        from app.config import format_settings_path, is_path_setting
+        if hasattr(self, '_saved_display_values'):
+            self._saved_display_values = {key: format_settings_path(value, relative=self.settings.path_mode != 0)
+                if is_path_setting(key) else value for key, value in self._saved_display_values.items()}
+        fields = [getattr(self, name, None) for name in ('default_boutlist_edit', 'decoder_ffmpeg_edit',
+            'decoder_ffprobe_edit', 'libmpv_path_edit', 'recovery_dir_edit', 'overlay_cache_dir_edit',
+            'detect_model_edit', 'detect_output_edit')]
+        fields.extend(getattr(getattr(self, owner, None), name, None) for owner, name in
+                      (('batch_dialog', 'out_dir_edit'), ('export_settings_dialog', 'ffmpeg_edit')))
+        for field in fields:
+            if field is not None:
+                with QSignalBlocker(field):
+                    field.setText(format_settings_path(field.text(), relative=self.settings.path_mode != 0))
+        self.update_file_panel()
+        if hasattr(self, '_settings_dirty_timer'):
+            self.schedule_settings_dirty_state()
+
+    def display_file_path(self, value):
+        from app.config import format_settings_path
+        if not value:
+            return ''
+        return format_settings_path(value, relative=getattr(self.settings, 'path_mode', self.settings.value('paths/relative_paths', 2)) not in (0, '0'))
 
     def show_field_settings(self, dialog):
         dialog.show()

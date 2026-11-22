@@ -18,6 +18,38 @@ from ui.operations.metadata import OperationsMetadataMixin
 class DisplayBoutlistTests(unittest.TestCase):
     setUpClass = classmethod(test_settings_roundtrip.SettingsRoundtripTests.setUpClass.__func__)
     window = test_settings_roundtrip.SettingsRoundtripTests.window
+    def test_relative_path_policy_is_live_saved_by_scope_and_resettable(self):
+        from app.config import PROJECT_DIR
+        from PySide6.QtCore import QSettings
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'settings.ini'
+            settings=QSettings(str(path),QSettings.IniFormat)
+            settings.setValue('paths/relative_paths',2)
+            settings.setValue('decoder/ffmpeg_path','runtime/bin/ffmpeg.exe')
+            settings.sync()
+            with self.window(path) as w:
+                w.session.video_path=PROJECT_DIR/'example.mp4'
+                w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
+                for mode in (0,1,2):
+                    w.use_relative_path_check.setCheckState(Qt.CheckState(mode))
+                    w.refresh_settings_dirty_state()
+                    self.assertTrue(set(w.unsaved_settings_groups)<= {'Boutlist fields'})
+                    self.assertEqual(w.settings.path_mode,mode)
+                    self.assertEqual(Path(w.file_video_edit.text()).is_absolute(),mode==0)
+                    self.assertEqual(Path(w.decoder_ffmpeg_edit.text()).is_absolute(),mode==0)
+                    self.assertEqual(Path(w.detect_model_edit.text()).is_absolute(),mode==0)
+                    self.assertEqual(Path(w.detect_output_edit.text()).is_absolute(),mode==0)
+                    w.save_display_settings(scope='Boutlist fields')
+                    self.assertEqual(int(w.settings.value('paths/relative_paths')),mode)
+                    self.assertEqual(Path(w.settings.value('decoder/ffmpeg_path')).is_absolute(),mode==0)
+                    self.assertFalse(w.unsaved_settings_groups)
+                w.use_relative_path_check.setCheckState(Qt.Unchecked)
+                w.settings_scope_combo.setCurrentText('Boutlist fields')
+                w.reset_display_settings()
+                self.assertEqual(w.use_relative_path_check.checkState(),Qt.Checked)
+                self.assertEqual(w.settings.path_mode,2)
+                self.assertFalse(w.unsaved_settings_groups)
+
     def test_label_states_and_group_ownership(self):
         with tempfile.TemporaryDirectory() as folder, self.window(Path(folder)/'settings.ini') as w:
             for preset in ('Uniform speed','Constant acceleration','Ease in/out','Curvature-aware'):

@@ -757,7 +757,7 @@ def box_candidate_distances(frame_block: dict[str, np.ndarray], mx: float, my: f
     return edge_dist, center_dist, inside_box
 
 
-def build_class_frame_lookup(df: pd.DataFrame, class_name: str) -> dict[int, dict[str, np.ndarray]]:
+def build_class_frame_lookup(df: pd.DataFrame, class_name: str, *, cancelled=None) -> dict[int, dict[str, np.ndarray]]:
     if df.empty or "class" not in df.columns:
         return {}
     subset = df[df["class"].astype(str).str.lower().eq(class_name)].copy().sort_values(["frame", "x", "y", "track_id"], na_position="last")
@@ -770,7 +770,10 @@ def build_class_frame_lookup(df: pd.DataFrame, class_name: str) -> dict[int, dic
             return pd.to_numeric(frame_df[col], errors="coerce").to_numpy(dtype=float)
         return np.full(len(frame_df), float(default), dtype=float)
 
-    for frame, frame_df in subset.groupby("frame", dropna=False):
+    for position, (frame, frame_df) in enumerate(subset.groupby("frame", dropna=False)):
+        if position % 64 == 0 and cancelled and cancelled():
+            from concurrent.futures import CancelledError
+            raise CancelledError()
         frame_df = frame_df.reset_index(drop=True)
         frame_map[int(frame)] = {
             "frame": np.full(len(frame_df), int(frame), dtype=int),
@@ -1121,12 +1124,16 @@ def match_manual_tracks(
     manual_tracks: list[pd.DataFrame],
     alignment: ManualAlignment,
     scale_px_per_cm: float,
+    *, cancelled=None,
 ) -> pd.DataFrame:
+    if cancelled and cancelled():
+        from concurrent.futures import CancelledError
+        raise CancelledError()
     work = detection_df.copy().reset_index(drop=True)
     if "_det_row_id" not in work.columns:
         work["_det_row_id"] = np.arange(len(work), dtype=int)
-    bee_frame_map = build_class_frame_lookup(work, "bee")
-    hornet_frame_map = build_class_frame_lookup(work, "hornet")
+    bee_frame_map = build_class_frame_lookup(work, "bee", cancelled=cancelled)
+    hornet_frame_map = build_class_frame_lookup(work, "hornet", cancelled=cancelled)
     rows: list[dict[str, Any]] = []
     for track_df in manual_tracks:
         if track_df.empty:
@@ -1135,7 +1142,10 @@ def match_manual_tracks(
         manual_name = str(track_df["manual_track_name"].iloc[0])
         frame_map = hornet_frame_map if class_name == "hornet" else bee_frame_map
         radius_px = manual_candidate_radius_px(scale_px_per_cm, class_name)
-        for _, mrow in track_df.iterrows():
+        for position, (_, mrow) in enumerate(track_df.iterrows()):
+            if position % 64 == 0 and cancelled and cancelled():
+                from concurrent.futures import CancelledError
+                raise CancelledError()
             raw_frame = safe_int(mrow.get("manual_frame_in_video"))
             if raw_frame is None:
                 continue

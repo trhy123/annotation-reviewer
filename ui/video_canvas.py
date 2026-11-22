@@ -2703,7 +2703,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
             self._active_camera_anchor_position = (float(x), float(y))
             self.cameraAnchorMoved.emit(int(self._active_camera_anchor_index), float(x), float(y))
             return
-        coord = self.widget_to_video(pos, allow_outside=False)
+        coord = self.widget_to_video(pos, allow_outside=self.allow_outside_click)
         if coord is not None:
             self.mouseVideoMoved.emit(coord[0], coord[1])
             if self._drawing:
@@ -2732,6 +2732,13 @@ class ZoomVideoCanvas(QOpenGLWidget):
             event.accept()
             return
         if event.button() == Qt.MouseButton.LeftButton:
+            if self.allow_outside_click:
+                if self._image is not None:
+                    coord = self.widget_to_video(pos, allow_outside=True)
+                    if coord is not None:
+                        self.mouseVideoClicked.emit(*coord, False, False)
+                event.accept()
+                return
             # Ctrl+click is reserved for whole-line selection (e.g. real-angle
             # constraints).  Even when the pointer is over an endpoint/middle
             # point, let the normal click path reach MainWindow so the owning
@@ -2759,7 +2766,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
             if handle is not None:
                 self._active_handle = handle
                 return
-            coord = self.widget_to_video(pos, allow_outside=(self.draw_mode or self.allow_outside_click or not self.draw_mode))
+            coord = self.widget_to_video(pos, allow_outside=True)
             if coord is None:
                 return
             if self.draw_mode:

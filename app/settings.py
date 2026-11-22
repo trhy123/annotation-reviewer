@@ -240,6 +240,20 @@ def order_settings_ini(path, template=None):
 
 
 class OrderedSettings(QSettings):
+    def setValue(self, key, value):
+        from app.config import format_settings_path, is_path_setting
+        if key == 'paths/relative_paths':
+            self.path_mode = int(value)
+            super().setValue(key, value)
+            for path_key in self.allKeys():
+                if is_path_setting(path_key):
+                    super().setValue(path_key, format_settings_path(self.value(path_key), relative=self.path_mode != 0))
+            return
+        if is_path_setting(key):
+            mode = self.path_mode if hasattr(self, 'path_mode') else read_int(self, 'paths/relative_paths', 2, minimum=0, maximum=2)
+            value = format_settings_path(value, relative=mode != 0)
+        super().setValue(key, value)
+
     def sync(self):
         super().sync()
         if self.status()==QSettings.Status.NoError:

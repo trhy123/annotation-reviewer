@@ -13,9 +13,9 @@ from pathlib import Path
 from shiboken6 import isValid
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QEvent, Qt, QTimer
-from PySide6.QtWidgets import QCheckBox, QFileDialog, QHBoxLayout, QLineEdit, QMessageBox, QScrollArea, QSizePolicy, QWidget, QAbstractSpinBox
+from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QLineEdit, QMessageBox, QScrollArea, QSizePolicy, QWidget, QAbstractSpinBox
 from ui.widgets import QLabel
-from ui.widgets import QComboBox
+from ui.widgets import QCheckBox, QComboBox
 
 
 MODES = (("Raw only", "raw-only"), ("Raw + Postprocess", "raw-postprocess"), ("Replay", "replay"))
@@ -460,7 +460,8 @@ class DetectionUIController(QObject):
                     raise ValueError("Open the cache's metadata video before previewing the current endpoint.")
                 endpoint = min(endpoint, max(1, int(self.main.current_frame)))
             config = self.effective_config()
-            output = Path(self.main.detect_output_edit.text().strip() or "detection_results")
+            from app.config import resolve_config_path, DETECTION_RESULTS_DIR
+            output = resolve_config_path(self.main.detect_output_edit.text(), DETECTION_RESULTS_DIR)
             output.mkdir(parents=True, exist_ok=True)
             run_dir = create_run_directory(output, video)
             config_path = temporary_worker_file(json.dumps(config, ensure_ascii=False), '.json')

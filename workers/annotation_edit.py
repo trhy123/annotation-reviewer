@@ -42,8 +42,11 @@ class AnnotationEditJob(DocumentLoadJob):
         prepared.__dict__ = source.__dict__.copy()
         # History commands, row patches and base data are immutable inputs.
         # Copy containers, without recursively duplicating old History.
+        # Row indexes are replaced as a unit by rebuild_indexes(); they are
+        # never edited in place. Sharing them saves a full UID dict copy.
+        indexes = {'frame_index', 'track_index', 'uid_index'}
         for name, value in list(prepared.__dict__.items()):
-            if isinstance(value, (dict, list, set)):
+            if isinstance(value, (dict, list, set)) and name not in indexes:
                 prepared.__dict__[name] = copy.copy(value)
         for name in ('metadata', 'working_info_points', 'working_info_events', 'scale_calibration'):
             prepared.__dict__[name] = copy.deepcopy(getattr(source, name))
@@ -62,5 +65,5 @@ class AnnotationEditJob(DocumentLoadJob):
                         if name not in ('_edit_runner', '_edit_cancel_check')
                         and (name == 'working_df' or name not in before
                              or value is not before[name]
-                             or isinstance(value, (dict, list, set)))}
+                             or (name not in indexes and isinstance(value, (dict, list, set))))}
         return result

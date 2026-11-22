@@ -342,7 +342,7 @@ class DataHistoryMixin:
         verification = self.verification_keys()
         return [entry for entry in entries if not is_verification_log_entry(entry, verification)]
 
-    def capture_saved_undo_state(self):
+    def capture_saved_undo_state(self, *, copy_working=True):
         # The stack records and replay inputs are immutable after publication.
         stacks = {
             name: [
@@ -358,7 +358,7 @@ class DataHistoryMixin:
         return {
             **stacks,
             'base_df': self.session.base_df.copy(deep=False),
-            'working_df': self.session.working_df.copy(deep=True),
+            'working_df': self.session.working_df.copy(deep=True) if copy_working else self.session.working_df,
             'session_fields': {name: copy.deepcopy(getattr(self.session, name)) for name in SESSION_FIELDS},
             'commands': list(self.session.commands),
             'redo_commands': list(self.session.redo_commands),
@@ -372,18 +372,23 @@ class DataHistoryMixin:
                              if self.camera_undo_stack or self.camera_redo_stack else None),
         }
 
-    def restore_saved_undo_state(self, state, path: Path, *, points=None) -> None:
+    @staticmethod
+    def restore_saved_undo_data(session, state, path: Path) -> None:
         from core.annotation_import import tag_loaded_sources
 
-        self.session.base_df = state['base_df']
-        self.session.working_df = state['working_df']
-        self.session.commands = state['commands']
-        self.session.redo_commands = state['redo_commands']
+        session.base_df = state['base_df']
+        session.working_df = state['working_df']
+        session.commands = state['commands']
+        session.redo_commands = state['redo_commands']
         for name, value in state['session_fields'].items():
-            setattr(self.session, name, value)
-        tag_loaded_sources(self.session, path)
-        self.session.rebuild_indexes()
-        self.session._source_provenance_needs_upgrade = False
+            setattr(session, name, value)
+        tag_loaded_sources(session, path)
+        session.rebuild_indexes()
+        session._source_provenance_needs_upgrade = False
+
+    def restore_saved_undo_state(self, state, path: Path, *, points=None, data_prepared=False) -> None:
+        if not data_prepared:
+            self.restore_saved_undo_data(self.session, state, path)
         self.prior_history_entries = self.prior_history_entries[:state['prior_count']]
         self.manual_history_entries = state['manual_history_entries']
         self._history_sequence = state['history_sequence']
@@ -1068,7 +1073,7 @@ class DataHistoryMixin:
         self.move_edit_history(redo=True)
 
     def move_edit_history(self, *, redo: bool) -> None:
-        if not self.require_video_index():
+        if self.annotation_commit_busy() or not self.require_video_index():
             return
         lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
         if lab is not None and lab.active():

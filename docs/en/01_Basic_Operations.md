@@ -46,6 +46,8 @@ The DetectionWorker subdirectory is not a separate configuration location. Use d
 
 ## 1.3 Opening Files
 
+The last row of the File tab edits the current unit name, with its label taken from the Boutlist mapping (for example bout, trial, or Event). Apply or Enter changes the name with undo support; Sync uses the existing confirmation to update only that mapped name in Boutlist. Names retain leading zeros and long digit sequences as text.
+
 ### 1.3.1 Opening Videos and Annotations Directly
 
 1. Open a video using the Open menu at the bottom.
@@ -117,7 +119,7 @@ Buttons, titles, column names, built-in statuses, and phases use the language se
 
 **Startup Methods**
 
-For **verification of an entire list**, use `--review-queue` rather than passing the verification CSV directly as an annotation file. Replace `Reviewer` with the entry point described under “Opening Videos and Annotations Directly”:
+To open a review list in the app, choose **Open Review queue** in the menu beside **Open Boutlist**. From the command line, use `--review-queue` and replace `Reviewer` with the entry point described under “Opening Videos and Annotations Directly”:
 
 ```text
 Reviewer --review-queue "data/review_examples.csv"
@@ -140,7 +142,7 @@ Reviewer --review-queue "data/review_queue.csv" --boutlist "data/field_boutlist.
 
 Reviewer treats the specified Boutlist as open and matches each queue entry to a unique row using its bout ID. The queue can omit `detection_file` when the matched Boutlist row provides it. If both tables specify a file, the paths must resolve to the same annotation. Unmatched entries and file conflicts are disabled in gray. Hover over the row for the reason.
 
-**Save** writes the target SQLite and synchronizes changed Points fields such as Capture, Victim and nest coordinates to the mapped Boutlist columns. **Verify** writes the enabled, mapped verification fields with Sync turned on. With `--review-queue` alone, the queue supplies the annotation path and saves its own entry statuses. Boutlist synchronization requires an explicit `--boutlist`.
+With an explicit `--boutlist`, **Save** also synchronizes changed Points fields such as Capture, Victim and nest coordinates, and verifies that the annotation file still matches the chosen row. **Verify** and **Verify review status before saving** are also available when the queue opens from annotation paths alone. In that case, verification fields can be written if exactly one row in the configured Boutlist resolves to the open annotation file. Otherwise the dialog explains why they cannot be saved. Normal / Fixed / Pending stay in the queue CSV; verification answers stay in the Boutlist.
 
 Placing `review_queue.csv` in the source root or alongside the executable also enables it automatically at startup. Explicit arguments take priority; this window is not shown when neither a file nor arguments are present. Indices start at 0. On macOS, the default list location is the application's writable data directory.
 
@@ -328,7 +330,7 @@ The in-memory DataFrame and edit/undo behavior remain unchanged. Save / Save as 
 
 When saving ordinary edits to the current file again, only added/modified rows and deleted UIDs are frozen by stable UID; the complete working table is not deep-copied or staged. Events, metadata, operation history, and working rows are committed in one transaction and rolled back on failure. Edits made during saving remain unsaved. Initial conversion, saving as a new database, segment export, and some batch modifications/undo operations may still require full snapshots and comparison. If another instance has updated the file, overwriting its new version is refused.
 
-On the first save or Save as, the application builds and commits a temporary database in the destination directory, then publishes it under the selected filename after success. Selecting an existing file in Save as and confirming overwrite replaces the destination completely without retaining unrelated old working annotations or metadata; segment output can also overwrite the current file after confirmation. Failure preserves the original destination and current in-memory edits. Normal Save continues to use SQLite transactions and version checks; if another application modifies the destination during saving, overwriting stops and a recheck is requested.
+During the process of saving, the status bar and lower-right progress indicator show each save stage: preparing, writing, committing the SQLite transaction, and finishing. Press **Esc** while preparing to cancel before the destination is touched. Once writing starts, it cannot be canceled. SQLite saves write directly to the selected database in a transaction. **Save as** can overwrite an existing database after confirmation. A failed transaction preserves previously committed annotations; normal **Save** also checks the saved revision to avoid overwriting another process’s changes.
 
 Saving prioritizes raw data already embedded in the project. If an associated raw file is unavailable, three choices appear before saving: **Locate raw...** specifies the original cache or a result database embedding the same raw data and checks the recorded source identity; **Save without raw** saves only working annotations, metadata, and operation history; **Cancel** cancels this save and retains unsaved edits. Canceling the file dialog after choosing to locate a file also cancels this save. Projects with no previous raw association save directly without repeated prompts; after explicitly discarding raw data and saving successfully, subsequent saves no longer require recovery of that external file.
 
@@ -348,7 +350,7 @@ Deleting a recovery snapshot deletes only the selected snapshot. Directory clean
 | Partly checked | Result, concise log, and row-level audit. Saved history appears in gray after reopening. |
 | Checked | Current annotations and required metadata, including Points, Events, Scale, Camera, and saved manual trajectory data. |
 
-All three modes retain the current in-memory Undo/Redo stack and follow the existing Raw choice. With **Target only**, the unchecked and partly checked states save the segment with logs and audits. CSV always uses compact export. Compact SQLite saving builds and vacuums a temporary database before replacing the destination. A failure preserves the original file.
+All three modes retain the current in-memory Undo/Redo stack and follow the existing Raw choice. With **Target only**, the unchecked and partly checked states save the segment with logs and audits. CSV always uses compact export. Compact SQLite saving reclaims unused space in the selected database.
 
 Legacy CSV can be opened, appended, or used to replace a source. After importing, save as `.sqlite` to complete conversion; the original CSV is retained. To retain both a full database and a segment, use Save as to output a separate database; segments always retain original frame numbers.
 

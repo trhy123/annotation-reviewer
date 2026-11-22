@@ -71,18 +71,33 @@ class QPushButton(_LocalizedWidget, _QtWidgets.QPushButton):
     _initial_text = ('setText', 'text')
 
 
-def paint_checked_indicator(painter, rect, state):
-    """Keep checked/partial indicators readable even in inactive native windows."""
-    area = QRectF(rect)
-    if area.isEmpty():
+def paint_check_indicator(painter, rect, state, *, enabled):
+    """Use the application accent, independent of table selection or window focus."""
+    palette = _QtWidgets.QApplication.palette()
+    dark = palette.color(_QtGui.QPalette.ColorRole.Window).lightness() < 128
+    state = Qt.CheckState(state)
+    unchecked = state == Qt.CheckState.Unchecked
+    area = QRectF(rect).adjusted(0, 0, -0.5, -0.5)
+    if area.isEmpty() or (not dark and (unchecked or not enabled)):
         return
     painter.save()
     painter.setRenderHint(_QtGui.QPainter.RenderHint.Antialiasing)
-    color = _QtWidgets.QApplication.palette().color(_QtGui.QPalette.ColorGroup.Active, _QtGui.QPalette.ColorRole.Highlight)
+    if unchecked:
+        painter.setBrush(_QtGui.QColor('#383838' if enabled else '#303030'))
+        painter.setPen(_QtGui.QColor('#a0a0a0' if enabled else '#626262'))
+        painter.drawRoundedRect(area.adjusted(.5, .5, -.5, -.5), 3, 3)
+        painter.restore()
+        return
+    color = palette.color(_QtGui.QPalette.ColorGroup.Active, _QtGui.QPalette.ColorRole.Highlight)
+    if not enabled:
+        color = _QtGui.QColor('#56646f')
+    elif dark and color.lightness() < 65:
+        color = _QtGui.QColor('#167cc1')
     painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(color)
     painter.drawRoundedRect(area, 3, 3)
-    painter.setPen(_QtGui.QPen(Qt.GlobalColor.white, max(1.4, area.width()/10),
+    ink = Qt.GlobalColor.black if color.lightness() >= 190 else Qt.GlobalColor.white
+    painter.setPen(_QtGui.QPen(ink, max(1.4, area.width()/10),
                              Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     def point(x, y):
         return QPointF(area.left()+area.width()*x, area.top()+area.height()*y)
@@ -101,9 +116,8 @@ class QCheckBox(_LocalizedWidget, _QtWidgets.QCheckBox):
         self.initStyleOption(option)
         painter = QStylePainter(self)
         painter.drawControl(QStyle.ControlElement.CE_CheckBox, option)
-        if self.isEnabled() and self.checkState() != Qt.CheckState.Unchecked:
-            rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
-            paint_checked_indicator(painter, rect, self.checkState())
+        rect = self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator, option, self)
+        paint_check_indicator(painter, rect, self.checkState(), enabled=self.isEnabled())
 
 
 class QToolButton(_LocalizedWidget, _QtWidgets.QToolButton):
