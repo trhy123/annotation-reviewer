@@ -7,14 +7,14 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('manual_builder', ROOT/'docs/build_manual.py')
+spec = importlib.util.spec_from_file_location('manual_builder', ROOT/'docs/build/build_manual.py')
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 
 
 class ManualBuilderLinkTests(unittest.TestCase):
     def test_cli_prompts_for_missing_inputs_and_missing_folder_writes_nothing(self):
-        script=ROOT/'docs/build_manual.py'
+        script=ROOT/'docs/build/build_manual.py'
         result=subprocess.run([sys.executable,str(script)],input='',capture_output=True,text=True)
         self.assertNotEqual(result.returncode,0)
         self.assertIn('Source document folder:',result.stdout)

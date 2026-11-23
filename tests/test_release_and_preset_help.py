@@ -130,10 +130,15 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("format('build-{0}', github.run_number)", workflow['env']['AR_RELEASE_TAG'])
         uploads = [step['with'] for job in workflow['jobs'].values() for step in job['steps']
                    if str(step.get('uses', '')).startswith('actions/upload-artifact@')]
-        self.assertEqual(len(uploads), 5)
-        for upload in uploads:
+        archives = [upload for upload in uploads if not upload['name'].endswith('.pdf')]
+        self.assertEqual(len(archives), 5)
+        for upload in archives:
             self.assertIn('-${{ env.AR_RELEASE_TAG }}.', upload['name'])
             self.assertEqual(upload['path'], 'release/'+upload['name'])
+        manuals = {upload['name']: upload['path'] for upload in uploads if upload['name'].endswith('.pdf')}
+        self.assertEqual(manuals, {name: 'release/'+name for name in
+                                  ('AnnotationReviewer-Manual-en.pdf', 'AnnotationReviewer-Manual-zh.pdf')})
+        self.assertIn('manual-pdfs', workflow['jobs']['publish-release']['needs'])
 
     def test_relative_cache_follows_relocated_project_and_child_process(self):
         script = (ROOT/'start_annotation_reviewer.bat').read_text(encoding='utf-8')

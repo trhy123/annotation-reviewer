@@ -271,6 +271,39 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
+  manual-pdfs:
+    name: Build Chinese and English manual PDFs
+    if: ${{ inputs.build_windows_cuda || inputs.build_windows_cpu || inputs.build_macos_arm64 || inputs.build_macos_intel || inputs.build_linux_x64 }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install manual build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pandoc texlive-xetex texlive-latex-extra texlive-lang-chinese fonts-noto-cjk fonts-texgyre fonts-dejavu-core
+      - name: Build manuals
+        run: python docs/build/build_manual.py --pdf-dir release
+      - name: Upload English manual PDF
+        uses: actions/upload-artifact@v7
+        with:
+          name: AnnotationReviewer-Manual-en.pdf
+          path: release/AnnotationReviewer-Manual-en.pdf
+          archive: false
+          if-no-files-found: error
+          retention-days: 2
+      - name: Upload Chinese manual PDF
+        uses: actions/upload-artifact@v7
+        with:
+          name: AnnotationReviewer-Manual-zh.pdf
+          path: release/AnnotationReviewer-Manual-zh.pdf
+          archive: false
+          if-no-files-found: error
+          retention-days: 2
+
   publish-release:
     name: Publish GitHub release
     if: ${{ always() && inputs.publish_mode != 'none' && contains(needs.*.result, 'success') && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
@@ -280,6 +313,7 @@ jobs:
       - macos-arm64
       - macos-intel
       - linux-amd64
+      - manual-pdfs
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -308,6 +342,10 @@ jobs:
             exit 1
           fi
 
+          for language in en zh; do
+            test -s "release-assets/AnnotationReviewer-Manual-${language}.pdf"
+          done
+
           split_count=0
           for asset in "${release_archives[@]}"; do
             size="$(stat -c '%s' "${asset}")"
@@ -326,7 +364,8 @@ jobs:
               \( -name 'AnnotationReviewer-*.zip' \
                  -o -name 'AnnotationReviewer-*.7z' \
                  -o -name 'AnnotationReviewer-*.zip.part-*' \
-                 -o -name 'AnnotationReviewer-*.7z.part-*' \) \
+                 -o -name 'AnnotationReviewer-*.7z.part-*' \
+                 -o -name 'AnnotationReviewer-Manual-??.pdf' \) \
               -printf '%P\n' | sort | xargs -r sha256sum > SHA256SUMS.txt
           )
 
@@ -394,6 +433,7 @@ jobs:
                  -o -name 'AnnotationReviewer-*.7z' \
                  -o -name 'AnnotationReviewer-*.zip.part-*' \
                  -o -name 'AnnotationReviewer-*.7z.part-*' \
+                 -o -name 'AnnotationReviewer-Manual-??.pdf' \
                  -o -name 'SHA256SUMS.txt' \
                  -o -name 'REASSEMBLE_SPLIT_ARCHIVES.txt' \) \
               -print | sort
@@ -412,6 +452,8 @@ jobs:
           Included assets: ${#assets[@]}
           Split archive parts: ${split_parts}
           Media runtime tag: ${AR_MEDIA_RUNTIME_TAG:-latest-complete}
+
+          English and Chinese PDF manuals are attached and covered by SHA256SUMS.txt.
 
           Windows CUDA is distributed as a single high-compression 7z archive.
 
@@ -469,7 +511,7 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Sync public trial channel from this build account
-        if: ${{ inputs.release_repository == 'source' }}
+        if: ${{ inputs.release_repository == 'source' || github.repository == 'trhy123/annotation-reviewer' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run sync-public-release.yml --repo "${GITHUB_REPOSITORY}" --ref "${GITHUB_REF_NAME}" -f "release_tag=${AR_RELEASE_TAG}"

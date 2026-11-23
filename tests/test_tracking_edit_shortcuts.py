@@ -573,6 +573,8 @@ class TrackingEditShortcutTests(unittest.TestCase):
             w.command_merge()
         self.assertEqual(len(w.session.commands), 0)
         w.merge_source_label_btn.click()
+        self.assertEqual((w.merge_target_edit.text(), w.merge_source_edit.text()), ('1', '2, 3'))
+        w.merge_label_btn.click()
         self.assertEqual((w.merge_target_edit.text(), w.merge_source_edit.text()), ('2, 3', '1'))
         self.assertTrue(w.merge_source_label_btn.isFlat())
 

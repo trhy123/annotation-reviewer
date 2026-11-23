@@ -30,7 +30,8 @@ class PublicReleaseSyncTests(unittest.TestCase):
         (self.source / 'docs/zh/00_操作手册.md').write_text('Version 0.58 manual', encoding='utf-8')
         (self.source / 'docs/en').mkdir()
         (self.source / syncer.MANUAL_EN).write_text('English manual', encoding='utf-8')
-        (self.source / 'docs/build_manual.py').write_text('print("documentation builder")\n', encoding='utf-8')
+        (self.source / 'docs/build').mkdir()
+        (self.source / 'docs/build/build_manual.py').write_text('print("documentation builder")\n', encoding='utf-8')
         (self.source / 'ARCHITECTURE.md').write_text('Architecture', encoding='utf-8')
         (self.source / 'private_application.py').write_text('PRIVATE_APPLICATION_SENTINEL', encoding='utf-8')
         (self.source / 'README.md').write_text('Private developer README', encoding='utf-8')
@@ -134,19 +135,19 @@ class PublicReleaseSyncTests(unittest.TestCase):
         build = yaml.safe_load((ROOT / '.github/workflows/build.yml').read_text(encoding='utf-8'))
         trigger = next(step for step in build['jobs']['publish-release']['steps']
                        if step.get('name') == 'Sync public trial channel from this build account')
-        self.assertEqual(trigger['if'], "${{ inputs.release_repository == 'source' }}")
+        self.assertEqual(trigger['if'], "${{ inputs.release_repository == 'source' || github.repository == 'trhy123/annotation-reviewer' }}")
         self.assertIn('--repo "${GITHUB_REPOSITORY}"', trigger['run'])
         self.assertIn('release_tag=${AR_RELEASE_TAG}', trigger['run'])
 
     def test_document_export_includes_scripts_and_excludes_application(self):
         files = syncer.documents(self.source, self.source_commit, 'refs/tags/0.58', '0.58', None)
-        self.assertIn('docs/build_manual.py', files)
+        self.assertIn('docs/build/build_manual.py', files)
         self.assertNotIn('private_application.py', files)
         source_readme = syncer.git(self.source, 'show', 'refs/tags/0.58:README.md').stdout
         self.assertTrue(files['README.md'].endswith(b'\n---\n\n' + source_readme))
         syncer.write_documents(self.public, files)
         syncer.check_public_tree(self.public)
-        self.assertEqual((self.public / 'docs/build_manual.py').read_bytes(), files['docs/build_manual.py'])
+        self.assertEqual((self.public / 'docs/build/build_manual.py').read_bytes(), files['docs/build/build_manual.py'])
         self.assertNotEqual(self.head(self.public), self.source_commit)
         self.assertNotEqual(syncer.git(self.public, 'cat-file', '-e', self.source_commit, check=False).returncode, 0)
         syncer.git(self.source,'mv','docs/zh/00_操作手册.md','docs/00_操作手册.md')
@@ -172,8 +173,8 @@ class PublicReleaseSyncTests(unittest.TestCase):
         self.assertNotIn('docs/zh/ARCHITECTURE.md', files)
         self.assertNotIn('docs/en/ARCHITECTURE.md', files)
         self.assertNotIn(b'ARCHITECTURE.md', b''.join(files.values()))
-        self.assertNotIn('docs/README.md',files)
-        self.assertNotIn('docs/en/README.md',files)
+        self.assertIn('docs/README.md', files)
+        self.assertIn('docs/en/README.md', files)
         self.assertNotIn(b'None', files['README.md'])
 
     def test_packaging_images_sync_and_legacy_architecture_is_removed(self):
@@ -258,6 +259,17 @@ class PublicReleaseSyncTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exactly cover'):
             self.sync()
         self.assertEqual(self.writes, [])
+
+    def test_sync_uploads_both_verified_manual_pdfs(self):
+        for name in sorted(syncer.MANUAL_PDFS):
+            self.source_assets[name] = (f'%PDF-1.5 {name}').encode()
+        self.source_assets['SHA256SUMS.txt'] = ''.join(
+            f'{hashlib.sha256(data).hexdigest()}  {name}\n'
+            for name, data in self.source_assets.items() if syncer.checked_asset(name)
+        ).encode()
+        self.source_release['assets'] = [self.asset(name, data) for name, data in self.source_assets.items()]
+        self.sync()
+        self.assertEqual(self.public_assets, self.source_assets)
 
     def test_repeat_preserves_manual_pdf_and_newer_documentation(self):
         self.sync()

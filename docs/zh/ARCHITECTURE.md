@@ -290,7 +290,7 @@ File 面板在激活时更新。Inference 信息计数来自所选磁盘文件�
 
 新增设置时同步：语义说明、值的单位与范围、生效时点、保存位置、所属手册、测试。手册文件按 00–15 编号，内部使用章节号和多级大纲；删除旧文件后更新所有链接，不保留重复版本入口。
 
-各章节手册文件可一键合并：运行 `python docs/build_manual.py --docs docs/zh --output "AnnotationReviewer操作手册.md"`，将指定目录中从 `00_*.md` 至连续编号的最后一章合并。英文版使用 `python docs/build_manual.py --docs docs/en --output "AnnotationReviewer_User_Manual.md"`。未指定 `--docs` 时交互询问分册目录，未指定 `--output` 时询问输出文件（回车采用默认值）；目录或编号分册不存在时报错且不写入输出。脚本校验文件/标题编号和链接，按当前完整标题生成 GitHub 风格锚点并重写跨文件链接；复制分册内资源；分册外的项目资源按项目根目录解析并链接到原文件。保留代码区内容。生成文件不作为编辑源稿。
+各章节手册文件可一键合并：运行 `python docs/build/build_manual.py --docs docs/zh --output "AnnotationReviewer操作手册.md"`，将指定目录中从 `00_*.md` 至连续编号的最后一章合并。英文版使用 `python docs/build/build_manual.py --docs docs/en --output "AnnotationReviewer_User_Manual.md"`。未指定 `--docs` 时交互询问分册目录，未指定 `--output` 时询问输出文件（回车采用默认值）；目录或编号分册不存在时报错且不写入输出。脚本校验文件/标题编号和链接，按当前完整标题生成 GitHub 风格锚点并重写跨文件链接；复制分册内资源；分册外的项目资源按项目根目录解析并链接到原文件。保留代码区内容。生成文件不作为编辑源稿。
 
 ## 13. 验证矩阵与运行命令
 

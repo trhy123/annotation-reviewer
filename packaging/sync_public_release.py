@@ -20,6 +20,13 @@ MANUAL_EN = 'docs/en/00_Annotation_Reviewer_User_Manual.md'
 ARCHIVE_NAME = re.compile(r'AnnotationReviewer-[A-Za-z0-9_.+-]+\.(?:zip|7z)(?:\.part-[0-9]+)?\Z')
 
 
+MANUAL_PDFS = frozenset(('AnnotationReviewer-Manual-en.pdf', 'AnnotationReviewer-Manual-zh.pdf'))
+
+
+def checked_asset(name):
+    return name in MANUAL_PDFS or bool(ARCHIVE_NAME.fullmatch(name))
+
+
 def run(args, cwd=None, env=None, check=True):
     result = subprocess.run(args, cwd=cwd, env=env, capture_output=True)
     if check and result.returncode:
@@ -84,10 +91,6 @@ def documents(source, commit, ref, tag, source_description):
     files = {}
     for name, blob in tracked_files(source, commit, 'docs', 'README.md', 'README_zh.md', 'packaging','translations/zh_CN.json'):
         if PurePosixPath(name).name.casefold() == 'architecture.md':
-            continue
-        if name.startswith('docs/') and PurePosixPath(name).name.casefold()=='readme.md':
-            continue
-        if name.startswith('docs/') and not (name.startswith(('docs/en/', 'docs/zh/')) or name=='docs/build_manual.py'):
             continue
         if name.startswith('packaging/') and PurePosixPath(name).suffix.lower() not in ('.ico', '.png'):
             continue
@@ -164,13 +167,13 @@ def checksums(path):
         if not line.strip():
             continue
         match = re.fullmatch(r'([0-9a-fA-F]{64}) [ *](.+)', line)
-        if not match or not ARCHIVE_NAME.fullmatch(match[2]):
+        if not match or not checked_asset(match[2]):
             raise ValueError(f'Invalid SHA256SUMS entry: {line}')
         name = match[2]
         if name in result:
             raise ValueError(f'Duplicate SHA256SUMS entry: {name}')
         result[name] = match[1].lower()
-    if not result:
+    if not any(ARCHIVE_NAME.fullmatch(name) for name in result):
         raise ValueError('SHA256SUMS.txt contains no archive checksums.')
     return result
 
@@ -186,7 +189,7 @@ def download(public, tag, names, folder):
 
 def prepare_assets(release, tag, folder):
     assets = {item['name']: item for item in release['assets']
-              if ARCHIVE_NAME.fullmatch(item['name']) or
+              if checked_asset(item['name']) or
               item['name'] in ('SHA256SUMS.txt', 'REASSEMBLE_SPLIT_ARCHIVES.txt')}
     if 'SHA256SUMS.txt' not in assets or not any(ARCHIVE_NAME.fullmatch(name) for name in assets):
         raise ValueError('Source Release needs platform archives and SHA256SUMS.txt.')
@@ -194,8 +197,8 @@ def prepare_assets(release, tag, folder):
         raise ValueError('Each GitHub Release attachment must be smaller than 2 GiB.')
     download(False, tag, assets, folder)
     expected = checksums(folder / 'SHA256SUMS.txt')
-    if set(expected) != {name for name in assets if ARCHIVE_NAME.fullmatch(name)}:
-        raise ValueError('SHA256SUMS.txt does not exactly cover the platform archives.')
+    if set(expected) != {name for name in assets if checked_asset(name)}:
+        raise ValueError('SHA256SUMS.txt does not exactly cover the platform archives and manual PDFs.')
     hashes = {}
     for name, item in assets.items():
         path = folder / name
