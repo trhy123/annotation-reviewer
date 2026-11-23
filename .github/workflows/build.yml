@@ -283,8 +283,10 @@ jobs:
           python-version: '3.12'
       - name: Install manual build dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pandoc texlive-xetex texlive-latex-extra texlive-lang-chinese fonts-noto-cjk fonts-texgyre fonts-dejavu-core
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends \
+            pandoc texlive-xetex texlive-latex-extra texlive-lang-chinese texlive-fonts-recommended \
+            fonts-noto-cjk fonts-texgyre fonts-dejavu-core
       - name: Build manuals
         run: python docs/build/build_manual.py --pdf-dir release
       - name: Upload English manual PDF
