@@ -128,16 +128,17 @@ class ReleaseTests(unittest.TestCase):
         import yaml
         workflow = yaml.safe_load((ROOT/'.github/workflows/build.yml').read_text(encoding='utf-8'))
         self.assertIn("format('build-{0}', github.run_number)", workflow['env']['AR_RELEASE_TAG'])
-        uploads = [step['with'] for job in workflow['jobs'].values() for step in job['steps']
-                   if str(step.get('uses', '')).startswith('actions/upload-artifact@')]
-        archives = [upload for upload in uploads if not upload['name'].endswith('.pdf')]
+        uploads = {job: [step['with'] for step in data['steps']
+                         if str(step.get('uses', '')).startswith('actions/upload-artifact@')]
+                   for job, data in workflow['jobs'].items()}
+        archives = [upload for job, items in uploads.items() if job != 'manual-pdfs' for upload in items]
         self.assertEqual(len(archives), 5)
         for upload in archives:
             self.assertIn('-${{ env.AR_RELEASE_TAG }}.', upload['name'])
             self.assertEqual(upload['path'], 'release/'+upload['name'])
-        manuals = {upload['name']: upload['path'] for upload in uploads if upload['name'].endswith('.pdf')}
-        self.assertEqual(manuals, {name: 'release/'+name for name in
-                                  ('AnnotationReviewer-Manual-en.pdf', 'AnnotationReviewer-Manual-zh.pdf')})
+        manuals = {upload['name']: upload['path'] for upload in uploads['manual-pdfs']}
+        names = ['${{ steps.manuals.outputs.' + language + ' }}' for language in ('english', 'chinese')]
+        self.assertEqual(manuals, {name: 'release/'+name for name in names})
         self.assertIn('manual-pdfs', workflow['jobs']['publish-release']['needs'])
 
     def test_relative_cache_follows_relocated_project_and_child_process(self):

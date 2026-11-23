@@ -261,15 +261,26 @@ class PublicReleaseSyncTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
     def test_sync_uploads_both_verified_manual_pdfs(self):
-        for name in sorted(syncer.MANUAL_PDFS):
+        manual_names = [f'Annotation.Reviewer.User.Documentation.{language}.version.20261124.pdf'
+                        for language in ('English', 'Chinese')]
+        for name in manual_names:
             self.source_assets[name] = (f'%PDF-1.5 {name}').encode()
         self.source_assets['SHA256SUMS.txt'] = ''.join(
             f'{hashlib.sha256(data).hexdigest()}  {name}\n'
             for name, data in self.source_assets.items() if syncer.checked_asset(name)
         ).encode()
         self.source_release['assets'] = [self.asset(name, data) for name, data in self.source_assets.items()]
+        old_pdf = 'Annotation.Reviewer.User.Documentation.English.version.20261123.pdf'
+        self.source_assets[old_pdf] = b'An older manual retained on the source release'
+        self.source_release['assets'].append(self.asset(old_pdf, self.source_assets[old_pdf]))
         self.sync()
-        self.assertEqual(self.public_assets, self.source_assets)
+        self.assertEqual(self.public_assets, {name: data for name, data in self.source_assets.items() if name != old_pdf})
+        notes = syncer.release_notes(syncer.PUBLIC_REPOSITORY, '0.58', self.public_assets)
+        self.assertNotIn(old_pdf, notes)
+        for name in manual_names:
+            self.assertIn('/releases/download/0.58/' + name, notes)
+        self.assertIn('AnnotationReviewer-Manual-zh.pdf', syncer.release_notes(
+            syncer.PUBLIC_REPOSITORY, '0.71', ['AnnotationReviewer-Manual-zh.pdf']))
 
     def test_repeat_preserves_manual_pdf_and_newer_documentation(self):
         self.sync()

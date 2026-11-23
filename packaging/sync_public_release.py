@@ -20,11 +20,56 @@ MANUAL_EN = 'docs/en/00_Annotation_Reviewer_User_Manual.md'
 ARCHIVE_NAME = re.compile(r'AnnotationReviewer-[A-Za-z0-9_.+-]+\.(?:zip|7z)(?:\.part-[0-9]+)?\Z')
 
 
-MANUAL_PDFS = frozenset(('AnnotationReviewer-Manual-en.pdf', 'AnnotationReviewer-Manual-zh.pdf'))
+MANUAL_PDF = re.compile(
+    r'Annotation\.Reviewer\.User\.Documentation\.(Chinese|English)\.version\.([0-9]{8})\.pdf\Z')
+LEGACY_MANUAL_PDFS = {'AnnotationReviewer-Manual-en.pdf': 'English',
+                      'AnnotationReviewer-Manual-zh.pdf': 'Chinese'}
 
 
 def checked_asset(name):
-    return name in MANUAL_PDFS or bool(ARCHIVE_NAME.fullmatch(name))
+    return bool(ARCHIVE_NAME.fullmatch(name) or MANUAL_PDF.fullmatch(name) or name in LEGACY_MANUAL_PDFS)
+
+
+def release_notes(repository, tag, assets, *, prerelease=False):
+    ref = quote(tag, safe='')
+    home = f'https://github.com/{repository}'
+    version = 'pre-release' if prerelease else 'release'
+    notes = [
+        f'### Annotation Reviewer {tag} {version}',
+        '',
+        'Download the archive for your platform. Use **SHA256SUMS.txt** to verify the downloads.',
+        'For a split archive, download every part and see **REASSEMBLE_SPLIT_ARCHIVES.txt**.',
+        '',
+        '#### Versioned manuals in Markdown',
+        '',
+        f'- [English manual]({home}/blob/{ref}/{MANUAL_EN})',
+        f'- [Chinese manual]({home}/blob/{ref}/{MANUAL_ZH})',
+    ]
+    pdfs = []
+    for name in sorted(assets, reverse=True):
+        match = MANUAL_PDF.fullmatch(name)
+        if match:
+            language, date = match.groups()
+            label = f'{language} user manual (PDF, {date})'
+        elif name in LEGACY_MANUAL_PDFS:
+            label = f'{LEGACY_MANUAL_PDFS[name]} user manual (PDF)'
+        else:
+            continue
+        pdfs.append(f'- [{label}]({home}/releases/download/{ref}/{name})')
+    if pdfs:
+        notes.extend(('', '#### Offline PDFs', '', *pdfs))
+    notes.extend((
+        '',
+        '#### Choose a build',
+        '',
+        'Every build includes the review and editing tools. Choose an edition for your inference hardware.',
+        '',
+        '- Windows CUDA supports NVIDIA GPU and CPU inference.',
+        '- Windows CPU and Linux CPU use CPU inference. Choose Windows CPU if you do not have an NVIDIA GPU.',
+        '- Native macOS builds can use Metal (MPS) on compatible hardware.',
+        '',
+    ))
+    return '\n'.join(notes)
 
 
 def run(args, cwd=None, env=None, check=True):
@@ -197,10 +242,14 @@ def prepare_assets(release, tag, folder):
         raise ValueError('Each GitHub Release attachment must be smaller than 2 GiB.')
     download(False, tag, assets, folder)
     expected = checksums(folder / 'SHA256SUMS.txt')
-    if set(expected) != {name for name in assets if checked_asset(name)}:
-        raise ValueError('SHA256SUMS.txt does not exactly cover the platform archives and manual PDFs.')
+    archives = {name for name in assets if ARCHIVE_NAME.fullmatch(name)}
+    if not archives.issubset(expected) or not set(expected).issubset(assets):
+        raise ValueError('SHA256SUMS.txt must exactly cover the platform archives and refer to existing manual PDFs.')
     hashes = {}
     for name, item in assets.items():
+        # A release can retain older PDFs that are outside its current manifest.
+        if name not in expected and (MANUAL_PDF.fullmatch(name) or name in LEGACY_MANUAL_PDFS):
+            continue
         path = folder / name
         digest = file_hash(path)
         if path.stat().st_size != item['size']:
@@ -296,13 +345,8 @@ def sync(source, public, tag='', docs_ref='main'):
         if tag:
             if not public_release:
                 notes = temp / 'release-notes.md'
-                notes.write_text(f'''Annotation Reviewer {tag} trial release.
-
-Choose the platform archive for your operating system and verify it with SHA256SUMS.txt.
-For split archives (if present), download all parts and follow REASSEMBLE_SPLIT_ARCHIVES.txt.
-
-The version-specific user manual [English version](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/{MANUAL_EN}) and [Chinese version](https://github.com/{PUBLIC_REPOSITORY}/blob/{tag}/{MANUAL_ZH}) is stored in the matching documentation tag.
-''', encoding='utf-8')
+                notes.write_text(release_notes(PUBLIC_REPOSITORY, tag, hashes,
+                                               prerelease=source_release['prerelease']), encoding='utf-8')
                 args = ['release', 'create', tag, '--repo', PUBLIC_REPOSITORY, '--verify-tag', '--draft',
                         '--title', source_release['name'] or f'Annotation Reviewer {tag}',
                         '--notes-file', str(notes)]

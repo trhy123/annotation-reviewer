@@ -276,6 +276,8 @@ jobs:
     if: ${{ inputs.build_windows_cuda || inputs.build_windows_cpu || inputs.build_macos_arm64 || inputs.build_macos_intel || inputs.build_linux_x64 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      TZ: Asia/Shanghai
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -288,20 +290,28 @@ jobs:
             pandoc texlive-xetex texlive-latex-extra texlive-lang-chinese texlive-fonts-recommended \
             fonts-noto-cjk fonts-texgyre fonts-dejavu-core
       - name: Build manuals
-        run: python docs/build/build_manual.py --pdf-dir release
+        id: manuals
+        run: |
+          python docs/build/build_manual.py --pdf-dir release
+          shopt -s nullglob
+          for language in English Chinese; do
+            files=(release/Annotation.Reviewer.User.Documentation."${language}".version.????????.pdf)
+            [[ ${#files[@]} -eq 1 && -s "${files[0]}" ]]
+            printf '%s=%s\n' "${language,,}" "${files[0]##*/}" >> "$GITHUB_OUTPUT"
+          done
       - name: Upload English manual PDF
         uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-Manual-en.pdf
-          path: release/AnnotationReviewer-Manual-en.pdf
+          name: ${{ steps.manuals.outputs.english }}
+          path: release/${{ steps.manuals.outputs.english }}
           archive: false
           if-no-files-found: error
           retention-days: 2
       - name: Upload Chinese manual PDF
         uses: actions/upload-artifact@v7
         with:
-          name: AnnotationReviewer-Manual-zh.pdf
-          path: release/AnnotationReviewer-Manual-zh.pdf
+          name: ${{ steps.manuals.outputs.chinese }}
+          path: release/${{ steps.manuals.outputs.chinese }}
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -321,11 +331,14 @@ jobs:
       contents: write
       actions: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Download selected build artifacts
         uses: actions/download-artifact@v8
         with:
           path: release-assets
-          pattern: AnnotationReviewer-*
+          pattern: 'Annotation*'
           merge-multiple: true
           skip-decompress: true
 
@@ -344,8 +357,10 @@ jobs:
             exit 1
           fi
 
-          for language in en zh; do
-            test -s "release-assets/AnnotationReviewer-Manual-${language}.pdf"
+          shopt -s nullglob
+          for language in English Chinese; do
+            files=(release-assets/Annotation.Reviewer.User.Documentation."${language}".version.????????.pdf)
+            [[ ${#files[@]} -eq 1 && -s "${files[0]}" ]]
           done
 
           split_count=0
@@ -367,7 +382,7 @@ jobs:
                  -o -name 'AnnotationReviewer-*.7z' \
                  -o -name 'AnnotationReviewer-*.zip.part-*' \
                  -o -name 'AnnotationReviewer-*.7z.part-*' \
-                 -o -name 'AnnotationReviewer-Manual-??.pdf' \) \
+                 -o -name 'Annotation.Reviewer.User.Documentation.*.version.????????.pdf' \) \
               -printf '%P\n' | sort | xargs -r sha256sum > SHA256SUMS.txt
           )
 
@@ -435,7 +450,7 @@ jobs:
                  -o -name 'AnnotationReviewer-*.7z' \
                  -o -name 'AnnotationReviewer-*.zip.part-*' \
                  -o -name 'AnnotationReviewer-*.7z.part-*' \
-                 -o -name 'AnnotationReviewer-Manual-??.pdf' \
+                 -o -name 'Annotation.Reviewer.User.Documentation.*.version.????????.pdf' \
                  -o -name 'SHA256SUMS.txt' \
                  -o -name 'REASSEMBLE_SPLIT_ARCHIVES.txt' \) \
               -print | sort
@@ -446,22 +461,26 @@ jobs:
           fi
 
           split_parts="$(find release-assets -maxdepth 1 -type f -name '*.part-*' | wc -l | tr -d ' ')"
-          notes=$(cat <<EOT
-          Automated release from workflow run ${GITHUB_RUN_NUMBER}.
+          notes_file="${RUNNER_TEMP}/release-notes.md"
+          PYTHONPATH=packaging python3 - "$GH_REPO" "$tag" "$PUBLISH_MODE" "${assets[@]}" > "$notes_file" <<'PY'
+          import os
+          import sys
+          from sync_public_release import release_notes
 
-          Source branch: ${GITHUB_REF_NAME}
-          Source commit: ${GITHUB_SHA}
-          Included assets: ${#assets[@]}
-          Split archive parts: ${split_parts}
-          Media runtime tag: ${AR_MEDIA_RUNTIME_TAG:-latest-complete}
+          repository, tag, mode, *paths = sys.argv[1:]
+          print(release_notes(repository, tag, map(os.path.basename, paths), prerelease=mode == 'prerelease'))
+          PY
+          cat >> "$notes_file" <<EOT
 
-          English and Chinese PDF manuals are attached and covered by SHA256SUMS.txt.
+          #### Build details
 
-          Windows CUDA is distributed as a single high-compression 7z archive.
-
-          GitHub Release assets must each be under 2 GiB. Oversized archives are split into numbered parts as a fallback; see REASSEMBLE_SPLIT_ARCHIVES.txt when present.
+          - Workflow run: ${GITHUB_RUN_NUMBER}
+          - Source branch: ${GITHUB_REF_NAME}
+          - Source commit: ${GITHUB_SHA}
+          - Attachments: ${#assets[@]}
+          - Split archive parts: ${split_parts}
+          - Media runtime: ${AR_MEDIA_RUNTIME_TAG:-latest-complete}
           EOT
-          )
 
           if gh release view "${tag}" >/dev/null 2>&1; then
             is_prerelease="$(gh release view "${tag}" --json isPrerelease --jq '.isPrerelease')"
@@ -474,13 +493,13 @@ jobs:
                 --prerelease \
                 --latest=false \
                 --title "${title}" \
-                --notes "${notes}"
+                --notes-file "${notes_file}"
             else
               gh release edit "${tag}" \
                 --prerelease=false \
                 --latest \
                 --title "${title}" \
-                --notes "${notes}"
+                --notes-file "${notes_file}"
             fi
             gh release upload "${tag}" "${assets[@]}" --clobber
           else
@@ -488,7 +507,7 @@ jobs:
               "${tag}" "${assets[@]}"
               --target "${GITHUB_SHA}"
               --title "${title}"
-              --notes "${notes}"
+              --notes-file "${notes_file}"
             )
             if [[ "${PUBLISH_MODE}" == "prerelease" ]]; then
               create_args+=(--prerelease --latest=false)
