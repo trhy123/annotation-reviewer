@@ -356,6 +356,32 @@ class OrdinalDecoderTests(unittest.TestCase):
         self.assertEqual(mpegts_timestamp_filter("normal.mp4", target), "")
 
 
+    def test_forward_playback_takes_the_positioned_seek_decoder_once(self):
+        from threading import Event
+        from workers.decoding import ExactPausedFrameDecoder
+
+        reader = OrdinalVideoCapture(self.path, prefer_ffmpeg=True)
+        ready = Event()
+        frames = []
+        decoder = ExactPausedFrameDecoder(lambda *result: (frames.append(result), ready.set()))
+        try:
+            with patch('workers.decoding.open_video_capture', return_value=reader):
+                decoder.request(1, self.path, 2)
+                self.assertTrue(ready.wait(10))
+            self.assertFalse(frames[0][-1], frames[0][-1])
+            process = reader.process
+            self.assertIsNotNone(process)
+            self.assertIsNone(decoder.take_sequential_capture(self.path, 4, reader.ffmpeg, []))
+            self.assertIsNone(decoder.take_sequential_capture(self.path, 3, reader.ffmpeg, ['-threads', '1']))
+            self.assertIs(decoder.take_sequential_capture(self.path, 3, reader.ffmpeg, []), reader)
+            self.assertIsNone(decoder.take_sequential_capture(self.path, 3, reader.ffmpeg, []))
+            decoder.close()
+            np.testing.assert_array_equal(reader.read_frame(3), self.pictures[2])
+            self.assertIs(reader.process, process)
+        finally:
+            decoder.close()
+            reader.release()
+
     def test_hardware_failure_retries_verified_software_instead_of_counting_from_start(self):
         reader = OrdinalVideoCapture(self.path, prefer_ffmpeg=True, input_args=[
             "-hwaccel","d3d11va","-hwaccel_output_format","d3d11","-c:v","hevc_cuvid","-threads","4"],

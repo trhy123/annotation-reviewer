@@ -262,35 +262,25 @@ WINDOW_HELP = {
     'pin_scale_bar_btn': 'Fix the single scale bar to the expanded canvas using its reference frame. '
                          'For a bar without a reference frame, use the current frame. Click Apply to commit.',
     'apply_point_scale_btn': 'Apply the current calibration changes.',
-    'goto_point_check': 'Point buttons navigate to their stored frame or position.',
-    'set_point_check': 'Point buttons assign the current frame or a clicked image location.',
-    'sync_points_from_boutlist_btn': 'Read point and bout metadata from the linked bout-list record.',
-    'sync_points_to_boutlist_btn': 'Write the current point and bout metadata to the linked bout-list record.',
-    'set_start_btn': 'In set point mode, confirm the current frame or choose Clear to remove Start. In goto point mode, seek to Start.',
-    'set_end_btn': 'In set point mode, confirm the current frame or choose Clear to remove the explicit End. In goto point mode, seek to End; an unset End uses Capture as the fallback when available.',
-    'capture_btn': 'In set point mode, confirm the current frame or choose Clear to remove Capture. In goto point mode, seek to the capture reference used for timing and manual-track alignment.',
-    'hive_btn': 'In set point mode, click Hive: the Axis preview follows the pointer until you click inside the video, then stays at the chosen position. Click Hive again to commit. Click elsewhere outside the video to clear the candidate; Escape cancels. The preview does not change the Axis display setting. In goto point mode, center the existing Hive.',
-    'captor_point_btn': 'In set point mode, click Captor, choose a box, then click Captor again to commit its ID. Click elsewhere outside the video to clear the candidate; Escape cancels. In goto point mode, select the stored ID.',
-    'victim_point_btn': 'In set point mode, click Victim, choose a box, then click Victim again to commit its ID. Click elsewhere outside the video to clear the candidate; Escape cancels. In goto point mode, select the stored ID.',
-    'review_notes_edit': 'Free-form review notes saved as session metadata.',
     'info_event_type_combo': 'Type of information event to record; the selected type applies to a new event.',
     'info_event_start_btn': 'Set the selected information event start to the current frame.',
     'info_event_end_btn': 'Set the selected information event end to the current frame.',
     'info_event_delete_btn': 'Delete the selected information event.',
-    'info_event_verify_btn': 'Review the enabled questions for this bout. Answers are bout data, separate from saved question settings.',
-    'detect_model_browse_btn': 'Select model weights for new detection inference.',
-    'detect_batch_btn': 'Open batch detection input and output settings.',
-    'detect_start_btn': 'Start the selected detection mode using the current applied model and postprocess settings.',
-    'detect_pause_btn': 'Pause or resume the external detection worker at its next safe boundary.',
-    'detect_stop_btn': 'Request detection cancellation. Partial caches retain only complete committed frames.',
-    'detect_training_btn': 'Inspect model architecture, class names and available training metadata.',
-    'detect_yolo_conf': 'Low model confidence threshold for retained observations. Lower values can help recovery but increase noise and cache size.',
-    'detect_main_conf': 'Main confidence threshold used by postprocessing; low-confidence observations remain candidates only where recovery rules permit.',
-    'detect_yolo_iou': 'IoU threshold for model non-maximum suppression when NMS is available and enabled.',
-    'detect_yolo_imgsz': 'Inference image size in pixels, rounded to the model stride. Larger sizes cost more time and memory.',
-    'detect_yolo_max_det': 'Maximum detections retained per picture. Too low a value can truncate crowded scenes.',
-    'detect_yolo_nms': 'Auto follows the model default. Explicit On/Off is available only when supported by the model/runtime.',
-    'match_capture_spin': 'Capture reference frame in the video timeline for manual-track alignment.',
+    'inference_model_browse_btn': 'Select model weights for new inference.',
+    'inference_batch_btn': 'Open batch inference input and output settings.',
+    'inference_start_btn': 'Start the selected inference mode using the current applied model and postprocess settings.',
+    'inference_pause_btn': 'Pause or resume the external inference worker at its next safe boundary.',
+    'inference_stop_btn': 'Request inference cancellation. Partial caches retain only complete committed frames.',
+    'inference_training_btn': 'Inspect model architecture, class names and available training metadata.',
+    'inference_yolo_conf': 'Low model confidence threshold for retained observations. Lower values can help recovery but increase noise and cache size.',
+    'inference_main_conf': 'Main confidence threshold used by postprocessing; low-confidence observations remain candidates only where recovery rules permit.',
+    'inference_yolo_iou': 'IoU threshold for model non-maximum suppression when NMS is available and enabled.',
+    'inference_yolo_imgsz': 'Inference image size in pixels, rounded to the model stride. Larger sizes cost more time and memory.',
+    'inference_yolo_max_det': 'Maximum detections retained per picture. Too low a value can truncate crowded scenes.',
+    'inference_yolo_nms': 'Auto follows the model default. Explicit On/Off is available only when supported by the model/runtime.',
+    'unit_name_apply_btn': 'Apply the unit name to the current annotation.',
+    'unit_name_sync_btn': 'Compare the unit name with the mapped Boutlist field and confirm any update.',
+    'match_video_reference_edit': 'Enter a video frame number or a Frame marker reference such as ${capture_frame}.',
     'match_trk_capture_spin': 'Tracker calibration reference. Blank means unset; fractional and out-of-range references are allowed. Changing video Capture updates it to preserve alignment.',
     'match_trk_first_spin': 'First source frame represented in the imported manual trajectory.',
     'match_trk_last_spin': 'Last source frame represented in the imported manual trajectory.',
@@ -327,8 +317,8 @@ WINDOW_HELP = {
     'camera_motion_clear_all_btn': 'Clear the camera-motion keyframes after confirmation.',
     'camera_motion_auto_btn': 'Estimate camera motion using the available frames and anchor configuration.',
     'file_video_edit': 'Current video source path.',
-    'file_csv_edit': 'Current annotation database path. Legacy CSV can also be imported. Saving to a new file does not change the video source.',
-    'file_csv_info_label': 'Counts describe the selected saved annotation file. Pending edits and embedded raw detections are excluded. Statistics are read when the File page is shown and refreshed after the disk file changes.',
+    'file_annotation_edit': 'Current annotation database path. Legacy CSV can also be imported. Saving to a new file does not change the video source.',
+    'file_annotation_info_label': 'Counts describe the selected saved annotation file. Pending edits and embedded raw detections are excluded. Statistics are read when the File page is shown and refreshed after the disk file changes.',
     'file_manual_edit': 'Imported manual trajectory source path.',
     'file_demo_edit': 'Preview/demo video source path when configured.',
     'export_btn': 'Confirm time range, picture range and encoding in a non-modal Export settings window, then select the output video file.',
@@ -462,12 +452,12 @@ def install_window_help(window):
 
 DIALOG_HELP = {
     'ManualTrackMetadataDialog': {
-        'capture_frame': 'Capture reference frame in the video timeline.',
-        'trk_capture_frame': 'Corresponding capture frame in the Tracker source timeline.',
+        'trk_capture_frame': 'Calibration frame in the Tracker source timeline.',
+        'trk_video_reference': 'Enter a video frame number or a Frame marker reference such as ${capture_frame}.',
         'trk_fps': 'Tracker source frame rate, used for temporal alignment.',
         'trk_align_first_frame': 'First Tracker source frame represented by the imported points.',
         'trk_align_last_frame': 'Last Tracker source frame represented by the imported points.',
-        'trk_reverse': 'Reverse the imported frame axis before aligning capture references.',
+        'trk_reverse': 'Reverse the imported frame axis before aligning the two reference frames.',
         'scale_px_per_cm': 'Image pixels per centimeter for conversion from manual physical coordinates.',
     },
     'ExportSettingsDialog': {
@@ -479,16 +469,16 @@ DIALOG_HELP = {
         'quality_spin': 'Encoder-specific quality value. This controls video compression, not detection confidence.',
         'workers_spin': 'Number of CPU overlay render workers for video export.',
     },
-    'BatchDetectionDialog': {
+    'BatchInferenceDialog': {
         'add_btn': 'Add source videos to the batch queue.',
         'clear_btn': 'Remove selected queue entries without deleting their source files.',
-        'out_dir_edit': 'Destination folder for batch detection output.',
+        'out_dir_edit': 'Destination folder for batch inference output.',
         'browse_btn': 'Choose the batch output folder.',
         'start_btn': 'Start queued tasks using settings captured when each task starts.',
         'delay_btn': 'Move selected queued tasks to the end; running and completed tasks are unchanged.',
         'pause_btn': 'Pause or resume active batch processing.',
         'stop_btn': 'Request cancellation of batch processing; complete cache frames remain available.',
-        'parallel_spin': 'Maximum number of simultaneous detection tasks; each task consumes memory and possibly GPU memory.',
+        'parallel_spin': 'Maximum number of simultaneous inference tasks; each task consumes memory and possibly GPU memory.',
         'auto_parallel_check': 'Choose batch concurrency automatically from available resources.',
         'same_folder_check': 'Place each result beside its source video instead of the common output folder.',
     },
@@ -553,62 +543,62 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
         'boutlist.open': 'Open the selected bout and bring the main window forward while keeping this window open. Selecting the currently open bout keeps its files and unsaved edits loaded.',
         'transport.frame_count': 'Total navigable frames: {v0}. Frame numbers follow decoded-picture order, starting at 1.',
         'timeline.frame_count_mismatch': 'The annotation file contains frame {v0}, but this video has {v1} decoded pictures. Navigation is limited to the video; annotation rows are retained.',
-        'detection_controller.scroll': 'Unwrapped status text. Scroll horizontally for complete paths; select text '
+        'inference_controller.scroll': 'Unwrapped status text. Scroll horizontally for complete paths; select text '
                                 'to copy. Rate is processing speed relative to real time.',
- 'detection_controller.combo': 'Raw only stores YOLO/tracker output in one SQLite project. Raw + Postprocess stores raw and final rows together; '
+ 'inference_controller.combo': 'Raw only stores YOLO/tracker output in one SQLite project. Raw + Postprocess stores raw and final rows together; '
                                  'Replay reads embedded raw without running YOLO and creates a self-contained result.',
- 'detection_controller.cache_btn': '{v0}\n'
+ 'inference_controller.cache_btn': '{v0}\n'
                                    '{v1}; committed through frame {v2}\n'
                                    'Click Choose raw again to exit the preview; no files are deleted.',
- 'detection_controller.cache_btn_2': 'Choose an upstream SQLite cache for this video. Explicit Raw edits modify the cache; Replay does not run YOLO.',
- 'detection_controller.main_detect_model_info_label': 'Read from the selected checkpoint, not the renamed '
+ 'inference_controller.cache_btn_2': 'Choose an upstream SQLite cache for this video. Explicit Raw edits modify the cache; Replay does not run YOLO.',
+ 'inference_controller.main_inference_model_info_label': 'Read from the selected checkpoint, not the renamed '
                                                       'file.',
- 'detection_dialogs.action': 'Run all committed raw frames with final cleanup and create one self-contained SQLite project.',
- 'detection_dialogs.action_2': 'Cancel pending computation; keep the previous picture.',
- 'detection_dialogs.action_3': 'Go to the previous event of the focused track.',
- 'detection_dialogs.action_4': 'Go to the next event of the focused track.',
- 'detection_dialogs.action_5': 'Restore normal preview emphasis.',
- 'detection_dialogs.clear_btn': 'Remove selected tasks only. Running tasks stop first; output files are '
+ 'inference_dialogs.action': 'Run all committed raw frames with final cleanup and create one self-contained SQLite project.',
+ 'inference_dialogs.action_2': 'Cancel pending computation; keep the previous picture.',
+ 'inference_dialogs.action_3': 'Go to the previous event of the focused track.',
+ 'inference_dialogs.action_4': 'Go to the next event of the focused track.',
+ 'inference_dialogs.action_5': 'Restore normal preview emphasis.',
+ 'inference_dialogs.clear_btn': 'Remove selected tasks only. Running tasks stop first; output files are '
                                 'never deleted. Delete has the same effect.',
- 'detection_dialogs.delay_btn': 'Move selected queued tasks to the end. Running and completed tasks are '
+ 'inference_dialogs.delay_btn': 'Move selected queued tasks to the end. Running and completed tasks are '
                                 'unchanged.',
- 'detection_dialogs.start_btn': 'Start/resume selected tasks, or all tasks if nothing is selected. Selected '
-                                'queued tasks move to the front. New launches use the current Detection '
+ 'inference_dialogs.start_btn': 'Start/resume selected tasks, or all tasks if nothing is selected. Selected '
+                                'queued tasks move to the front. New launches use the current Inference '
                                 'settings.',
- 'detection_dialogs.pause_btn': 'Pause selected tasks, or all if nothing is selected. Paused workers keep '
+ 'inference_dialogs.pause_btn': 'Pause selected tasks, or all if nothing is selected. Paused workers keep '
                                 'their process/GPU slot; Start resumes them.',
- 'detection_dialogs.stop_btn': 'Stop selected tasks, or all if nothing is selected. Restarting a stopped '
+ 'inference_dialogs.stop_btn': 'Stop selected tasks, or all if nothing is selected. Restarting a stopped '
                                'task creates a new run from frame 1.',
- 'detection_dialogs.preview_label': 'Visible interval around the fixed anchor. Extra tracking context is '
+ 'inference_dialogs.preview_label': 'Visible interval around the fixed anchor. Extra tracking context is '
                                     'computed automatically; full replay is needed for final results.',
- 'detection_dialogs.before_spin': 'Visible seconds before the anchor frame.',
- 'detection_dialogs.after_spin': 'Visible seconds after the anchor frame.',
- 'detection_dialogs.anchor_btn': 'Apply Before / After around the current player frame and calculate the preview.',
- 'detection_dialogs.stop_preview_btn': 'Stop preview calculation; keep completed results.',
- 'detection_dialogs.loop_check': 'Loop the selected preview range in the existing player.',
- 'detection_dialogs.view_combo': 'Current draft, a kept trial, raw detections, or reviewed annotations '
+ 'inference_dialogs.before_spin': 'Visible seconds before the anchor frame.',
+ 'inference_dialogs.after_spin': 'Visible seconds after the anchor frame.',
+ 'inference_dialogs.anchor_btn': 'Apply Before / After around the current player frame and calculate the preview.',
+ 'inference_dialogs.stop_preview_btn': 'Stop preview calculation; keep completed results.',
+ 'inference_dialogs.loop_check': 'Loop the selected preview range in the existing player.',
+ 'inference_dialogs.view_combo': 'Current draft, a kept trial, raw detections, or reviewed annotations '
                                  '(Off).',
- 'detection_dialogs.keep_btn': 'Keep the completed current result and its settings; up to five trials per '
+ 'inference_dialogs.keep_btn': 'Keep the completed current result and its settings; up to five trials per '
                                'video.',
- 'detection_dialogs.update_btn': 'Replay the current draft now. Does not run YOLO or load annotations.',
- 'detection_dialogs.scheme_combo': 'Choose a preset or kept trial for the editable Reference column. '
+ 'inference_dialogs.update_btn': 'Replay the current draft now. Does not run YOLO or load annotations.',
+ 'inference_dialogs.scheme_combo': 'Choose a preset or kept trial for the editable Reference column. '
                                    'Selection does not change Current; reference edits never overwrite its '
                                    'source.',
- 'detection_dialogs.use_btn': 'Copy the scheme into the editable Current column; the kept trial is '
+ 'inference_dialogs.use_btn': 'Copy the scheme into the editable Current column; the kept trial is '
                               'unchanged.',
- 'detection_dialogs.table_horizontalHeaderItem_2': 'Editable reference copy. Yellow means different from '
+ 'inference_dialogs.table_horizontalHeaderItem_2': 'Editable reference copy. Yellow means different from '
                                                    'Current. Use reference to preview it as Current.',
- 'detection_dialogs.table_horizontalHeaderItem_3': 'Read-only parameters of the displayed result. Red means '
+ 'inference_dialogs.table_horizontalHeaderItem_3': 'Read-only parameters of the displayed result. Red means '
                                                    'different from Current, including stale results while '
                                                    'updating.',
- 'detection_dialogs.load_btn': 'Apply settings, then explicitly import the full result into reviewed '
+ 'inference_dialogs.load_btn': 'Apply settings, then explicitly import the full result into reviewed '
                                'annotations.',
- 'detection_dialogs.cancel': 'Discard draft settings and restore the previous display. Explicitly exported '
+ 'inference_dialogs.cancel': 'Discard draft settings and restore the previous display. Explicitly exported '
                              'files are not deleted.',
- 'detection_dialogs.apply': 'Save Current settings for future runs, keep the preview and close.',
- 'detection_dialogs.button': 'Read or export a complete parameter snapshot. Does not run code or overwrite '
+ 'inference_dialogs.apply': 'Save Current settings for future runs, keep the preview and close.',
+ 'inference_dialogs.button': 'Read or export a complete parameter snapshot. Does not run code or overwrite '
                              'annotations.',
- 'detection_dialogs.reference': 'Temporary reference value only. Use reference copies it into Current for '
+ 'inference_dialogs.reference': 'Temporary reference value only. Use reference copies it into Current for '
                                 'preview; the source preset/trial is unchanged.',
  'tracking_controller.rate_label': 'Decode wait {v0:.1f} ms · match {v1:.1f} ms · display preparation {v2:.1f} ms.',
  'data.display.settings_scope': 'Choose All or one Display group. Save settings writes only this scope. Other unsaved groups remain pending.',
@@ -694,65 +684,65 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                              'review/final state are identical. This changes display only.',
  'operations.camera.camera_track_anchor_btn': 'Track the selected background anchor in Tracking > Track '
                                               'Motion. Preview first; Finish creates one Camera undo entry.',
- 'operations.detection.detect_batch_size_spin': 'YOLO frames per GPU batch. Larger values can improve GPU '
+ 'operations.inference.inference_batch_size_spin': 'YOLO frames per GPU batch. Larger values can improve GPU '
                                                 'utilization but use more VRAM.',
- 'operations.detection.detect_batch_wait_spin': 'Maximum seconds to wait before running a partially filled '
+ 'operations.inference.inference_batch_wait_spin': 'Maximum seconds to wait before running a partially filled '
                                                 'YOLO batch. 0 waits until the batch is full or the video '
                                                 'ends.',
- 'operations.detection.detect_predict_workers_spin': 'Parallel YOLO predict workers for '
+ 'operations.inference.inference_predict_workers_spin': 'Parallel YOLO predict workers for '
                                                      'predict_integrator/process_integrator. '
                                                      'process_integrator loads one model per worker process.',
- 'operations.detection.detect_model_info_label': 'Read from the selected trusted checkpoint; unknown fields '
+ 'operations.inference.inference_model_info_label': 'Read from the selected trusted checkpoint; unknown fields '
                                                  'are not guessed from its filename.',
- 'operations.detection.detect_yolo_conf': 'Confidence floor: retain YOLO/tracker candidates at or above this '
+ 'operations.inference.inference_yolo_conf': 'Confidence floor: retain YOLO/tracker candidates at or above this '
                                           'value. With Dual confidence off this is the single threshold. '
                                           'Lowering it requires new inference if the cache discarded these '
                                           'candidates.',
- 'operations.detection.detect_main_conf': 'Main confidence: normal association and new identities require '
+ 'operations.inference.inference_main_conf': 'Main confidence: normal association and new identities require '
                                           'this value. Lower-confidence retained observations can only '
                                           'support existing confirmed identities. Enable Dual confidence in '
                                           'Postprocess settings; this threshold is replayable.',
- 'operations.detection.detect_yolo_iou': 'IoU for ordinary bbox NMS. Inactive with native NMS-free '
+ 'operations.inference.inference_yolo_iou': 'IoU for ordinary bbox NMS. Inactive with native NMS-free '
                                          'inference; unrelated to postprocess association IoU.',
- 'operations.detection.detect_yolo_imgsz': 'Inference size, rounded to the nearest multiple of 32 (ties '
+ 'operations.inference.inference_yolo_imgsz': 'Inference size, rounded to the nearest multiple of 32 (ties '
                                            'round up). rect=True is fixed. A model with a larger stride may '
                                            'pad further.',
- 'operations.detection.detect_yolo_max_det': 'Maximum upstream detections per frame; requires new inference.',
- 'operations.detection.detect_yolo_nms': 'Auto preserves the model default. False requires a native NMS-free '
+ 'operations.inference.inference_yolo_max_det': 'Maximum upstream detections per frame; requires new inference.',
+ 'operations.inference.inference_yolo_nms': 'Auto preserves the model default. False requires a native NMS-free '
                                          'head; older Ultralytics versions use end2end internally. This is '
                                          'not export-time NMS.',
- 'operations.detection.detect_yolo_augment': 'Test-time augmentation. Slower; support depends on the '
+ 'operations.inference.inference_yolo_augment': 'Test-time augmentation. Slower; support depends on the '
                                              'model/head. Requires new inference.',
- 'operations.detection.detect_yolo_agnostic_nms': 'Class-agnostic suppression with ordinary NMS. In '
+ 'operations.inference.inference_yolo_agnostic_nms': 'Class-agnostic suppression with ordinary NMS. In '
                                                   'supported end-to-end heads this instead controls '
                                                   'class-agnostic output selection; it does not enable IoU '
                                                   'NMS.',
- 'operations.detection.detect_settings_btn': 'Postprocess settings: edit parameters, then click Center here / Update '
+ 'operations.inference.inference_settings_btn': 'Postprocess settings: edit parameters, then click Center here / Update '
                                              'to preview, keep trials, or run full exact replay.',
- 'operations.detection.controller_load_btn': 'Load the generated result database for editing and saving. Existing '
+ 'operations.inference.controller_load_btn': 'Load the generated result database for editing and saving. Existing '
                                              'annotations require confirmation.',
- 'operations.detection.detect_model_edit': 'Upstream model: changing this requires a new raw inference run.',
- 'operations.detection.detect_pipeline_combo': 'Upstream inference pipeline: changing this requires a new '
+ 'operations.inference.inference_model_edit': 'Upstream model: changing this requires a new raw inference run.',
+ 'operations.inference.inference_pipeline_combo': 'Upstream inference pipeline: changing this requires a new '
                                                'raw run.',
- 'operations.detection.detect_show_frame_check': 'Follow inference progress with synchronized video and '
+ 'operations.inference.inference_show_frame_check': 'Follow inference progress with synchronized video and '
                                                  'overlays. Disabling does not stop inference.',
- 'operations.detection.detect_output_edit': 'Output directory for SQLite projects containing raw, final rows and provenance. Each run '
+ 'operations.inference.inference_output_edit': 'Output directory for SQLite projects containing raw, final rows and provenance. Each run '
                                             'uses a separate destination.',
- 'operations.detection.detect_device_combo': 'Upstream inference device. Changes affect the next inference '
+ 'operations.inference.inference_device_combo': 'Upstream inference device. Changes affect the next inference '
                                              'run; replay needs no GPU.',
- 'operations.detection.detect_half_check': 'Use half precision when supported. Changing this requires a new '
+ 'operations.inference.inference_half_check': 'Use half precision when supported. Changing this requires a new '
                                            'inference run.',
- 'operations.detection.detect_batch_size_spin_2': 'Maximum upstream inference batch size. Larger batches may '
+ 'operations.inference.inference_batch_size_spin_2': 'Maximum upstream inference batch size. Larger batches may '
                                                   'require substantially more VRAM. This is a frame count, not a memory size. '
                                                   'Actual batch size also depends on Batch wait and decoded frames; later batches '
                                                   'can be larger than the first warm-up batch. Start small when changing model or image size.',
- 'operations.detection.detect_batch_wait_spin_2': 'Maximum batch formation wait in seconds. Applies to the '
+ 'operations.inference.inference_batch_wait_spin_2': 'Maximum batch formation wait in seconds. Applies to the '
                                                   'next inference run, not postprocessing.',
- 'operations.detection.detect_predict_workers_spin_2': 'Workers are not used by track_batch; Ultralytics '
+ 'operations.inference.inference_predict_workers_spin_2': 'Workers are not used by track_batch; Ultralytics '
                                                        'track runs as one batched stream.',
- 'operations.detection.detect_predict_workers_spin_3': 'Thread workers inside one detection process. Each '
+ 'operations.inference.inference_predict_workers_spin_3': 'Thread workers inside one inference process. Each '
                                                        'worker has a YOLO model instance.',
- 'operations.detection.detect_predict_workers_spin_4': 'Process workers. Each worker is a child process with '
+ 'operations.inference.inference_predict_workers_spin_4': 'Process workers. Each worker is a child process with '
                                                        'its own YOLO model instance.',
  'operations.edit.clear_id_btn': 'Clear ID selection',
  'operations.edit.id_jump_btn': 'Select IDs from the ID field',
@@ -768,7 +758,7 @@ TEXT = {'boutlist.undo': 'Undo the last saved cell edit in this Boutlist (Ctrl+Z
                                   'next unused ID.',
  'operations.edit.split_btn': 'Change ID within Range. A single frame splits from that frame forward, or backward when Reverse is on.',
  'operations.edit.find_duplicate_id_btn': 'List IDs that occur more than once in the same frame.',
- 'operations.file.file_csv_select_btn': 'Select opens an annotation file and offers Append or Replace. '
+ 'operations.file.file_annotation_select_btn': 'Select opens an annotation file and offers Append or Replace. '
                                    'Replace loads that file and its saved history. Close removes the selected '
                                    'source from this review. Selecting a raw cache opens it for preview.',
  'operations.match.widget': 'Alignment is shared by all manual tracks. Reopen every finalized track before '
@@ -921,9 +911,7 @@ TEXT.update({
     'detection.preview.save': 'Save the displayed Raw/Mixed/Trial source as a normal annotation database; review data stays unchanged.',
     'detection.preview.apply_raw': 'Copy manual box/class edits, additions and deletions to Raw. Stable ID renumbering is not copied.',
     'detection.preview.reprocess': 'Recompute loaded ranges containing directly edited Raw frames, using each range\'s config and preceding context.',
-    'points.identity_pick': 'Select an ID in the video. Click outside the video image to clear the candidate, then click the same Captor/Victim button again to apply. Escape cancels the draft.',
-    'points.hive_pick': 'Move the pointer to preview the Hive coordinate axes, then click in the canvas, including outside the video, to fix the candidate. Click Hive again to apply. Click elsewhere in the main window to clear the candidate. Escape cancels the draft. The Axis display setting is unchanged.',
-    'points.clear': 'Clear this point value. The change is recorded in History and can be undone.',
+    'types.marker_types': 'Choose the marker fields and their styles. Save settings applies the changes.',
     'display.hud.frame': 'Show the current decoded frame number and total frame count in the fixed HUD. Video export uses the same setting.',
     'display.hud.time': 'Show the elapsed time and total duration of the source video in the HUD. Video export uses the same setting.',
     'display.hud.scale': 'Show a scale bar using the current calibration. Preview accounts for display zoom; export uses output pixels.',
@@ -959,7 +947,7 @@ TEXT.update({
     'model.no_metadata': 'The model metadata worker returned no metadata. Check the worker runtime and model format.',
     'model.timeout': 'Reading model metadata timed out. The metadata worker was stopped; select the model again to retry.',
     'file.raw_unavailable': 'The associated raw detections cannot be used. Locate the matching raw cache or a result containing it, save reviewed annotations without raw, or cancel. Annotation rows and edit history are kept when raw is omitted.\n\n{error}',
-    'detection.embedded_raw': 'This result already contains upstream raw detections:\n{path}\n\nUse its embedded raw detections? Choose No to select an external file. Current annotations are kept.',
+    'inference.embedded_raw': 'This result already contains upstream raw detections:\n{path}\n\nUse its embedded raw detections? Choose No to select an external file. Current annotations are kept.',
     'filter.data_field': 'Actual data column: {column}. Conditions are evaluated on each record before ID aggregation.',
     'weights.mode': 'Fixed uses the entered proportions. Calibrated estimates one shared set when a template is added or Recalculate is pressed, then holds it fixed. Adaptive begins with the same calibration and slowly updates from reliable matches. Candidate generation and feature score formulas remain unchanged.',
     'weights.recalculate': 'Re-estimate shared weights at the current confirmed target position using existing feature scores. Set a template or correct this frame first if its position is unknown. This pauses Auto and preserves pending annotations.',

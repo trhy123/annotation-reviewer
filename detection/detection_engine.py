@@ -429,6 +429,9 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         if class_names is None:
             from core.class_catalog import load_class_catalog
             class_names = load_class_catalog()[0]
+        from detection.model_info import inference_class_names
+        class_names = inference_class_names(self.model, class_names)
+        self.model_task = getattr(self.model, 'task', None)
         self.class_names = {int(key):str(value) for key,value in (class_names.items() if isinstance(class_names,dict) else enumerate(class_names))}
         self.configured_class_names = dict(self.class_names)
         self.scale_dict = scale_dict
@@ -590,6 +593,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
             try:
                 replay_reader = replay_source if replay_source is not None else RawCacheReader(replay_cache)
                 recorded = replay_reader.metadata
+                self.model_task = recorded.get('model_task')
                 names = recorded.get('class_names') or self.configured_class_names
                 self.class_names = {int(key):str(value) for key,value in (names.items() if isinstance(names,dict) else enumerate(names))}
                 self.bee_class_id = recorded.get('bee_class_id',next((key for key,name in self.class_names.items() if name.casefold() == 'bee'),-1))
@@ -621,6 +625,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                 "width": width, "height": height, "total_frames": total_frames,
                 "scale": float(scale), "has_scale": bool(has_scale),
                 "bee_class_id": int(self.bee_class_id), "hornet_class_id": int(self.hornet_class_id),
+                "model_task": self.model_task, "class_names": self.class_names,
                 "tracker": TRACKER_TYPE, "upstream_conf": float(yolo_conf),
                 "upstream_iou": float(yolo_iou), "upstream_imgsz": int(yolo_imgsz),
                 "upstream_max_det": int(yolo_max_det), "pipeline": str(yolo_pipeline),

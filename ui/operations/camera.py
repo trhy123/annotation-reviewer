@@ -20,8 +20,9 @@ from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QWidget
 from bisect import bisect_left, bisect_right
 from core.camera_geometry import (
+    camera_motion_from_anchors,
     expanded_motion_bounds, interpolate_camera_points, inverse_camera_matrices,
-    transform_points_homography, translation_matrices,
+    transform_points_homography, transform_trail_polylines, translation_matrices,
 )
 from core.reviewer_core import contiguous_ranges
 from core.reviewer_core import ranges_to_text
@@ -37,7 +38,7 @@ import math
 import numpy as np
 import pandas as pd
 import re
-from ui.tables import TABLE_ANCHOR_ROW_ROLE, apply_table_item_alignment, configure_table_headers
+from ui.tables import HorizontalScrollTable, TABLE_ANCHOR_ROW_ROLE, apply_table_item_alignment, configure_table_headers
 from ui.widgets import CyclicTriStateCheckBox, QComboBox, SimpleFloatEdit, SimpleIntEdit
 
 
@@ -123,7 +124,8 @@ class OperationsCameraMixin:
         self.camera_motion_model_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         layout.addWidget(self.camera_motion_model_label, 2, 4, 1, 3)
 
-        self.camera_motion_table = QTableWidget(0, 0)
+        self.camera_motion_table = HorizontalScrollTable(0, 0)
+        self.camera_motion_table.scroll_vertically_with_alt = True
         configure_table_headers(self.camera_motion_table, enable_sort=False)
         self.camera_motion_table.horizontalHeader().setSortIndicatorShown(False)
         self.camera_motion_table.horizontalHeader().setDefaultSectionSize(100)
@@ -636,98 +638,8 @@ class OperationsCameraMixin:
         reference_points: list[tuple[int, int]],
         activity_points: list[tuple[int, int]] | None = None,
     ) -> dict[str, Any]:
-        if not current_points or not reference_points:
-            return {"active": False, "dx": 0, "dy": 0, "model": "none", "homography": np.eye(3, dtype=float).tolist()}
-        count = min(len(current_points), len(reference_points))
-        cur = np.array(current_points[:count], dtype=np.float64)
-        ref = np.array(reference_points[:count], dtype=np.float64)
-        absolute_deltas = cur - ref
-        threshold = float(self.camera_motion_threshold())
-        activity_base = ref
-        if activity_points:
-            activity_count = min(count, len(activity_points))
-            if activity_count > 0:
-                activity_base = np.array(activity_points[:activity_count], dtype=np.float64)
-                cur_for_activity = cur[:activity_count]
-            else:
-                cur_for_activity = cur
-        else:
-            cur_for_activity = cur
-        movement_deltas = cur_for_activity - activity_base
-        movement = float(np.max(np.linalg.norm(movement_deltas, axis=1))) if len(movement_deltas) else 0.0
-        absolute_movement = float(np.max(np.linalg.norm(absolute_deltas, axis=1))) if len(absolute_deltas) else 0.0
-        active = bool(movement > 0.0 and movement >= threshold)
-        centroid_delta = np.mean(movement_deltas, axis=0) if len(movement_deltas) else np.array([0.0, 0.0])
-        dx = int(round(float(centroid_delta[0]))) if active else 0
-        dy = int(round(float(centroid_delta[1]))) if active else 0
-        matrix = np.eye(3, dtype=float)
-        model = self.camera_motion_model_name()
-        inliers = int(count)
-        if absolute_movement > 0.0:
-            if count == 1 or np.all(absolute_deltas == absolute_deltas[0]):
-                matrix[:2, 2] = np.rint(absolute_deltas[0])
-                model = "translation"
-            elif count == 2:
-                ref_vec = ref[1] - ref[0]
-                cur_vec = cur[1] - cur[0]
-                ref_len = float(np.linalg.norm(ref_vec))
-                cur_len = float(np.linalg.norm(cur_vec))
-                if ref_len > 1.0e-6 and cur_len > 1.0e-6:
-                    scale = cur_len / ref_len
-                    ref_angle = math.atan2(float(ref_vec[1]), float(ref_vec[0]))
-                    cur_angle = math.atan2(float(cur_vec[1]), float(cur_vec[0]))
-                    theta = cur_angle - ref_angle
-                    cos_t = math.cos(theta)
-                    sin_t = math.sin(theta)
-                    a = scale * cos_t
-                    b = scale * sin_t
-                    ref_center = np.mean(ref, axis=0)
-                    cur_center = np.mean(cur, axis=0)
-                    tx = float(cur_center[0] - (a * ref_center[0] - b * ref_center[1]))
-                    ty = float(cur_center[1] - (b * ref_center[0] + a * ref_center[1]))
-                    matrix = np.array([[a, -b, tx], [b, a, ty], [0.0, 0.0, 1.0]], dtype=float)
-                    model = "similarity"
-                else:
-                    matrix = np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)], [0.0, 0.0, 1.0]], dtype=float)
-                    model = "translation"
-            elif count == 3:
-                affine = cv2.getAffineTransform(ref[:3].astype(np.float32), cur[:3].astype(np.float32))
-                if affine is not None and np.isfinite(affine).all():
-                    matrix = np.vstack([affine.astype(float), [0.0, 0.0, 1.0]])
-                    model = "affine"
-                else:
-                    matrix = np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)], [0.0, 0.0, 1.0]], dtype=float)
-                    model = "translation"
-            else:
-                method = cv2.RANSAC if count > 4 else 0
-                found, mask = cv2.findHomography(ref, cur, method, max(1.0, threshold))
-                if found is not None and np.isfinite(found).all() and abs(float(found[2, 2])) > 1.0e-9:
-                    matrix = found / float(found[2, 2])
-                    model = "perspective"
-                    if mask is not None:
-                        inliers = int(np.asarray(mask).astype(bool).sum())
-                else:
-                    affine, mask = cv2.estimateAffine2D(ref, cur, method=cv2.RANSAC, ransacReprojThreshold=max(1.0, threshold))
-                    if affine is not None and np.isfinite(affine).all():
-                        matrix = np.vstack([affine.astype(float), [0.0, 0.0, 1.0]])
-                        model = "affine"
-                        if mask is not None:
-                            inliers = int(np.asarray(mask).astype(bool).sum())
-                    else:
-                        matrix = np.array([[1.0, 0.0, float(dx)], [0.0, 1.0, float(dy)], [0.0, 0.0, 1.0]], dtype=float)
-                        model = "translation"
-        else:
-            model = "none"
-        return {
-            "active": active,
-            "dx": dx,
-            "dy": dy,
-            "source": "keyframe",
-            "model": model,
-            "anchor_count": int(count),
-            "inlier_count": int(inliers),
-            "homography": matrix.tolist(),
-        }
+        return camera_motion_from_anchors(current_points, reference_points, activity_points,
+                                         threshold=self.camera_motion_threshold())
 
     def camera_segment_hud_vectors(self, max_frame: int) -> dict[int, dict[str, Any]]:
         if not self.camera_motion_keyframes:
@@ -1721,18 +1633,6 @@ class OperationsCameraMixin:
         self._camera_reference_matrix_cache = (key, matrix)
         return matrix
 
-    def hive_reference_frame(self):
-        return safe_int(self.session.working_info_points.get('hive_reference_frame'), 1) or 1
-
-    def hive_point_in_reference(self):
-        x, y = self.session.working_hive_x_px, self.session.working_hive_y_px
-        if x is None or y is None:
-            return None
-        if ('hive_reference_frame' not in self.session.working_info_points
-                and (self.camera_motion_keyframes or self.camera_motion_by_frame)):
-            return self.camera_canvas_point_to_source(float(x), float(y), 1)
-        return float(x), float(y)
-
     def source_point_to_camera_canvas(self, x: float, y: float, frame_id: int | None = None) -> tuple[float, float] | None:
         matrix = self.camera_canvas_matrix_for_frame(frame_id)
         if matrix is None:
@@ -1759,27 +1659,21 @@ class OperationsCameraMixin:
         camera_marker: Any,
         *,
         warp_frame: bool = True,
+        trails_in_reference: bool = False,
         video_info: dict | None = None,
-        reference_points=None,
-    ) -> tuple[np.ndarray | None, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], Any, dict[str, Any], tuple[float, float] | None, tuple[float, float] | None, np.ndarray | None]:
+    ) -> tuple[np.ndarray | None, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], Any, dict[str, Any], np.ndarray | None]:
         video_info = dict(self.session.video_info() if video_info is None else video_info)
-        hive_source, axis_source = (reference_points if reference_points is not None
-                                    else (self.canvas.hive_point, self.canvas.axis_origin_point))
         info = self.camera_canvas_geometry(frame_id=int(frame_id))
         if info is None:
-            return frame, overlay_items, trails, manual_points, camera_marker, video_info, hive_source, axis_source, None
+            return frame, overlay_items, trails, manual_points, camera_marker, video_info, None
         matrix = np.asarray(info["matrices"].get(int(frame_id), np.eye(3, dtype=float)), dtype=float)
         canvas_size = (int(info["width"]), int(info["height"]))
         out_frame = frame
         if frame is not None and warp_frame:
             out_frame = self.warp_camera_canvas_frame(frame, matrix, canvas_size)
         mapped_items = [self.camera_canvas_transform_box(item, matrix) for item in overlay_items]
-        mapped_trails: list[dict[str, Any]] = []
-        for trail in trails:
-            mapped = dict(trail)
-            points = transform_points_homography(trail.get("points", []), matrix)
-            mapped["points"] = list(map(tuple, points[np.isfinite(points).all(axis=1)].tolist()))
-            mapped_trails.append(mapped)
+        trail_matrix = translation_matrices([info["offset"]])[0] if trails_in_reference and trails else matrix
+        mapped_trails = transform_trail_polylines(trails, trail_matrix)
         mapped_manual: list[dict[str, Any]] = []
         for point_row in manual_points:
             mapped = dict(point_row)
@@ -1800,15 +1694,9 @@ class OperationsCameraMixin:
         mapped_marker = map_marker(camera_marker)
         video_info["width"] = int(info["width"])
         video_info["height"] = int(info["height"])
-        hive_point = None
-        if hive_source is not None:
-            hive_point = self.camera_canvas_transform_point(matrix, *hive_source)
-        axis_point = None
-        if axis_source is not None:
-            axis_point = self.camera_canvas_transform_point(matrix, *axis_source)
         video_info["source_width"] = int(self.session.width or 1)
         video_info["source_height"] = int(self.session.height or 1)
-        return out_frame, mapped_items, mapped_trails, mapped_manual, mapped_marker, video_info, hive_point, axis_point, matrix
+        return out_frame, mapped_items, mapped_trails, mapped_manual, mapped_marker, video_info, matrix
 
     def camera_marker_for_frame(self, frame_id: int) -> list[dict[str, Any]]:
         if int(frame_id) in self.camera_motion_keyframes:

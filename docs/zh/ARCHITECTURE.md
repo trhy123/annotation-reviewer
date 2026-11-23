@@ -50,31 +50,32 @@
 | 操作暂存 | `ui/operations/stash.py` | `core/operation_stash.py`, `ui/timeline.py` |
 | Tracking 页面与控制 | `ui/operations/tracking.py`, `ui/tracking_controller.py` | `tracking/` |
 | Trajectory 页面 | `ui/operations/trajectory.py` | `tracking/trajectory_edit.py`, `trajectory_worker.py` |
-| Detection 页面/参数窗口 | `ui/operations/detection.py`, `ui/detection_controller.py`, `ui/detection_dialogs.py` | `detection/detection_config.py` |
+| Inference 页面/参数窗口 | `ui/operations/inference.py`, `ui/inference_controller.py`, `ui/inference_dialogs.py` | `detection/detection_config.py` |
 | 后处理试验 | `ui/postprocess_lab.py` | `detection/postprocess_lab.py` 及服务/评估模块 |
 | Match 对齐与审阅 | `ui/operations/match.py`, `binding_actions.py` | `matching/manual_track_matching.py`, `manual_binding_model.py` |
 | Camera | `ui/operations/camera.py` | `tracking/camera_tracking.py`, `ui/tracking_controller.py` |
 | Scale | `ui/operations/scale.py` | `core/scale_calibration.py` |
-| Points/Events/Boutlist 同步 | `ui/operations/metadata.py` | `app/config.py`, `core/boutlist_fields.py` |
+| 标记与坐标引用 | `ui/operations/markers.py`, `ui/marker_types.py` | `core/markers.py`, `rendering/marker_symbols.py` |
+| Markers/Events/Boutlist 同步 | `ui/operations/metadata.py` | `app/config.py`, `core/boutlist_fields.py` |
 | Boutlist 列名设置 | `ui/data/boutlist_fields.py` | `core/reviewer_core.py::read_boutlist` |
 | Display/Profiler | `ui/data/display.py`, `ui/operations/profiler.py` | `rendering/`, `app/settings.py` |
 | History/恢复 | `ui/data/history.py`, `ui/recovery.py` | `core/session_recovery.py` |
 | 保存/导出 | `ui/operations/file.py`, `ui/file_dialogs.py`, `ui/export_window.py` | `workers/annotation_save.py`, `core/annotation_store.py`, `workers/video_export.py` |
-| 英文悬停文案 | `ui/help_text.py` | `ui/widgets.py`, `ui/detection_controller.py` 的内容提示 |
+| 英文悬停文案 | `ui/help_text.py` | `ui/widgets.py`, `ui/inference_controller.py` 的内容提示 |
 
 UI 页面通过普通 mixin 方法使用同一个 MainWindow 状态，不是彼此独立的窗口。移动方法前检查其 `self.*` 依赖和信号连接；不要为了拆分复制一套 Session、选择集合或撤销栈。
 
 主操作区在 `ui/window.py::_build_command_panel` 使用原生 `QTabWidget` 和 `setFixedHeight`。高度唯一读取 `ui/command_panel_height`；默认值集中在 `app/config.py::DEFAULT_COMMAND_PANEL_HEIGHT`。不要恢复按页面 sizeHint 推算主操作区高度或另加 maximum-height 配置。
 
-类别目录由 core/class_catalog.py 读取 INI 的 classes（模型编号到类别名）与 id_groups（按数字排序的类别组合）。具体类别仅在平台配置模板中定义；UI 动态建立 ID 分表及类别选项，未知/跨组身份进入 Other。Detection 和 ROI Worker 接收同一映射；raw 重放使用来源记录的映射及物种角色，不用当前 INI 重释已保存 raw。物种专用后处理的适用范围仍由预设决定。
+类别目录由 core/class_catalog.py 读取 INI 的 classes（模型编号到类别名）与 id_groups（按数字排序的类别组合）。具体类别仅在平台配置模板中定义；UI 动态建立 ID 分表及类别选项，未知/跨组身份进入 Other。Inference 和 ROI Worker 对 Detect 使用 INI 映射，对 Pose 使用权重中的类别名。raw 重放使用来源记录的类别与物种角色。物种专用后处理的适用范围仍由预设决定。
 
 ID 表 Ctrl+A 只作用于当前分表。超过 512 行的选择由 GUI 定时器分批收集，完成前不提交选择状态；Esc 恢复原选择，不取消 Tracking 或编辑。数据、筛选、排序、表格内容改变时废弃过期任务。ID 成员检查须一次取得已知 ID 集合，不得在每个 ID 的循环中复制全部集合。类别显示按数据修订缓存每个 ID 的单一/混合状态，展开列表只显示配置项，multiple 仅作本体提示。多来源 set_id 使用 track_ids 并在完整回放与增量索引中保持同一范围，避免为每个来源反复重建索引。
 
-Display 的 review/verify_before_save 总开关与 verify_types/<字段名>/enabled 属于 Boutlist fields 的 INI 偏好，不使用逐项 Ask。Enabled 定义进入 Verify，不能修改项目 info_points 或进入 History。每次保存执行一次核验；关闭时如需保存，复用同一保存流程。Verify 窗口只提交启用项目的实际 bout 状态，禁用项目保留原值；全部禁用时仅保留 Confirm/Back。保存范围为 Points 的 save_target_only_check，绑定会话级 save_target_only，不写 INI，换文件时复位。Verify review status 窗口的 Confirm 按钮保持默认焦点，Tracking 空格过滤不得消费独立对话框按键。
+Display 的 review/verify_before_save 总开关与 verify_types/<字段名>/enabled 属于 Boutlist fields 的 INI 偏好，不使用逐项 Ask。Enabled 定义进入 Verify，不能修改项目 info_points 或进入 History。每次保存执行一次核验；关闭时如需保存，复用同一保存流程。Verify 窗口只提交启用项目的实际 bout 状态，禁用项目保留原值；全部禁用时仅保留 Confirm/Back。保存模式和范围位于 Display → Others，分别由 display/compact_save 与 display/save_target_only 记录。Verify review status 窗口的 Confirm 按钮保持默认焦点，Tracking 空格过滤不得消费独立对话框按键。
 
 Tracking 的四个子页为 Track Motion、Templates、Weights、Advanced。空间不够时使用可滚动区域而不扩大主操作区。`tracking/tracking_candidates.py` 为普通及姿态模板共用候选生成和颜色描述，`tracking_engine.py` 区分位置接受与可选的模板更新门槛。候选／颜色设置改变后需使旧请求与权重标定证据失效，不能继续使用旧特征下的标定结果。
 
-Detection 的 Monitor 入口在 Control/Inference 标签栏右侧。`ui/performance_monitor.py` 只负责非激活窗口与显示，`workers/performance_monitor.py` 在独立 QThread 采样 psutil、Windows GetPerformanceInfo 和有超时限制的 nvidia-smi；workers/windows_telemetry.py 用 DXGI 标识适配器，并经 PDH/WDDM 提供 GPU 分配与所属进程指标。硬件名称和数量运行时枚举；同型号多卡不能靠名称猜测映射。System/Reviewer 两列分开，Reviewer 只统计主进程与当前子进程；CPU 选择按系统拓扑和进程亲和性，GPU 支持全体、单卡和实际使用设备。关闭窗口暂停采样，Controller.close 终止线程；不得在 GUI 定时器内同步查询 GPU，不可把不支持的指标显示为零。模型元数据 QProcess 与正式 Detection 分开，按归一化 Path 校验选择、限制读取时长，且仅元数据进程禁用 CUDA。
+Inference 的 Monitor 入口在 Control／Model 标签栏右侧。`ui/performance_monitor.py` 只负责非激活窗口与显示，`workers/performance_monitor.py` 在独立 QThread 采样 psutil、Windows GetPerformanceInfo 和有超时限制的 nvidia-smi；workers/windows_telemetry.py 用 DXGI 标识适配器，并经 PDH/WDDM 提供 GPU 分配与所属进程指标。硬件名称和数量运行时枚举；同型号多卡不能靠名称猜测映射。System/Reviewer 两列分开，Reviewer 只统计主进程与当前子进程；CPU 选择按系统拓扑和进程亲和性，GPU 支持全体、单卡和实际使用设备。关闭窗口暂停采样，Controller.close 终止线程；不得在 GUI 定时器内同步查询 GPU，不可把不支持的指标显示为零。模型元数据 QProcess 与正式推理分开，按归一化 Path 校验选择、限制读取时长，且仅元数据进程禁用 CUDA。
 
 ## 4. 依赖与线程边界
 
@@ -92,9 +93,9 @@ UI 调用 core、matching、tracking、media、rendering 和 workers。后台算
 
 `workers/` 包含 SQLite 保存、视频导出、匹配和解码任务。输入应为快照或任务数据，输出通过已有信号/队列发布；不能从工作线程读取正在变化的控件值。
 
-模型推理由独立 DetectionWorker 承载。GUI 不为读取模型信息或预览配置直接导入 torch/ultralytics。ROI Assist 与全视频检测需要遵循现有互斥/排队规则，避免无意中在同一设备加载多份模型。
+模型推理由独立 DetectionWorker 承载。GUI 不为读取模型信息或预览配置直接导入 torch/ultralytics。ROI Assist 与全视频推理需要遵循现有互斥/排队规则，避免无意中在同一设备加载多份模型。
 
-### 4.2 Detection 后处理模块
+### 4.2 Inference 后处理模块
 
 `detection/detection_engine.py` 保留模型推理、解码、视频生命周期与结果输出；`detection/postprocess/` 按职责提供 appearance、filtering、confidence、motion、identity、relink、occlusion、interpolation、cleanup 算法 mixin。它们共享一个 BeeBehaviorAnalyzer 的轨迹状态，不建立独立状态副本，也不反向导入引擎。geometry 提供无状态框几何计算。
 
@@ -138,6 +139,8 @@ Operation Stash 按视频保存自动操作输入记录和手工草稿，持久�
 
 ### 5.4 元数据契约
 
+当前标注文件路径来自打开的文件或保存目标。保存时清理库内旧的 detection_file 元数据，各行的 source_annotation_path 继续记录导入来源。Boutlist 的对应列通过字段映射设置。
+
 `info_points`、`info_events`、`scale_calibration`、Camera 数据、手工绑定数据和位置来源是文件契约，不是 Python 模块名称。事件使用统一起止帧结构；点事件 start=end。
 
 `set_window` 允许只提供 start_frame 或 end_frame；缺失表示保留原值，显式 None 表示清空。增量执行、完整回放、确认预览和 Boutlist 字段映射必须保持同一含义。点字段清空时，Boutlist 同步必须包含空值，不能因过滤 None 而跳过用户明确的清空。
@@ -164,11 +167,11 @@ BoutSelect 显示 `BoutlistEditor` 读取的原始列名、顺序和单元格文
 
 新文件在提交前保存失败时，只清理本次操作排他创建的文件。保存时不会删除已有的目标数据库。正常关闭由 `finalize_result()` 尝试 checkpoint/DELETE 日志模式，忙或不可写时跳过；绝不手工 unlink 结果或活跃 WAL/SHM。关闭窗口前若已保存项目缺失，须保留内存数据并进入保存确认，不能因为 dirty 原先为 false 而直接退出。SessionRecoveryStore 删除入口只接受快照文件；目录清理仅限 sessions 的直接会话子目录，且遇到 SQLite 等非恢复文件必须保留，不得递归删除外部手动快照的父目录。
 
-`core/annotation_store.py` 定义带 application_id 与 schema version 的结果库；不要仅凭 `.sqlite` 后缀把结果库当作 raw 缓存。`AnnotationSession.load_csv()` 保留内部入口名称，按格式读取旧 CSV 或 reviewed_detections 到同一 DataFrame。该名称及 session.csv_path 不作为磁盘格式判断依据；恢复 pickle 和编辑算法沿用原契约。
+`core/annotation_store.py` 定义带 application_id 与 schema version 的结果库；不要仅凭 `.sqlite` 后缀把结果库当作 raw 缓存。`AnnotationSession.load_annotation()` 保留内部入口名称，按格式读取旧 CSV 或 reviewed_detections 到同一 DataFrame。该名称及 session.csv_path 不作为磁盘格式判断依据；恢复 pickle 和编辑算法沿用原契约。
 
 每视频一个结果库，内含 frames/raw_detections、raw_metadata、reviewed_detections、raw_sources、metadata、events、history、history_commands、manual_edits 和 save_transactions。raw_sources 只记录来源，不承担外部依赖。metadata 的 raw_storage=embedded 时，载入器将 raw_cache 解析为当前库路径，不能持久化对自身文件名的依赖。稳定 `_review_uid` 必须持久化，不能在每次载入时重建。首行 compact JSON 在磁盘提升到 metadata，载入时重构同名内存列以复用现有控件与算法；空工作表也必须保存元数据。
 
-ResultStore 使用单写者 WAL/FULL 事务。普通 Save 通过 Session 的 UID 变更记录冻结新增/修改行与删除 UID，`save_delta()` 仅读取和更新这些行，同时提交 metadata/events/history 与增删改审计；成功仅清理该保存版本的变更，保留后台保存期间的新编辑。加载行与 save_revision 来自同一读事务，保存拒绝覆盖其他实例提交的新版本；文档加载世代保护旧保存任务不会改写新文档的路径。所有 schema/行/审计修改同一事务回滚，关闭写连接时 checkpoint；标注保存使用 finalize=True，非阻塞地尝试转回 DELETE 日志模式，被并发连接占用则保留 WAL。Detection 默认不切换模式；只读连接不得忽略活跃 WAL，也不得手动删除活跃辅助文件。
+ResultStore 使用单写者 WAL/FULL 事务。普通 Save 通过 Session 的 UID 变更记录冻结新增/修改行与删除 UID，`save_delta()` 仅读取和更新这些行，同时提交 metadata/events/history 与增删改审计；成功仅清理该保存版本的变更，保留后台保存期间的新编辑。加载行与 save_revision 来自同一读事务，保存拒绝覆盖其他实例提交的新版本；文档加载世代保护旧保存任务不会改写新文档的路径。所有 schema/行/审计修改同一事务回滚，关闭写连接时 checkpoint；标注保存使用 finalize=True，非阻塞地尝试转回 DELETE 日志模式，被并发连接占用则保留 WAL。Inference 默认不切换模式；只读连接不得忽略活跃 WAL，也不得手动删除活跃辅助文件。
 
 另存不存在的新文件时，可信基线使用 SQLite backup 克隆，再应用脏行事务；prepare_save 记录 _save_clone_source 与预期版本，ResultStore.copied_source 确认实际复制来源。源版本改变或目标抢先出现时拒绝发布，不能把稀疏快照写到空库或其他库。raw、审计与命令归档随完整数据库复制。首次导入、来源字段升级、片段导出、Undo/Redo 重建、Camera 全表变化和未跟踪的外部物化修改使用完整比较回退。未变化的命令归档不重复复制或编码；变化的 History payload 仍可能较大，不能宣称整个保存过程严格只与脏行数有关。重开后的 history_commands 保持只读。现有内容寻址 pickle 恢复机制保留，恢复后首次保存使用完整比较。
 
@@ -231,9 +234,9 @@ Trajectory 的五个工具为 Edit、Draw、Smooth、Redistribute、Transform。
 
 Camera anchor 追踪复用模板引擎，但目标是锚点槽而非物体 ID。提交进入 Camera 状态/History，不写成普通对象标注。槽数量、原有其他槽和范围外帧必须保留；不要把 Class、对象 Assist 或普通对象 Alt 添加混入锚点会话。
 
-## 9. Detection 与 Match 的边界
+## 9. Inference 与 Match 的边界
 
-### 9.1 推理与重放
+### 9.1 Inference 与重放
 
 Raw 缓存是已完成上游筛选的观测，不是原始网络张量。Conf floor、NMS、模型等改变需要重新推理才能获得原来不存在的候选。Conf main 和后处理模块使用已缓存候选可重放。
 
@@ -261,13 +264,13 @@ Scale 的浮动 QFrame 输入器通过 playbackInputPopup 属性保留焦点与�
 
 完整 SQLite metadata 由 Session 持有；DataFrame.attrs 仅携带导入核验需要的 raw_source_id。pandas 会在取列、切片和分组时深复制 attrs，不得把整份项目参数或 raw_metadata 放回其中。帧/ID 索引以数值列分组的位置数组建立，保留工作表的实际行标签；载入只建立一次索引。
 
-IDs 的统计内容与选择高亮分别缓存：选择变化只更新原生选区，排序后通过现有 item 的 row() 定位，不重填单元格。数据修订、筛选和离开 Detection 预览时重新核对内容缓存。少量多选的顶部摘要按选择和数据代次复用；超过 24 个 ID 只显示数量汇总。大量多选的帧并集/交集采用一次分组统计，当前对象与箭头只筛当前帧，不逐 ID 查询当前帧。颜色混合状态在发现第一种不同颜色时即可确定。
+IDs 的统计内容与选择高亮分别缓存：选择变化只更新原生选区，排序后通过现有 item 的 row() 定位，不重填单元格。数据修订、筛选和离开 Inference 预览时重新核对内容缓存。少量多选的顶部摘要按选择和数据代次复用；超过 24 个 ID 只显示数量汇总。大量多选的帧并集/交集采用一次分组统计，当前对象与箭头只筛当前帧，不逐 ID 查询当前帧。颜色混合状态在发现第一种不同颜色时即可确定。
 
 Selected boxes 计数使用所选 ID 的 track_index 行数总和，并按 navigation_revision 与选择缓存；不能回退成当前帧计数。IDs 的 x/y 范围按当前可见行的源图像中心坐标计算，忽略非有限值，与其余统计使用同一内容缓存。
 
 Hive 的 axis_preview_point 属于画布瞬时状态，不写入 Session 或设置。首次点选前跟随源图像鼠标坐标，固定候选遵循既有 Hive/Camera 坐标空间；Qt 与 GL 静态 Overlay 使用同一预览原点。预览强制可见但不改变 Axis 开关，退出选择时清除。
 
-File 面板在激活时更新。Detection 信息计数来自所选磁盘文件的 reviewed_detections，不混入 raw 或待保存工作表；缓存依赖文件及活动 WAL 的修改时间和大小。未保存编辑不能使磁盘统计失效。Camera 载入筛出每帧第一条运动记录与第一条关键帧记录，避免逐帧构建完整小表。Qt raster 预览不启动未使用的 OpenGL 保留层编译；切回 OpenGL 时再准备相应快照。拖尾编译先按数组分组，Catmull-Rom 采样按固定大小批次计算，维持原采样数、断段与帧顺序。
+File 面板在激活时更新。Inference 信息计数来自所选磁盘文件的 reviewed_detections，不混入 raw 或待保存工作表；缓存依赖文件及活动 WAL 的修改时间和大小。未保存编辑不能使磁盘统计失效。Camera 载入筛出每帧第一条运动记录与第一条关键帧记录，避免逐帧构建完整小表。Qt raster 预览不启动未使用的 OpenGL 保留层编译；切回 OpenGL 时再准备相应快照。拖尾编译先按数组分组，Catmull-Rom 采样按固定大小批次计算，维持原采样数、断段与帧顺序。
 
 ## 11. 类型配置与轻量预览
 

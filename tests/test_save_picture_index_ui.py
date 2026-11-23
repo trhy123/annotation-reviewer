@@ -201,7 +201,7 @@ class SavePictureIndexUiTests(unittest.TestCase):
         with ResultStore(path) as store:
             store.save(pd.DataFrame([dict(frame=1, track_id=2, detected=1, confidence=90, x=10, y=10,
                                            w=5, h=5, **{'class': 'bee'})]))
-        self.window.session.load_csv(path)
+        self.window.session.load_annotation(path)
         self.window.session.set_video_info(self.path, fps=25, total_frames=79, width=100, height=100)
 
     def test_queued_output_does_not_save_another_annotation_document(self):

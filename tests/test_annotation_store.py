@@ -61,7 +61,7 @@ class AnnotationStoreTests(unittest.TestCase):
                 commands=[{'op':'test','params':{'large':'x'*2_000_000}}])
             store.save(rows().assign(x=55))
         before=self.path.stat().st_size
-        session=AnnotationSession(self.root/'missing.csv');session.load_csv(self.path)
+        session=AnnotationSession(self.root/'missing.csv');session.load_annotation(self.path)
         expected=session.working_df.drop(columns=['_source_row_index',*COMPACT_COLUMNS],errors='ignore').copy()
         snapshot,_=session.prepare_save(self.path,compact=True)
         self.assertEqual(snapshot.save_mode,'full')
@@ -86,7 +86,7 @@ class AnnotationStoreTests(unittest.TestCase):
             store.save(rows(), history=[{'op':'review'}], commands=archive)
         session = AnnotationSession(self.root/'missing.csv')
         with patch('core.annotation_store.read_commands', side_effect=AssertionError('unused archive read')):
-            session.load_csv(self.path, read_command_archive=False)
+            session.load_annotation(self.path, read_command_archive=False)
         self.assertEqual(session.persisted_history, [{'op':'review'}])
         self.assertEqual(session.persisted_commands, [])
         summary=[{'op':'review','details':'keep this summary'}]
@@ -294,12 +294,12 @@ class AnnotationStoreTests(unittest.TestCase):
 
     def test_session_load_save_and_edit_algorithms_use_same_uid(self):
         with ResultStore(self.path) as store:store.save(rows())
-        session=AnnotationSession(self.root/'missing.csv');session.load_csv(self.path)
+        session=AnnotationSession(self.root/'missing.csv');session.load_annotation(self.path)
         uid=session.working_df['_review_uid'].iloc[0]
         session.add_command(EditCommand('update_box',dict(uid=uid,box=dict(x=55,y=22,w=5,h=6))))
         result=session.save_edited_as(self.path)
         self.assertEqual(result,(self.path,None,None))
-        loaded=AnnotationSession(self.root/'missing.csv');loaded.load_csv(self.path)
+        loaded=AnnotationSession(self.root/'missing.csv');loaded.load_annotation(self.path)
         self.assertEqual(loaded.working_df['_review_uid'].iloc[0],uid)
         self.assertEqual(loaded.working_df['x'].iloc[0],55)
         self.assertEqual(len(read_history(self.path)),1)
@@ -311,7 +311,7 @@ class AnnotationStoreTests(unittest.TestCase):
             store.save(rows(),metadata_values={'video':str(self.root/'video.mp4')},
                        raw_cache=raw,raw_metadata=read_metadata(raw))
         source_id=metadata(self.path)['raw_source_id']
-        session=AnnotationSession(self.root/'missing.csv');session.load_csv(self.path)
+        session=AnnotationSession(self.root/'missing.csv');session.load_annotation(self.path)
         destination=self.root/'nested'/'review.sqlite';session.save_edited_as(destination)
         saved=metadata(destination)
         self.assertEqual(saved['video'],str(self.root/'video.mp4'))
@@ -325,7 +325,7 @@ class AnnotationStoreTests(unittest.TestCase):
     def test_commands_and_row_audit_survive_reopen_edit_and_save_as(self):
         import numpy as np
         with ResultStore(self.path) as store:store.save(rows())
-        session=AnnotationSession(self.root/'missing.csv');session.load_csv(self.path)
+        session=AnnotationSession(self.root/'missing.csv');session.load_annotation(self.path)
         uid=session.working_df['_review_uid'].iloc[0]
         session.add_command(EditCommand('update_box',dict(uid=uid,box=dict(x=55,y=22,w=5,h=6))))
         session.save_edited_as(self.path)
@@ -333,7 +333,7 @@ class AnnotationStoreTests(unittest.TestCase):
         self.assertEqual(command['params']['box']['x'],55)
         with contextlib.closing(sqlite3.connect(self.path)) as db:
             prior_edits=db.execute('SELECT COUNT(*) FROM manual_edits').fetchone()[0]
-        session.load_csv(self.path)
+        session.load_annotation(self.path)
         session.add_command(EditCommand('update_box',dict(uid=uid,box=dict(x=66,y=22,w=5,h=6))))
         target=self.root/'copy.sqlite';session.save_edited_as(target)
         self.assertEqual([c['params']['box']['x'] for c in read_commands(target)],[55,66])
@@ -351,7 +351,7 @@ class AnnotationStoreTests(unittest.TestCase):
         frame['info_video']=['{"fps":30,"frames":100,"size":[640,480]}','','']
         frame.to_csv(source,index=False)
         source.with_suffix('.metadata.json').write_text(json.dumps({'video':str(self.root/'video.mp4'),'postprocess_config':{'preset':'custom'}}))
-        session=AnnotationSession(self.root/'missing.csv');session.load_csv(source)
+        session=AnnotationSession(self.root/'missing.csv');session.load_annotation(source)
         session.save_edited_as(self.path)
         saved=metadata(self.path)
         self.assertEqual(saved['info_video']['total_frames'],100)
@@ -361,9 +361,9 @@ class AnnotationStoreTests(unittest.TestCase):
 
     def test_legacy_csv_import_then_sqlite(self):
         source=self.root/'old.csv';rows().drop(columns='_review_uid').to_csv(source,index=False)
-        session=AnnotationSession(self.root/'missing.csv');session.load_csv(source)
+        session=AnnotationSession(self.root/'missing.csv');session.load_annotation(source)
         session.save_edited_as(self.path)
-        loaded=AnnotationSession(self.root/'missing.csv');loaded.load_csv(self.path)
+        loaded=AnnotationSession(self.root/'missing.csv');loaded.load_annotation(self.path)
         self.assertEqual(len(loaded.working_df),3)
 
     def test_save_as_inherits_latest_audit_without_reopening(self):
@@ -373,7 +373,7 @@ class AnnotationStoreTests(unittest.TestCase):
                 if legacy: rows().drop(columns='_review_uid').to_csv(source, index=False)
                 else:
                     with ResultStore(source) as store: store.save(rows())
-                session = AnnotationSession(self.root/'missing.csv'); session.load_csv(source)
+                session = AnnotationSession(self.root/'missing.csv'); session.load_annotation(source)
                 uid = session.working_df['_review_uid'].iloc[0]
                 saved = self.root/f'saved-{legacy}.sqlite'
                 for x in (55, 66):
@@ -387,7 +387,7 @@ class AnnotationStoreTests(unittest.TestCase):
                     self.assertEqual(copied.execute('SELECT transaction_id,row_uid,operation,before_json,after_json FROM manual_edits ORDER BY edit_id').fetchall(), prior)
                     self.assertEqual(copied.execute('SELECT * FROM save_transactions ORDER BY rowid').fetchall()[:len(transactions)], transactions)
                 self.assertEqual([c['params']['box']['x'] for c in read_commands(target)], [55, 66])
-                session.load_csv(source)
+                session.load_annotation(source)
                 self.assertEqual(session.last_saved_path, source if not legacy else None)
 
 

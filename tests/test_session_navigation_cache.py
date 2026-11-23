@@ -276,7 +276,7 @@ class SessionNavigationCacheTests(unittest.TestCase):
             frame["class"] = "hornet"
             with ResultStore(path) as store:
                 store.save(frame)
-            session.load_csv(path)
+            session.load_annotation(path)
         self.assertNotEqual(session.navigation_revision, revision)
         self.assertEqual(session.track_frames(1), [20])
         self.assertEqual(session.track_summary(1)["classes"], "hornet")

@@ -381,7 +381,7 @@ class BrowseWindowTests(unittest.TestCase):
         window.session.dirty = True
         with patch.object(window, 'confirm_save_if_dirty') as confirm, \
              patch.object(window, 'reset_loaded_bout_state') as reset, \
-             patch.object(window, 'load_video') as video, patch.object(window, 'load_csv') as annotations:
+             patch.object(window, 'load_video') as video, patch.object(window, 'load_annotation') as annotations:
             dialog.buttons.button(QDialogButtonBox.StandardButton.Open).click()
         self.assertTrue(dialog.isVisible())
         self.assertTrue(window.session.dirty)
@@ -411,7 +411,7 @@ class BrowseWindowTests(unittest.TestCase):
         window = self.window
         path = Path(self.temp.name)/'boutlist.csv'
         path.write_text('trial_id,detection_file\n001,current.sqlite\n002,other.sqlite\n', encoding='utf-8-sig')
-        window.session.csv_path = path.parent/'current.sqlite'
+        window.session.annotation_path = path.parent/'current.sqlite'
         window.default_boutlist_edit.setText(str(path))
         with patch('ui.operations.file.QApplication.keyboardModifiers', return_value=Qt.KeyboardModifier.NoModifier):
             window.open_boutlist_dialog()

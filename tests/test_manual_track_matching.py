@@ -8,6 +8,31 @@ from matching.manual_track_matching import ManualAlignment, match_manual_tracks
 
 
 class ManualTrackMatchingTests(unittest.TestCase):
+    def test_video_calibration_uses_a_literal_or_frame_marker(self):
+        from matching.manual_track_matching import resolve_video_alignment_frame
+
+        metadata = {
+            'capture_frame': 80, 'analysis_start_frame': 10,
+            'marker_types': [{'key': 'reference', 'kind': 'frame'}],
+            'markers': {'reference': 26},
+        }
+        for expression, expected in (('', 80), ('34', 34), ('${analysis_start_frame}', 10), ('${reference}', 26)):
+            with self.subTest(expression=expression):
+                self.assertEqual(resolve_video_alignment_frame({**metadata, 'trk_video_reference': expression}), expected)
+        with self.assertRaisesRegex(ValueError, 'Frame marker'):
+            resolve_video_alignment_frame({**metadata, 'trk_video_reference': '${origin}'})
+        with self.assertRaisesRegex(ValueError, 'not set'):
+            resolve_video_alignment_frame({**metadata, 'trk_video_reference': '${analysis_end_frame}'})
+
+        from pathlib import Path
+        from unittest.mock import patch
+        from matching.manual_track_matching import prepare_manual_tracks
+        with patch('matching.manual_track_matching.load_manual_tracks_csv', return_value=self.manual_point()):
+            prepared = prepare_manual_tracks(Path('track.csv'), pd.DataFrame(),
+                {**metadata, 'trk_video_reference': '${reference}', 'trk_capture_frame': 10},
+                scale_px_per_cm=0, detection_fps=25)
+        self.assertEqual(prepared.tracks[0]['manual_frame_in_video'].tolist(), [26])
+
     def test_matching_honors_cancellation_before_and_during_lookup(self):
         from concurrent.futures import CancelledError
         from matching.manual_track_matching import build_class_frame_lookup

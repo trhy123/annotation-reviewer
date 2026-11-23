@@ -13,7 +13,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtGui import QOpenGLContext
 from PySide6.QtGui import QPainter
 from PySide6.QtGui import QPen
-from PySide6.QtGui import QPolygon
+from rendering.marker_symbols import draw_coordinate_marker
 from PySide6.QtGui import QPolygonF
 from PySide6.QtOpenGL import QOpenGLFramebufferObject
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
@@ -115,10 +115,12 @@ class ZoomVideoCanvas(QOpenGLWidget):
         self._last_mouse = QPoint()
         self.draw_mode = False
         self.allow_outside_click = False
-        self.hive_point: tuple[float, float] | None = None
+        self.marker_pick_active = False
+        self.coordinate_markers = []
+        self.marker_preview = None
+        self.box_marker_styles = {}
         self.axis_origin_point: tuple[float, float] | None = None
         self.axis_preview_point: tuple[float, float] | None = None
-        self.axis_origin_label = "origin"
         self.overlay_items: list[dict[str, Any]] = []
         self.overlay_class_counts: dict[str, int] | None = None
         self.overlay_selected_uids: set[str] = set()
@@ -765,31 +767,9 @@ class ZoomVideoCanvas(QOpenGLWidget):
     def invalidate_gl_static_overlay(self) -> None:
         self.gl_static_overlay_dirty = True
 
-    def set_static_overlay_reference_points(
-        self,
-        hive_point: tuple[float, float] | None,
-        axis_origin_point: tuple[float, float] | None,
-        axis_origin_label: str,
-    ) -> None:
-        normalized_hive = (
-            None
-            if hive_point is None
-            else (float(hive_point[0]), float(hive_point[1]))
-        )
-        normalized_axis = (
-            None
-            if axis_origin_point is None
-            else (float(axis_origin_point[0]), float(axis_origin_point[1]))
-        )
-        normalized_label = str(axis_origin_label or "origin")
-        if (
-            self.hive_point != normalized_hive
-            or self.axis_origin_point != normalized_axis
-            or self.axis_origin_label != normalized_label
-        ):
-            self.hive_point = normalized_hive
-            self.axis_origin_point = normalized_axis
-            self.axis_origin_label = normalized_label
+    def set_axis_origin_point(self, point: tuple[float, float] | None) -> None:
+        if point != self.axis_origin_point:
+            self.axis_origin_point = point
             self.invalidate_gl_static_overlay()
 
     def set_axis_preview_point(self, point: tuple[float, float] | None) -> None:
@@ -871,10 +851,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
             )
         return (
             image_size,
-            tuple(self.hive_point) if self.hive_point is not None else None,
             tuple(self.axis_origin_point) if self.axis_origin_point is not None else None,
             self.axis_preview_point,
-            str(self.axis_origin_label),
             bool(self.overlay_show_axes),
             round(float(self.overlay_axis_width), 4),
             self._qcolor_rgba(self.overlay_axis_color),
@@ -896,25 +874,13 @@ class ZoomVideoCanvas(QOpenGLWidget):
             return None
         width = max(1, int(self._image.width()))
         height = max(1, int(self._image.height()))
-        manual_points: list[tuple[float, float]] = []
-        manual_colors: list[tuple[int, int, int, int]] = []
-        manual_sizes: list[float] = []
-        manual_shapes: list[int] = []
-        manual_flags: list[int] = []
         trail_segments: list[tuple[float, float, float, float]] = []
         trail_colors: list[tuple[int, int, int, int]] = []
         trail_widths: list[float] = []
         trail_styles: list[int] = []
         text: list[TextInstance] = []
 
-        if self.hive_point is not None:
-            manual_points.append((float(self.hive_point[0]), float(self.hive_point[1])))
-            manual_colors.append((255, 230, 0, 255))
-            manual_sizes.append(24.0)
-            manual_shapes.append(2)
-            manual_flags.append(0)
-
-        origin = self.axis_preview_point or self.axis_origin_point or self.hive_point
+        origin = self.axis_preview_point or self.axis_origin_point
         if (self.overlay_show_axes or self.axis_preview_point is not None) and origin is not None:
             hx, hy = float(origin[0]), float(origin[1])
             axis_color = QColor(self.overlay_axis_color)
@@ -950,7 +916,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 TextInstance(
                     hx,
                     hy,
-                    f"{'hive' if self.axis_preview_point is not None else self.axis_origin_label} (0,0)",
+                    "origin (0,0)",
                     self._qcolor_rgba(label_color),
                     self.overlay_axis_label_font_size,
                     500,
@@ -1001,7 +967,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                         )
                     )
 
-        if not manual_points and not trail_segments and not text:
+        if not trail_segments and not text:
             return None
 
         self.gl_static_overlay_revision += 1
@@ -1022,11 +988,11 @@ class ZoomVideoCanvas(QOpenGLWidget):
             confidences=np.empty((0,), dtype=np.float32),
             marker_mode="none",
             text=tuple(text),
-            manual_points=np.asarray(manual_points, dtype=np.float32).reshape((-1, 2)),
-            manual_colors=np.asarray(manual_colors, dtype=np.uint8).reshape((-1, 4)),
-            manual_sizes=np.asarray(manual_sizes, dtype=np.float32),
-            manual_shapes=np.asarray(manual_shapes, dtype=np.uint8),
-            manual_flags=np.asarray(manual_flags, dtype=np.uint16),
+            manual_points=np.empty((0, 2), dtype=np.float32),
+            manual_colors=np.empty((0, 4), dtype=np.uint8),
+            manual_sizes=np.empty(0, dtype=np.float32),
+            manual_shapes=np.empty(0, dtype=np.uint8),
+            manual_flags=np.empty(0, dtype=np.uint16),
             trail_segments=np.asarray(trail_segments, dtype=np.float32).reshape((-1, 4)),
             trail_colors=np.asarray(trail_colors, dtype=np.uint8).reshape((-1, 4)),
             trail_widths=np.asarray(trail_widths, dtype=np.float32),
@@ -1977,12 +1943,15 @@ class ZoomVideoCanvas(QOpenGLWidget):
                             italic=item.get('Source') == 'Raw' or bool(item.get('_raw_id_label', False)),
                         )
                 continue
+            rgb, width = self.box_marker_styles.get(safe_int(item.get('track_id'), None), (None, None))
+            box_color = QColor(*rgb) if rgb is not None and not item.get('_preview_discarded') else color
+            box_width = self.overlay_box_thickness if width is None else width
             if selected:
                 painter.setBrush(Qt.BrushStyle.NoBrush)
-                selected_fill = QColor(color)
+                selected_fill = QColor(box_color)
                 selected_fill.setAlpha(SELECTED_BOX_FILL_ALPHA)
                 painter.fillRect(rect, selected_fill)
-                painter.setPen(QPen(color, 3))
+                painter.setPen(QPen(box_color, 3))
                 painter.drawRect(rect)
             if self.overlay_geometry_rasterized:
                 if self.overlay_show_confidence:
@@ -2006,13 +1975,13 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     )
                 continue
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            if self.overlay_box_thickness > 0 and safe_int(item.get("is_first_frame"), 0):
+            if box_width > 0 and safe_int(item.get("is_first_frame"), 0):
                 painter.setPen(QPen(QColor(0, 240, 240), 2))
                 painter.drawRect(rect.adjusted(-2, -2, 2, 2))
-            if self.overlay_box_thickness > 0 and safe_int(item.get("is_last_frame"), 0):
-                painter.setPen(QPen(QColor(0, 0, 0), max(3.0, self.overlay_box_thickness + 2.0)))
+            if box_width > 0 and safe_int(item.get("is_last_frame"), 0):
+                painter.setPen(QPen(QColor(0, 0, 0), max(3.0, box_width + 2.0)))
                 painter.drawRect(rect.adjusted(2, 2, -2, -2))
-            if self.overlay_box_thickness > 0:
+            if box_width > 0:
                 manual_status = str(item.get("manual_match_status", "")).strip().lower()
                 manual_matched = bool(
                     merge_final
@@ -2020,8 +1989,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
                     or manual_status == "matched_preview"
                     or (safe_int(item.get("_binding_candidate_preview"), 0) == 1)
                 )
-                display_thickness = self.overlay_box_thickness * (2.0 if manual_matched else 1.0)
-                painter.setPen(QPen(color, display_thickness))
+                display_thickness = box_width * (2.0 if manual_matched else 1.0)
+                painter.setPen(QPen(box_color, display_thickness))
                 painter.drawRect(rect)
                 if manual_matched:
                     diagonal_color = color if merge_final else self.manual_identity_color(item, color)
@@ -2334,7 +2303,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 )
 
     def draw_coordinate_axes(self, painter: QPainter) -> None:
-        origin_point = self.axis_preview_point or self.axis_origin_point or self.hive_point
+        origin_point = self.axis_preview_point or self.axis_origin_point
         if (not self.overlay_show_axes and self.axis_preview_point is None) or origin_point is None or self._image is None:
             return
         hx, hy = float(origin_point[0]), float(origin_point[1])
@@ -2359,7 +2328,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
         self.draw_outlined_text(
             painter,
             self.video_to_widget_float(hx, hy) + QPoint(6, -6),
-            f"{'hive' if self.axis_preview_point is not None else self.axis_origin_label} (0,0)",
+            "origin (0,0)",
             label_color,
             size=self.overlay_axis_label_font_size,
             weight=500,
@@ -2551,18 +2520,12 @@ class ZoomVideoCanvas(QOpenGLWidget):
                 return
             gl_overlay_drawn = self.render_gl_overlay(painter)
             gl_static_overlay_drawn = self.render_gl_static_overlay(painter)
-            if self.hive_point is not None and not gl_static_overlay_drawn:
-                hx, hy = self.hive_point
-                point = self.video_to_widget_float(float(hx), float(hy))
-                size = 12
-                painter.setPen(QPen(QColor(0, 0, 0), 2))
-                painter.setBrush(QColor(255, 230, 0))
-                triangle = [
-                    QPoint(point.x(), point.y() - size),
-                    QPoint(point.x() - size, point.y() + size),
-                    QPoint(point.x() + size, point.y() + size),
-                ]
-                painter.drawPolygon(QPolygon(triangle))
+            for point, style in self.coordinate_markers:
+                if point is not None:
+                    draw_coordinate_marker(painter, self.video_to_widget_float(*point), style)
+            if self.marker_preview is not None:
+                point, style = self.marker_preview
+                draw_coordinate_marker(painter, self.video_to_widget_float(*point), style)
             self.draw_camera_motion_marker(painter)
             self.draw_metric_grid_overlay(painter)
             if not gl_static_overlay_drawn:
@@ -2732,7 +2695,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
             event.accept()
             return
         if event.button() == Qt.MouseButton.LeftButton:
-            if self.allow_outside_click:
+            if self.marker_pick_active or self.allow_outside_click:
                 if self._image is not None:
                     coord = self.widget_to_video(pos, allow_outside=True)
                     if coord is not None:

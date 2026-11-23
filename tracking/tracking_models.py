@@ -284,8 +284,7 @@ class DeferredTrackingRecovery:
     mode: str
 
     def materialize(self):
-        import copy
-        snapshot = copy.deepcopy(self.session)
+        snapshot = self.session.copy_for_recovery()
         buffer = TrackingBuffer.__new__(TrackingBuffer)
         buffer.original, buffer.deleted = self.original, self.deleted
         buffer.rows = {row['frame']: row for block in self.blocks for row in block}

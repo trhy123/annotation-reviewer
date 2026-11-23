@@ -14,7 +14,7 @@ class AnnotationDirtyTests(unittest.TestCase):
         rows=pd.DataFrame([dict(frame=f,track_id=1,x=float(f),y=20.,w=6.,h=6.,detected=1,
             confidence=95,**{'class':'bee'},_review_uid=f'linear:{f}') for f in (1,9)])
         with ResultStore(self.path) as store:store.save(rows)
-        self.session=V5AnnotationSession();self.session.load_csv(self.path)
+        self.session=V5AnnotationSession();self.session.load_annotation(self.path)
         self.session.add_command(EditCommand('interpolate',dict(track_id=1,anchors=[
             dict(frame=1,x=1.,y=20.,w=6.,h=6.),dict(frame=9,x=9.,y=20.,w=6.,h=6.)])))
 
@@ -26,7 +26,7 @@ class AnnotationDirtyTests(unittest.TestCase):
         self.session.undo();self.assertEqual(geometry(),[float(f) for f in range(1,10)])
         self.session.redo();self.assertEqual(geometry(),expected)
         self.session.save_edited_as(self.path)
-        self.session=V5AnnotationSession();self.session.load_csv(self.path)
+        self.session=V5AnnotationSession();self.session.load_annotation(self.path)
         self.edit(frame=3,x=21.);self.edit(frame=7,x=31.)
         self.assertEqual(geometry(),[1.,11.,21.,23.,25.,28.,31.,20.,9.])
         snapshot,_=self.session.prepare_save(self.path)
@@ -71,7 +71,7 @@ class AnnotationDirtyTests(unittest.TestCase):
         with ResultStore(self.path) as store:
             store.save(frame)
         self.session = V5AnnotationSession()
-        self.session.load_csv(self.path)
+        self.session.load_annotation(self.path)
 
     def edit(self, frame=2, x=50):
         self.session.add_command(EditCommand("update_box", {
@@ -220,7 +220,7 @@ class AnnotationDirtyTests(unittest.TestCase):
         _, stored = load_annotations(self.path)
         with patch("core.annotation_store.read_save_revision", side_effect=AssertionError("separate revision read")):
             session = V5AnnotationSession()
-            session.load_csv(self.path)
+            session.load_annotation(self.path)
         self.assertEqual(session._store_revision, stored["save_revision"])
         # A later writer must still be rejected even if it runs between the
         # annotation snapshot and completion of the session load.
@@ -230,7 +230,7 @@ class AnnotationDirtyTests(unittest.TestCase):
             changed.loc[changed._review_uid.eq("row:2"), "x"] = 999
             store.save(changed)
         with patch("core.annotation_store.load_annotations", return_value=(rows, old_metadata)):
-            session.load_csv(self.path)
+            session.load_annotation(self.path)
         session.add_command(EditCommand("update_box", {
             "track_id": 1, "ranges": [(2, 2)], "box": {"x": 45},
         }))
@@ -242,9 +242,9 @@ class AnnotationDirtyTests(unittest.TestCase):
     def test_load_advances_document_generation(self):
         session = V5AnnotationSession()
         self.assertEqual(session._document_generation, 0)
-        session.load_csv(self.path)
+        session.load_annotation(self.path)
         self.assertEqual(session._document_generation, 1)
-        session.load_csv(self.path)
+        session.load_annotation(self.path)
         self.assertEqual(session._document_generation, 2)
         snapshot, _ = session.prepare_save(self.path)
         self.assertEqual(snapshot._document_generation, 2)
@@ -269,11 +269,11 @@ class AnnotationDirtyTests(unittest.TestCase):
         self.assertEqual(saved.loc[saved._review_uid.eq("row:2"), "x"].iloc[0], 50)
 
     def test_csv_session_does_not_adopt_an_existing_foreign_target(self):
-        csv_path = self.path.with_suffix(".csv")
+        annotation_path = self.path.with_suffix(".csv")
         frame, _ = load_annotations(self.path)
-        frame.to_csv(csv_path, index=False)
+        frame.to_csv(annotation_path, index=False)
         session = V5AnnotationSession()
-        session.load_csv(csv_path)
+        session.load_annotation(annotation_path)
         self.assertIsNone(session.last_saved_path)
         with self.assertRaisesRegex(ValueError, "Choose a new filename"):
             session.save_edited_as(self.path)

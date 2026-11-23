@@ -104,7 +104,7 @@ def trails(window, lab, frame, identity=None):
         if ranges:
             subset = subset[subset.frame.map(lambda f: any(a <= f <= b for a, b in ranges))]
         points = subset[['frame', 'x', 'y']].dropna().drop_duplicates('frame').to_numpy().tolist()
-        for group in window.contiguous_trail_groups(points, max_gap_frames=1):
+        for group in window.contiguous_trail_groups(window.reference_trail_points(points), max_gap_frames=1):
             if len(group) < 2:
                 continue
             track = int(rows.iloc[0]['track_id'])
@@ -113,4 +113,4 @@ def trails(window, lab, frame, identity=None):
                 alpha=getattr(window, mode+'_start_alpha_spin').value(),
                 thickness=getattr(window, mode+'_start_width_spin').value(),
                 style=window.display_control_text(getattr(window, mode+'_style_edit')).strip().lower()))
-    return result
+    return window.trails_in_current_frame(result, frame)

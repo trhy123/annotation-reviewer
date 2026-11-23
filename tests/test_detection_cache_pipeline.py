@@ -86,6 +86,20 @@ class CachePipelineTests(unittest.TestCase):
             reader.close()
         self.assertFalse(any(row["raw_track_id"] == 99 for row in rows))
 
+    def test_pose_uses_checkpoint_labels_during_capture_and_replay(self):
+        model = SequenceModel(self.sequence)
+        model.task = 'pose'
+        model.names = {0: 'person', 1: 'cyclist'}
+        with patch.object(engine, 'YOLO', return_value=model):
+            analyzer = engine.BeeBehaviorAnalyzer('pose.pt', {}, class_names={0: 'bee', 1: 'hornet'})
+        with patch.object(self, 'analyzer', return_value=analyzer):
+            rows, _, _ = self.run_capture()
+        self.assertEqual({row['class'] for row in rows}, {'person', 'cyclist'})
+        self.assertEqual(read_metadata(self.cache)['model_task'], 'pose')
+        replay, _, _ = self.analyzer(False).process_video(
+            str(self.video), replay_cache=self.cache, show_progress=False)
+        pd.testing.assert_frame_equal(pd.DataFrame(rows), pd.DataFrame(replay), check_exact=True)
+
     def test_low_confidence_chain_capture_equals_replay(self):
         self.dual_confidence = True
         self.sequence = [[([70,65,12,16], 10,0, .15 if 4 <= f < 8 else .9)] for f in range(12)]

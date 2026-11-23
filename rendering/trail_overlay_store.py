@@ -4,7 +4,7 @@ import colorsys
 import math
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, replace, replace
 from typing import Any, Hashable, Iterable, Mapping, Sequence
 
 import numpy as np
@@ -200,6 +200,7 @@ class TrailSnapshot:
     automatic: Mapping[int, TrailEntity]
     manual: Mapping[str, TrailEntity]
     cache_bytes: int = 0
+    camera_key: tuple | None = None
 
 
 def patch_entity_positions(entity: TrailEntity, updates: Mapping[int, tuple[float, float] | None]) -> TrailEntity | None:
@@ -335,6 +336,7 @@ class TrailGeometry:
     offsets: np.ndarray = field(default_factory=lambda: _empty_f32())
     cache_bytes: int = 0
     shader_batches: tuple = ()
+    shader_to_source: np.ndarray | None = None
 
     @property
     def empty(self) -> bool:
@@ -456,7 +458,11 @@ class TrailOverlayStore:
         manual_points_by_frame: Mapping[int, Sequence[Mapping[str, Any]]] | None,
         *,
         revision: int,
+        cancelled=None,
+        camera_motion=None,
     ) -> TrailSnapshot:
+        if cancelled is not None and cancelled():
+            raise InterruptedError()
         automatic: dict[int, TrailEntity] = {}
         if automatic_frame is not None and not automatic_frame.empty:
             keep = np.ones(len(automatic_frame), dtype=bool)
@@ -477,8 +483,12 @@ class TrailOverlayStore:
                 frames = data['frame'].to_numpy(dtype=np.float32)
                 xs = data['x'].to_numpy(dtype=np.float32)
                 ys = data['y'].to_numpy(dtype=np.float32)
+                if camera_motion is not None:
+                    xs, ys = camera_motion.to_reference(frames, np.column_stack((xs, ys))).T
                 tracks = data['track_id']
                 for raw_key, indexes in tracks.groupby(tracks, sort=False).indices.items():
+                    if cancelled is not None and cancelled():
+                        raise InterruptedError()
                     key = int(round(float(raw_key)))
                     entity = TrailOverlayStore._compile_entity(key, frames[indexes], xs[indexes], ys[indexes], max_gap_frames=1)
                     if entity is not None:
@@ -515,8 +525,12 @@ class TrailOverlayStore:
                 manual_values.setdefault(name, []).append((frame, x, y))
         manual: dict[str, TrailEntity] = {}
         for name, values in manual_values.items():
+            if cancelled is not None and cancelled():
+                raise InterruptedError()
             array = np.asarray(values, dtype=np.float32)
             gap = _manual_gap(array[:, 0])
+            if camera_motion is not None:
+                array[:, 1:] = camera_motion.to_reference(array[:, 0], array[:, 1:])
             entity = TrailOverlayStore._compile_entity(
                 str(name),
                 array[:, 0],
@@ -534,6 +548,7 @@ class TrailOverlayStore:
             automatic=automatic,
             manual=manual,
             cache_bytes=int(cache_bytes),
+            camera_key=camera_motion.key if camera_motion is not None else None,
         )
 
     @staticmethod
@@ -585,18 +600,36 @@ class TrailOverlayStore:
             smooth_offsets=segment_offsets(smooth_segments),
         )
 
-    def build_geometry(self, frame_id: int, config: TrailRenderConfig) -> TrailGeometry:
+    def build_geometry(self, frame_id: int, config: TrailRenderConfig, camera_motion=None) -> TrailGeometry:
         with self._lock:
             snapshot = self._snapshot
-        if snapshot is None or not config.enabled:
+        key = camera_motion.key if camera_motion is not None else None
+        if snapshot is None or snapshot.camera_key != key or not config.enabled:
             return TrailGeometry()
+        geometry = self._reference_geometry(snapshot, frame_id, config)
+        if camera_motion is None or geometry.empty:
+            return geometry
+        matrix = camera_motion.matrix(frame_id)
+        if np.array_equal(matrix, np.eye(3)):
+            return geometry
+        if geometry.shader_batches:
+            return replace(geometry, shader_to_source=matrix)
+        from core.camera_geometry import transform_points_homography
+
+        segments = transform_points_homography(geometry.segments.reshape(-1, 2), matrix).reshape(-1, 4)
+        valid = np.isfinite(segments).all(axis=1)
+        return replace(geometry, segments=np.ascontiguousarray(segments[valid], dtype=np.float32),
+                       colors=geometry.colors[valid], widths=geometry.widths[valid],
+                       styles=geometry.styles[valid], offsets=geometry.offsets[valid])
+
+    def _reference_geometry(self, snapshot, frame_id, config):
         if config.shader:
             return self._shader_geometry(snapshot, config)
         frame_key: int | str = int(frame_id)
         active_specs = [spec for spec in (config.before, config.after) if spec.enabled]
         if active_specs and all(spec.simple for spec in active_specs):
             frame_key = "simple-static"
-        cache_key = (int(snapshot.revision), frame_key, config.cache_key())
+        cache_key = (int(snapshot.revision), snapshot.camera_key, frame_key, config.cache_key())
         cached = self.geometry_cache.get(cache_key)
         if cached is not None:
             return cached
@@ -654,7 +687,7 @@ class TrailOverlayStore:
 
     def _shader_geometry(self, snapshot, config):
         from rendering.trail_shader import TrailShaderBatch
-        key = (int(snapshot.revision), 'shader-static', config.cache_key())
+        key = (int(snapshot.revision), snapshot.camera_key, 'shader-static', config.cache_key())
         cached = self.geometry_cache.get(key)
         if cached is not None:
             return cached

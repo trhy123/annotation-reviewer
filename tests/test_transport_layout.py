@@ -24,8 +24,8 @@ class Controls(InputMixin, QWidget, TransportMixin):
         for name in ('begin_timeline_seek', 'queue_seek_frame', 'commit_timeline_seek',
                      'seek_frame', 'close_current_bout', 'jump_edge', 'step_frame', 'toggle_play',
                      'reverse_playback_changed', 'playback_speed_changed', 'open_boutlist_dialog',
-                     'open_video_dialog', 'open_csv_dialog', 'open_trk_dialog', 'open_review_queue_dialog', 'save_current_annotations',
-                     'save_edited_csv', 'sync_reverse_playback_state'):
+                     'open_video_dialog', 'open_annotation_dialog', 'open_trk_dialog', 'open_review_queue_dialog', 'save_current_annotations',
+                     'save_annotations_as', 'sync_reverse_playback_state'):
             setattr(self, name, noop)
         self.panel = self._build_controls()
 

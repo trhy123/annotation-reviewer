@@ -200,7 +200,12 @@ def order_settings_ini(path, template=None):
     text=data.decode('utf-8-sig')
     stat=template.stat()
     schema=_ini_order_schema(str(template),stat.st_mtime_ns,stat.st_size)
-    section_order={name:i for i,(name,_,_) in enumerate(schema)}
+    section_names = [name for name, _, _ in schema]
+    if 'event_types' in section_names:
+        if 'marker_types' in section_names:
+            section_names.remove('marker_types')
+        section_names.insert(section_names.index('event_types'), 'marker_types')
+    section_order = {name: index for index, name in enumerate(section_names)}
     trees,depths={},{}
     for name,_,records in schema:
         tree,levels=trees.setdefault(name,{}),depths.setdefault(name,{})

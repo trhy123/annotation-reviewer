@@ -1045,6 +1045,11 @@ class GlOverlayRenderer:
                 )
                 draw_calls += 1
             if draw_trails and temporal and self.temporal_program is not None:
+                trail_matrix = self.packet.shader_trail_to_source
+                if trail_matrix is None:
+                    trail_matrix = source_to_output
+                elif source_to_output is not None:
+                    trail_matrix = source_to_output @ trail_matrix
                 for batch in temporal:
                     if not batch.visible(self.packet.frame_id):
                         continue
@@ -1060,7 +1065,7 @@ class GlOverlayRenderer:
                     self.temporal_buffers[batch.key] = entry
                     self._draw_instances(gl, self.temporal_program, entry[0],
                         (('i_segment',0,4),('i_frames',4,2),('i_offset',6,1)),stride_floats=7,instance_count=entry[2],
-                        draw_rect=draw_rect,viewport=viewport,source_to_output=source_to_output,
+                        draw_rect=draw_rect,viewport=viewport,source_to_output=trail_matrix,
                         output_size=output_size,pixel_ratio=pixel_ratio,
                         temporal_uniforms=batch.uniforms(self.packet.frame_id))
                     draw_calls += 1

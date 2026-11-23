@@ -42,7 +42,7 @@ class FilterController(QObject):
         alignment = w.current_manual_alignment()
         fps = float(w.session.fps or 0)
         fps = fps if np.isfinite(fps) and fps > 0 else 0.
-        return (str(w.session.video_path), str(w.session.csv_path), w.session.navigation_revision,
+        return (str(w.session.video_path), str(w.session.annotation_path), w.session.navigation_revision,
                 w._annotation_revision, (alignment.frame_shift,alignment.dx_px,alignment.dy_px),self.data_revision,
                 json.dumps(calibration, sort_keys=True, default=str), repr(w.camera_canvas_signature()),
                 bool(w.camera_motion_enable_check.isChecked()), fps)

@@ -190,7 +190,7 @@ class LanguageTests(unittest.TestCase):
             self.assertEqual(queue.rows[0]['status'],'corrected');queue.close()
             text=w.session.preview_command(EditCommand('set_window',dict(start_frame=2)),translate=tr)
             self.assertIn('分析窗口',text)
-            lab=w.detection_ui.lab;lab.view='Raw'
+            lab=w.inference_ui.lab;lab.view='Raw'
             labels=[w.tabs.tabText(i) for i in range(w.tabs.count())]
             with patch.object(lab,'active',return_value=True):lab.sync_preview_ui()
             self.assertEqual(w.tabs.tabText(4),'显示设置')
@@ -207,8 +207,8 @@ class LanguageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
             self.assertEqual(w.before_style_edit.currentText(),'solid')
             w.session.working_info_points={'review_notes':'Forward'}
-            w.update_point_buttons()
-            self.assertEqual(w.review_notes_edit.text(),'Forward')
+            w.update_marker_table()
+            self.assertEqual(w.marker_table.item(0, w._marker_columns.index('review_notes')).text(),'Forward')
             apply_classes(w,{0:'Forward',1:'Fixed'})
             self.assertEqual(w.class_combo.itemText(0),'Forward')
             self.assertEqual(w.class_combo.displayText('Fixed'),'Fixed')
@@ -271,7 +271,7 @@ class LanguageTests(unittest.TestCase):
     def test_domain_terms_and_dynamic_scale_status(self):
         install(self.app,'zh_CN')
         for source,chinese in [('Profiler','性能'),('Camera','视野'),('Display','显示设置'),
-                ('Detection:','标注文件：'),('Demonstrate:','演示视频：'),('Trail','拖尾'),
+                ('Annotation:','标注文件：'),('Inference','推理'),('Demonstrate:','演示视频：'),('Trail','拖尾'),
                 ('Trail before','轨迹（已经过）'),('Trail after','轨迹（将来）'),
                 ('Metric grid','定标网格'),('Manual traj','手工轨迹'),('Compact bindings','合并连续相同匹配')]:
             self.assertEqual(tr(source),chinese)
@@ -303,9 +303,9 @@ class LanguageTests(unittest.TestCase):
             w.selected_track_ids={7};w.active_track_id=7
             w.id_edit.setText('7');w.range_edit.setText('1-3')
             w.merge_target_edit.setText('7');w.merge_source_edit.setText('8, 9')
-            w.session.working_info_points={'review_notes':'Forward'};w.update_point_buttons()
+            w.session.working_info_points={'review_notes':'Forward'};w.update_marker_table()
             w.event_types[0]['name']='Preview';w.refresh_event_type_controls()
-            w.edit_tabs.setCurrentWidget(w.points_tab_widget)
+            w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
             session,df=w.session,w.session.working_df
             tab=w.edit_tabs.currentWidget()
             spy=QSignalSpy(w.id_edit.textChanged)
@@ -323,7 +323,7 @@ class LanguageTests(unittest.TestCase):
                 self.assertEqual(w.current_frame,2);self.assertEqual(w.frame_spin.value(),2)
                 self.assertEqual(w.selected_track_ids,{7})
                 self.assertEqual((w.id_edit.text(),w.range_edit.text(),w.merge_target_edit.text(),w.merge_source_edit.text()),('7','1-3','7','8, 9'))
-                self.assertEqual(w.review_notes_edit.text(),'Forward')
+                self.assertEqual(w.marker_table.item(0, w._marker_columns.index('review_notes')).text(),'Forward')
                 self.assertEqual(w.class_combo.itemText(0),'Forward')
                 self.assertEqual(w.info_event_type_combo.displayText('Preview'),'Preview')
                 self.assertEqual(w.before_style_edit.currentText(),'solid')

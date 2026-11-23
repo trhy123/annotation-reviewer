@@ -1471,7 +1471,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         )
         self.window.manual_bundle = manual_bundle
         self.window.session.video_path = Path("video.mp4")
-        self.window.session.csv_path = Path("detections.csv")
+        self.window.session.annotation_path = Path("detections.csv")
         self.window.session.boutlist_path = Path("boutlist.csv")
         self.window.session.fps = 50.0
         self.window.session.total_frames = 500
@@ -1497,7 +1497,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             {"manual_track_name": ["bee-manual"], "manual_frame_aligned": [1]}
         )
         self.window.confirm_save_if_dirty = lambda _text: True
-        self.window.stop_detection_process = lambda: None
+        self.window.stop_inference_process = lambda: None
         self.window.clear_selection = lambda: None
         self.window.update_manual_match_summary = lambda: None
         self.window.update_manual_tables = lambda: None
@@ -1533,7 +1533,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             {"frame": [1, 2], "track_id": [1, 2], "class": ["bee", "hornet"]}
         )
         self.window.session.working_df = annotations.copy()
-        self.window.session.csv_path = Path("detections.csv")
+        self.window.session.annotation_path = Path("detections.csv")
         self.window.manual_bundle = SimpleNamespace(
             tracks=[],
             alignment=SimpleNamespace(corrected_median_px=0.0, matched_points=0),
@@ -1553,7 +1553,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             self.window.session.working_df.reset_index(drop=True),
             annotations.reset_index(drop=True),
         )
-        self.assertEqual(self.window.session.csv_path, Path("detections.csv"))
+        self.assertEqual(self.window.session.annotation_path, Path("detections.csv"))
         self.assertIsNone(self.window.manual_bundle)
         self.assertTrue(self.window.manual_match_df.empty)
         self.assertFalse(self.window.manual_binding_model.view_snapshot.frames)
@@ -1573,7 +1573,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.point_scale_edit.setText(value)
         self.window.scale_text_edited(value)
         self.window.apply_scale_edit()
-        fields = self.window.current_point_boutlist_fields()
+        fields = self.window.current_marker_boutlist_fields()
         self.assertEqual(fields["scale_px_per_cm"], round(float(value), 6))
         self.assertAlmostEqual(fields["scale_calibration"], float(value), places=12)
         self.assertAlmostEqual(self.window.session.scale_px_per_cm, float(value), places=12)
@@ -1654,7 +1654,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             json.loads(saved.loc[0, "info_events"]),
             [{"type": "bee_slip", "start": 20, "end": 22}],
         )
-        restored = self.window.infer_unique_metadata_from_loaded_csv()
+        restored = self.window.infer_unique_metadata_from_loaded_annotation()
         self.assertEqual(restored["analysis_start_frame"], 11)
         self.assertEqual(restored["analysis_end_frame"], 91)
         self.assertEqual(restored["capture_frame"], 37)
@@ -1891,7 +1891,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         )
         self.window.session.working_df = source
         self.window.session.original_columns = list(source.columns)
-        self.window.session.csv_path = Path("source.csv")
+        self.window.session.annotation_path = Path("source.csv")
 
         with tempfile.TemporaryDirectory() as temp_dir:
             output = Path(temp_dir) / "saved.sqlite"
@@ -1916,13 +1916,13 @@ class ReviewerInputStateTests(unittest.TestCase):
         )
         self.window.session.working_df = source
         self.window.session.original_columns = list(source.columns)
-        self.window.session.csv_path = Path("source.csv")
+        self.window.session.annotation_path = Path("source.csv")
         self.window.session.working_capture_frame = 2
 
         with tempfile.TemporaryDirectory() as temp_dir:
             output = Path(temp_dir) / "saved.sqlite"
-            csv_path, _log_path, patch_path = self.window.session.save_edited_as(output)
-            saved = load_annotations(csv_path)[0]
+            annotation_path, _log_path, patch_path = self.window.session.save_edited_as(output)
+            saved = load_annotations(annotation_path)[0]
             patch_files = list(Path(temp_dir).glob("boutlist_patch_*.csv"))
 
         self.assertIsNone(patch_path)
@@ -1937,7 +1937,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             "captor_id_at_capture": 9,
         }
 
-        fields = self.window.current_point_boutlist_fields()
+        fields = self.window.current_marker_boutlist_fields()
 
         self.assertEqual(fields["captor_id_at_capture"], 9)
         self.assertIsNone(fields["victim_id_at_capture"])
@@ -1964,7 +1964,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             "camera_control",
         )
         self.assertEqual(
-            self.window.current_point_boutlist_fields()["camera_motion"],
+            self.window.current_marker_boutlist_fields()["camera_motion"],
             1,
         )
 
@@ -2069,7 +2069,7 @@ class ReviewerInputStateTests(unittest.TestCase):
 
     def test_camera_enable_boutlist_field_is_compared_as_integer(self) -> None:
         self.assertEqual(
-            self.window.current_point_boutlist_fields()["camera_motion"],
+            self.window.current_marker_boutlist_fields()["camera_motion"],
             0,
         )
         self.assertEqual(
@@ -2142,7 +2142,7 @@ class ReviewerInputStateTests(unittest.TestCase):
 
     def test_saved_history_log_loads_as_readonly_rows(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
-            csv_path = Path(temp_dir) / "sample.csv"
+            annotation_path = Path(temp_dir) / "sample.csv"
             log_path = Path(temp_dir) / "sample_edit_log.txt"
             entry = {
                 "time": "20260803_120000",
@@ -2159,7 +2159,7 @@ class ReviewerInputStateTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            self.window.load_prior_history_from_log(csv_path)
+            self.window.load_prior_history_from_log(annotation_path)
             self.window.update_history_table()
 
             self.assertEqual(len(self.window.prior_history_entries), 1)
@@ -3143,7 +3143,7 @@ class ReviewerInputStateTests(unittest.TestCase):
     def test_speed_mpv_eof_commits_the_real_final_frame(self) -> None:
         # EOF (not loop-boundary) behavior must not depend on saved UI settings.
         self.window.loop_check.setChecked(False)
-        self.window.detection_ui.lab.enabled = False
+        self.window.inference_ui.lab.enabled = False
         self.window.session.total_frames = 10
         self.window.session.fps = 25.0
         self.window.current_frame = 8
@@ -3246,6 +3246,24 @@ class ReviewerInputStateTests(unittest.TestCase):
             self.window.handle_mpv_gl_frame_ready()
 
         commit_frame.assert_not_called()
+
+    def test_late_mpv_update_cannot_advance_overlay_during_warmup(self) -> None:
+        w = self.window
+        w.mpv_available = True
+        w.mpv_gl_renderer = SimpleNamespace()
+        w.set_playback_state(PlaybackState.PLAYING)
+        w.mpv_gl_correct_speed_warmup_frame = 4
+        with (
+            patch.object(w, "mpv_gl_playback_enabled", return_value=True),
+            patch.object(w, "playback_preserves_every_frame", return_value=False),
+            patch.object(w, "mpv_gl_frame_from_time", return_value=3),
+            patch.object(w, "commit_mpv_gl_live_frame") as commit,
+        ):
+            w.handle_mpv_gl_frame_ready()
+            commit.assert_not_called()
+            w.mpv_gl_correct_speed_warmup_frame = None
+            w.handle_mpv_gl_frame_ready()
+            commit.assert_called_once_with(3, source="render-update")
 
     def test_superseded_seek_retains_explicit_playing_return_state(self) -> None:
         self.window.session.total_frames = 10

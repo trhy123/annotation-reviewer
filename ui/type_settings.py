@@ -1,11 +1,13 @@
 """Verification settings drafts and session-previewable event definitions."""
-from app.i18n import tr
+from app.i18n import bind_item_text, tr
 from PySide6.QtCore import QItemSelectionModel, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QTableWidgetItem, QHeaderView, QAbstractItemView, QHBoxLayout, QVBoxLayout, QColorDialog, QMessageBox
 from ui.widgets import QPushButton, QDialog, QLabel
 from ui.widgets import QTableWidget,QComboBox
 from core.type_catalog import CATALOG_FIELDS,validate_catalog
+from core.markers import MARKER_KINDS, analysis_boundary, default_marker_kind
+from ui.marker_style_preview import MarkerStylePreviewDelegate, marker_label, show_marker_symbol
 from ui.help_text import help_message,set_help
 
 
@@ -16,6 +18,7 @@ class TypeSettingsTable(QTableWidget):
         self.fields=('key',)+CATALOG_FIELDS[group]
         self.setHorizontalHeaderLabels(['Internal field','Enabled/Sync','Boutlist field','Tip'] if group=='boutlist_sync' else
             ['Internal field','Enabled','Question','Boutlist field','Sync','Input type','Choices (a|b|c)','Tip','Choice labels','Blank label'] if group=='verify_types'
+            else ['Internal field','Enabled','Name','Input type','Tip','Style'] if group == 'marker_types'
             else ['Internal key','Enabled','Name','Color','Band','Priority','Tip'])
         tips=(['Unique stored field name: letters, digits and underscores, starting with a letter.',
             'Include this field in the review dialog.', 'Question text shown exactly as entered.',
@@ -31,6 +34,13 @@ class TypeSettingsTable(QTableWidget):
                   'Enable synchronization for this field. A Boutlist column is required.',
                   'Boutlist column name, used exactly as entered.',
                   'Project-specific explanation shown on hover, exactly as entered.']
+        if group == 'marker_types':
+            tips = ['Stable key used in coordinate references and Boutlist mapping.',
+                    'Show the marker and its style in the video.',
+                    'Display name. Leave blank to use the built-in label.',
+                    'Frame, coordinate, box ID or text.',
+                    'Shown when hovering over the marker.',
+                    'Double-click to edit the coordinate or box style.']
         for column,tip in enumerate(tips):
             set_help(self.horizontalHeaderItem(column), tr(tip))
         self.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -42,12 +52,20 @@ class TypeSettingsTable(QTableWidget):
         self.reset_definitions(rows)
         for column,field in enumerate(self.fields):
             self.setColumnWidth(column,270 if field in ('question','tip') else 160 if field in ('options','option_labels') else 58 if field=='enabled' else 60 if field=='priority' else 38 if field in ('sync','band') else 118 if field=='column' else 135)
-        if group=='event_types':
+        if group in ('event_types', 'marker_types'):
             self.horizontalHeader().setSectionResizeMode(self.fields.index('name'),QHeaderView.ResizeMode.Stretch)
+        if group == 'marker_types':
+            self.setItemDelegate(MarkerStylePreviewDelegate(self))
+            self.setMinimumHeight(245)
+            self.setMaximumHeight(380)
+            self.cellDoubleClicked.connect(self.choose_marker_style)
+            self.setColumnWidth(self.fields.index('style'), 95)
         self.clearSelection();self.setCurrentCell(-1,-1)
         set_help(self, tr('Choose fields and their Boutlist columns. Disabled or removed fields do not synchronize.') if group=='boutlist_sync' else help_message('types.'+group))
         self.cellDoubleClicked.connect(self.choose_color)
         self.itemChanged.connect(self.update_item_tip)
+        if group == 'marker_types':
+            self.itemChanged.connect(self.update_marker_key)
 
     def update_item_tip(self,item):
         if item.toolTip()!=item.text():
@@ -75,13 +93,41 @@ class TypeSettingsTable(QTableWidget):
             item.setText(color.name())
             item.setForeground(color)
 
+    def marker_style_kind(self, row):
+        key = self.item(row, 0)
+        combo = self.cellWidget(row, self.fields.index('kind'))
+        if key is not None and key.text().strip() != 'origin' and combo is not None:
+            kind = combo.currentData()
+            if kind in ('coordinate', 'box_id'):
+                return kind
+        return None
+
+    def choose_marker_style(self, row, column):
+        if self.fields[column] != 'style':
+            return
+        kind = self.marker_style_kind(row)
+        if kind is None:
+            return
+        from ui.marker_types import MarkerStyleDialog
+
+        key = self.item(row, 0).text()
+        item = self.item(row, column)
+        dialog = MarkerStyleDialog(kind, item.data(Qt.ItemDataRole.UserRole) or {}, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            item.setData(Qt.ItemDataRole.UserRole, dialog.style_values)
+            show_marker_symbol(item, key, kind, dialog.style_values)
+        dialog.deleteLater()
+
     def add_definition(self,row=None):
         if row is None:
             keys={self.item(i,0).text() for i in range(self.rowCount())}
             number=1
             while 'custom_'+str(number) in keys:
                 number+=1
-            row=dict(key='custom_'+str(number),enabled=self.group!='boutlist_sync',sync=False,question='Review this item',column='',kind='dropdown',options='1|0',name='New event',color='#FF9628',band=1)
+            if self.group == 'marker_types':
+                row = dict(key='custom_'+str(number), enabled=True, name=tr('New marker'), kind='text', style={})
+            else:
+                row=dict(key='custom_'+str(number),enabled=self.group!='boutlist_sync',sync=False,question='Review this item',column='',kind='dropdown',options='1|0',name='New event',color='#FF9628',band=1)
         blocked=self.blockSignals(True)
         index=self.rowCount();self.insertRow(index)
         for column,field in enumerate(self.fields):
@@ -91,19 +137,40 @@ class TypeSettingsTable(QTableWidget):
                 item.setCheckState(Qt.CheckState.Checked if value else Qt.CheckState.Unchecked)
             if field=='key':
                 item.setData(Qt.ItemDataRole.UserRole,str(value))
+                if self.group == 'marker_types' and value == 'origin':
+                    item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            if self.group == 'marker_types' and field == 'name' and default_marker_kind(row['key']):
+                item.setText(str(value) or marker_label(row['key']))
+                item.setData(Qt.ItemDataRole.UserRole, '' if not value else str(value))
+            if field == 'style':
+                item.setData(Qt.ItemDataRole.UserRole, value or {})
+                show_marker_symbol(item, row['key'], row['kind'], value)
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             if field=='color':
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 item.setForeground(QColor(str(value)))
+            if self.group == 'marker_types' and row['key'] == 'origin' and field == 'name':
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             item.setToolTip(item.text())
             self.setItem(index,column,item)
+            if (self.group == 'marker_types' and field == 'name' and not value
+                    and default_marker_kind(row['key'])):
+                bind_item_text(item, 'text', marker_label(row['key']))
             if field=='kind':
                 item.setText('')  # The combo paints the value; do not paint it underneath too.
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 box=QComboBox()
-                box.addItems(['checkbox','text','dropdown'])
-                box.setCurrentText(value)
+                if self.group == 'marker_types':
+                    for key, label in MARKER_KINDS.items():
+                        box.addItem(tr(label), key)
+                    box.setCurrentIndex(box.findData(value))
+                    box.setEnabled(row['key'] != 'origin')
+                    box.currentIndexChanged.connect(lambda _index, item=item: self.marker_input_type_changed(item))
+                else:
+                    box.addItems(['checkbox','text','dropdown'])
+                    box.setCurrentText(value)
+                    box.currentTextChanged.connect(lambda _text,item=item:self.input_type_changed(item))
                 self.setCellWidget(index,column,box)
-                box.currentTextChanged.connect(lambda _text,item=item:self.input_type_changed(item))
         if self.group=='verify_types':
             self.update_sync(index)
             self.update_options(index)
@@ -111,6 +178,23 @@ class TypeSettingsTable(QTableWidget):
         self.blockSignals(blocked)
         if not blocked:
             self.itemChanged.emit(self.item(index,0))
+
+    def update_marker_key(self, item):
+        if item.column() != 0:
+            return
+        row = item.row()
+        key = item.text().strip()
+        combo = self.cellWidget(row, self.fields.index('kind'))
+        style_item = self.item(row, self.fields.index('style'))
+        show_marker_symbol(style_item, key, combo.currentData(), style_item.data(Qt.ItemDataRole.UserRole))
+
+    def marker_input_type_changed(self, item):
+        row = item.row()
+        style = self.item(row, self.fields.index('style'))
+        style.setData(Qt.ItemDataRole.UserRole, {})
+        show_marker_symbol(style, self.item(row, 0).text(),
+                           self.cellWidget(row, self.fields.index('kind')).currentData(), {})
+        self.itemChanged.emit(item)
 
     def update_options(self,row):
         dropdown=self.cellWidget(row,self.fields.index('kind')).currentText()=='dropdown'
@@ -142,14 +226,31 @@ class TypeSettingsTable(QTableWidget):
             row={}
             for column,field in enumerate(self.fields):
                 item=self.item(index,column)
-                row[field]=(self.cellWidget(index,column).currentText() if field=='kind' else
-                    item.checkState()==Qt.CheckState.Checked if field in ('enabled','sync') else item.text().strip())
+                if field == 'kind':
+                    combo = self.cellWidget(index, column)
+                    row[field] = combo.currentData() if self.group == 'marker_types' else combo.currentText()
+                elif field == 'style':
+                    row[field] = item.data(Qt.ItemDataRole.UserRole)
+                elif field in ('enabled', 'sync'):
+                    row[field] = item.checkState() == Qt.CheckState.Checked
+                else:
+                    row[field] = item.text().strip()
+                    if self.group == 'marker_types' and field == 'name' and default_marker_kind(row['key']):
+                        if row[field] == marker_label(row['key']) and not item.data(Qt.ItemDataRole.UserRole):
+                            row[field] = ''
             rows.append(row)
         return rows
 
     def delete_selected(self):
-        for index in sorted({item.row() for item in self.selectedItems()},reverse=True):
-            self.removeRow(index)
+        selected = {item.row() for item in self.selectedItems()}
+        if self.group == 'marker_types':
+            paired = {boundary[1] for index in selected
+                      if (boundary := analysis_boundary(self.item(index, 0).text())) and boundary[1] > 1}
+            selected.update(index for index in range(self.rowCount())
+                            if (boundary := analysis_boundary(self.item(index, 0).text())) and boundary[1] in paired)
+        for index in sorted(selected, reverse=True):
+            if self.group != 'marker_types' or self.item(index, 0).text() != 'origin':
+                self.removeRow(index)
 
     def move_selected(self, direction, *, current_only=False):
         current, column = self.currentRow(), self.currentColumn()
@@ -179,7 +280,7 @@ class TypeSettingsTable(QTableWidget):
         self.itemChanged.emit(self.item(min(selected), 0))
 
 
-def table_buttons(table, window, *, move):
+def table_buttons(table, window, *, move, track_dirty=True):
     layout=QHBoxLayout()
     add=QPushButton(tr('Add'));add.clicked.connect(lambda:table.add_definition())
     delete=QPushButton(tr('Delete'));delete.clicked.connect(table.delete_selected)
@@ -195,9 +296,10 @@ def table_buttons(table, window, *, move):
     layout.addWidget(up)
     layout.addWidget(down)
     layout.addStretch(1)
-    table.itemChanged.connect(window.schedule_settings_dirty_state)
-    table.model().rowsRemoved.connect(window.schedule_settings_dirty_state)
-    table.model().rowsInserted.connect(window.schedule_settings_dirty_state)
+    if track_dirty:
+        table.itemChanged.connect(window.schedule_settings_dirty_state)
+        table.model().rowsRemoved.connect(window.schedule_settings_dirty_state)
+        table.model().rowsInserted.connect(window.schedule_settings_dirty_state)
     return layout
 
 

@@ -23,7 +23,7 @@ class SavePathSafetyTests(unittest.TestCase):
         csv.with_suffix('.metadata.json').write_text(json.dumps(dict(
             raw_cache=str(self.root/'old-location'/raw.name), raw_metadata=read_metadata(raw))))
         session = AnnotationSession(self.root/'missing.csv')
-        session.load_csv(csv)
+        session.load_annotation(csv)
         session.save_edited_as(self.path)
         self.assertEqual(len(load_annotations(self.path)[0]),3)
         raw.unlink()
@@ -39,7 +39,7 @@ class SavePathSafetyTests(unittest.TestCase):
         csv = self.root/'video.csv'
         fixtures.rows().to_csv(csv,index=False)
         session = AnnotationSession(self.root/'missing.csv')
-        session.load_csv(csv)
+        session.load_annotation(csv)
         session.metadata['raw_cache'] = str(self.root/'missing.raw.sqlite')
         session.dirty = True
         with self.assertRaisesRegex(FileNotFoundError,'raw detection cache'):
@@ -52,7 +52,7 @@ class SavePathSafetyTests(unittest.TestCase):
         csv = self.root/'video.csv'
         fixtures.rows().to_csv(csv,index=False)
         session = AnnotationSession(self.root/'missing.csv')
-        session.load_csv(csv)
+        session.load_annotation(csv)
         session.command_records = [dict(params=object())]
         with self.assertRaisesRegex(TypeError,'Unsupported command'):
             session.save_edited_as(self.path)
@@ -71,7 +71,7 @@ class SavePathSafetyTests(unittest.TestCase):
         csv = self.root/'video.csv'
         fixtures.rows().to_csv(csv,index=False)
         session = AnnotationSession(self.root/'missing.csv')
-        session.load_csv(csv)
+        session.load_annotation(csv)
         session.save_edited_as(self.path)
         self.assertFalse(empty_result_shell(self.path))
         self.assertEqual(len(load_annotations(self.path)[0]),3)
@@ -106,7 +106,7 @@ class SavePathSafetyTests(unittest.TestCase):
             store.save(fixtures.rows(),raw_cache=raw)
         with ResultStore(self.path,finalize=True) as store:
             store.save(fixtures.rows().assign(frame=99),metadata_values={'obsolete':'old destination'})
-        session=AnnotationSession(self.root/'missing.csv');session.load_csv(source)
+        session=AnnotationSession(self.root/'missing.csv');session.load_annotation(source)
         with self.assertRaisesRegex(ValueError,'already exists'):
             session.save_edited_as(self.path)
         session.save_edited_as(self.path,replace_existing=True)

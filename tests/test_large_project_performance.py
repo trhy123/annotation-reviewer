@@ -109,12 +109,57 @@ class LargeProjectCoreTests(unittest.TestCase):
             self.assertNotIn('postprocess_config', data.iloc[:1].attrs['annotation_metadata'])
             session = V5AnnotationSession()
             with patch.object(session, 'rebuild_indexes', wraps=session.rebuild_indexes) as indexes:
-                session.load_csv(path)
+                session.load_annotation(path)
             self.assertEqual(indexes.call_count, 1)
             self.assertEqual(session.metadata['postprocess_config'], config)
             saved = Path(folder)/'saved.sqlite'
             session.save_edited_as(saved)
             self.assertEqual(load_annotations(saved)[1]['postprocess_config'], config)
+
+    def test_long_id_edit_undo_reuses_row_indexes_and_only_stores_changed_columns(self):
+        session = V5AnnotationSession()
+        total = 2300
+        data = pd.DataFrame(dict(frame=range(1, total + 1), track_id=12,
+                                 x=10., y=20., w=5., h=6., bee_count=1,
+                                 is_first_frame=0, is_last_frame=0, **{'class': 'bee'}))
+        session.base_df = data.assign(**{f'aux_{i}': i for i in range(50)})
+        session.rebuild()
+        before = session.working_df.copy()
+        old_indexes = (session.frame_index, session.uid_index)
+        with patch.object(session, 'rebuild', side_effect=AssertionError('History replay')), \
+             patch.object(session, 'rebuild_indexes', side_effect=AssertionError('Whole-table index rebuild')), \
+             patch.object(session, '_recompute_frame_counts', side_effect=AssertionError('Class count recomputed')):
+            session.add_command(EditCommand('set_id', {'track_id': 12, 'new_id': 555, 'ranges': [(100, total)]}))
+            self.assertEqual(len(session.track_index[555]), total - 99)
+            self.assertEqual(session.track_rows(12).iloc[-1]['is_last_frame'], 1)
+            session.undo()
+            pd.testing.assert_frame_equal(session.working_df, before)
+            session.redo()
+        self.assertIs(session.frame_index, old_indexes[0])
+        self.assertIs(session.uid_index, old_indexes[1])
+        self.assertEqual(session.track_frames(555), list(range(100, total + 1)))
+
+    def test_tracking_append_recomputes_locally_without_replaying_history(self):
+        from tracking.tracking_models import TrackingBuffer
+
+        session = V5AnnotationSession()
+        session.base_df = rows().assign(bee_count=0, hornet_count=0, is_last_frame=0)
+        session.rebuild()
+        buffer = TrackingBuffer(session, 1, 'bee', 'Auto')
+        box = dict(x=30., y=40., w=5., h=6.)
+        command = buffer.command({2: buffer.position_row(2, box, 'auto'),
+                                  3: buffer.position_row(3, box, 'auto')})
+        with patch.object(session, 'rebuild', side_effect=AssertionError('History replay')):
+            session.add_command(command)
+        self.assertEqual(session.track_frames(1), [1, 2, 3])
+        tracked = session.track_rows(1)
+        self.assertEqual(tracked['x'].tolist(), [1., 30., 30.])
+        self.assertEqual(tracked['bee_count'].tolist(), [1, 1, 1])
+        self.assertEqual(tracked['is_last_frame'].tolist(), [0, 0, 1])
+        session.undo()
+        self.assertEqual(session.track_frames(1), [1, 2])
+        session.redo()
+        self.assertEqual(session.track_frames(1), [1, 2, 3])
 
     def test_index_arrays_preserve_sparse_labels_rounding_and_uid_rules(self):
         session = V5AnnotationSession()
@@ -209,7 +254,7 @@ class LargeProjectUiTests(unittest.TestCase):
             w.update_ids_table()
         self.assertEqual(populate.call_count, 3)
         lab = SimpleNamespace(active=lambda: True)
-        with patch.object(w.detection_ui, 'lab', lab), \
+        with patch.object(w.inference_ui, 'lab', lab), \
              patch('ui.preview_tables.update_ids', side_effect=lambda *_: w.ids_hornet_table.setRowCount(0)):
             w.update_ids_table()
         w.update_ids_table()
@@ -308,7 +353,7 @@ class LargeProjectUiTests(unittest.TestCase):
         path = Path(w.settings.fileName()).parent/'source.sqlite'
         with ResultStore(path) as store:
             store.save(rows())
-        w.session.csv_path = path
+        w.session.annotation_path = path
         w.session.working_df['import_source_csv'] = str(path)
         with patch('core.annotation_import.source_entries', side_effect=AssertionError('hidden panel scanned')):
             w.update_file_panel()
@@ -317,20 +362,20 @@ class LargeProjectUiTests(unittest.TestCase):
         import time
         def wait_for_summary():
             deadline = time.monotonic() + 5
-            while getattr(w, '_file_csv_summary_job', None) is not None and time.monotonic() < deadline:
+            while getattr(w, '_file_annotation_summary_job', None) is not None and time.monotonic() < deadline:
                 QTest.qWait(10)
-            self.assertIsNone(getattr(w, '_file_csv_summary_job', None))
+            self.assertIsNone(getattr(w, '_file_annotation_summary_job', None))
         wait_for_summary()
-        self.assertIn('3 rows', w.file_csv_info_label.text())
+        self.assertIn('3 rows', w.file_annotation_info_label.text())
         w.session.add_command(EditCommand('delete', {'track_id': 2, 'ranges': [(1, 10)]}))
         with patch('core.annotation_store.annotation_file_summary', side_effect=AssertionError('unchanged file reread')):
             w.update_file_panel()
-        self.assertIn('3 rows', w.file_csv_info_label.text())
+        self.assertIn('3 rows', w.file_annotation_info_label.text())
         with ResultStore(path) as store:
             store.save(rows().iloc[:1])
         w.update_file_panel()
         wait_for_summary()
-        self.assertIn('1 rows', w.file_csv_info_label.text())
+        self.assertIn('1 rows', w.file_annotation_info_label.text())
 
     def test_gui_load_does_not_rebuild_for_an_empty_event_table(self):
         w = self.w
@@ -342,9 +387,9 @@ class LargeProjectUiTests(unittest.TestCase):
         with patch.object(w, 'schedule_overlay_snapshot_rebuild'), \
              patch.object(w, 'read_video_frame', return_value=None), \
              patch.object(w, 'configured_boutlist_path', return_value=None), \
-             patch.object(w, 'find_bout_metadata_for_csv', return_value={}), \
+             patch.object(w, 'find_bout_metadata_for_annotation', return_value={}), \
              patch.object(type(w.session),'rebuild_indexes',autospec=True,side_effect=rebuild) as indexes:
-            w.load_csv(path, auto_open_video=False)
+            w.load_annotation(path, auto_open_video=False)
         self.assertEqual(indexes.call_count, 1)
 
     def test_paused_box_layer_is_reused_and_invalidates_on_view_or_overlay_changes(self):

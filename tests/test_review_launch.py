@@ -17,7 +17,7 @@ from core.annotation_store import ResultStore
 class DetectionLaunchTests(unittest.TestCase):
     def test_main_command_validates_all_inputs_before_starting_worker(self):
         import json
-        from app import detection_launch as cli
+        from app import inference_launch as cli
         with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'ANNOTATION_REVIEWER_LAUNCH_CWD':folder}):
             root=Path(folder);(root/'one.mp4').touch();(root/'model.pt').touch()
             with patch.object(cli,'SETTINGS_INI_PATH',root/'settings.ini'),patch.object(cli.subprocess,'Popen') as started:
@@ -32,7 +32,7 @@ class DetectionLaunchTests(unittest.TestCase):
     def test_batch_reuses_worker_settings_and_relative_list_with_deduplication(self):
         import json
         from unittest.mock import MagicMock
-        from app import detection_launch as cli
+        from app import inference_launch as cli
         from PySide6.QtCore import QSettings
         from app.settings import write_postprocess_settings
         from detection.detection_config import load_config,default_preset
@@ -151,12 +151,12 @@ class ReviewLaunchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder).resolve();trk=root/'manual.trk';cache=root/'raw.sqlite'
             trk.touch();cache.touch()
-            window=SimpleNamespace(session=SimpleNamespace(csv_path=None,video_path=None),
+            window=SimpleNamespace(session=SimpleNamespace(annotation_path=None,video_path=None),
                 playback_is_running=lambda:False,manual_track_path=None,
-                detection_ui=SimpleNamespace(raw_cache=None,mount_cache=Mock(return_value=True)),
+                inference_ui=SimpleNamespace(raw_cache=None,mount_cache=Mock(return_value=True)),
                 open_manual_track_with_metadata_dialog=Mock())
             self.assertTrue(open_documents(window,manual_track=trk,raw_cache=cache))
-            window.detection_ui.mount_cache.assert_called_once_with(cache)
+            window.inference_ui.mount_cache.assert_called_once_with(cache)
             window.open_manual_track_with_metadata_dialog.assert_called_once_with(trk)
             queue=root/'queue.csv'
             queue.write_text('detection_file,start_frame,end_frame,trk_file,raw_cache\n'
@@ -226,7 +226,7 @@ class ReviewLaunchTests(unittest.TestCase):
                          patch('ui.operations.file.QMessageBox.critical') as load_failed:
                         dock=open_review_queue(window,queue);dock.go(0)
                         load_failed.assert_not_called();failed.assert_not_called()
-                        self.assertEqual(window.session.csv_path.resolve(),source.resolve())
+                        self.assertEqual(window.session.annotation_path.resolve(),source.resolve())
                         self.assertEqual(window.current_frame,10)
                         self.assertEqual(window.range_edit.text(),'10-15')
                         self.assertFalse(window.all_frames_check.isChecked())
@@ -276,7 +276,7 @@ class ReviewLaunchTests(unittest.TestCase):
                             confirm.assert_called_once()
                         self.assertEqual(dock.index,1)
                         self.assertEqual(dock.table.currentRow(),1)
-                        self.assertEqual(window.session.csv_path.resolve(),source.resolve())
+                        self.assertEqual(window.session.annotation_path.resolve(),source.resolve())
                         self.app.processEvents()
                         window.session.dirty=False;dock.close()
                         other=root/'other.sqlite';video=root/'explicit.mp4';video.write_bytes(b'test video')
@@ -288,7 +288,7 @@ class ReviewLaunchTests(unittest.TestCase):
                                 patch.object(window,'auto_open_annotation_video',side_effect=AssertionError('Video is explicit')), \
                                 patch.object(window,'load_video',side_effect=load_video):
                             self.assertTrue(install(window,[str(other),str(video)]))
-                            self.assertEqual(window.session.csv_path.resolve(),other.resolve())
+                            self.assertEqual(window.session.annotation_path.resolve(),other.resolve())
                             self.assertFalse(dock.isVisible());self.assertFalse(window.selected_track_ids)
                             target=install(window,[str(other),str(video),'--review','--start','6','--end','9','--ids','4'])
                             target.go(0)

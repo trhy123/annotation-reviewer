@@ -584,27 +584,19 @@ class Playback_SeekMixin:
             # retained packet. The warmup is complete only after render_gl_overlay
             # confirms this frame was actually submitted once.
             self.canvas.update()
-        draw_ready = bool(
-            not self.opengl_overlay_requested()
-            or (
-                int(getattr(self.canvas, "gl_overlay_draw_serial", 0))
-                > int(self.mpv_gl_correct_speed_warmup_draw_serial)
-                and int(getattr(self.canvas, "gl_overlay_last_drawn_frame", -1) or -1)
-                == int(frame)
+        if (before_deadline and self.opengl_overlay_requested() and self.canvas.gl_overlay_enabled
+                and self.canvas.isVisible() and self.canvas.isValid()):
+            draw_ready = (
+                self.canvas.gl_overlay_draw_serial > self.mpv_gl_correct_speed_warmup_draw_serial
+                and self.canvas.gl_overlay_last_drawn_frame == int(frame)
             )
-        )
-        completed_frames, generation_pending = self.overlay_scheduler.generation_progress(
-            int(self.mpv_gl_correct_speed_warmup_generation)
-        )
-        prefetch_ready = self.mpv_gl_correct_speed_warmup_required_frames.issubset(
-            completed_frames
-        )
-        if (
-            (not draw_ready or (not prefetch_ready and generation_pending > 0))
-            and before_deadline
-        ):
-            self.mpv_gl_correct_speed_warmup_timer.start(10)
-            return
+            completed_frames, generation_pending = self.overlay_scheduler.generation_progress(
+                int(self.mpv_gl_correct_speed_warmup_generation)
+            )
+            prefetch_ready = self.mpv_gl_correct_speed_warmup_required_frames.issubset(completed_frames)
+            if not draw_ready or (not prefetch_ready and generation_pending > 0):
+                self.mpv_gl_correct_speed_warmup_timer.start(10)
+                return
         self.mpv_gl_correct_speed_warmup_frame = None
         self.mpv_gl_correct_speed_warmup_deadline = 0.0
         self.mpv_gl_correct_speed_snapshot_deadline = 0.0
@@ -1010,7 +1002,7 @@ class Playback_SeekMixin:
             )
         if return_state == PlaybackState.PLAYING:
             if not self.mpv_gl_playback_enabled() or self.reverse_playback_active():
-                if self.playback_preserves_every_frame():
+                if self.playback_preserves_every_frame() or not self.reverse_playback_active():
                     self.reset_playback_clock(int(frame_id))
                 else:
                     self.schedule_next_playback_tick()

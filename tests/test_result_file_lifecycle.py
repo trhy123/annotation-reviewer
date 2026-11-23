@@ -63,7 +63,7 @@ class ResultFileLifecycleTests(unittest.TestCase):
             store.save(fixtures.rows())
         with settings_fixtures.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
             window._recovery_enabled=False
-            window.session.load_csv(self.path)
+            window.session.load_annotation(self.path)
             self.path.unlink()
             event=QCloseEvent()
             with patch('ui.window.QMessageBox.question',return_value=QMessageBox.StandardButton.Cancel) as ask:
@@ -97,8 +97,8 @@ class ResultFileLifecycleTests(unittest.TestCase):
         before = self.path.stat().st_mtime_ns
         with settings_fixtures.SettingsRoundtripTests.window(self, self.root/'settings.ini') as window:
             window._recovery_enabled = False
-            window.load_csv(self.path, metadata_override={}, auto_open_video=False)
-            self.assertEqual(window.session.csv_path.resolve(), self.path.resolve())
+            window.load_annotation(self.path, metadata_override={}, auto_open_video=False)
+            self.assertEqual(window.session.annotation_path.resolve(), self.path.resolve())
             self.assertEqual(self.path.stat().st_mtime_ns, before)
         self.assertEqual(self.path.stat().st_mtime_ns, before)
 
@@ -121,7 +121,7 @@ os._exit(0)
             window._recovery_enabled = False
             for path in paths:
                 before = path.stat().st_mtime_ns
-                window.load_csv(path, metadata_override={}, auto_open_video=False)
+                window.load_annotation(path, metadata_override={}, auto_open_video=False)
                 self.assertEqual(window.session.working_df.iloc[0].x, 123)
                 self.assertEqual(path.stat().st_mtime_ns, before)
                 self.assertTrue(path.with_name(path.name + '-wal').exists())

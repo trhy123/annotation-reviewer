@@ -148,7 +148,7 @@ class DataIdsMixin:
     def update_ids_table(self) -> None:
         if not hasattr(self, "ids_tables"):
             return
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             self._ids_table_data_key = None
             self._ids_table_refresh_key = None
@@ -229,7 +229,7 @@ class DataIdsMixin:
         tid = safe_int(item.data(Qt.ItemDataRole.UserRole), None)
         if tid is None:
             return
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             from ui.preview_tables import focus_track
             identity = item.data(Qt.ItemDataRole.UserRole + 8)
@@ -251,8 +251,6 @@ class DataIdsMixin:
         self.selected_uids = self.selected_uids_for_frame(self.current_frame)
         self.selection_indicator_prefer_manual = False
         self.hive_selected = False
-        if hasattr(self, "hive_btn"):
-            self.hive_btn.setChecked(False)
         target_tid = int(self.active_track_id if self.active_track_id is not None else tid)
         frames = self.session.track_frames(target_tid, kept_only=False)
         target = self.current_frame if self.current_frame in frames else (self.nearest_frame_value(frames, self.current_frame) or self.current_frame)
@@ -264,7 +262,7 @@ class DataIdsMixin:
     def ids_table_selection_changed(self, source, *, all_frames=False):
         if self._table_updating or getattr(source, '_review_sorting', False):
             return
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             return
         self.cancel_ids_selection(restore=False)

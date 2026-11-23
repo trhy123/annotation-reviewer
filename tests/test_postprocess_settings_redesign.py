@@ -20,7 +20,7 @@ class SettingsRedesignTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.main = ui.DetectionHarness(Path(self.temp.name))
-        self.controller = self.main.detection_ui
+        self.controller = self.main.inference_ui
 
     def tearDown(self):
         self.controller.close()
@@ -33,7 +33,7 @@ class SettingsRedesignTests(unittest.TestCase):
         settings = self.main.settings
         before = {key: settings.value(key) for key in settings.allKeys()}
         config = self.controller.effective_config()
-        dialog = ui.DetectionSettingsDialog(self.controller)
+        dialog = ui.InferenceSettingsDialog(self.controller)
         dialog.editors['modules', 'position_hold'][0].setChecked(not config['modules']['position_hold'])
         dialog.before_spin.setValue(85)
         dialog.loop_check.setChecked(True)
@@ -48,7 +48,7 @@ class SettingsRedesignTests(unittest.TestCase):
         self.assertEqual({key: settings.value(key) for key in settings.allKeys()}, before)
 
     def test_scheme_selection_does_not_edit_until_use(self):
-        dialog = ui.DetectionSettingsDialog(self.controller)
+        dialog = ui.InferenceSettingsDialog(self.controller)
         before = dialog.effective_config()
         dialog.scheme_combo.setCurrentIndex(1)
         dialog.compare_scheme()
@@ -60,50 +60,50 @@ class SettingsRedesignTests(unittest.TestCase):
         self.assertEqual(self.controller.effective_config(), dialog.scheme)
 
     def test_two_tabs_and_yolo_persistence(self):
-        self.assertEqual([self.main.detect_tabs.tabText(i) for i in range(2)], ['Control', 'Inference'])
+        self.assertEqual([self.main.inference_tabs.tabText(i) for i in range(2)], ['Control', 'Inference'])
         for key, value in [('conf', .23), ('iou', .67), ('imgsz', 960), ('max_det', 750)]:
-            getattr(self.main, 'detect_yolo_' + key).setValue(value)
+            getattr(self.main, 'inference_yolo_' + key).setValue(value)
             self.assertEqual(float(self.main.settings.value('detection/yolo_' + key)), value)
 
     def test_dual_confidence_controls_apply_cancel_and_thresholds(self):
         old = self.controller.effective_config()
-        dialog = ui.DetectionSettingsDialog(self.controller)
-        self.assertFalse(self.main.detect_main_conf.isEnabled())
+        dialog = ui.InferenceSettingsDialog(self.controller)
+        self.assertFalse(self.main.inference_main_conf.isEnabled())
         dialog.editors['modules', 'dual_confidence'][0].setChecked(True)
-        self.assertTrue(self.main.detect_main_conf.isEnabled())
+        self.assertTrue(self.main.inference_main_conf.isEnabled())
         dialog.reject()
         self.assertEqual(self.controller.effective_config(), old)
-        self.assertFalse(self.main.detect_main_conf.isEnabled())
-        dialog = ui.DetectionSettingsDialog(self.controller)
+        self.assertFalse(self.main.inference_main_conf.isEnabled())
+        dialog = ui.InferenceSettingsDialog(self.controller)
         dialog.editors['modules', 'dual_confidence'][0].setChecked(True)
         dialog.use_settings()
         self.assertTrue(self.controller.effective_config()['modules']['dual_confidence'])
-        self.main.detect_yolo_conf.setValue(.18)
-        self.main.detect_main_conf.setValue(.4)
+        self.main.inference_yolo_conf.setValue(.18)
+        self.main.inference_main_conf.setValue(.4)
         cfg = self.controller.effective_config()
         self.assertEqual(cfg['parameters']['LOW_DET_CONF_THRESHOLD'], .18)
         self.assertEqual(cfg['parameters']['MAIN_DET_CONF_THRESHOLD'], .4)
         self.assertEqual(cfg['confidence_policy'], 'dual_stream_v1')
 
     def test_hover_values_and_preset_explanations(self):
-        from ui.detection_controller import update_value_tip
-        dialog = ui.DetectionSettingsDialog(self.controller)
+        from ui.inference_controller import update_value_tip
+        dialog = ui.InferenceSettingsDialog(self.controller)
         editor, _, row = dialog.editors['modules', 'dual_confidence']
         self.assertIn('confirmed', dialog.table.item(row, 0).toolTip())
         editor.setChecked(True)
         update_value_tip(editor)
         self.assertEqual('True', editor.toolTip())
         self.assertNotIn('confirmed', editor.toolTip())
-        self.main.detect_yolo_conf.setValue(.12)
-        update_value_tip(self.main.detect_yolo_conf)
-        self.assertEqual('0.12', self.main.detect_yolo_conf.toolTip())
+        self.main.inference_yolo_conf.setValue(.12)
+        update_value_tip(self.main.inference_yolo_conf)
+        self.assertEqual('0.12', self.main.inference_yolo_conf.toolTip())
         labels = self.main.panel.findChildren(QLabel)
         self.assertTrue(any(label.text() == 'Conf floor:' and 'retain' in label.toolTip().lower() for label in labels))
         self.assertTrue(any(label.text() == 'Preview range:' for label in dialog.findChildren(QLabel)))
         dialog.reject()
 
     def test_reference_checkbox_highlight_is_on_container_only(self):
-        dialog = ui.DetectionSettingsDialog(self.controller)
+        dialog = ui.InferenceSettingsDialog(self.controller)
         key = ('modules', 'position_hold')
         editor, _, row = dialog.editors[key]
         reference = dialog.reference_editors[key]
@@ -120,7 +120,7 @@ class SettingsRedesignTests(unittest.TestCase):
         dialog.close()
 
     def test_showing_and_reference_compare_to_current_independently(self):
-        dialog = ui.DetectionSettingsDialog(self.controller)
+        dialog = ui.InferenceSettingsDialog(self.controller)
         self.controller.lab.enabled = True
         self.controller.lab.view = 'Mixed'
         self.controller.raw_cache = Path(self.temp.name) / 'raw.sqlite'
@@ -143,23 +143,23 @@ class SettingsRedesignTests(unittest.TestCase):
         dialog.close()
 
     def test_nms_auto_and_explicit_false_disable_iou_without_changing_value(self):
-        old = self.main.detect_yolo_iou.value()
+        old = self.main.inference_yolo_iou.value()
         self.controller.model_info = {'end2end': True}
         self.controller.sync_nms_ui()
-        self.assertFalse(self.main.detect_yolo_iou.isEnabled())
-        self.main.detect_yolo_nms.setCurrentIndex(1)
-        self.assertTrue(self.main.detect_yolo_iou.isEnabled())
-        self.main.detect_yolo_nms.setCurrentIndex(2)
-        self.assertFalse(self.main.detect_yolo_iou.isEnabled())
-        self.assertEqual(self.main.detect_yolo_iou.value(), old)
+        self.assertFalse(self.main.inference_yolo_iou.isEnabled())
+        self.main.inference_yolo_nms.setCurrentIndex(1)
+        self.assertTrue(self.main.inference_yolo_iou.isEnabled())
+        self.main.inference_yolo_nms.setCurrentIndex(2)
+        self.assertFalse(self.main.inference_yolo_iou.isEnabled())
+        self.assertEqual(self.main.inference_yolo_iou.value(), old)
 
     def test_compact_numbers_and_size_rounding(self):
-        self.main.detect_yolo_conf.setValue(.25)
-        self.assertEqual(self.main.detect_yolo_conf.text(), '0.25')
-        self.main.detect_yolo_imgsz.setValue(1921)
-        self.main.detect_yolo_imgsz.snap()
-        self.assertEqual(self.main.detect_yolo_imgsz.value(), 1920)
-        dialog = ui.DetectionSettingsDialog(self.controller)
+        self.main.inference_yolo_conf.setValue(.25)
+        self.assertEqual(self.main.inference_yolo_conf.text(), '0.25')
+        self.main.inference_yolo_imgsz.setValue(1921)
+        self.main.inference_yolo_imgsz.snap()
+        self.assertEqual(self.main.inference_yolo_imgsz.value(), 1920)
+        dialog = ui.InferenceSettingsDialog(self.controller)
         self.assertEqual(dialog.before_spin.text(), '30')
         dialog.close()
 

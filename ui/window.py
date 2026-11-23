@@ -58,7 +58,7 @@ import pandas as pd
 import queue
 import threading
 import weakref
-from app.config import DEFAULT_COMMAND_PANEL_HEIGHT, DEFAULT_DETECTION_OUTPUT_CONFIG, DETECTION_RESULTS_DIR, SETTINGS_INI_PATH, collapse_portable_path, ensure_settings_ini, resolve_config_path
+from app.config import DEFAULT_COMMAND_PANEL_HEIGHT, DEFAULT_INFERENCE_OUTPUT_CONFIG, INFERENCE_RESULTS_DIR, SETTINGS_INI_PATH, collapse_portable_path, ensure_settings_ini, resolve_config_path
 from media.mpv import LibMpvOpenGLRenderer, PlaybackState
 from ui.data.binding import DataBindingMixin
 from ui.data.current_frame import DataCurrent_FrameMixin
@@ -67,7 +67,7 @@ from ui.data.history import DataHistoryMixin
 from ui.data.ids import DataIdsMixin
 from ui.data.manual import DataManualMixin
 from ui.data.selected_id import DataSelected_IdMixin
-from ui.detection_dialogs import BatchDetectionDialog
+from ui.inference_dialogs import BatchInferenceDialog
 from ui.edit_commands import Edit_CommandsMixin
 from ui.frame_presenter import Frame_PresenterMixin
 from ui.info import InfoMixin
@@ -76,13 +76,14 @@ from ui.browse_history import BrowseHistory
 from ui.operations.binding import OperationsBindingMixin
 from ui.operations.binding_actions import OperationsBinding_ActionsMixin
 from ui.operations.camera import OperationsCameraMixin
-from ui.operations.detection import OperationsDetectionMixin
+from ui.operations.inference import OperationsInferenceMixin
 from ui.operations.edit import OperationsEditMixin
 from ui.operations.file import OperationsFileMixin
 from ui.operations.interpolate import OperationsInterpolateMixin
 from ui.operations.manual_edit import OperationsManual_EditMixin
 from ui.operations.match import OperationsMatchMixin
 from ui.operations.metadata import OperationsMetadataMixin
+from ui.operations.markers import OperationsMarkersMixin, MarkerPickingFilter
 from ui.operations.profiler import OperationsProfilerMixin
 from ui.operations.scale import OperationsScaleMixin
 from ui.operations.tracking import OperationsTrackingMixin
@@ -101,7 +102,7 @@ from ui.trails import TrailsMixin
 from ui.transport import TransportMixin
 from ui.video_canvas import ZoomVideoCanvas
 from ui.widgets import QLineEdit
-from ui.worker_relays import CsvSaveGuiRelay, VideoExportGuiRelay
+from ui.worker_relays import AnnotationSaveGuiRelay, VideoExportGuiRelay
 from workers.annotation_save import AnnotationSaveWorker
 from workers.decoding import ExactPausedFrameDecoder
 from workers.playback_decode import Playback_DecodeMixin
@@ -133,13 +134,14 @@ class MainWindow(
     OperationsBindingMixin,
     OperationsBinding_ActionsMixin,
     OperationsCameraMixin,
-    OperationsDetectionMixin,
+    OperationsInferenceMixin,
     OperationsEditMixin,
     OperationsFileMixin,
     OperationsInterpolateMixin,
     OperationsManual_EditMixin,
     OperationsMatchMixin,
     OperationsMetadataMixin,
+    OperationsMarkersMixin,
     OperationsProfilerMixin,
     OperationsScaleMixin,
     OperationsTrackingMixin,
@@ -194,6 +196,8 @@ class MainWindow(
             template.value('class_tips/'+str(number),'') if template.value('classes/'+str(number))==name else ''))
             for number,name in self.model_class_names.items()}
         self.event_types = load_catalog(self.settings, 'event_types', template)
+        self.marker_types = load_catalog(self.settings, 'marker_types', template)
+        self.session.default_marker_types = self.marker_types
         self.verification_types = load_catalog(self.settings, 'verify_types', template)
         if not self.settings.contains('verify_types/_configured'):
             for row in self.verification_types:
@@ -381,23 +385,23 @@ class MainWindow(
         self.selected_camera_anchor_index: int | None = None
         self._manual_rows_cache_key: tuple[Any, ...] | None = None
         self._manual_rows_cache = pd.DataFrame()
-        self.temporary_detection_rows_by_frame: dict[int, list[dict[str, Any]]] = {}
-        self.detection_process: QProcess | None = None
-        self.detection_control_file: Path | None = None
-        self.latest_detection_partial_csv: Path | None = None
+        self.temporary_inference_rows_by_frame: dict[int, list[dict[str, Any]]] = {}
+        self.inference_process: QProcess | None = None
+        self.inference_control_file: Path | None = None
+        self.latest_partial_annotation_path: Path | None = None
         self.last_export_path: Path | None = None
         self.export_thread: QThread | None = None
         self.export_worker: VideoExportWorker | None = None
         self.export_gui_relay: VideoExportGuiRelay | None = None
         self.export_progress_dialog: ExportProgressWindow | None = None
-        self.csv_save_thread: QThread | None = None
-        self.csv_save_worker: AnnotationSaveWorker | None = None
-        self.csv_save_gui_relay: CsvSaveGuiRelay | None = None
-        self.csv_save_revision = -1
-        self.csv_save_snapshot_pending = False
+        self.annotation_save_thread: QThread | None = None
+        self.annotation_save_worker: AnnotationSaveWorker | None = None
+        self.annotation_save_gui_relay: AnnotationSaveGuiRelay | None = None
+        self.annotation_save_revision = -1
+        self.annotation_save_snapshot_pending = False
         self._undo_focus_snapshots: dict[QWidget, tuple[str, str, dict[str, Any]]] = {}
-        self.detection_output_dir = resolve_config_path(self.settings.value("detection/output_dir", DEFAULT_DETECTION_OUTPUT_CONFIG), DETECTION_RESULTS_DIR)
-        self.batch_dialog: BatchDetectionDialog | None = None
+        self.inference_output_dir = resolve_config_path(self.settings.value("detection/output_dir", DEFAULT_INFERENCE_OUTPUT_CONFIG), INFERENCE_RESULTS_DIR)
+        self.batch_dialog: BatchInferenceDialog | None = None
         self.track_table_dirty = True
         self.selected_track_ids: set[int] = set()
         self.selected_uids: set[str] = set()
@@ -524,12 +528,9 @@ class MainWindow(
         self.video_pts_poll_timer = QTimer(self)
         self.video_pts_poll_timer.setInterval(80)
         self.video_pts_poll_timer.timeout.connect(self.poll_video_pts_index)
-        self.setting_hive = False
-        self.setting_identity_point = None
+        self.picking_marker_key = None
+        self._marker_draft = None
         self.picking_avoid_color = False
-        self.axis_origin_x_px: float | None = None
-        self.axis_origin_y_px: float | None = None
-        self.axis_origin_reference_frame: int | None = None
         self.anchor_a: dict[str, Any] | None = None
         self.anchor_b: dict[str, Any] | None = None
         self.pending_draw_box: dict[str, float] | None = None
@@ -562,8 +563,8 @@ class MainWindow(
         self._registered_table_widgets: dict[str, weakref.ReferenceType[QTableWidget]] = {}
         self._pending_table_widths: dict[str, list[int]] = {}
         # Scale-edit state belongs to MainWindow (not ZoomVideoCanvas).  Keeping
-        # it initialized before _build_ui() is essential because the Points/
-        # Scale widgets call update_point_buttons() while the UI is being built.
+        # it initialized before _build_ui() is essential because the Markers/
+        # Scale widgets call update_marker_table() while the UI is being built.
         self.scale_edit_active = False
         self.scale_edit_baseline: Any = None
         self.scale_pending_bars: list[dict[str, Any]] = []
@@ -596,8 +597,8 @@ class MainWindow(
         self._scale_drag_finalize_timer.timeout.connect(self.refresh_scale_drag_full)
         self.initialize_table_features()
         self.browse_history = BrowseHistory(self)
-        from ui.point_picking import PointPickingFilter
-        self.point_picking_filter = PointPickingFilter(self)
+        self.marker_picking_filter = MarkerPickingFilter(self)
+        QApplication.instance().installEventFilter(self.marker_picking_filter)
         from ui.export_crop import ExportCropController
         self.export_crop_controller = ExportCropController(self)
         self.canvas.export_crop_controller = self.export_crop_controller
@@ -788,7 +789,7 @@ class MainWindow(
         self.tracking_input = TrackingCanvasInteraction(self)
         self.connect_tracking_controls()
         tabs.addTab(self.tracking_controller.panel, tr("Tracking"))
-        tabs.addTab(self._build_detection_panel(), tr("Detection"))
+        tabs.addTab(self._build_inference_panel(), tr("Inference"))
         self.match_tab_widget = self._build_match_panel()
         tabs.addTab(self.match_tab_widget, tr("Match"))
         self.camera_tab_widget = self._build_camera_motion_panel()
@@ -815,12 +816,13 @@ class MainWindow(
 
     def _build_actions(self) -> None:
         for text, shortcut, callback in [
-            ("Open", "Ctrl+O", self.open_csv_dialog),
+            ("Open", "Ctrl+O", self.open_annotation_dialog),
             ("Save", "Ctrl+S", self.save_current_annotations),
-            ("Save as", "Ctrl+Shift+S", self.save_edited_csv),
+            ("Save as", "Ctrl+Shift+S", self.save_annotations_as),
             ("Undo", "Ctrl+Z", self.undo),
             ("Redo", "Ctrl+Y", self.redo),
             ("Switch language", "Alt+L", self.cycle_ui_language),
+            ("Switch theme", "Alt+T", self.cycle_ui_theme),
         ]:
             action = QAction(tr(text), self)
             action.setShortcut(QKeySequence(shortcut))
@@ -865,22 +867,26 @@ class MainWindow(
             self.update_manual_binding_table()
         if hasattr(self, "history_table") and self.tabs.currentWidget() is self.history_table.parentWidget():
             self.update_history_table()
-        self.update_point_buttons()
+        self.update_marker_table()
         if self.info_events_page_active():
             self.update_info_events_table()
 
     def edit_page_changed(self, _index: int) -> None:
+        if self.picking_marker_key and self.edit_tabs.currentWidget() is not self.markers_tab_widget:
+            self.clear_marker_draft()
         if hasattr(self, 'tracking_controller') and self.edit_tabs.currentWidget() is self.trajectory_panel:
             self.update_trajectory_controls()
         self.canvas.update()
         self.update_slider_marks()
-        self.update_point_buttons()
+        self.update_marker_table()
         self.refresh_scale_bar_overlay()
         if self.info_events_page_active():
             self.update_info_events_table()
             self.update_info_event_focus(center=True, force_center=True)
 
     def command_mode_changed(self, _index: int) -> None:
+        if self.picking_marker_key and self.command_mode_tabs.currentWidget() is not self.edit_tab_widget:
+            self.clear_marker_draft()
         # Entering a tab is navigation. Only an idle window can start a
         # tracking submission as a side effect of leaving its tab.
         if hasattr(self, "tracking_controller") and not self.annotation_commit_busy():
@@ -905,14 +911,14 @@ class MainWindow(
         if getattr(self, 'file_tab_widget', None) is not None and self.command_mode_tabs.currentWidget() is self.file_tab_widget:
             self.update_file_panel()
         self.update_slider_marks()
-        self.update_point_buttons()
+        self.update_marker_table()
         self.refresh_scale_bar_overlay()
         if self.info_events_page_active():
             self.update_info_events_table()
             self.update_info_event_focus(center=True, force_center=True)
 
     def closeEvent(self, event) -> None:  # noqa: N802
-        if getattr(self, '_processing_depth', 0) or getattr(self, 'csv_save_snapshot_pending', False):
+        if getattr(self, '_processing_depth', 0) or getattr(self, 'annotation_save_snapshot_pending', False):
             event.ignore()
             return
         if not self.finish_tracking():
@@ -923,7 +929,7 @@ class MainWindow(
             QMessageBox.information(self, tr("Batch still running"), tr("Stop or finish active batch tasks before exiting. Closing the batch window only hides it; tasks continue."))
             event.ignore()
             return
-        if self.csv_save_thread is not None and self.csv_save_thread.isRunning():
+        if self.annotation_save_thread is not None and self.annotation_save_thread.isRunning():
             QMessageBox.information(
                 self,
                 tr("Save running"),
@@ -957,14 +963,14 @@ class MainWindow(
                 self.export_worker.cancel()
             except Exception:
                 pass
-        if self.detection_control_file is not None:
+        if self.inference_control_file is not None:
             try:
-                self.detection_control_file.write_text("stop", encoding="utf-8")
+                self.inference_control_file.write_text("stop", encoding="utf-8")
             except Exception:
                 pass
-        if self.detection_process is not None and self.detection_process.state() != QProcess.ProcessState.NotRunning:
+        if self.inference_process is not None and self.inference_process.state() != QProcess.ProcessState.NotRunning:
             try:
-                self.detection_process.kill()
+                self.inference_process.kill()
             except Exception:
                 pass
         if self.boutlist_dialog is not None and not self.boutlist_dialog.flush_editor():
@@ -977,7 +983,7 @@ class MainWindow(
         QApplication.instance().removeEventFilter(self.browse_history)
         if self.export_settings_dialog is not None:
             self.export_settings_dialog.reject()
-        QApplication.instance().removeEventFilter(self.point_picking_filter)
+        QApplication.instance().removeEventFilter(self.marker_picking_filter)
         QApplication.instance().removeEventFilter(self.playback_focus_filter)
         QApplication.instance().removeEventFilter(self.export_crop_controller)
         self.operation_input_history.flush()
@@ -991,9 +997,9 @@ class MainWindow(
             self._document_load_generation=getattr(self,'_document_load_generation',0)+1
             job.cancel()
         self.filter_controller.close()
-        self.detection_ui.close()
+        self.inference_ui.close()
         from core.annotation_store import finalize_result
-        opened = self._opened_annotation_paths | {self.session.csv_path, self.session.last_saved_path}
+        opened = self._opened_annotation_paths | {self.session.annotation_path, self.session.last_saved_path}
         for path in (Path(value) for value in opened if value):
             if any(path.with_name(path.name + suffix).exists() for suffix in ('-wal', '-shm')):
                 finalize_result(path)

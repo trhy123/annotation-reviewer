@@ -18,7 +18,7 @@ class FilterStoreTests(unittest.TestCase):
         with ResultStore(self.path) as store:
             store.save(pd.DataFrame(rows))
         self.session = V5AnnotationSession()
-        self.session.load_csv(self.path)
+        self.session.load_annotation(self.path)
 
     def command(self,op):
         return EditCommand(op,dict(target_uids=['1:2:0','2:3:0'],ranges=[(1,3)],
@@ -28,7 +28,7 @@ class FilterStoreTests(unittest.TestCase):
         for op in ('delete','class'):
             with self.subTest(op=op):
                 session = V5AnnotationSession()
-                session.load_csv(self.path)
+                session.load_annotation(self.path)
                 command = self.command(op)
                 self.assertEqual(set(session.working_df.loc[session.affected_index(command),'_review_uid']),{'1:2:0','2:3:0'})
                 session.add_command(command)

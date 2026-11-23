@@ -71,7 +71,7 @@ class PerformanceMonitorTests(unittest.TestCase):
                  patch('workers.performance_monitor.ResourceSampler.sample',return_value=sample) as read:
                 window.show()
                 self.app.processEvents()
-                window.detect_monitor_btn.click()
+                window.inference_monitor_btn.click()
                 self.app.processEvents()
                 monitor=window.performance_monitor
                 self.assertTrue(monitor.windowFlags()&Qt.WindowType.WindowDoesNotAcceptFocus)
@@ -88,8 +88,8 @@ class PerformanceMonitorTests(unittest.TestCase):
                 count=read.call_count
                 self.wait(1100)
                 self.assertEqual(read.call_count,count)
-                self.assertFalse(window.detect_monitor_btn.isChecked())
-                window.detect_monitor_btn.click()
+                self.assertFalse(window.inference_monitor_btn.isChecked())
+                window.inference_monitor_btn.click()
                 self.wait(1500)
                 self.assertGreater(read.call_count,count)
                 monitor.shutdown()

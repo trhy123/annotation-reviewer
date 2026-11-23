@@ -94,7 +94,7 @@ class SelectionMixin:
     def all_ids_changed(self, _state=None) -> None:
         if getattr(self, "_id_text_guard", False):
             return
-        lab = getattr(getattr(self,'detection_ui',None),'lab',None)
+        lab = getattr(getattr(self,'inference_ui',None),'lab',None)
         if lab is not None and lab.active():
             if not self.all_ids_check.isChecked():
                 return
@@ -116,8 +116,6 @@ class SelectionMixin:
         self.active_uid = next(iter(sorted(self.selected_uids)), None) if self.selected_uids else None
         self.selection_indicator_prefer_manual = False
         self.hive_selected = False
-        if hasattr(self, "hive_btn"):
-            self.hive_btn.setChecked(False)
         self._id_input_user_owned = False
         self.set_id_edit_text(ids, force=True)
         self.set_range_to_selected_all()
@@ -988,7 +986,7 @@ class SelectionMixin:
 
     @browse_selection
     def frame_table_selection_changed(self) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             return
         if self._table_updating:
@@ -1014,7 +1012,6 @@ class SelectionMixin:
         self.active_uid, self.active_track_id, _ = active_row
         self.selection_indicator_prefer_manual = False
         self.hive_selected = False
-        self.hive_btn.setChecked(False) if hasattr(self, "hive_btn") else None
         self.sync_range_after_id_selection()
         self.track_table_dirty = True
         self.show_frame(self.current_frame, update_panels=False)
@@ -1027,7 +1024,7 @@ class SelectionMixin:
 
     @browse_selection
     def track_table_selection_changed(self) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             return
         if self._table_updating:
@@ -1139,7 +1136,7 @@ class SelectionMixin:
             self.clear_selection_indicator()
 
     def current_active_row(self) -> pd.Series | None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             rows = lab.source.rows(self.current_frame)
             return next((pd.Series(r) for r in rows if r['_preview_key'] == lab.focus_key), None)
@@ -1274,9 +1271,7 @@ class SelectionMixin:
 
     def update_mouse_coord(self, x: int, y: int) -> None:
         self.mouse_label.setText(tr('x_px: {v0}, y_px: {v1}', v0=(x), v1=(y)))
-        if self.setting_hive and not getattr(self, '_hive_preview_fixed', False):
-            self._hive_preview_cursor = (x, y)
-            self.refresh_hive_axis_preview()
+        self.preview_marker_origin(x, y)
 
     def active_change_keys(self) -> list[str]:
         if hasattr(self, "change_xywh_check") and self.change_xywh_check.isChecked():
@@ -1323,7 +1318,7 @@ class SelectionMixin:
         return True
 
     def handle_preview_double_click(self, x: int, y: int) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             lab.isolate(lab.inspect(x, y))
 
@@ -1331,7 +1326,7 @@ class SelectionMixin:
     def handle_canvas_click(self, x: int, y: int, ctrl: bool, shift: bool) -> None:
         if not self.require_video_index():
             return
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             row = lab.inspect(x, y)
             if row is not None:
@@ -1347,11 +1342,7 @@ class SelectionMixin:
                 self.append_avoid_color((int(r), int(g), int(b)))
                 self.statusBar().showMessage(tr('Added avoided color rgb({v0}, {v1}, {v2}).', v0=(int(r)), v1=(int(g)), v2=(int(b))))
             return
-        if self.setting_hive:
-            self._hive_preview_fixed = True
-            self._hive_point_draft = (round(x), round(y))
-            self._hive_reference_frame_draft = int(self.current_frame)
-            self.update_point_buttons()
+        if self.pick_marker(x, y):
             return
         if self.handle_scale_left_click(float(x), float(y), ctrl=bool(ctrl)):
             return
@@ -1377,21 +1368,6 @@ class SelectionMixin:
             return
         if (self.tracking_input.tracking_input_active() or
                 self.change_continuous_check.isChecked() and self.apply_change_btn.isChecked()):
-            return
-        identity_key = getattr(self, 'setting_identity_point', None)
-        if identity_key:
-            hits = self.session.hit_test(self.current_frame, x, y)
-            if hits:
-                hit = hits[0]
-                tid = safe_int(hit.get('track_id'), None)
-                if tid is not None:
-                    self._identity_point_draft = tid
-                    self.selected_track_ids = {tid}
-                    self.active_track_id = tid
-                    self.selected_uids = {str(hit.get('uid'))}
-                    self.active_uid = str(hit.get('uid'))
-                    self.show_frame(self.current_frame, update_panels=True)
-                    self.update_point_buttons()
             return
         manual_hit = self.hit_manual_point(x, y)
         if manual_hit is not None:
@@ -1449,8 +1425,6 @@ class SelectionMixin:
             self.selected_manual_keys = set()
             self.selected_manual_whole_track_names = set()
             self.hive_selected = False
-            if hasattr(self, "hive_btn"):
-                self.hive_btn.setChecked(False)
             self.selected_track_ids = {tid}
             self.selected_uids = {uid}
             self.active_track_id = tid
@@ -1465,7 +1439,7 @@ class SelectionMixin:
 
     @browse_selection
     def frame_table_clicked(self, row_idx: int, col_idx: int) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             item = self.frame_table.item(row_idx, 0)
             uid = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
@@ -1500,7 +1474,7 @@ class SelectionMixin:
 
     @browse_selection
     def track_table_clicked(self, row_idx: int, col_idx: int) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             item = self.track_table.item(row_idx, 0)
             if item is not None:

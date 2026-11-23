@@ -33,6 +33,7 @@ import copy
 import math
 import numpy as np
 from ui.widgets import QLineEdit
+from core.camera_geometry import transform_points_homography
 
 
 class OperationsScaleMixin:
@@ -1223,7 +1224,7 @@ class OperationsScaleMixin:
         return False
 
     def handle_canvas_right_click(self, x: int, y: int, ctrl: bool, shift: bool) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             return
         if self.scale_edit_active and self.scale_calibration_page_visible():
@@ -1251,18 +1252,10 @@ class OperationsScaleMixin:
     def metric_grid_origin_in_scale_space(self, calibration: Any) -> tuple[float, float]:
         """Return the requested Metric-grid node origin in calibration pixel space."""
         space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
-        ox = self.axis_origin_x_px
-        oy = self.axis_origin_y_px
-        hx = safe_float(getattr(self.session, "working_hive_x_px", math.nan), math.nan)
-        hy = safe_float(getattr(self.session, "working_hive_y_px", math.nan), math.nan)
-        if ox is None or oy is None:
-            if math.isfinite(hx) and math.isfinite(hy):
-                ox, oy = float(hx), float(hy)
-            else:
-                return 0.0, 0.0
-        x, y = float(ox), float(oy)
-
-        frame = self.axis_origin_reference_frame or self.hive_reference_frame()
+        point = self.marker_reference_point('origin')
+        if point is None:
+            return 0.0, 0.0
+        x, y, frame = point
         if space == "camera_canvas":
             mapped = self.source_point_to_camera_canvas(x, y, frame)
         else:
@@ -1332,19 +1325,6 @@ class OperationsScaleMixin:
             self._metric_grid_cache.move_to_end(cache_key)
             while len(self._metric_grid_cache) > 8:
                 self._metric_grid_cache.popitem(last=False)
-        display_lines: list[list[list[float]]] = []
-        for line in lines:
-            mapped_line: list[list[float]] = []
-            for raw in line:
-                if not isinstance(raw, (list, tuple)) or len(raw) < 2:
-                    continue
-                mapped = self.scale_space_point_to_display(
-                    float(raw[0]), float(raw[1]), space=space, frame_id=int(self.current_frame)
-                )
-                if mapped is not None and math.isfinite(mapped[0]) and math.isfinite(mapped[1]):
-                    mapped_line.append([float(mapped[0]), float(mapped[1])])
-            if len(mapped_line) >= 2:
-                display_lines.append(mapped_line)
         color = self.metric_grid_color if hasattr(self, "metric_grid_color") else QColor(255, 255, 255)
         style = {
             "color": (int(color.red()), int(color.green()), int(color.blue())),
@@ -1353,6 +1333,28 @@ class OperationsScaleMixin:
             "style": self.metric_grid_style_combo.currentText().strip().lower(),
             "outline_width": float(self.metric_grid_outline_spin.value()),
         }
+        frame = int(self.current_frame)
+        if space != 'camera_canvas':
+            matrix = self.camera_reference_matrix(self.scale_reference_frame(), frame)
+        elif self.camera_expanded_canvas_enabled():
+            matrix = np.eye(3)
+        else:
+            matrix = self.camera_canvas_matrix_for_frame(frame)
+            try:
+                matrix = np.linalg.inv(matrix) if matrix is not None else None
+            except np.linalg.LinAlgError:
+                matrix = None
+        display_key = (cache_key, matrix.tobytes() if matrix is not None else None, tuple(style.items()))
+        if self.canvas.metric_grid_overlay_visible and getattr(self, '_metric_grid_display_key', None) == display_key:
+            return
+        display_lines = []
+        if lines and matrix is not None:
+            points = transform_points_homography([point for line in lines for point in line], matrix)
+            for mapped in np.split(points, np.cumsum([len(line) for line in lines[:-1]])):
+                valid = mapped[np.isfinite(mapped).all(axis=1)]
+                if len(valid) >= 2:
+                    display_lines.append(valid.tolist())
+        self._metric_grid_display_key = display_key
         self.canvas.set_metric_grid_overlay(display_lines, visible=bool(display_lines), style=style)
 
     def refresh_scale_bar_overlay(self, *, interactive: bool = False) -> None:

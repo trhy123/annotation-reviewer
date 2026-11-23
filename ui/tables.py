@@ -97,7 +97,48 @@ def apply_table_theme(table: QTableView) -> None:
     table._review_theme_key = key
 
 
+class HorizontalScrollTable(QTableWidget):
+    """A short table whose columns keep their defined order."""
+    _review_header_sort_disabled = True
+    scroll_vertically_with_alt = False
+
+    def wheelEvent(self, event):
+        vertical = self.scroll_vertically_with_alt and bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+        bar = self.verticalScrollBar() if vertical else self.horizontalScrollBar()
+        pixels, angle = event.pixelDelta(), event.angleDelta()
+        if vertical:
+            delta = (pixels.y() or pixels.x()) if not pixels.isNull() else (angle.y() or angle.x()) / 120 * bar.singleStep() * 3
+        else:
+            delta = (pixels.x() or pixels.y()) if not pixels.isNull() else (angle.x() or angle.y()) / 120 * bar.singleStep() * 3
+        bar.setValue(bar.value() - round(delta))
+        event.accept()
+
+
+class ToggleSelectionTable(HorizontalScrollTable):
+    """A plain second click on a selected cell or column clears that selection."""
+
+    def selectionCommand(self, index, event=None):
+        if (index.isValid() and event is not None and event.type() == QEvent.Type.MouseButtonPress
+                and event.button() == Qt.MouseButton.LeftButton
+                and event.modifiers() == Qt.KeyboardModifier.NoModifier):
+            model = self.selectionModel()
+            flags = QItemSelectionModel.SelectionFlag
+            if self.selectionBehavior() == QTableWidget.SelectionBehavior.SelectColumns:
+                action = flags.Deselect if model.isColumnSelected(index.column(), self.rootIndex()) else flags.ClearAndSelect
+                return action | flags.Columns
+            return flags.Deselect if model.isSelected(index) else flags.ClearAndSelect
+        return super().selectionCommand(index, event)
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.clearSelection()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 def configure_table_headers(table: QTableWidget, *, enable_sort: bool = True) -> None:
+    enable_sort = enable_sort and not getattr(table, "_review_header_sort_disabled", False)
     header = table.horizontalHeader()
     header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
     if safe_int(getattr(table, "_review_sort_section", None), None) is None:
@@ -254,7 +295,7 @@ class TableTooltipFilter(QObject):
             else:
                 index = self.table.indexAt(position)
                 item = self.table.item(index.row(), index.column()) if index.isValid() else None
-            text = str(item.text()) if item is not None else ""
+            text = str(item.toolTip() or item.text()) if item is not None else ""
             if text:
                 global_pos = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else event.globalPos()
                 QToolTip.showText(global_pos, text, watched)

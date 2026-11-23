@@ -2,14 +2,13 @@ from __future__ import annotations
 from app.i18n import tr
 from workers.annotation_edit import EditCancelled
 from ui.help_text import help_message, set_help, WINDOW_HELP
-from PySide6.QtCore import QPoint, QEventLoop, QEvent, QItemSelectionModel, QSignalBlocker
+from PySide6.QtCore import QPoint, QEventLoop, QEvent, QSignalBlocker
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QDoubleValidator
 from PySide6.QtWidgets import QAbstractItemView
 from PySide6.QtWidgets import QApplication
-from PySide6.QtWidgets import QButtonGroup
 from ui.widgets import QCheckBox
 from ui.widgets import QDialog
 from ui.widgets import QDialogButtonBox
@@ -44,12 +43,13 @@ import math
 from bisect import bisect_left, bisect_right
 import numpy as np
 import pandas as pd
+from ui.tables import ToggleSelectionTable
 from ui.type_settings import show_event_types
 from media.mpv import PlaybackState
 from ui.widgets import ContentSizedTabs, CyclicTriStateCheckBox, QComboBox, QLineEdit
 
 
-class EventTable(QTableWidget):
+class EventTable(ToggleSelectionTable):
     """Events are columns; plain clicks toggle, wheel motion pans horizontally."""
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
@@ -71,31 +71,6 @@ class EventTable(QTableWidget):
             header.setDefaultSectionSize(width)
             for column in range(self.columnCount()):
                 header.resizeSection(column, width)
-
-    def selectionCommand(self, index, event=None):
-        if (index.isValid() and event is not None and event.type()==QEvent.Type.MouseButtonPress
-                and event.button()==Qt.MouseButton.LeftButton
-                and event.modifiers()==Qt.KeyboardModifier.NoModifier):
-            selected=self.selectionModel().isColumnSelected(index.column(),self.rootIndex())
-            action=QItemSelectionModel.SelectionFlag.Deselect if selected else QItemSelectionModel.SelectionFlag.ClearAndSelect
-            return action | QItemSelectionModel.SelectionFlag.Columns
-        return super().selectionCommand(index,event)
-
-    def keyPressEvent(self,event):
-        if event.key()==Qt.Key.Key_Escape:
-            self.clearSelection()
-            event.accept()
-            return
-        super().keyPressEvent(event)
-
-    def wheelEvent(self, event):
-        bar=self.horizontalScrollBar()
-        pixels=event.pixelDelta()
-        angle=event.angleDelta()
-        delta=(pixels.x() or pixels.y()) if not pixels.isNull() else (angle.x() or angle.y())/120*bar.singleStep()*3
-        bar.setValue(bar.value()-round(delta))
-        event.accept()
-
 
 class OperationsEditMixin:
     def _build_edit_panel(self) -> QWidget:
@@ -430,7 +405,7 @@ class OperationsEditMixin:
         self.edit_tabs.optional_page = self.trajectory_panel
 
         # Dedicated Scale page.  It is placed immediately to the left of
-        # Points so calibration controls no longer compete with point-review
+        # Markers so calibration controls no longer compete with point-review
         # controls for horizontal space.
         scale_page = QWidget()
         scl = QGridLayout(scale_page)
@@ -469,92 +444,8 @@ class OperationsEditMixin:
         self.scale_tab_widget = scale_page
         self.edit_tabs.addTab(scale_page, tr("Scale"))
 
-        points = QWidget()
-        pl = QGridLayout(points)
-        pl.setContentsMargins(4, 3, 4, 3)
-        pl.setHorizontalSpacing(5)
-        pl.setVerticalSpacing(3)
-        self.goto_point_check = QCheckBox(tr("goto point"))
-        self.set_point_check = QCheckBox(tr("set point"))
-        self.point_mode_group = QButtonGroup(self)
-        self.point_mode_group.setExclusive(True)
-        self.point_mode_group.addButton(self.goto_point_check)
-        self.point_mode_group.addButton(self.set_point_check)
-        self.goto_point_check.setChecked(True)
-        self.goto_point_check.toggled.connect(lambda _checked: self.update_point_buttons())
-        self.set_point_check.toggled.connect(lambda _checked: self.update_point_buttons())
-        self.sync_points_to_boutlist_btn = QPushButton(tr("Sync to Boutlist"))
-        self.sync_points_from_boutlist_btn = QPushButton(tr("Sync from Boutlist"))
-        self.sync_points_from_boutlist_btn.clicked.connect(self.sync_points_from_boutlist)
-        self.sync_points_to_boutlist_btn.clicked.connect(self.sync_points_to_boutlist)
-        self.set_start_btn = QPushButton(tr("Start【"))
-        self.set_end_btn = QPushButton(tr("End 】"))
-        self.capture_btn = QPushButton(tr("Capture ↑"))
-        self.hive_btn = QPushButton(tr("Hive▲"))
-        self.hive_btn.setCheckable(True)
-        self.captor_point_btn = QPushButton(tr("Captor"))
-        self.victim_point_btn = QPushButton(tr("Victim"))
-        self.captor_point_btn.setCheckable(True)
-        self.victim_point_btn.setCheckable(True)
-        self.set_start_btn.clicked.connect(lambda: self.handle_named_point("start"))
-        self.set_end_btn.clicked.connect(lambda: self.handle_named_point("end"))
-        self.capture_btn.clicked.connect(lambda: self.handle_named_point("capture"))
-        self.hive_btn.clicked.connect(self.handle_hive_button)
-        self.captor_point_btn.clicked.connect(
-            lambda: self.handle_identity_point("captor_id_at_capture")
-        )
-        self.victim_point_btn.clicked.connect(
-            lambda: self.handle_identity_point("victim_id_at_capture")
-        )
-        self.point_value_labels = {}
-
-        def point_field(name, text, row, column):
-            button = getattr(self, name)
-            label = QLabel(tr(text))
-            label.setBuddy(button)
-            set_help(label, WINDOW_HELP[name])
-            button.setProperty('valueTooltip', True)
-            button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-            button.setMinimumWidth(0)
-            set_help(button, WINDOW_HELP[name])
-            pl.addWidget(label, row, column)
-            pl.addWidget(button, row, column + 1)
-            self.point_value_labels[name] = label
-
-        pl.addWidget(self.goto_point_check, 0, 0, 1, 2, alignment=Qt.AlignRight)
-        pl.addWidget(self.set_point_check, 0, 2, 1, 2, alignment=Qt.AlignRight)
-        pl.addWidget(self.sync_points_to_boutlist_btn, 0, 4, 1, 2)
-        pl.addWidget(self.sync_points_from_boutlist_btn, 0, 6, 1, 2)
-        point_field('set_start_btn', 'Start【:', 1, 0)
-        point_field('set_end_btn', 'End 】:', 1, 2)
-        point_field('capture_btn', 'Capture ↑:', 1, 4)
-        point_field('hive_btn', 'Hive▲:', 1, 6)
-        point_field('captor_point_btn', 'Captor:', 0, 8)
-        point_field('victim_point_btn', 'Victim:', 1, 8)
-        self.compact_save_check = CyclicTriStateCheckBox(tr('Compact save'))
-        self.compact_save_check.setCheckState(Qt.CheckState.Unchecked)
-        set_help(self.compact_save_check, tr('Unchecked keeps Undo/Redo for a complete SQLite result. Partly checked keeps the edit log and audit. Checked saves only required data. CSV is always compact.'))
-        self.save_target_only_check = QCheckBox(tr('Target only'))
-        self.save_target_only_check.setChecked(bool(self.save_target_only))
-        set_help(self.save_target_only_check, help_message('operations.metadata.target_only'))
-        self.save_target_only_check.toggled.connect(lambda checked: setattr(self, 'save_target_only', bool(checked)))
-        pl.addWidget(self.compact_save_check, 2, 0, 1, 2)
-        pl.addWidget(self.save_target_only_check, 2, 2, 1, 2)
-        self.review_notes_edit = QLineEdit()
-        self.review_notes_edit.setPlaceholderText(tr("Optional review notes"))
-        self.review_notes_edit.editingFinished.connect(self.commit_review_notes)
-        pl.addWidget(QLabel(tr("Notes:")), 2, 6, alignment=Qt.AlignRight)
-        pl.addWidget(self.review_notes_edit, 2, 7, 1, 3)
-        self.info_event_verify_btn = QPushButton(tr('Verify'))
-        set_help(self.info_event_verify_btn, help_message('types.verify'))
-        self.info_event_verify_btn.clicked.connect(lambda: self.show_review_verification_dialog())
-        pl.addWidget(self.info_event_verify_btn, 2, 4, 1, 2)
-        for column in (1, 3, 5, 7, 9):
-            pl.setColumnStretch(column, 2 if column == 7 else 1)
         self.point_scale_edit.setMinimumWidth(95)
-        self.points_tab_widget = points
-        self.update_point_buttons()
-        self.edit_tabs.addTab(points, tr("Points"))
+        self.edit_tabs.addTab(self.build_markers_panel(), tr("Markers"))
 
         events = QWidget()
         el = QGridLayout(events)
@@ -847,8 +738,6 @@ class OperationsEditMixin:
             self.active_uid = None
             self.selection_indicator_prefer_manual = bool(self.selected_manual_keys and not self.selected_track_ids)
             self.hive_selected = False
-            if hasattr(self, "hive_btn"):
-                self.hive_btn.setChecked(False)
             self._id_input_user_owned = False
             self.set_selection_id_edit_text(force=True)
             frames = self.selected_selection_frames()
@@ -1633,7 +1522,7 @@ class OperationsEditMixin:
         else:
             preview = self.session.preview_command(command, translate=tr)
         decision = self.ask_confirm_edit(preview, allow_all=not effective_all, allow_range=effective_all,
-                                         default_yes=True)
+                                         default_yes=True, default_range=split)
         if decision == 'range':
             self.use_range_scope()
             effective_all = False
@@ -2974,7 +2863,7 @@ class OperationsEditMixin:
 
     def command_set_window(self, *, start: int | None, end: int | None) -> None:
         self.confirm_and_apply(EditCommand("set_window", {"start_frame": start, "end_frame": end}))
-        self.update_point_buttons()
+        self.update_marker_table()
 
     def apply_point_scale(self) -> None:
         if self.scale_edit_active:
@@ -2983,7 +2872,7 @@ class OperationsEditMixin:
             self.begin_scale_edit()
 
     def handle_drawn_box(self, box: dict) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             if self.pending_draw_context == 'select_range':
                 self.select_boxes_in_video_rect(box)
@@ -3017,88 +2906,10 @@ class OperationsEditMixin:
         if context == 'change':self.queue_linear_change_preview(self.pending_draw_box)
         self.statusBar().showMessage(tr("Drawn box captured. Press Apply to confirm."))
 
-    def start_set_hive(self) -> None:
-        self.setting_identity_point = None
-        self.captor_point_btn.setChecked(False)
-        self.victim_point_btn.setChecked(False)
-        self._hive_point_draft = self.hive_point_in_reference() or (None, None)
-        self._hive_reference_frame_draft = self.hive_reference_frame()
-        self._hive_preview_cursor = None
-        self._hive_preview_fixed = False
-        self.setting_hive = True
-        self.canvas.allow_outside_click = True
-        self.refresh_hive_axis_preview()
-        self.statusBar().showMessage(help_message('points.hive_pick'))
-
-    def center_view_on_video_point(self, x: float, y: float) -> None:
-        if not math.isfinite(float(x)) or not math.isfinite(float(y)):
-            return
-        target = self.canvas.video_to_widget_float(*self.canvas.source_to_display_float(float(x), float(y)))
+    def center_view_on_marker(self, x: float, y: float) -> None:
+        target = self.canvas.video_to_widget_float(x, y)
         center = self.canvas.rect().center()
         self.canvas.pan += QPoint(int(center.x() - target.x()), int(center.y() - target.y()))
         self.canvas.viewChanged.emit()
         self.canvas.update()
         self.statusBar().showMessage(tr('Centered view on x={v0:.1f}, y={v1:.1f}.', v0=(float(x)), v1=(float(y))))
-
-    def handle_named_point(self, point: str) -> None:
-        if self.set_point_check.isChecked():
-            if point == "start":
-                params = {'start_frame': self.current_frame}
-                self.confirm_point_edit(EditCommand('set_window', params),
-                    EditCommand('set_window', dict(params, start_frame=None), note='Clear Start'))
-            elif point == "end":
-                params = {'end_frame': self.current_frame}
-                self.confirm_point_edit(EditCommand('set_window', params),
-                    EditCommand('set_window', dict(params, end_frame=None), note='Clear End'))
-            elif point == "capture":
-                if self.confirm_point_edit(EditCommand('set_capture', {'capture_frame': self.current_frame}),
-                        EditCommand('set_capture', {'capture_frame': None}, note='Clear Capture')):
-                    self.set_manual_metadata_controls({**self.manual_metadata, 'capture_frame': self.session.working_capture_frame})
-            self.update_point_buttons()
-            return
-        if point == "start":
-            target = self.session.working_analysis_start_frame
-        elif point == "end":
-            target = self.session.effective_analysis_end()
-        else:
-            target = self.session.working_capture_frame
-        if target is None:
-            QMessageBox.information(self, tr("Point not set"), tr('{v0} is not set.', v0=(point)))
-            return
-        self.sync_video_to_frame(int(target), update_panels=True)
-
-    def handle_hive_button(self) -> None:
-        if self.setting_hive:
-            self.setting_hive = False
-            self.canvas.allow_outside_click = False
-            self.hive_btn.setChecked(False)
-            self.refresh_hive_axis_preview()
-            draft = getattr(self, '_hive_point_draft', None)
-            x, y = draft if draft is not None else (None, None)
-            frame = getattr(self, '_hive_reference_frame_draft', self.current_frame)
-            if ((x, y, frame) == (self.session.working_hive_x_px, self.session.working_hive_y_px, self.hive_reference_frame())
-                    and not self.session.working_info_points.get('axis_origin')):
-                self.update_point_buttons()
-                return
-            if self.confirm_and_apply(EditCommand('set_hive', {'x': x, 'y': y, 'frame': frame}, note='Set Hive'), confirm=False):
-                self.axis_origin_x_px, self.axis_origin_y_px = x, y
-                self.axis_origin_reference_frame = frame
-            self.update_point_buttons()
-            return
-        if not self.set_point_check.isChecked():
-            hx = safe_float(self.session.working_hive_x_px, math.nan)
-            hy = safe_float(self.session.working_hive_y_px, math.nan)
-            self.hive_btn.setChecked(False)
-            if not (math.isfinite(hx) and math.isfinite(hy)):
-                QMessageBox.information(self, tr("Hive not set"), tr("Hive point is not set yet. Enable Set point, then click Hive and choose a point."))
-                return
-            mapped = self.camera_canvas_transform_point(
-                self.camera_reference_matrix(self.hive_reference_frame(), expanded=False), hx, hy)
-            if mapped is not None:
-                self.center_view_on_video_point(*mapped)
-            return
-        self.hive_selected = True
-        self.clear_selection()
-        self.hive_btn.setChecked(True)
-        self.update_selected_info()
-        self.start_set_hive()

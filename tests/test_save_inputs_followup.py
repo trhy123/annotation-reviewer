@@ -14,7 +14,7 @@ from core.annotation_store import (ResultStore, annotation_writer, has_embedded_
                                    load_annotations, metadata, reader)
 from core.reviewer_core import AnnotationSession
 from detection.raw_detection_cache import read_metadata
-from ui.detection_controller import DetectionUIController
+from ui.inference_controller import InferenceUIController
 from ui.help_text import set_help
 from ui.operations.file import OperationsFileMixin
 from ui.widgets import QComboBox
@@ -43,7 +43,7 @@ class RawSaveChoiceTests(unittest.TestCase):
         self.host = SaveHost()
         self.addCleanup(self.host.close)
         self.host.session = AnnotationSession(self.root/'missing.csv')
-        self.host.session.load_csv(source)
+        self.host.session.load_annotation(source)
         self.host.session.dirty = True
 
     @contextlib.contextmanager
@@ -80,7 +80,7 @@ class RawSaveChoiceTests(unittest.TestCase):
         self.assertEqual(len(load_annotations(self.path)[0]), 3)
         self.assertEqual(metadata(self.path)['raw_storage'], 'omitted')
         self.assertFalse(has_embedded_raw(self.path))
-        self.host.session.load_csv(self.path)
+        self.host.session.load_annotation(self.path)
         with patch('ui.operations.file.QMessageBox.exec') as prompt:
             self.assertEqual(self.host.prepare_save_raw_source(self.path), {})
         prompt.assert_not_called()
@@ -123,7 +123,7 @@ class RawSaveChoiceTests(unittest.TestCase):
             store.save(fixtures.rows(), raw_cache=raw, history=[dict(op='review')])
             with store.db:
                 store.db.execute("UPDATE raw_metadata SET value=? WHERE key='provenance'", ('{"hash":"wrong"}',))
-        self.host.session.load_csv(self.path)
+        self.host.session.load_annotation(self.path)
         target = self.root/'annotations-only.sqlite'
         with self.choose('Save without raw'):
             choice = self.host.prepare_save_raw_source(target)
@@ -152,7 +152,7 @@ class RawSaveChoiceTests(unittest.TestCase):
         raw = self.raw_cache()
         with ResultStore(self.path) as store:
             store.save(fixtures.rows(), raw_cache=raw)
-        self.host.session.load_csv(self.path)
+        self.host.session.load_annotation(self.path)
         raw.unlink()
         with patch('ui.operations.file.QMessageBox.exec') as prompt:
             choice = self.host.prepare_save_raw_source(self.path)
@@ -167,13 +167,13 @@ class RawSaveChoiceTests(unittest.TestCase):
         raw = self.raw_cache()
         with ResultStore(self.path) as store:
             store.save(fixtures.rows(), raw_cache=raw)
-        self.host.session.load_csv(self.path)
+        self.host.session.load_annotation(self.path)
         for answer in (QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No,
                        QMessageBox.StandardButton.Cancel):
             controller = self.controller()
-            with patch('ui.detection_controller.QMessageBox.question', return_value=answer) as question, \
-                 patch('ui.detection_controller.get_open_file_name', return_value=(str(raw), '')) as choose:
-                DetectionUIController.choose_cache(controller)
+            with patch('ui.inference_controller.QMessageBox.question', return_value=answer) as question, \
+                 patch('ui.inference_controller.get_open_file_name', return_value=(str(raw), '')) as choose:
+                InferenceUIController.choose_cache(controller)
             question.assert_called_once()
             if answer == QMessageBox.StandardButton.No:
                 choose.assert_called_once()
@@ -187,9 +187,9 @@ class RawSaveChoiceTests(unittest.TestCase):
 
     def test_choose_raw_without_embedded_goes_directly_to_external_file(self):
         controller = self.controller()
-        with patch('ui.detection_controller.QMessageBox.question') as question, \
-             patch('ui.detection_controller.get_open_file_name', return_value=('', '')) as choose:
-            DetectionUIController.choose_cache(controller)
+        with patch('ui.inference_controller.QMessageBox.question') as question, \
+             patch('ui.inference_controller.get_open_file_name', return_value=('', '')) as choose:
+            InferenceUIController.choose_cache(controller)
         question.assert_not_called()
         choose.assert_called_once()
 
@@ -218,7 +218,7 @@ class RawSaveChoiceTests(unittest.TestCase):
         from PySide6.QtTest import QTest
         with settings_fixtures.SettingsRoundtripTests.window(self, self.root/'settings.ini') as window:
             window._recovery_enabled = False
-            window.session.load_csv(self.host.session.csv_path)
+            window.session.load_annotation(self.host.session.annotation_path)
             window.session.metadata['raw_cache'] = str(self.root/'missing.raw.sqlite')
             window.session.dirty = True
             with patch.object(window, 'defer_until_picture_index', return_value=False), \
@@ -229,13 +229,13 @@ class RawSaveChoiceTests(unittest.TestCase):
                  patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(self.path), '')), \
                  patch('ui.operations.file.QMessageBox.critical') as failed:
                 with self.choose('Save without raw'):
-                    window.save_edited_csv()
+                    window.save_annotations_as()
                 deadline = time.monotonic()+10
-                while window.csv_save_thread is not None and time.monotonic()<deadline:
+                while window.annotation_save_thread is not None and time.monotonic()<deadline:
                     self.app.processEvents()
                     QTest.qWait(10)
                 self.app.processEvents()
-                self.assertIsNone(window.csv_save_thread)
+                self.assertIsNone(window.annotation_save_thread)
                 failed.assert_not_called()
                 self.assertFalse(window.session.dirty)
                 self.assertEqual(window.session.metadata['raw_storage'], 'omitted')

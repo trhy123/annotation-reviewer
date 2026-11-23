@@ -88,8 +88,8 @@ class MixedSourceTests(unittest.TestCase):
 
 class MixedWindowTests(unittest.TestCase):
     def test_range_edits_wait_for_center_and_window_is_independent(self):
-        from ui.detection_dialogs import DetectionSettingsDialog
-        dialog = DetectionSettingsDialog(self.window.detection_ui)
+        from ui.inference_dialogs import InferenceSettingsDialog
+        dialog = InferenceSettingsDialog(self.window.inference_ui)
         self.addCleanup(dialog.close)
         self.assertIsNone(dialog.parentWidget())
         self.assertEqual((dialog.width(), dialog.height()), (840, 810))
@@ -191,12 +191,12 @@ class MixedWindowTests(unittest.TestCase):
         self.addCleanup(self.close_window)
         csv = root/'review.csv'
         csv.write_text('frame,track_id,class,x,y,w,h,confidence,detected\n1,7,bee,500,10,4,6,90,1\n')
-        self.window.load_csv(csv)
+        self.window.load_annotation(csv)
         self.reviewed = self.window.session.working_df.copy()
         video = root/'video.mp4'
         self.window.session.set_video_info(video, fps=25, total_frames=20, width=640, height=480)
         self.window.current_frame = 5
-        self.lab = self.window.detection_ui.lab
+        self.lab = self.window.inference_ui.lab
         self.lab.detection.raw_cache = self.fixture.raw
         self.lab.detection.raw_video = video
         self.lab.enabled = True
@@ -267,10 +267,10 @@ class MixedWindowTests(unittest.TestCase):
         pd.testing.assert_frame_equal(window.session.working_df, self.reviewed)
 
     def test_loop_shared_dialog_cancel_and_manual_seek(self):
-        from ui.detection_dialogs import DetectionSettingsDialog
+        from ui.inference_dialogs import InferenceSettingsDialog
         window, lab = self.window, self.lab
         window.loop_check.setChecked(False)
-        dialog = DetectionSettingsDialog(window.detection_ui)
+        dialog = InferenceSettingsDialog(window.inference_ui)
         self.addCleanup(dialog.close)
         dialog.loop_check.setChecked(True)
         self.assertTrue(window.loop_check.isChecked())

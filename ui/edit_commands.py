@@ -35,7 +35,7 @@ class ProcessingInputFilter(QObject):
 
 class Edit_CommandsMixin:
     def ask_confirm_edit(self, message: str, *, allow_all: bool = False, allow_range: bool = False,
-                         default_yes: bool = False) -> str:
+                         default_yes: bool = False, default_range: bool = False) -> str:
         explanation = ('Current Range is not All frames.\n' if allow_all else 'Current scope is All frames.\n' if allow_range else '') + 'Apply this command?'
         if not (allow_all or allow_range) and message.count('\n') < 12 and len(message) < 1600:
             answer = QMessageBox.question(self, tr('Confirm edit'), tr(message) + tr('\n\n') + tr(explanation))
@@ -66,7 +66,11 @@ class Edit_CommandsMixin:
         available = self.screen().availableGeometry()
         body_height = max(90, min(360, (message.count('\n') + 2) * text.fontMetrics().lineSpacing()))
         dialog.resize(min(360, available.width() - 60), min(body_height + buttons.sizeHint().height() + notice.sizeHint().height() + 48, available.height() - 80))
-        default = apply_all if allow_all and not default_yes else yes
+        default = yes
+        if allow_range and default_range:
+            default = apply_range
+        elif allow_all and not default_yes:
+            default = apply_all
         default.setDefault(True)
         default.setFocus()
         dialog.exec()
@@ -87,7 +91,7 @@ class Edit_CommandsMixin:
     def annotation_commit_busy(self) -> bool:
         return bool(getattr(self, '_processing_depth', 0)
                     or getattr(self, '_active_document_load', None) is not None
-                    or getattr(self, 'csv_save_snapshot_pending', False))
+                    or getattr(self, 'annotation_save_snapshot_pending', False))
 
     def confirm_and_apply(self, command: EditCommand, *, confirm: bool = True, preview_override: str | None = None) -> bool:
         if self.annotation_commit_busy() or not self.require_video_index():
@@ -99,7 +103,7 @@ class Edit_CommandsMixin:
             return True
         if getattr(self,'filter_edit_rows',None) is not None and self.filter_edit_guard():
             return False
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             self.statusBar().showMessage(tr('This review-only operation requires Load result. Box and ID edits can use the preview layer.'), 4000)
             return False
@@ -266,6 +270,9 @@ class Edit_CommandsMixin:
             else:
                 self.session.invalidate_incremental_save()
         ops = history_ops if history_ops is not None else ({command.op} if command else set())
+        if ops and ops <= {'set_info_points', 'set_info_events'}:
+            self.after_lightweight_metadata_changed(message, command, ops=ops)
+            return
         if "set_capture" in ops:
             self.preserve_manual_capture_alignment(previous_capture_frame)
         edit_selection_state = self.capture_edit_selection_state()
@@ -279,23 +286,19 @@ class Edit_CommandsMixin:
         }
         manual_geometry_changed = False
         if "set_hive" in ops:
-            hx = safe_float(self.session.working_hive_x_px, math.nan)
-            hy = safe_float(self.session.working_hive_y_px, math.nan)
-            self.axis_origin_x_px = float(hx) if math.isfinite(hx) else None
-            self.axis_origin_y_px = float(hy) if math.isfinite(hy) else None
-            self.update_point_buttons()
+            self.update_marker_table()
             if hasattr(self, "canvas"):
                 self.canvas.invalidate_gl_static_overlay()
         if ops & {"set_scale", "set_scale_calibration"}:
-            self.update_point_buttons()
+            self.update_marker_table()
             if hasattr(self, "canvas"):
                 self.canvas.invalidate_gl_static_overlay()
             self.refresh_scale_bar_overlay()
-        if "set_info_points" in ops:
-            self.update_point_buttons()
+        if ops & {"set_info_points", "set_window", "set_capture"}:
+            self.update_marker_table()
         if "set_info_events" in ops:
             self.update_info_events_table()
-        if self.manual_bundle is not None:
+        if self.manual_bundle is not None and (ops - metadata_ops or not ops or 'set_capture' in ops):
             affected_frames: set[int] = set()
             affected_uids: set[str] = set()
             affected_auto_ids: set[int] = set()
@@ -434,18 +437,31 @@ class Edit_CommandsMixin:
         self.statusBar().showMessage(tr(message))
         QTimer.singleShot(400, self, lambda: self.schedule_recovery_snapshot("model"))
 
-    def after_lightweight_metadata_changed(self, message: str, command: EditCommand) -> None:
+    def after_lightweight_metadata_changed(self, message: str, command: EditCommand, *, ops=None) -> None:
         """Commit non-geometric metadata without rebuilding video/binding layers."""
+        ops = ops if ops is not None else {command.op}
         self._annotation_revision += 1
         if hasattr(self,'filter_controller'):
             self.filter_controller.invalidate()
         self.operation_label.setText(tr(message))
-        if command.op == "set_info_events":
+        if "set_info_events" in ops:
             self.update_info_events_table()
             self.refresh_active_info_event_hud()
             self.update_slider_marks()
-        elif command.op == "set_info_points":
-            self.update_point_buttons()
+        if "set_info_points" in ops:
+            self.update_marker_table()
+            changed = command.params.get('values', {}) if command is not None else {}
+            if (command is None or 'trk_video_reference' in changed) and hasattr(self, 'match_video_reference_edit'):
+                from matching.manual_track_matching import DEFAULT_VIDEO_REFERENCE
+                reference = self.session.working_info_points.get('trk_video_reference', DEFAULT_VIDEO_REFERENCE)
+                self.match_video_reference_edit.set_reference(reference)
+                self.manual_metadata['trk_video_reference'] = reference
+            if command is None or {'markers', 'marker_types', 'captor_id_at_capture', 'victim_id_at_capture'} & changed.keys():
+                self.refresh_display()
+            if command is None or {'markers', 'marker_types'} & changed.keys():
+                self.refresh_metric_grid_overlay()
+                self.update_slider_marks()
+                self.update_selected_info()
         self._history_table_dirty = True
         if (
             hasattr(self, "tabs")

@@ -318,7 +318,7 @@ class BoutSelectDialog(QDialog):
         session = getattr(self.main_window, 'session', None)
         is_open = getattr(self.main_window, '_bout_is_open', True)
         if session is not None:
-            is_open = is_open or session.video_path is not None or session.csv_path is not None
+            is_open = is_open or session.video_path is not None or session.annotation_path is not None
         self.table.set_open_source_row(source_row if is_open else None)
         self.table.clearSelection()
         if source_row is None:

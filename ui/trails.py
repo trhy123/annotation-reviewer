@@ -12,7 +12,6 @@ from rendering.reviewer_render import track_color
 from dataclasses import replace
 from rendering.trail_overlay_store import TrailOverlayStore, patch_entity_positions
 from typing import Any
-from typing import Callable
 import math
 import numpy as np
 import pandas as pd
@@ -20,6 +19,41 @@ import time
 
 
 class TrailsMixin:
+    def trail_camera_motion(self):
+        if (not hasattr(self, 'camera_motion_enable_check') or not self.camera_motion_enable_check.isChecked()
+                or not (self.camera_motion_keyframes or self.camera_motion_by_frame)):
+            return None
+        from core.camera_geometry import TrailCameraMotion
+
+        key = self.camera_interpolator_signature()
+        if not self.camera_motion_keyframes:
+            key += (id(self.camera_motion_by_frame), len(self.camera_motion_by_frame))
+        cached = getattr(self, '_trail_camera_motion', None)
+        if cached is None or cached.key != key:
+            if self.camera_motion_keyframes:
+                self.compile_camera_motion_interpolator()
+            self._trail_camera_motion = cached = TrailCameraMotion(
+                key, self._camera_anchor_samples_cache if self.camera_motion_keyframes else (),
+                self.camera_motion_by_frame if not self.camera_motion_keyframes else {},
+                self.camera_motion_threshold())
+        return cached
+
+    def reference_trail_points(self, points):
+        motion = self.trail_camera_motion()
+        return points if motion is None else motion.reference_points(points)
+
+    def trail_updates_in_reference(self, updates):
+        points = [(frame, *pos) for frame, pos in updates.items() if pos is not None]
+        return dict.fromkeys(updates) | {frame: (x, y) for frame, x, y in self.reference_trail_points(points)}
+
+    def trails_in_current_frame(self, trails, frame_id):
+        motion = self.trail_camera_motion()
+        if not trails or motion is None:
+            return trails
+        from core.camera_geometry import transform_trail_polylines
+
+        return transform_trail_polylines(trails, motion.matrix(frame_id))
+
     def update_continuous_trails(self, before, after, *, manual_frames=()):
         """Patch staged centers in retained and raster trails without a global rebuild."""
         key = (id(self.session), self._annotation_revision)
@@ -62,19 +96,26 @@ class TrailsMixin:
     def continuous_trail_points(self, kind, entity):
         if kind == 'auto':
             rows = self.session.track_rows(int(entity),kept_only=True)
-            return rows[['frame','x','y']].dropna().to_numpy(float), 1
-        rows = self.manual_track_rows(str(entity))
-        points = rows[['manual_frame_aligned','x','y']].dropna().to_numpy(float)
-        return points, self.inferred_trail_gap([tuple(p) for p in points])
+            points = rows[['frame', 'x', 'y']].dropna().to_numpy(float)
+            gap = 1
+        else:
+            rows = self.manual_track_rows(str(entity))
+            points = rows[['manual_frame_aligned', 'x', 'y']].dropna().to_numpy(float)
+            gap = self.inferred_trail_gap([tuple(p) for p in points])
+        return np.asarray(self.reference_trail_points(points), dtype=float).reshape(-1, 3), gap
 
     def patch_continuous_trail_snapshot(self, snapshot, changes=None):
         if changes is None:
             if getattr(self,'_continuous_trail_key',None) != (id(self.session),self._annotation_revision):
                 return snapshot
             changes = self._continuous_trail_updates
+        motion = self.trail_camera_motion()
+        if snapshot.camera_key != (motion.key if motion is not None else None):
+            return snapshot
         maps = dict(auto=dict(snapshot.automatic),manual=dict(snapshot.manual))
         for kind in changes:
             for key, updates in changes[kind].items():
+                updates = self.trail_updates_in_reference(updates)
                 entity = maps[kind].get(key)
                 patched = patch_entity_positions(entity,updates) if entity is not None else None
                 if patched is None:
@@ -90,10 +131,13 @@ class TrailsMixin:
 
     def patch_continuous_vector_trails(self, changes):
         cache = self._vector_trail_points_cache
-        if not cache or self._vector_trail_points_cache_key is None:
+        motion = self.trail_camera_motion()
+        if (not cache or self._vector_trail_points_cache_key is None
+                or self._vector_trail_points_cache_key[-1] != (motion.key if motion is not None else None)):
             return
         for kind in changes:
             for key, updates in changes[kind].items():
+                updates = self.trail_updates_in_reference(updates)
                 points = cache[kind+'_points'].get(key)
                 if points is None:
                     continue
@@ -217,11 +261,6 @@ class TrailsMixin:
         names = set(self.manual_track_name_set())
         names.update(str(name) for name in self.manual_id_color_overrides)
         return {str(name): self.manual_name_rgb(str(name)) for name in sorted(names) if str(name).strip()}
-
-    def interpolated_trail_color(self, tid: int, ratio: float, total_ids: int, mode: str) -> tuple[int, int, int]:
-        start, end = self.trail_endpoint_rgbs(self.id_rgb(int(tid)), mode)
-        t = max(0.0, min(1.0, float(ratio)))
-        return tuple(int(round(start[i] + (end[i] - start[i]) * t)) for i in range(3))
 
     def trail_frame_limit(self, mode: str) -> int | None:
         all_check = self.before_trail_frames_all_check if mode == "before" else self.after_trail_frames_all_check
@@ -395,7 +434,7 @@ class TrailsMixin:
         start_width: float,
         end_width: float,
         style: str,
-        color_fn: Callable[[float], tuple[int, int, int]],
+        colors: tuple[tuple[int, int, int], tuple[int, int, int]],
         allowed_ranges: list[tuple[int, int]] | None = None,
         far_at: int | None = None,
     ) -> None:
@@ -451,6 +490,8 @@ class TrailsMixin:
             return
         alpha_values = np.rint(float(start_alpha) + (float(end_alpha) - float(start_alpha)) * ratios).astype(np.int16)
         width_values = np.asarray(float(start_width) + (float(end_width) - float(start_width)) * ratios, dtype=np.float32)
+        near_rgb, far_rgb = np.asarray(colors, dtype=float)
+        color_values = np.rint(near_rgb + (far_rgb - near_rgb) * ratios.astype(float)[:, None]).astype(np.uint8).tolist()
         for local_pos, seg_idx in enumerate(idxs.tolist()):
             thickness = float(width_values[local_pos])
             if thickness <= 0:
@@ -464,7 +505,7 @@ class TrailsMixin:
                     "offset": float(table['offsets'][seg_idx]),
                     "alpha": max(1, int(alpha_values[local_pos])),
                     "thickness": thickness,
-                    "color": color_fn(float(ratios[local_pos])),
+                    "color": tuple(color_values[local_pos]),
                 }
             )
 
@@ -573,11 +614,6 @@ class TrailsMixin:
             out.append(current)
         return out
 
-    def manual_trail_color(self, name: str, ratio: float, mode: str) -> tuple[int, int, int]:
-        start, end = self.trail_endpoint_rgbs(self.manual_name_rgb(str(name)), mode)
-        t = max(0.0, min(1.0, float(ratio)))
-        return tuple(int(round(start[i] + (end[i] - start[i]) * t)) for i in range(3))
-
     def manual_trail_points_for_name(self, name: str) -> list[tuple[int, float, float]]:
         rows = self.manual_track_rows(str(name))
         if rows.empty:
@@ -595,6 +631,7 @@ class TrailsMixin:
         all_ids = self.trail_ids_for_mode("before") | self.trail_ids_for_mode("after")
         all_manual_names = self.trail_manual_names_for_mode("before") | self.trail_manual_names_for_mode("after")
         alignment = self.current_manual_alignment()
+        motion = self.trail_camera_motion()
         return (
             tuple(sorted(int(tid) for tid in all_ids)),
             tuple(sorted(str(name) for name in all_manual_names)),
@@ -608,6 +645,7 @@ class TrailsMixin:
             round(float(alignment.dy_px), 3),
             int(len(self.manual_undo_stack)),
             int(len(self.manual_redo_stack)),
+            motion.key if motion is not None else None,
         )
 
     def vector_trail_points_cache(self) -> dict[str, Any]:
@@ -638,7 +676,7 @@ class TrailsMixin:
                 for f, x, y in zip(frames.tolist(), xs.tolist(), ys.tolist())
                 if math.isfinite(safe_float(f)) and math.isfinite(safe_float(x)) and math.isfinite(safe_float(y))
             ]
-            auto_points[int(tid)] = sorted(points, key=lambda item: item[0])
+            auto_points[int(tid)] = sorted(self.reference_trail_points(points), key=lambda item: item[0])
             groups, smoothed_groups, smoothed_frames = self.smoothed_trail_group_cache(auto_points[int(tid)])
             auto_groups[int(tid)] = groups
             auto_smoothed_groups[int(tid)] = smoothed_groups
@@ -672,7 +710,7 @@ class TrailsMixin:
                     for f, x, y in zip(frames.tolist(), xs.tolist(), ys.tolist())
                     if math.isfinite(safe_float(f)) and math.isfinite(safe_float(x)) and math.isfinite(safe_float(y))
                 ]
-                points = sorted(points, key=lambda item: item[0])
+                points = sorted(self.reference_trail_points(points), key=lambda item: item[0])
                 manual_points[str(name)] = points
                 manual_gaps[str(name)] = self.inferred_trail_gap(points)
                 groups, smoothed_groups, smoothed_frames = self.smoothed_trail_group_cache(
@@ -788,7 +826,7 @@ class TrailsMixin:
                 return
             frame_id = int(self._vector_trail_prefetch_queue.popleft())
             try:
-                self.build_vector_trails(frame_id)
+                self.build_reference_vector_trails(frame_id)
             except Exception as exc:
                 self._vector_trail_prefetch_queue.clear()
                 self.trail_prefetch_timer.stop()
@@ -799,6 +837,9 @@ class TrailsMixin:
             self.trail_prefetch_timer.stop()
 
     def build_vector_trails(self, frame_id: int) -> list[dict[str, Any]]:
+        return self.trails_in_current_frame(self.build_reference_vector_trails(frame_id), frame_id)
+
+    def build_reference_vector_trails(self, frame_id: int) -> list[dict[str, Any]]:
         if not (self.trail_before_check.isChecked() or self.trail_after_check.isChecked()):
             self._vector_trails_frame_cache_key = None
             self._vector_trails_frame_cache = []
@@ -843,7 +884,6 @@ class TrailsMixin:
             trail_ids = self.trail_ids_for_mode(mode)
             manual_names = self.trail_manual_names_for_mode(mode)
             bounds = self.vector_trail_frame_bounds(mode, point_cache, binding_scope) or (frame_id, frame_id)
-            total_ids = len(trail_ids)
             start_alpha = self.before_start_alpha_spin.value() if mode == "before" else self.after_start_alpha_spin.value()
             end_alpha = self.before_end_alpha_spin.value() if mode == "before" else self.after_end_alpha_spin.value()
             start_width = self.before_start_width_spin.value() if mode == "before" else self.after_start_width_spin.value()
@@ -897,12 +937,7 @@ class TrailsMixin:
                     start_width=float(start_width),
                     end_width=float(end_width),
                     style=style,
-                    color_fn=lambda ratio, tid=tid, total_ids=total_ids, mode=mode: self.interpolated_trail_color(
-                        tid,
-                        ratio,
-                        total_ids,
-                        mode,
-                    ),
+                    colors=self.trail_endpoint_rgbs(self.id_rgb(tid), mode),
                     allowed_ranges=allowed_ranges,
                 )
             for name in sorted(manual_names):
@@ -952,7 +987,7 @@ class TrailsMixin:
                     start_width=float(start_width),
                     end_width=float(end_width),
                     style=style,
-                    color_fn=lambda ratio, name=name, mode=mode: self.manual_trail_color(str(name), ratio, mode),
+                    colors=self.trail_endpoint_rgbs(self.manual_name_rgb(name), mode),
                     allowed_ranges=allowed_ranges,
                 )
         self._vector_trails_frame_cache_key = cache_key
@@ -998,6 +1033,7 @@ class TrailsMixin:
                 )
         return {
             "track_ids": set(int(tid) for tid in active_trail_ids),
+            "camera_motion": self.trail_camera_motion() if trails_enabled else None,
             "show_before": trails_enabled and self.trail_before_check.isChecked(),
             "show_after": trails_enabled and self.trail_after_check.isChecked(),
             "before_ids": set(int(tid) for tid in before_ids),
@@ -1060,20 +1096,9 @@ class TrailsMixin:
         }
 
     def export_display_options(self) -> dict[str, Any]:
-        origin_x = self.axis_origin_x_px
-        origin_y = self.axis_origin_y_px
-        hive_x = safe_float(self.session.working_hive_x_px, math.nan)
-        hive_y = safe_float(self.session.working_hive_y_px, math.nan)
-        if (origin_x is None or origin_y is None) and math.isfinite(hive_x) and math.isfinite(hive_y):
-            origin_x, origin_y = float(hive_x), float(hive_y)
-        origin = (float(origin_x), float(origin_y)) if origin_x is not None and origin_y is not None else None
-        origin_is_hive = bool(
-            origin is not None
-            and math.isfinite(hive_x)
-            and math.isfinite(hive_y)
-            and abs(float(origin[0]) - float(hive_x)) < 1e-6
-            and abs(float(origin[1]) - float(hive_y)) < 1e-6
-        )
+        reference = self.marker_reference_point('origin')
+        origin = reference[:2] if reference is not None else None
+        origin_is_hive = reference is not None and reference == self.marker_reference_point('hive')
         backend = self.preview_overlay_backend()
         gpu_overlay = bool(backend != 'cpu' and hasattr(self, 'gpu_overlay_check') and self.gpu_overlay_check.isChecked())
         gpu_primitives = bool(
@@ -1090,6 +1115,7 @@ class TrailsMixin:
             "show_ids": self.ids_check.isChecked(),
             "show_confidence": self.confidence_check.isChecked(),
             "box_thickness": self.box_thickness_spin.value(),
+            "marker_box_styles": self.marker_box_styles(),
             "marker_mode": "point" if self.point_shape_check.isChecked() else ("box" if self.box_shape_check.isChecked() else "none"),
             "point_size": self.point_size_spin.value(),
             "point_fill": self.point_fill_check.isChecked(),

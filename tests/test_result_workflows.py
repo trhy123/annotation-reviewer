@@ -21,7 +21,7 @@ class ResultWorkflowTests(unittest.TestCase):
         self.csv = self.root / 'source.csv'
         self.csv.write_text('frame,track_id,class,x,y,w,h,confidence,detected\n1,1,bee,10,10,8,8,90,1\n2,1,bee,11,10,8,8,90,1\n3,1,bee,12,10,8,8,90,1\n', encoding='utf-8')
         self.session = V5AnnotationSession()
-        self.session.load_csv(self.csv)
+        self.session.load_annotation(self.csv)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -60,26 +60,26 @@ class ResultWorkflowTests(unittest.TestCase):
         from ui.operations.file import OperationsFileMixin
         output = self.root/'full.sqlite'
         self.session.save_edited_as(output)
-        fake = SimpleNamespace(session=self.session, last_annotation_save_path=output, csv_save_thread=None,
+        fake = SimpleNamespace(session=self.session, last_annotation_save_path=output, annotation_save_thread=None,
             defer_until_picture_index=lambda name: False, finish_tracking=lambda: True,
             show_review_verification_dialog=lambda: True, save_target_only=True,
             verify_before_save_check=SimpleNamespace(isChecked=lambda: True),
             settings=SimpleNamespace(value=lambda key, default=None: 'true' if key=='save_csv/target_only' else default),
-            clean_detection_save_stem=lambda: 'source', prepare_save_raw_source=lambda path: {})
+            clean_annotation_save_stem=lambda: 'source', prepare_save_raw_source=lambda path: {})
         class SaveReached(Exception): pass
         def reached(*args): raise SaveReached()
         fake.remember_dir = reached
         loaded = self.root/'loaded.sqlite'
         for target in (loaded, output, self.root/'segment.sqlite'):
             with self.subTest(target=target), patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(target), '')), patch('ui.operations.file.QMessageBox.warning') as warning:
-                fake.session.csv_path = loaded if target == loaded else self.csv
+                fake.session.annotation_path = loaded if target == loaded else self.csv
                 if target.name == 'segment.sqlite':
-                    with self.assertRaises(SaveReached): OperationsFileMixin.save_edited_csv(fake)
+                    with self.assertRaises(SaveReached): OperationsFileMixin.save_annotations_as(fake)
                     warning.assert_not_called()
                 else:
-                    OperationsFileMixin.save_edited_csv(fake)
+                    OperationsFileMixin.save_annotations_as(fake)
                     warning.assert_called_once()
-        self.session.csv_path = self.csv
+        self.session.annotation_path = self.csv
 
     def test_source_close_preserves_other_sources_and_is_undoable(self):
         tag_loaded_sources(self.session, self.csv)
@@ -103,7 +103,7 @@ class ResultWorkflowTests(unittest.TestCase):
         output = self.root / 'combined.sqlite'
         self.session.save_edited_as(output)
         reopened = V5AnnotationSession()
-        reopened.load_csv(output)
+        reopened.load_annotation(output)
         tag_loaded_sources(reopened, output)
         self.assertEqual(dict(source_entries(reopened.working_df)), {str(output.resolve()): 6})
         self.assertEqual(set(reopened.working_df.source_annotation_path), {str(self.csv.resolve()), str(second.resolve())})

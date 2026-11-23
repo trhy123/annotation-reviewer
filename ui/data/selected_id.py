@@ -573,7 +573,7 @@ class DataSelected_IdMixin:
                 self.track_table.scrollToItem(current_item, QTableWidget.ScrollHint.PositionAtCenter)
 
     def update_track_table(self) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             from ui.preview_tables import update_track
             update_track(self, lab)

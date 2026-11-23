@@ -229,7 +229,6 @@ class BrowseHistory(QObject):
         window.active_manual_frame = manual_frame if keys else None
         window.selection_indicator_prefer_manual = bool(prefer_manual and keys)
         window.hive_selected = bool(hive)
-        window.hive_btn.setChecked(bool(hive))
         window.sync_range_after_id_selection()
         window.track_table_dirty = True
         # Only selection changed. Preserve summary contents and let the exact seek

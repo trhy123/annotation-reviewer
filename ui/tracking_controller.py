@@ -707,12 +707,12 @@ class TrackingController(QObject):
             from tracking.tracking_models import DeferredTrackingRecovery
             key = (id(self.window.session), self.window._annotation_revision)
             if getattr(self, '_recovery_base_key', None) != key:
-                self._recovery_base = copy.deepcopy(self.window.session)
+                self._recovery_base = self.window.session.copy_for_recovery()
                 self._recovery_base_key = key
             buffer = self.buffer
             return DeferredTrackingRecovery(self._recovery_base, buffer.original,
                 buffer.frozen_blocks(), frozenset(buffer.deleted), buffer.track_id, buffer.class_name, buffer.mode)
-        snapshot = copy.deepcopy(self.window.session)
+        snapshot = self.window.session.copy_for_recovery()
         if self.camera_anchor is None and self.buffer and (self.buffer.rows or self.buffer.deleted):
             snapshot.add_command(self.buffer.command())
         return snapshot

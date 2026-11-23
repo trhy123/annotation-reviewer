@@ -68,6 +68,7 @@ class SeekSlider(QSlider):
         self.selected_event_ranges = set()
         self.analysis_start: int | None = None
         self.analysis_end: int | None = None
+        self.extra_analysis = ()
         self.capture_frame: int | None = None
         self.camera_keyframes: list[int] = []
         self.interpolation_anchors = []
@@ -100,6 +101,7 @@ class SeekSlider(QSlider):
         analysis_start: int | None,
         analysis_end: int | None,
         capture_frame: int | None,
+        extra_analysis=(),
         target_ranges: list[tuple[int, int]] | None = None,
         source_ranges: list[tuple[int, int]] | None = None,
         overlap_ranges: list[tuple[int, int]] | None = None,
@@ -132,6 +134,7 @@ class SeekSlider(QSlider):
         self.swap_anchors = list(swap_anchors or [])
         self.analysis_start = analysis_start
         self.analysis_end = analysis_end
+        self.extra_analysis = tuple(extra_analysis)
         self.capture_frame = capture_frame
         self.camera_keyframes = sorted({int(frame) for frame in (camera_keyframes or []) if safe_int(frame, None) is not None})
         self.update()
@@ -189,6 +192,9 @@ class SeekSlider(QSlider):
             if not ticks or frame != ticks[-1][0]:
                 ticks.append((frame, text, is_major))
         return ticks
+
+    def wheelEvent(self, event) -> None:  # noqa: N802
+        event.accept()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         self.invalidate_axis()
@@ -347,7 +353,7 @@ class SeekSlider(QSlider):
     def symbol_layout(self) -> list[_Symbol]:
         dark = self.palette().color(QPalette.ColorRole.Window).lightness() < 128
         key = (self.axis_bounds(), self.minimum(), self.maximum(), self.height(), self.font().toString(), dark,
-               self.analysis_start, self.analysis_end, self.capture_frame, tuple(self.camera_keyframes),
+               self.analysis_start, self.analysis_end, self.extra_analysis, self.capture_frame, tuple(self.camera_keyframes),
                tuple(self.interpolation_anchors), tuple(self.swap_anchors))
         if key == self._symbol_key:
             return self._symbols
@@ -376,6 +382,12 @@ class SeekSlider(QSlider):
         bracket_rgb = (255, 255, 255) if dark else (0, 0, 0)
         add(self.analysis_start, '【', (-10, -9, -8), center-13, bracket_rgb, lower=True)
         add(self.analysis_end, '】', (-3, -2, -1), center-13, bracket_rgb, lower=True)
+        metrics = QFontMetrics(base_font)
+        for number, start, end in self.extra_analysis:
+            first = f'【{number}'
+            last = f'{number}】'
+            add(start, first, (-metrics.horizontalAdvance(first),), center-13, bracket_rgb, lower=True)
+            add(end, last, (1,), center-13, bracket_rgb, lower=True)
         add(self.capture_frame, '↑', (-2, -1), center, (255, 90, 0))
         camera_font = QFont(base_font)
         camera_font.setBold(True)

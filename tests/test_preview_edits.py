@@ -103,11 +103,11 @@ class EditWindowTests(unittest.TestCase):
     close_window = fixtures.MixedWindowTests.close_window
 
     def test_close_settings_preserves_edited_result_and_source_selection(self):
-        from ui.detection_dialogs import DetectionSettingsDialog
+        from ui.inference_dialogs import InferenceSettingsDialog
         from ui.preview_editing import PreviewEditing
         w,lab = self.window,self.lab
         lab.focus(lab.source.rows(5)[0])
-        dialog = DetectionSettingsDialog(w.detection_ui)
+        dialog = InferenceSettingsDialog(w.inference_ui)
         w.range_edit.setText('5')
         with patch.object(w,'change_box_values',return_value={'x':444}):
             PreviewEditing(lab).command('update_box',keys=['x'],confirm=False)

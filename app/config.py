@@ -223,7 +223,7 @@ def canonical_boutlist_value(field: Any, value: Any, boutlist_path: Path | None 
     text = boutlist_text_value(value)
     if not text:
         return None
-    if key in {'bout_id', 'trial_id', 'phase', 'review_notes'}:
+    if key in {'bout_id', 'trial_id', 'phase', 'review_notes', 'trk_video_reference'}:
         return text
     if key in BOOLEAN_BOUTLIST_FIELDS:
         if text.lower() in {'true', 'yes', 'on', '1'}:
@@ -253,7 +253,7 @@ def boutlist_values_equal(field: Any, left: Any, right: Any, boutlist_path: Path
         return review_bool(left) == review_bool(right)
     a = canonical_boutlist_value(field, left, boutlist_path)
     b = canonical_boutlist_value(field, right, boutlist_path)
-    if field in {'bout_id', 'trial_id', 'phase', 'review_notes'}:
+    if field in {'bout_id', 'trial_id', 'phase', 'review_notes', 'trk_video_reference'}:
         return ('' if left is None else str(left).strip()) == ('' if right is None else str(right).strip())
     if field in INTEGER_BOUTLIST_FIELDS or field in BOOLEAN_BOUTLIST_FIELDS:
         return a == b
@@ -331,7 +331,7 @@ def update_boutlist_cells_preserve_text(path: Path, row_idx: int, updates: dict[
         old_update = updates.pop("detection_csv", None)
         if old_update is not None:
             if "detection_file" in updates and updates["detection_file"] != old_update:
-                raise ValueError("Conflicting detection file updates.")
+                raise ValueError("Conflicting annotation file updates.")
             updates["detection_file"] = old_update
         if "detection_csv" in fieldnames:
             for row in rows:
@@ -384,13 +384,13 @@ DEFAULT_COMMAND_PANEL_HEIGHT = 250
 DEFAULT_BOUTLIST_CONFIG = "boutlist.csv"
 
 
-DEFAULT_DETECTION_OUTPUT_CONFIG = "detection_results"
+DEFAULT_INFERENCE_OUTPUT_CONFIG = "detection_results"
 
 
 DEFAULT_MODEL_CONFIG = "models/model.pt"
 
 
-DETECTION_RESULTS_DIR = (PROJECT_DIR / DEFAULT_DETECTION_OUTPUT_CONFIG).resolve()
+INFERENCE_RESULTS_DIR = (PROJECT_DIR / DEFAULT_INFERENCE_OUTPUT_CONFIG).resolve()
 
 
 DEFAULT_BOUTLIST_PATH = (PROJECT_DIR / DEFAULT_BOUTLIST_CONFIG).resolve()
@@ -588,7 +588,7 @@ def ensure_settings_ini() -> None:
         "paths/last_model_dir": "models",
         "paths/last_save_dir": ".",
         "paths/last_export_dir": ".",
-        "detection/output_dir": DEFAULT_DETECTION_OUTPUT_CONFIG,
+        "detection/output_dir": DEFAULT_INFERENCE_OUTPUT_CONFIG,
         "detection/model_path": DEFAULT_MODEL_CONFIG,
         "detection/worker_path": "DetectionWorker/DetectionWorker.exe" if sys.platform == "win32" else "DetectionWorker/DetectionWorker",
         "detection/python_executable": "",
@@ -735,6 +735,8 @@ def ensure_settings_ini() -> None:
         "display/overlay_export_decode_queue": "2",
         "display/overlay_export_workers": "1",
         "display/overlay_cache_layers": "1",
+        "display/compact_save": "0",
+        "display/save_target_only": "0",
         "display/idle_layer_cache": "1",
         "display/idle_layer_cache_frames": "4",
         "paths/recovery_dir": "cache/recovery" if macos_bundle() else collapse_portable_path(DEFAULT_RECOVERY_DIR),

@@ -196,8 +196,9 @@ class RecoveryMixin:
             and self.session.height > 0
         )
 
-    def idle_layer_cache_key(self, vector_key: Any, frame_shape: tuple[int, ...]) -> tuple[Any, ...]:
-        return ("v36-trail-layer", vector_key, tuple(int(value) for value in frame_shape[:2]))
+    def idle_layer_cache_key(self, vector_key: Any, frame_shape: tuple[int, ...], frame_id: int) -> tuple[Any, ...]:
+        moved_static_trail = frame_id if vector_key and vector_key[0] == 'simple-static' and self.trail_camera_motion() else None
+        return ("v37-trail-layer", vector_key, moved_static_trail, tuple(int(value) for value in frame_shape[:2]))
 
     def cancel_idle_layer_cache(self, *, clear_memory: bool = False) -> None:
         self._idle_layer_generation = int(getattr(self, "_idle_layer_generation", 0)) + 1
@@ -258,7 +259,7 @@ class RecoveryMixin:
         if not trails or vector_key is None:
             return
         shape = (int(self.session.height), int(self.session.width), 3)
-        cache_key = self.idle_layer_cache_key(vector_key, shape)
+        cache_key = self.idle_layer_cache_key(vector_key, shape, frame_id)
         if self.idle_layer_cache.get(cache_key, allow_disk=False) is not None:
             return
         use_gpu_raster = bool(self.preview_gpu_overlay_enabled() and self.gpu_trail_raster_check.isChecked())
@@ -282,8 +283,8 @@ class RecoveryMixin:
                 return str(values.iloc[0])
         if getattr(self.session, "video_path", None):
             return Path(self.session.video_path).stem
-        if getattr(self.session, "csv_path", None):
-            return Path(self.session.csv_path).stem
+        if getattr(self.session, "annotation_path", None):
+            return Path(self.session.annotation_path).stem
         return "untitled"
 
     def recovery_payload(self, reason: str) -> dict[str, Any]:
@@ -376,12 +377,12 @@ class RecoveryMixin:
             return
         # Capturing recovery copies live history and tables. Keep it out of
         # an edit, document load, or database save on the same large dataset.
-        if self.annotation_commit_busy() or self.csv_save_thread is not None or self._loading_depth:
+        if self.annotation_commit_busy() or self.annotation_save_thread is not None or self._loading_depth:
             return
         generation = int(self._recovery_generation)
         if generation <= int(self._recovery_scheduled_generation):
             return
-        if self.detection_process is not None and self.detection_process.state() != QProcess.ProcessState.NotRunning:
+        if self.inference_process is not None and self.inference_process.state() != QProcess.ProcessState.NotRunning:
             return
         try:
             payload_reason = self._recovery_last_reason or str(reason)
@@ -654,7 +655,7 @@ class RecoveryMixin:
             self.update_info_events_table()
             self.update_manual_match_summary()
             self.update_manual_tables()
-            self.update_point_buttons()
+            self.update_marker_table()
             self.refresh_bounds()
             self.show_frame(self.current_frame, update_panels=True)
             self.update_history_table()

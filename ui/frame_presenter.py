@@ -102,7 +102,7 @@ class Frame_PresenterMixin:
             auto_snapshot_ready = (
                 self.overlay_data_store.snapshot_revision() == revision
             )
-            lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+            lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
             lab_active = lab is not None and lab.active()
             if lab is not None:
                 lab.sync_preview_ui()
@@ -111,9 +111,7 @@ class Frame_PresenterMixin:
             manual_snapshot_ready = (
                 self.overlay_data_store.manual_snapshot_revision() == revision
             )
-            trail_snapshot_ready = (
-                self.trail_overlay_store.snapshot_revision() == revision
-            )
+            trail_snapshot_ready = self.overlay_snapshot_layer_revision("trail") == revision
             if lab_active:
                 manual_snapshot_ready = False
                 trail_snapshot_ready = False
@@ -200,7 +198,7 @@ class Frame_PresenterMixin:
                 )
                 # Originals are diagnostic context; merged results remain on top.
                 overlay_items = original_items + candidate_items + overlay_items
-            temporary_items = list(self.detection_preview_rows(frame_id))
+            temporary_items = list(self.inference_preview_rows(frame_id))
             if lab_active:
                 overlay_items = []
             if not gl_path:
@@ -211,47 +209,31 @@ class Frame_PresenterMixin:
                 if trail_config is not None and trail_snapshot_ready
                 else None
             )
-            trails = [] if gl_path or lab_active else self.build_vector_trails(frame_id)
+            trails_in_reference = expanded_canvas and not (gl_path or lab_active)
+            if gl_path or lab_active:
+                trails = []
+            elif trails_in_reference:
+                trails = self.build_reference_vector_trails(frame_id)
+            else:
+                trails = self.build_vector_trails(frame_id)
+            packet_trails = None
+            if gl_path and not lab_active and not trail_snapshot_ready and self.trail_camera_motion() is not None:
+                packet_trails = self.build_vector_trails(frame_id)
             if lab_active:
                 from ui.preview_tables import trails as preview_trails
                 trails = preview_trails(self, lab, frame_id)
+                packet_trails = trails
                 self._vector_trails_frame_cache_key = (
                     'preview', lab.source.signature(), frozenset(lab.selected_keys),
                     frame_id, self.vector_trail_style_signature())
             profile_mark("build_overlay")
-            hive_point = self.hive_point_in_reference()
-            stored_origin = self.session.working_info_points.get('axis_origin')
-            if isinstance(stored_origin, dict):
-                self.axis_origin_x_px = safe_float(stored_origin.get('x'), None)
-                self.axis_origin_y_px = safe_float(stored_origin.get('y'), None)
-                self.axis_origin_reference_frame = safe_int(stored_origin.get('frame'), 1)
-            elif hive_point is not None:
-                self.axis_origin_x_px, self.axis_origin_y_px = hive_point
-                self.axis_origin_reference_frame = self.hive_reference_frame()
-            axis_origin_point = (
-                (float(self.axis_origin_x_px), float(self.axis_origin_y_px))
-                if self.axis_origin_x_px is not None
-                and self.axis_origin_y_px is not None
-                else hive_point
-            )
-            axis_origin_label = (
-                "hive" if axis_origin_point == hive_point else "origin"
-            )
-            if self.camera_motion_enable_check.isChecked():
-                if hive_point is not None:
-                    hive_point = self.camera_canvas_transform_point(
-                        self.camera_reference_matrix(self.hive_reference_frame(), frame_id, expanded=False),
-                        *hive_point,
-                    )
-                if axis_origin_point is not None:
-                    reference = self.axis_origin_reference_frame or self.hive_reference_frame()
-                    axis_origin_point = self.camera_canvas_transform_point(
-                        self.camera_reference_matrix(reference, frame_id, expanded=False), *axis_origin_point,
-                    )
+            axis_origin_point = self.marker_position('origin', frame_id)
+            coordinate_markers = self.coordinate_marker_overlay(frame_id)
             video_info = self.session.video_info()
             video_info['hud'] = self.hud_settings()
             if self.video_pts_index is not None:
                 video_info['frame_pts'] = self.video_pts_index.pts
+            video_info["frame_markers"] = self.frame_hud_markers()
             video_info["active_events"] = self.active_info_event_labels(frame_id)
             video_info["info_events"] = self.compact_session_events()
             video_info["event_types"] = self.event_type_map()
@@ -272,7 +254,7 @@ class Frame_PresenterMixin:
             )
             camera_canvas_matrix = None
             if expanded_canvas:
-                frame, overlay_items, trails, manual_points, camera_marker, video_info, mapped_hive, mapped_axis, camera_canvas_matrix = self.transform_overlay_to_camera_canvas(
+                frame, overlay_items, trails, manual_points, camera_marker, video_info, camera_canvas_matrix = self.transform_overlay_to_camera_canvas(
                     frame,
                     frame_id,
                     overlay_items,
@@ -280,21 +262,21 @@ class Frame_PresenterMixin:
                     manual_points,
                     camera_marker,
                     warp_frame=not expanded_gl_video,
+                    trails_in_reference=trails_in_reference,
                     video_info=video_info,
-                    reference_points=(hive_point, axis_origin_point),
                 )
-                self.canvas.set_static_overlay_reference_points(
-                    mapped_hive,
-                    mapped_axis,
-                    axis_origin_label,
-                )
-            else:
-                self.canvas.set_static_overlay_reference_points(hive_point, axis_origin_point, axis_origin_label)
+                if camera_canvas_matrix is not None:
+                    if axis_origin_point is not None:
+                        axis_origin_point = self.camera_canvas_transform_point(camera_canvas_matrix, *axis_origin_point)
+                    coordinate_markers = [(self.camera_canvas_transform_point(camera_canvas_matrix, *point), style)
+                                          for point, style in coordinate_markers]
+            self.canvas.set_axis_origin_point(axis_origin_point)
+            self.canvas.coordinate_markers = coordinate_markers
             if self.camera_motion_enable_check.isChecked():
                 video_info['scale_calibration'] = self.scale_calibration_for_display(
                     self.current_committed_scale_calibration(), frame_id)
             self.canvas.set_coordinate_transform(camera_canvas_matrix)
-            self.refresh_hive_axis_preview()
+            self.update_marker_preview()
             profile_mark("camera_canvas")
             rasterized_trails = False
             if not gl_path and not expanded_gl_video and frame is not None and trails:
@@ -328,6 +310,7 @@ class Frame_PresenterMixin:
             )
             if gl_path and not auto_snapshot_ready:
                 class_counts = count_classes(dynamic_items if lab_active else overlay_items)
+            self.canvas.box_marker_styles = self.marker_box_styles()
             self.canvas.set_overlay(
                 [] if gl_path else overlay_items,
                 selected_uids=current_uids,
@@ -409,7 +392,7 @@ class Frame_PresenterMixin:
                         frame_id,
                         generation=packet_generation,
                         style=style,
-                        trails=trails if lab_active else None,
+                        trails=packet_trails,
                         trail_config=packet_trail_config,
                         manual_points=packet_manual,
                         dynamic_items=packet_dynamic,

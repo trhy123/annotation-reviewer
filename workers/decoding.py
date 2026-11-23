@@ -6,7 +6,9 @@ from typing import Callable
 import cv2
 import numpy as np
 import threading
+from media.color import color_settings
 from media.decoding import open_video_capture
+from media.video_frame_reader import OrdinalVideoCapture
 
 
 class ExactPausedFrameDecoder:
@@ -64,6 +66,22 @@ class ExactPausedFrameDecoder:
                 return
             self._prefetch = (0, str(video_path), int(frame_id))
             self._condition.notify()
+
+    def take_sequential_capture(self, video_path, next_frame, ffmpeg, input_args, *, cancelled=None):
+        """Transfer an idle FFmpeg reader already positioned at the playback start."""
+        with self._condition:
+            capture = self._capture
+            if (self._closed or self._active or self._reset_requested or self._pending or self._prefetch
+                    or self._capture_path != str(video_path) or not isinstance(capture, OrdinalVideoCapture)
+                    or capture._pipe_preview or capture.pipe_position != int(next_frame) - 1 or capture.process is None
+                    or capture.process.poll() is not None or capture.ffmpeg != ffmpeg
+                    or capture.input_args != input_args or capture.color_settings != color_settings()):
+                return None
+            self._capture = None
+            self._capture_path = ""
+            self._last_frame = 0
+            capture.cancelled = cancelled
+            return capture
 
     def reset(self) -> None:
         with self._condition:

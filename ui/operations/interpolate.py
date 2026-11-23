@@ -79,7 +79,6 @@ class OperationsInterpolateMixin:
             self.active_manual_frame = target if names else None
             self.selection_indicator_prefer_manual = bool(names and not ids)
             self.hive_selected = False
-            self.hive_btn.setChecked(False)
             self.set_selection_id_edit_text(force=True)
             self.sync_range_after_id_selection()
             self.request_selection_indicator(target)
@@ -120,8 +119,10 @@ class OperationsInterpolateMixin:
             fields['frame'].setText(str(int(self.current_frame)))
             ids = self.selected_track_ids or self.selected_or_field_ids()
             identity = display_track_id(next(iter(ids))) if len(ids) == 1 else ''
-            if not identity and self.active_manual_track_name and self.selected_manual_keys:
-                identity = str(self.active_manual_track_name)
+            name = self.active_manual_track_name
+            if not identity and name and (name in self.selected_manual_whole_track_names
+                                         or any(key[0] == name for key in self.selected_manual_keys)):
+                identity = str(name)
             if identity:
                 changed = fields['id'].text().strip() != identity
                 fields['id'].setText(identity)
@@ -261,13 +262,17 @@ class OperationsInterpolateMixin:
     def current_active_manual_point(self) -> dict[str, Any] | None:
         if not self.active_manual_track_name:
             return None
-        frame = self.active_manual_frame if self.active_manual_frame is not None else self.current_frame
+        whole_track = self.active_manual_track_name in self.selected_manual_whole_track_names
+        frame = (self.current_frame if whole_track or self.active_manual_frame is None
+                 else self.active_manual_frame)
         keys = [
             key
             for key in self.selected_manual_keys
             if str(key[0]) == str(self.active_manual_track_name) and key[1] == frame
         ]
         if not keys:
+            if not whole_track:
+                return None
             rows = self.manual_track_rows(self.active_manual_track_name)
             if rows.empty:
                 return None

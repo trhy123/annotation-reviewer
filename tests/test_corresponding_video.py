@@ -51,6 +51,6 @@ class CorrespondingVideoUiTests(unittest.TestCase):
             bout=root/'bouts.csv';bout.write_text('Detection,Video\nrenamed.csv,different.MTS\n')
             w.default_boutlist_edit.setText(str(bout));w._boutlist_field_mapping.update(detection_file='Detection',origin_video_file='Video')
             with patch.object(w,'load_video') as load,patch.object(w,'show_frame'),patch('ui.operations.file.QMessageBox.critical') as error:
-                w.load_csv(ann)
+                w.load_annotation(ann)
                 error.assert_not_called()
                 load.assert_called_once_with(video.resolve(),refresh=False,auto_open_csv=False)

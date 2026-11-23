@@ -18,7 +18,7 @@ class IncrementalSaveUiTests(unittest.TestCase):
         with ResultStore(self.path) as store:
             store.save(rows())
         self.session = V5AnnotationSession()
-        self.session.load_csv(self.path)
+        self.session.load_annotation(self.path)
 
     def test_worker_uses_frozen_sparse_rows_and_compact_metadata(self):
         uid = self.session.working_df['_review_uid'].iloc[0]
@@ -38,6 +38,33 @@ class IncrementalSaveUiTests(unittest.TestCase):
         self.assertEqual(len(loaded), 3)
         self.assertEqual(loaded.loc[loaded._review_uid.eq(uid), 'x'].iloc[0], 70)
         self.assertEqual(meta['info_points']['review_notes'], 'saved')
+
+    def test_save_refreshes_existing_top_level_points_and_omits_self_path(self):
+        with ResultStore(self.path) as store, store.db:
+            store.set_metadata({'capture_frame': 1, 'detection_file': 'previous.sqlite'})
+        session = V5AnnotationSession()
+        session.load_annotation(self.path)
+        session.add_command(EditCommand('set_capture', {'capture_frame': 2}))
+        session.save_edited_as(self.path)
+        _, metadata = load_annotations(self.path)
+        self.assertEqual(metadata['capture_frame'], 2)
+        self.assertEqual(metadata['info_points']['capture_frame'], 2)
+        self.assertNotIn('detection_file', metadata)
+
+    def test_compact_existing_project_keeps_rows_and_clears_history_without_full_save(self):
+        self.session.add_command(EditCommand('update_box', dict(track_id=1, ranges=[(1, 1)], box=dict(x=42.))))
+        self.session.save_edited_as(self.path)
+        self.session.add_command(EditCommand('update_box', dict(track_id=1, ranges=[(1, 1)], box=dict(x=43.))))
+        snapshot, _ = self.session.prepare_save(self.path, compact=True)
+        self.assertEqual(snapshot.save_mode, 'delta')
+        self.assertLess(len(snapshot.working_df), len(self.session.working_df))
+        snapshot.save_edited_as(self.path, copy_working=False)
+        loaded, _ = load_annotations(self.path)
+        self.assertEqual(len(loaded), len(self.session.working_df))
+        self.assertEqual(loaded.loc[loaded.frame.eq(1) & loaded.track_id.eq(1), 'x'].iloc[0], 43.)
+        with ResultStore(self.path) as store:
+            for table in ('history', 'history_commands', 'history_undo', 'manual_edits', 'save_transactions'):
+                self.assertEqual(store.db.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 0)
 
     def test_save_binding_values_into_legacy_string_columns(self):
         import pandas as pd
@@ -131,7 +158,7 @@ class IncrementalSaveUiTests(unittest.TestCase):
         from ui.operations.file import OperationsFileMixin
         fake = self.dialog_fake()
         fake.session.last_saved_path = None
-        fake.session.csv_path = self.path.with_suffix('.csv')
+        fake.session.annotation_path = self.path.with_suffix('.csv')
         with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(self.path), '')) as choose:
             with self.assertRaisesRegex(RuntimeError, 'destination chosen'):
                 OperationsFileMixin.save_current_annotations(fake)
@@ -139,12 +166,12 @@ class IncrementalSaveUiTests(unittest.TestCase):
         self.assertEqual(fake.chosen, str(self.path))
 
     def dialog_fake(self):
-        fake = SimpleNamespace(session=self.session, csv_save_thread=None,
+        fake = SimpleNamespace(session=self.session, annotation_save_thread=None,
             defer_until_picture_index=lambda name: False, finish_tracking=lambda: True,
             show_review_verification_dialog=lambda **_kwargs: True, save_target_only=True,
             verify_before_save_check=SimpleNamespace(isChecked=lambda: True),
             settings=SimpleNamespace(value=lambda key, default=None: 'true' if key == 'save_csv/target_only' else default),
-            clean_detection_save_stem=lambda: 'result')
+            clean_annotation_save_stem=lambda: 'result')
         fake.prepare_save_raw_source = lambda path: {}
         def remember(key, value):
             fake.chosen = value
@@ -206,7 +233,7 @@ class SaveButtonsTests(unittest.TestCase):
                  patch('ui.operations.file.QMessageBox.information'), \
                  patch('ui.operations.file.QMessageBox.critical') as failed:
                 window.default_boutlist_edit.setText(str(bouts))
-                window.load_csv(project, auto_open_video=False)
+                window.load_annotation(project, auto_open_video=False)
                 window.verify_before_save_check.setChecked(True)
                 window.session.add_command(EditCommand('set_capture', {'capture_frame': 2}))
                 export = root / 'export.csv'
@@ -220,10 +247,10 @@ class SaveButtonsTests(unittest.TestCase):
                          patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(export), 'Legacy CSV (*.csv)')):
                         window._save_annotations(save_as=output == export)
                     deadline = time.monotonic() + 10
-                    while window.csv_save_thread is not None and time.monotonic() < deadline:
+                    while window.annotation_save_thread is not None and time.monotonic() < deadline:
                         QTest.qWait(10)
                     QTest.qWait(400)
-                    self.assertIsNone(window.csv_save_thread)
+                    self.assertIsNone(window.annotation_save_thread)
                     failed.assert_not_called()
                     self.assertEqual(window.read_mapped_boutlist(bouts).at[0,'reviewer'], reviewer)
                     metadata = (load_annotations(project)[1] if output == project else
@@ -254,7 +281,7 @@ class SaveButtonsTests(unittest.TestCase):
             with ResultStore(path) as store:
                 store.save(rows())
             with SettingsRoundtripTests.window(self, root/'settings.ini') as window:
-                window.session.load_csv(path)
+                window.session.load_annotation(path)
                 window.verify_before_save_check.setChecked(False)
 
                 def saving():
@@ -280,7 +307,7 @@ class SaveButtonsTests(unittest.TestCase):
                     finally:
                         release.set()
                         deadline = monotonic() + 10
-                        while (not saved.called or window.csv_save_thread is not None) and monotonic() < deadline:
+                        while (not saved.called or window.annotation_save_thread is not None) and monotonic() < deadline:
                             QTest.qWait(10)
                     failed.assert_not_called()
                     prompt.assert_called()
@@ -315,7 +342,7 @@ class SaveButtonsTests(unittest.TestCase):
                  patch.object(V5AnnotationSession,'prepare_save',new=slow), \
                  patch('ui.operations.file.QMessageBox.information') as saved, \
                  patch('ui.operations.file.QMessageBox.critical') as failed:
-                w.session.load_csv(path)
+                w.session.load_annotation(path)
                 w.verify_before_save_check.setChecked(False)
                 try:
                     w.save_current_annotations()
@@ -325,7 +352,7 @@ class SaveButtonsTests(unittest.TestCase):
                     self.assertTrue(started.is_set())
                     self.assertEqual(len(threads),1)
                     self.assertNotEqual(threads[0],main_thread)
-                    self.assertTrue(w.csv_save_snapshot_pending)
+                    self.assertTrue(w.annotation_save_snapshot_pending)
                     tabs = w.command_mode_tabs
                     position = tabs.tabBar().tabRect(tabs.indexOf(w.file_tab_widget)).center()
                     QTest.mouseClick(tabs.tabBar(),Qt.LeftButton,pos=position)
@@ -334,9 +361,9 @@ class SaveButtonsTests(unittest.TestCase):
                 finally:
                     release.set()
                     deadline = monotonic() + 8
-                    while w.csv_save_thread is not None and monotonic() < deadline:
+                    while w.annotation_save_thread is not None and monotonic() < deadline:
                         QTest.qWait(10)
-                self.assertIsNone(w.csv_save_thread)
+                self.assertIsNone(w.annotation_save_thread)
                 self.assertIn('save canceled',w.statusBar().currentMessage().lower())
                 self.assertEqual(path.read_bytes(),original)
                 failed.assert_not_called()
@@ -359,18 +386,18 @@ class SaveButtonsTests(unittest.TestCase):
                  patch.object(window, 'defer_until_picture_index', return_value=False), \
                  patch('ui.operations.file.QMessageBox.information'), \
                  patch('ui.operations.file.QMessageBox.critical') as failed:
-                window.load_csv(result, auto_open_video=False, preserve_manual=False)
+                window.load_annotation(result, auto_open_video=False, preserve_manual=False)
                 window.verify_before_save_check.setChecked(False)
                 window.session.add_command(EditCommand('delete', {'track_id': 1, 'ranges': [(2, 2)]}))
                 window.save_current_annotations()
                 deadline = time.monotonic() + 10
-                while window.csv_save_thread is not None and time.monotonic() < deadline:
+                while window.annotation_save_thread is not None and time.monotonic() < deadline:
                     QTest.qWait(10)
-                self.assertIsNone(window.csv_save_thread)
+                self.assertIsNone(window.annotation_save_thread)
                 failed.assert_not_called()
                 shutil.copyfile(result, copied)
                 with patch.object(window, 'resolve_metadata_conflicts', side_effect=lambda saved, bout: {**saved, **bout}):
-                    window.load_csv(copied, {'analysis_start_frame': 2},
+                    window.load_annotation(copied, {'analysis_start_frame': 2},
                                     auto_open_video=False, preserve_manual=False)
                 failed.assert_not_called()
                 self.assertTrue(window.session._restored_undo_history)
@@ -402,15 +429,15 @@ class SaveButtonsTests(unittest.TestCase):
                  patch('ui.operations.file.QMessageBox.information'), \
                  patch('ui.operations.file.QMessageBox.critical') as failed:
                 def reopen():
-                    window.load_csv(result, auto_open_video=False, preserve_manual=False)
+                    window.load_annotation(result, auto_open_video=False, preserve_manual=False)
                     failed.assert_not_called()
 
                 def save():
                     window.save_current_btn.click()
                     deadline = time.monotonic() + 10
-                    while window.csv_save_thread is not None and time.monotonic() < deadline:
+                    while window.annotation_save_thread is not None and time.monotonic() < deadline:
                         QTest.qWait(10)
-                    self.assertIsNone(window.csv_save_thread)
+                    self.assertIsNone(window.annotation_save_thread)
                     failed.assert_not_called()
 
                 reopen()
@@ -435,7 +462,7 @@ class SaveButtonsTests(unittest.TestCase):
 
                 window.compact_save_check.setCheckState(Qt.CheckState.PartiallyChecked)
                 reopen()
-                self.assertEqual(window.compact_save_check.checkState(), Qt.CheckState.Unchecked)
+                self.assertEqual(window.compact_save_check.checkState(), Qt.CheckState.PartiallyChecked)
                 self.assertEqual(len(window.session.working_df), 2)
                 self.assertFalse(window.session.dirty)
                 self.assertEqual(window.manual_binding_model.ignored_frames, {'manual': {2}})
@@ -499,7 +526,7 @@ class SaveButtonsTests(unittest.TestCase):
                 window = MainWindow()
                 try:
                     window.recovery_debounce_timer.stop()
-                    window.session.load_csv(result)
+                    window.session.load_annotation(result)
                     uid = window.session.working_df['_review_uid'].iloc[0]
                     window.session.add_command(EditCommand('update_box', dict(track_id=1, uid=uid, box=dict(x=75, y=25, w=8, h=8))))
                     self.assertEqual(window.save_current_btn.text(), 'Save')
@@ -517,11 +544,11 @@ class SaveButtonsTests(unittest.TestCase):
                          patch('ui.operations.file.QMessageBox.critical') as failed:
                         window.save_current_btn.click()
                         deadline = time.monotonic() + 10
-                        while window.csv_save_thread is not None and time.monotonic() < deadline:
+                        while window.annotation_save_thread is not None and time.monotonic() < deadline:
                             self.app.processEvents()
                             QTest.qWait(10)
                         self.app.processEvents()
-                        self.assertIsNone(window.csv_save_thread)
+                        self.assertIsNone(window.annotation_save_thread)
                         choose.assert_not_called()
                         failed.assert_not_called()
                         self.assertFalse(window.session.dirty)
@@ -532,10 +559,10 @@ class SaveButtonsTests(unittest.TestCase):
                         self.assertTrue(window.session.working_df.empty)
                         window.save_current_btn.click()
                         deadline = time.monotonic() + 10
-                        while window.csv_save_thread is not None and time.monotonic() < deadline:
+                        while window.annotation_save_thread is not None and time.monotonic() < deadline:
                             self.app.processEvents()
                             QTest.qWait(10)
-                        self.assertIsNone(window.csv_save_thread)
+                        self.assertIsNone(window.annotation_save_thread)
                         self.assertTrue(load_annotations(result)[0].empty)
                         # Loading another document reuses the same session;
                         # the old save callback must not retarget that document.
@@ -544,12 +571,12 @@ class SaveButtonsTests(unittest.TestCase):
                             store.save(rows())
                         window.session.mark_metadata_dirty()
                         window.save_current_btn.click()
-                        window.session.load_csv(other)
+                        window.session.load_annotation(other)
                         deadline = time.monotonic() + 10
-                        while window.csv_save_thread is not None and time.monotonic() < deadline:
+                        while window.annotation_save_thread is not None and time.monotonic() < deadline:
                             self.app.processEvents()
                             QTest.qWait(10)
-                        self.assertIsNone(window.csv_save_thread)
+                        self.assertIsNone(window.annotation_save_thread)
                         self.assertEqual(window.session.last_saved_path, other)
                         self.assertFalse(window.session.dirty)
                         failed.assert_not_called()

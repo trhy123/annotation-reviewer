@@ -63,7 +63,7 @@ class DataCurrent_FrameMixin:
         )
 
     def update_frame_table(self) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             self._frame_table_data_key = None
             import pandas as pd

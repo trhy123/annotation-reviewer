@@ -36,7 +36,7 @@ def remove_source_command(data, source):
 
 def csv_append_command(path, existing, *, raw_source_id=None):
     incoming = AnnotationSession()
-    incoming.load_csv(path)
+    incoming.load_annotation(path)
     incoming_raw_source = incoming.metadata.get("raw_source_id")
     existing_metadata = existing.attrs.get("annotation_metadata", {})
     current_raw_source = raw_source_id or existing_metadata.get("raw_source_id")

@@ -13,7 +13,7 @@ BOUTLIST_FIELDS = (
     'capture_frame', 'nest_x_px', 'nest_y_px', 'hive_reference_frame',
     'scale_px_per_cm', 'scale_calibration', 'detection_file', 'origin_video_file',
     'camera_motion', 'camera_anchor_keyframes', 'trk_file', 'manual_track_file',
-    'trk_capture_frame', 'frame_offset', 'x_offset', 'y_offset',
+    'trk_capture_frame', 'trk_video_reference', 'frame_offset', 'x_offset', 'y_offset',
     'trk_align_first_frame', 'trk_align_last_frame', 'trk_reverse', 'trk_fps',
     'review_notes', 'info_points', 'info_events',
 )

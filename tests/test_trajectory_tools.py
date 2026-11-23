@@ -947,7 +947,7 @@ class CameraVideoTests(unittest.TestCase):
                 saved=load_annotations(output)[0]
                 self.assertEqual(len(saved),2)
                 self.assertTrue(saved.camera_anchor_keyframes.iloc[0])
-                w.session.load_csv(str(output))
+                w.session.load_annotation(str(output))
                 w.load_camera_motion_from_working_df()
                 self.assertEqual(w.camera_motion_keyframes,expected)
             finally:

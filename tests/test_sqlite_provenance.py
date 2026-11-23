@@ -36,7 +36,7 @@ class SqliteProvenanceTests(unittest.TestCase):
     def test_append_different_raw_source_is_rejected_without_mutating_current_rows(self):
         first, _ = self.project('first', 10)
         other, _ = self.project('other', 20)
-        session = AnnotationSession(); session.load_csv(first)
+        session = AnnotationSession(); session.load_annotation(first)
         before = session.working_df.copy(deep=True)
         with self.assertRaisesRegex(ValueError, 'different raw detection source'):
             csv_append_command(other, session.working_df,
@@ -48,14 +48,14 @@ class SqliteProvenanceTests(unittest.TestCase):
         legacy = self.root / 'legacy.csv'
         legacy.write_text('frame,track_id,class,x,y,w,h,confidence,detected\n'
                           '1,1,bee,10,20,5,6,90,1\n', encoding='utf-8')
-        session = AnnotationSession(); session.load_csv(legacy)
+        session = AnnotationSession(); session.load_annotation(legacy)
         with self.assertRaisesRegex(ValueError, 'Open each database separately'):
             csv_append_command(other, session.working_df)
 
     def test_same_raw_source_is_allowed_with_attrs_or_explicit_identity(self):
         first, raw = self.project('first', 10)
         other, _ = self.project('other', 20, raw=raw)
-        session = AnnotationSession(); session.load_csv(first)
+        session = AnnotationSession(); session.load_annotation(first)
         for use_explicit in (False, True):
             with self.subTest(use_explicit=use_explicit):
                 existing = session.working_df.copy()
@@ -73,7 +73,7 @@ class SqliteProvenanceTests(unittest.TestCase):
         legacy = self.root / 'legacy.csv'
         legacy.write_text('frame,track_id,class,x,y,w,h,confidence,detected\n'
                           '1,1,bee,20,20,5,6,90,1\n', encoding='utf-8')
-        session = AnnotationSession(); session.load_csv(first)
+        session = AnnotationSession(); session.load_annotation(first)
         command, remap = csv_append_command(legacy, session.working_df,
                                            raw_source_id=session.metadata['raw_source_id'])
         self.assertEqual(remap, {1: 2})
@@ -84,7 +84,7 @@ class SqliteProvenanceTests(unittest.TestCase):
         legacy = self.root / 'legacy.csv'
         legacy.write_text('frame,track_id,class,x,y,w,h,confidence,detected,raw_track_id,raw_det_index,raw_frame\n'
                           '1,1,bee,20,20,5,6,90,1,99,7,5\n', encoding='utf-8')
-        session = AnnotationSession(); session.load_csv(first)
+        session = AnnotationSession(); session.load_annotation(first)
         command, _ = csv_append_command(legacy, session.working_df,
                                        raw_source_id=session.metadata['raw_source_id'])
         row = command.params['add_rows'][0]
@@ -110,7 +110,7 @@ class SqliteProvenanceTests(unittest.TestCase):
         frame['confidence'] = 90
         path = self.root / 'combined.sqlite'
         with ResultStore(path) as store: store.save(frame)
-        session = AnnotationSession(); session.load_csv(path)
+        session = AnnotationSession(); session.load_annotation(path)
         tag_loaded_sources(session, path)
         self.assertEqual(source_entries(session.working_df), [(str(path.resolve()), 3)])
         self.assertEqual(session.working_df.source_annotation_path.tolist(), ['original-a.csv', 'original-b.csv', ''])
@@ -142,7 +142,7 @@ class SqliteProvenanceTests(unittest.TestCase):
                 session.original_columns = list(bound.columns)
                 session.rebuild()
                 session.save_edited_as(path)
-                session = AnnotationSession(); session.load_csv(path)
+                session = AnnotationSession(); session.load_annotation(path)
                 reopened = session.working_df.iloc[0]
                 self.assertEqual(reopened['raw_frame'], final['raw_frame'])
                 self.assertEqual(reopened['raw_det_index'], 7)

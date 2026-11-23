@@ -12,7 +12,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QAbstractItemView, QFileDialog, QLineEdit
 
 from ui.file_picker import _FileSelectionDialog, get_open_file_name
-from ui.operations.detection import OperationsDetectionMixin
+from ui.operations.inference import OperationsInferenceMixin
 from ui.operations.file import OperationsFileMixin
 
 
@@ -151,9 +151,9 @@ class FilePickerTests(unittest.TestCase):
         self.assertEqual(Path(selected), self.target)
 
     def test_detection_model_chooser_passes_the_existing_file(self):
-        main = SimpleNamespace(detect_model_edit=QLineEdit(str(self.target)), settings=Mock())
-        with patch('ui.operations.detection.get_open_file_name', return_value=('', '')) as choose:
-            OperationsDetectionMixin.choose_detection_model_file(main)
+        main = SimpleNamespace(inference_model_edit=QLineEdit(str(self.target)), settings=Mock())
+        with patch('ui.operations.inference.get_open_file_name', return_value=('', '')) as choose:
+            OperationsInferenceMixin.choose_inference_model_file(main)
         self.assertEqual(choose.call_args.args[2], str(self.target))
         self.assertIn('*.pt', choose.call_args.args[3])
 

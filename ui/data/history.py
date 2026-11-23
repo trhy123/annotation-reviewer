@@ -223,20 +223,20 @@ class DataHistoryMixin:
         self.update_history_table()
 
     @staticmethod
-    def edit_log_path_for_csv(csv_path: Path) -> Path:
-        return csv_path.with_name(f"{csv_path.stem}_edit_log.txt")
+    def edit_log_path_for_csv(annotation_path: Path) -> Path:
+        return annotation_path.with_name(f"{annotation_path.stem}_edit_log.txt")
 
-    def load_prior_history_from_log(self, csv_path: Path, *, saved_entries=None) -> None:
+    def load_prior_history_from_log(self, annotation_path: Path, *, saved_entries=None) -> None:
         self.prior_history_entries = []
         from core.annotation_store import SQLITE_SUFFIXES, read_history
-        if Path(csv_path).suffix.lower() in SQLITE_SUFFIXES:
-            entries = read_history(csv_path) if saved_entries is None else saved_entries
+        if Path(annotation_path).suffix.lower() in SQLITE_SUFFIXES:
+            entries = read_history(annotation_path) if saved_entries is None else saved_entries
             for entry in entries:
                 entry = dict(entry)
                 entry.update(readonly=True, source='prior', undone=bool(entry.get('undone', False)))
                 self.prior_history_entries.append(entry)
             return
-        log_path = self.edit_log_path_for_csv(csv_path)
+        log_path = self.edit_log_path_for_csv(annotation_path)
         if not log_path.is_file():
             return
         try:
@@ -398,12 +398,13 @@ class DataHistoryMixin:
             self.restore_manual_state(manual)
             if self.manual_bundle is not None:
                 self.manual_track_path = self.manual_bundle.source_path
-                self._manual_bundle_metadata_key = self.manual_metadata_key(self.manual_metadata)
+                if '_manual_bundle_metadata_key' not in manual:
+                    self._manual_bundle_metadata_key = self.manual_metadata_key(self.manual_metadata)
         if (camera := state['camera_state']) is not None:
             self.restore_camera_state(camera, from_file=True)
         if points is not None:
             from app.config import boutlist_values_equal
-            current = self.current_point_boutlist_fields()
+            current = self.current_marker_boutlist_fields()
             changed = {key for key in points
                        if not boutlist_values_equal(key, current.get(key), points[key])}
             fields = (
@@ -417,12 +418,11 @@ class DataHistoryMixin:
                     self.session.add_command(EditCommand(
                         op, {name: points.get(key, current.get(key)) for name, key in names.items()}, note='Opened bout metadata',
                     ))
-            extras = {key: points[key] for key in ('victim_id_at_capture', 'captor_id_at_capture', 'review_notes')
+            extras = {key: points[key] for key in ('victim_id_at_capture', 'captor_id_at_capture', 'review_notes', 'bout_id', 'trial_id')
                       if key in changed}
             if extras:
                 self.session.add_command(EditCommand('set_info_points', {'values': extras}, note='Opened bout metadata'))
         self.session._restored_undo_history = True
-        self.compact_save_check.setCheckState(Qt.CheckState.Unchecked)
 
     def snapshot_history_steps(self, name):
         stack = getattr(self, name)
@@ -443,7 +443,7 @@ class DataHistoryMixin:
             active = restored
 
     def update_history_table(self) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             entries = lab.source.edits.undo_stack
             self.history_table.setRowCount(len(entries))
@@ -637,7 +637,7 @@ class DataHistoryMixin:
             "selected_manual_whole_track_names": set(self.selected_manual_whole_track_names),
             "selected_binding_segment_keys": set(getattr(self, "_selected_binding_segment_keys", set())),
             "match_controls": {
-                "capture": int(self.match_capture_spin.value()) if hasattr(self, "match_capture_spin") else None,
+                "video_reference": self.match_video_reference_edit.reference if hasattr(self, "match_video_reference_edit") else None,
                 "trk_capture": (float(self.match_trk_capture_spin.value()) if self.match_trk_capture_spin.text().strip() else None) if hasattr(self, "match_trk_capture_spin") else None,
                 "trk_first": int(self.match_trk_first_spin.value()) if hasattr(self, "match_trk_first_spin") else None,
                 "trk_last": int(self.match_trk_last_spin.value()) if hasattr(self, "match_trk_last_spin") else None,
@@ -655,6 +655,7 @@ class DataHistoryMixin:
         if not binding_only:
             snapshot.update({
                 "manual_bundle": copy.deepcopy(self.manual_bundle),
+                "_manual_bundle_metadata_key": self._manual_bundle_metadata_key,
                 "manual_points_by_frame": copy.deepcopy(
                     self.manual_points_by_frame
                 ),
@@ -701,6 +702,7 @@ class DataHistoryMixin:
                 entry["undone"] = int(entry.get("seq", 0)) not in active_history_seqs
         if "manual_bundle" in snapshot:
             self.manual_bundle = copy.deepcopy(snapshot.get("manual_bundle"))
+            self._manual_bundle_metadata_key = snapshot.get('_manual_bundle_metadata_key')
         if "manual_points_by_frame" in snapshot:
             self.manual_points_by_frame = copy.deepcopy(
                 snapshot.get("manual_points_by_frame", {})
@@ -771,8 +773,9 @@ class DataHistoryMixin:
         self._manual_rows_cache = snapshot.get("_manual_rows_cache", pd.DataFrame()).copy(deep=True)
         controls = snapshot.get("match_controls", {})
         if controls and hasattr(self, "match_shift_spin"):
+            if controls.get('video_reference') is not None:
+                self.match_video_reference_edit.set_reference(controls['video_reference'])
             for widget_name, key in [
-                ("match_capture_spin", "capture"),
                 ("match_trk_capture_spin", "trk_capture"),
                 ("match_trk_first_spin", "trk_first"),
                 ("match_trk_last_spin", "trk_last"),
@@ -1075,7 +1078,7 @@ class DataHistoryMixin:
     def move_edit_history(self, *, redo: bool) -> None:
         if self.annotation_commit_busy() or not self.require_video_index():
             return
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             from ui.preview_editing import PreviewEditing
             return PreviewEditing(lab).undo(redo=redo)

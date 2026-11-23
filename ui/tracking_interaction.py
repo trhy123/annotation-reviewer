@@ -120,6 +120,16 @@ class TrackingCanvasInteraction(QObject):
         canvas = self.window.canvas
         return canvas.video_to_widget_float(*canvas.source_to_display_float(x, y))
 
+    def trail_position(self, frame, x, y):
+        motion = self.window.trail_camera_motion()
+        if motion is None:
+            return x, y
+        from core.camera_geometry import transform_points_homography
+
+        reference = motion.to_reference([frame], np.array([[x, y]], dtype=float))
+        projected = transform_points_homography(reference, motion.matrix(self.window.current_frame))[0]
+        return projected if np.isfinite(projected).all() else (x, y)
+
     def source_transform(self):
         canvas = self.window.canvas
         canvas._update_rects()
@@ -140,7 +150,8 @@ class TrackingCanvasInteraction(QObject):
             return rows[['frame', 'x', 'y']].dropna().drop_duplicates('frame').sort_values('frame').to_numpy(float)
         limit = None if window.before_trail_simple_check.isChecked() else window.trail_frame_limit('before')
         bounds = None if limit is None else (max(1, window.current_frame-limit-2), window.current_frame+2)
-        key = (ctrl.buffer.token, ctrl.buffer.version, bounds)
+        motion = window.trail_camera_motion()
+        key = (ctrl.buffer.token, ctrl.buffer.version, bounds, motion.key if motion is not None else None)
         if key != self.geometry_key:
             from tracking.trajectory_edit import smooth_segments
             buffer = ctrl.buffer
@@ -152,7 +163,7 @@ class TrackingCanvasInteraction(QObject):
                 row = buffer.rows.get(frame) or (buffer.original[frame][0] if frame in buffer.original else None)
                 if row and math.isfinite(float(row['x'])) and math.isfinite(float(row['y'])):
                     points.append((frame, row['x'], row['y']))
-            self.points = np.asarray(points, dtype=float).reshape(-1, 3)
+            self.points = np.asarray(window.reference_trail_points(points), dtype=float).reshape(-1, 3)
             self.segments = smooth_segments(self.points)
             self.geometry_key = key
         return self.points
@@ -188,7 +199,7 @@ class TrackingCanvasInteraction(QObject):
         if point is not None:
             track_id,frame,_,_=point
             ctrl=window.tracking_controller
-            lab = getattr(getattr(window, 'detection_ui', None), 'lab', None)
+            lab = getattr(getattr(window, 'inference_ui', None), 'lab', None)
             if lab is not None and lab.active():
                 from ui.preview_tables import track_rows
                 rows = track_rows(lab, getattr(self,'preview_pick_keys',{}).get(int(track_id),lab.focus_key))
@@ -235,7 +246,7 @@ class TrackingCanvasInteraction(QObject):
 
     def pick_ids(self, mode):
         window,ctrl=self.window,self.window.tracking_controller
-        lab = getattr(getattr(window, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(window, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             keys = sorted(lab.selected_keys,key=str)
             self.preview_pick_keys = {}
@@ -255,13 +266,16 @@ class TrackingCanvasInteraction(QObject):
         window, ctrl = self.window, self.window.tracking_controller
         before_ids, after_ids = self.pick_ids('before'), self.pick_ids('after')
         ids = before_ids | after_ids
+        motion = window.trail_camera_motion()
+        motion_key = motion.key if motion is not None else None
         key = (window._annotation_revision, window.session.navigation_revision, tuple(sorted(ids)),
                (ctrl.buffer.token, ctrl.buffer.version) if ctrl.buffer else None)
-        lab = getattr(getattr(window, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(window, 'inference_ui', None), 'lab', None)
         preview = lab is not None and lab.active()
         if preview:
             from ui.preview_tables import source, track_rows
             key = ('preview', source(lab), frozenset(lab.selected_keys))
+        key += (motion_key,)
         if key != self.pick_key:
             batches = []
             for track_id in sorted(ids):
@@ -277,6 +291,8 @@ class TrackingCanvasInteraction(QObject):
                 if len(values):
                     batches.append(np.column_stack((np.full(len(values), track_id), values)))
             self.pick_points = np.concatenate(batches) if batches else np.empty((0, 4))
+            xy = self.pick_points[:, 2:4]
+            self.pick_reference = xy if motion is None else motion.to_reference(self.pick_points[:, 1], xy)
             order = np.lexsort((self.pick_points[:,1], self.pick_points[:,0]))
             sorted_points = self.pick_points[order]
             connected = ((np.diff(sorted_points[:,0]) == 0) & (np.diff(sorted_points[:,1]) == 1))
@@ -326,6 +342,7 @@ class TrackingCanvasInteraction(QObject):
             visible &= points[:, 1] <= window.current_frame+window.pick_after_edit.value()
         self.pick_visible_key = visible_key
         self.pick_visible_points = points[visible]
+        self.pick_visible_xy = self.pick_reference[visible]
         return self.pick_visible_points
 
     def tracking_input_active(self):
@@ -345,9 +362,12 @@ class TrackingCanvasInteraction(QObject):
         if not len(points):
             return None
         matrix = self.source_transform()
+        motion = window.trail_camera_motion()
+        if motion is not None:
+            matrix = matrix @ motion.matrix(window.current_frame)
         screen_key = (self.pick_visible_key, tuple(matrix.ravel()))
         if screen_key != self.pick_screen_key:
-            hom = np.column_stack((points[:, 2:4], np.ones(len(points)))) @ matrix.T
+            hom = np.column_stack((self.pick_visible_xy, np.ones(len(points)))) @ matrix.T
             self.pick_screen_points = hom[:, :2] / np.where(abs(hom[:, 2,None]) > 1e-9, hom[:, 2,None], np.nan)
             self.pick_screen_key = screen_key
         screen = self.pick_screen_points
@@ -390,7 +410,7 @@ class TrackingCanvasInteraction(QObject):
         self.set_preview_hover(None)
 
     def pick_trail(self, pos, *, modifiers=None):
-        lab = getattr(getattr(self.window, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self.window, 'inference_ui', None), 'lab', None)
         point = self.nearest_trail_point(pos, modifiers=modifiers, visible_only=lab is not None and lab.active())
         if point is None:
             return False
@@ -447,6 +467,17 @@ class TrackingCanvasInteraction(QObject):
                 distance = window.trail_shared_fade_distance('before', current)
                 ratio = np.clip((current-segments[:, 3])/distance, 0., 1.) if len(segments) else np.array([])
             if len(segments):
+                motion = window.trail_camera_motion()
+                if motion is not None:
+                    from core.camera_geometry import transform_points_homography
+
+                    segments = segments.copy()
+                    xy = transform_points_homography(segments[:, [1, 2, 4, 5]].reshape(-1, 2),
+                                                      motion.matrix(window.current_frame)).reshape(-1, 4)
+                    segments[:, [1, 2, 4, 5]] = xy
+                    valid = np.isfinite(xy).all(axis=1)
+                    segments, ratio = segments[valid], ratio[valid]
+            if len(segments):
                 alpha = window.before_start_alpha_spin.value() + ratio*(window.before_end_alpha_spin.value()-window.before_start_alpha_spin.value())
                 width = window.before_start_width_spin.value() + ratio*(window.before_end_width_spin.value()-window.before_start_width_spin.value())
                 if simple:
@@ -481,7 +512,7 @@ class TrackingCanvasInteraction(QObject):
                 self.paths.append((path, pen))
             self._qt_paths_key = key
         matrix = self.source_transform()
-        transform = QTransform(matrix[0, 0], matrix[1, 0], matrix[0, 1], matrix[1, 1], matrix[0, 2], matrix[1, 2])
+        transform = QTransform(*matrix.T.ravel())
         painter.save()
         painter.setTransform(transform, True)
         painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -498,6 +529,7 @@ class TrackingCanvasInteraction(QObject):
         batches = ()
         trails = window.trail_before_check.isChecked() and ctrl.panel.show_trail.isChecked()
         config = window.current_trail_render_config() if trails else None
+        motion = window.trail_camera_motion()
         if shader and trails:
             from rendering.trail_shader import PendingTrailGeometry
             if not hasattr(self,'pending_trail_geometry'):
@@ -508,13 +540,14 @@ class TrackingCanvasInteraction(QObject):
                 far_rgb=window.color_tuple(window.before_end_color),far_hsv=window.trail_far_hsv_delta('before'))
             snapshot=window.trail_overlay_store.snapshot
             bounds=window.trail_overlay_store.mode_frame_bounds(snapshot,spec) if snapshot is not None else spec.extra_frame_bounds
-            batches=self.pending_trail_geometry.batches(ctrl.buffer,spec,color,bounds)
+            batches=self.pending_trail_geometry.batches(ctrl.buffer,spec,color,bounds,camera_motion=motion)
         elif not shader:
             self.paint_trail(None)
         editing = ctrl.armed or ctrl.panel.edit_template.isChecked() or (ctrl.busy and not ctrl.template_ready)
         row = None if editing else ctrl.buffer.rows.get(window.current_frame)
         trails = (window.trail_before_check.isChecked() and ctrl.panel.show_trail.isChecked())
-        key = (ctrl.buffer.token, ctrl.buffer.version, window.current_frame, self.paths_key, trails, editing, shader, config.cache_key() if config else None)
+        key = (ctrl.buffer.token, ctrl.buffer.version, window.current_frame, self.paths_key, trails, editing, shader,
+               config.cache_key() if config else None, motion.key if motion is not None else None)
         if key == getattr(self, 'gl_packet_key', None):
             return self.gl_packet
         parts = list(getattr(self, 'gl_trail_parts', [])) if trails and not shader else []
@@ -539,7 +572,8 @@ class TrackingCanvasInteraction(QObject):
             trail_segments=np.asarray(xy,np.float32), trail_colors=np.asarray(colors,np.uint8),
             trail_widths=np.concatenate([np.full(len(p[0]),p[2],np.float32) for p in parts]) if parts else np.empty(0,np.float32),
             trail_styles=np.concatenate([np.full(len(p[0]),p[3],np.uint8) for p in parts]) if parts else np.empty(0,np.uint8),
-            trail_screen_space=np.zeros(len(xy),np.uint8),shader_trails=batches)
+            trail_screen_space=np.zeros(len(xy),np.uint8), shader_trails=batches,
+            shader_trail_to_source=motion.matrix(window.current_frame) if batches and motion is not None else None)
         self.gl_packet_key = key
         return self.gl_packet
 
@@ -753,7 +787,7 @@ class TrackingCanvasInteraction(QObject):
                 and isinstance(watched,QWidget) and watched.window() is self.window
                 and self.window.cancel_ids_selection()):
             return True
-        lab = getattr(getattr(self.window, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self.window, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             if watched is self.window.canvas:
                 if self.window.canvas.draw_mode:
@@ -887,7 +921,7 @@ class TrackingCanvasInteraction(QObject):
             if kind == QEvent.Type.MouseButtonPress:
                 ctrl.finish()
             return True
-        if event.button() != Qt.MouseButton.LeftButton:
+        if event.button() != Qt.MouseButton.LeftButton or self.window.picking_marker_key:
             return False
         if hasattr(event, 'modifiers') and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             return self.tracking_input_active()
@@ -899,7 +933,7 @@ class TrackingCanvasInteraction(QObject):
             window,canvas=self.window,self.window.canvas
             # Default trail picking must not take clicks from an explicit native edit tool.
             if (canvas.draw_mode or window.scale_edit_active or window.active_change_keys() or
-                    any(getattr(window,name,False) for name in ('picking_avoid_color','setting_hive','setting_camera_motion_anchor','id_pick_mode')) or
+                    any(getattr(window,name,False) for name in ('picking_avoid_color','setting_camera_motion_anchor','id_pick_mode')) or
                     (window.camera_page_active() and window.selected_camera_anchor_index is not None) or
                     canvas._active_handle or canvas._active_camera_anchor_index is not None or canvas._active_scale_point is not None or
                     canvas.hit_pending_handle(pos) is not None or canvas.hit_camera_anchor_marker(pos) is not None or canvas.hit_scale_point_marker(pos) is not None):
@@ -1097,7 +1131,7 @@ class TrackingCanvasInteraction(QObject):
                 ring, text_color = self.hover_colors()
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.setPen(QPen(ring, 1.5))
-                point = self.point(x, y)
+                point = self.point(*self.trail_position(frame, x, y))
                 painter.drawEllipse(point, 5, 5)
                 painter.setPen(text_color)
                 label = getattr(self, 'hover_label', f"{int(track_id)} ({int(frame)})")

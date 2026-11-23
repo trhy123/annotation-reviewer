@@ -688,6 +688,9 @@ class PlaybackMixin:
                 self.mpv_gl_pending_render_seen = True
             self.poll_mpv_gl_seek_completion()
             return
+        if self.exact_paused_pending_frame is not None or self.mpv_gl_correct_speed_warmup_frame is not None:
+            # The exact frame and its overlay own the display until handoff.
+            return
         frame_i = self.mpv_gl_frame_from_time(
             nearest=False,
         )
@@ -1019,6 +1022,10 @@ class PlaybackMixin:
             if self.reverse_playback_active():
                 self.reverse_playback_warmup = True
                 self.start_decode_worker(max(1, frame_i-1), direction=-1)
+            elif self.exact_paused_pending_frame == frame_i:
+                # The navigation decoder can hand its positioned reader to
+                # forward playback once the requested picture is committed.
+                self.stop_decode_worker()
             else:
                 self.start_decode_worker(frame_i + 1)
 
@@ -1075,7 +1082,7 @@ class PlaybackMixin:
         browse: bool = True,
     ) -> None:
         if self._closing:return
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None:
             lab.navigated(frame)
         if hasattr(self, "tracking_controller"):
@@ -1124,7 +1131,7 @@ class PlaybackMixin:
 
     @browse_navigation(step=False)
     def sync_video_to_frame(self, frame: int, *, update_panels: bool = True, browse: bool = True) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None:
             lab.navigated(frame)
         if hasattr(self, "tracking_controller"):
@@ -1256,7 +1263,16 @@ class PlaybackMixin:
         realtime = not self.playback_preserves_every_frame()
         reverse = self.reverse_playback_active()
         direction = -1 if reverse else 1
-        if realtime:
+        native_playback = self.native_playback_enabled()
+        decode_warmup = not native_playback and (
+            getattr(self, 'reverse_playback_warmup', False) if reverse else
+            realtime and getattr(self.decode_queue, 'forward_warmup', False)
+        )
+        if decode_warmup:
+            # Prepare the first picture before letting the clock advance. A
+            # new decoder can otherwise be redirected before finishing its seek.
+            target = int(self.decode_start_frame)
+        elif realtime:
             elapsed = max(0.0, now - float(self.play_start_time or now))
             start_pts = self.frame_to_video_pts(int(self.play_start_frame))
             target_pts = start_pts + direction * elapsed * self.playback_speed()
@@ -1267,19 +1283,11 @@ class PlaybackMixin:
                 target = 0
             # Hold a picture until its PTS expires, including timestamp gaps.
             # Timer wakeups and rendering time must not force an extra frame.
-            if ((target - int(self.current_frame)) * direction <= 0
-                    and not self.native_playback_enabled()
-                    and not (reverse and getattr(self, 'reverse_playback_warmup', False))):
+            if (target - int(self.current_frame)) * direction <= 0 and not native_playback:
                 self.schedule_next_playback_tick(now)
                 return
         else:
             target = int(self.current_frame) + direction
-        if reverse and getattr(self, 'reverse_playback_warmup', False):
-            # Initial decoder startup is preparation, not elapsed video time.
-            # Otherwise Correct speed immediately skips the first ready block
-            # and can remain behind its clock at every following boundary.
-            target = int(self.decode_start_frame)
-        native_playback = self.native_playback_enabled()
         if (
             native_playback
             and not self.playback_preserves_every_frame()
@@ -1309,7 +1317,7 @@ class PlaybackMixin:
                 edge_reached = (not reverse and target > self.session.max_frame) or (
                     reverse and target < 1
                 )
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         lab_bounds = lab.loop_bounds(self.current_frame) if lab is not None else None
         lab_loop = lab_bounds is not None
         if lab_loop:
@@ -1465,8 +1473,9 @@ class PlaybackMixin:
                 self.schedule_next_playback_tick()
             return
         frame_id, frame = decoded
-        if reverse and getattr(self, 'reverse_playback_warmup', False):
+        if decode_warmup:
             self.reverse_playback_warmup = False
+            self.decode_queue.forward_warmup = False
             self.play_start_time = time.perf_counter()
             self.play_start_frame = frame_id
             self.play_last_target = frame_id

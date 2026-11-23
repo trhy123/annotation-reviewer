@@ -11,10 +11,12 @@ from typing import Any, Iterable
 import numpy as np
 import pandas as pd
 
+from core.markers import FRAME_MARKERS, marker_input_kind, parse_marker_value, reference_key
 from core.reviewer_core import safe_float, safe_int
 
 
 DEFAULT_FPS = 25.0
+DEFAULT_VIDEO_REFERENCE = '${capture_frame}'
 TEXT_ENCODINGS = ("utf-8-sig", "utf-8", "gb18030", "utf-16")
 MANUAL_COARSE_MAX_FRAME_SHIFT = 12
 MANUAL_FINE_MAX_FRAME_SHIFT = 12
@@ -623,6 +625,27 @@ def manual_track_class(track_name: str, track_role: str) -> str:
     return "bee"
 
 
+def normalize_video_reference(value):
+    text = str(value or '').strip() or DEFAULT_VIDEO_REFERENCE
+    return text if reference_key(text) else str(parse_marker_value('frame', text, 1))
+
+
+def resolve_video_alignment_frame(metadata):
+    reference = normalize_video_reference(metadata.get('trk_video_reference'))
+    key = reference_key(reference)
+    if key is None:
+        return int(reference)
+    if marker_input_kind(key, metadata.get('marker_types')) != 'frame':
+        raise ValueError('The video reference must name a Frame marker.')
+    value = metadata.get(key) if key in FRAME_MARKERS else (metadata.get('markers') or {}).get(key)
+    if reference == DEFAULT_VIDEO_REFERENCE and not safe_float(value) > 0:
+        return None
+    frame = parse_marker_value('frame', value, 1)
+    if frame is None and reference != DEFAULT_VIDEO_REFERENCE:
+        raise ValueError('The referenced video frame is not set.')
+    return frame
+
+
 def resolve_manual_track_frames(
     track_df: pd.DataFrame,
     meta_row: dict[str, Any] | pd.Series,
@@ -1038,7 +1061,7 @@ def prepare_manual_tracks(
     ]
     detection_frames = numeric_series(detection_df.get("frame") if isinstance(detection_df, pd.DataFrame) else None).dropna()
     detection_start_frame = safe_int(detection_frames.min() if not detection_frames.empty else 1, 1) or 1
-    capture_frame = safe_float(metadata.get("capture_frame"))
+    video_reference = safe_float(resolve_video_alignment_frame(metadata))
     manual_meta = pd.Series(dict(metadata or {}))
     if not math.isfinite(safe_float(manual_meta.get("trk_capture_frame"))):
         all_trk_frames = pd.to_numeric(raw_manual.get("frame_reverse_abs", pd.Series(dtype=float)), errors="coerce").dropna()
@@ -1053,7 +1076,7 @@ def prepare_manual_tracks(
             manual_meta,
             detection_start_frame,
             detection_fps=detection_fps,
-            capture_frame=capture_frame,
+            capture_frame=video_reference,
         )
         # Keep raw manual annotations sparse. Missing frames are real gaps and
         # must not be filled automatically during load/display.

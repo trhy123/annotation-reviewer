@@ -249,16 +249,14 @@ def read_commands(path):
 
 def _read_reviewed_rows(db, columns, meta, *, cancelled=None):
     query = 'SELECT '+','.join(map(quote, columns))+' FROM reviewed_detections ORDER BY '+('frame,' if 'frame' in columns else '')+'_row_order'
-    if cancelled is None:
-        df = pd.read_sql_query(query, db)
-    else:
-        # Avoid one uninterruptible fetch and conversion of every annotation.
-        chunks = []
-        for chunk in pd.read_sql_query(query, db, chunksize=50_000):
-            if cancelled():
-                raise InterruptedError('Annotation loading cancelled.')
-            chunks.append(chunk)
-        df = pd.concat(chunks, ignore_index=True)
+    # Keep conversion of large SQLite result sets in bounded batches, also
+    # when reading back the basis for a full cross-session Undo archive.
+    chunks = []
+    for chunk in pd.read_sql_query(query, db, chunksize=50_000):
+        if cancelled is not None and cancelled():
+            raise InterruptedError('Annotation loading cancelled.')
+        chunks.append(chunk)
+    df = pd.concat(chunks, ignore_index=True)
     for col in meta.get('json_columns', []):
         if col in df:
             if col in meta.get('json_value_columns', []):
@@ -690,8 +688,7 @@ class ResultStore:
             if 'info_events' in meta:
                 self._list_table('events', 'event_json', meta['info_events'])
             if compact:
-                for table in ('history', 'history_commands', 'manual_edits', 'save_transactions'):
-                    self.db.execute('DELETE FROM '+table)
+                self._clear_edit_history()
             else:
                 if history is not None: self._list_table('history', 'entry_json', history)
                 if commands is not None: self._list_table('history_commands', 'command_json', [command_value(c) for c in commands])
@@ -712,7 +709,8 @@ class ResultStore:
         return dict(added=added, modified=modified, deleted=deleted)
 
     def save_delta(self, frame, *, deleted_uids=(), metadata_values=None, history=None, commands=None,
-                   expected_revision=None, raw_cache=None, raw_metadata=None, kind='review', undo_state=None, remove_metadata=(), progress=None):
+                   expected_revision=None, raw_cache=None, raw_metadata=None, kind='review',
+                   undo_state=None, remove_metadata=(), compact=False, progress=None):
         """Commit only submitted UIDs; omitted rows and columns keep their values."""
         deleted_uids = list(dict.fromkeys(map(str, deleted_uids)))
         if any(not uid for uid in deleted_uids): raise ValueError('Deleted result rows require nonempty review UIDs.')
@@ -782,7 +780,7 @@ class ResultStore:
                 before = _with_source_path(before, default_source)
                 after = _with_source_path(after, default_source)
                 update_source_counts(before, after)
-                if not initial:
+                if not initial and not compact:
                     old_fields, new_fields = _row_audit(before, after)
                     if new_fields is not None:
                         self.db.execute('INSERT INTO manual_edits(transaction_id,row_uid,operation,before_json,after_json) VALUES (?,?,?,?,?)',
@@ -795,7 +793,7 @@ class ResultStore:
                 counts['deleted'] += 1
                 before = _with_source_path(dict(zip(columns, old_values)), default_source)
                 update_source_counts(before, None)
-                if not initial:
+                if not initial and not compact:
                     self.db.execute('INSERT INTO manual_edits(transaction_id,row_uid,operation,before_json) VALUES (?,?,?,?)',
                                     (transaction, uid, 'delete', packed(before)))
             for col in ('frame', 'track_id'):
@@ -806,19 +804,30 @@ class ResultStore:
             self.db.executemany('DELETE FROM metadata WHERE key=?', ((key,) for key in set(remove_metadata) - meta.keys()))
             self._save_raw(raw_cache, raw_metadata, metadata_values)
             if 'info_events' in meta: self._list_table('events', 'event_json', meta['info_events'])
-            if history is not None: self._list_table('history', 'entry_json', history)
-            if commands is not None: self._list_table('history_commands', 'command_json', [command_value(c) for c in commands])
-            self._save_undo_state(undo_state, meta, revision, initial or self.db.total_changes > before_changes)
+            if compact:
+                self._clear_edit_history()
+            else:
+                if history is not None: self._list_table('history', 'entry_json', history)
+                if commands is not None: self._list_table('history_commands', 'command_json', [command_value(c) for c in commands])
+            self._save_undo_state(None if compact else undo_state, meta, revision,
+                                  initial or self.db.total_changes > before_changes)
             if self.db.total_changes > before_changes or initial:
                 self.set_metadata({'save_revision': revision+1})
-                self.db.execute('INSERT INTO save_transactions VALUES (?,?,?,?,?,?)',
-                                (transaction, time.time(), kind, counts['added'], counts['modified'], counts['deleted']))
+                if not compact:
+                    self.db.execute('INSERT INTO save_transactions VALUES (?,?,?,?,?,?)',
+                                    (transaction, time.time(), kind, counts['added'], counts['modified'], counts['deleted']))
             if progress is not None:
                 progress('commit')
         self.committed = True
         if progress is not None:
             progress('finish')
+        if compact:
+            self.db.execute('VACUUM')
         return dict(counts, revision=self.revision)
+
+    def _clear_edit_history(self):
+        for table in ('history', 'history_commands', 'manual_edits', 'save_transactions'):
+            self.db.execute('DELETE FROM '+table)
 
     def _save_undo_state(self, state, metadata, revision, changed):
         if state is None:

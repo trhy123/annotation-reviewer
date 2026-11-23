@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 from test_detection_ui import DetectionHarness
-from ui.detection_dialogs import BatchDetectionDialog
+from ui.inference_dialogs import BatchInferenceDialog
 from ui.tables import table_row_for_source_index
 
 
@@ -22,7 +22,7 @@ class BatchQueueTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.main = DetectionHarness(self.root)
-        self.batch = BatchDetectionDialog(self.main)
+        self.batch = BatchInferenceDialog(self.main)
         self.batch.auto_parallel_check.setChecked(False)
         self.batch.parallel_spin.setValue(2)
         self.batch.jobs = [dict(video=str(self.root / f'v{i}.mp4'), status='pending', frame=0, total=10) for i in range(5)]
@@ -35,7 +35,7 @@ class BatchQueueTests(unittest.TestCase):
             proc.setProperty('control_file', str(control))
             self.launched.append((index, proc, copy.deepcopy(batch_dialog.run_config)))
             return proc
-        self.main.start_detection_process = Mock(side_effect=launch)
+        self.main.start_inference_process = Mock(side_effect=launch)
         self.batch.refresh_table()
 
     def tearDown(self):
@@ -113,9 +113,9 @@ class BatchQueueTests(unittest.TestCase):
     def test_later_launch_uses_new_postprocess_config(self):
         self.batch.start_batch()
         old = self.launched[0][2]['parameters']['MAX_INTERP_SECONDS']
-        revised = self.main.detection_ui.effective_config()
+        revised = self.main.inference_ui.effective_config()
         revised['parameters']['MAX_INTERP_SECONDS'] = old + .1
-        self.main.detection_ui.set_config(revised)
+        self.main.inference_ui.set_config(revised)
         self.batch.process_finished(self.launched[0][1], True)
         self.assertEqual(self.launched[-1][2]['parameters']['MAX_INTERP_SECONDS'], old + .1)
         self.assertEqual(self.launched[1][2]['parameters']['MAX_INTERP_SECONDS'], old)

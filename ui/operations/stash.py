@@ -32,10 +32,10 @@ class OperationInputHistory(QObject):
             'trajectory':dict(common,start=window.trajectory_panel.curve_start,end=window.trajectory_panel.curve_end,whole=window.trajectory_panel.whole_curve),
             'tracking':dict(track_id=window.tracking_controller.panel.track_id,class_name=window.tracking_controller.panel.class_name),
             'match':dict(id=window.match_bind_ids_edit,range=window.match_bind_range_edit),
-            'notes':dict(notes=window.review_notes_edit)}
+            'notes':{}}
         self.labels={'range':'Edit / Common','merge':'Edit / Merge ID','change_id':'Edit / Change ID',
             'position':'Edit / Change position','class':'Edit / Change class','interpolate':'Edit / Interpolate',
-            'swap':'Edit / Swap','trajectory':'Edit / Trajectory','tracking':'Tracking','match':'Match / Binding','notes':'Points / Notes'}
+            'swap':'Edit / Swap','trajectory':'Edit / Trajectory','tracking':'Tracking','match':'Match / Binding','notes':'Markers / Notes'}
         self.fields={}
         # A shared field belongs to Common; the full common scope is also captured with each operation.
         for source,fields in self.groups.items():
@@ -70,6 +70,8 @@ class OperationInputHistory(QObject):
     def values(self,source):
         values={key:(field.text() if isinstance(field,QLineEdit) else field.currentText() if isinstance(field,QComboBox) else field.isChecked())
                 for key,field in self.groups[source].items()}
+        if source == 'notes':
+            values['notes'] = self.w.session.working_info_points.get('review_notes') or ''
         if source=='swap':values['mid_anchors']=copy.deepcopy(self.w.identity_review.mid_anchors)
         if source == 'interpolate' and (scope := self.w.interpolation_range_draft()) is not None:
             values['selection_ranges'] = [list(pair) for pair in scope[1]]
@@ -146,7 +148,7 @@ class OperationInputHistory(QObject):
         self.capture(source);self.suspended=True
         try:
             pages={'merge':self.w.id_tab_widget,'change_id':self.w.id_tab_widget,'interpolate':self.w.interpolate_tab_widget,
-                   'swap':self.w.swap_tab_widget,'trajectory':self.w.trajectory_panel,'notes':self.w.points_tab_widget}
+                   'swap':self.w.swap_tab_widget,'trajectory':self.w.trajectory_panel,'notes':self.w.markers_tab_widget}
             if source in pages:
                 self.w.command_mode_tabs.setCurrentWidget(self.w.edit_tab_widget);self.w.edit_tabs.setCurrentWidget(pages[source])
             elif source in ('position','class'):
@@ -640,8 +642,9 @@ class OperationStashDialog(QDialog):
                 w.command_mode_tabs.setCurrentWidget(w.match_tab_widget)
                 w.match_bind_ids_edit.setText(text);w.match_bind_range_edit.setText(entry.get('range_text',''))
             else:
-                w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget);w.edit_tabs.setCurrentWidget(w.points_tab_widget)
-                w.review_notes_edit.setText(text)
+                w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
+                w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
+                w.edit_marker_text('review_notes', initial=text)
             return
         w.command_mode_tabs.setCurrentWidget(w.edit_tab_widget)
         if destination in ('Delete','Merge ID','Change position','Change class','Change ID','Choose range'):

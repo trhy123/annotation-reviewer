@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QWidget
 from app.settings import load_overlay_worker_settings
 from core.reviewer_core import safe_float
 from core.reviewer_core import safe_int
+from matching.manual_track_matching import DEFAULT_VIDEO_REFERENCE, normalize_video_reference, resolve_video_alignment_frame
 from typing import Any
 import math
 import os
@@ -32,19 +33,19 @@ class ManualTrackMetadataDialog(QDialog):
         self.setWindowTitle(tr("Manual track timing"))
         self.resize(520, 260)
         layout = QVBoxLayout(self)
-        note = QLabel(tr("Tracker points are aligned to the detection-video frame axis using capture_frame as the endpoint anchor; legacy manual_track_first/last_frame fields are ignored."))
+        note = QLabel(tr('Align the Tracker calibration frame to a video frame number or a Frame marker reference.'))
         note.setWordWrap(True)
         note.setStyleSheet("color: #666;")
         layout.addWidget(note)
         form = QFormLayout()
-        self.capture_frame = SimpleFloatEdit()
+        self.defaults = defaults
+        self.trk_video_reference = QLineEdit(str(defaults.get('trk_video_reference') or DEFAULT_VIDEO_REFERENCE))
         self.trk_capture_frame = SimpleFloatEdit()
         self.trk_fps = SimpleFloatEdit()
         self.trk_align_first_frame = SimpleFloatEdit()
         self.trk_align_last_frame = SimpleFloatEdit()
         self.scale_px_per_cm = SimpleFloatEdit()
         for spin in [
-            self.capture_frame,
             self.trk_capture_frame,
             self.trk_fps,
             self.trk_align_first_frame,
@@ -67,7 +68,6 @@ class ManualTrackMetadataDialog(QDialog):
             value = safe_float(defaults.get(key), math.nan)
             spin.setValue(float(value if math.isfinite(value) else fallback))
 
-        set_spin(self.capture_frame, "capture_frame")
         set_spin(self.trk_capture_frame, "trk_capture_frame")
         set_spin(self.trk_fps, "trk_fps", safe_float(defaults.get("fps"), 25.0))
         set_spin(self.trk_align_first_frame, "trk_align_first_frame")
@@ -83,8 +83,8 @@ class ManualTrackMetadataDialog(QDialog):
         self.trk_capture_frame.valueChanged.connect(lambda _value: setattr(self, "_trk_capture_user_changed", True))
         self.trk_reverse.toggled.connect(self.reverse_changed)
 
-        form.addRow(tr("capture_frame"), self.capture_frame)
-        form.addRow(tr("trk_capture_frame"), self.trk_capture_frame)
+        form.addRow(tr("Video alignment reference"), self.trk_video_reference)
+        form.addRow(tr("Calibration frame in trk:"), self.trk_capture_frame)
         form.addRow(tr("trk_reverse"), self.trk_reverse)
         form.addRow(tr("trk_fps"), self.trk_fps)
         form.addRow(tr("trk_align_first_frame"), self.trk_align_first_frame)
@@ -107,9 +107,18 @@ class ManualTrackMetadataDialog(QDialog):
             self.trk_capture_frame.setValue(float(value))
             self.trk_capture_frame.blockSignals(False)
 
+    def accept(self):
+        try:
+            reference = normalize_video_reference(self.trk_video_reference.text())
+            resolve_video_alignment_frame({**self.defaults, 'trk_video_reference': reference})
+        except ValueError as exc:
+            QMessageBox.warning(self, tr('Video alignment reference'), tr(str(exc)))
+            return
+        super().accept()
+
     def metadata(self) -> dict[str, Any]:
         return {
-            "capture_frame": self.capture_frame.value(),
+            "trk_video_reference": normalize_video_reference(self.trk_video_reference.text()),
             "trk_capture_frame": self.trk_capture_frame.value(),
             "trk_reverse": int(self.trk_reverse.isChecked()),
             "trk_fps": self.trk_fps.value(),
@@ -245,7 +254,7 @@ class ExportSettingsDialog(QDialog):
         if checked:
             if self.range_edit.isEnabled():
                 self._custom_range_text = self.range_edit.text().strip()
-            self.range_edit.setText(('{v0}-{v1}').format(v0=self.analysis_start, v1=self.analysis_end))
+            self.range_edit.setText(self.analysis_range_text())
             self.range_edit.setEnabled(False)
         else:
             self.range_edit.setEnabled(True)
@@ -266,6 +275,12 @@ class ExportSettingsDialog(QDialog):
         self.preset_combo.addItems(choices)
         self.preset_combo.setCurrentText(old if old in choices else (choices[0] if choices else ""))
         self.preset_combo.blockSignals(False)
+
+    def analysis_range_text(self):
+        owner = self.parent()
+        if owner is not None and hasattr(owner, 'analysis_export_range_text'):
+            return owner.analysis_export_range_text()
+        return f"{self.analysis_start}-{self.analysis_end}"
 
     def values(self) -> dict[str, Any]:
         return {
@@ -297,9 +312,7 @@ class ExportSettingsDialog(QDialog):
                 self.set_crop_rect((0, 0, *size))
             self.max_frame = max(1, int(owner.session.max_frame))
             if self.range_start_end_check.isChecked():
-                self.analysis_start = int(owner.session.working_analysis_start_frame or 1)
-                self.analysis_end = int(owner.session.effective_analysis_end() or self.max_frame)
-                self.range_edit.setText(('{v0}-{v1}').format(v0=self.analysis_start, v1=self.analysis_end))
+                self.range_edit.setText(self.analysis_range_text())
         try:
             crop_bounds(self.values()['frame_rect'], *self.canvas_size)
             parse_frame_ranges(self.range_edit.text(), min_frame=self.min_frame, max_frame=self.max_frame)

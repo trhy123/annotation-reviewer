@@ -450,7 +450,7 @@ class IdentityMixin:
             "hits": init_hits,
             "confirmed": bool(start_confirmed),
             "dominant_cls": cls,
-            "cls_votes": {self.bee_class_id: 0, self.hornet_class_id: 0},
+            "cls_votes": {cls: 1},
             "raw_track_id": det["raw_track_id"],
             "id_lock_until": frame_id + 1,
             "reid": det.get("reid"),
@@ -467,7 +467,6 @@ class IdentityMixin:
             "first_frame": int(frame_id),
             "confirmed_at": int(frame_id) if start_confirmed else None,
         }
-        self.track_memory[stable_id]["cls_votes"][cls] += 1
         self.track_memory[stable_id]['raw_det_index'] = det.get('det_index', -1)
         self.track_memory[stable_id]['association_route'] = 'new'
         self._record_association(stable_id, det, frame_id, None, det['box'])

@@ -161,7 +161,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             source.write_text('frame,track_id,class,detected,confidence,x,y,w,h\n1,1,bee,1,90,45,40,15,15\n',
                               encoding='utf-8')
             with self.window(settings) as w:
-                w.session.load_csv(source)
+                w.session.load_annotation(source)
                 w.session.set_video_info('sample.mp4', fps=25, total_frames=9, width=200, height=100)
                 w.overlay_gl_disabled_for_session = True
                 w.refresh_bounds()
@@ -182,7 +182,7 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.session.save_edited_as(annotation)
 
             with self.window(settings) as w:
-                w.session.load_csv(annotation)
+                w.session.load_annotation(annotation)
                 self.assertEqual(w.session.working_info_points['hive_reference_frame'], 3)
                 self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 4)
                 w.session.set_video_info('sample.mp4', fps=25, total_frames=9, width=200, height=100)
@@ -240,8 +240,8 @@ class RuntimeSettingsHudTests(unittest.TestCase):
             w.update_scale_status_labels()
             self.assertIn('L1 placed at Frame=3', w.scale_condition_label.toolTip())
             self.assertIn('L2 placed at Frame=1', w.scale_condition_label.toolTip())
-            w.update_point_buttons()
-            self.assertEqual(w.hive_btn.toolTip(), '50, 30 (Frame=3)')
+            w.update_marker_table()
+            self.assertEqual(w.marker_table.item(0, w._marker_columns.index('hive')).toolTip(), '50, 30 (Frame=3)')
             w.set_widget_value_quietly(w.camera_canvas_expand_check, False)
             w.show_frame(9, update_panels=False, frame_override=image)
             np.testing.assert_allclose(w.source_point_to_camera_canvas(*w.canvas.axis_origin_point, 9), pinned)
@@ -271,13 +271,13 @@ class RuntimeSettingsHudTests(unittest.TestCase):
                 w.write_scale_length_map(w.scale_pending_bars[0], {0: 3})
                 self.assertTrue(w.apply_scale_edit())
                 w.show_frame(4, update_panels=False, frame_override=image)
-                w.edit_tabs.setCurrentWidget(w.points_tab_widget)
-                w.set_point_check.setChecked(True)
-                w.hive_btn.click()
+                w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
+                w.marker_table.setCurrentCell(0, w._marker_columns.index('origin'))
+                w.set_selected_marker()
                 w.handle_canvas_click(70, -15, False, False)
-                w.hive_btn.click()
-                self.assertEqual((w.session.working_hive_x_px, w.session.working_hive_y_px), (70, -15))
-                self.assertEqual(w.hive_reference_frame(), 4)
+                with patch.object(w, 'confirm_marker_value', side_effect=w.apply_marker_value):
+                    w.set_selected_marker()
+                self.assertEqual(w.marker_reference_point('hive'), (70, -15, 4))
                 self.assertEqual(w.session.scale_calibration['lines'][0]['reference_frame'], 3)
                 if not anchors_first:
                     add_anchors()

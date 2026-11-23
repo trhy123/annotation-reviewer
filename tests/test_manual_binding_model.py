@@ -712,7 +712,7 @@ class ManualBindingModelTests(unittest.TestCase):
             if column not in INTERNAL_BIND_COLUMNS
         ]
         with TemporaryDirectory() as directory:
-            session.csv_path = Path(directory) / "source.csv"
+            session.annotation_path = Path(directory) / "source.csv"
             output = Path(directory) / "saved.sqlite"
             session.save_edited_as(output)
             saved = load_annotations(output)[0]
@@ -893,7 +893,7 @@ class ManualBindingModelTests(unittest.TestCase):
             }
         ]
         with TemporaryDirectory() as directory:
-            session.csv_path = Path(directory) / "source.csv"
+            session.annotation_path = Path(directory) / "source.csv"
             output = Path(directory) / "saved.sqlite"
             _csv_path, log_path, _patch_path = session.save_edited_as(
                 output,

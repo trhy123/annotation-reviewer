@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import QApplication, QAbstractButton, QLineEdit as QtLineEdit, QComboBox as QtComboBox
 from PySide6.QtWidgets import QButtonGroup
-from ui.widgets import QCheckBox
+from ui.widgets import CyclicTriStateCheckBox, QCheckBox
 from PySide6.QtWidgets import QColorDialog
 from PySide6.QtWidgets import QGridLayout
 from ui.widgets import QGroupBox
@@ -92,7 +92,7 @@ def display_settings_group(key):
     if key.startswith(('display/overlay_', 'display/gpu_')) or key in (
             'display/trail_alpha_bucket_step', 'display/trail_color_bucket_step', 'display/trail_shader', 'export/render_workers'):
         return 'Overlay renderer'
-    if key.startswith(('ui/', 'paths/', 'recovery/', 'display/idle_layer_', 'display/selection_arrow', 'display/seek_preview')):
+    if key.startswith(('ui/', 'paths/', 'recovery/', 'display/idle_layer_', 'display/compact_save', 'display/save_target_only', 'display/selection_arrow', 'display/seek_preview')):
         return 'Others'
     return 'Box'
 
@@ -879,6 +879,14 @@ class DataDisplayMixin:
         self.recovery_open_btn = QPushButton(tr("Open..."))
         set_help(self.recovery_open_btn, help_message('data.display.recovery_open_btn'))
         self.recovery_open_btn.clicked.connect(self.open_recovery_snapshot)
+        self.compact_save_check = CyclicTriStateCheckBox(tr('Compact save'))
+        set_help(self.compact_save_check, tr('Unchecked keeps Undo/Redo for a complete SQLite result. Partly checked keeps the edit log and audit. Checked saves only required data. CSV is always compact.'))
+        self.save_target_only_check = QCheckBox(tr('Target only'))
+        set_help(self.save_target_only_check, help_message('operations.metadata.target_only'))
+        self.save_target_only_check.toggled.connect(lambda checked: setattr(self, 'save_target_only', bool(checked)))
+        self.verify_review_btn = QPushButton(tr('Verify'))
+        set_help(self.verify_review_btn, help_message('types.verify'))
+        self.verify_review_btn.clicked.connect(lambda: self.show_review_verification_dialog())
         self.idle_layer_cache_check = QCheckBox(tr("Idle layer cache"))
         self.idle_layer_cache_check.setChecked(str(self.settings.value("display/idle_layer_cache", "1")).strip().lower() not in {"0", "false", "no", "off"})
         self.idle_layer_cache_check.toggled.connect(self.idle_layer_cache_settings_changed)
@@ -945,21 +953,25 @@ class DataDisplayMixin:
         others.addWidget(self.seek_preview_check, 6, 1, 1, 2)
         others.addWidget(self.seek_preview_width_label, 6, 3, alignment=Qt.AlignRight)
         others.addWidget(self.seek_preview_width, 6, 4)
-        others.addWidget(self.idle_layer_cache_check, 7, 0)
-        others.addWidget(self.overlay_cache_dir_edit, 7, 1, 1, 3)
-        others.addWidget(self.overlay_cache_dir_browse_btn, 7, 4)
-        others.addWidget(QLabel(tr("Idle frames:")), 8, 0)
-        others.addWidget(self.idle_layer_cache_frames_spin, 8, 1)
-        others.addWidget(QLabel(tr("Cache MB:")), 8, 2, alignment=Qt.AlignRight)
-        others.addWidget(self.idle_layer_cache_mb_spin, 8, 3)
-        others.addWidget(self.clear_layer_cache_btn, 8, 4)
-        others.addWidget(self.recovery_enabled_check, 9, 0)
-        others.addWidget(self.recovery_dir_edit, 9, 1, 1, 2)
-        others.addWidget(self.recovery_dir_browse_btn, 9, 3)
-        others.addWidget(self.recovery_snapshot_btn, 9, 4)
-        others.addWidget(QLabel(tr("Manual snapshot:")), 10, 1, 1, 2, alignment=Qt.AlignRight)
-        others.addWidget(self.recovery_save_as_btn, 10, 3)
-        others.addWidget(self.recovery_open_btn, 10, 4)
+        others.addWidget(QLabel(tr("Save:")), 7, 0)
+        others.addWidget(self.compact_save_check, 7, 1, 1, 2)
+        others.addWidget(self.save_target_only_check, 7, 3)
+        others.addWidget(self.verify_review_btn, 7, 4)
+        others.addWidget(self.idle_layer_cache_check, 8, 0)
+        others.addWidget(self.overlay_cache_dir_edit, 8, 1, 1, 3)
+        others.addWidget(self.overlay_cache_dir_browse_btn, 8, 4)
+        others.addWidget(QLabel(tr("Idle frames:")), 9, 0)
+        others.addWidget(self.idle_layer_cache_frames_spin, 9, 1)
+        others.addWidget(QLabel(tr("Cache MB:")), 9, 2, alignment=Qt.AlignRight)
+        others.addWidget(self.idle_layer_cache_mb_spin, 9, 3)
+        others.addWidget(self.clear_layer_cache_btn, 9, 4)
+        others.addWidget(self.recovery_enabled_check, 10, 0)
+        others.addWidget(self.recovery_dir_edit, 10, 1, 1, 2)
+        others.addWidget(self.recovery_dir_browse_btn, 10, 3)
+        others.addWidget(self.recovery_snapshot_btn, 10, 4)
+        others.addWidget(QLabel(tr("Manual snapshot:")), 11, 1, 1, 2, alignment=Qt.AlignRight)
+        others.addWidget(self.recovery_save_as_btn, 11, 3)
+        others.addWidget(self.recovery_open_btn, 11, 4)
         outer.addWidget(others_group)
         save_row = QHBoxLayout()
         self.unsaved_settings_label = QLabel(tr('Unsaved: None'))
@@ -1109,6 +1121,10 @@ class DataDisplayMixin:
         combo.setCurrentIndex((combo.currentIndex() + 1) % combo.count())
         self.apply_ui_language()
 
+    def cycle_ui_theme(self):
+        combo = self.theme_combo
+        combo.setCurrentIndex(combo.findData('dark' if combo.currentData() == 'light' else 'light'))
+
     def apply_ui_theme(self, *_args):
         from app.settings import apply_ui_theme
         apply_ui_theme(QApplication.instance(),self.theme_combo.currentData())
@@ -1126,6 +1142,7 @@ class DataDisplayMixin:
         if hasattr(self, '_saved_display_values'):
             self.refresh_settings_dirty_state()
         self.update_file_panel()
+        self.update_marker_table()
         self.invalidate_trail_preview_cache()
 
     def _build_trail_group(self, which: str) -> QGroupBox:
@@ -1511,6 +1528,9 @@ class DataDisplayMixin:
         s = self.settings
         try:
             self.color_controls.load(s)
+            compact_state = max(0, min(2, safe_int(s.value('display/compact_save', 0), 0)))
+            self.compact_save_check.setCheckState(Qt.CheckState(compact_state))
+            self.save_target_only_check.setChecked(self.setting_bool('display/save_target_only', False))
             self.use_relative_path_check.setCheckState(Qt.CheckState(max(0, min(2, safe_int(s.value('paths/relative_paths', 2), 2)))))
             self.render_gpu_combo.setCurrentIndex(max(0, self.render_gpu_combo.findData(str(s.value('decoder/render_gpu', 'auto')))))
             index = self.language_combo.findData(str(s.value('ui/language', 'en')))
@@ -1924,6 +1944,8 @@ class DataDisplayMixin:
             "display/overlay_gpu_trail": int(self.overlay_gpu_trail_check.isChecked()),
             "display/trail_shader": int(self.trail_shader_check.isChecked()),
             "display/overlay_cache_layers": int(self.overlay_cache_layers_check.isChecked()),
+            "display/compact_save": self.compact_save_check.checkState().value,
+            "display/save_target_only": int(self.save_target_only_check.isChecked()),
             "display/idle_layer_cache": int(self.idle_layer_cache_check.isChecked()),
             "display/idle_layer_cache_frames": int(self.idle_layer_cache_frames_spin.value()),
             "display/idle_layer_cache_mb": int(self.idle_layer_cache_mb_spin.value()),
@@ -1984,6 +2006,7 @@ class DataDisplayMixin:
         for widget in self.findChildren(QAbstractButton):
             widget.toggled.connect(self.schedule_settings_dirty_state)
             widget.clicked.connect(self.schedule_settings_dirty_state)
+        self.compact_save_check.stateChanged.connect(self.schedule_settings_dirty_state)
         self.camera_motion_marker_check.stateChanged.connect(self.schedule_settings_dirty_state)
         self.refresh_settings_dirty_state()
 
@@ -2771,7 +2794,7 @@ class DataDisplayMixin:
         self.refresh_display()
 
     def all_track_ids(self) -> set[int]:
-        lab = getattr(getattr(self,'detection_ui',None),'lab',None)
+        lab = getattr(getattr(self,'inference_ui',None),'lab',None)
         if lab is not None and lab.active() and not getattr(self,'_preview_native_edit',False):
             return {int(r['track']) for r in lab.source.summaries()}
         revision = self.session.navigation_revision

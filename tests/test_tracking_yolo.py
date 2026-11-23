@@ -318,16 +318,16 @@ class RoiGuiTests(QtWait, unittest.TestCase):
 
     def test_full_detection_pending_prevents_a_second_model(self):
         proc = QProcess(self.window)
-        proc.setProperty("detection_job", True)
+        proc.setProperty("inference_job", True)
         proc.setProperty("launch_pending", True)
         self.assertIsNone(self.window.tracking_yolo_launch_spec())
-        self.assertIn("full-video detection", self.panel.status.text())
+        self.assertIn("full-video inference", self.panel.status.text())
 
     def test_launch_spec_uses_detection_model_and_environment(self):
-        with tempfile.NamedTemporaryFile(suffix=".pt") as file, patch.object(self.window, "detection_worker_command", return_value=("python", ["worker.py"])):
-            self.window.detect_model_edit.setText(file.name)
-            self.window.detect_device_combo.setCurrentText("cpu")
-            self.window.detect_half_check.setChecked(True)
+        with tempfile.NamedTemporaryFile(suffix=".pt") as file, patch.object(self.window, "inference_worker_command", return_value=("python", ["worker.py"])):
+            self.window.inference_model_edit.setText(file.name)
+            self.window.inference_device_combo.setCurrentText("cpu")
+            self.window.inference_half_check.setChecked(True)
             program, args, tf32 = self.window.tracking_yolo_launch_spec()
         self.assertEqual(program, "python")
         self.assertIn("--roi-server", args)
@@ -345,16 +345,16 @@ class RoiGuiTests(QtWait, unittest.TestCase):
             for cancel in (False, True):
                 self.ctrl.yolo.configure((sys.executable, (str(roi),), "0"))
                 self.pump(lambda: self.ctrl.yolo.ready)
-                with patch.object(self.window, "detection_worker_command", return_value=(sys.executable, [str(job)])), \
-                     patch.object(self.window, "resolve_detection_device_for_launch", return_value="cpu"):
-                    proc = self.window.start_detection_process(root / "test.avi", root)
+                with patch.object(self.window, "inference_worker_command", return_value=(sys.executable, [str(job)])), \
+                     patch.object(self.window, "resolve_inference_device_for_launch", return_value="cpu"):
+                    proc = self.window.start_inference_process(root / "test.avi", root)
                 self.assertTrue(proc.property("launch_pending"))
                 self.assertIsNone(self.window.tracking_yolo_launch_spec())
                 started = []
                 proc.started.connect(lambda: started.append(self.ctrl.yolo.process is None))
                 if cancel:
-                    self.window.stop_detection_process()
-                self.pump(lambda: self.window.detection_process is None)
+                    self.window.stop_inference_process()
+                self.pump(lambda: self.window.inference_process is None)
                 self.assertEqual(started, [] if cancel else [True])
 
     def test_refinement_schedules_recovery_and_survives_csv(self):

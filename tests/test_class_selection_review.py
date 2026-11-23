@@ -154,13 +154,13 @@ class ClassSelectionReviewTests(unittest.TestCase):
                 with settings_fixtures.SettingsRoundtripTests.window(self,path) as w:
                     with patch('ui.operations.file.QMessageBox.question',return_value=answer) as asked, \
                             patch('ui.operations.file.QMessageBox.critical') as failed:
-                        w.load_csv(source,metadata_override={},auto_open_video=False)
+                        w.load_annotation(source,metadata_override={},auto_open_video=False)
                     failed.assert_not_called();asked.assert_called_once()
                     self.assertEqual(list(w.session.working_df['class']),['gnat'])
                     self.assertEqual('gnat' in w.class_names,answer==QMessageBox.Yes)
                     if answer==QMessageBox.Yes:
                         with patch('ui.operations.file.QMessageBox.question') as asked:
-                            w.load_csv(source,metadata_override={},auto_open_video=False)
+                            w.load_annotation(source,metadata_override={},auto_open_video=False)
                         asked.assert_not_called()
 
     def ids(self,count=30):
@@ -380,7 +380,7 @@ class ClassSelectionReviewTests(unittest.TestCase):
         commands = list(w.session.commands)
         dirty = w.session.dirty
         with patch('ui.operations.metadata.QDialog',Inspect), patch.object(w.tracking_controller,'start_auto') as auto:
-            w.info_event_verify_btn.click()
+            w.verify_review_btn.click()
         if errors:
             raise errors[0]
         self.assertEqual(w.read_mapped_boutlist(path).at[0,'reviewer'], 'WTY')
@@ -408,7 +408,7 @@ class ClassSelectionReviewTests(unittest.TestCase):
         self.assertEqual(w.display_settings_values()['verify_types/'+key+'/enabled'], 0)
         self.assertEqual(w.session.working_info_points, points)
         self.assertEqual(w.session.commands, commands)
-        w.update_point_buttons()
+        w.update_marker_table()
         self.assertEqual(w.verify_types_table.item(0,1).checkState(),Qt.Unchecked)
 
     def test_disabled_review_questions_are_absent_and_preserve_bout_values(self):

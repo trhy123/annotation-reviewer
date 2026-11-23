@@ -150,6 +150,31 @@ class TrailRangeGeometryTests(unittest.TestCase):
             automatic_styles={1: style}, manual_names=('manual',), manual_styles={'manual':style},
             frame_ranges=((2,4),(7,9)))
 
+    def test_background_stationary_trail_uses_each_frames_camera_transform(self):
+        from core.camera_geometry import TrailCameraMotion, transform_points_homography
+
+        camera = TrailCameraMotion(('test',), [([1, 4], [(0, 0), (30, 6)])], {}, 1)
+        frames = range(1, 5)
+        rows = [dict(track_id=1, frame=f, x=20 + 10 * (f - 1), y=8 + 2 * (f - 1)) for f in frames]
+        manual = {f: [dict(name='manual', x=30 + 10 * (f - 1), y=18 + 2 * (f - 1))] for f in frames}
+        snapshot = TrailOverlayStore.compile_sources(pd.DataFrame(rows), manual, revision=2, camera_motion=camera)
+        self.store.install_snapshot(snapshot)
+        for entity, reference in ((snapshot.automatic[1], (20, 8)), (snapshot.manual['manual'], (30, 18))):
+            expected = np.tile(reference * 2, (3, 1))
+            np.testing.assert_allclose(entity.raw_segments, expected)
+        config = TrailRenderConfig(before=replace(self.spec, frame_ranges=(), near_width=2, far_width=1))
+        raster = self.store.build_geometry(4, config, camera)
+        self.assertFalse(raster.empty)
+        points = raster.segments.reshape(-1, 2)
+        self.assertEqual({tuple(p) for p in points}, {(50, 14), (60, 24)})
+        shader = self.store.build_geometry(4, replace(config, shader=True), camera)
+        self.assertIsNotNone(shader.shader_to_source)
+        shader_points = np.concatenate([batch.vertices[:, :4] for batch in shader.shader_batches]).reshape(-1, 2)
+        projected = transform_points_homography(shader_points, shader.shader_to_source)
+        np.testing.assert_allclose(projected, points)
+        canvas_points = transform_points_homography(projected, np.linalg.inv(camera.matrix(4)))
+        np.testing.assert_allclose(canvas_points, shader_points)
+
     def test_raster_geometry_keeps_only_in_range_segments_for_both_sources(self):
         for simple in (True, False):
             spec = replace(self.spec, simple=simple)

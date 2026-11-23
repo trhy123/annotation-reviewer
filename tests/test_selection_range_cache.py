@@ -117,7 +117,7 @@ class SelectionRangeCacheTests(unittest.TestCase):
         with ResultStore(self.path) as store:
             store.save(pd.DataFrame(rows))
         self.session = V5AnnotationSession()
-        self.session.load_csv(self.path)
+        self.session.load_annotation(self.path)
         self.ui = SelectionHarness(self.session)
 
     def test_unchanged_selection_reuses_queries_and_contiguous_ranges(self):
@@ -303,7 +303,7 @@ class SelectionRangeCacheTests(unittest.TestCase):
             rows = self.session.working_df.copy()
             rows.loc[rows.track_id.eq(1), 'frame'] += 20
             store.save(rows)
-        self.session.load_csv(self.path)
+        self.session.load_annotation(self.path)
         self.assertEqual(self.ui.current_selected_ranges(), [(21, 23), (28, 28)])
         self.assertEqual(self.ui._merge_slider_ranges(1, [2])[2], [])
 

@@ -32,7 +32,7 @@ ROOT = PACKAGING_ROOT.parent
 APP_ICON = PACKAGING_ROOT / "AnnotationReviewerIcon.ico"
 GUI_INTERNAL_MODULES = (
     "app.review_launch",
-    "app.detection_launch",
+    "app.inference_launch",
 	"app.i18n", "ui.class_catalog",
 	"ui.localized_views",
     "core.review_queue",
@@ -46,7 +46,7 @@ GUI_INTERNAL_MODULES = (
     "media.video_pts_index",
     "ui.timeline_widgets",
     "core.session_recovery",
-    "ui.detection_controller",
+    "ui.inference_controller",
     "ui.postprocess_lab",
     "detection.detection_config",
     "detection.raw_detection_cache",

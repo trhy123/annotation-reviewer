@@ -1,4 +1,4 @@
-"""Detection controls and cache replay UI. No inference libraries are imported here."""
+"""Inference controls and cache replay UI. No inference libraries are imported here."""
 from __future__ import annotations
 from app.i18n import tr
 from ui.file_picker import get_open_file_name
@@ -37,7 +37,7 @@ MODEL_INFO_TIMEOUT_MS = 45000
 class NoWheelInputs(QObject):
     def eventFilter(self, watched, event):
         if event.type() == QEvent.Type.ToolTip and (
-                self.value_tips or bool(watched.property('detectionValueTip'))):
+                self.value_tips or bool(watched.property('inferenceValueTip'))):
             update_value_tip(watched)
         if event.type() == QEvent.Type.Wheel:
             event.ignore()
@@ -60,7 +60,7 @@ def update_value_tip(widget):
 def input_label(text, widget):
     label = QLabel(tr(text))
     set_help(label, str(widget.property('helpText') or widget.toolTip() or '--'))
-    widget.setProperty('detectionValueTip', True)
+    widget.setProperty('inferenceValueTip', True)
     return label
 
 
@@ -70,7 +70,7 @@ def protect_inputs(root, *, value_tips=False):
     root._detection_wheel_guard = guard
     for widget in [root, *root.findChildren(QWidget)]:
         if isinstance(widget, (QComboBox, QAbstractSpinBox, QLineEdit, QCheckBox)):
-            if value_tips or bool(widget.property('detectionValueTip')):
+            if value_tips or bool(widget.property('inferenceValueTip')):
                 update_value_tip(widget)
             widget.installEventFilter(guard)
             if isinstance(widget, QComboBox):
@@ -79,7 +79,7 @@ def protect_inputs(root, *, value_tips=False):
 
 def configure_status_area(main, grid):
     grid.setAlignment(Qt.AlignmentFlag.AlignTop)
-    label = main.detect_status_label
+    label = main.inference_status_label
     grid.removeWidget(label)
     label.setWordWrap(False)
     label.setTextFormat(Qt.TextFormat.PlainText)
@@ -94,9 +94,9 @@ def configure_status_area(main, grid):
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
     scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     scroll.setFixedHeight(label.minimumHeight() + scroll.horizontalScrollBar().sizeHint().height() + 2)
-    set_help(scroll, help_message('detection_controller.scroll'))
+    set_help(scroll, help_message('inference_controller.scroll'))
     grid.addWidget(scroll, 6, 0, 1, 7)
-    main.detect_status_scroll = scroll
+    main.inference_status_scroll = scroll
 
 
 def mode_combo(parent=None, mode="raw-postprocess"):
@@ -104,7 +104,7 @@ def mode_combo(parent=None, mode="raw-postprocess"):
     for label, value in MODES:
         combo.addItem(label, value)
     combo.setCurrentIndex(max(0, combo.findData(mode)))
-    set_help(combo, help_message('detection_controller.combo'))
+    set_help(combo, help_message('inference_controller.combo'))
     protect_inputs(combo)
     return combo
 
@@ -126,7 +126,7 @@ def cache_metadata(path):
     return metadata
 
 
-class DetectionUIController(QObject):
+class InferenceUIController(QObject):
     def __init__(self, main, dialog_type):
         super().__init__(main)
         self.main = main
@@ -168,7 +168,7 @@ class DetectionUIController(QObject):
         if self.config.get('confidence_policy') == 'legacy':
             # Upgrade the editable GUI session, not historical sidecars or reviewed data.
             self.config['confidence_policy'] = 'dual_stream_v1'
-            floor = self.main.detect_yolo_conf.value()
+            floor = self.main.inference_yolo_conf.value()
             self.config['parameters']['LOW_DET_CONF_THRESHOLD'] = floor
             self.config['parameters']['MAIN_DET_CONF_THRESHOLD'] = max(
                 floor, self.config['parameters']['MAIN_DET_CONF_THRESHOLD'])
@@ -187,18 +187,18 @@ class DetectionUIController(QObject):
             self.lab.config_changed()
 
     def sync_confidence_controls(self, config=None):
-        if not hasattr(self.main, 'detect_main_conf'):
+        if not hasattr(self.main, 'inference_main_conf'):
             return
         config = config or self.config
         if config is None:
             return
-        main = self.main.detect_main_conf
+        main = self.main.inference_main_conf
         main.blockSignals(True)
         main.setValue(config['parameters']['MAIN_DET_CONF_THRESHOLD'])
         main.setEnabled(bool(config['modules']['dual_confidence']))
         main.blockSignals(False)
         if config.get('confidence_policy') == 'dual_stream_v1':
-            floor = self.main.detect_yolo_conf
+            floor = self.main.inference_yolo_conf
             floor.blockSignals(True)
             floor.setValue(config['parameters']['LOW_DET_CONF_THRESHOLD'])
             floor.blockSignals(False)
@@ -206,9 +206,9 @@ class DetectionUIController(QObject):
     def confidence_controls_changed(self, *_):
         config = copy.deepcopy(self.draft_config or self.config)
         config['confidence_policy'] = 'dual_stream_v1'
-        floor = self.main.detect_yolo_conf.value()
+        floor = self.main.inference_yolo_conf.value()
         config['parameters']['LOW_DET_CONF_THRESHOLD'] = floor
-        config['parameters']['MAIN_DET_CONF_THRESHOLD'] = max(floor, self.main.detect_main_conf.value())
+        config['parameters']['MAIN_DET_CONF_THRESHOLD'] = max(floor, self.main.inference_main_conf.value())
         if self.draft_config is not None and self.dialog is not None:
             self.draft_config = config
             self.dialog.populate(config)
@@ -218,15 +218,15 @@ class DetectionUIController(QObject):
 
     def schedule_model_info(self, *_):
         self.model_info = {}
-        self.main.detect_training_btn.setEnabled(False)
-        self.main.detect_model_info_label.setText(tr("Model family: — · Training imgsz: —"))
+        self.main.inference_training_btn.setEnabled(False)
+        self.main.inference_model_info_label.setText(tr("Model family: — · Training imgsz: —"))
         self.model_info_timer.start()
         self.sync_nms_ui()
 
     def sync_nms_ui(self, *_):
-        choice = self.main.detect_yolo_nms.currentData()
+        choice = self.main.inference_yolo_nms.currentData()
         inactive = choice == 'false' or (choice == 'auto' and self.model_info.get('end2end', False))
-        self.main.detect_yolo_iou.setEnabled(not inactive)
+        self.main.inference_yolo_iou.setEnabled(not inactive)
 
     def read_model_info(self):
         if self.model_info_process is not None:
@@ -235,16 +235,16 @@ class DetectionUIController(QObject):
             previous.kill()
         from app.config import resolve_config_path, DEFAULT_MODEL_PATH, PROJECT_DIR
         def selected_path():
-            text = self.main.detect_model_edit.text().strip()
+            text = self.main.inference_model_edit.text().strip()
             return resolve_config_path(text, DEFAULT_MODEL_PATH).resolve() if text else None
         path = selected_path()
         if path is None or not path.is_file():
-            self.main.detect_model_info_label.setText(tr("Model info unavailable"))
-            set_help(self.main.detect_model_info_label, help_message('model.none') if path is None else
+            self.main.inference_model_info_label.setText(tr("Model info unavailable"))
+            set_help(self.main.inference_model_info_label, help_message('model.none') if path is None else
                      help_message('model.missing', path=path))
             return
         request_path = str(path)
-        self.main.detect_model_info_label.setText(tr("Reading model metadata…"))
+        self.main.inference_model_info_label.setText(tr("Reading model metadata…"))
         process = QProcess(self)
         self.model_info_process = process
         watchdog = QTimer(process)
@@ -272,11 +272,16 @@ class DetectionUIController(QObject):
                 error = failure or payload.get('error')
                 if not payload and not error:
                     error = bytes(process.readAllStandardError()).decode('utf-8', errors='replace').strip() or help_message('model.no_metadata')
-                self.main.detect_model_info_label.setText(
-                    tr("Model info unavailable" if error or not payload else
-                    f"Model family: {payload.get('family', 'Unknown')} · Training imgsz: {payload.get('training_imgsz') or 'Unknown'}"))
-                set_help(self.main.detect_model_info_label, str(error or help_message('detection_controller.main_detect_model_info_label')))
-                self.main.detect_training_btn.setEnabled(bool(payload) and not error)
+                if error or not payload:
+                    model_label = tr("Model info unavailable")
+                else:
+                    model_label = tr("Model family: {v0} · Training imgsz: {v1}",
+                                     v0=payload.get('family', 'Unknown'), v1=payload.get('training_imgsz') or 'Unknown')
+                    if payload.get('task') == 'pose':
+                        model_label += tr(" · Task: Pose")
+                self.main.inference_model_info_label.setText(model_label)
+                set_help(self.main.inference_model_info_label, str(error or help_message('inference_controller.main_inference_model_info_label')))
+                self.main.inference_training_btn.setEnabled(bool(payload) and not error)
                 self.sync_nms_ui()
             process.deleteLater()
         process.finished.connect(done)
@@ -291,7 +296,7 @@ class DetectionUIController(QObject):
         process.setProcessEnvironment(environment)
         process.setWorkingDirectory(str(PROJECT_DIR))
         try:
-            program, prefix = self.main.detection_worker_command()
+            program, prefix = self.main.inference_worker_command()
         except (OSError, RuntimeError) as exc:
             done(failure=str(exc))
             return
@@ -300,14 +305,14 @@ class DetectionUIController(QObject):
 
     def bind_settings(self):
         fields = {
-            "mode": "detect_mode_combo", "model_path": "detect_model_edit", "output_dir": "detect_output_edit",
-            "device": "detect_device_combo", "pipeline": "detect_pipeline_combo", "half": "detect_half_check",
-            "show_frame": "detect_show_frame_check", "yolo_batch_size": "detect_batch_size_spin",
-            "batch_wait_s": "detect_batch_wait_spin", "predict_workers": "detect_predict_workers_spin",
-            "yolo_conf": "detect_yolo_conf", "yolo_iou": "detect_yolo_iou",
-            "yolo_imgsz": "detect_yolo_imgsz", "yolo_max_det": "detect_yolo_max_det",
-            "yolo_nms": "detect_yolo_nms", "yolo_augment": "detect_yolo_augment",
-            "yolo_agnostic_nms": "detect_yolo_agnostic_nms",
+            "mode": "inference_mode_combo", "model_path": "inference_model_edit", "output_dir": "inference_output_edit",
+            "device": "inference_device_combo", "pipeline": "inference_pipeline_combo", "half": "inference_half_check",
+            "show_frame": "inference_show_frame_check", "yolo_batch_size": "inference_batch_size_spin",
+            "batch_wait_s": "inference_batch_wait_spin", "predict_workers": "inference_predict_workers_spin",
+            "yolo_conf": "inference_yolo_conf", "yolo_iou": "inference_yolo_iou",
+            "yolo_imgsz": "inference_yolo_imgsz", "yolo_max_det": "inference_yolo_max_det",
+            "yolo_nms": "inference_yolo_nms", "yolo_augment": "inference_yolo_augment",
+            "yolo_agnostic_nms": "inference_yolo_agnostic_nms",
         }
         for key, name in fields.items():
             widget = getattr(self.main, name)
@@ -338,7 +343,7 @@ class DetectionUIController(QObject):
         try:
             self.dialog = self.dialog_type(self)
         except (ImportError, ValueError, TypeError, KeyError) as exc:
-            QMessageBox.warning(self.main, tr("Detection settings unavailable"), tr(str(exc)))
+            QMessageBox.warning(self.main, tr("Inference settings unavailable"), tr(str(exc)))
             return
         self.dialog.show()
 
@@ -348,10 +353,10 @@ class DetectionUIController(QObject):
             return
         from core.annotation_store import has_embedded_raw
         session = self.main.session
-        project = session.last_saved_path or session.csv_path
+        project = session.last_saved_path or session.annotation_path
         if has_embedded_raw(project):
             answer = QMessageBox.question(
-                self.main, tr("Embedded raw detections"), help_message('detection.embedded_raw', path=project),
+                self.main, tr("Embedded raw detections"), help_message('inference.embedded_raw', path=project),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Yes)
             if answer == QMessageBox.StandardButton.Yes:
@@ -408,8 +413,8 @@ class DetectionUIController(QObject):
         mounted = self.raw_cache is not None
         self.cache_btn.setChecked(mounted)
         state = "complete" if metadata.get("complete") else "cached prefix"
-        set_help(self.cache_btn, help_message('detection_controller.cache_btn', v0=self.raw_cache, v1=state, v2=metadata.get('last_frame', '?'))
-                                  if mounted else help_message('detection_controller.cache_btn_2'))
+        set_help(self.cache_btn, help_message('inference_controller.cache_btn', v0=self.raw_cache, v1=state, v2=metadata.get('last_frame', '?'))
+                                  if mounted else help_message('inference_controller.cache_btn_2'))
         changed = getattr(self, "_displayed_cache", None) != self.raw_cache
         self._displayed_cache = self.raw_cache
         if changed and hasattr(self.main, "update_file_panel"):
@@ -419,7 +424,7 @@ class DetectionUIController(QObject):
 
     def prepare_launch(self, video, output, batch=None):
         try:
-            mode = batch.run_mode if batch is not None else self.main.detect_mode_combo.currentData()
+            mode = batch.run_mode if batch is not None else self.main.inference_mode_combo.currentData()
             cache = batch.jobs[batch.current_index].get("raw_cache") if batch is not None else self.raw_cache
             if mode == "replay":
                 if not cache:
@@ -441,7 +446,7 @@ class DetectionUIController(QObject):
                     batch.jobs[batch.current_index]["cached_prefix"] = metadata.get("state") != "complete"
             return Path(video), run_dir, args, mode
         except Exception as exc:
-            QMessageBox.warning(self.main, tr("Detection cannot start"), tr(str(exc)))
+            QMessageBox.warning(self.main, tr("Inference cannot start"), tr(str(exc)))
             return None
 
     def start_replay(self, *, preview=False):
@@ -460,13 +465,13 @@ class DetectionUIController(QObject):
                     raise ValueError("Open the cache's metadata video before previewing the current endpoint.")
                 endpoint = min(endpoint, max(1, int(self.main.current_frame)))
             config = self.effective_config()
-            from app.config import resolve_config_path, DETECTION_RESULTS_DIR
-            output = resolve_config_path(self.main.detect_output_edit.text(), DETECTION_RESULTS_DIR)
+            from app.config import resolve_config_path, INFERENCE_RESULTS_DIR
+            output = resolve_config_path(self.main.inference_output_edit.text(), INFERENCE_RESULTS_DIR)
             output.mkdir(parents=True, exist_ok=True)
             run_dir = create_run_directory(output, video)
             config_path = temporary_worker_file(json.dumps(config, ensure_ascii=False), '.json')
             control = temporary_worker_file('run', '.ctl')
-            program, prefix = self.main.detection_worker_command()
+            program, prefix = self.main.inference_worker_command()
             proc = QProcess(self)
             proc.setProgram(program)
             args = [*prefix, "--mode", "replay", "--raw-cache", str(self.raw_cache), "--video", str(video),
@@ -481,7 +486,7 @@ class DetectionUIController(QObject):
             proc.setProperty("stdout_buffer", "")
             proc.setProperty("worker_backend", "source" if prefix else "compiled")
             proc.setProperty("video_path", str(video))
-            proc.setProperty("detection_mode", "replay")
+            proc.setProperty("inference_mode", "replay")
             proc.setProperty("is_preview", bool(preview))
             proc.setProperty("auto_load_empty", bool(not preview and self.session_is_empty()
                 and self.main.session.video_path is not None
@@ -507,8 +512,8 @@ class DetectionUIController(QObject):
             self.detail = self.detail.replace(" · ", "\n", 1)
         lines = self.detail.splitlines()
         self.detail = "\n".join([lines[0], " · ".join(lines[1:])]) if len(lines) > 1 else self.detail
-        self.main.detect_status_label.setText(tr(self.detail))
-        self.main.detect_status_label.setToolTip(tr(self.detail))
+        self.main.inference_status_label.setText(tr(self.detail))
+        self.main.inference_status_label.setToolTip(tr(self.detail))
         if self.dialog:
             self.dialog.refresh_state()
 
@@ -532,10 +537,10 @@ class DetectionUIController(QObject):
             self.replay_finished(proc, -1)
 
     def worker_error(self, proc, error):
-        self.set_status(tr('Detection error ({v0}): {v1}', v0=(proc.property('worker_backend')), v1=(proc.errorString())))
+        self.set_status(tr('Inference error ({v0}): {v1}', v0=(proc.property('worker_backend')), v1=(proc.errorString())))
         if error == QProcess.ProcessError.FailedToStart:
             proc.setProperty("launch_pending", False)
-            self.main.detection_finished(proc, -1, QProcess.ExitStatus.NormalExit)
+            self.main.inference_finished(proc, -1, QProcess.ExitStatus.NormalExit)
 
     def replay_finished(self, proc, code):
         self.read_replay_stdout(proc, final=True)
@@ -575,7 +580,7 @@ class DetectionUIController(QObject):
 
     def handle_event(self, payload, *, batch=False, proc=None):
         """Handle new worker events without replacing reviewed data implicitly."""
-        if proc is None or not proc.property("detection_mode"):
+        if proc is None or not proc.property("inference_mode"):
             return False
         if proc.property('review_document_closed'):
             return True
@@ -603,7 +608,7 @@ class DetectionUIController(QObject):
         if proc is not self.replay_process and same_video:
             for item in payload.get("preview_frames", []):
                 fid = int(item["frame"])
-                self.main.temporary_detection_rows_by_frame[fid] = [
+                self.main.temporary_inference_rows_by_frame[fid] = [
                     dict(row, _review_uid=f"detect:{fid}:{index}")
                     for index, row in enumerate(item.get("rows", []))]
         if event == "started":
@@ -614,27 +619,27 @@ class DetectionUIController(QObject):
             self.result_path = None
             self.load_btn.setEnabled(False)
         if event in {"partial", "paused", "done", "stopped"}:
-            csv_path = payload.get("result") or payload.get("partial_result") or payload.get("csv") or payload.get("partial_csv")
-            if csv_path:
-                self.result_path = Path(csv_path)
+            annotation_path = payload.get("result") or payload.get("partial_result") or payload.get("csv") or payload.get("partial_csv")
+            if annotation_path:
+                self.result_path = Path(annotation_path)
                 self.result_video = proc.property("video_path")
                 self.load_btn.setEnabled(True)
             if event == "done":
                 proc.setProperty("worker_done", True)
-                self.main.detect_progress.setValue(100)
+                self.main.inference_progress.setValue(100)
             suffix = f" · {payload['rows']} rows" if "rows" in payload else ""
-            result = str(csv_path or payload.get("raw_cache") or "")
+            result = str(annotation_path or payload.get("raw_cache") or "")
             scope = f" · {proc.property('scope_label')}" if proc.property("scope_label") else ""
-            self.set_status(tr('{v0} ({v1}){v2}{v3} · {v4}', v0=(event.title()), v1=(backend), v2=(suffix), v3=(scope), v4=(result)) + (tr(" · Load result… to review") if csv_path else tr("")))
-            if (event == "done" and csv_path and same_video and proc.property("auto_load_empty")
+            self.set_status(tr('{v0} ({v1}){v2}{v3} · {v4}', v0=(event.title()), v1=(backend), v2=(suffix), v3=(scope), v4=(result)) + (tr(" · Load result… to review") if annotation_path else tr("")))
+            if (event == "done" and annotation_path and same_video and proc.property("auto_load_empty")
                     and self.session_is_empty()):
                 if self.load_result(confirm=False):
                     self.set_status(tr('Done ({v0}){v1}{v2} · Loaded for review · {v3}', v0=(backend), v1=(suffix), v2=(scope), v3=(result)))
-            elif (event == "done" and csv_path and same_video and not proc.property("is_preview")
+            elif (event == "done" and annotation_path and same_video and not proc.property("is_preview")
                   and not proc.property("result_prompted")):
                 proc.setProperty("result_prompted", True)
-                if QMessageBox.question(self.main, tr("Detection complete"),
-                        tr("The final detection result is ready. Load it now?\n\n"
+                if QMessageBox.question(self.main, tr("Inference complete"),
+                        tr("The inference annotation file is ready. Load it now?\n\n"
                         "Existing unsaved annotations must be saved before replacement."),
                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                         QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
@@ -642,15 +647,15 @@ class DetectionUIController(QObject):
             return True
         if event == "progress":
             frame, total = int(payload.get("frame", 0)), max(1, int(payload.get("total", 1)))
-            self.main.detect_progress.setValue(max(0, min(100, frame * 100 // total)))
+            self.main.inference_progress.setValue(max(0, min(100, frame * 100 // total)))
             rate = payload.get("rate")
             rate_text = f" ({float(rate):.2f}x)" if rate is not None else ""
-            self.set_status(tr('Detection {v0} ({v1}): frame {v2}/{v3}{v4}', v0=(payload.get('device', 'cpu')), v1=(backend), v2=(frame), v3=(total), v4=(rate_text)))
-            if (proc is not self.replay_process and same_video and self.main.detect_show_frame_check.isChecked()
-                    and proc.property("detection_mode") == "raw-only"):
+            self.set_status(tr('Inference {v0} ({v1}): frame {v2}/{v3}{v4}', v0=(payload.get('device', 'cpu')), v1=(backend), v2=(frame), v3=(total), v4=(rate_text)))
+            if (proc is not self.replay_process and same_video and self.main.inference_show_frame_check.isChecked()
+                    and proc.property("inference_mode") == "raw-only"):
                 self.main.sync_video_to_frame(frame, update_panels=False, browse=False)
             # Separate replay must never replace the raw inference overlay or control state.
-            return proc is self.replay_process or proc.property("detection_mode") == "raw-only"
+            return proc is self.replay_process or proc.property("inference_mode") == "raw-only"
         if event in {"started", "error", "fallback"}:
             self.set_status(tr('{v0} ({v1}) · {v2}', v0=(event.title()), v1=(backend), v2=(payload.get('error') or payload.get('video') or '')))
             return True
@@ -659,7 +664,7 @@ class DetectionUIController(QObject):
     def session_is_empty(self):
         session = self.main.session
         data = getattr(session, "working_df", None)
-        return data is not None and data.empty and session.csv_path is None and not session.dirty
+        return data is not None and data.empty and session.annotation_path is None and not session.dirty
 
     def load_result(self, *, confirm=True):
         if self.result_path is None:
@@ -686,7 +691,7 @@ class DetectionUIController(QObject):
                 if self.main.session.dirty:
                     self.set_status(tr("Review save pending or cancelled. After saving finishes, click Load result again."))
                     return
-        if confirm and QMessageBox.question(self.main, tr("Load detection result"), tr('Replace the currently displayed annotations with:\n{v0}\n\nExisting saved result files will remain unchanged.', v0=(self.result_path)),
+        if confirm and QMessageBox.question(self.main, tr("Load annotation file"), tr('Replace the currently displayed annotations with:\n{v0}\n\nExisting saved result files will remain unchanged.', v0=(self.result_path)),
                                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                 QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
             return
@@ -696,14 +701,14 @@ class DetectionUIController(QObject):
                 return
         if hasattr(self, 'lab'):
             self.lab.set_option('enabled', False)
-        self.main.load_detection_result_csv(self.result_path)
-        return self.main.session.csv_path is not None and Path(self.main.session.csv_path).resolve() == self.result_path.resolve()
+        self.main.load_inferred_annotations(self.result_path)
+        return self.main.session.annotation_path is not None and Path(self.main.session.annotation_path).resolve() == self.result_path.resolve()
 
 
 def install_batch_controls(dialog):
     row = QHBoxLayout()
     dialog.mode_combo = mode_combo(dialog, str(dialog.main.settings.value(
-        "detection/batch_mode", dialog.main.detect_mode_combo.currentData())))
+        "detection/batch_mode", dialog.main.inference_mode_combo.currentData())))
     def save_mode(*_):
         dialog.main.settings.setValue("detection/batch_mode", dialog.mode_combo.currentData())
         dialog.main.settings.sync()
@@ -757,7 +762,7 @@ def prepare_batch(dialog, indices=None):
             elif job.get("cache_input"):
                 raise ValueError("Raw inference requires video entries. Remove cache entries and use Add videos.")
         dialog.run_mode = mode
-        dialog.run_config = dialog.main.detection_ui.effective_config()
+        dialog.run_config = dialog.main.inference_ui.effective_config()
         return True
     except Exception as exc:
         QMessageBox.warning(dialog, tr("Batch cannot start"), tr(str(exc)))

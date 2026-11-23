@@ -4,7 +4,7 @@
 
 ## 5.1 Scope and shared inputs
 
-This volume covers Box, ID, Interpolate, and Swap. Trajectory, Scale, and Points/Events have separate volumes. ID, Range, and x/y/w/h at the top of Edit are operation inputs. They relate to the current selection in the image, but entering values does not immediately modify annotations.
+This volume covers Box, ID, Interpolate, and Swap. Trajectory, Scale, and Markers/Events have separate volumes. ID, Range, and x/y/w/h at the top of Edit are operation inputs. They relate to the current selection in the image, but entering values does not immediately modify annotations.
 
 Enter an identity in ID; All IDs extends the scope to all identities. Range uses video frame numbers and supports a single frame, an inclusive interval, or multiple comma-separated intervals, such as `120-150,180,200-230`; All frames includes all valid frames. Check both switches before a batch operation to avoid applying a correction intended for one frame to the entire video. An open endpoint such as `120-` extends to existing annotations. Delete, Change ID, and Change class confirmations show the actual first/last affected frame in each interval and the number of distinct affected frames, rather than an unused video tail.
 
@@ -52,7 +52,7 @@ For example, Range=`100` searches across all frames, rather than only frame 100;
 - All frames on: the rectangle identifies identities, and subsequent operations cover all frames of those identities. The local restriction to frames entering the rectangle is not retained.
 - With Accumulate on, dragging adds matches to the selection. Hold Shift while releasing the rectangle to subtract matching rows or identities, according to the frame scope. With Accumulate off, dragging replaces the selection.
 
-Exiting Choose range does not change All frames. Other selections or inputs may change the scope of subsequent editing. When performing several changes in succession, repeat the rectangle selection and check ID/Range. For the data layers in Raw/postprocessing previews, see the [Detection volume](04_Detection_Postprocessing_Tests.md); these layers must not be confused with the main review table.
+Exiting Choose range does not change All frames. Other selections or inputs may change the scope of subsequent editing. When performing several changes in succession, repeat the rectangle selection and check ID/Range. For the data layers in Raw/postprocessing previews, see the [Inference volume](04_Inference_Postprocessing_Tests.md); these layers must not be confused with the main review table.
 
 A quick rectangle drag is evaluated at the mouse-release position. If the rectangle is too small, its coordinates are invalid, or no objects match, the status bar explains the reason and retains the existing selection. A failed operation is not reported as successfully selecting zero IDs.
 
@@ -295,7 +295,7 @@ Missing targets, multiple boxes for one ID, nearly coincident boxes, paths cross
 
 **For example, A and B have correct IDs 001 and 002 but repeatedly switch in frames 101, 103, 105, 108–112, and 115:** use correctly identified frames 100 and 116 as anchors, set Range to `101-115`, and enter `001,002` at both ends. Position attempts to correct only clearly mismatched frames while retaining other correct frames. For cascading identity switches among four neighboring targets, enter all four IDs and use the same preview procedure; unlisted targets do not participate.
 
-Position modifies result identities only. It does not move, add, or delete boxes, or change Class or Raw ID. It operates on the currently loaded review annotations. For Detection Raw/temporary postprocessing previews, use Load result first to avoid treating another data layer as the main table.
+Position modifies result identities only. It does not move, add, or delete boxes, or change Class or Raw ID. It operates on the currently loaded review annotations. For Inference Raw/temporary postprocessing previews, use Load result first to avoid treating another data layer as the main table.
 
 ## 5.7 Operation stash
 
@@ -359,7 +359,7 @@ After video indexing completes, stashed endpoints reconcile frame numbers by ima
 
 ## 5.8 Saving edits during a postprocessing preview
 
-In Raw cache or a postprocessing preview, click a box to establish its source before using these inputs. Editing Raw writes to Raw cache; editing a postprocessed box modifies only the result copy, without automatically changing Raw cache or the original review annotations. To write back, use Apply to Raw in Postprocess settings, then manually run Reprocess range. Use Save preview to retain results. Canceling the parameter window does not undo box edits; use Undo/Redo. See [Preview editing and range reprocessing](04_Detection_Postprocessing_Tests.md#451-editing-raw-and-results).
+In Raw cache or a postprocessing preview, click a box to establish its source before using these inputs. Editing Raw writes to Raw cache; editing a postprocessed box modifies only the result copy, without automatically changing Raw cache or the original review annotations. To write back, use Apply to Raw in Postprocess settings, then manually run Reprocess range. Use Save preview to retain results. Canceling the parameter window does not undo box edits; use Undo/Redo. See [Preview editing and range reprocessing](04_Inference_Postprocessing_Tests.md#451-editing-raw-and-results).
 
 ## 5.9 Acceptance checks and saving
 

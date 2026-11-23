@@ -139,13 +139,14 @@ class PickingContinuousTests(unittest.TestCase):
         slider.mouseMoveEvent(event)
         self.assertEqual(seen,[slider.frame_for_x(250)]);self.assertEqual(slider.value(),5)
     def test_new_csv_clears_old_axis_and_file_local_tools(self):
-        w=self.w;w.axis_origin_x_px=99;w.axis_origin_y_px=88;w.canvas.axis_origin_point=(99,88)
+        w=self.w;w.session.working_info_points['axis_origin']={'x':99,'y':88,'frame':1}
+        w.canvas.axis_origin_point=(99,88)
         w.anchor_a={'frame':10};w.trajectory_panel.curve_start.setValue(10)
         with tempfile.TemporaryDirectory() as folder:
             p=Path(folder)/'new.csv';w.session.base_df.assign(detected=True, confidence=1.0).to_csv(p,index=False)
             with patch.object(w,'show_frame'),patch.object(w,'schedule_overlay_snapshot_rebuild'), patch('PySide6.QtWidgets.QMessageBox.critical', side_effect=lambda *a: self.fail(str(a[-1]))):
-                w.load_csv(p,preserve_manual=False)
-        self.assertIsNone(w.axis_origin_x_px);self.assertIsNone(w.canvas.axis_origin_point)
+                w.load_annotation(p,preserve_manual=False)
+        self.assertIsNone(w.marker_reference_point('origin'));self.assertIsNone(w.canvas.axis_origin_point)
         self.assertIsNone(w.anchor_a);self.assertEqual(w.trajectory_panel.curve_start.text(),'')
         self.assertTrue(w.pick_trail_check.isChecked())
 

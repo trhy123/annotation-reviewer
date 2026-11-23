@@ -109,7 +109,7 @@ class BoutlistFieldsMixin:
                 if is_path_setting(key) else value for key, value in self._saved_display_values.items()}
         fields = [getattr(self, name, None) for name in ('default_boutlist_edit', 'decoder_ffmpeg_edit',
             'decoder_ffprobe_edit', 'libmpv_path_edit', 'recovery_dir_edit', 'overlay_cache_dir_edit',
-            'detect_model_edit', 'detect_output_edit')]
+            'inference_model_edit', 'inference_output_edit')]
         fields.extend(getattr(getattr(self, owner, None), name, None) for owner, name in
                       (('batch_dialog', 'out_dir_edit'), ('export_settings_dialog', 'ffmpeg_edit')))
         for field in fields:

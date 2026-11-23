@@ -1,11 +1,14 @@
 """Event and verification definitions shared by settings, metadata and rendering."""
 import re
 import math
+import json
 
 EVENT_FIELDS=('enabled','name','color','band','priority','tip')
 VERIFY_FIELDS=('enabled','question','column','sync','kind','options','tip','option_labels','empty_label')
 SYNC_FIELDS=('enabled','column','tip')
-CATALOG_FIELDS={'event_types':EVENT_FIELDS,'verify_types':VERIFY_FIELDS,'boutlist_sync':SYNC_FIELDS}
+MARKER_FIELDS=('enabled','name','kind','tip','style')
+CATALOG_FIELDS={'event_types':EVENT_FIELDS,'verify_types':VERIFY_FIELDS,
+                'boutlist_sync':SYNC_FIELDS,'marker_types':MARKER_FIELDS}
 
 
 def review_bool(value):
@@ -21,6 +24,9 @@ def review_bool(value):
 
 
 def load_catalog(settings,group,template):
+    if group == 'marker_types' and not any(source.contains(group+'/_configured') for source in (settings, template)):
+        from core.markers import default_marker_types
+        return default_marker_types()
     if group=='boutlist_sync' and not settings.contains(group+'/_configured'):
         from core.boutlist_fields import BOUTLIST_FIELDS,DEFAULT_MAPPING
         settings.beginGroup('boutlist_fields')
@@ -76,6 +82,29 @@ def validate_catalog(rows,group):
                 raise ValueError('Event priority must be an integer.') from None
             if not 0<=row['band']<=3:
                 raise ValueError('Event band must be 0 (hidden), 1, 2 or 3.')
+        elif group == 'marker_types':
+            from core.markers import MARKER_KINDS, clean_marker_style, default_marker_kind
+            from core.boutlist_fields import BOUTLIST_FIELDS
+            from app.constants import REVIEWER_METADATA_KEYS
+
+            if key == 'origin':
+                result.append(row)
+                continue
+            builtin = default_marker_kind(key) is not None
+            if not builtin and key in set(BOUTLIST_FIELDS) | set(REVIEWER_METADATA_KEYS):
+                raise ValueError('A custom marker cannot replace a built-in metadata field.')
+            if row['kind'] not in MARKER_KINDS:
+                raise ValueError('Choose a supported marker type.')
+            row['name'] = str(row.get('name', '')).strip()
+            if not builtin and not row['name']:
+                raise ValueError('Enter a display name for each custom marker.')
+            style = row.get('style')
+            if isinstance(style, str):
+                style = json.loads(style) if style else {}
+            if style and not isinstance(style, dict):
+                raise ValueError('Marker style must be a JSON object.')
+            row['style'] = clean_marker_style(row['kind'], style) if style else {}
+            row['tip'] = row.get('tip', '')
         elif group=='boutlist_sync':
             row['column']=str(row.get('column') or '').strip()
             if '\n' in row['column'] or '\r' in row['column']:
@@ -115,6 +144,9 @@ def validate_catalog(rows,group):
             row.pop('kind')
             row.pop('options')
         result.append(row)
+    if group == 'marker_types':
+        from core.markers import with_origin
+        return with_origin(result)
     return result
 
 
@@ -123,7 +155,13 @@ def catalog_settings(rows,group):
     values={group+'/_configured':1}
     for index,row in enumerate(rows):
         values[group+'/'+row['key']+'/order']=index
-        values.update({group+'/'+row['key']+'/'+field: int(row[field]) if isinstance(row.get(field),bool) else row.get(field,'checkbox' if field=='kind' else '') for field in fields})
+        for field in (('enabled', 'tip') if group == 'marker_types' and row['key'] == 'origin' else fields):
+            value = row.get(field, 'checkbox' if field=='kind' else '')
+            if isinstance(value, bool):
+                value = int(value)
+            elif isinstance(value, dict):
+                value = json.dumps(value, ensure_ascii=False, separators=(',', ':')) if value else ''
+            values[group+'/'+row['key']+'/'+field] = value
     return values
 
 

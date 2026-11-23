@@ -61,7 +61,7 @@ class BoutlistPathTests(unittest.TestCase):
             expected = canonical_boutlist_value('detection_file', str(target), self.boutlist)
             self.assertEqual(canonical_boutlist_value('detection_file', value, self.boutlist), expected)
             for method in (OperationsFileMixin.resolve_video_from_boutlist,
-                           OperationsFileMixin.resolve_csv_from_boutlist,
+                           OperationsFileMixin.resolve_annotation_from_boutlist,
                            OperationsFileMixin.resolve_trk_from_boutlist):
                 self.assertEqual(method(SimpleNamespace(), value, self.boutlist), target)
 
@@ -72,7 +72,7 @@ class BoutlistPathTests(unittest.TestCase):
         self.assertEqual(resolve_boutlist_path('file.sqlite', self.boutlist), legacy)
         local.touch()
         self.assertEqual(resolve_boutlist_path('file.sqlite', self.boutlist), local)
-        self.assertEqual(OperationsFileMixin.resolve_csv_from_boutlist(SimpleNamespace(), 'file.sqlite', self.boutlist), local)
+        self.assertEqual(OperationsFileMixin.resolve_annotation_from_boutlist(SimpleNamespace(), 'file.sqlite', self.boutlist), local)
 
     def test_absolute_empty_environment_and_missing_paths(self):
         target = self.root/'file.sqlite'
@@ -81,7 +81,7 @@ class BoutlistPathTests(unittest.TestCase):
         self.assertIsNone(resolve_boutlist_path('', self.boutlist))
         self.assertIsNone(resolve_boutlist_path('invalid\0path', self.boutlist))
         for method in (OperationsFileMixin.resolve_video_from_boutlist,
-                       OperationsFileMixin.resolve_csv_from_boutlist,
+                       OperationsFileMixin.resolve_annotation_from_boutlist,
                        OperationsFileMixin.resolve_trk_from_boutlist):
             self.assertIsNone(method(SimpleNamespace(), '  ', self.boutlist))
         self.assertEqual(resolve_boutlist_path('missing.sqlite', self.boutlist), self.project/'missing.sqlite')

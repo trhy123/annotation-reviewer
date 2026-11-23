@@ -4,7 +4,7 @@
 
 ## 5.1 范围与共同输入
 
-本册说明 Box、ID、Interpolate、Swap。Trajectory、Scale、Points/Events 各有独立分册。Edit 顶部的 ID、Range、x/y/w/h 为操作输入；它们与当前画面选择相关，但输入本身不立即改写标注。
+本册说明 Box、ID、Interpolate、Swap。Trajectory、Scale、Markers/Events 各有独立分册。Edit 顶部的 ID、Range、x/y/w/h 为操作输入；它们与当前画面选择相关，但输入本身不立即改写标注。
 
 ID 可输入指定身份；All IDs 将范围扩展到全部身份。Range 使用视频帧号，支持单帧、闭区间及逗号分隔多个区间，例如 `120-150,180,200-230`；All frames 指全部有效帧。批量操作前先检查这两个开关，避免把本意的一帧修正应用到整个视频。`120-` 这样的开放终点延伸至已有标注；Delete、Change ID、Change class 的确认信息显示各区间实际处理的首尾及不同帧的数量，不计无标注的视频尾部。
 
@@ -14,7 +14,7 @@ ID 可输入指定身份；All IDs 将范围扩展到全部身份。Range 使用
 
 x/y 为框中心、w/h 为尺寸，单位是原图像素。仅改变显示缩放或平移不会改写这些值。Link selection 控制一般选择与相关身份/范围的联动；显式输入后应以最终显示的 ID/Range 核对操作范围。
 
-启用确认时，All frames 关闭的范围确认窗口提供 **Apply on all**，可改为对全部帧执行；All frames 开启时提供 **Apply on Range**，可关闭 All frames 并仅对公共 Range 中显示的范围执行本次操作。普通 Yes 保持原作用域，No 取消。删除、改类、改号、合并及新增框沿用各自原有确认开关；不启用确认时不会额外拦截。Change position 仍只修改当前帧，不把一帧坐标复制到全轨迹。
+启用确认时，All frames 关闭的范围确认窗口提供 **Apply on all**，可改为对全部帧执行；All frames 开启时提供 **Apply on Range**，可关闭 All frames 并仅对公共 Range 中显示的范围执行本次操作。Yes 保持原作用域，No 取消。删除、改类、改号、合并及新增框沿用各自原有确认开关；不启用确认时不会额外拦截。Change position 仍只修改当前帧，不把一帧坐标复制到全轨迹。
 
 ## 5.2 Box：按空间范围选择
 
@@ -52,7 +52,7 @@ x/y 为框中心、w/h 为尺寸，单位是原图像素。仅改变显示缩放
 - All frames 开启：矩形用来找出身份，后续按这些身份的全部帧处理。此时不保留“只有进入矩形的帧”这一局部限制。
 - 开启 Accumulate 后，框选会追加匹配项。按住 Shift 松开鼠标可按当前帧范围减去命中的记录或 ID。关闭 Accumulate 时，框选替换原选择。
 
-退出 Choose range 不改变 All frames。其他选择或输入可能改变后续编辑作用域；需要连续执行多次修改时，重新框选并核对 ID／Range。Raw／后处理预览的数据层另见 [Detection 分册](04_Detection后处理测试操作说明.md)，不应混同为审阅主表。
+退出 Choose range 不改变 All frames。其他选择或输入可能改变后续编辑作用域；需要连续执行多次修改时，重新框选并核对 ID／Range。Raw／后处理预览的数据层另见 [Inference 分册](04_Inference后处理测试操作说明.md)，不应混同为审阅主表。
 
 快速拖框按鼠标松开的位置结算。矩形过小、坐标无效或区域没有匹配对象时，状态栏说明原因，并保留原有选择；不会把失败操作报告成成功选中零个 ID。
 
@@ -295,7 +295,7 @@ Begin 与 End 是实际交换区间的边界，包含两端；两帧相同可以
 
 **例如 A、B 的正确 ID 是 001、002，仅在 101、103、105、108–112、115 帧反复串号：** 使用身份正确的第 100、116 帧作为锚点，Range 设为 `101-115`，两端 ID 都填 `001,002`。Position 会尝试只修正其中明确错配的帧，保留其他正确帧。四只相邻目标发生连锁串号时，可填入四个 ID，通过同一套预览检查；其他未列出的目标不参与。
 
-Position 模式只修改结果身份，不移动、添加或删除框，不改变 Class 或 Raw ID。它处理当前已载入的审阅标注；Detection 的 Raw／临时后处理预览需先 Load result，避免把其他数据层当作主表修改。
+Position 模式只修改结果身份，不移动、添加或删除框，不改变 Class 或 Raw ID。它处理当前已载入的审阅标注；Inference 的 Raw／临时后处理预览需先 Load result，避免把其他数据层当作主表修改。
 
 ## 5.7 操作暂存
 
@@ -359,7 +359,7 @@ Merge Target／Source 可在目标页继续修改；本功能不推断手工轨�
 
 ## 5.8 后处理预览时的编辑保存
 
-在 Raw cache 或后处理预览中，需要先点击框确定来源，再使用这些输入。编辑 Raw 写入 Raw cache；编辑后处理框只修改结果副本，不自动修改 Raw cache 或原审阅标注。需回写时使用 Postprocess settings 的 Apply to Raw，随后手动 Reprocess range；保留结果使用 Save preview。取消参数窗口不撤销框编辑，撤销使用 Undo／Redo。详见[预览编辑与范围重算](04_Detection后处理测试操作说明.md#451-编辑-raw-与结果)。
+在 Raw cache 或后处理预览中，需要先点击框确定来源，再使用这些输入。编辑 Raw 写入 Raw cache；编辑后处理框只修改结果副本，不自动修改 Raw cache 或原审阅标注。需回写时使用 Postprocess settings 的 Apply to Raw，随后手动 Reprocess range；保留结果使用 Save preview。取消参数窗口不撤销框编辑，撤销使用 Undo／Redo。详见[预览编辑与范围重算](04_Inference后处理测试操作说明.md#451-编辑-raw-与结果)。
 
 ## 5.9 验收与保存
 

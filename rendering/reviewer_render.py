@@ -814,13 +814,18 @@ def _configured_trail_rgb(tid: int, ratio: float, total_ids: int, mode_options: 
     return _interpolate_rgb(tuple(int(start[i]) for i in range(3)), tuple(int(end[i]) for i in range(3)), ratio)
 
 
-def _draw_cv_line_styled(image, p1, p2, color, thickness, style, *, offset=0.):
-    for a,b,radius,circle in _styled_line_fragments(p1,p2,thickness,style,offset=offset):
-        a,b = tuple(round(v) for v in a),tuple(round(v) for v in b)
+def _draw_cv_line_styled(image, p1, p2, color, thickness, style, *, offset=0., coverage_mask=None):
+    for a, b, radius, circle in _styled_line_fragments(p1, p2, thickness, style, offset=offset):
+        a, b = tuple(round(v) for v in a), tuple(round(v) for v in b)
         if circle:
-            cv2.circle(image,a,max(1,round(radius)),color,-1,cv2.LINE_AA)
+            radius = max(1, round(radius))
+            cv2.circle(image, a, radius, color, -1, cv2.LINE_AA)
+            if coverage_mask is not None:
+                cv2.circle(coverage_mask, a, radius, 255, -1, cv2.LINE_AA)
         else:
-            cv2.line(image,a,b,color,thickness,cv2.LINE_AA)
+            cv2.line(image, a, b, color, thickness, cv2.LINE_AA)
+            if coverage_mask is not None:
+                cv2.line(coverage_mask, a, b, 255, thickness, cv2.LINE_AA)
 
 
 def _styled_line_fragments(
@@ -1048,6 +1053,7 @@ def prepare_configured_trail_options(df: pd.DataFrame, options: dict[str, Any] |
     if not options:
         return options
     prepared = dict(options)
+    camera_motion = prepared.get('camera_motion')
     if "alpha_bucket_step" in prepared:
         set_trail_alpha_bucket_step(prepared.get("alpha_bucket_step"))
     before_ids_raw = prepared.get("before_ids", prepared.get("track_ids", set()))
@@ -1085,6 +1091,8 @@ def prepare_configured_trail_options(df: pd.DataFrame, options: dict[str, Any] |
                 points.append((int(f), int(x), int(y)))
                 span_values.append(int(f))
             if points:
+                if camera_motion is not None:
+                    points = camera_motion.reference_points(points)
                 track_points[int(tid)] = points
                 smoothed_points[int(tid)] = _smooth_cv_points(points)
                 smoothed_groups = [
@@ -1109,6 +1117,8 @@ def prepare_configured_trail_options(df: pd.DataFrame, options: dict[str, Any] |
         if points:
             key = str(name)
             points = sorted(points, key=lambda item: item[0])
+            if camera_motion is not None:
+                points = camera_motion.reference_points(points)
             manual_points[key] = points
             manual_gap = _manual_trail_group_gap(points)
             manual_smoothed_points[key] = [
@@ -1148,7 +1158,7 @@ def _filter_trail_groups(groups, ranges):
 
 
 def prepare_simple_trail_overlays(options: dict[str, Any] | None, width: int, height: int) -> dict[str, Any] | None:
-    if not options:
+    if not options or options.get('camera_motion') is not None:
         return options
     cache = options.get("_trail_cache") if isinstance(options, dict) else None
     if not cache:
@@ -1367,12 +1377,24 @@ def _blend_masked_overlay(frame: np.ndarray, overlay: np.ndarray, mask: np.ndarr
     if use_gpu:
         _cuda_blend_masked_overlay(frame, overlay, mask, alpha)
         return
-    alpha_mask = (mask.astype(np.float32) / 255.0) * float(max(0.0, min(1.0, alpha)))
-    if alpha_mask.max() <= 0:
+    alpha = float(max(0.0, min(1.0, alpha)))
+    if alpha == 0.0:
         return
-    frame_float = frame.astype(np.float32)
-    overlay_float = overlay.astype(np.float32)
-    frame[:] = np.clip(overlay_float * alpha_mask[..., None] + frame_float * (1.0 - alpha_mask[..., None]), 0, 255).astype(np.uint8)
+    x, y, width, height = cv2.boundingRect(mask)
+    if width == 0 or height == 0:
+        return
+    region = np.s_[y:y + height, x:x + width]
+    pixels, colors, coverage = frame[region], overlay[region], mask[region]
+    # Narrow strokes often cross the entire canvas but touch few of its pixels.
+    if cv2.countNonZero(coverage) * 4 < width * height:
+        indexes = cv2.findNonZero(coverage).reshape(-1, 2)
+        cols, rows = indexes.T
+        weights = (coverage[rows, cols].astype(np.float32) / 255.0 * alpha)[:, None]
+        blended = colors[rows, cols] * weights + pixels[rows, cols] * (1.0 - weights)
+        pixels[rows, cols] = np.clip(blended, 0, 255).astype(np.uint8)
+    else:
+        weights = (coverage.astype(np.float32) / 255.0 * alpha)[..., None]
+        pixels[:] = np.clip(colors * weights + pixels * (1.0 - weights), 0, 255).astype(np.uint8)
 
 
 def _blend_gpu_layer_entries(frame: np.ndarray, entries: list[tuple[np.ndarray, np.ndarray, float]]) -> None:
@@ -1436,8 +1458,7 @@ def _draw_trail_line_layer(
     *, offset: float = 0.,
 ) -> None:
     overlay, mask, _alpha_key = _trail_layer(layers, frame_shape, alpha)
-    _draw_cv_line_styled(overlay, p1, p2, color, thickness, style, offset=offset)
-    _draw_cv_line_styled(mask, p1, p2, 255, thickness, style, offset=offset)
+    _draw_cv_line_styled(overlay, p1, p2, color, thickness, style, offset=offset, coverage_mask=mask)
 
 
 def _blend_trail_layers(frame: np.ndarray, layers: dict[int, dict[str, np.ndarray]], *, use_gpu: bool = False) -> None:
@@ -2420,6 +2441,11 @@ def draw_configured_trajectory_trails(
                         }
                     )
     if dynamic_trails:
+        motion = options.get('camera_motion')
+        if motion is not None:
+            from core.camera_geometry import transform_trail_polylines
+
+            dynamic_trails = transform_trail_polylines(dynamic_trails, motion.matrix(frame_id))
         if return_dynamic_trails:
             return out, dynamic_trails
         workers = max(1, safe_int(options.get("render_workers"), 1) or 1)
@@ -2619,7 +2645,9 @@ def _draw_manual_points(frame: np.ndarray, frame_id: int, options: dict[str, Any
 
 
 def frame_marker_labels(frame_id: int, video_info: dict[str, Any]) -> list[str]:
-    """Point markers share the existing Events HUD in preview and export."""
+    """Timeline markers share the Events HUD in preview and export."""
+    if 'frame_markers' in video_info:
+        return [label for frame, label in video_info['frame_markers'] if int(frame) == int(frame_id)]
     return [label for label, key in (
         ('Start', 'analysis_start_frame'), ('End', 'analysis_end_frame'), ('Capture', 'capture_frame'))
         if safe_int(video_info.get(key), None) == int(frame_id) and int(frame_id) > 0]
@@ -3008,6 +3036,7 @@ def render_display_configured_frame(
     id_scale = max(0.25, id_font_size / 18.0)
     id_weight = max(1, int(round(safe_float(display_options.get("id_font_weight"), 500.0) / 500.0)))
     id_outline_width = max(1, int(round(safe_float(display_options.get("id_outline_width"), 1.0))))
+    box_styles = display_options.get('marker_box_styles', {})
     for item in details.get("data", []):
         x = safe_float(item.get("x"))
         y = safe_float(item.get("y"))
@@ -3030,10 +3059,10 @@ def render_display_configured_frame(
             or str(item.get("manual_match_status", "")).strip().lower() == "matched_final"
         )
         manual_matched = bool(manual_matched or merge_final)
-        item_box_thickness = max(
-            1,
-            int(round(box_thickness_f * (2.0 if manual_matched else 1.0))),
-        ) if box_thickness > 0 else 0
+        rgb, width = box_styles.get(safe_int(item.get('track_id'), None), (None, None))
+        box_color = _rgb_to_bgr(rgb) if rgb is not None else color
+        box_width = width if marker_mode == 'box' and width is not None else box_thickness_f
+        item_box_thickness = max(1, int(round(box_width * (2.0 if manual_matched else 1.0)))) if box_width > 0 else 0
         item_point_radius = max(1, int(round(point_radius * (2.0 if merge_final else 1.0))))
         if marker_mode == "box":
             if merge_original:
@@ -3053,7 +3082,7 @@ def render_display_configured_frame(
                         )
                     )
                 continue
-            if box_thickness > 0:
+            if box_width > 0:
                 if safe_int(item.get("is_first_frame"), 0):
                     if use_gpu_primitives:
                         _append_rect_primitive(primitive_items, left - 2, top - 2, right + 2, bottom + 2, (240, 240, 0), max(1, box_thickness))
@@ -3065,9 +3094,9 @@ def render_display_configured_frame(
                     else:
                         cv2.rectangle(out, (left + 2, top + 2), (right - 2, bottom - 2), (0, 0, 0), max(3, box_thickness + 2), cv2.LINE_AA)
                 if use_gpu_primitives:
-                    _append_rect_primitive(primitive_items, left, top, right, bottom, color, item_box_thickness)
+                    _append_rect_primitive(primitive_items, left, top, right, bottom, box_color, item_box_thickness)
                 else:
-                    cv2.rectangle(out, (left, top), (right, bottom), color, item_box_thickness, cv2.LINE_AA)
+                    cv2.rectangle(out, (left, top), (right, bottom), box_color, item_box_thickness, cv2.LINE_AA)
                 if manual_matched:
                     diagonal_color = color if merge_final else _manual_id_color_bgr(item.get("manual_identity"), display_options)
                     diagonal_thickness = (
@@ -3500,6 +3529,7 @@ def export_annotated_video(
                         255,
                     ),
                     id_colors=dict(options.get("id_colors", {})),
+                    box_styles=options.get("marker_box_styles", {}),
                 )
             retained_trail_config = options.get("_retained_trail_config")
             if not isinstance(retained_trail_config, TrailRenderConfig):
@@ -3547,6 +3577,7 @@ def export_annotated_video(
                     df,
                     options.get("manual_points_by_frame") or {},
                     revision=revision,
+                    camera_motion=(trail_options or {}).get('camera_motion'),
                 )
             )
             compositor_type = OffscreenQtCompositor if qt_raster else OffscreenGlCompositor
@@ -3674,7 +3705,7 @@ def export_annotated_video(
         ):
             raise RuntimeError("The retained OpenGL export stores are unavailable.")
         trail_geometry = (
-            retained_trail_store.build_geometry(fid, retained_trail_config)
+            retained_trail_store.build_geometry(fid, retained_trail_config, (trail_options or {}).get('camera_motion'))
             if retained_trail_config.enabled
             else None
         )
@@ -3761,7 +3792,11 @@ def export_annotated_video(
         primitives = list(stage_options.get("_deferred_primitive_items", []) or [])
         return rendered, primitives, stage_options
 
+    camera_trails_on_canvas = bool(expanded_canvas and (prepared_trail_options or {}).get('camera_motion') is not None)
+
     def render_export_frame(fid: int, frame_bgr: np.ndarray) -> np.ndarray:
+        if camera_trails_on_canvas:
+            return render_export_batch([(fid, frame_bgr)])[0][1]
         trail_frame = draw_configured_trajectory_trails(frame_bgr, df, fid, prepared_trail_options)
         if isinstance(trail_frame, tuple):
             trail_frame = trail_frame[0]
@@ -3807,7 +3842,7 @@ def export_annotated_video(
                 staged_frames.append(frame_bgr)
                 staged_trails.append([])
             staged_ids.append(int(fid))
-        if any(staged_trails):
+        if any(staged_trails) and not camera_trails_on_canvas:
             draw_vector_trails_on_frames_batch(
                 staged_frames,
                 staged_trails,
@@ -3855,6 +3890,17 @@ def export_annotated_video(
                     apply_expanded_camera_canvas(frame, fid, expanded_canvas)
                     for fid, frame in zip(staged_ids, pre_frames)
                 ]
+            if camera_trails_on_canvas and any(staged_trails):
+                from core.camera_geometry import transform_trail_polylines
+
+                canvas_trails = [transform_trail_polylines(trails, matrix)
+                                 for trails, matrix in zip(staged_trails, matrices)]
+                draw_vector_trails_on_frames_batch(
+                    warped_frames, canvas_trails,
+                    use_gpu=bool(prepared_trail_options.get('gpu_overlay', False)),
+                    workers=max(1, safe_int(prepared_trail_options.get('render_workers'), 1) or 1),
+                    use_gpu_raster=bool(prepared_trail_options.get('gpu_rasterize', False)),
+                )
             return [
                 (fid, finish_expanded_frame(fid, frame, details))
                 for fid, frame, details in zip(staged_ids, warped_frames, details_by_frame)

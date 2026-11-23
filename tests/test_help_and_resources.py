@@ -32,8 +32,8 @@ class HelpResourceTests(unittest.TestCase):
                 window.update_window_title()
                 self.assertIn(f'[{os.getpid()}]', window.windowTitle())
                 self.assertIn('sample', window.windowTitle())
-                window.detect_main_conf.setValue(.37)
-                self.assertEqual(window.detect_main_conf.toolTip(), window.detect_main_conf.text())
+                window.inference_main_conf.setValue(.37)
+                self.assertEqual(window.inference_main_conf.toolTip(), window.inference_main_conf.text())
                 labels = window.findChildren(QLabel)
                 self.assertTrue(any(label.text() == 'Conf main:' and 'confidence' in label.toolTip().lower() for label in labels))
                 self.assertTrue(any(label.text() == 'Evolution %:' and 'template' in label.toolTip() for label in labels))
@@ -112,7 +112,7 @@ class ApplicationPathsTest(unittest.TestCase):
 
     def test_explicit_worker_overrides_the_development_worker(self):
         from PySide6.QtCore import QSettings
-        from ui.operations import detection
+        from ui.operations import inference
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             custom = root/'custom worker.exe'
@@ -123,10 +123,10 @@ class ApplicationPathsTest(unittest.TestCase):
             settings = QSettings(str(root/'settings.ini'), QSettings.Format.IniFormat)
             settings.setValue('detection/worker_path', str(custom))
             owner = SimpleNamespace(settings=settings)
-            with patch.object(detection, 'PROJECT_DIR', root), patch.object(detection, 'is_packaged', return_value=False):
-                self.assertEqual(detection.OperationsDetectionMixin.detection_worker_command(owner), (str(custom), []))
+            with patch.object(inference, 'PROJECT_DIR', root), patch.object(inference, 'is_packaged', return_value=False):
+                self.assertEqual(inference.OperationsInferenceMixin.inference_worker_command(owner), (str(custom), []))
                 settings.remove('detection/worker_path')
-                self.assertEqual(detection.OperationsDetectionMixin.detection_worker_command(owner), (sys.executable, [str(source)]))
+                self.assertEqual(inference.OperationsInferenceMixin.inference_worker_command(owner), (sys.executable, [str(source)]))
 
     def test_portable_macos_startup_log_stays_beside_settings(self):
         from app import launch

@@ -119,10 +119,20 @@ class Playback_DecodeMixin:
             input_args += ['-threads', str(threads)]
         format_args = ffmpeg_rawvideo_format_args(effective_hwaccel)
         output_filter = format_args[1]+',' if format_args[0] == '-vf' else ''
-        capture = OrdinalVideoCapture(video_path, ffmpeg=ffmpeg,
-            ffprobe=resolve_ffprobe_executable(ffprobe_text, ffmpeg),
-            input_args=input_args, output_filter=output_filter, prefer_ffmpeg=True, preview=True,
-            cache_limit_bytes=0, cancelled=stop.is_set)
+        capture = None
+        if direction > 0 and hasattr(self, 'exact_paused_decoder'):
+            capture = self.exact_paused_decoder.take_sequential_capture(
+                video_path, start_frame, ffmpeg, input_args, cancelled=stop.is_set)
+        if capture is None:
+            capture = OrdinalVideoCapture(video_path, ffmpeg=ffmpeg,
+                ffprobe=resolve_ffprobe_executable(ffprobe_text, ffmpeg),
+                input_args=input_args, output_filter=output_filter, prefer_ffmpeg=True, preview=True,
+                cache_limit_bytes=0, cancelled=stop.is_set)
+        else:
+            capture.cache_limit_bytes = 0
+            capture.cache.clear()
+            capture.cache_bytes = 0
+            capture.cache_refs.clear()
         capture.runtime_request = (str(video_path), hwaccel, requested_codec)
         if not stop.is_set():
             self.decode_capture = capture
@@ -300,6 +310,7 @@ class Playback_DecodeMixin:
             self.decode_active_buffer_limit = self.decode_reverse_chunk_frames
         self.decode_queue.produced = False
         self.decode_queue.realtime = not getattr(self, 'playback_preserves_every_frame', lambda: True)()
+        self.decode_queue.forward_warmup = self.decode_queue.realtime and direction > 0
         self.decode_queue.latest_target = int(start_frame)
         self.decode_started_at = time.perf_counter()
         self.decode_start_frame = max(1, int(start_frame))

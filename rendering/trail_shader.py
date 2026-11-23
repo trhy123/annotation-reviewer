@@ -76,9 +76,11 @@ class PendingTrailGeometry:
         self.blocks = {}
         self.serial = 0
 
-    def batches(self, buffer, spec, color, bounds=None):
+    def batches(self, buffer, spec, color, bounds=None, *, camera_motion=None):
         from tracking.trajectory_edit import smooth_segments
-        fresh = self.token != buffer.token or self.version > buffer.version
+        camera_key = camera_motion.key if camera_motion is not None else None
+        fresh = self.token != buffer.token or self.version > buffer.version or getattr(self, 'camera_key', None) != camera_key
+        self.camera_key = camera_key
         changes = getattr(buffer, 'changes', ())
         if not fresh and buffer.version != self.version and (not changes or changes[0][0] > self.version+1):
             fresh = True
@@ -102,6 +104,8 @@ class PendingTrailGeometry:
         for block in dirty:
             a,b = block*256,(block+1)*256
             points = np.array([(f,*self.points[f]) for f in range(max(1,a-1),b+3) if f in self.points],float).reshape(-1,3)
+            if camera_motion is not None and len(points):
+                points = np.asarray(camera_motion.reference_points(points), dtype=float).reshape(-1, 3)
             if spec.simple:
                 segments = np.column_stack((points[:-1],points[1:]))
                 segments = segments[np.diff(points[:,0]) == 1]

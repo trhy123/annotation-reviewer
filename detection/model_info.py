@@ -31,6 +31,13 @@ def prediction_options(model, nms=None, augment=False, agnostic_nms=False):
     return result
 
 
+def inference_class_names(model, configured):
+    """Pose checkpoints carry their own class labels."""
+    if getattr(model, 'task', None) == 'pose':
+        return getattr(model, 'names', None) or configured
+    return configured
+
+
 def checkpoint_metadata(ckpt, network):
     args = ckpt.get('train_args') or {}
     yaml = getattr(network, 'yaml', {}) or {}
@@ -71,4 +78,4 @@ def read_model_metadata(path):
     if path.suffix.lower() != '.pt':
         raise ValueError('Training metadata is available for trusted Ultralytics .pt checkpoints only.')
     model = YOLO(str(path))
-    return checkpoint_metadata(model.ckpt or {}, model.model)
+    return {**checkpoint_metadata(model.ckpt or {}, model.model), 'task': getattr(model, 'task', None)}

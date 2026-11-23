@@ -29,18 +29,18 @@ class SegmentSaveTests(unittest.TestCase):
 
     def wait_save(self, window):
         deadline = time.monotonic()+10
-        while window.csv_save_thread is not None and time.monotonic() < deadline:
+        while window.annotation_save_thread is not None and time.monotonic() < deadline:
             self.app.processEvents()
             QTest.qWait(10)
         self.app.processEvents()
-        self.assertIsNone(window.csv_save_thread)
+        self.assertIsNone(window.annotation_save_thread)
 
     def test_actual_save_and_save_as_both_trim_inclusively_and_keep_live_rows(self):
         for save_as in (False, True):
             with self.subTest(save_as=save_as), fixtures.SettingsRoundtripTests.window(self, self.root/'settings.ini') as window:
                 with ResultStore(self.source, finalize=True) as store:
                     store.save(rows())
-                window.session.load_csv(self.source)
+                window.session.load_annotation(self.source)
                 window.session.working_analysis_start_frame = 2
                 window.session.working_analysis_end_frame = 2
                 before = window.session.working_df.copy(deep=True)
@@ -82,7 +82,7 @@ class SegmentSaveTests(unittest.TestCase):
 
     def test_empty_current_segment_keeps_original_database(self):
         session = V5AnnotationSession()
-        session.load_csv(self.source)
+        session.load_annotation(self.source)
         snapshot, _ = session.prepare_save(self.source, force_full=True)
         worker = AnnotationSaveWorker(snapshot, self.source, [], '{}', '[]', '', {},
                                       frame_range=(10, 12))
@@ -94,7 +94,7 @@ class SegmentSaveTests(unittest.TestCase):
 
     def test_save_as_can_replace_the_current_project_with_a_segment(self):
         with fixtures.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
-            window.session.load_csv(self.source)
+            window.session.load_annotation(self.source)
             window.session.working_analysis_start_frame=2
             window.session.working_analysis_end_frame=2
             window.save_target_only=True
@@ -115,7 +115,7 @@ class SegmentSaveTests(unittest.TestCase):
 
     def test_sparse_snapshot_cannot_accidentally_replace_a_segment(self):
         session = V5AnnotationSession()
-        session.load_csv(self.source)
+        session.load_annotation(self.source)
         snapshot, _ = session.prepare_save(self.source)
         self.assertEqual(snapshot.save_mode, 'delta')
         worker = AnnotationSaveWorker(snapshot, self.source, [], '{}', '[]', '', {},

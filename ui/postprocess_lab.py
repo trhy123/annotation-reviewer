@@ -13,13 +13,13 @@ from detection.preview_source import PreviewSource
 
 
 def output_root(value):
-    from app.config import resolve_config_path, DETECTION_RESULTS_DIR
-    path = resolve_config_path(value, DETECTION_RESULTS_DIR)
+    from app.config import resolve_config_path, INFERENCE_RESULTS_DIR
+    path = resolve_config_path(value, INFERENCE_RESULTS_DIR)
     if path.suffix.lower() in {'.csv', '.sqlite', '.sqlite3', '.db'}:
         path = path.parent
     if path.name.lower() == 'csv':
         path = path.parent
-    return path if path.name.lower() in ('postprocess_lab','detection.postprocess_lab') else path / 'postprocess_lab'
+    return path if path.name.lower() in ('postprocess_lab','inference.postprocess_lab') else path / 'postprocess_lab'
 
 
 def centered_interval(frame, fps, last):
@@ -82,7 +82,7 @@ class LabClient(QObject):
         if self.process is None:
             if command['op'] != 'run':
                 return
-            program, prefix = self.main.detection_worker_command()
+            program, prefix = self.main.inference_worker_command()
             proc = QProcess(self)
             self.process = proc
             self.buffer = b''
@@ -214,7 +214,7 @@ class PostprocessLabController(QObject):
         self.metadata = {}
         self.start = self.end = self.last = 1
         if self.detection.raw_cache:
-            from ui.detection_controller import cache_metadata
+            from ui.inference_controller import cache_metadata
             self.metadata = cache_metadata(self.detection.raw_cache)
             self.last = int(self.metadata['last_frame'])
             self.anchor_frame = int(self.main.current_frame)
@@ -353,12 +353,12 @@ class PostprocessLabController(QObject):
             self.changed.emit()
             return
         try:
-            from ui.detection_controller import cache_metadata
+            from ui.inference_controller import cache_metadata
             self.metadata = cache_metadata(self.detection.raw_cache)
             self.last = int(self.metadata['last_frame'])
             self.start = max(1, min(self.start, self.last))
             self.end = max(self.start, min(self.end, self.last))
-            value = self.main.detect_output_edit.text().strip()
+            value = self.main.inference_output_edit.text().strip()
             if not value:
                 raise ValueError('Choose an output directory first.')
             config = copy.deepcopy(self.source.readers[reprocess[2]].result['config']) if reprocess else self.preview_config()
@@ -782,7 +782,7 @@ class PostprocessLabController(QObject):
                         label += tr(' · Updating (before final cleanup)')
                     label += tr(' · Run {run} · {mode} · {hash}',run=result.get('request_id','?'),mode=result.get('mode',''),hash=str(result.get('config_hash',''))[:10])
                 if self.status.startswith(tr('Cannot read preview:')):
-                    label += tr(' · Read error — see Detection status')
+                    label += tr(' · Read error — see Inference status')
                 elif self.view == 'Raw' and not 1 <= frame <= self.last:
                     label += tr(' · Outside cached range')
                 elif self.view not in ('Raw', 'Mixed', 'Changes') and reader is None:

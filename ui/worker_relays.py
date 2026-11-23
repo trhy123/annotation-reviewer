@@ -5,7 +5,7 @@ from PySide6.QtCore import Signal
 from PySide6.QtCore import Slot
 
 
-class CsvSaveGuiRelay(QObject):
+class AnnotationSaveGuiRelay(QObject):
     """Forward save notifications through a receiver owned by the GUI thread."""
 
     snapshotReady = Signal()

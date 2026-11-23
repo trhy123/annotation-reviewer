@@ -145,7 +145,10 @@ class OverlayMixin:
         if layer == "manual":
             return int(self.overlay_data_store.manual_snapshot_revision())
         if layer == "trail":
-            return int(self.trail_overlay_store.snapshot_revision())
+            snapshot = self.trail_overlay_store.snapshot
+            motion = self.trail_camera_motion()
+            if snapshot is not None and snapshot.camera_key == (motion.key if motion is not None else None):
+                return int(snapshot.revision)
         return -1
 
     def schedule_overlay_snapshot_rebuild(
@@ -204,6 +207,9 @@ class OverlayMixin:
             self.overlay_snapshot_generation = 1
         generation = int(self.overlay_snapshot_generation)
 
+        def cancelled():
+            return self._closing or generation != self.overlay_snapshot_generation
+
         requested_layers = required_layers
         future_names = {
             "auto": "overlay_snapshot_future",
@@ -261,6 +267,7 @@ class OverlayMixin:
                 compile_layer = lambda frame_source=source: OverlayDataStore.compile_dataframe(
                     frame_source if frame_source is not None else pd.DataFrame(),
                     revision=revision,
+                    cancelled=cancelled,
                 )
             elif layer == "manual":
                 compile_layer = lambda points_source=manual_source: OverlayDataStore.compile_manual_points(
@@ -268,10 +275,13 @@ class OverlayMixin:
                     revision=revision,
                 )
             else:
-                compile_layer = lambda frame_source=source, points_source=manual_source: TrailOverlayStore.compile_sources(
+                camera_motion = self.trail_camera_motion()
+                compile_layer = lambda frame_source=source, points_source=manual_source, motion=camera_motion: TrailOverlayStore.compile_sources(
                     frame_source if frame_source is not None else pd.DataFrame(),
                     points_source or {},
                     revision=revision,
+                    cancelled=cancelled,
+                    camera_motion=motion,
                 )
 
             future = self.overlay_snapshot_executor.submit(compile_layer)
@@ -314,7 +324,7 @@ class OverlayMixin:
             and self.overlay_data_store.manual_snapshot_revision() == revision
         )
         if include_trail:
-            ready = ready and self.trail_overlay_store.snapshot_revision() == revision
+            ready = ready and self.overlay_snapshot_layer_revision("trail") == revision
         return ready
 
     @Slot(str, object, int, float)
@@ -338,9 +348,13 @@ class OverlayMixin:
             self.overlay_data_store.install_manual_snapshot(snapshot)
             self.manual_overlay_snapshot_build_revision = -1
         elif layer == "trail":
+            self.trail_overlay_snapshot_build_revision = -1
+            motion = self.trail_camera_motion()
+            if snapshot.camera_key != (motion.key if motion is not None else None):
+                self.schedule_overlay_snapshot_rebuild("Camera motion changed", layers=("trail",))
+                return
             snapshot = self.patch_continuous_trail_snapshot(snapshot)
             self.trail_overlay_store.install_snapshot(snapshot)
-            self.trail_overlay_snapshot_build_revision = -1
         else:
             return
         if self.profiler_enabled():
@@ -413,6 +427,7 @@ class OverlayMixin:
             id_outline_rgba=(*self.color_tuple(self.id_outline_color), 255),
             selected_alpha=int(SELECTED_BOX_FILL_ALPHA),
             id_colors=dict(self.id_color_overrides),
+            box_styles=self.marker_box_styles(),
         )
 
     @Slot(str)
@@ -543,7 +558,7 @@ class OverlayMixin:
         )
 
     def packet_manual_points(self, frame_id: int) -> list[dict[str, Any]]:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             return []
         colors = self.all_manual_id_colors()
@@ -566,7 +581,7 @@ class OverlayMixin:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Capture one frame's immutable JIT Overlay input on the GUI thread."""
         frame_i = int(frame_id)
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             return [], copy.deepcopy(lab.rows(frame_i))
         base_items: list[dict[str, Any]] = []
@@ -605,7 +620,7 @@ class OverlayMixin:
                 )
             )
         dynamic_items.extend(
-            copy.deepcopy(self.detection_preview_rows(frame_i))
+            copy.deepcopy(self.inference_preview_rows(frame_i))
         )
         return base_items, dynamic_items
 
@@ -717,7 +732,7 @@ class OverlayMixin:
         image_size: tuple[int, int] | None = None,
         cache_token: tuple[int, int] | None = None,
     ) -> FrameOverlayPacket:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         preview = lab is not None and lab.active()
         if preview:
             use_snapshot = False
@@ -733,7 +748,7 @@ class OverlayMixin:
             max(1, int(self.session.height or 1)),
         )
         trail_geometry = (
-            self.trail_overlay_store.build_geometry(int(frame_id), trail_config)
+            self.trail_overlay_store.build_geometry(int(frame_id), trail_config, self.trail_camera_motion())
             if trail_config is not None and trail_config.enabled
             else None
         )
@@ -764,10 +779,12 @@ class OverlayMixin:
         style: OverlayStyle,
         trail_config: TrailRenderConfig | None,
     ) -> tuple[Any, ...]:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
+        motion = self.trail_camera_motion()
+        motion_key = motion.key if motion is not None else None
         if lab is not None and lab.active():
             return ('preview', lab.source.signature(), frozenset(lab.selected_keys), lab.isolate_focus,
-                    style.cache_key(), self.vector_trail_style_signature())
+                    style.cache_key(), self.vector_trail_style_signature(), motion_key)
         manual_keys = tuple(
             sorted(
                 (
@@ -783,6 +800,7 @@ class OverlayMixin:
             (self.tracking_controller.buffer.token, self.tracking_controller.buffer.version) if getattr(self, "tracking_controller", None) and self.tracking_controller.buffer else None,
             style.cache_key(),
             trail_config.cache_key() if trail_config is not None else None,
+            motion_key,
             tuple(sorted(int(value) for value in self.selected_track_ids)),
             tuple(sorted(str(value) for value in self.selected_uids)),
             manual_keys,
@@ -846,7 +864,7 @@ class OverlayMixin:
         image_size = (max(1, int(self.session.width or 1)), max(1, int(self.session.height or 1)))
         store = self.overlay_data_store
         auto_snapshot_ready = store.snapshot_revision() == revision
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             auto_snapshot_ready = False
         manual_snapshot_ready = store.manual_snapshot_revision() == revision
@@ -878,7 +896,7 @@ class OverlayMixin:
             authoritative_final_hashes_by_frame = {}
         dynamic_items_by_frame: dict[int, list[dict[str, Any]]] = {}
         manual_points_by_frame: dict[int, list[dict[str, Any]] | None] = {}
-        if not auto_snapshot_ready or self.manual_match_preview_active or self.temporary_detection_rows_by_frame or getattr(self, "_raw_preview_cache", None):
+        if not auto_snapshot_ready or self.manual_match_preview_active or self.temporary_inference_rows_by_frame or getattr(self, "_raw_preview_cache", None):
             for target_frame in frames:
                 _base, dynamic = self.packet_gl_dynamic_items(
                     int(target_frame),
@@ -891,6 +909,7 @@ class OverlayMixin:
                 for target_frame in frames
             }
 
+        motion = self.trail_camera_motion()
         preview_trails_by_frame = {}
         preview_selected_by_frame = {}
         if lab is not None and lab.active():
@@ -920,6 +939,7 @@ class OverlayMixin:
                     self.trail_overlay_store.build_geometry(
                         int(target_frame),
                         trail_config,
+                        motion,
                     )
                     if trail_config is not None and trail_config.enabled
                     else None
@@ -1168,7 +1188,7 @@ class OverlayMixin:
         vector_key = self._vector_trails_frame_cache_key
         static_simple_trails = bool(isinstance(vector_key, tuple) and vector_key and vector_key[0] == "simple-static")
         if cache_enabled and not self.camera_expanded_canvas_enabled():
-            cache_key = self.idle_layer_cache_key(vector_key, frame.shape)
+            cache_key = self.idle_layer_cache_key(vector_key, frame.shape, self.current_frame)
         try:
             if cache_key is not None and self._preview_trail_layer_cache_key == cache_key:
                 layers = self._preview_trail_layer_cache
@@ -1247,6 +1267,7 @@ class OverlayMixin:
             "show_camera_markers": False,
             "marker_mode": "point" if self.point_shape_check.isChecked() else ("box" if self.box_shape_check.isChecked() else "none"),
             "box_thickness": self.box_thickness_spin.value(),
+            "marker_box_styles": self.marker_box_styles(),
             "point_size": self.point_size_spin.value(),
             "point_fill": self.point_fill_check.isChecked(),
             "point_fill_use_id": self.point_fill_use_id_check.isChecked(),

@@ -37,8 +37,8 @@ class DisplayBoutlistTests(unittest.TestCase):
                     self.assertEqual(w.settings.path_mode,mode)
                     self.assertEqual(Path(w.file_video_edit.text()).is_absolute(),mode==0)
                     self.assertEqual(Path(w.decoder_ffmpeg_edit.text()).is_absolute(),mode==0)
-                    self.assertEqual(Path(w.detect_model_edit.text()).is_absolute(),mode==0)
-                    self.assertEqual(Path(w.detect_output_edit.text()).is_absolute(),mode==0)
+                    self.assertEqual(Path(w.inference_model_edit.text()).is_absolute(),mode==0)
+                    self.assertEqual(Path(w.inference_output_edit.text()).is_absolute(),mode==0)
                     w.save_display_settings(scope='Boutlist fields')
                     self.assertEqual(int(w.settings.value('paths/relative_paths')),mode)
                     self.assertEqual(Path(w.settings.value('decoder/ffmpeg_path')).is_absolute(),mode==0)
@@ -112,7 +112,7 @@ class DisplayBoutlistTests(unittest.TestCase):
                 w.refresh_settings_dirty_state();w.sync_fields_dialog.save_btn.click()
                 self.assertEqual(w._boutlist_field_mapping['fps'],'')
                 w.session.metadata['extra_note']='From annotation metadata'
-                self.assertEqual(w.current_point_boutlist_fields()['extra_note'],'From annotation metadata')
+                self.assertEqual(w.current_marker_boutlist_fields()['extra_note'],'From annotation metadata')
                 w.review_fields_dialog.save_btn.click()
                 self.assertEqual(w.verification_types[0]['question'],'Unrelated question draft')
             with self.window(path) as w:
@@ -175,9 +175,11 @@ class DisplayBoutlistTests(unittest.TestCase):
                     next(others.getItemPosition(others.indexOf(label))[0] for label in w.theme_combo.parentWidget().findChildren(QLabel) if label.text()=='UI size:'))
                 self.assertEqual(w.theme_combo.currentData(),'system')
                 saved=path.read_bytes()
-                for mode,dark in (('dark',True),('light',False)):
-                    w.theme_combo.setCurrentIndex(w.theme_combo.findData(mode))
+                shortcut = next(action for action in w.actions() if action.shortcut().toString() == 'Alt+T')
+                for mode,dark in (('light',False),('dark',True),('light',False)):
+                    shortcut.trigger()
                     self.app.processEvents()
+                    self.assertEqual(w.theme_combo.currentData(), mode)
                     self.assertEqual(self.app.palette().color(QPalette.Window).lightness()<128,dark)
                 self.assertEqual(path.read_bytes(),saved)
                 w.save_display_settings(scope='Others')
@@ -244,7 +246,7 @@ class DisplayBoutlistTests(unittest.TestCase):
             for mode,dark in (('light',False),('dark',True),('light',False)):
                 apply_ui_theme(self.app,mode)
                 for _ in range(3):self.app.processEvents()
-                for label in (w.file_video_info_label,w.file_csv_info_label,w.file_manual_info_label,w.file_demo_info_label):
+                for label in (w.file_video_info_label,w.file_annotation_info_label,w.file_manual_info_label,w.file_demo_info_label):
                     self.assertEqual(label.palette().color(label.foregroundRole()).lightness()>128,dark)
                 option=QStyleOptionViewItem();table.initViewItemOption(option)
                 table.itemDelegate().initStyleOption(option,table.model().index(1,0))

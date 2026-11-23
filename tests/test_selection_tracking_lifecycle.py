@@ -179,20 +179,20 @@ class SelectionTrackingLifecycleTests(unittest.TestCase):
         rows['source_annotation_path'] = ['old-a.csv', 'old-b.csv'] * (len(rows)//2)
         with ResultStore(path) as store:
             store.save(rows)
-        w.session.load_csv(path)
+        w.session.load_annotation(path)
         tag_loaded_sources(w.session, path)
-        w.detection_ui.raw_cache = path
+        w.inference_ui.raw_cache = path
         w.update_file_panel()
-        self.assertEqual(w.file_csv_stack.currentIndex(), 0)
-        self.assertEqual(Path(w.file_csv_edit.text()).resolve(), path.resolve())
-        self.assertEqual(w.file_csv_combo.count(), 1)
+        self.assertEqual(w.file_annotation_stack.currentIndex(), 0)
+        self.assertEqual(Path(w.file_annotation_edit.text()).resolve(), path.resolve())
+        self.assertEqual(w.file_annotation_combo.count(), 1)
         other = path.parent/'append.csv'
         rows.iloc[:1].to_csv(other, index=False)
         command, _ = csv_append_command(other, w.session.working_df)
         w.session.add_command(command)
         w.update_file_panel()
-        self.assertEqual(w.file_csv_stack.currentIndex(), 1)
-        self.assertEqual({w.file_csv_combo.itemData(i) for i in range(w.file_csv_combo.count())},
+        self.assertEqual(w.file_annotation_stack.currentIndex(), 1)
+        self.assertEqual({w.file_annotation_combo.itemData(i) for i in range(w.file_annotation_combo.count())},
                          {str(path.resolve()), str(other.resolve())})
         self.assertIn('old-a.csv', w.session.working_df.source_annotation_path.tolist())
 

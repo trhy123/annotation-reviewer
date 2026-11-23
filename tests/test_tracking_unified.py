@@ -337,7 +337,7 @@ class UnifiedGuiTests(unittest.TestCase):
             self.assertEqual(saved.loc[0,'scale_calibration'],scale)
             self.assertEqual(saved.loc[0,'camera_motion_dx'],4)
             reloaded=type(self.window.session)()
-            reloaded.load_csv(str(output))
+            reloaded.load_annotation(str(output))
             self.assertEqual(float(reloaded.frame_rows(1).iloc[0].x),50.)
         pd.testing.assert_frame_equal(original,self.window.session.working_df)
 

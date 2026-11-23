@@ -21,29 +21,29 @@ from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
 from detection.detection_config import load_config
-from ui.detection_dialogs import DetectionSettingsDialog
-from ui.detection_controller import (
+from ui.inference_dialogs import InferenceSettingsDialog
+from ui.inference_controller import (
     MAIN_PARAMETERS, add_batch_caches, prepare_batch,
 )
 from detection.raw_detection_cache import RawCacheWriter
-from ui.detection_dialogs import BatchDetectionDialog
+from ui.inference_dialogs import BatchInferenceDialog
 from ui.window import MainWindow
 
 
 class DetectionHarness(QWidget):
     """Use the real Detection panel/process methods without unrelated video backends."""
     display_file_path = MainWindow.display_file_path
-    _build_detection_panel = MainWindow._build_detection_panel
-    sync_detection_pipeline_controls = MainWindow.sync_detection_pipeline_controls
-    detection_worker_command = MainWindow.detection_worker_command
-    start_single_detection = MainWindow.start_single_detection
-    start_detection_process = MainWindow.start_detection_process
-    handle_detection_stdout = MainWindow.handle_detection_stdout
-    handle_detection_stderr = MainWindow.handle_detection_stderr
-    handle_detection_event = MainWindow.handle_detection_event
-    detection_finished = MainWindow.detection_finished
-    toggle_detection_pause = MainWindow.toggle_detection_pause
-    stop_detection_process = MainWindow.stop_detection_process
+    _build_inference_panel = MainWindow._build_inference_panel
+    sync_inference_pipeline_controls = MainWindow.sync_inference_pipeline_controls
+    inference_worker_command = MainWindow.inference_worker_command
+    start_single_inference = MainWindow.start_single_inference
+    start_inference_process = MainWindow.start_inference_process
+    handle_inference_stdout = MainWindow.handle_inference_stdout
+    handle_inference_stderr = MainWindow.handle_inference_stderr
+    handle_inference_event = MainWindow.handle_inference_event
+    inference_finished = MainWindow.inference_finished
+    toggle_inference_pause = MainWindow.toggle_inference_pause
+    stop_inference_process = MainWindow.stop_inference_process
     toggle_performance_monitor = MainWindow.toggle_performance_monitor
 
     def __init__(self, directory):
@@ -51,23 +51,23 @@ class DetectionHarness(QWidget):
         self.settings = QSettings(str(directory / "test.ini"), QSettings.Format.IniFormat)
         from core.class_catalog import load_class_catalog
         self.model_class_names = load_class_catalog(self.settings.fileName())[0]
-        self.detection_output_dir = directory / "output"
-        self.session = SimpleNamespace(video_path=directory / "video.mp4", csv_path=None, dirty=False)
+        self.inference_output_dir = directory / "output"
+        self.session = SimpleNamespace(video_path=directory / "video.mp4", annotation_path=None, dirty=False)
         self.current_frame = 5
-        self.detection_process = None
-        self.detection_control_file = None
-        self.latest_detection_partial_csv = None
-        self.temporary_detection_rows_by_frame = {}
+        self.inference_process = None
+        self.inference_control_file = None
+        self.latest_partial_annotation_path = None
+        self.temporary_inference_rows_by_frame = {}
         self.timer = QTimer(self)
         self.tracking_controller = SimpleNamespace(closed=False, yolo=SimpleNamespace(stop_then=lambda callback: callback()))
-        for name in ("choose_detection_model_file", "choose_detection_output_dir", "open_batch_detection_dialog",
-                     "apply_gpu_runtime_settings", "load_detection_result_csv", "load_video", "show_frame", "sync_video_to_frame",
+        for name in ("choose_inference_model_file", "choose_inference_output_dir", "open_batch_inference_dialog",
+                     "apply_gpu_runtime_settings", "load_inferred_annotations", "load_video", "show_frame", "sync_video_to_frame",
                      "register_table_widget", "remember_dir"):
             setattr(self, name, Mock())
-        self.resolve_detection_device_for_launch = Mock(return_value="cpu")
+        self.resolve_inference_device_for_launch = Mock(return_value="cpu")
         self.finish_tracking = Mock(return_value=True)
         self.remembered_dir = Mock(return_value=str(directory))
-        self.panel = self._build_detection_panel()
+        self.panel = self._build_inference_panel()
 
 
 class DetectionUITests(unittest.TestCase):
@@ -84,7 +84,7 @@ class DetectionUITests(unittest.TestCase):
         self.video = self.directory / "video.mp4"
         self.video.touch()
         self.main = DetectionHarness(self.directory)
-        self.ui = self.main.detection_ui
+        self.ui = self.main.inference_ui
         self.cache = self.directory / "input.raw.sqlite"
         writer = RawCacheWriter(self.cache, {"video_path": str(self.video), "fps": 25,
                                             "width": 640, "height": 480, "total_frames": 20})
@@ -118,11 +118,11 @@ class DetectionUITests(unittest.TestCase):
         self.main.session.dirty = True
         self.result_question.return_value = QMessageBox.StandardButton.Cancel
         self.ui.load_result(confirm=False)
-        self.main.load_detection_result_csv.assert_not_called()
+        self.main.load_inferred_annotations.assert_not_called()
         self.assertTrue(self.main.session.dirty)
         self.result_question.return_value = QMessageBox.StandardButton.Discard
         self.ui.load_result(confirm=False)
-        self.main.load_detection_result_csv.assert_called_once_with(self.ui.result_path)
+        self.main.load_inferred_annotations.assert_called_once_with(self.ui.result_path)
 
     def test_load_result_save_targets_review_not_preview(self):
         self.ui.result_path = self.directory / 'result.csv'
@@ -136,10 +136,10 @@ class DetectionUITests(unittest.TestCase):
         self.result_question.return_value = QMessageBox.StandardButton.Save
         self.ui.load_result(confirm=False)
         self.main.save_current_annotations.assert_called_once()
-        self.main.load_detection_result_csv.assert_called_once_with(self.ui.result_path)
+        self.main.load_inferred_annotations.assert_called_once_with(self.ui.result_path)
 
     def test_cancel_settings_after_new_cache_keeps_binding_and_raw_range(self):
-        dialog = DetectionSettingsDialog(self.ui)
+        dialog = InferenceSettingsDialog(self.ui)
         self.main.preview_raw_cache = Mock()
         self.ui.lab.client.send = Mock()
         self.assertTrue(self.ui.mount_cache(self.cache))
@@ -154,7 +154,7 @@ class DetectionUITests(unittest.TestCase):
         self.main.preview_raw_cache = Mock()
         self.ui.lab.client.send = Mock()
         self.assertTrue(self.ui.mount_cache(self.cache))
-        dialog = DetectionSettingsDialog(self.ui)
+        dialog = InferenceSettingsDialog(self.ui)
         dialog.use_settings()
         self.assertEqual(self.ui.lab.view, 'Raw')
         self.assertFalse(self.ui.lab.debounce.isActive())
@@ -164,7 +164,7 @@ class DetectionUITests(unittest.TestCase):
         self.main.preview_raw_cache = Mock()
         self.ui.lab.client.send = Mock()
         self.assertTrue(self.ui.mount_cache(self.cache))
-        dialog = DetectionSettingsDialog(self.ui)
+        dialog = InferenceSettingsDialog(self.ui)
         self.addCleanup(dialog.close)
         dialog.editors[("parameters", "MAX_INTERP_SECONDS")][0].setValue(.37)
         self.assertFalse(self.ui.lab.debounce.isActive())
@@ -191,41 +191,41 @@ class DetectionUITests(unittest.TestCase):
         self.assertEqual(slider.mark_frame_at(position), expected)
 
     def test_compact_row_above_status_and_three_modes(self):
-        combo = self.main.detect_mode_combo
+        combo = self.main.inference_mode_combo
         self.assertEqual([combo.itemData(i) for i in range(combo.count())], ["raw-only", "raw-postprocess", "replay"])
-        layout = self.main.detect_tabs.widget(0).layout()
+        layout = self.main.inference_tabs.widget(0).layout()
         self.assertIs(layout.itemAtPosition(4, 1).widget(), combo)
-        self.assertIs(layout.itemAtPosition(4, 6).widget(), self.main.detect_batch_btn)
+        self.assertIs(layout.itemAtPosition(4, 6).widget(), self.main.inference_batch_btn)
         self.assertIs(layout.itemAtPosition(4, 4).widget(), self.ui.cache_btn)
         self.assertIs(layout.itemAtPosition(5, 6).widget(), self.ui.load_btn)
-        self.assertIs(layout.itemAtPosition(6, 0).widget(), self.main.detect_status_scroll)
-        self.assertFalse(self.main.detect_status_label.wordWrap())
+        self.assertIs(layout.itemAtPosition(6, 0).widget(), self.main.inference_status_scroll)
+        self.assertFalse(self.main.inference_status_label.wordWrap())
 
     def test_config_mode_and_fields_persist_without_starting_inference(self):
-        dialog = DetectionSettingsDialog(self.ui)
+        dialog = InferenceSettingsDialog(self.ui)
         dialog.scheme_combo.setCurrentIndex(1)
         dialog.compare_scheme()
         dialog.use_scheme()
         dialog.editors[("parameters", "MAX_INTERP_SECONDS")][0].setValue(.4)
-        self.main.detect_mode_combo.setCurrentIndex(0)
-        self.main.detect_batch_wait_spin.setValue(.7)
-        self.main.detect_show_frame_check.setChecked(False)
+        self.main.inference_mode_combo.setCurrentIndex(0)
+        self.main.inference_batch_wait_spin.setValue(.7)
+        self.main.inference_show_frame_check.setChecked(False)
         dialog.use_settings()
         restored = DetectionHarness(self.directory)
         try:
-            self.assertEqual(restored.detection_ui.effective_config()["preset"], "bee_hornet_revised")
-            self.assertEqual(restored.detection_ui.effective_config()["parameters"]["MAX_INTERP_SECONDS"], .4)
-            self.assertEqual(restored.detect_mode_combo.currentData(), "raw-only")
-            self.assertAlmostEqual(restored.detect_batch_wait_spin.value(), .7)
-            self.assertFalse(restored.detect_show_frame_check.isChecked())
+            self.assertEqual(restored.inference_ui.effective_config()["preset"], "bee_hornet_revised")
+            self.assertEqual(restored.inference_ui.effective_config()["parameters"]["MAX_INTERP_SECONDS"], .4)
+            self.assertEqual(restored.inference_mode_combo.currentData(), "raw-only")
+            self.assertAlmostEqual(restored.inference_batch_wait_spin.value(), .7)
+            self.assertFalse(restored.inference_show_frame_check.isChecked())
         finally:
-            restored.detection_ui.close()
+            restored.inference_ui.close()
             restored.close()
             dialog.close()
 
     def test_new_inputs_ignore_wheel_and_have_help(self):
-        dialog = DetectionSettingsDialog(self.ui)
-        targets = [dialog.scheme_combo, self.main.detect_mode_combo,
+        dialog = InferenceSettingsDialog(self.ui)
+        targets = [dialog.scheme_combo, self.main.inference_mode_combo,
                    dialog.editors[("parameters", "MAX_INTERP_SECONDS")][0]]
         for widget in targets:
             getter = widget.currentIndex if hasattr(widget, "currentIndex") else widget.value
@@ -242,34 +242,34 @@ class DetectionUITests(unittest.TestCase):
 
     def test_progress_batches_cover_skipped_frames_and_sync_real_video(self):
         proc = QProcess(self.main)
-        proc.setProperty("detection_mode", "raw-postprocess")
+        proc.setProperty("inference_mode", "raw-postprocess")
         proc.setProperty("video_path", str(self.video))
         proc.setProperty("worker_backend", "source")
-        self.main.detect_show_frame_check.setChecked(True)
+        self.main.inference_show_frame_check.setChecked(True)
         frames = [{"frame": f, "rows": [{"frame": f, "track_id": 7}]} for f in range(1, 7)]
-        self.main.handle_detection_event(dict(event="progress", frame=6, total=20, device="cuda:0",
+        self.main.handle_inference_event(dict(event="progress", frame=6, total=20, device="cuda:0",
                                              rate=.45, rows=frames[-1]["rows"], preview_frames=frames), proc=proc)
-        self.assertEqual(set(self.main.temporary_detection_rows_by_frame), set(range(1, 7)))
+        self.assertEqual(set(self.main.temporary_inference_rows_by_frame), set(range(1, 7)))
         self.main.sync_video_to_frame.assert_called_once_with(6, update_panels=False, browse=False)
         self.main.show_frame.assert_not_called()
-        self.assertIn("(0.45x)", self.main.detect_status_label.text())
+        self.assertIn("(0.45x)", self.main.inference_status_label.text())
 
     def test_empty_session_autoload_and_existing_annotations_protected(self):
         result = self.directory / "final.csv"
         result.write_text("frame,track_id\n1,7\n", encoding="utf-8")
         self.main.session.working_df = pd.DataFrame()
         proc = QProcess(self.main)
-        proc.setProperty("detection_mode", "raw-postprocess")
+        proc.setProperty("inference_mode", "raw-postprocess")
         proc.setProperty("video_path", str(self.video))
         self.ui.handle_event({"event": "started"}, proc=proc)
         self.ui.handle_event({"event": "done", "csv": str(result), "rows": 1}, proc=proc)
-        self.main.load_detection_result_csv.assert_called_once_with(result)
-        self.main.load_detection_result_csv.reset_mock()
+        self.main.load_inferred_annotations.assert_called_once_with(result)
+        self.main.load_inferred_annotations.reset_mock()
         self.main.session.working_df = pd.DataFrame({"frame": [1], "track_id": [8]})
         proc.setProperty("auto_load_empty", False)
         self.ui.handle_event({"event": "started"}, proc=proc)
         self.ui.handle_event({"event": "done", "csv": str(result), "rows": 1}, proc=proc)
-        self.main.load_detection_result_csv.assert_not_called()
+        self.main.load_inferred_annotations.assert_not_called()
 
     def test_existing_annotations_prompt_once_and_accept_loads(self):
         result = self.directory / "final.csv"
@@ -277,17 +277,17 @@ class DetectionUITests(unittest.TestCase):
         self.main.session.working_df = pd.DataFrame({"frame": [1], "track_id": [8]})
         self.result_question.return_value = QMessageBox.StandardButton.Yes
         proc = QProcess(self.main)
-        proc.setProperty("detection_mode", "raw-postprocess")
+        proc.setProperty("inference_mode", "raw-postprocess")
         proc.setProperty("video_path", str(self.video))
         self.ui.handle_event({"event": "started"}, proc=proc)
         self.ui.handle_event({"event": "done", "csv": str(result)}, proc=proc)
         self.ui.handle_event({"event": "done", "csv": str(result)}, proc=proc)
         self.result_question.assert_called_once()
-        self.main.load_detection_result_csv.assert_called_once_with(result)
+        self.main.load_inferred_annotations.assert_called_once_with(result)
 
     def test_default_label_generic_english_tip_and_alias(self):
         from detection.detection_config import load_config
-        dialog = DetectionSettingsDialog(self.ui)
+        dialog = InferenceSettingsDialog(self.ui)
         self.assertEqual(dialog.scheme_combo.itemText(0), "General")
         self.assertNotIn("Revised", dialog.scheme_combo.toolTip())
         dialog.scheme_combo.setCurrentIndex(1)
@@ -306,43 +306,43 @@ class DetectionUITests(unittest.TestCase):
         result.touch()
         self.main.session.working_df = pd.DataFrame()
         proc = QProcess(self.main)
-        proc.setProperty("detection_mode", "raw-postprocess")
+        proc.setProperty("inference_mode", "raw-postprocess")
         proc.setProperty("video_path", str(self.video))
         self.ui.handle_event({"event": "started"}, proc=proc)
         self.main.session.dirty = True
         self.ui.handle_event({"event": "done", "csv": str(result)}, proc=proc)
-        self.main.load_detection_result_csv.assert_not_called()
+        self.main.load_inferred_annotations.assert_not_called()
         self.main.session.dirty = False
         proc.setProperty("is_preview", True)
         proc.setProperty("auto_load_empty", None)
         self.ui.handle_event({"event": "started"}, proc=proc)
         self.ui.handle_event({"event": "done", "csv": str(result)}, proc=proc)
-        self.main.load_detection_result_csv.assert_not_called()
+        self.main.load_inferred_annotations.assert_not_called()
 
     def test_status_has_two_unwrapped_lines_and_horizontal_scroll(self):
         self.main.panel.resize(600, 280)
         self.main.panel.show()
         self.ui.set_status("Done\n" + "very-long-output-path/" * 35)
         self.app.processEvents()
-        self.assertEqual(self.main.detect_status_label.text().count("\n"), 1)
-        self.assertGreater(self.main.detect_status_scroll.horizontalScrollBar().maximum(), 0)
-        self.assertLess(self.main.detect_status_scroll.height(), 70)
+        self.assertEqual(self.main.inference_status_label.text().count("\n"), 1)
+        self.assertGreater(self.main.inference_status_scroll.horizontalScrollBar().maximum(), 0)
+        self.assertLess(self.main.inference_status_scroll.height(), 70)
 
     def test_configured_worker_precedes_source_and_source_remains_available(self):
         compiled = self.directory / "DetectionWorker.exe"
         compiled.touch()
         self.main.settings.setValue("detection/worker_path", str(compiled))
-        program, prefix = self.main.detection_worker_command()
+        program, prefix = self.main.inference_worker_command()
         self.assertEqual(Path(program),compiled)
         self.assertEqual(prefix,[])
         self.main.settings.remove('detection/worker_path')
-        program,prefix=self.main.detection_worker_command()
+        program,prefix=self.main.inference_worker_command()
         self.assertEqual(Path(prefix[0]).name, "detection_worker.py")
         self.assertEqual(program, sys.executable)
 
     def test_presets_reset_and_only_main_fields_preserve_hidden_parameters(self):
         self.ui.config = load_config("bee_hornet_revised", {"parameters": {"SHORT_DUP_IOU": 0.67}})
-        dialog = DetectionSettingsDialog(self.ui)
+        dialog = InferenceSettingsDialog(self.ui)
         self.assertEqual(dialog.scheme_combo.currentData(), "bee_hornet_revised")
         keys = {path[1] for path in dialog.editors if path[0] == "parameters"}
         self.assertTrue(set(MAIN_PARAMETERS) <= keys)
@@ -363,22 +363,22 @@ class DetectionUITests(unittest.TestCase):
         dialog.close()
 
     def test_no_cache_replay_is_validated_without_device_probe(self):
-        self.main.detect_mode_combo.setCurrentIndex(2)
-        with patch("ui.detection_controller.QMessageBox.warning") as warning:
-            self.main.start_single_detection()
+        self.main.inference_mode_combo.setCurrentIndex(2)
+        with patch("ui.inference_controller.QMessageBox.warning") as warning:
+            self.main.start_single_inference()
         warning.assert_called_once()
         self.assertIn("raw cache", warning.call_args.args[2])
-        self.main.resolve_detection_device_for_launch.assert_not_called()
+        self.main.resolve_inference_device_for_launch.assert_not_called()
         self.assertIsNone(self.ui.replay_process)
 
     def test_preview_while_paused_owns_process_control_and_endpoint(self):
         raw = QProcess(self.main)
         raw.setProperty("launch_pending", True)
-        self.main.detection_process = raw
+        self.main.inference_process = raw
         control = self.directory / "raw.ctl"
         control.write_text("pause", encoding="utf-8")
-        self.main.detection_control_file = control
-        self.main.detect_pause_btn.setText("Resume")
+        self.main.inference_control_file = control
+        self.main.inference_pause_btn.setText("Resume")
         self.ui.raw_cache = self.cache
         self.ui.config = load_config("bee_hornet_revised")
         with patch.object(QProcess, "start"):
@@ -389,21 +389,21 @@ class DetectionUITests(unittest.TestCase):
         self.assertEqual(args["--raw-cache"], str(self.cache))
         self.assertEqual(args["--preset"], "bee_hornet_revised")
         self.assertEqual(json.loads(Path(args["--postprocess-config"]).read_text(encoding="utf-8")), self.ui.config)
-        self.assertIs(self.main.detection_process, raw)
-        self.assertEqual(self.main.detection_control_file, control)
+        self.assertIs(self.main.inference_process, raw)
+        self.assertEqual(self.main.inference_control_file, control)
         self.assertNotEqual(replay.property("control_file"), str(control))
         self.assertEqual(control.read_text(), "pause")
         self.assertIn("cached prefix", self.ui.detail)
         self.ui.handle_event({"event": "progress", "frame": 5, "total": 10, "rows": []}, proc=replay)
-        self.assertEqual(self.main.temporary_detection_rows_by_frame, {})
+        self.assertEqual(self.main.temporary_inference_rows_by_frame, {})
         self.ui.replay_finished(replay, 0)
-        self.assertEqual(self.main.detect_pause_btn.text(), "Resume")
-        self.assertIs(self.main.detection_process, raw)
+        self.assertEqual(self.main.inference_pause_btn.text(), "Resume")
+        self.assertIs(self.main.inference_process, raw)
 
     def test_preview_requires_matching_video_and_clamps_endpoint(self):
         self.ui.raw_cache = self.cache
         self.main.session.video_path = self.directory / "different.mp4"
-        with patch("ui.detection_controller.QMessageBox.warning") as warning:
+        with patch("ui.inference_controller.QMessageBox.warning") as warning:
             self.assertIsNone(self.ui.start_replay(preview=True))
         warning.assert_called_once()
         self.main.session.video_path = self.video
@@ -428,43 +428,43 @@ class DetectionUITests(unittest.TestCase):
 
     def test_raw_launch_contract_and_no_implicit_load_on_done(self):
         for index, mode in enumerate(("raw-only", "raw-postprocess")):
-            self.main.detect_mode_combo.setCurrentIndex(index)
+            self.main.inference_mode_combo.setCurrentIndex(index)
             with patch.object(QProcess, "start"):
-                proc = self.main.start_detection_process(self.video, self.directory / "output")
+                proc = self.main.start_inference_process(self.video, self.directory / "output")
             self.assertEqual(self.args(proc)["--mode"], mode)
             self.assertIn("--postprocess-config", self.args(proc))
             self.assertEqual(proc.property("worker_backend"), "source")
-            self.main.handle_detection_event({"event": "done", "rows": 12, "csv": "", "raw_cache": str(self.cache), "raw_state": "complete"}, proc=proc)
+            self.main.handle_inference_event({"event": "done", "rows": 12, "csv": "", "raw_cache": str(self.cache), "raw_state": "complete"}, proc=proc)
             self.assertEqual(self.ui.raw_cache, self.cache)
             self.assertIn("cached prefix", self.ui.cache_btn.toolTip())
             self.assertIn("frame 10", self.ui.cache_btn.toolTip())
             self.assertTrue(self.ui.cache_btn.isChecked())
-            self.assertIn("12 rows", self.main.detect_status_label.text())
-            self.main.load_detection_result_csv.assert_not_called()
-            self.main.detection_finished(proc, 0, QProcess.ExitStatus.NormalExit)
+            self.assertIn("12 rows", self.main.inference_status_label.text())
+            self.main.load_inferred_annotations.assert_not_called()
+            self.main.inference_finished(proc, 0, QProcess.ExitStatus.NormalExit)
 
     def test_preview_load_explicit_and_dirty_review_protected(self):
         csv = self.directory / "preview.csv"
         csv.write_text("frame,track_id\n1,1\n", encoding="utf-8")
         proc = QProcess(self.main)
-        proc.setProperty("detection_mode", "replay")
+        proc.setProperty("inference_mode", "replay")
         proc.setProperty("video_path", str(self.video))
-        self.main.handle_detection_event({"event": "done", "csv": str(csv), "rows": 1}, proc=proc)
-        self.main.load_detection_result_csv.assert_not_called()
+        self.main.handle_inference_event({"event": "done", "csv": str(csv), "rows": 1}, proc=proc)
+        self.main.load_inferred_annotations.assert_not_called()
         self.main.session.dirty = True
-        with patch("ui.detection_controller.QMessageBox.information"):
+        with patch("ui.inference_controller.QMessageBox.information"):
             self.ui.load_result()
-        self.main.load_detection_result_csv.assert_not_called()
+        self.main.load_inferred_annotations.assert_not_called()
         self.main.session.dirty = False
-        with patch("ui.detection_controller.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
+        with patch("ui.inference_controller.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
             self.ui.load_result()
-        self.main.load_detection_result_csv.assert_not_called()
-        with patch("ui.detection_controller.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+        self.main.load_inferred_annotations.assert_not_called()
+        with patch("ui.inference_controller.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
             self.ui.load_result()
-        self.main.load_detection_result_csv.assert_called_once_with(csv)
+        self.main.load_inferred_annotations.assert_called_once_with(csv)
 
     def test_batch_cache_selection_and_replay_skips_device_probe(self):
-        batch = BatchDetectionDialog(self.main)
+        batch = BatchInferenceDialog(self.main)
         batch.mode_combo.setCurrentIndex(2)
         add_batch_caches(batch, [str(self.cache), str(self.cache)])
         self.assertEqual(len(batch.jobs), 1)
@@ -472,12 +472,12 @@ class DetectionUITests(unittest.TestCase):
         self.assertTrue(prepare_batch(batch))
         batch.current_index = 0
         with patch.object(QProcess, "start"):
-            proc = self.main.start_detection_process(self.video, self.directory / "output", batch_dialog=batch)
+            proc = self.main.start_inference_process(self.video, self.directory / "output", batch_dialog=batch)
         self.assertEqual(self.args(proc)["--mode"], "replay")
         self.assertEqual(self.args(proc)["--raw-cache"], str(self.cache.resolve()))
         self.assertEqual(self.args(proc)["--preview-end"], "10")
         self.assertIn("cached prefix", batch.job_frames_text(batch.jobs[0]))
-        self.main.resolve_detection_device_for_launch.assert_not_called()
+        self.main.resolve_inference_device_for_launch.assert_not_called()
         batch.active_processes[proc] = 0
         batch.handle_worker_event({"event": "done", "csv": "", "raw_cache": str(self.cache)}, proc)
         self.assertEqual(batch.jobs[0]["output"], str(self.cache))
@@ -485,20 +485,20 @@ class DetectionUITests(unittest.TestCase):
         batch.close()
 
     def test_batch_rejects_videos_in_replay_and_cache_entries_in_raw_modes(self):
-        batch = BatchDetectionDialog(self.main)
+        batch = BatchInferenceDialog(self.main)
         batch.jobs = [{"video": str(self.video)}]
         batch.mode_combo.setCurrentIndex(2)
-        with patch("ui.detection_controller.QMessageBox.warning"):
+        with patch("ui.inference_controller.QMessageBox.warning"):
             self.assertFalse(prepare_batch(batch))
         batch.jobs = []
         add_batch_caches(batch, [str(self.cache)])
         batch.mode_combo.setCurrentIndex(0)
-        with patch("ui.detection_controller.QMessageBox.warning"):
+        with patch("ui.inference_controller.QMessageBox.warning"):
             self.assertFalse(prepare_batch(batch))
         batch.close()
 
     def test_raw_batch_can_run_again_after_output_cache_is_reported(self):
-        batch = BatchDetectionDialog(self.main)
+        batch = BatchInferenceDialog(self.main)
         batch.jobs = [{"video": str(self.video), "raw_cache": str(self.cache), "status": "done"}]
         for index in (0, 1):
             batch.mode_combo.setCurrentIndex(index)
@@ -512,9 +512,9 @@ class DetectionUITests(unittest.TestCase):
         writer.finish()
         writer.close()
         proc = QProcess(self.main)
-        proc.setProperty("detection_mode", "raw-only")
+        proc.setProperty("inference_mode", "raw-only")
         proc.setProperty("video_path", str(self.video))
-        self.main.handle_detection_event({"event": "done", "csv": "", "raw_cache": str(complete_cache),
+        self.main.handle_inference_event({"event": "done", "csv": "", "raw_cache": str(complete_cache),
                                           "raw_state": "complete", "raw_complete": True, "rows": 0}, proc=proc)
         self.assertIn("complete", self.ui.cache_btn.toolTip())
         self.assertNotIn("cached prefix", self.ui.cache_btn.toolTip())
@@ -538,11 +538,11 @@ class DetectionUITests(unittest.TestCase):
                 patch.object(QMessageBox, "critical") as critical:
             window = MainWindow()
             try:
-                window.load_csv(Default)
+                window.load_annotation(Default)
                 critical.assert_not_called()
                 self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7})
                 with patch("ui.operations.file.get_open_file_name", return_value=("", "")) as chooser:
-                    window.open_csv_dialog()
+                    window.open_annotation_dialog()
                     self.assertEqual(chooser.call_args.args[2], str(Default))
                     window.session.video_path = self.video
                     window.open_video_dialog()
@@ -553,15 +553,15 @@ class DetectionUITests(unittest.TestCase):
                     window.manual_track_path = None
                 with patch.object(QMessageBox, "exec", return_value=0), \
                      patch.object(QMessageBox, "clickedButton", new=lambda box: next(b for b in box.buttons() if b.text() == "Append")):
-                    window.import_csv_dialog(replay_result)
+                    window.import_annotation_dialog(replay_result)
                 critical.assert_not_called()
                 self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7, 9})
                 window.command_mode_tabs.setCurrentWidget(window.file_tab_widget)
-                self.assertEqual(window.file_csv_stack.currentIndex(), 1)
-                self.assertEqual(window.file_csv_combo.count(), 2)
-                window.file_csv_combo.setCurrentIndex(window.file_csv_combo.findData(str(replay_result.resolve())))
+                self.assertEqual(window.file_annotation_stack.currentIndex(), 1)
+                self.assertEqual(window.file_annotation_combo.count(), 2)
+                window.file_annotation_combo.setCurrentIndex(window.file_annotation_combo.findData(str(replay_result.resolve())))
                 with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-                    window.close_selected_csv_source()
+                    window.close_selected_annotation_source()
                 self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7})
                 window.session.undo()
                 self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {7, 9})
@@ -576,13 +576,13 @@ class DetectionUITests(unittest.TestCase):
                 window.session.set_video_info(self.video, fps=25, total_frames=10, width=640, height=480)
                 window.current_frame = 5
                 with patch.object(window, "sync_video_to_frame") as sync:
-                    self.assertTrue(window.detection_ui.mount_cache(self.cache))
+                    self.assertTrue(window.inference_ui.mount_cache(self.cache))
                     sync.assert_called_once()
                 self.assertIsNone(window._raw_preview_cache)
-                self.assertTrue(window.detection_ui.lab.active())
-                self.assertEqual(window.detection_ui.lab.view, 'Raw')
-                self.assertFalse(window.detection_ui.lab.debounce.isActive())
-                self.assertIn('RAW', window.detection_ui.lab.hud.text())
+                self.assertTrue(window.inference_ui.lab.active())
+                self.assertEqual(window.inference_ui.lab.view, 'Raw')
+                self.assertFalse(window.inference_ui.lab.debounce.isActive())
+                self.assertIn('RAW', window.inference_ui.lab.hud.text())
                 self.assertTrue(window.slider.property('labPreview'))
                 self.assertTrue(window.tabs.isTabVisible(0))
                 self.assertIn('(Raw)', window.tabs.tabText(0))
@@ -605,20 +605,20 @@ class DetectionUITests(unittest.TestCase):
                                for table in window.ids_tables.values() for i in range(table.rowCount())]
                 self.assertEqual(preview_ids, [99])
                 window.canvas.mouseVideoDoubleClicked.emit(50, 60)
-                self.assertTrue(window.detection_ui.lab.isolate_focus)
+                self.assertTrue(window.inference_ui.lab.isolate_focus)
                 window.update_track_table()
                 self.assertEqual(window.track_table.rowCount(), 1)
                 self.assertEqual(window.track_table.item(0, 0).data(Qt.ItemDataRole.UserRole + 1), 99)
                 points = window.tracking_input.pickable_trail_points(visible_only=False)
                 self.assertEqual(set(points[:, 0]), {99})
                 pd.testing.assert_frame_equal(window.session.working_df, reviewed)
-                self.assertIn('SINGLE ONLY', window.detection_ui.lab.hud.text())
+                self.assertIn('SINGLE ONLY', window.inference_ui.lab.hud.text())
                 window.canvas.mouseVideoDoubleClicked.emit(500, 400)
-                self.assertFalse(window.detection_ui.lab.isolate_focus)
-                lab = window.detection_ui.lab
+                self.assertFalse(window.inference_ui.lab.isolate_focus)
+                lab = window.inference_ui.lab
                 interval = (lab.start, lab.end, lab.anchor_frame)
                 with patch.object(lab.client, 'send') as send:
-                    dialog = DetectionSettingsDialog(window.detection_ui)
+                    dialog = InferenceSettingsDialog(window.inference_ui)
                     self.assertEqual(lab.view, 'Raw')
                     self.assertEqual((lab.start, lab.end, lab.anchor_frame), interval)
                     self.assertFalse(lab.debounce.isActive())
@@ -643,21 +643,21 @@ class DetectionUITests(unittest.TestCase):
                 self.assertEqual([table.item(i, 0).data(Qt.ItemDataRole.UserRole)
                                   for table in window.ids_tables.values() for i in range(table.rowCount())], [77])
                 pd.testing.assert_frame_equal(window.session.working_df, reviewed)
-                self.assertEqual(window.file_csv_combo.count(), 2)
-                window.file_csv_combo.setCurrentIndex(window.file_csv_combo.findData(str(self.cache.resolve())))
+                self.assertEqual(window.file_annotation_combo.count(), 2)
+                window.file_annotation_combo.setCurrentIndex(window.file_annotation_combo.findData(str(self.cache.resolve())))
                 with patch.object(window, "show_frame"):
-                    window.close_selected_csv_source()
-                self.assertIsNone(window.detection_ui.raw_cache)
+                    window.close_selected_annotation_source()
+                self.assertIsNone(window.inference_ui.raw_cache)
                 self.assertTrue(window.tabs.isTabVisible(0))
                 self.assertFalse(window.slider.property('labPreview'))
                 self.assertTrue(lab.hud.isHidden())
-                self.assertFalse(window.detection_ui.cache_btn.isChecked())
+                self.assertFalse(window.inference_ui.cache_btn.isChecked())
                 self.assertTrue(self.cache.exists())
-                self.assertEqual(window.detection_preview_rows(1), [])
+                self.assertEqual(window.inference_preview_rows(1), [])
                 pd.testing.assert_frame_equal(window.session.working_df, reviewed)
-                window.detection_ui.result_path = replay_result
+                window.inference_ui.result_path = replay_result
                 with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-                    window.detection_ui.load_result()
+                    window.inference_ui.load_result()
                 critical.assert_not_called()
                 self.assertEqual(set(window.session.working_df["track_id"].astype(int)), {9})
                 self.assertEqual(Default.read_bytes(), original)
@@ -670,15 +670,15 @@ class DetectionUITests(unittest.TestCase):
                 self.app.processEvents()
 
     def test_save_as_exports_effective_config(self):
-        dialog = DetectionSettingsDialog(self.ui)
+        dialog = InferenceSettingsDialog(self.ui)
         output = self.directory / "custom.json"
         dialog.editors[("modules", "roi_similarity")][0].setChecked(True)
-        with patch("ui.detection_controller.QFileDialog.getSaveFileName", return_value=(str(output), "")):
+        with patch("ui.inference_controller.QFileDialog.getSaveFileName", return_value=(str(output), "")):
             dialog.save_as()
         self.assertTrue(json.loads(output.read_text(encoding="utf-8"))["modules"]["roi_similarity"])
         dialog.compare_scheme()
         dialog.use_scheme()
-        with patch("ui.detection_dialogs.get_open_file_name", return_value=(str(output), "")):
+        with patch("ui.inference_dialogs.get_open_file_name", return_value=(str(output), "")):
             dialog.load_preset()
         self.assertTrue(dialog.effective_config()["modules"]["roi_similarity"])
         dialog.close()
@@ -689,7 +689,7 @@ class DetectionUITests(unittest.TestCase):
         payload = json.dumps({"event": "done", "csv": str(result), "rows": 1, "raw_cache": str(self.cache)})
         script = "import sys; sys.stdout.write(" + repr(payload) + "); sys.stdout.flush()"
         self.ui.raw_cache = self.cache
-        with patch.object(self.main, "detection_worker_command", return_value=(sys.executable, ["-c", script])):
+        with patch.object(self.main, "inference_worker_command", return_value=(sys.executable, ["-c", script])):
             self.ui.start_replay(preview=True)
         deadline = time.monotonic() + 8
         while self.ui.replay_process is not None and time.monotonic() < deadline:
@@ -698,29 +698,29 @@ class DetectionUITests(unittest.TestCase):
         self.assertIsNone(self.ui.replay_process)
         self.assertEqual(self.ui.result_path, result)
         self.assertIn("Done", self.ui.detail)
-        self.main.load_detection_result_csv.assert_not_called()
+        self.main.load_inferred_annotations.assert_not_called()
 
     def test_replay_failed_start_releases_own_control_without_touching_paused_raw(self):
         raw = QProcess(self.main)
-        self.main.detection_process = raw
+        self.main.inference_process = raw
         control = self.directory / "paused.ctl"
         control.write_text("pause", encoding="utf-8")
-        self.main.detection_control_file = control
+        self.main.inference_control_file = control
         self.ui.raw_cache = self.cache
-        with patch.object(self.main, "detection_worker_command", return_value=(str(self.directory / "missing.exe"), [])):
+        with patch.object(self.main, "inference_worker_command", return_value=(str(self.directory / "missing.exe"), [])):
             self.ui.start_replay(preview=True)
         deadline = time.monotonic() + 3
         while self.ui.replay_process is not None and time.monotonic() < deadline:
             self.app.processEvents()
             time.sleep(0.005)
         self.assertIsNone(self.ui.replay_process)
-        self.assertIs(self.main.detection_process, raw)
+        self.assertIs(self.main.inference_process, raw)
         self.assertEqual(control.read_text(), "pause")
         self.assertIn("failed", self.ui.detail.lower())
         self.assertIn("compiled", self.ui.detail)
 
     def test_dialog_import_does_not_load_inference_libraries(self):
-        result = subprocess.run([sys.executable, "-c", "import sys; import ui.detection_controller; "
+        result = subprocess.run([sys.executable, "-c", "import sys; import ui.inference_controller; "
                                  "assert 'ultralytics' not in sys.modules; assert 'torch' not in sys.modules"],
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)

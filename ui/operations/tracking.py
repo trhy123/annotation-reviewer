@@ -719,21 +719,21 @@ class OperationsTrackingMixin:
 
     def tracking_yolo_launch_spec(self):
         for proc in self.findChildren(QProcess):
-            if proc.property("detection_job") and (proc.property("launch_pending") or proc.state() != QProcess.ProcessState.NotRunning):
-                self.tracking_controller.status(tr("YOLO assist unavailable during full-video detection; fixed boxes retained."))
+            if proc.property("inference_job") and (proc.property("launch_pending") or proc.state() != QProcess.ProcessState.NotRunning):
+                self.tracking_controller.status(tr("YOLO assist unavailable during full-video inference; fixed boxes retained."))
                 return None
-        model = resolve_config_path(self.detect_model_edit.text().strip(), DEFAULT_MODEL_PATH)
+        model = resolve_config_path(self.inference_model_edit.text().strip(), DEFAULT_MODEL_PATH)
         if not model.is_file():
-            self.tracking_controller.status(tr("Choose an existing model in Detection before using YOLO assist; fixed boxes retained."))
+            self.tracking_controller.status(tr("Choose an existing model in Inference before using YOLO assist; fixed boxes retained."))
             return None
         try:
-            program, prefix = self.detection_worker_command()
+            program, prefix = self.inference_worker_command()
         except Exception as exc:
             self.tracking_controller.status(tr('YOLO assist unavailable: {v0}', v0=(exc)))
             return None
-        args = [*prefix, "--roi-server", "--model", str(model), "--device", self.detect_device_combo.currentText()]
+        args = [*prefix, "--roi-server", "--model", str(model), "--device", self.inference_device_combo.currentText()]
         args += ["--class-names",json.dumps(self.model_class_names,ensure_ascii=True,separators=(',',':'))]
-        if self.detect_half_check.isChecked():
+        if self.inference_half_check.isChecked():
             args.append("--half")
         return program, tuple(args), "1" if self.gpu_tf32_check.isChecked() else "0"
 
@@ -1068,16 +1068,17 @@ class OperationsTrackingMixin:
             row = buffer.rows.get(f) or (buffer.original[f][0] if f in buffer.original else None)
             if row and math.isfinite(safe_float(row.get("x"))) and math.isfinite(safe_float(row.get("y"))):
                 points.append((f, float(row["x"]), float(row["y"])))
-        groups, smoothed, _frames = self.smoothed_trail_group_cache(points)
+        groups, smoothed, _frames = self.smoothed_trail_group_cache(self.reference_trail_points(points))
         ranges = self.trail_allowed_frame_ranges('before') or None
         groups = [part for group in groups for part in self.trail_group_slices_for_ranges(group, ranges)]
         smoothed = [part for group in smoothed for part in self.trail_group_slices_for_ranges(group, ranges)]
         style = self.before_style_edit.currentText() if isinstance(self.before_style_edit, QComboBox) else self.before_style_edit.text()
         if simple:
             color = self.color_tuple(self.before_start_color) if self.before_apply_color_all_check.isChecked() else self.id_rgb(buffer.track_id)
-            return [dict(track_id=buffer.track_id, points=[(x, y) for _f, x, y in group],
+            trails = [dict(track_id=buffer.track_id, points=[(x, y) for _f, x, y in group],
                 style=style, alpha=self.before_start_alpha_spin.value(), thickness=self.before_start_width_spin.value(), color=color)
                 for group in groups if len(group) > 1]
+            return self.trails_in_current_frame(trails, frame)
         trails = []
         distance = self.trail_shared_fade_distance('before', frame)
         self.append_dynamic_trails_from_segment_table(trails, self.trail_segment_table_from_smoothed_groups(smoothed),
@@ -1085,8 +1086,8 @@ class OperationsTrackingMixin:
             first_frame=first, last_frame=last, far_at=distance, start_alpha=self.before_start_alpha_spin.value(),
             end_alpha=self.before_end_alpha_spin.value(), start_width=self.before_start_width_spin.value(),
             end_width=self.before_end_width_spin.value(), style=style,
-            color_fn=lambda ratio: self.interpolated_trail_color(buffer.track_id, ratio, 1, "before"))
-        return trails
+            colors=self.trail_endpoint_rgbs(self.id_rgb(buffer.track_id), "before"))
+        return self.trails_in_current_frame(trails, frame)
 
     def finish_tracking(self) -> bool:
         return not hasattr(self, "tracking_controller") or self.tracking_controller.finish()

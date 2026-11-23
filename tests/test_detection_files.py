@@ -5,6 +5,7 @@ from types import MethodType, SimpleNamespace
 from unittest.mock import Mock, patch
 import pandas as pd
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 from test_detection_ui import DetectionHarness
 from detection.raw_detection_cache import RawCacheWriter
@@ -93,13 +94,13 @@ class DetectionFilesTests(unittest.TestCase):
         table = read_boutlist(path)
         fake = SimpleNamespace(
             session=SimpleNamespace(base_df=pd.DataFrame(), metadata={'trial_id': '1-M15H-09171616'},
-                                    csv_path=None, video_path=None),
+                                    annotation_path=None, video_path=None),
             pending_bout_metadata={},
         )
         fake.read_mapped_boutlist = read_boutlist
-        fake.normalized_csv_keys = MethodType(MainWindow.normalized_csv_keys, fake)
-        csv_path = self.root / '1-M15H-09171616__50f（00.01.56）AX60_detections_20260927_105628.csv'
-        metadata = MainWindow.find_bout_metadata_for_csv(fake, csv_path, path)
+        fake.normalized_annotation_keys = MethodType(MainWindow.normalized_annotation_keys, fake)
+        annotation_path = self.root / '1-M15H-09171616__50f（00.01.56）AX60_detections_20260927_105628.csv'
+        metadata = MainWindow.find_bout_metadata_for_annotation(fake, annotation_path, path)
         self.assertEqual(metadata['bout_id'], '1-M15H-09171616')
         self.assertEqual(metadata['phase'], 'stimulus')
         self.assertEqual(MainWindow.locate_current_boutlist_row(fake, table), 1)
@@ -123,7 +124,7 @@ class DetectionFilesTests(unittest.TestCase):
         fake = SimpleNamespace(
             selected_boutlist_path=path.resolve(), selected_boutlist_row_index=1,
             selected_boutlist_row_snapshot=table.iloc[1].to_dict(),
-            session=SimpleNamespace(metadata={'trial_id': '1-A'}, csv_path=self.root / 'old.csv', video_path=None),
+            session=SimpleNamespace(metadata={'trial_id': '1-A'}, annotation_path=self.root / 'old.csv', video_path=None),
             pending_bout_metadata=table.iloc[1].to_dict(),
         )
         self.assertEqual(MainWindow.locate_current_boutlist_row(fake, table), 1)
@@ -168,9 +169,10 @@ class DetectionFilesTests(unittest.TestCase):
             main.selected_boutlist_row_index = 1
             main.selected_boutlist_row_snapshot = table.iloc[1].to_dict()
             main.pending_bout_metadata = table.iloc[1].to_dict()
+            main.use_relative_path_check.setCheckState(Qt.CheckState.Checked)
             with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
-                main.prompt_update_boutlist_fields({'detection_file': 'new.csv'}, reason='Test')
-                main.prompt_update_boutlist_fields({'detection_file': 'newer.csv'}, reason='Test')
+                main.prompt_update_boutlist_fields({'detection_file': str(path.with_name('new.csv'))}, reason='Test')
+                main.prompt_update_boutlist_fields({'detection_file': str(path.with_name('newer.csv'))}, reason='Test')
             self.assertEqual(read_boutlist(path).detection_file.tolist(), ['old.csv', 'newer.csv'])
         finally:
             main.session.dirty = False
@@ -186,7 +188,7 @@ class DetectionFilesTests(unittest.TestCase):
         fake = SimpleNamespace(
             selected_boutlist_path=path.resolve(), selected_boutlist_row_index=1,
             selected_boutlist_row_snapshot=table.iloc[1].to_dict(),
-            session=SimpleNamespace(metadata={'trial_id': '1-A'}, csv_path=None, video_path=self.root / 'video.mp4'),
+            session=SimpleNamespace(metadata={'trial_id': '1-A'}, annotation_path=None, video_path=self.root / 'video.mp4'),
             pending_bout_metadata=table.iloc[1].to_dict(),
         )
         self.assertEqual(MainWindow.locate_current_boutlist_row(fake, table), 1)
@@ -198,7 +200,7 @@ class DetectionFilesTests(unittest.TestCase):
         fake = SimpleNamespace(
             selected_boutlist_path=None, selected_boutlist_row_index=None,
             selected_boutlist_row_snapshot=None,
-            session=SimpleNamespace(metadata={'trial_id': '1-A'}, csv_path=None, video_path=self.root / 'video.mp4'),
+            session=SimpleNamespace(metadata={'trial_id': '1-A'}, annotation_path=None, video_path=self.root / 'video.mp4'),
             pending_bout_metadata={},
         )
         fake.locate_current_boutlist_row = MethodType(MainWindow.locate_current_boutlist_row, fake)
@@ -216,9 +218,9 @@ class DetectionFilesTests(unittest.TestCase):
             main.settings.sync()
             other = DetectionHarness(self.root)
             try:
-                self.assertIsNone(other.detection_ui.raw_cache)
+                self.assertIsNone(other.inference_ui.raw_cache)
                 self.assertFalse(other.settings.contains('detection/raw_cache'))
-                self.assertFalse(other.detection_ui.cache_btn.isChecked())
+                self.assertFalse(other.inference_ui.cache_btn.isChecked())
             finally:
                 other.close()
             video = self.root / 'other.mp4'
@@ -231,8 +233,8 @@ class DetectionFilesTests(unittest.TestCase):
             main.session.dirty = True
             main.preview_raw_cache = Mock()
             with patch.object(QMessageBox, 'warning'):
-                self.assertFalse(main.detection_ui.mount_cache(cache))
+                self.assertFalse(main.inference_ui.mount_cache(cache))
             main.preview_raw_cache.assert_not_called()
-            self.assertIsNone(main.detection_ui.raw_cache)
+            self.assertIsNone(main.inference_ui.raw_cache)
         finally:
             main.close()

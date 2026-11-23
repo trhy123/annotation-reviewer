@@ -61,7 +61,7 @@ class BoutlistMetadataTests(unittest.TestCase):
         with window_support.SettingsRoundtripTests.window(self,self.root/'capture.ini') as w:
             source=self.root/'capture.csv'
             source.write_text('frame,track_id,class,detected,confidence,x,y,w,h\n1,1,bee,1,90,40,40,10,10\n')
-            w.session.load_csv(source)
+            w.session.load_annotation(source)
             w.session.set_video_info('capture.mp4',fps=50,total_frames=200,width=100,height=100)
             w.session.capture_frame=w.session.working_capture_frame=100
             old=dict(capture_frame=100,trk_capture_frame=50,trk_fps=25,trk_reverse=1)
@@ -82,6 +82,31 @@ class BoutlistMetadataTests(unittest.TestCase):
                 self.assertTrue(w._redo_once())
                 self.assertEqual(w.session.working_capture_frame,110)
                 self.assertEqual(w.match_trk_capture_spin.value(),45)
+
+    def test_fixed_video_calibration_is_saved_and_independent_of_capture(self):
+        from matching.manual_track_matching import DEFAULT_VIDEO_REFERENCE, resolve_video_alignment_frame
+
+        source = self.root / 'clip.csv'
+        source.write_text('frame,track_id,class,detected,confidence,x,y,w,h\n1,1,bee,1,90,40,40,10,10\n')
+        with window_support.SettingsRoundtripTests.window(self, self.root / 'alignment.ini') as w:
+            w.session.load_annotation(source)
+            self.assertEqual(w.match_video_reference_edit.reference, DEFAULT_VIDEO_REFERENCE)
+            w.session.working_capture_frame = 18
+            w.match_trk_capture_spin.setValue(13)
+            w.match_video_reference_edit.setText('25')
+            w.match_video_reference_edited()
+            self.assertEqual(resolve_video_alignment_frame(w.manual_metadata_from_controls()), 25)
+
+            w.session.working_capture_frame = 21
+            w.preserve_manual_capture_alignment(18)
+            self.assertEqual(w.match_trk_capture_spin.value(), 13)
+            self.assertEqual(w.match_video_reference_edit.text(), '25')
+            saved = self.root / 'clip.sqlite'
+            snapshot, _ = w.session.prepare_save(saved)
+            snapshot.save_edited_as(saved)
+            loaded = V5AnnotationSession()
+            loaded.load_annotation(saved)
+            self.assertEqual(loaded.working_info_points['trk_video_reference'], '25')
 
     def test_queue_saves_points_and_verification_to_explicit_boutlist(self):
         from PySide6.QtTest import QTest
@@ -126,17 +151,18 @@ class BoutlistMetadataTests(unittest.TestCase):
                 self.assertIn('mismatch', dock.errors[0])
                 self.assertFalse(dock.table.item(0, 0).flags() & Qt.ItemFlag.ItemIsEnabled)
                 self.assertEqual(dock.index, 1)
-                self.assertEqual(window.session.csv_path, source.resolve())
+                self.assertEqual(window.session.annotation_path, source.resolve())
                 self.assertTrue(window._bout_is_open)
                 self.assertEqual(window.selected_boutlist_path, table.resolve())
-                window.commit_info_points({'capture_frame': 2, 'victim_id_at_capture': 1}, note='Review points')
+                window.session.add_command(EditCommand('set_capture', {'capture_frame': 2}))
+                window.commit_info_points({'victim_id_at_capture': 1}, note='Review markers')
                 window.session.add_command(EditCommand('set_hive', {'x': 42, 'y': 15}))
                 self.assertEqual(table.read_text(encoding='utf-8'), contents)
                 window.verify_before_save_check.setChecked(True)
                 with patch.object(QDialog, 'exec', new=confirm):
                     window.save_current_annotations()
                 deadline = time.monotonic() + 10
-                while (not saved.called or window.csv_save_thread is not None) and not failed.called and time.monotonic() < deadline:
+                while (not saved.called or window.annotation_save_thread is not None) and not failed.called and time.monotonic() < deadline:
                     QTest.qWait(20)
                 failed.assert_not_called()
                 warning.assert_not_called()
@@ -162,15 +188,15 @@ class BoutlistMetadataTests(unittest.TestCase):
                 self.assertEqual(window.configured_boutlist_path(), default)
                 chosen = table.read_bytes()
                 with patch.object(QDialog, 'exec', new=confirm):
-                    window.info_event_verify_btn.click()
+                    window.verify_review_btn.click()
                 self.assertEqual(window.read_mapped_boutlist(default).iloc[0]['custom_review'], '1')
                 default.write_text(contents, encoding='utf-8')
-                window.commit_info_points({'capture_frame': 3}, note='Standalone points')
+                window.session.add_command(EditCommand('set_capture', {'capture_frame': 3}))
                 saved.reset_mock()
                 with patch.object(QDialog, 'exec', new=confirm):
                     window.save_current_annotations()
                 deadline = time.monotonic() + 10
-                while (not saved.called or window.csv_save_thread is not None) and not failed.called and time.monotonic() < deadline:
+                while (not saved.called or window.annotation_save_thread is not None) and not failed.called and time.monotonic() < deadline:
                     QTest.qWait(20)
                 failed.assert_not_called()
                 saved.assert_called_once()
@@ -195,7 +221,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             writer.writerow(['bout_id','detection_file','origin_video_file','trk_file'])
             writer.writerow(['B1',str(actual),'current.mp4','current.trk'])
         with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as w:
-            w.session.load_csv(actual)
+            w.session.load_annotation(actual)
             w._recovery_enabled = False
             w._boutlist_field_mapping.update({key:key for key in ('detection_file','origin_video_file','trk_file')})
             w.default_boutlist_edit.setText(str(table))
@@ -213,6 +239,8 @@ class BoutlistMetadataTests(unittest.TestCase):
                     QTest.qWait(20)
             failed.assert_not_called()
             saved.assert_called_once()
+            from core.annotation_store import load_annotations
+            self.assertNotIn('detection_file', load_annotations(actual)[1])
             self.assertEqual(prompt.call_args_list[0].args[0], {'detection_file':str(actual)})
             self.assertFalse({'detection_file','origin_video_file','trk_file'} & prompt.call_args_list[-1].args[0].keys())
             row = w.read_mapped_boutlist(table).iloc[0]
@@ -268,7 +296,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             previous=window.session
             with patch.object(window,'clear_cross_file_undo_history') as clear, \
                  patch('ui.operations.file.QMessageBox.critical') as failed:
-                window.load_csv(path,auto_open_video=False)
+                window.load_annotation(path,auto_open_video=False)
                 self.assertIs(window.session,previous)
                 clear.assert_not_called();failed.assert_called_once()
                 self.assertTrue(window.command_mode_tabs.isEnabled())
@@ -291,7 +319,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             self.assertEqual(dialog.source_row(dialog.table.currentRow()),1)
             dialog.close();window.open_boutlist_dialog()
             self.assertEqual(dialog.source_row(dialog.table.currentRow()),1)
-            with patch.object(window,'load_csv') as load,patch.object(window,'confirm_save_if_dirty',return_value=True):
+            with patch.object(window,'load_annotation') as load,patch.object(window,'confirm_save_if_dirty',return_value=True):
                 dialog.accept_row(dialog.table.currentRow())
             load.assert_called_once()
             self.assertEqual(load.call_args.args[0].resolve(),annotation.resolve())
@@ -305,7 +333,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             finished.set()
             raise InterruptedError('cancelled')
         with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
-            with patch.object(V5AnnotationSession,'load_csv',slow_load), \
+            with patch.object(V5AnnotationSession,'load_annotation',slow_load), \
                  patch('ui.operations.file.QMessageBox.critical') as failed:
                 def cancel_when_started():
                     if started_load.is_set():
@@ -314,10 +342,10 @@ class BoutlistMetadataTests(unittest.TestCase):
                         QTimer.singleShot(5,cancel_when_started)
                 QTimer.singleShot(5,cancel_when_started)
                 started=time.monotonic()
-                window.load_csv(self.root/'slow.sqlite',auto_open_video=False)
+                window.load_annotation(self.root/'slow.sqlite',auto_open_video=False)
                 self.assertLess(time.monotonic()-started,1)
                 self.assertTrue(finished.wait(.5))
-                self.assertIsNone(window.session.csv_path)
+                self.assertIsNone(window.session.annotation_path)
                 self.assertFalse(window.loading_label.isVisible())
                 failed.assert_not_called()
 
@@ -417,7 +445,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             _boutlist_field_mapping=validate_mapping({'camera_motion': 'camera_motion_enable'}),
             remember_dir=lambda *_args: None, confirm_save_if_dirty=lambda *_args: True,
             reset_loaded_bout_state=lambda **_kwargs: None, session=SimpleNamespace(video_path=None),
-            resolve_video_from_boutlist=lambda *_args: None, resolve_csv_from_boutlist=lambda *_args: None,
+            resolve_video_from_boutlist=lambda *_args: None, resolve_annotation_from_boutlist=lambda *_args: None,
             read_mapped_boutlist=lambda p: read_boutlist(p, field_mapping=validate_mapping({'camera_motion':'camera_motion_enable'})),
             locate_current_boutlist_row=lambda table, **_kwargs: None)
         fake.open_selected_bout = lambda d: OperationsFileMixin.open_selected_bout(fake, d)
@@ -518,15 +546,17 @@ class BoutlistMetadataTests(unittest.TestCase):
             read_mapped_boutlist=lambda path: pd.DataFrame([source]), locate_or_choose_current_boutlist_row=lambda table: 0,
             incoming_boutlist_scale=OperationsMetadataMixin.incoming_boutlist_scale,
             prepare_for_annotation_edit=lambda: True, begin_processing=lambda: None, end_processing=lambda: None,
-            manual_metadata={}, after_model_changed=lambda *_args: None, update_point_buttons=lambda: None,
+            manual_metadata={}, after_model_changed=lambda *_args, **_kwargs: None, update_marker_table=lambda: None,
             preserve_manual_capture_alignment=lambda _old: fake.manual_metadata.update(capture_frame=session.working_capture_frame),
             statusBar=lambda: SimpleNamespace(showMessage=lambda *_args: None),
             apply_loaded_camera_enable_state=Mock(), _boutlist_field_mapping=validate_mapping({}),
             compact_scale_calibration=lambda: calibration_to_json_value(session.scale_calibration),
-            compact_session_metadata=lambda: {}, compact_session_events=lambda: [])
+            compact_session_metadata=lambda: {}, compact_session_events=lambda: [],
+            marker_reference_point=lambda _key: None, marker_boutlist_values=lambda columns: {},
+            missing_marker_columns=lambda _cols: '', read_marker_boutlist_values=lambda _row: ({}, ''))
         fake.verification_types=[dict(key='verified_capture_pair',enabled=True,sync=True,column='verified_capture_pair')]
         fake.verification_keys=lambda:{row['key'] for row in fake.verification_types}
-        fake.current_point_boutlist_fields = lambda: OperationsFileMixin.current_point_boutlist_fields(fake)
+        fake.current_marker_boutlist_fields = lambda: OperationsFileMixin.current_marker_boutlist_fields(fake)
         return fake
 
     def test_sync_ignores_bare_scale_and_absent_disabled_fields(self):
@@ -534,7 +564,7 @@ class BoutlistMetadataTests(unittest.TestCase):
         original = calibration_to_json_value(fake.session.scale_calibration)
         with patch('ui.operations.metadata.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes), \
              patch('ui.operations.metadata.QMessageBox.critical') as failed:
-            OperationsMetadataMixin.sync_points_from_boutlist(fake)
+            OperationsMetadataMixin.sync_markers_from_boutlist(fake)
         failed.assert_not_called()
         self.assertEqual(calibration_to_json_value(fake.session.scale_calibration), original)
         self.assertEqual([c.op for c in fake.session.commands], ['set_capture'])
@@ -545,7 +575,7 @@ class BoutlistMetadataTests(unittest.TestCase):
     def test_sync_scalar_precision_alone_does_not_prompt_or_add_commands(self):
         fake = self.sync_engine({'scale_px_per_cm': 23.264302}, 23.2643016312)
         with patch('ui.operations.metadata.QMessageBox.question') as question:
-            OperationsMetadataMixin.sync_points_from_boutlist(fake)
+            OperationsMetadataMixin.sync_markers_from_boutlist(fake)
         question.assert_not_called()
         self.assertEqual(fake.session.commands, [])
         self.assertEqual(fake.session.scale_px_per_cm, 23.2643016312)
@@ -553,7 +583,7 @@ class BoutlistMetadataTests(unittest.TestCase):
     def test_sync_boolean_decimal_spelling_does_not_change_state(self):
         fake = self.sync_engine({'verified_capture_pair': '1.0'}, 20.0)
         with patch('ui.operations.metadata.QMessageBox.question') as question:
-            OperationsMetadataMixin.sync_points_from_boutlist(fake)
+            OperationsMetadataMixin.sync_markers_from_boutlist(fake)
         question.assert_not_called()
         self.assertTrue(fake.session.working_info_points['verified_capture_pair'])
         self.assertEqual(fake.session.commands, [])
@@ -564,11 +594,39 @@ class BoutlistMetadataTests(unittest.TestCase):
         with ResultStore(path) as store:
             store.save(rows().iloc[:0], metadata_values={'scale_calibration': model, 'info_points': {'capture_frame': 2}})
         session = V5AnnotationSession()
-        session.load_csv(path)
+        session.load_annotation(path)
         fake = SimpleNamespace(session=session, essential_metadata_from_mapping=OperationsMetadataMixin.essential_metadata_from_mapping)
-        result = OperationsMetadataMixin.infer_unique_metadata_from_loaded_csv(fake)
+        result = OperationsMetadataMixin.infer_unique_metadata_from_loaded_annotation(fake)
         self.assertEqual(result['scale_calibration'], model)
         self.assertEqual(result['capture_frame'], 2)
+
+    def test_window_load_offers_choice_for_name_across_bout_and_trial_fields(self):
+        path = self.root / 'name.sqlite'
+        with ResultStore(path) as store:
+            store.save(rows(), metadata_values={'info_points': {'bout_id': '00090071992547409931'}})
+        bout = self.root / 'bouts.csv'
+        bout.write_text(f'Event,detection_file\n00090071992547409932,{path.name}\n', encoding='utf-8')
+        before = bout.read_bytes()
+        with window_support.SettingsRoundtripTests.window(self, self.root / 'settings.ini') as w:
+            w.default_boutlist_edit.setText(str(bout))
+            w._boutlist_field_mapping['trial_id'] = 'Event'
+            w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
+            with patch('ui.operations.metadata.QMessageBox.question') as question, \
+                 patch('ui.operations.file.QMessageBox.critical') as failed, \
+                 patch.object(w, 'schedule_overlay_snapshot_rebuild'), patch.object(w, 'show_frame'):
+                for answer, name in ((QMessageBox.StandardButton.No, '00090071992547409931'),
+                                     (QMessageBox.StandardButton.Yes, '00090071992547409932')):
+                    with self.subTest(answer=answer):
+                        question.reset_mock()
+                        question.return_value = answer
+                        w.load_annotation(path, auto_open_video=False)
+                        failed.assert_not_called()
+                        question.assert_called_once()
+                        self.assertIn('Event: Annotation=00090071992547409931', question.call_args.args[2])
+                        self.assertEqual(w.unit_name_edit.text(), name)
+                        self.assertEqual(w.unit_name_label.text(), 'Event:')
+                        self.assertIn(name, w.windowTitle())
+                        self.assertEqual(bout.read_bytes(), before)
 
     def test_window_load_keeps_complete_sqlite_scale_against_bare_boutlist_scale(self):
         path = self.root / 'trial1.sqlite'
@@ -579,7 +637,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             with patch('ui.operations.metadata.QMessageBox.question') as question, \
                  patch('ui.operations.file.QMessageBox.critical') as failed, \
                  patch.object(window, 'schedule_overlay_snapshot_rebuild'), patch.object(window, 'show_frame'):
-                window.load_csv(path, metadata_override={'scale_px_per_cm': '99.000000'}, auto_open_video=False)
+                window.load_annotation(path, metadata_override={'scale_px_per_cm': '99.000000'}, auto_open_video=False)
             failed.assert_not_called()
             question.assert_not_called()
             self.assertEqual(window.session.scale_calibration['matrix_px_to_cm'], model['matrix_px_to_cm'])
@@ -601,7 +659,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             with patch('ui.operations.metadata.QMessageBox.question', return_value=QMessageBox.StandardButton.No) as question, \
                  patch('ui.operations.file.QMessageBox.critical') as failed, \
                  patch.object(window, 'schedule_overlay_snapshot_rebuild'), patch.object(window, 'show_frame'):
-                window.load_csv(path, auto_open_video=False)
+                window.load_annotation(path, auto_open_video=False)
             failed.assert_not_called()
             question.assert_called_once()
             self.assertEqual(window.session.scale_calibration['matrix_px_to_cm'], original['matrix_px_to_cm'])

@@ -29,7 +29,7 @@ class LegacyCsvExportTests(unittest.TestCase):
             store.save(frame, metadata_values={'video': 'video.mp4', 'raw_cache': 'old.raw.sqlite'})
         self.session = V5AnnotationSession()
         self.session.boutlist_path = self.root / 'missing.csv'
-        self.session.load_csv(self.project)
+        self.session.load_annotation(self.project)
         self.session.set_video_info(self.root / 'video.mp4', fps=30, total_frames=3, width=640, height=480)
         self.session.add_command(EditCommand('set_info_points', {'review_notes': '中文'}))
         self.output = self.root / 'export.csv'
@@ -79,11 +79,15 @@ class LegacyCsvExportTests(unittest.TestCase):
         self.assertEqual(snapshot.last_saved_path, self.project)
         reopened = V5AnnotationSession()
         reopened.boutlist_path = self.root / 'missing.csv'
-        reopened.load_csv(self.output)
+        reopened.load_annotation(self.output)
         self.assertEqual(len(reopened.working_df), 3)
         self.assertEqual(reopened.working_info_points['review_notes'], '中文')
         self.assertEqual(reopened.working_capture_frame, 2)
         self.assertEqual(reopened.working_hive_x_px, 100)
+
+    def test_export_skips_gaps_between_analysis_intervals(self):
+        self.run_export(((1, 1), (3, 3)))
+        self.assertEqual(pd.read_csv(self.output)['frame'].tolist(), [1, 3])
 
     def test_empty_export_roundtrips_metadata(self):
         self.session.add_command(EditCommand('delete', dict(track_id=1, ranges=[(1, 3)])))
@@ -91,12 +95,44 @@ class LegacyCsvExportTests(unittest.TestCase):
         self.assertTrue(pd.read_csv(self.output).empty)
         reopened = V5AnnotationSession()
         reopened.boutlist_path = self.root / 'missing.csv'
-        reopened.load_csv(self.output)
+        reopened.load_annotation(self.output)
         self.assertTrue(reopened.working_df.empty)
         self.assertEqual(reopened.total_frames, 3)
         self.assertEqual(reopened.width, 640)
         self.assertEqual(reopened.working_info_points['review_notes'], '中文')
         self.assertEqual(reopened.working_info_events, [dict(type='capture', start=2, end=2)])
+
+    def test_embedded_markers_roundtrip_without_sidecar(self):
+        from core.markers import HIVE_REFERENCE, marker_coordinate, marker_value
+
+        position = dict(x=-25, y=17, frame=2)
+        values = {
+            'markers': {'origin': position, 'hive': HIVE_REFERENCE, 'location': dict(x=30, y=45, frame=3)},
+            'marker_types': [dict(key='location', enabled=True, name='入口', kind='coordinate',
+                                  style={'fill': '#15899f', 'size': 18, 'symbol': '入口'})],
+            'review_notes': '中文备注',
+        }
+        self.session.metadata.update(detection_file='stale.sqlite', verify_types=[{'key': 'my_verdict'}], my_verdict='1')
+        self.session.base_df['source_annotation_path'] = ['clip_a.csv', 'clip_b.csv', 'clip_a.csv']
+        self.session.rebuild()
+        self.session.add_command(EditCommand('set_info_points', {'values': values}))
+        self.session.add_command(EditCommand('set_info_events', {'events': [dict(type='alarm', start=1, end=2)]}))
+        self.session.add_command(EditCommand('set_capture', {'capture_frame': 2}))
+        saved = self.session.export_legacy_csv(self.output)[2]
+        self.assertNotIn('detection_file', json.loads(saved.read_text(encoding='utf-8')))
+        standalone = self.root / 'standalone.csv'
+        standalone.write_bytes(self.output.read_bytes())
+        reopened = V5AnnotationSession()
+        reopened.boutlist_path = self.root / 'missing.csv'
+        reopened.load_annotation(standalone)
+        self.assertEqual(marker_coordinate(reopened, 'hive'), position)
+        self.assertEqual(marker_value(reopened, 'hive'), HIVE_REFERENCE)
+        self.assertEqual(reopened.working_info_points['marker_types'], values['marker_types'])
+        self.assertEqual(reopened.working_info_points['review_notes'], values['review_notes'])
+        self.assertEqual(reopened.working_capture_frame, 2)
+        self.assertEqual(reopened.working_info_events, [dict(type='alarm', start=1, end=2)])
+        self.assertNotIn('my_verdict', reopened.annotation_metadata)
+        self.assertEqual(reopened.working_df['source_annotation_path'].tolist(), ['clip_a.csv', 'clip_b.csv', 'clip_a.csv'])
 
     def test_segment_export_is_inclusive_and_keeps_original_frames(self):
         self.run_export((2, 3))
@@ -134,7 +170,7 @@ class SaveFormatDialogTests(unittest.TestCase):
         with patch('ui.operations.file.time.strftime', return_value='20261008_123456'), \
              patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(self.path.with_suffix('.csv')), 'Legacy CSV (*.csv)')) as choose:
             with self.assertRaisesRegex(RuntimeError, 'destination chosen'):
-                OperationsFileMixin.save_edited_csv(fake)
+                OperationsFileMixin.save_annotations_as(fake)
         self.assertEqual(Path(choose.call_args.args[2]).name, 'result_detections_20261008_123456.sqlite')
         self.assertIn('Legacy CSV (*.csv)', choose.call_args.args[3])
         self.assertEqual(fake.chosen, str(self.path.with_suffix('.csv')))
@@ -144,7 +180,7 @@ class SaveFormatDialogTests(unittest.TestCase):
         fake = self.dialog_fake()
         with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(self.path), 'Legacy CSV (*.csv)')):
             with self.assertRaisesRegex(RuntimeError, 'destination chosen'):
-                OperationsFileMixin.save_edited_csv(fake)
+                OperationsFileMixin.save_annotations_as(fake)
         self.assertEqual(fake.chosen, str(self.path.with_suffix('.csv')))
 
     def test_save_first_conversion_default_has_no_timestamp(self):
@@ -153,7 +189,7 @@ class SaveFormatDialogTests(unittest.TestCase):
         fake.save_target_only = False
         fake.settings.value = lambda key, default=None: default
         fake.session.last_saved_path = None
-        fake.session.csv_path = self.path.with_suffix('.csv')
+        fake.session.annotation_path = self.path.with_suffix('.csv')
         with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(self.path), '')) as choose:
             with self.assertRaisesRegex(RuntimeError, 'destination chosen'):
                 OperationsFileMixin.save_current_annotations(fake)
@@ -184,7 +220,7 @@ class LegacyCsvGuiTests(unittest.TestCase):
                 window = MainWindow()
                 try:
                     window.recovery_debounce_timer.stop()
-                    window.session.load_csv(project)
+                    window.session.load_annotation(project)
                     window.session.add_command(EditCommand('update_box', dict(track_id=1, frame=1, box=dict(x=80, y=20, w=5, h=6))))
                     before = project.read_bytes()
                     with patch.object(window, 'defer_until_picture_index', return_value=False), \
@@ -198,11 +234,11 @@ class LegacyCsvGuiTests(unittest.TestCase):
                          patch('ui.operations.file.QMessageBox.critical') as failed:
                         window.save_btn.click()
                         deadline = time.monotonic() + 10
-                        while window.csv_save_thread is not None and time.monotonic() < deadline:
+                        while window.annotation_save_thread is not None and time.monotonic() < deadline:
                             self.app.processEvents()
                             QTest.qWait(10)
                         self.app.processEvents()
-                        self.assertIsNone(window.csv_save_thread)
+                        self.assertIsNone(window.annotation_save_thread)
                         failed.assert_not_called()
                         marked.assert_not_called()
                         prompt.assert_not_called()

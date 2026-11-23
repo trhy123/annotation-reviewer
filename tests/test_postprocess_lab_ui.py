@@ -28,7 +28,7 @@ class LabUITests(unittest.TestCase):
         self.main.session = SimpleNamespace(video_path=self.video, fps=25)
         self.main.current_frame = 10
         self.main.show_frame = Mock()
-        self.main.detect_output_edit = SimpleNamespace(text=lambda: str(self.root / 'csv'))
+        self.main.inference_output_edit = SimpleNamespace(text=lambda: str(self.root / 'csv'))
         self.detection = QObject(self.main)
         self.detection.main = self.main
         self.detection.raw_cache = self.root / 'raw.sqlite'
@@ -70,7 +70,7 @@ class LabUITests(unittest.TestCase):
         settings.setValue('detection/lab/interval_cache', str(self.detection.raw_cache))
         settings.setValue('detection/lab/start', 301)
         settings.setValue('detection/lab/end', 550)
-        with patch('ui.detection_controller.cache_metadata',
+        with patch('ui.inference_controller.cache_metadata',
                    return_value={'last_frame': 1000, 'fps': 25}):
             self.lab.cache_changed()
         self.assertEqual((self.lab.start, self.lab.end), (1, 760))
@@ -79,7 +79,7 @@ class LabUITests(unittest.TestCase):
         self.assertEqual(self.lab.view, 'Raw')
         self.lab.client.send.assert_not_called()
         self.detection.raw_cache = self.root / 'other.sqlite'
-        with patch('ui.detection_controller.cache_metadata',
+        with patch('ui.inference_controller.cache_metadata',
                    return_value={'last_frame': 1000, 'fps': 25}):
             self.lab.cache_changed()
         self.assertEqual((self.lab.start, self.lab.end), (1, 760))
@@ -97,7 +97,7 @@ class LabUITests(unittest.TestCase):
     def test_same_request_inflight_and_finished_are_reused(self):
         self.lab.start, self.lab.end = 1, 20
         metadata = {'last_frame': 20, 'video_path': str(self.video)}
-        with patch('ui.detection_controller.cache_metadata', return_value=metadata):
+        with patch('ui.inference_controller.cache_metadata', return_value=metadata):
             self.lab.update()
             self.lab.config_changed()
             self.lab.update()
@@ -179,7 +179,7 @@ class LabUITests(unittest.TestCase):
         self.lab.client.send.assert_not_called()
         self.lab.start, self.lab.end = 7, 12
         metadata = {'last_frame': 20, 'video_path': str(self.video)}
-        with patch('ui.detection_controller.cache_metadata', return_value=metadata):
+        with patch('ui.inference_controller.cache_metadata', return_value=metadata):
             self.lab.update('full')
         request = self.lab.client.send.call_args.args[0]
         self.assertEqual((request['start'], request['end'], request['mode']), (1, 20, 'full'))
@@ -278,7 +278,7 @@ class LabUITests(unittest.TestCase):
                    if isinstance(node, ast.FunctionDef)]
         names = {'prepare_for_annotation_edit': (), 'confirm_and_apply': (None,),
                  'handle_canvas_right_click': (1, 1, False, False)}
-        fake = SimpleNamespace(detection_ui=SimpleNamespace(lab=self.lab), statusBar=lambda: Mock(),
+        fake = SimpleNamespace(inference_ui=SimpleNamespace(lab=self.lab), statusBar=lambda: Mock(),
                                clear_linear_change_preview=Mock(), require_video_index=lambda *_args:True,
                                annotation_commit_busy=lambda:False)
         for method in methods:

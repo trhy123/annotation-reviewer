@@ -324,8 +324,11 @@ class OperationsFilterMixin:
 
     def refresh_filter_fields(self):
         columns = list(self.session.working_df.columns)
-        if getattr(self,'manual_bundle',None) is not None:
-            columns += list(self.filter_manual_records().columns)
+        if getattr(self, 'manual_bundle', None) is not None:
+            for track in self.manual_bundle.tracks:
+                if not track.empty and 'manual_frame_in_video' in track:
+                    columns.extend(track.columns)
+                    columns.extend(('manual_frame_aligned', 'x', 'y', 'class', 'interpolated'))
         self.filter_rows_editor.refresh_fields(list(dict.fromkeys(columns)))
         self.filter_ids_editor.refresh_fields([])
 
@@ -497,7 +500,7 @@ class OperationsFilterMixin:
         frozen = self.filter_edit_rows
         if frozen is None:
             return False
-        lab = getattr(getattr(self,'detection_ui',None),'lab',None)
+        lab = getattr(getattr(self,'inference_ui',None),'lab',None)
         if lab is not None and lab.active():
             self.statusBar().showMessage(tr('Lab preview is read-only. Disable lab or Load result to review.'),4000)
             return True

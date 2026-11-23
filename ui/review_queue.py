@@ -31,11 +31,11 @@ def open_documents(window, annotation=None, video=None, *, manual_track=None, ra
         window.load_video(video,refresh=refresh,replace_bout=True)
         if window.session.video_path is None or Path(window.session.video_path).resolve()!=video:
             raise RuntimeError('Video loading did not complete; location was not changed.')
-    current=window.session.csv_path
+    current=window.session.annotation_path
     if path is not None and (current is None or Path(current).resolve()!=path):
         if not window.confirm_save_if_dirty('opening another annotation file'):return False
-        window.load_csv(path,metadata_override={},preserve_manual=False,auto_open_video=False)
-        if window.session.csv_path is None or Path(window.session.csv_path).resolve()!=path:
+        window.load_annotation(path,metadata_override={},preserve_manual=False,auto_open_video=False)
+        if window.session.annotation_path is None or Path(window.session.annotation_path).resolve()!=path:
             raise RuntimeError('Annotation loading did not complete; location was not changed.')
         if not video:window.auto_open_annotation_video(path,{})
     elif path is not None and not window.finish_tracking():return False
@@ -43,8 +43,8 @@ def open_documents(window, annotation=None, video=None, *, manual_track=None, ra
         window.load_video(video,refresh=refresh,auto_open_csv=path is None)
         if window.session.video_path is None or Path(window.session.video_path).resolve()!=video:
             raise RuntimeError('Video loading did not complete; location was not changed.')
-    if raw_cache is not None and raw_cache != window.detection_ui.raw_cache:
-        if window.detection_ui.mount_cache(raw_cache) is False:return False
+    if raw_cache is not None and raw_cache != window.inference_ui.raw_cache:
+        if window.inference_ui.mount_cache(raw_cache) is False:return False
     if manual_track is not None and manual_track != window.manual_track_path:
         window.open_manual_track_with_metadata_dialog(manual_track)
     return True
@@ -71,7 +71,7 @@ def resolve_target(row, boutlist=None, table=None):
         snapshot = table.loc[index].to_dict()
         expected = resolve_boutlist_path(snapshot.get('detection_file'), boutlist)
         if source is not None and source != expected:
-            raise ValueError(f"Detection file mismatch for {bout_id or source}.\nQueue: {source}\nBoutlist: {expected}")
+            raise ValueError(f"Annotation file mismatch for {bout_id or source}.\nQueue: {source}\nBoutlist: {expected}")
         source = expected
         video = resolve_boutlist_path(snapshot.get('origin_video_file'), boutlist) or video
     if source is None or not source.is_file():
@@ -88,7 +88,7 @@ def validate_active_review(window):
     try:
         table = window.read_mapped_boutlist(boutlist) if boutlist is not None else None
         source, _, _, _ = resolve_target(row, boutlist, table)
-        if window.session.csv_path is None or Path(window.session.csv_path).resolve() != source:
+        if window.session.annotation_path is None or Path(window.session.annotation_path).resolve() != source:
             raise ValueError('The open annotation file no longer matches the review target.')
     except (OSError, ValueError) as exc:
         dock = getattr(window, 'external_review_queue', None)
@@ -110,7 +110,7 @@ def navigate_target(window, row, boutlist=None, *, resolved=None):
     if path is not None and (getattr(window, 'selected_boutlist_path', None) != path
             or getattr(window, 'selected_boutlist_row_index', None) != index
             or not hasattr(window.session, 'review_queue_saved_points')):
-        window.session.review_queue_saved_points = window.current_point_boutlist_fields()
+        window.session.review_queue_saved_points = window.current_marker_boutlist_fields()
     window.session.review_queue_target = (dict(row), path)
     if path is not None:
         window.session.boutlist_path = path
@@ -137,7 +137,7 @@ def navigate_target(window, row, boutlist=None, *, resolved=None):
     window.active_uid=str(selected.iloc[0]['_review_uid']) if len(selected) else None
     window.selected_manual_whole_track_names=set();window.selected_manual_keys=set()
     window.active_manual_track_name=None;window.active_manual_frame=None
-    window.selection_indicator_prefer_manual=False;window.hive_selected=False;window.hive_btn.setChecked(False)
+    window.selection_indicator_prefer_manual=False;window.hive_selected=False
     window.set_selection_id_edit_text(force=True)
     window.range_edit.setText(str(frame) if frame==end else f'{frame}-{end}')
     window.range_text_edited()
@@ -296,7 +296,7 @@ class ReviewQueue(QDockWidget):
 
     def go(self,index):
         if self.busy:return
-        if self.host.annotation_commit_busy() or getattr(self.host, 'csv_save_thread', None) is not None:
+        if self.host.annotation_commit_busy() or getattr(self.host, 'annotation_save_thread', None) is not None:
             if self.loaded_target is None:
                 self.initial_jump.start(150)
             self.select_current_row()

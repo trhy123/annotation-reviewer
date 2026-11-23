@@ -1,4 +1,4 @@
-"""Small command entry for single/batch detection through the existing Worker."""
+"""Small command entry for single/batch inference through the existing Worker."""
 import argparse
 from collections import deque
 import json
@@ -9,7 +9,7 @@ import sys
 from PySide6.QtCore import QSettings
 from app.paths import application_data_root, bundled_binary_root, bundled_candidate, is_packaged
 from app.constants import PERFORMANCE_DEFAULTS
-from app.config import SETTINGS_INI_PATH, DEFAULT_MODEL_PATH, DEFAULT_DETECTION_OUTPUT_CONFIG, resolve_config_path
+from app.config import SETTINGS_INI_PATH, DEFAULT_MODEL_PATH, DEFAULT_INFERENCE_OUTPUT_CONFIG, resolve_config_path
 from core.class_catalog import load_class_catalog
 from detection.detection_config import default_preset, load_config
 from detection.detection_artifacts import create_run_directory
@@ -63,7 +63,7 @@ def prepare(args,settings):
         if not path.is_file():raise ValueError(f'Video not found: {path}')
     model=absolute(args.model) if args.model else resolve_config_path(settings.value('detection/model_path',str(DEFAULT_MODEL_PATH)),DEFAULT_MODEL_PATH)
     if not model.is_file():raise ValueError(f'Model not found: {model}. Specify --model or configure detection/model_path.')
-    output=absolute(args.output_dir) if args.output_dir else resolve_config_path(settings.value('detection/output_dir',DEFAULT_DETECTION_OUTPUT_CONFIG),DEFAULT_DETECTION_OUTPUT_CONFIG)
+    output=absolute(args.output_dir) if args.output_dir else resolve_config_path(settings.value('detection/output_dir',DEFAULT_INFERENCE_OUTPUT_CONFIG),DEFAULT_INFERENCE_OUTPUT_CONFIG)
     if args.preview_end<0:raise ValueError('--preview-end must be nonnegative.')
     preset=args.preset or str(settings.value('detection/preset',default_preset()))
     from app.settings import read_postprocess_settings
@@ -116,7 +116,7 @@ def main(argv=None):
         report['ok']=all(job['exit_code']==0 for job in report['jobs'])
     except (OSError,ValueError,RuntimeError) as exc:
         report['error']=str(exc)
-        if sys.stderr is not None:print('Detection command failed: '+str(exc),file=sys.stderr)
+        if sys.stderr is not None:print('Inference command failed: '+str(exc),file=sys.stderr)
     if args.report:
         path=Path(args.report).expanduser()
         if not path.is_absolute():path=Path(os.environ.get('ANNOTATION_REVIEWER_LAUNCH_CWD') or Path.cwd())/path
@@ -128,5 +128,5 @@ def main(argv=None):
             return 1
     elif not report['ok'] and sys.stderr is None:
         from app.launch import write_startup_error_log
-        write_startup_error_log(RuntimeError(report.get('error') or 'Detection failed. Run with --report for details.'))
+        write_startup_error_log(RuntimeError(report.get('error') or 'Inference failed. Run with --report for details.'))
     return 0 if report['ok'] else 1

@@ -66,7 +66,7 @@ class BoutlistFieldTests(unittest.TestCase):
                 w.settings_scope_combo.setCurrentText('Boutlist fields')
                 w.save_display_settings()
                 self.assertEqual(QSettings(str(settings),QSettings.Format.IniFormat).value('boutlist_sync/capture_frame/column'),'Capture')
-                self.assertIn('scale_calibration',w.current_point_boutlist_fields())
+                self.assertIn('scale_calibration',w.current_marker_boutlist_fields())
                 payload={'type':'uniform','px_per_cm':20}
                 command=EditCommand('set_scale_calibration',{'scale_calibration':payload,'scale_px_per_cm':20})
                 self.assertEqual(w.boutlist_fields_for_command(command),{'scale_px_per_cm':20,'scale_calibration':payload})

@@ -92,7 +92,7 @@ class TrackingDataTests(unittest.TestCase):
             path = Path(directory) / "track.sqlite"
             session.save_edited_as(path)
             loaded = V5AnnotationSession()
-            loaded.load_csv(path)
+            loaded.load_annotation(path)
             row = loaded.frame_rows(3).iloc[0]
             self.assertEqual(row["class"], "dragonfly")
             self.assertEqual(row["position_source"], "guided_track")

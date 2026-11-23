@@ -9,13 +9,13 @@ import pandas as pd
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 from core.reviewer_core import AnnotationSession, EditCommand, parse_frame_ranges, contiguous_ranges, ranges_to_text, display_track_id
-from app.config import resolve_config_path, DETECTION_RESULTS_DIR
+from app.config import resolve_config_path, INFERENCE_RESULTS_DIR
 
 
 def editor(window):
     if getattr(window, '_preview_native_edit', False):
         return None
-    lab = getattr(getattr(window, 'detection_ui', None), 'lab', None)
+    lab = getattr(getattr(window, 'inference_ui', None), 'lab', None)
     return PreviewEditing(lab) if lab is not None and lab.active() else None
 
 
@@ -179,7 +179,7 @@ class PreviewEditing:
                     decision = w.ask_confirm_edit(
                         tr('Change IDs {v0} to {v1} on {v2}.', v0=w.format_id_set(ids),
                            v1=display_track_id(target), v2=w.edit_scope_text(ranges, all_frames=all_frames)),
-                        allow_all=not all_frames, allow_range=all_frames, default_yes=True)
+                        allow_all=not all_frames, allow_range=all_frames, default_yes=True, default_range=split)
                     if decision == 'all':
                         ranges = [(1, self.lab.last)]
                     elif decision == 'range':
@@ -274,13 +274,13 @@ class PreviewEditing:
                 raise ValueError('Wait for calculation to finish, or Stop to save the previous completed result.')
             if path is None:
                 path, _ = QFileDialog.getSaveFileName(self.window,tr('Save preview as annotations'),
-                    str(resolve_config_path(self.window.detect_output_edit.text(), DETECTION_RESULTS_DIR)/'preview-edited.sqlite'), tr('Annotation database (*.sqlite)'))
+                    str(resolve_config_path(self.window.inference_output_edit.text(), INFERENCE_RESULTS_DIR)/'preview-edited.sqlite'), tr('Annotation database (*.sqlite)'))
             if not path:
                 return
             target = Path(path).resolve().with_suffix('.sqlite')
             protected = {Path(self.lab.detection.raw_cache).resolve(), *(Path(t).resolve() for t in self.source.readers)}
-            if self.window.session.csv_path:
-                protected.add(Path(self.window.session.csv_path).resolve())
+            if self.window.session.annotation_path:
+                protected.add(Path(self.window.session.annotation_path).resolve())
             if target in protected:
                 raise ValueError('Choose a new result file; do not overwrite Raw or the open review file.')
             if target.exists() and QMessageBox.question(self.window,tr('Replace saved preview'),

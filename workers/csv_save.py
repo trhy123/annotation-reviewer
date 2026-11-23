@@ -104,7 +104,7 @@ class CsvSaveWorker(QObject):
         info_events_text: str,
         scale_calibration_text: str,
         camera_payload: dict[str, Any],
-        frame_range: tuple[int, int] | None = None,
+        frame_range: tuple[int, int] | tuple[tuple[int, int], ...] | None = None,
         replace_existing: bool = False,
     ):
         super().__init__()
@@ -124,13 +124,16 @@ class CsvSaveWorker(QObject):
         # Do not make a second full copy before the export-only transforms.
         out = self.session_snapshot.working_df
         if self.frame_range is not None:
-            start, end = self.frame_range
-            if start > end:
-                raise ValueError("Start must not be after End.")
+            ranges = self.frame_range if isinstance(self.frame_range[0], tuple) else (self.frame_range,)
             frames = pd.to_numeric(out["frame"], errors="coerce")
-            out = out.loc[frames.between(start, end)].copy()
+            mask = pd.Series(False, index=out.index)
+            for start, end in ranges:
+                if start > end:
+                    raise ValueError("Start must not be after End.")
+                mask |= frames.between(start, end)
+            out = out.loc[mask].copy()
             if out.empty:
-                raise ValueError("There are no annotations between Start and End. Nothing was exported.")
+                raise ValueError("There are no annotations in the analysis ranges. Nothing was exported.")
         # The compact info_points payload fully replaces the old metadata
         # column.  Drop it even when it was present in the source CSV.
         if OBSOLETE_REVIEWER_METADATA_COLUMN in out.columns:

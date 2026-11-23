@@ -1,7 +1,7 @@
 from __future__ import annotations
 from app.i18n import tr
 from ui.help_text import help_message, set_help
-from PySide6.QtCore import QThread
+from PySide6.QtCore import QSignalBlocker, QThread
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtCore import Slot
@@ -23,8 +23,9 @@ from PySide6.QtWidgets import QWidget
 from matching.manual_track_matching import ManualAlignment
 from matching.manual_track_matching import ManualTrackBundle
 from matching.manual_track_matching import manual_points_by_frame
-from matching.manual_track_matching import prepare_manual_tracks
+from matching.manual_track_matching import DEFAULT_VIDEO_REFERENCE, normalize_video_reference, prepare_manual_tracks, resolve_video_alignment_frame
 from pathlib import Path
+from core.markers import FRAME_MARKERS, marker_input_kind, reference_key
 from core.reviewer_core import EditCommand
 from core.reviewer_core import bool_keep_mask
 from core.reviewer_core import display_track_id
@@ -41,6 +42,38 @@ import traceback
 from ui.tables import TABLE_ROW_PAYLOAD_ROLE, apply_table_item_alignment, configure_table_headers
 from ui.widgets import QComboBox, QLineEdit, SimpleFloatEdit, SimpleIntEdit
 from workers.matching import ManualLocalMatchWorker, ManualMatchWorker, ManualPrepareWorker
+
+
+class VideoReferenceEdit(QLineEdit):
+    def __init__(self, resolve):
+        super().__init__()
+        self._resolve = resolve
+        self.reference = DEFAULT_VIDEO_REFERENCE
+        self.textChanged.connect(self._remember_reference)
+
+    def _remember_reference(self, text):
+        self.reference = text
+
+    def _show_text(self, text):
+        if self.text() != text:
+            with QSignalBlocker(self):
+                self.setText(text)
+
+    def set_reference(self, text):
+        self.reference = text
+        self._show_text(text if self.hasFocus() else self._resolve(text))
+
+    def refresh_display(self):
+        if not self.hasFocus() and reference_key(self.reference):
+            self._show_text(self._resolve(self.reference))
+
+    def focusInEvent(self, event):
+        self._show_text(self.reference)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.refresh_display()
 
 
 class OperationsMatchMixin:
@@ -66,7 +99,7 @@ class OperationsMatchMixin:
         outer.addWidget(self.match_subtabs)
         outer.addSpacing(5)
 
-        self.match_capture_spin = SimpleIntEdit()
+        self.match_video_reference_edit = VideoReferenceEdit(self.video_reference_display)
         self.match_trk_capture_spin = SimpleFloatEdit()
         self.match_trk_capture_spin.setRange(-10000000, 10000000)
         self.match_trk_capture_spin.setDecimals(6)
@@ -74,7 +107,7 @@ class OperationsMatchMixin:
         self.match_trk_capture_spin.clear()
         self.match_trk_first_spin = SimpleIntEdit()
         self.match_trk_last_spin = SimpleIntEdit()
-        for widget in [self.match_capture_spin, self.match_trk_first_spin, self.match_trk_last_spin]:
+        for widget in [self.match_trk_first_spin, self.match_trk_last_spin]:
             widget.setRange(0, 10000000)
             widget.setSpecialValueText("")
         self.match_trk_fps_spin = SimpleFloatEdit()
@@ -83,7 +116,7 @@ class OperationsMatchMixin:
         self.match_trk_fps_spin.setSingleStep(1.0)
         self.match_trk_fps_spin.setBaseMinimumWidth(54)
         self.match_trk_reverse_check = QCheckBox(tr("reversed"))
-        self.match_capture_spin.editingFinished.connect(self.match_capture_frame_edited)
+        self.match_video_reference_edit.editingFinished.connect(self.match_video_reference_edited)
 
         self.match_shift_spin = SimpleIntEdit()
         self.match_shift_spin.setRange(-10000, 10000)
@@ -94,7 +127,7 @@ class OperationsMatchMixin:
             widget.setSingleStep(1)
 
         self.match_reprepare_btn = QPushButton(tr("Auto set offset"))
-        self.match_apply_offset_btn = QPushButton(tr("Preview points"))
+        self.match_apply_offset_btn = QPushButton(tr("Preview"))
         self.match_run_btn = QPushButton(tr("Match"))
         self.match_run_btn.setCheckable(True)
         self.match_confirm_btn = QPushButton(tr("Finalize"))
@@ -157,25 +190,24 @@ class OperationsMatchMixin:
         )
         self.match_link_selection_check.toggled.connect(self.match_link_selection_changed)
 
-        alignment_layout.addWidget(QLabel(tr("Info of trk:")), 0, 0)
-        alignment_layout.addWidget(QLabel(tr("Start-End range in trk:")), 0, 1, 1, 2)
-        alignment_layout.addWidget(self.match_trk_first_spin, 0, 3)
-        alignment_layout.addWidget(self.match_trk_last_spin, 0, 4)
-        alignment_layout.addWidget(QLabel(tr("Fps of trk:")), 0, 5, alignment=Qt.AlignRight)
-        alignment_layout.addWidget(self.match_trk_fps_spin, 0, 6)
+        alignment_layout.addWidget(QLabel(tr("Start - End range in trk:")), 0, 0, 1, 2)
+        alignment_layout.addWidget(self.match_trk_first_spin, 0, 2)
+        alignment_layout.addWidget(self.match_trk_last_spin, 0, 3)
+        alignment_layout.addWidget(QLabel(tr("Fps of trk:")), 0, 4, alignment=Qt.AlignRight)
+        alignment_layout.addWidget(self.match_trk_fps_spin, 0, 5)
 
-        alignment_layout.addWidget(QLabel(tr("Calibration frame (capture) in trk:")), 1, 0, 1, 3)
-        alignment_layout.addWidget(self.match_trk_capture_spin, 1, 3)
-        alignment_layout.addWidget(QLabel(tr("align to video")), 1, 4, alignment=Qt.AlignCenter)
-        alignment_layout.addWidget(self.match_capture_spin, 1, 5)
-        alignment_layout.addWidget(self.match_trk_reverse_check, 1, 6)
+        alignment_layout.addWidget(QLabel(tr("Calibration frame in trk:")), 1, 0, 1, 2)
+        alignment_layout.addWidget(self.match_trk_capture_spin, 1, 2)
+        alignment_layout.addWidget(QLabel(tr("align to video")), 1, 3, alignment=Qt.AlignCenter)
+        alignment_layout.addWidget(self.match_video_reference_edit, 1, 4)
+        alignment_layout.addWidget(self.match_trk_reverse_check, 1, 5)
 
         alignment_layout.addWidget(QLabel(tr("x/y offset:")), 2, 0)
         alignment_layout.addWidget(self.match_dx_spin, 2, 1)
         alignment_layout.addWidget(self.match_dy_spin, 2, 2)
         alignment_layout.addWidget(QLabel(tr("Frame offset:")), 2, 3, alignment=Qt.AlignRight)
         alignment_layout.addWidget(self.match_shift_spin, 2, 4)
-        alignment_layout.addWidget(self.match_apply_offset_btn, 2, 5, 1, 2)
+        alignment_layout.addWidget(self.match_apply_offset_btn, 2, 5, 1, 1)
         alignment_layout.addWidget(QLabel(tr("Boutlist:")), 3, 0)
         alignment_layout.addWidget(self.match_sync_from_boutlist_btn, 3, 1)
         alignment_layout.addWidget(self.match_sync_to_boutlist_btn, 3, 2)
@@ -210,7 +242,6 @@ class OperationsMatchMixin:
         self.update_match_position_controls_from_binding_selection()
         self.update_match_binding_action_state()
         for widget in [
-            self.match_capture_spin,
             self.match_trk_capture_spin,
             self.match_trk_first_spin,
             self.match_trk_last_spin,
@@ -293,10 +324,10 @@ class OperationsMatchMixin:
         return str(value).strip().lower() in {"1", "true", "yes", "y", "reverse", "reversed"}
 
     def set_manual_metadata_controls(self, metadata: dict[str, Any] | None = None) -> None:
-        if not hasattr(self, "match_capture_spin"):
+        if not hasattr(self, "match_video_reference_edit"):
             return
         meta = dict(metadata or {})
-        self.set_spin_from_metadata(self.match_capture_spin, meta, "capture_frame", 0.0)
+        self.match_video_reference_edit.set_reference(str(meta.get('trk_video_reference') or DEFAULT_VIDEO_REFERENCE))
         self.match_trk_capture_spin.blockSignals(True)
         trk_capture=safe_float(meta.get("trk_capture_frame"),math.nan)
         if math.isfinite(trk_capture):self.match_trk_capture_spin.setValue(trk_capture)
@@ -315,10 +346,10 @@ class OperationsMatchMixin:
         *,
         include_alignment: bool = True,
     ) -> dict[str, Any]:
-        meta = dict(base or {})
-        if hasattr(self, "match_capture_spin"):
+        meta = self.live_manual_marker_metadata(base)
+        if hasattr(self, "match_video_reference_edit"):
+            meta["trk_video_reference"] = self.match_video_reference_edit.reference.strip() or DEFAULT_VIDEO_REFERENCE
             values = {
-                "capture_frame": int(self.match_capture_spin.value()),
                 "trk_align_first_frame": int(self.match_trk_first_spin.value()),
                 "trk_align_last_frame": int(self.match_trk_last_spin.value()),
             }
@@ -343,6 +374,14 @@ class OperationsMatchMixin:
             meta["y_offset"] = int(self.match_dy_spin.value())
         return meta
 
+    def live_manual_marker_metadata(self, base):
+        meta = dict(base or {})
+        for key, (attribute, _, _) in FRAME_MARKERS.items():
+            meta[key] = getattr(self.session, attribute)
+        meta['markers'] = self.session.working_info_points.get('markers') or {}
+        meta['marker_types'] = self.marker_definitions()
+        return meta
+
     def apply_manual_spatial_metadata(self, meta: dict[str, Any]) -> None:
         scale = safe_float(meta.get("scale_px_per_cm"), math.nan)
         if (
@@ -362,8 +401,6 @@ class OperationsMatchMixin:
         if math.isfinite(hx) and math.isfinite(hy):
             hive_x = int(round(hx))
             hive_y = int(round(hy))
-            self.axis_origin_x_px = float(hive_x)
-            self.axis_origin_y_px = float(hive_y)
             if self.session.working_hive_x_px is None and self.session.working_hive_y_px is None:
                 self.session.working_hive_x_px = hive_x
                 self.session.working_hive_y_px = hive_y
@@ -377,7 +414,9 @@ class OperationsMatchMixin:
         else:meta['capture_frame']=previous
         old_key=self.manual_metadata_key(meta)
         trk_capture=safe_float(meta.get('trk_capture_frame'),math.nan)
-        preserved=previous is not None and current is not None and math.isfinite(trk_capture)
+        preserved = (reference_key(meta['trk_video_reference']) == 'capture_frame'
+                     and marker_input_kind('capture_frame', meta['marker_types']) == 'frame'
+                     and previous is not None and current is not None and math.isfinite(trk_capture))
         if preserved:
             video_fps=safe_float(self.session.fps,25.)
             if not math.isfinite(video_fps) or video_fps<=0:video_fps=25.
@@ -394,17 +433,31 @@ class OperationsMatchMixin:
         if preserved and self.manual_bundle is not None and self._manual_bundle_metadata_key==old_key:
             self._manual_bundle_metadata_key=self.manual_metadata_key(meta)
 
-    def match_capture_frame_edited(self) -> None:
-        if not hasattr(self, "match_capture_spin"):
+    def video_reference_display(self, reference):
+        if not reference_key(reference):
+            return reference
+        try:
+            frame = resolve_video_alignment_frame(
+                self.live_manual_marker_metadata({'trk_video_reference': reference}))
+        except ValueError:
+            frame = None
+        return str(frame) if frame is not None else ''
+
+    def match_video_reference_edited(self) -> None:
+        edit = self.match_video_reference_edit
+        try:
+            reference = normalize_video_reference(edit.reference)
+        except ValueError as exc:
+            edit.set_reference(str(self.manual_metadata.get('trk_video_reference') or DEFAULT_VIDEO_REFERENCE))
+            QMessageBox.warning(self, tr('Video alignment reference'), tr(str(exc)))
             return
-        value = int(self.match_capture_spin.value())
-        if value <= 0 or self.session.working_df.empty:
-            return
-        current = safe_int(self.session.working_capture_frame, None)
-        if current == value:
-            return
-        if self.confirm_and_apply(EditCommand("set_capture", {"capture_frame": value}), confirm=False):
-            self.manual_metadata["capture_frame"] = value
+        edit.set_reference(reference)
+        stored = self.session.working_info_points.get('trk_video_reference', DEFAULT_VIDEO_REFERENCE)
+        if reference != stored and (self.session.annotation_path or self.session.video_path):
+            if not self.commit_info_points({'trk_video_reference': reference}, note='Set video alignment reference', sync=False):
+                edit.set_reference(stored)
+                return
+        self.manual_metadata['trk_video_reference'] = reference
 
     def manual_worker_running(self) -> bool:
         return self.manual_worker_thread is not None and self.manual_worker_thread.isRunning()
@@ -468,7 +521,7 @@ class OperationsMatchMixin:
         ]:
             widget.setEnabled(not locked and not busy)
         for widget in [
-            self.match_capture_spin,
+            self.match_video_reference_edit,
             self.match_trk_capture_spin,
             self.match_trk_first_spin,
             self.match_trk_last_spin,
@@ -623,15 +676,24 @@ class OperationsMatchMixin:
             scale = self.session.scale_px_per_cm or 0.0
         return float(scale or 0.0)
 
-    def manual_metadata_key(self, meta: dict[str, Any]) -> tuple[Any, ...]:
-        trk_capture=safe_float(meta.get("trk_capture_frame"),math.nan)
+    def manual_timing_key(self, meta):
+        try:
+            reference = resolve_video_alignment_frame(meta)
+        except ValueError:
+            reference = meta.get('trk_video_reference')
+        trk_capture = safe_float(meta.get("trk_capture_frame"), math.nan)
         return (
-            safe_int(meta.get("capture_frame"), None),
+            reference,
             round(trk_capture,6) if math.isfinite(trk_capture) else None,
             int(self.metadata_bool(meta.get("trk_reverse", 0))),
             round(safe_float(meta.get("trk_fps"), 0.0), 6),
             safe_int(meta.get("trk_align_first_frame"), None),
             safe_int(meta.get("trk_align_last_frame"), None),
+        )
+
+    def manual_metadata_key(self, meta: dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            self.manual_timing_key(meta),
             safe_int(meta.get("frame_offset"), 0),
             safe_int(meta.get("x_offset"), 0),
             safe_int(meta.get("y_offset"), 0),
@@ -1223,6 +1285,13 @@ class OperationsMatchMixin:
         meta = dict(self.session.metadata)
         meta.update(self.manual_metadata)
         meta = self.manual_metadata_from_controls(meta)
+        try:
+            frame = resolve_video_alignment_frame(meta)
+            if frame is not None and self.session.video_frame_count_verified and frame > self.session.total_frames:
+                raise ValueError('The marker frame is outside the video.')
+        except ValueError as exc:
+            QMessageBox.warning(self, tr('Video alignment reference'), tr(str(exc)))
+            return None
         return meta
 
     def reprepare_manual_tracks_from_controls_confirmed(self) -> None:
@@ -1247,6 +1316,8 @@ class OperationsMatchMixin:
     def load_manual_track(self, path: Path, *, metadata_override: dict[str, Any] | None = None, quiet: bool = False) -> None:
         try:
             meta = dict(self.session.metadata)
+            if 'trk_video_reference' in self.session.working_info_points:
+                meta['trk_video_reference'] = self.session.working_info_points['trk_video_reference']
             if metadata_override:
                 meta.update({str(k): v for k, v in metadata_override.items()})
             if safe_int(self.session.width, None):
@@ -1573,9 +1644,11 @@ class OperationsMatchMixin:
             self.manual_match_enabled = False
             self.sync_manual_match_button_state()
             return
-        meta = dict(self.session.metadata)
-        meta.update(self.manual_metadata)
-        meta = self.manual_metadata_from_controls(meta)
+        meta = self.manual_prepare_metadata_from_controls()
+        if meta is None:
+            self.manual_match_enabled = False
+            self.sync_manual_match_button_state()
+            return
         self.manual_metadata = dict(meta)
         alignment = self.current_manual_alignment()
         self.store_manual_alignment_metadata(alignment)
@@ -1727,6 +1800,15 @@ class OperationsMatchMixin:
         if self.manual_bundle is None:
             QMessageBox.information(self, tr("No manual track"), tr("Load a manual track file first."))
             return
+        meta = self.manual_prepare_metadata_from_controls()
+        if meta is None:
+            return
+        key = self._manual_bundle_metadata_key
+        if key is None or key[0] != self.manual_timing_key(meta):
+            self.push_manual_undo()
+            self.start_manual_prepare_worker(Path(self.manual_track_path), meta, update_alignment=True, quiet=True)
+            return
+        self.manual_metadata = meta
         self.begin_loading("Updating manual preview...")
         QApplication.processEvents()
         snapshot = self.manual_state_snapshot()

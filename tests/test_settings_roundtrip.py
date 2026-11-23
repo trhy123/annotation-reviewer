@@ -229,12 +229,12 @@ class SettingsRoundtripTests(unittest.TestCase):
                     {'op':'set_info_points','details':f'values={values!r}'},
                     {'op':'delete','details':'Keep regular annotation history'},
                 ])
-            csv_path = Path(folder)/'legacy.csv'
-            rows().to_csv(csv_path,index=False)
-            csv_path.with_suffix('.metadata.json').write_text(json.dumps(legacy),encoding='utf-8')
-            for path in (path,csv_path):
+            annotation_path = Path(folder)/'legacy.csv'
+            rows().to_csv(annotation_path,index=False)
+            annotation_path.with_suffix('.metadata.json').write_text(json.dumps(legacy),encoding='utf-8')
+            for path in (path,annotation_path):
                 with self.subTest(format=path.suffix):
-                    restored=V5AnnotationSession();restored.load_csv(path)
+                    restored=V5AnnotationSession();restored.load_annotation(path)
                     self.assertEqual(restored.working_info_points, {'review_notes':'keep these notes'})
                     if path.suffix == '.sqlite':
                         restored.save_edited_as(path)
@@ -274,11 +274,11 @@ class SettingsRoundtripTests(unittest.TestCase):
             layout=decoder.parentWidget().layout()
             titles=[layout.itemAt(i).widget().title() for i in range(layout.count()) if isinstance(layout.itemAt(i).widget(),QGroupBox)]
             self.assertEqual(titles[titles.index('Overlay renderer'):titles.index('Decoder')+1],['Overlay renderer','Playback','Decoder'])
-            w.detect_device_combo.setCurrentText('auto')
-            with patch.object(w,'probe_detection_worker_device',return_value=(True,'cpu','CPU')):
-                self.assertEqual(w.resolve_detection_device_for_launch(),'cpu')
-            self.assertEqual(w.detect_device_combo.currentText(),'auto')
-            self.assertEqual(w.detect_device_combo.displayText('auto'),'auto (cpu)')
+            w.inference_device_combo.setCurrentText('auto')
+            with patch.object(w,'probe_inference_worker_device',return_value=(True,'cpu','CPU')):
+                self.assertEqual(w.resolve_inference_device_for_launch(),'cpu')
+            self.assertEqual(w.inference_device_combo.currentText(),'auto')
+            self.assertEqual(w.inference_device_combo.displayText('auto'),'auto (cpu)')
 
     def test_events_preview_close_cancel_and_order_roundtrip(self):
         from ui.type_settings import show_event_types
@@ -417,10 +417,10 @@ class SettingsRoundtripTests(unittest.TestCase):
                            history=[{'op':'set_info_points','details':"values={'retired_review': True}"}],
                            commands=[{'op':'set_info_points','params':{'values':{'retired_review': True}}}])
             session = V5AnnotationSession()
-            session.load_csv(old)
+            session.load_annotation(old)
             session.add_command(EditCommand('set_info_events',{'events':[dict(type='new_event',start=1,end=2)]}))
             session.save_edited_as(path)
-            restored=V5AnnotationSession();restored.load_csv(path)
+            restored=V5AnnotationSession();restored.load_annotation(path)
             self.assertEqual(restored.working_info_points, {'review_notes':'keep notes'})
             saved_metadata = load_annotations(path)[1]
             self.assertNotIn('retired_review', saved_metadata)

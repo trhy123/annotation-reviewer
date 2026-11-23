@@ -347,6 +347,37 @@ class TrackingEditShortcutTests(unittest.TestCase):
             self.assertTrue(w.native_playback_enabled())
             question.assert_not_called()
 
+    def test_cpu_correct_speed_keeps_seek_target_until_first_picture(self):
+        from types import SimpleNamespace
+        from media.mpv import PlaybackState
+
+        w = self.w
+        w.session.total_frames = 200
+        w.session.fps = 25
+        w.current_frame = w.play_start_frame = 100
+        w.set_widget_value_quietly(w.render_mode_combo, 'cpu_frames')
+        w.set_widget_value_quietly(w.playback_correct_speed_check, True)
+        w.set_widget_value_quietly(w.playback_no_drop_check, False)
+        w.set_playback_state(PlaybackState.PLAYING)
+        w.decode_queue.forward_warmup = True
+        w.decode_start_frame = 101
+        w.play_start_time = w.play_next_due_time = 1.0
+        with (patch.object(w, 'decode_thread', SimpleNamespace(is_alive=lambda: True)),
+              patch.object(w, 'take_decoded_frame_at_or_before', return_value=None) as take,
+              patch.object(w, 'show_frame') as show,
+              patch('ui.playback.time.perf_counter', return_value=10.0)):
+            w.advance_playback()
+            take.assert_called_once_with(101)
+            self.assertEqual(w.decode_queue.latest_target, 101)
+            show.assert_not_called()
+            self.assertEqual(w.play_start_time, 1.0)
+            take.return_value = (101, np.zeros((10, 20, 3), np.uint8))
+            w.advance_playback()
+            show.assert_called_once_with(101, update_panels=False)
+            self.assertEqual(w.play_start_frame, 101)
+            self.assertEqual(w.play_start_time, 10.0)
+            self.assertFalse(w.decode_queue.forward_warmup)
+
     def test_reverse_correct_speed_starts_clock_at_first_prepared_frame_once(self):
         from types import SimpleNamespace
         from media.mpv import PlaybackState

@@ -240,8 +240,7 @@ class InputMixin:
 
     def undo_widget_history_name(self, widget: QWidget) -> str:
         names = {
-            "match_capture_spin": "Capture frame",
-            "match_trk_capture_spin": "Capture in trk",
+            "match_trk_capture_spin": "Calibration frame in trk",
             "match_trk_first_spin": "Start of trk",
             "match_trk_last_spin": "End of trk",
             "match_trk_fps_spin": "TRK FPS",
@@ -337,9 +336,7 @@ class InputMixin:
             return False
         self.id_pick_mode = False
         self.id_pick_first = None
-        self.setting_hive = False
-        self.canvas.set_axis_preview_point(None)
-        self.setting_identity_point = None
+        self.clear_marker_draft()
         self.setting_camera_motion_anchor = False
         self.clear_camera_anchor_selection(refresh=False)
         self.picking_avoid_color = False
@@ -348,16 +345,6 @@ class InputMixin:
             self.camera_motion_set_anchor_btn.blockSignals(True)
             self.camera_motion_set_anchor_btn.setChecked(False)
             self.camera_motion_set_anchor_btn.blockSignals(False)
-        if hasattr(self, "hive_btn"):
-            self.hive_btn.blockSignals(True)
-            self.hive_btn.setChecked(False)
-            self.hive_btn.blockSignals(False)
-        for name in ("captor_point_btn", "victim_point_btn"):
-            if hasattr(self, name):
-                button = getattr(self, name)
-                button.blockSignals(True)
-                button.setChecked(False)
-                button.blockSignals(False)
         for widget in [self.change_xy_check, self.change_wh_check, self.change_xywh_check, self.change_draw_check]:
             widget.blockSignals(True)
             widget.setChecked(False)
@@ -469,7 +456,7 @@ class InputMixin:
         mods = event.modifiers()
         if key == Qt.Key.Key_Escape and (self.cancel_manual_tasks() or self.cancel_ids_selection()):
             return
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active() and key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             event.accept()
             return
@@ -541,6 +528,7 @@ class InputMixin:
             return
         if key == Qt.Key.Key_Escape:
             self.info_events_table.clearSelection()
+            self.marker_table.clearSelection()
             if self.cancel_pending_modes() is not False:
                 self.clear_selection()
             return

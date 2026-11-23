@@ -622,7 +622,9 @@ def main() -> int:
             model = YOLO(str(args.model))
             from core.class_catalog import load_class_catalog
             names = json.loads(args.class_names) if args.class_names else load_class_catalog()[0]
-            serve_roi(model, sys.stdin, emit, device=device, half=bool(args.half and half_supported), class_names=names)
+            from detection.model_info import inference_class_names
+            serve_roi(model, sys.stdin, emit, device=device, half=bool(args.half and half_supported),
+                      class_names=inference_class_names(model, names))
             return 0
         except Exception as exc:
             emit("error", error=str(exc))

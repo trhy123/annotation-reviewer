@@ -35,7 +35,7 @@ class InfoMixin:
         return "; ".join(parts)
 
     def update_selected_info(self) -> None:
-        lab = getattr(getattr(self, 'detection_ui', None), 'lab', None)
+        lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
             track = lab.focused_id()
             row = next((r for r in lab.rows(self.current_frame) if r.get('_preview_key') == lab.focus_key), None)
@@ -47,12 +47,12 @@ class InfoMixin:
             return
         if self.hive_selected:
             self.update_id_color_button()
-            hx = self.session.working_hive_x_px
-            hy = self.session.working_hive_y_px
-            if hx is None or hy is None:
-                set_info_text(self.id_info, "Hive: not specified\nClick Hive, then click the image to set it.")
+            point = self.marker_reference_point('hive')
+            if point is not None:
+                x, y, frame = point
+                set_info_text(self.id_info, tr('Hive\nx_px: {v0:.1f}\ny_px: {v1:.1f}\nFrame: {v2}', v0=x, v1=y, v2=frame))
             else:
-                set_info_text(self.id_info, tr('Hive point\nx_px: {v0:.1f}\ny_px: {v1:.1f}', v0=(hx), v1=(hy)))
+                set_info_text(self.id_info, tr('Hive is not set.'))
             set_info_text(self.row_detail, "")
             return
         if self.selected_manual_keys and not self.selected_track_ids:
@@ -95,7 +95,7 @@ class InfoMixin:
         box_count_text = tr('Selected boxes: {v0}', v0=(self._selected_box_count))
         total_frames = max(1, int(self.session.max_frame))
         summary_key = (self.session.navigation_revision, frozenset(self.selected_track_ids), total_frames,
-                       self.session.working_analysis_start_frame, self.session.effective_analysis_end())
+                       tuple(self.session.analysis_ranges()))
         if len(self.selected_track_ids) > 24:
             self._selected_info_summary_text = tr('Selected IDs: {v0}', v0=(len(self.selected_track_ids)))
             self._selected_info_summary_key = None

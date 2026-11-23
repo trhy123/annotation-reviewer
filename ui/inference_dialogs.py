@@ -27,12 +27,12 @@ from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
 from PySide6.QtWidgets import QWidget
-from ui.detection_controller import MAIN_PARAMETERS
-from ui.detection_controller import add_batch_caches
-from ui.detection_controller import input_label
-from ui.detection_controller import install_batch_controls
-from ui.detection_controller import prepare_batch
-from ui.detection_controller import protect_inputs
+from ui.inference_controller import MAIN_PARAMETERS
+from ui.inference_controller import add_batch_caches
+from ui.inference_controller import input_label
+from ui.inference_controller import install_batch_controls
+from ui.inference_controller import prepare_batch
+from ui.inference_controller import protect_inputs
 from pathlib import Path
 from core.reviewer_core import VIDEO_EXTENSIONS
 from core.reviewer_core import safe_int
@@ -42,16 +42,16 @@ import copy
 import cv2
 import json
 import time
-from app.config import DEFAULT_DETECTION_OUTPUT_CONFIG, DETECTION_RESULTS_DIR, SCRIPT_DIR, config_path_value, resolve_config_path, video_file_filter
+from app.config import DEFAULT_INFERENCE_OUTPUT_CONFIG, INFERENCE_RESULTS_DIR, SCRIPT_DIR, config_path_value, resolve_config_path, video_file_filter
 from ui.tables import ClipNoEllipsisDelegate, DropVideoTableWidget, TABLE_SOURCE_ROW_ROLE, apply_table_item_alignment, configure_table_headers, schedule_configured_table_sort, table_row_for_source_index
 from ui.widgets import QLineEdit, SimpleIntEdit, QComboBox
 
 
-class BatchDetectionDialog(QDialog):
+class BatchInferenceDialog(QDialog):
     def __init__(self, parent: "MainWindow"):
         super().__init__(parent)
         self.main = parent
-        self.setWindowTitle(tr("Batch detection"))
+        self.setWindowTitle(tr("Batch inference"))
         self.resize(1180, 700)
         self.process: QProcess | None = None
         self.active_processes: dict[QProcess, int] = {}
@@ -108,7 +108,7 @@ class BatchDetectionDialog(QDialog):
         row = QHBoxLayout()
         self.add_btn = QPushButton(tr("Add videos"))
         self.clear_btn = QPushButton(tr("Remove"))
-        self.out_dir_edit = QLineEdit(self.main.display_file_path(resolve_config_path(self.main.settings.value("detection/output_dir", DEFAULT_DETECTION_OUTPUT_CONFIG), DETECTION_RESULTS_DIR)))
+        self.out_dir_edit = QLineEdit(self.main.display_file_path(resolve_config_path(self.main.settings.value("detection/output_dir", DEFAULT_INFERENCE_OUTPUT_CONFIG), INFERENCE_RESULTS_DIR)))
         self.browse_btn = QPushButton(tr("Choose"))
         self.start_btn = QPushButton(tr("Start processing"))
         self.delay_btn = QPushButton(tr("Delay"))
@@ -137,11 +137,11 @@ class BatchDetectionDialog(QDialog):
         remove_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         remove_action.triggered.connect(self.clear_jobs)
         self.table.addAction(remove_action)
-        set_help(self.clear_btn, help_message('detection_dialogs.clear_btn'))
-        set_help(self.delay_btn, help_message('detection_dialogs.delay_btn'))
-        set_help(self.start_btn, help_message('detection_dialogs.start_btn'))
-        set_help(self.pause_btn, help_message('detection_dialogs.pause_btn'))
-        set_help(self.stop_btn, help_message('detection_dialogs.stop_btn'))
+        set_help(self.clear_btn, help_message('inference_dialogs.clear_btn'))
+        set_help(self.delay_btn, help_message('inference_dialogs.delay_btn'))
+        set_help(self.start_btn, help_message('inference_dialogs.start_btn'))
+        set_help(self.pause_btn, help_message('inference_dialogs.pause_btn'))
+        set_help(self.stop_btn, help_message('inference_dialogs.stop_btn'))
         self.same_folder_check.toggled.connect(self.sync_output_controls)
         self.parallel_spin.valueChanged.connect(lambda v: self.main.settings.setValue("detection/parallel_jobs", int(v)))
         self.auto_parallel_check.toggled.connect(self.handle_auto_parallel_changed)
@@ -321,7 +321,7 @@ class BatchDetectionDialog(QDialog):
         self.parallel_spin.setEnabled(True)
 
     def choose_output_dir(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, tr("Choose detection output folder"), str(resolve_config_path(self.out_dir_edit.text(), DETECTION_RESULTS_DIR)))
+        path = QFileDialog.getExistingDirectory(self, tr("Choose inference output folder"), str(resolve_config_path(self.out_dir_edit.text(), INFERENCE_RESULTS_DIR)))
         if path:
             self.out_dir_edit.setText(self.main.display_file_path(path))
             self.main.settings.setValue("detection/output_dir", config_path_value(path))
@@ -454,7 +454,7 @@ class BatchDetectionDialog(QDialog):
     def output_dir_for_job(self, video_path: str) -> Path:
         if self.same_folder_check.isChecked():
             return Path(video_path).parent
-        return resolve_config_path(self.out_dir_edit.text(), DETECTION_RESULTS_DIR)
+        return resolve_config_path(self.out_dir_edit.text(), INFERENCE_RESULTS_DIR)
 
     def start_more(self) -> None:
         if self.stop_requested or self._dispatching:
@@ -474,13 +474,13 @@ class BatchDetectionDialog(QDialog):
                     continue
                 job["status"] = "starting"
                 job["warmed"] = False
-                proc = self.main.start_detection_process(Path(job["video"]), self.output_dir_for_job(job["video"]), batch_dialog=self)
+                proc = self.main.start_inference_process(Path(job["video"]), self.output_dir_for_job(job["video"]), batch_dialog=self)
                 if proc is not None:
                     proc.setProperty("batch_index", index)
                     self.active_processes[proc] = index
                     job["resource_profile"] = self.resource_profile()
                 else:
-                    job.update(status="error", output="Detection was not started.")
+                    job.update(status="error", output="Inference was not started.")
             self.refresh_table()
         finally:
             self._dispatching = False
@@ -565,7 +565,7 @@ class BatchDetectionDialog(QDialog):
         elapsed = time.perf_counter() - self.started_at if self.started_at else 0
         done = sum(job.get("status") == "done" for job in visible)
         backend = "/".join(sorted({job["backend"] for job in visible if job.get("backend")}))
-        self.setWindowTitle(tr('Batch detection ({v0}) - {v1}/{v2} items - {v3}% - {v4:.1f} min - {v5} active', v0=(backend or 'ready'), v1=(done), v2=(len(visible)), v3=(percent), v4=(elapsed/60), v5=(len(self.active_processes))))
+        self.setWindowTitle(tr('Batch inference ({v0}) - {v1}/{v2} items - {v3}% - {v4:.1f} min - {v5} active', v0=(backend or 'ready'), v1=(done), v2=(len(visible)), v3=(percent), v4=(elapsed/60), v5=(len(self.active_processes))))
         self.sync_queue()
         self.update_queue_controls()
         pending = any(self.jobs[i].get("status", "pending") == "pending" for i in self.queue_order)
@@ -649,7 +649,7 @@ class ModelTrainingInfoDialog(QDialog):
         layout.addWidget(close)
 
 
-class DetectionSettingsDialog(QDialog):
+class InferenceSettingsDialog(QDialog):
     """Draft-only edits; the player previews drafts, never the reviewed store."""
     def __init__(self, controller):
         # An unowned top-level window gets its own Windows taskbar entry.
@@ -670,7 +670,7 @@ class DetectionSettingsDialog(QDialog):
                                      controller.main.settings.allKeys() if key.startswith('detection/lab/')}
         self.opening_result = (controller.result_path, controller.result_video)
         self.opening_conf_floor = controller.main.settings.value('detection/yolo_conf', None)
-        self.opening_conf_value = controller.main.detect_yolo_conf.value()
+        self.opening_conf_value = controller.main.inference_yolo_conf.value()
         controller.draft_config = controller.effective_config()
         self.setWindowTitle(tr("Postprocess settings"))
         self.resize(840, 810)
@@ -682,24 +682,24 @@ class DetectionSettingsDialog(QDialog):
         scope = QHBoxLayout()
         self.before_spin, self.after_spin = CompactDoubleSpinBox(), CompactDoubleSpinBox()
         preview_label = QLabel(tr('Preview range:'))
-        set_help(preview_label, help_message('detection_dialogs.preview_label'))
+        set_help(preview_label, help_message('inference_dialogs.preview_label'))
         self.before_spin.setRange(0, 3600)
         self.before_spin.setDecimals(1)
         self.before_spin.setValue(self.lab.before_seconds)
-        set_help(self.before_spin, help_message('detection_dialogs.before_spin'))
+        set_help(self.before_spin, help_message('inference_dialogs.before_spin'))
         self.before_spin.valueChanged.connect(self.interval_changed)
         self.after_spin.setRange(0, 3600)
         self.after_spin.setDecimals(1)
         self.after_spin.setValue(self.lab.after_seconds)
-        set_help(self.after_spin, help_message('detection_dialogs.after_spin'))
+        set_help(self.after_spin, help_message('inference_dialogs.after_spin'))
         self.after_spin.valueChanged.connect(self.interval_changed)
         scope.addWidget(preview_label)
         self.anchor_btn = QPushButton(tr("Center here"))
-        set_help(self.anchor_btn, help_message('detection_dialogs.anchor_btn'))
+        set_help(self.anchor_btn, help_message('inference_dialogs.anchor_btn'))
         self.anchor_btn.clicked.connect(self.center_here)
         scope.addWidget(self.anchor_btn)
         self.stop_preview_btn = QPushButton(tr("Stop"))
-        set_help(self.stop_preview_btn, help_message('detection_dialogs.stop_preview_btn'))
+        set_help(self.stop_preview_btn, help_message('inference_dialogs.stop_preview_btn'))
         self.stop_preview_btn.clicked.connect(self.lab.cancel)
         scope.addWidget(self.stop_preview_btn)
         scope.addWidget(input_label(tr('Before (s):'), self.before_spin), alignment=Qt.AlignRight)
@@ -708,34 +708,34 @@ class DetectionSettingsDialog(QDialog):
         scope.addWidget(self.after_spin)
         self.loop_check = QCheckBox()
         self.loop_check.setChecked(self.lab.loop)
-        set_help(self.loop_check, help_message('detection_dialogs.loop_check'))
+        set_help(self.loop_check, help_message('inference_dialogs.loop_check'))
         self.loop_check.toggled.connect(lambda value: setattr(self.lab, 'loop', value))
         layout.addLayout(scope)
         view_row = QHBoxLayout()
         self.view_combo = QComboBox()
-        set_help(self.view_combo, help_message('detection_dialogs.view_combo'))
+        set_help(self.view_combo, help_message('inference_dialogs.view_combo'))
         self.view_combo.activated.connect(self.select_view)
         view_row.addWidget(input_label(tr("View:"), self.view_combo))
         view_row.addWidget(self.view_combo, 1)
         self.keep_btn = QPushButton(tr("Keep trial"))
-        set_help(self.keep_btn, help_message('detection_dialogs.keep_btn'))
+        set_help(self.keep_btn, help_message('inference_dialogs.keep_btn'))
         self.keep_btn.clicked.connect(self.lab.keep_trial)
         view_row.addWidget(self.keep_btn)
         view_row.addWidget(input_label(tr('Loop:'), self.loop_check))
         view_row.addWidget(self.loop_check)
         self.update_btn = QPushButton(tr("Update"))
-        set_help(self.update_btn, help_message('detection_dialogs.update_btn'))
+        set_help(self.update_btn, help_message('inference_dialogs.update_btn'))
         self.update_btn.clicked.connect(lambda: self.run_lab('local'))
         view_row.addWidget(self.update_btn)
         layout.addLayout(view_row)
         schemes = QHBoxLayout()
         self.scheme_combo = QComboBox()
-        set_help(self.scheme_combo, help_message('detection_dialogs.scheme_combo'))
+        set_help(self.scheme_combo, help_message('inference_dialogs.scheme_combo'))
         self.scheme_combo.activated.connect(self.compare_scheme)
         schemes.addWidget(input_label(tr("Preset / Trial:"), self.scheme_combo))
         schemes.addWidget(self.scheme_combo, 1)
         self.use_btn = QPushButton(tr("Use reference"))
-        set_help(self.use_btn, help_message('detection_dialogs.use_btn'))
+        set_help(self.use_btn, help_message('inference_dialogs.use_btn'))
         self.use_btn.clicked.connect(self.use_scheme)
         schemes.addWidget(self.use_btn)
         layout.addLayout(schemes)
@@ -749,8 +749,8 @@ class DetectionSettingsDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        set_help(self.table.horizontalHeaderItem(2), help_message('detection_dialogs.table_horizontalHeaderItem_2'))
-        set_help(self.table.horizontalHeaderItem(3), help_message('detection_dialogs.table_horizontalHeaderItem_3'))
+        set_help(self.table.horizontalHeaderItem(2), help_message('inference_dialogs.table_horizontalHeaderItem_2'))
+        set_help(self.table.horizontalHeaderItem(3), help_message('inference_dialogs.table_horizontalHeaderItem_3'))
         layout.addWidget(self.table, 1)
         self.info = QLabel()
         self.info.setWordWrap(True)
@@ -780,10 +780,10 @@ class DetectionSettingsDialog(QDialog):
         layout.addLayout(edits)
         actions = QHBoxLayout()
         for text, tip, callback in (
-            ("Full replay", help_message('detection_dialogs.action'), lambda: self.run_lab('full')),
-            ("Previous event", help_message('detection_dialogs.action_3'), lambda: self.lab.jump_event(-1)),
-            ("Next event", help_message('detection_dialogs.action_4'), lambda: self.lab.jump_event(1)),
-            ("Clear focus", help_message('detection_dialogs.action_5'), self.lab.clear_focus)):
+            ("Full replay", help_message('inference_dialogs.action'), lambda: self.run_lab('full')),
+            ("Previous event", help_message('inference_dialogs.action_3'), lambda: self.lab.jump_event(-1)),
+            ("Next event", help_message('inference_dialogs.action_4'), lambda: self.lab.jump_event(1)),
+            ("Clear focus", help_message('inference_dialogs.action_5'), self.lab.clear_focus)):
             button = QPushButton(tr(text))
             set_help(button, tip)
             button.clicked.connect(lambda _checked=False, action=callback: action())
@@ -791,21 +791,21 @@ class DetectionSettingsDialog(QDialog):
         layout.addLayout(actions)
         footer = QHBoxLayout()
         self.load_btn = QPushButton(tr("Load result"))
-        set_help(self.load_btn, help_message('detection_dialogs.load_btn'))
+        set_help(self.load_btn, help_message('inference_dialogs.load_btn'))
         self.load_btn.clicked.connect(self.load_result)
         footer.addWidget(self.load_btn)
         for text, callback in (("Open JSON", self.load_preset), ("Save JSON", self.save_as)):
             button = QPushButton(tr(text))
-            set_help(button, help_message('detection_dialogs.button'))
+            set_help(button, help_message('inference_dialogs.button'))
             button.clicked.connect(callback)
             footer.addWidget(button)
         footer.addStretch(1)
         cancel = QPushButton(tr("Cancel"))
-        set_help(cancel, help_message('detection_dialogs.cancel'))
+        set_help(cancel, help_message('inference_dialogs.cancel'))
         cancel.clicked.connect(self.reject)
         footer.addWidget(cancel)
         apply = QPushButton(tr("Apply / Close"))
-        set_help(apply, help_message('detection_dialogs.apply'))
+        set_help(apply, help_message('inference_dialogs.apply'))
         apply.clicked.connect(self.use_settings)
         footer.addWidget(apply)
         layout.addLayout(footer)
@@ -866,7 +866,7 @@ class DetectionSettingsDialog(QDialog):
                     reference.setDecimals(editor.decimals())
                     reference.setRange(editor.minimum(), editor.maximum())
                     reference.valueChanged.connect(lambda number, g=group, k=key: self.edit_reference(g, k, number))
-                set_help(reference, help_message('detection_dialogs.reference'))
+                set_help(reference, help_message('inference_dialogs.reference'))
                 if isinstance(value, bool):
                     background = QWidget()
                     background.setObjectName('referenceBackground')
@@ -1092,7 +1092,7 @@ class DetectionSettingsDialog(QDialog):
                 self.lab.cache_changed()
             settings = self.controller.main.settings
             self.controller.sync_confidence_controls()
-            floor = self.controller.main.detect_yolo_conf
+            floor = self.controller.main.inference_yolo_conf
             floor.blockSignals(True)
             floor.setValue(self.opening_conf_value)
             floor.blockSignals(False)

@@ -710,12 +710,12 @@ class TimelineGuiTests(unittest.TestCase):
         self.assertFalse(w._playback_rate_started)
 
     def test_save_and_export_are_queued_without_stopping_editing(self):
-        self.assertTrue(self.window.defer_until_picture_index('save_edited_csv'))
-        self.assertTrue(self.window.defer_until_picture_index('save_edited_csv'))
+        self.assertTrue(self.window.defer_until_picture_index('save_annotations_as'))
+        self.assertTrue(self.window.defer_until_picture_index('save_annotations_as'))
         self.assertTrue(self.window.defer_until_picture_index('export_video'))
-        self.assertEqual(self.window._pending_index_outputs, ['save_edited_csv', 'export_video'])
+        self.assertEqual(self.window._pending_index_outputs, ['save_annotations_as', 'export_video'])
         self.book.activate()
-        self.assertFalse(self.window.defer_until_picture_index('save_edited_csv'))
+        self.assertFalse(self.window.defer_until_picture_index('save_annotations_as'))
 
 
     def test_index_progress_blocks_edits_then_restores_controls_and_overlays(self):

@@ -40,7 +40,7 @@ class SaveAsCloneTests(unittest.TestCase):
                        history=[{'op': 'initial', 'details': 'initial data'}],
                        commands=[{'op': 'initial', 'params': {'note': 'preserve'}}])
         self.session = V5AnnotationSession()
-        self.session.load_csv(self.source)
+        self.session.load_annotation(self.source)
         tag_loaded_sources(self.session,self.source)
 
     def edit(self, x=70):
@@ -140,11 +140,12 @@ class SummaryAndHivePreviewTests(unittest.TestCase):
     setUpClass = ui_fixtures.EditInteractionFollowupTests.__dict__['setUpClass']
     setUp = ui_fixtures.EditInteractionFollowupTests.setUp
 
-    def hive(self):
+    def place_origin(self):
         w = self.w
         w.axis_check.setChecked(False)
-        w.set_point_check.setChecked(True)
-        w.hive_btn.click()
+        w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
+        w.marker_table.setCurrentCell(0, w._marker_columns.index('origin'))
+        w.set_selected_marker()
         return w
 
     def test_selected_boxes_counts_working_rows_across_frames_and_tracks(self):
@@ -211,21 +212,22 @@ class SummaryAndHivePreviewTests(unittest.TestCase):
                 self.assertEqual(confirm.call_count,0 if state == Qt.Unchecked else 1)
 
     def test_hive_axis_follows_mouse_until_click_then_stays_fixed_without_creating_rows(self):
-        w = self.hive()
+        w = self.place_origin()
         before = w.session.working_df.copy()
         w.update_mouse_coord(50,30)
         self.assertEqual(w.canvas.axis_preview_point,(50.,30.))
-        self.assertEqual(w._hive_point_draft,(None,None))
+        self.assertIsNone(w._marker_draft)
         w.handle_canvas_click(60,40,False,False)
         w.update_mouse_coord(80,50)
         self.assertEqual(w.canvas.axis_preview_point,(60.,40.))
-        self.assertIsNone(w.session.working_hive_x_px)
+        self.assertIsNone(w.marker_reference_point("hive"))
         pd.testing.assert_frame_equal(w.session.working_df,before)
         with patch.object(w,'prepare_for_annotation_edit',return_value=True), \
-             patch.object(w,'after_model_changed'),patch.object(w,'prompt_update_boutlist_fields'):
-            w.hive_btn.click()
+             patch.object(w,'after_model_changed'),patch.object(w,'prompt_update_boutlist_fields'), \
+             patch.object(w,'confirm_marker_value',side_effect=w.apply_marker_value):
+            w.set_selected_marker()
         self.assertIsNone(w.canvas.axis_preview_point)
-        self.assertEqual((w.session.working_hive_x_px,w.session.working_hive_y_px),(60,40))
+        self.assertEqual(w.marker_reference_point("hive"),(60,40,w.current_frame))
 
     def test_axis_preview_is_available_without_annotations_and_uses_both_render_paths(self):
         w = self.w
@@ -233,12 +235,12 @@ class SummaryAndHivePreviewTests(unittest.TestCase):
         w.session.rebuild()
         w.selected_track_ids.clear()
         w.active_track_id = None
-        self.hive()
+        self.place_origin()
         w.update_mouse_coord(50,30)
         canvas = w.canvas
         canvas.overlay_show_axes = False
         packet = canvas.gl_static_overlay_packet
-        self.assertTrue(any(item.text == 'hive (0,0)' and (item.x,item.y)==(50.,30.) for item in packet.text))
+        self.assertTrue(any(item.text == 'origin (0,0)' and (item.x,item.y)==(50.,30.) for item in packet.text))
         image = QImage(800,500,QImage.Format_ARGB32)
         image.fill(Qt.transparent)
         painter = QPainter(image)
@@ -251,23 +253,23 @@ class SummaryAndHivePreviewTests(unittest.TestCase):
         self.assertTrue(w.session.working_df.empty)
 
     def test_escape_and_outside_clear_remove_only_hive_preview(self):
-        w = self.hive()
+        w = self.place_origin()
         w.update_mouse_coord(50,30)
         w.handle_canvas_click(60,40,False,False)
         global_pos = w.mapToGlobal(w.rect().topLeft())
         event = QMouseEvent(QEvent.MouseButtonPress,QPointF(0,0),QPointF(global_pos),
                             Qt.LeftButton,Qt.LeftButton,Qt.NoModifier)
-        w.point_picking_filter.eventFilter(w,event)
-        w.update_mouse_coord(80,50)
+        w.marker_picking_filter.eventFilter(w,event)
         self.assertIsNone(w.canvas.axis_preview_point)
-        self.assertIsNone(w._hive_point_draft)
+        self.assertIsNone(w._marker_draft)
+        self.assertEqual(w.picking_marker_key, 'origin')
         w.handle_canvas_click(70,45,False,False)
         w.cancel_pending_modes()
         self.assertIsNone(w.canvas.axis_preview_point)
-        self.assertIsNone(w.session.working_hive_x_px)
+        self.assertIsNone(w.marker_reference_point("hive"))
 
     def test_canvas_click_in_letterbox_sets_a_hive_candidate(self):
-        w = self.hive()
+        w = self.place_origin()
         w.canvas.setFixedSize(320, 180)
         w.canvas.set_video_dimensions(120, 120)
         w.canvas.zoom = .75
@@ -278,20 +280,17 @@ class SummaryAndHivePreviewTests(unittest.TestCase):
         event = QMouseEvent(QEvent.MouseButtonPress, QPointF(point), QPointF(w.canvas.mapToGlobal(point)),
                             Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
         QApplication.sendEvent(w.canvas, event)
-        self.assertTrue(w._hive_preview_fixed)
-        self.assertLess(w._hive_point_draft[0], 0)
+        self.assertLess(w._marker_draft["x"], 0)
 
     def test_expanded_canvas_preview_is_transformed_exactly_once(self):
-        w = self.hive()
+        w = self.place_origin()
         w.canvas.set_coordinate_transform(np.array([[1,0,30],[0,1,20],[0,0,1]],dtype=float))
-        with patch.object(w,'camera_hive_uses_canvas_coordinates',return_value=True), \
-             patch.object(w,'source_point_to_camera_canvas',return_value=(80,50)):
-            w.update_mouse_coord(50,30)
-            self.assertEqual(w.canvas.axis_preview_point,(80.,50.))
-            w.handle_canvas_click(50,30,False,False)
-            self.assertEqual(w._hive_point_draft,(50,30))
-            w.update_mouse_coord(100,80)
-            self.assertEqual(w.canvas.axis_preview_point,(80.,50.))
+        w.update_mouse_coord(50,30)
+        self.assertEqual(w.canvas.axis_preview_point,(80.,50.))
+        w.handle_canvas_click(50,30,False,False)
+        self.assertEqual(w._marker_draft,dict(x=50,y=30,frame=w.current_frame))
+        w.update_mouse_coord(100,80)
+        self.assertEqual(w.canvas.axis_preview_point,(80.,50.))
 
 
 if __name__ == '__main__':

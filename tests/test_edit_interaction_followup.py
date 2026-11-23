@@ -62,7 +62,7 @@ class EditInteractionFollowupTests(unittest.TestCase):
             path=Path(folder)/'named.sqlite'
             snapshot,_=w.session.prepare_save(path)
             snapshot.save_edited_as(path)
-            loaded=V5AnnotationSession();loaded.load_csv(path)
+            loaded=V5AnnotationSession();loaded.load_annotation(path)
             self.assertEqual(loaded.metadata['bout_id'],name)
             state=w.capture_saved_undo_state()
             self.assertEqual(state['session_fields']['info_points']['bout_id'],'old')
@@ -274,6 +274,31 @@ class EditInteractionFollowupTests(unittest.TestCase):
                 self.assertEqual(w.session.track_frames(9), expected)
                 self.assertTrue(confirm.call_args.kwargs['allow_all'])
                 self.assertTrue(confirm.call_args.kwargs['default_yes'])
+
+    def test_split_with_all_frames_defaults_to_apply_on_range(self):
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+
+        w = self.w
+        w.selected_track_ids = {1}
+        w.id_edit.setText('1')
+        w.range_edit.setText('5')
+        w.split_new_id_edit.setText('9')
+        observed = []
+
+        def inspect_dialog():
+            dialog = QApplication.activeModalWidget()
+            focus = dialog.focusWidget()
+            observed.append((focus.text(), focus.isDefault()))
+            dialog.reject()
+
+        for action in (w.split_btn, w.change_id_btn):
+            w.all_frames_check.setChecked(True)
+            QTimer.singleShot(0, inspect_dialog)
+            action.click()
+        self.assertEqual(observed[0], ('Apply on Range', True))
+        self.assertEqual(observed[1][0].replace('&', ''), 'Yes')
+        self.assertTrue(observed[1][1])
 
     def test_apply_on_all_checks_new_conflicts_and_can_keep_either_or_skip(self):
         from PySide6.QtWidgets import QMessageBox
@@ -619,12 +644,19 @@ class EditInteractionFollowupTests(unittest.TestCase):
         w = self.w
         w.selected_track_ids.clear()
         w.active_track_id = None
+        w.active_manual_track_name = 'old manual track'
+        w.active_manual_frame = 9
+        w.selected_manual_keys.clear()
+        w.selected_manual_whole_track_names.clear()
         with patch.object(w, 'current_active_row', return_value=None), \
-             patch.object(w, 'current_active_manual_point', return_value=None), \
+             patch.object(w, 'manual_track_rows', return_value=pd.DataFrame()) as rows, \
              patch('ui.operations.interpolate.QMessageBox.warning') as warning:
             w.use_a_btn.click()
-        self.assertEqual(w.anchor_field_edits['a']['frame'].text(), '5')
-        self.assertEqual(w.anchor_field_edits['a']['id'].text(), '')
+            w.use_b_btn.click()
+        self.assertNotIn(unittest.mock.call('old manual track'), rows.call_args_list)
+        for fields in w.anchor_field_edits.values():
+            self.assertEqual(fields['frame'].text(), '5')
+            self.assertEqual(fields['id'].text(), '')
         warning.assert_not_called()
 
     def test_partial_capture_does_not_reuse_geometry_from_another_frame(self):
@@ -787,13 +819,11 @@ class EditInteractionFollowupTests(unittest.TestCase):
 
     def test_goto_hive_symbol_does_not_intercept_canvas_selection(self):
         w = self.w
-        w.goto_point_check.setChecked(True)
         w.session.working_hive_x_px = 50
         w.session.working_hive_y_px = 20
-        with patch.object(w, 'handle_hive_button') as hive, \
-             patch.object(w, 'show_frame'), patch.object(w, 'request_selection_indicator'):
+        with patch.object(w, 'show_frame'), patch.object(w, 'request_selection_indicator'):
             w.handle_canvas_click(50, 20, False, False)
-        hive.assert_not_called()
+        self.assertIsNone(w.picking_marker_key)
         self.assertEqual(w.active_track_id, 1)
 
     def test_continuous_right_click_reaches_canvas_with_pending_tracking(self):

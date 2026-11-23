@@ -47,7 +47,7 @@ class ModuleHelpTests(unittest.TestCase):
             for dialog in (ExportSettingsDialog(window.settings,window),ManualTrackMetadataDialog({},window)):
                 for name in DIALOG_HELP[type(dialog).__name__]:self.assertTrue(getattr(dialog,name).property('helpText') or getattr(dialog,name).toolTip(),name)
                 dialog.close()
-            program,args=window.detection_worker_command()
+            program,args=window.inference_worker_command()
             self.assertTrue(program);self.assertTrue(Path(args[0]).is_file())
             from app.launch import application_icon_path
             self.assertTrue(application_icon_path().is_file())

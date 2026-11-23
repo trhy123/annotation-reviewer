@@ -88,7 +88,7 @@ class TimelineMixin:
                 if widget is not None:
                     widget.setEnabled(not pending)
             self.tracking_controller.panel.setEnabled(not pending)
-            saving = getattr(self, "csv_save_thread", None) is not None
+            saving = getattr(self, "annotation_save_thread", None) is not None
             for name in ("save_btn", "save_current_btn", "export_btn"):
                 widget = getattr(self, name, None)
                 if widget is not None:
@@ -628,15 +628,20 @@ class TimelineMixin:
         event_types=sorted(enumerate(event_types),key=lambda item:(safe_int(item[1][1].get('priority'),item[0]+1),item[0]),reverse=True)
         self.slider.event_styles = {key:(tuple(bytes.fromhex(row['color'].lstrip('#'))),5*int(row['band'])+5)
             for _index,(key,row) in event_types if row['enabled'] and int(row['band'])>0}
+        from core.markers import extra_analysis_boundaries
+
+        markers = self.visible_markers()
+        marker_keys = {row['key'] for row in markers if row['kind'] == 'frame'}
         self.slider.set_marks(
             id_ranges=self.current_selected_ranges(),
             id_coverage=self.selected_timeline_coverage(),
             id_segments=self.selected_timeline_segments(),
             merge_id_segments=[(a,b,(70,140,255) if tid==target_id else (40,210,80),display_track_id(tid),self.id_rgb(tid))
                                for a,b,tid in self._merge_slider_id_ranges] if show_id_tab_marks else [],
-            analysis_start=self.session.working_analysis_start_frame,
-            analysis_end=self.session.effective_analysis_end(),
-            capture_frame=self.session.working_capture_frame,
+            analysis_start=self.session.working_analysis_start_frame if 'analysis_start_frame' in marker_keys else None,
+            analysis_end=self.session.effective_analysis_end() if 'analysis_end_frame' in marker_keys else None,
+            capture_frame=self.session.working_capture_frame if 'capture_frame' in marker_keys else None,
+            extra_analysis=extra_analysis_boundaries(self.session, markers),
             target_ranges=target_ranges,
             source_ranges=source_ranges,
             overlap_ranges=overlap_ranges,

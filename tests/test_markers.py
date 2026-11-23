@@ -1,0 +1,321 @@
+import unittest
+import csv
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
+from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox, QPushButton
+from core.reviewer_core import EditCommand
+from core.markers import HIVE_REFERENCE, marker_coordinate, marker_value
+import test_edit_interaction_followup as fixtures
+
+
+
+class MarkerTests(unittest.TestCase):
+    setUpClass = fixtures.EditInteractionFollowupTests.__dict__['setUpClass']
+    setUp = fixtures.EditInteractionFollowupTests.setUp
+
+    def select_marker(self, key):
+        w = self.w
+        w.edit_tabs.setCurrentWidget(w.markers_tab_widget)
+        w.marker_table.setCurrentCell(0, w._marker_columns.index(key))
+        return w
+
+    @staticmethod
+    def answer_marker_dialog(button, text=None):
+        def respond():
+            dialog = QApplication.activeModalWidget()
+            if text is not None:
+                dialog.findChild(QLineEdit).setText(text)
+            next(widget for widget in dialog.findChildren(QPushButton)
+                 if widget.text().replace('&', '') == button).click()
+
+        QTimer.singleShot(0, respond)
+
+    def test_marker_table_and_save_options(self):
+        w = self.w
+        w.session.working_analysis_start_frame = 1438
+        w.session.working_capture_frame = 12000
+        w.session.working_hive_x_px, w.session.working_hive_y_px = 1348, 1119
+        w.session.working_info_points.update(captor_id_at_capture=123, hive_reference_frame=32)
+        w.update_marker_table()
+        expected = dict(analysis_start_frame='1438', capture_frame='12000',
+                        origin='1348, 1119 (Frame=32)', hive=HIVE_REFERENCE, captor_id_at_capture='123')
+        for key, value in expected.items():
+            column = w._marker_columns.index(key)
+            self.assertEqual(w.marker_table.item(0, column).text(), value)
+            self.assertTrue(w.marker_table.horizontalHeaderItem(column).toolTip())
+        self.assertEqual(w.marker_table.item(0, w._marker_columns.index('hive')).toolTip(),
+                         '1348, 1119 (Frame=32)')
+        save_layout = w.compact_save_check.parentWidget().layout()
+        save_row = save_layout.getItemPosition(save_layout.indexOf(w.compact_save_check))[0]
+        for widget in (w.save_target_only_check, w.verify_review_btn):
+            self.assertEqual(save_layout.getItemPosition(save_layout.indexOf(widget))[0], save_row)
+        cache_row = save_layout.getItemPosition(save_layout.indexOf(w.idle_layer_cache_check))[0]
+        self.assertEqual(save_row + 1, cache_row)
+        w.save_target_only_check.setChecked(True)
+        w.compact_save_check.setCheckState(Qt.CheckState.PartiallyChecked)
+        w.reset_export_selection()
+        self.assertTrue(w.save_target_only_check.isChecked())
+        w.save_display_settings(scope='Others')
+        self.assertEqual(int(w.settings.value('display/compact_save')), 1)
+        self.assertTrue(w.setting_bool('display/save_target_only'))
+        w.compact_save_check.setChecked(False)
+        w.save_target_only_check.setChecked(False)
+        w.load_display_settings_from_ini()
+        self.assertEqual(w.compact_save_check.checkState(), Qt.CheckState.PartiallyChecked)
+        self.assertTrue(w.save_target_only)
+
+    def test_box_marker_commits_only_after_apply(self):
+        w = self.select_marker('captor_id_at_capture')
+        w.session.working_info_points['captor_id_at_capture'] = 2
+        w.selected_track_ids.clear()
+        w.marker_set_btn.click()
+        self.assertTrue(w.marker_set_btn.isChecked())
+        w.canvas.setFixedSize(400, 200)
+        w.canvas._update_rects()
+        point = w.canvas.video_to_widget_float(50, 20)
+        event = QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(point), QPointF(w.canvas.mapToGlobal(point)),
+                            Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(w.canvas, event)
+        self.assertEqual(w.marker_table.currentItem().text(), '1')
+        self.assertEqual(w._marker_draft, 1)
+        self.assertEqual(marker_value(w.session, 'captor_id_at_capture'), 2)
+        with patch.object(w, 'prompt_update_boutlist_fields') as sync:
+            self.answer_marker_dialog('Yes')
+            w.marker_set_btn.click()
+        self.assertFalse(w.marker_set_btn.isChecked())
+        self.assertEqual(marker_value(w.session, 'captor_id_at_capture'), 1)
+        self.assertEqual(sync.call_args.args[0]['captor_id_at_capture'], 1)
+        self.assertIsNone(w.picking_marker_key)
+        w.marker_set_btn.click()
+        w.handle_canvas_click(50, 20, False, False)
+        self.assertEqual(w._marker_draft, 1)
+        w.handle_canvas_click(0, 0, False, False)
+        self.assertIsNone(w._marker_draft)
+        self.assertTrue(w.marker_set_btn.isChecked())
+        self.assertEqual(marker_value(w.session, 'captor_id_at_capture'), 1)
+        self.answer_marker_dialog('Clear')
+        w.marker_set_btn.click()
+        self.assertIsNone(marker_value(w.session, 'captor_id_at_capture'))
+
+    def test_numbered_boundaries_refresh_and_preserve_separate_intervals(self):
+        from ui.marker_types import MarkerTypesDialog
+
+        w = self.w
+        w.session.total_frames = 12
+        dialog = MarkerTypesDialog(w)
+        self.assertFalse(dialog.isModal())
+        dialog.add_analysis_range()
+        dialog.accept()
+        self.assertEqual(int(w.settings.value('marker_types/origin/order')), 3)
+        self.assertFalse(w.settings.contains('marker_types/origin/kind'))
+        w.session.add_command(EditCommand('set_window', {'start_frame': 2, 'end_frame': 4}))
+        w.update_marker_table()
+        for key, frame, symbol in (('analysis_start_frame_2', 8, '【2'), ('analysis_end_frame_2', 10, '2】')):
+            self.select_marker(key)
+            w.current_frame = frame
+            self.answer_marker_dialog('Yes')
+            w.marker_set_btn.click()
+            column = w._marker_columns.index(key)
+            self.assertEqual(w.marker_table.item(0, column).text(), str(frame))
+            self.assertEqual(w.marker_table.item(1, column).text(), symbol)
+            self.assertIn(frame, [value for value, _ in w.frame_hud_markers()])
+        self.assertEqual(w.session.analysis_ranges(), [(2, 4), (8, 10)])
+        w.current_frame = 11
+        start = next(row for row in w.visible_markers() if row['key'] == 'analysis_start_frame_2')
+        with self.assertRaisesRegex(ValueError, 'Start must not be after End'):
+            w.apply_marker_value(start, 11)
+
+    def test_retype_builtin_marker_and_configure_origin(self):
+        from ui.marker_types import MarkerTypesDialog
+
+        w = self.w
+        self.assertEqual(w._marker_columns[3:5], ['origin', 'hive'])
+        w.session.working_capture_frame = 4
+        dialog = MarkerTypesDialog(w)
+        table = dialog.table
+        origin = 3
+        kind_column = table.fields.index('kind')
+        self.assertFalse(table.cellWidget(origin, kind_column).isEnabled())
+        for field in ('key', 'name', 'style'):
+            self.assertFalse(table.item(origin, table.fields.index(field)).flags() & Qt.ItemFlag.ItemIsEditable)
+        table.item(origin, table.fields.index('tip')).setText('Coordinate reference')
+        table.item(origin, table.fields.index('enabled')).setCheckState(Qt.CheckState.Unchecked)
+        table.setCurrentCell(origin, 0)
+        self.assertFalse(dialog.style_btn.isEnabled())
+        table.move_selected(1, current_only=True)
+
+        capture = next(i for i, row in enumerate(table.definitions()) if row['key'] == 'capture_frame')
+        control = table.cellWidget(capture, kind_column)
+        self.assertTrue(control.isEnabled())
+        table.setCurrentCell(capture, 0)
+        control.setCurrentIndex(control.findData('box_id'))
+        self.assertTrue(dialog.style_btn.isEnabled())
+        control.setCurrentIndex(control.findData('text'))
+        self.assertFalse(dialog.style_btn.isEnabled())
+        dialog.accept()
+        self.assertNotIn('origin', w._marker_columns)
+        self.assertEqual(int(w.settings.value('marker_types/origin/order')), 4)
+        self.assertEqual(w.settings.value('marker_types/origin/tip'), 'Coordinate reference')
+        self.assertEqual(int(w.settings.value('marker_types/origin/enabled')), 0)
+
+        self.select_marker('capture_frame')
+        column = w._marker_columns.index('capture_frame')
+        self.assertEqual(w.marker_table.item(1, column).text(), '')
+        self.assertEqual(w.marker_table.item(0, column).textAlignment(), Qt.AlignmentFlag.AlignCenter)
+        self.answer_marker_dialog('OK', 'Capture note')
+        w.marker_set_btn.click()
+        self.assertEqual(w.marker_table.item(0, column).text(), 'Capture note')
+        self.assertEqual(w.session.working_capture_frame, 4)
+        self.answer_marker_dialog('Clear')
+        w.edit_marker_text('capture_frame')
+        self.assertEqual(w.marker_table.item(0, column).text(), '')
+        self.assertNotIn(4, [frame for frame, _ in w.frame_hud_markers()])
+
+        dialog.reload()
+        table = dialog.table
+        control = table.cellWidget(capture, kind_column)
+        control.setCurrentIndex(control.findData('frame'))
+        dialog.accept()
+        self.assertEqual(w.marker_table.item(0, column).text(), '4')
+        self.assertEqual(w.marker_table.item(1, column).text(), '↑')
+
+    def test_origin_and_hive_reference_and_independent_value(self):
+        w = self.select_marker('origin')
+        w.set_selected_marker()
+        w.handle_canvas_click(-20, 70, False, False)
+        self.assertIsNone(marker_coordinate(w.session, 'origin'))
+        self.answer_marker_dialog('Yes')
+        w.set_selected_marker()
+        origin = dict(x=-20, y=70, frame=w.current_frame)
+        self.assertEqual(marker_coordinate(w.session, 'origin'), origin)
+        self.assertEqual(marker_coordinate(w.session, 'hive'), origin)
+        self.assertEqual(marker_value(w.session, 'hive'), HIVE_REFERENCE)
+        hive = next(row for row in w.visible_markers() if row['key'] == 'hive')
+        w.apply_marker_value(hive, dict(x=20, y=12, frame=1))
+        self.assertEqual(marker_coordinate(w.session, 'origin'), origin)
+        self.assertEqual(marker_coordinate(w.session, 'hive'), dict(x=20, y=12, frame=1))
+        w.session.undo()
+        self.assertEqual(marker_coordinate(w.session, 'hive'), origin)
+        w.session.redo()
+        self.assertEqual(marker_coordinate(w.session, 'hive'), dict(x=20, y=12, frame=1))
+
+    def test_marker_pick_cancels_when_switching_tabs(self):
+        w = self.select_marker('origin')
+        w.set_selected_marker()
+        w.handle_canvas_click(30, 20, False, False)
+        w.edit_tabs.setCurrentWidget(w.interpolate_tab_widget)
+        self.assertIsNone(w.picking_marker_key)
+        self.assertIsNone(w.canvas.axis_preview_point)
+        self.assertIsNone(marker_coordinate(w.session, 'origin'))
+
+    def test_start_and_end_set_or_clear_only_the_named_boundary(self):
+        for title, field in (('Start', 'start_frame'), ('End', 'end_frame')):
+            w = self.select_marker('analysis_' + field)
+            with patch.object(w, 'confirm_and_apply') as apply:
+                self.answer_marker_dialog('Yes')
+                w.set_selected_marker()
+                w.session.add_command(EditCommand('set_window', {field: 1}))
+                self.answer_marker_dialog('Clear')
+                w.edit_marker_text('analysis_' + field)
+            command, clear = [call.args[0] for call in apply.call_args_list]
+            self.assertEqual(command.params, {field: w.current_frame})
+            self.assertEqual(clear.params, {field: None})
+            self.assertNotIn('End' if title == 'Start' else 'Start', w.session.preview_command(command))
+            self.assertEqual(w.boutlist_fields_for_command(clear), {'analysis_' + field: None})
+
+    def test_marker_styles_and_types_saved_using_the_existing_metadata_command(self):
+        from ui.marker_types import MarkerStyleDialog, MarkerTypesDialog
+
+        w = self.select_marker('captor_id_at_capture')
+        style = MarkerStyleDialog('box_id', {}, w)
+        style.fields['color'].setText('#c43589')
+        style.fields['width'].setText('4')
+        style.accept()
+        self.assertEqual(style.style_values, dict(color='#c43589', width=4.0))
+        types = MarkerTypesDialog(w)
+        index = types.table.fields.index('style')
+        row = w._marker_columns.index('captor_id_at_capture')
+        types.table.item(row, index).setData(Qt.ItemDataRole.UserRole, style.style_values)
+        types.accept()
+        self.assertIn('marker_types/captor_id_at_capture/style', w.settings.allKeys())
+        definition = next(row for row in w.visible_markers() if row['key'] == 'captor_id_at_capture')
+        w.apply_marker_value(definition, 1)
+        self.assertEqual(w.current_overlay_style(playing=False).box_styles, {1: ((196,53,137),4.0)})
+
+    def test_custom_boutlist_marker_sync_uses_mapping_and_only_existing_columns(self):
+        w = self.w
+        w.marker_types.extend([
+            dict(key='entry', enabled=True, name='Entry', kind='coordinate', style={}),
+            dict(key='missing', enabled=True, name='Missing', kind='text', style={}),
+        ])
+        w._boutlist_field_mapping.update(entry='door', missing='absent')
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'boutlist.csv'
+            path.write_text('door,note\n"-5, 70 (Frame=3)",keep\n', encoding='utf-8')
+            w.selected_boutlist_path = path
+            with (patch('ui.operations.file.get_video_timeline', return_value=None),
+                  patch.object(w, 'locate_or_choose_current_boutlist_row', return_value=0),
+                  patch('ui.operations.metadata.QMessageBox.information') as missing,
+                  patch('ui.operations.metadata.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes),
+                  patch('ui.operations.file.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes)):
+                w.sync_markers_from_boutlist()
+                self.assertEqual(marker_coordinate(w.session, 'entry'), dict(x=-5, y=70, frame=3))
+                self.assertIn('absent', missing.call_args.args[-1])
+                row = next(row for row in w.marker_types if row['key'] == 'entry')
+                w.apply_marker_value(row, HIVE_REFERENCE)
+                w.sync_markers_to_boutlist()
+            with path.open(encoding='utf-8-sig', newline='') as file:
+                saved = next(csv.DictReader(file))
+            self.assertEqual(saved, {'door': HIVE_REFERENCE, 'note': 'keep'})
+
+    def test_partial_window_commands_keep_other_boundary_in_incremental_and_replay_paths(self):
+        s = self.w.session
+        s.analysis_start_frame, s.analysis_end_frame = 2, 10
+        s.working_analysis_start_frame, s.working_analysis_end_frame = 2, 10
+        s.add_command(EditCommand('set_window', {'start_frame': 4}))
+        self.assertEqual((s.working_analysis_start_frame, s.working_analysis_end_frame), (4, 10))
+        s.add_command(EditCommand('set_window', {'end_frame': None}))
+        self.assertEqual((s.working_analysis_start_frame, s.working_analysis_end_frame), (4, None))
+        s.undo()
+        self.assertEqual((s.working_analysis_start_frame, s.working_analysis_end_frame), (4, 10))
+        s.undo()
+        self.assertEqual((s.working_analysis_start_frame, s.working_analysis_end_frame), (2, 10))
+        s.redo()
+        self.assertEqual((s.working_analysis_start_frame, s.working_analysis_end_frame), (4, 10))
+        s.redo()
+        self.assertEqual((s.working_analysis_start_frame, s.working_analysis_end_frame), (4, None))
+        s.rebuild()
+        self.assertEqual((s.working_analysis_start_frame, s.working_analysis_end_frame), (4, None))
+
+    def test_clearing_point_commands_requests_boutlist_empty_value_sync(self):
+        w = self.w
+        for command in (EditCommand('set_window', {'end_frame': None}),
+                        EditCommand('set_capture', {'capture_frame': None}),
+                        EditCommand('set_hive', {'x': None, 'y': None})):
+            with (patch.object(w, 'prepare_for_annotation_edit', return_value=True),
+                  patch.object(w, 'after_model_changed'), patch.object(w, 'begin_processing'),
+                  patch.object(w, 'end_processing'), patch.object(w, 'prompt_update_boutlist_fields') as sync):
+                self.assertTrue(w.confirm_and_apply(command, confirm=False))
+            self.assertTrue(sync.call_args.kwargs['include_empty'])
+            self.assertTrue(all(value is None for value in sync.call_args.args[0].values()))
+
+    def test_confirmed_boutlist_clear_writes_empty_cell_and_preserves_other_text(self):
+        w = self.w
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'boutlist.csv'
+            path.write_text('start_custom,end_custom,notes\n0007,0009,unchanged\n', encoding='utf-8')
+            w._boutlist_field_mapping = dict(w._boutlist_field_mapping,
+                analysis_start_frame='start_custom', analysis_end_frame='end_custom')
+            w.selected_boutlist_path = path
+            w.selected_boutlist_row_index = 0
+            with (patch('ui.operations.file.get_video_timeline', return_value=None),
+                  patch.object(w, 'locate_or_choose_current_boutlist_row', return_value=0),
+                  patch('ui.operations.file.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes) as question):
+                w.prompt_update_boutlist_fields({'analysis_start_frame': None}, reason='Clear Start', include_empty=True)
+            question.assert_called_once()
+            with path.open(encoding='utf-8-sig', newline='') as file:
+                row = next(csv.DictReader(file))
+            self.assertEqual(row, {'start_custom': '', 'end_custom': '0009', 'notes': 'unchanged'})

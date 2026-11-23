@@ -35,9 +35,13 @@ FLAG_PREVIEW_ESTIMATE = np.uint16(1 << 13)
 FLAG_PREVIEW_RECOVERED = np.uint16(1 << 14)
 
 
-def uid_hash(value: Any) -> np.uint64:
+def _uid_hash_int(value: Any) -> int:
     raw = str(value or "").encode("utf-8", errors="replace")
-    return np.uint64(int.from_bytes(hashlib.blake2b(raw, digest_size=8).digest(), "little"))
+    return int.from_bytes(hashlib.blake2b(raw, digest_size=8).digest(), "little")
+
+
+def uid_hash(value: Any) -> np.uint64:
+    return np.uint64(_uid_hash_int(value))
 
 
 def _numeric_array(
@@ -106,6 +110,7 @@ class OverlayStyle:
     other_rgba: tuple[int, int, int, int] = (255, 255, 255, 255)
     selected_alpha: int = 72
     id_colors: Mapping[int, tuple[int, int, int]] = field(default_factory=dict)
+    box_styles: Mapping[int, tuple[tuple[int, int, int] | None, float | None]] = field(default_factory=dict)
 
     def cache_key(self) -> tuple[Any, ...]:
         return (
@@ -127,6 +132,7 @@ class OverlayStyle:
             tuple(self.other_rgba),
             int(self.selected_alpha),
             tuple(sorted((int(key), tuple(value)) for key, value in self.id_colors.items())),
+            tuple(sorted(self.box_styles.items())),
         )
 
 
@@ -179,6 +185,7 @@ class FrameOverlayPacket:
     trail_offsets: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.float32))
     trail_screen_space: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.uint8))
     shader_trails: tuple = ()
+    shader_trail_to_source: np.ndarray | None = None
     cache_bytes: int = 0
 
     @property
@@ -573,7 +580,7 @@ class OverlayDataStore:
         )
 
     @staticmethod
-    def compile_dataframe(frame: pd.DataFrame, *, revision: int) -> OverlaySnapshot:
+    def compile_dataframe(frame: pd.DataFrame, *, revision: int, cancelled=None) -> OverlaySnapshot:
         if frame is None or frame.empty:
             empty = np.empty((0,), dtype=np.int32)
             return OverlaySnapshot(
@@ -592,6 +599,8 @@ class OverlayDataStore:
                 frame_ids=empty,
             )
 
+        if cancelled is not None and cancelled():
+            raise InterruptedError()
         keep = np.ones(len(frame), dtype=bool)
         if "analysis_keep" in frame.columns:
             keep = pd.to_numeric(frame["analysis_keep"], errors="coerce").fillna(1).astype(int).eq(1).to_numpy()
@@ -623,25 +632,29 @@ class OverlayDataStore:
         detected = _numeric_array(data, "detected", dtype=np.int16, default=0)[order]
         first = _numeric_array(data, "is_first_frame", dtype=np.int16, default=0)[order]
         last = _numeric_array(data, "is_last_frame", dtype=np.int16, default=0)[order]
-        source = np.char.lower(_string_array(data, "source").astype(str))[order]
-        position_source = np.char.lower(_string_array(data, "position_source").astype(str))[order]
-        manual_status = np.char.lower(_string_array(data, "manual_match_status").astype(str))[order]
-        manual_binding_state = np.char.lower(
-            _string_array(data, "manual_binding_state").astype(str)
-        )[order]
+        def text_flags(column, *predicates):
+            codes, values = pd.factorize(_string_array(data, column))
+            values = [value.lower() for value in values]
+            return [np.asarray([test(value) for value in values], dtype=bool)[codes[order]]
+                    for test in predicates]
+
+        if cancelled is not None and cancelled():
+            raise InterruptedError()
+        source_interp, = text_flags('source', lambda name: 'interp' in name)
+        position_interp, = text_flags('position_source', lambda name: 'interp' in name)
+        manual_hornet, manual_final = text_flags('manual_match_status',
+                                                 lambda name: name == 'manual_hornet',
+                                                 lambda name: name == 'matched_final')
+        binding_final, = text_flags('manual_binding_state', lambda name: name == 'final')
         bind_derived = _numeric_array(data, "_bind_derived", dtype=np.int16, default=0)[order]
-        bind_manual_track = np.char.lower(
-            _string_array(data, "_bind_manual_track").astype(str)
-        )[order]
         legacy_bind_class = (bind_derived != 0) & (class_codes == CLASS_OTHER)
-        class_codes[
-            legacy_bind_class & (np.char.find(bind_manual_track, "hornet") >= 0)
-        ] = CLASS_HORNET
-        class_codes[legacy_bind_class & (class_codes == CLASS_OTHER)] = CLASS_BEE
+        if legacy_bind_class.any():
+            is_hornet, = text_flags('_bind_manual_track', lambda name: 'hornet' in name)
+            class_codes[legacy_bind_class & is_hornet] = CLASS_HORNET
+            class_codes[legacy_bind_class & ~is_hornet] = CLASS_BEE
         flags = np.zeros(len(data), dtype=np.uint16)
         flags[detected != 0] |= FLAG_DETECTED
-        flags[np.char.find(source, "interp") >= 0] |= FLAG_INTERPOLATED
-        flags[np.char.find(position_source, "interp") >= 0] |= FLAG_INTERPOLATED
+        flags[source_interp | position_interp] |= FLAG_INTERPOLATED
         flags[first != 0] |= FLAG_FIRST
         flags[last != 0] |= FLAG_LAST
         # ``matched`` and ``source=manual_merge`` are historical provenance,
@@ -649,17 +662,19 @@ class OverlayDataStore:
         # Candidates are applied below through ``matched_uid_colors``.  Only
         # explicit persisted Final state (or a current derived Final row) may
         # receive Final geometry.
-        flags[manual_status == "manual_hornet"] |= FLAG_MATCHED
-        persisted_final = (
-            (manual_binding_state == "final")
-            | (manual_status == "matched_final")
-        )
+        flags[manual_hornet] |= FLAG_MATCHED
+        persisted_final = binding_final | manual_final
         flags[persisted_final] |= FLAG_MATCHED | FLAG_MERGE_FINAL
         flags[bind_derived != 0] |= (
             FLAG_MATCHED | FLAG_MERGE_FINAL | FLAG_BIND_DERIVED
         )
         uid_values = _string_array(data, "_review_uid")[order]
-        uid_hashes = np.fromiter((uid_hash(value) for value in uid_values), dtype=np.uint64, count=len(uid_values))
+        uid_hashes = np.empty(len(uid_values), dtype=np.uint64)
+        for start in range(0, len(uid_values), 32_768):
+            if cancelled is not None and cancelled():
+                raise InterruptedError()
+            block = uid_values[start:start + 32_768]
+            uid_hashes[start:start + len(block)] = np.fromiter(map(_uid_hash_int, block), dtype=np.uint64, count=len(block))
 
         min_frame = max(1, int(frame_ids.min(initial=1)))
         max_frame = max(min_frame, int(frame_ids.max(initial=min_frame)))
@@ -905,6 +920,7 @@ class OverlayDataStore:
                 rects[:, 3] = base_xywh[:, 1] + base_xywh[:, 3] * 0.5
             colors = colors_for_annotations(classes, flags, style)
             widths = np.full(len(rects), max(0.0, float(style.box_width)), dtype=np.float32)
+            apply_marker_box_styles(track_ids, flags, style, colors, widths)
             widths[(flags & FLAG_MERGE_FINAL) != 0] *= 2.0
             text = build_auto_text_instances(
                 rects,
@@ -1044,6 +1060,7 @@ class OverlayDataStore:
             trail_styles=trail_styles,
             trail_offsets=trail_offsets,
             shader_trails=tuple(getattr(trail_geometry, 'shader_batches', ())),
+            shader_trail_to_source=getattr(trail_geometry, 'shader_to_source', None),
             cache_bytes=int(cache_bytes),
         )
         if packet_cacheable:
@@ -1149,6 +1166,7 @@ def build_auto_overlay_layer(
         rects[:, 3] = xywh[:, 1] + xywh[:, 3] * 0.5
     colors = colors_for_annotations(classes, flags, style)
     widths = np.full(len(rects), max(0.0, float(style.box_width)), dtype=np.float32)
+    apply_marker_box_styles(track_ids, flags, style, colors, widths)
     widths[(flags & FLAG_MERGE_ORIGINAL) != 0] = np.minimum(
         widths[(flags & FLAG_MERGE_ORIGINAL) != 0],
         1.0,
@@ -1210,6 +1228,18 @@ def deterministic_track_rgb(track_id: int) -> tuple[int, int, int]:
     rng = np.random.default_rng(int(track_id) * 9973 + 17)
     bgr = tuple(int(value) for value in rng.integers(70, 255, size=3))
     return bgr[2], bgr[1], bgr[0]
+
+
+def apply_marker_box_styles(track_ids, flags, style, colors, widths):
+    if style.marker_mode != 'box' or not style.box_styles:
+        return
+    regular = (flags & (FLAG_MERGE_ORIGINAL | FLAG_RAW_DISCARDED)) == 0
+    for track_id, (rgb, width) in style.box_styles.items():
+        mask = regular & (track_ids == track_id)
+        if rgb is not None:
+            colors[mask, :3] = rgb
+        if width is not None:
+            widths[mask] = width
 
 
 def colors_for_annotations(classes: np.ndarray, flags: np.ndarray, style: OverlayStyle) -> np.ndarray:
