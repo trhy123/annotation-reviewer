@@ -8,7 +8,7 @@ from core.annotation_store import load_annotations, metadata as project_metadata
 
 from core.annotation_import import csv_append_command, tag_loaded_sources, source_entries
 from core.reviewer_core import V5AnnotationSession as AnnotationSession, EditCommand
-from detection.raw_detection_cache import RawCacheWriter, preview_frame
+from inference.raw_inference_cache import RawCacheWriter, preview_frame
 
 
 class ImportTests(unittest.TestCase):

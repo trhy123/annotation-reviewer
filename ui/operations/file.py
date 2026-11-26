@@ -50,7 +50,7 @@ import re
 import sqlite3
 import sys
 import time
-from app.config import DEFAULT_BOUTLIST_PATH, INFERENCE_RESULTS_DIR, MANUAL_TRACK_EXTENSIONS, SCRIPT_DIR, BOUTLIST_PATH_FIELDS, boutlist_display_value, boutlist_path_value, boutlist_values_equal, config_path_value, expand_portable_path, resolve_boutlist_path, resolve_config_path, update_boutlist_cells_preserve_text, video_file_filter
+from app.config import DEFAULT_BOUTLIST_PATH, DEFAULT_INFERENCE_OUTPUT_CONFIG, INFERENCE_RESULTS_DIR, MANUAL_TRACK_EXTENSIONS, SCRIPT_DIR, BOUTLIST_PATH_FIELDS, boutlist_display_value, boutlist_path_value, boutlist_values_equal, config_path_value, expand_portable_path, resolve_boutlist_path, resolve_config_path, update_boutlist_cells_preserve_text, video_file_filter
 from media.decoding import open_video_capture, probe_ffmpeg_encoders, resolve_ffmpeg_executable
 from media.mpv import PlaybackState
 from media.video_frame_reader import OrdinalVideoCapture
@@ -369,8 +369,8 @@ class OperationsFileMixin:
         for url in event.mimeData().urls():
             path = Path(url.toLocalFile())
             if path.is_dir():
-                from detection.detection_artifacts import final_result_csvs
-                candidates = final_result_csvs(path)
+                from inference.inference_artifacts import final_result_files
+                candidates = final_result_files(path)
                 chosen = self.choose_matching_annotation_path(path, candidates)
                 if chosen:
                     self.import_annotation_dialog(chosen)
@@ -482,7 +482,7 @@ class OperationsFileMixin:
     def open_trk_dialog(self) -> None:
         if self.annotation_commit_busy():
             return
-        start_dir = resolve_config_path(self.settings.value("paths/last_trk_dir", "detection_results"), INFERENCE_RESULTS_DIR)
+        start_dir = resolve_config_path(self.settings.value("paths/last_trk_dir", DEFAULT_INFERENCE_OUTPUT_CONFIG), INFERENCE_RESULTS_DIR)
         path, _ = get_open_file_name(
             self,
             tr("Open manual track file"),
@@ -706,7 +706,7 @@ class OperationsFileMixin:
             self.selected_boutlist_path = path
             self.selected_boutlist_row_index = int(dialog.selected_index)
             self.selected_boutlist_row_snapshot = row.to_dict()
-            annotation_name = str(row.get("detection_file", "")).strip()
+            annotation_name = str(row.get("annotation_file", "")).strip()
             annotation_path = self.resolve_annotation_from_boutlist(annotation_name, path)
             if video and video.exists():
                 self.load_video(video, auto_open_csv=False, preserve_browse=preserve_browse)
@@ -822,7 +822,8 @@ class OperationsFileMixin:
         raw = Path(value)
         candidates = [resolve_boutlist_path(annotation_name, boutlist_path)]
         if not raw.is_absolute():
-            candidates.append(SCRIPT_DIR / "detection_results" / raw)
+            candidates.extend((INFERENCE_RESULTS_DIR / raw, SCRIPT_DIR / DEFAULT_INFERENCE_OUTPUT_CONFIG / raw,
+                               SCRIPT_DIR / "detection_results" / raw))
         stem = raw.stem
         merged = SCRIPT_DIR / f"{stem}_manual_merged.csv"
         if raw.suffix.lower() == ".csv" and merged.exists():
@@ -839,7 +840,8 @@ class OperationsFileMixin:
         raw = Path(value)
         candidates = [resolve_boutlist_path(trk_name, boutlist_path)]
         if not raw.is_absolute():
-            candidates.extend([SCRIPT_DIR / "detection_results" / raw, SCRIPT_DIR / raw.name])
+            candidates.extend((INFERENCE_RESULTS_DIR / raw, SCRIPT_DIR / DEFAULT_INFERENCE_OUTPUT_CONFIG / raw,
+                               SCRIPT_DIR / "detection_results" / raw, SCRIPT_DIR / raw.name))
         for candidate in candidates:
             if candidate is not None and candidate.exists():
                 return candidate
@@ -891,12 +893,12 @@ class OperationsFileMixin:
                 # Display can recognize a bout whose metadata was changed externally;
                 # writes still require the complete snapshot to match.
                 identity = [key for key in ('bout_id', 'trial_id', 'phase', 'origin_video_file',
-                                            'detection_file', 'manual_track_file', 'trk_file')
+                                            'annotation_file', 'manual_track_file', 'trk_file')
                             if key in columns and str(snapshot[key]).strip()]
                 if any(key != 'phase' for key in identity):
                     candidates = [index for index in table.index if matches(index, identity)]
                 if not candidates:
-                    for group in (('bout_id','trial_id','phase'), ('origin_video_file','detection_file','manual_track_file','trk_file')):
+                    for group in (('bout_id','trial_id','phase'), ('origin_video_file','annotation_file','manual_track_file','trk_file')):
                         keys = [key for key in group if key in identity]
                         if not keys or keys == ['phase']:
                             continue
@@ -911,11 +913,11 @@ class OperationsFileMixin:
         meta = dict(self.session.metadata)
         if self.pending_bout_metadata:
             meta.update(self.pending_bout_metadata)
-        if self.session.annotation_path is not None and "detection_file" in table.columns:
+        if self.session.annotation_path is not None and "annotation_file" in table.columns:
             annotation_name = self.session.annotation_path.name.lower()
             annotation_stem = self.session.annotation_path.stem.lower()
-            det = table["detection_file"].astype(str).str.strip()
-            mask = det.apply(lambda value: Path(value).name.lower() == annotation_name or Path(value).stem.lower() == annotation_stem)
+            paths = table["annotation_file"].astype(str).str.strip()
+            mask = paths.apply(lambda value: Path(value).name.lower() == annotation_name or Path(value).stem.lower() == annotation_stem)
             if mask.sum() == 1:
                 return int(table.index[mask][0])
             if mask.sum() > 1:
@@ -950,7 +952,7 @@ class OperationsFileMixin:
         labels = [
             f"Row {index + 1} (CSV line {index + 2}) | "
             + " | ".join(f"{key}: {table.at[index, key]}" for key in
-                       ("trial_id", "bout_id", "phase", "detection_file", "origin_video_file")
+                       ("trial_id", "bout_id", "phase", "annotation_file", "origin_video_file")
                        if key in table.columns and str(table.at[index, key]).strip())
             for index in candidates
         ]
@@ -1233,7 +1235,7 @@ class OperationsFileMixin:
             return lab.rows(frame)
         preview = getattr(self, "_raw_preview_cache", None)
         if preview and self.session.video_path and Path(self.session.video_path).resolve() == preview[1]:
-            from detection.raw_detection_cache import preview_frame
+            from inference.raw_inference_cache import preview_frame
             try:
                 return preview_frame(preview[0], frame)
             except (OSError, ValueError, sqlite3.Error) as exc:
@@ -1264,10 +1266,10 @@ class OperationsFileMixin:
         boutlist = self.configured_boutlist_path()
         if boutlist is not None and boutlist.is_file():
             table = self.read_mapped_boutlist(boutlist)
-            if 'detection_file' in table:
+            if 'annotation_file' in table:
                 exact, by_name = [], []
                 for _, row in table.iterrows():
-                    value = str(row.get('detection_file', '')).strip()
+                    value = str(row.get('annotation_file', '')).strip()
                     if not value:
                         continue
                     candidate = Path(os.path.expandvars(value)).expanduser()
@@ -1575,7 +1577,7 @@ class OperationsFileMixin:
         return True
 
     def matching_annotation_paths_for_video(self, video_path: Path) -> list[Path]:
-        from detection.detection_artifacts import matching_results
+        from inference.inference_artifacts import matching_results
         folder = Path(video_path).parent
         output = resolve_config_path(self.inference_output_edit.text(), INFERENCE_RESULTS_DIR)
         return matching_results(video_path, [folder, folder / "csv", folder.parent / "csv", output])
@@ -2049,24 +2051,20 @@ class OperationsFileMixin:
         return None
 
     def clean_annotation_save_stem(self) -> str:
+        from inference.inference_artifacts import clean_video_stem
         if self.session.video_path is not None:
-            stem = self.session.video_path.stem
-            stem = re.sub(r"_gui(?:_\d{8}_\d{6})?", "", stem, flags=re.IGNORECASE)
-            stem = re.sub(r"_detections?(_.*)?$", "", stem, flags=re.IGNORECASE)
-            return stem or "annotations"
+            return clean_video_stem(self.session.video_path)
         if self.session.annotation_path is not None:
-            stem = self.session.annotation_path.stem
-            stem = re.sub(r"_gui(?:_\d{8}_\d{6})?", "", stem, flags=re.IGNORECASE)
-            stem = re.sub(r"_detections?(_.*)?$", "", stem, flags=re.IGNORECASE)
-            stem = re.sub(r"_(edited|manual_merged)(_\d{8}_\d{6})?$", "", stem, flags=re.IGNORECASE)
-            return stem or "annotations"
+            stem = clean_video_stem(self.session.annotation_path)
+            return re.sub(r"_(edited|manual_merged)(_\d{8}_\d{6})?$", "", stem, flags=re.IGNORECASE) or "annotations"
         return "annotations"
 
     def current_annotation_timestamp(self) -> str | None:
+        from inference.inference_artifacts import RESULT_SUFFIX_PATTERN
         for path in [self.session.annotation_path, Path(str(getattr(self, "last_export_path", "") or ""))]:
             if not path:
                 continue
-            match = re.search(r"_detections?_(\d{8}_\d{6})", Path(path).stem, flags=re.IGNORECASE)
+            match = re.search(RESULT_SUFFIX_PATTERN + r"_(\d{8}_\d{6})", Path(path).stem, flags=re.IGNORECASE)
             if match:
                 return match.group(1)
         return None
@@ -2166,14 +2164,14 @@ class OperationsFileMixin:
 
     def prepare_save_raw_source(self, output_path):
         from core.annotation_store import resolve_raw_source, check_raw_identity
-        from detection.raw_detection_cache import read_metadata
+        from inference.raw_inference_cache import read_metadata
         values = self.session.metadata
         raw_path = values.get('raw_cache')
-        detection = getattr(self, 'inference_ui', None)
-        if (not raw_path and values.get('raw_storage') != 'omitted' and detection and
-                detection.raw_cache and self.session.video_path and
-                detection.raw_video == Path(self.session.video_path).resolve()):
-            raw_path = detection.raw_cache
+        inference = getattr(self, 'inference_ui', None)
+        if (not raw_path and values.get('raw_storage') != 'omitted' and inference and
+                inference.raw_cache and self.session.video_path and
+                inference.raw_video == Path(self.session.video_path).resolve()):
+            raw_path = inference.raw_cache
         try:
             raw_path = resolve_raw_source(raw_path, self.session.annotation_path or output_path,
                                          project=self.session.last_saved_path or self.session.annotation_path,
@@ -2196,7 +2194,7 @@ class OperationsFileMixin:
             if dialog.clickedButton() != locate:
                 return None
             path, _ = get_open_file_name(self, tr("Locate raw detections"), str(raw_path or output_path),
-                                        "Raw detection cache or result (*.sqlite *.sqlite3 *.db)")
+                                        "Raw inference cache or result (*.sqlite *.sqlite3 *.db)")
             if not path:
                 return None
             try:
@@ -2247,7 +2245,7 @@ class OperationsFileMixin:
                 return
             if review_target[1] is not None and review_source.suffix.lower() == '.csv':
                 QMessageBox.warning(self, tr('Save failed'),
-                                    tr('This Boutlist review targets a legacy CSV. Save As to SQLite and update detection_file before continuing.'))
+                                    tr('This Boutlist review targets a legacy CSV. Save As to SQLite and update annotation_file before continuing.'))
                 return
         verify = self.verify_before_save_check.isChecked()
         if verify and not self.show_review_verification_dialog(after_save=True):
@@ -2268,13 +2266,13 @@ class OperationsFileMixin:
             else (self.session.annotation_path.parent if self.session.annotation_path is not None else resolve_config_path(self.settings.value("paths/last_save_dir", "."), SCRIPT_DIR))
         )
         stamp_suffix = f"_{time.strftime('%Y%m%d_%H%M%S')}" if save_as else ""
-        default_path = default_dir / f"{stem}_detections{stamp_suffix}.sqlite"
+        default_path = default_dir / f"{stem}_annotations{stamp_suffix}.sqlite"
         previous = review_source or getattr(self.session, "last_saved_path", None) or getattr(self, "last_annotation_save_path", None) or self.session.annotation_path
         if not save_as and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
             default_path = Path(previous)
         if target_only:
             suffix = f"{target_ranges[0][0]}_{target_ranges[0][1]}" if len(target_ranges) == 1 else "analysis_ranges"
-            default_path = default_dir / f"{stem}_detections_segment_{suffix}{stamp_suffix}.sqlite"
+            default_path = default_dir / f"{stem}_annotations_segment_{suffix}{stamp_suffix}.sqlite"
         selected_filter = ""
         if not save_as and previous and Path(previous).suffix.lower() in {'.sqlite', '.sqlite3', '.db'}:
             out_path = str(previous)
@@ -2490,10 +2488,10 @@ class OperationsFileMixin:
 
             prompts: list[Callable[[], None]] = [
                 lambda: self.prompt_update_boutlist_fields(
-                    {"detection_file": str(Path(csv_out).resolve())},
+                    {"annotation_file": str(Path(csv_out).resolve())},
                     reason=(
                         "The edited annotation database was saved. Use it as this "
-                        "bout's detection_file?"
+                        "bout's annotation_file?"
                     ),
                 )
             ]
@@ -2651,7 +2649,7 @@ class OperationsFileMixin:
             return
         stamp = time.strftime("%Y%m%d_%H%M%S")
         csv_stamp = self.current_annotation_timestamp() or stamp
-        default_name = f"{self.clean_annotation_save_stem()}_detections_{csv_stamp}_{stamp}.mp4"
+        default_name = f"{self.clean_annotation_save_stem()}_annotations_{csv_stamp}_{stamp}.mp4"
         fallback_export_dir = (
             self.session.video_path.parent
             if self.session.video_path is not None

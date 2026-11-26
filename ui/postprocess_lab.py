@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, QTimer, Signal, Qt
 from ui.widgets import QLabel
-from detection.preview_source import PreviewSource
+from inference.preview_source import PreviewSource
 
 
 def output_root(value):
@@ -145,16 +145,16 @@ class LabClient(QObject):
 class PostprocessLabController(QObject):
     changed = Signal()
 
-    def __init__(self, detection):
-        super().__init__(detection)
-        self.detection = detection
-        self.main = detection.main
+    def __init__(self, inference):
+        super().__init__(inference)
+        self.inference = inference
+        self.main = inference.main
         settings = self.main.settings
-        self.enabled = str(settings.value('detection/lab/enabled', 'false')).lower() in ('true', '1')
+        self.enabled = str(settings.value('inference/lab/enabled', 'false')).lower() in ('true', '1')
         self._loop = str(settings.value('playback/loop', 'false')).lower() in ('true', '1')
         self._loop_connected = False
         self._last_loop = None
-        self.view = str(settings.value('detection/lab/view', 'B'))
+        self.view = str(settings.value('inference/lab/view', 'B'))
         if self.view not in ('Raw', 'A', 'B', 'Mixed', 'Changes'):
             self.view = 'Mixed'
         self.start, self.end, self.last = 1, 1, 1
@@ -162,8 +162,8 @@ class PostprocessLabController(QObject):
         self.a = self.b = None
         self.history = []
         self.trials = []
-        self.before_seconds = float(settings.value('detection/lab/before_seconds', 30))
-        self.after_seconds = float(settings.value('detection/lab/after_seconds', 30))
+        self.before_seconds = float(settings.value('inference/lab/before_seconds', 30))
+        self.after_seconds = float(settings.value('inference/lab/after_seconds', 30))
         self.anchor_frame = int(self.main.current_frame)
         self.focus_anchor = None
         self.focus_key = None
@@ -196,7 +196,7 @@ class PostprocessLabController(QObject):
         return bool(current and video and Path(current).resolve() == Path(video).resolve())
 
     def active(self):
-        return bool(self.enabled and self.detection.raw_cache and self.same_video(self.detection.raw_video))
+        return bool(self.enabled and self.inference.raw_cache and self.same_video(self.inference.raw_video))
 
     def cache_changed(self):
         self.cancel()
@@ -213,9 +213,9 @@ class PostprocessLabController(QObject):
         self.compute_range = None
         self.metadata = {}
         self.start = self.end = self.last = 1
-        if self.detection.raw_cache:
+        if self.inference.raw_cache:
             from ui.inference_controller import cache_metadata
-            self.metadata = cache_metadata(self.detection.raw_cache)
+            self.metadata = cache_metadata(self.inference.raw_cache)
             self.last = int(self.metadata['last_frame'])
             self.anchor_frame = int(self.main.current_frame)
             self.update_interval()
@@ -241,7 +241,7 @@ class PostprocessLabController(QObject):
         self.end = max(self.start, min(self.last, self.anchor_frame + round(self.after_seconds * fps)))
 
     def preview_config(self):
-        return copy.deepcopy(getattr(self.detection, 'draft_config', None) or self.detection.effective_config())
+        return copy.deepcopy(getattr(self.inference, 'draft_config', None) or self.inference.effective_config())
 
     def reprocess_ranges(self):
         from PySide6.QtWidgets import QMessageBox
@@ -294,7 +294,7 @@ class PostprocessLabController(QObject):
 
     def loading_notice(self, text=''):
         progress=getattr(self.main,'set_background_progress',None)
-        if progress is not None:progress('detection-preview',text or None)
+        if progress is not None:progress('inference-preview',text or None)
 
     def set_option(self, name, value, persist=True):
         tracking = getattr(self.main, 'tracking_controller', None)
@@ -305,7 +305,7 @@ class PostprocessLabController(QObject):
             return
         setattr(self, name, value)
         if persist and name != 'loop':
-            self.main.settings.setValue('detection/lab/' + name, value)
+            self.main.settings.setValue('inference/lab/' + name, value)
         if name == 'enabled' and not value:
             self.cancel()
         self.refresh()
@@ -313,7 +313,7 @@ class PostprocessLabController(QObject):
 
     def config_changed(self):
         if self.active():
-            signature = (str(self.detection.raw_cache), self.start, self.end,
+            signature = (str(self.inference.raw_cache), self.start, self.end,
                          json.dumps(self.preview_config(), sort_keys=True))
             if self.active_id is not None and getattr(self, '_running_signature', None) == signature:
                 self.refresh()
@@ -354,7 +354,7 @@ class PostprocessLabController(QObject):
             return
         try:
             from ui.inference_controller import cache_metadata
-            self.metadata = cache_metadata(self.detection.raw_cache)
+            self.metadata = cache_metadata(self.inference.raw_cache)
             self.last = int(self.metadata['last_frame'])
             self.start = max(1, min(self.start, self.last))
             self.end = max(self.start, min(self.end, self.last))
@@ -362,7 +362,7 @@ class PostprocessLabController(QObject):
             if not value:
                 raise ValueError('Choose an output directory first.')
             config = copy.deepcopy(self.source.readers[reprocess[2]].result['config']) if reprocess else self.preview_config()
-            cache = Path(self.detection.raw_cache)
+            cache = Path(self.inference.raw_cache)
             stamps = []
             for path in (cache, Path(str(cache) + '-wal'), Path(self.main.session.video_path)):
                 stat = path.stat() if path.exists() else None
@@ -384,15 +384,15 @@ class PostprocessLabController(QObject):
                     self.focus_key = self.focus_anchor = None
                     self.isolate_focus = False
                     if result.get('result') or result.get('csv'):
-                        self.detection.result_path = Path(result.get('result') or result['csv'])
-                        self.detection.result_video = result['video']
+                        self.inference.result_path = Path(result.get('result') or result['csv'])
+                        self.inference.result_video = result['video']
                     self.stale = False
                     self.status = tr('Cached {v0} preview · frames {v1}–{v2}', v0=(mode), v1=(result['start']), v2=(result['end']))
                     self.refresh()
                     self.changed.emit()
                     return
             self.request_key = key
-            self._running_signature = (str(self.detection.raw_cache), self.start, self.end,
+            self._running_signature = (str(self.inference.raw_cache), self.start, self.end,
                                        json.dumps(config, sort_keys=True)) if mode == 'local' else None
             self.request_id += 1
             self.active_id = self.request_id
@@ -405,7 +405,7 @@ class PostprocessLabController(QObject):
             self.refresh()
             self.loading_notice('Updating preview…')
             self.client.send(dict(op='run', request_id=self.active_id,
-                raw_cache=str(self.detection.raw_cache), config=config,
+                raw_cache=str(self.inference.raw_cache), config=config,
                 start=1 if mode == 'full' else self.start, end=self.last if mode == 'full' else self.end,
                 mode=mode, output_root=str(output_root(value)), video=self.request_video))
         except (OSError, ValueError, sqlite3.Error) as exc:
@@ -453,8 +453,8 @@ class PostprocessLabController(QObject):
                     self.stale = False
                     self.status = (tr('{v0} frames {v1}–{v2} · {v3} rows', v0=tr('Full exact' if payload['mode'] == 'full' else 'Local approximate'), v1=(payload['start']), v2=(payload['end']), v3=(payload.get('row_count', '?'))))
                     if payload.get('result') or payload.get('csv'):
-                        self.detection.result_path = Path(payload.get('result') or payload['csv'])
-                        self.detection.result_video = payload['video']
+                        self.inference.result_path = Path(payload.get('result') or payload['csv'])
+                        self.inference.result_video = payload['video']
                     self.refresh()
                     if self._reprocess_queue:
                         QTimer.singleShot(0, self._next_reprocess)
@@ -467,8 +467,8 @@ class PostprocessLabController(QObject):
             self.active_id = None
             self.stale = True
             self.status = tr('{v0}; previous layer is stale.', v0=(payload.get('error', event)))
-            if hasattr(self.detection, 'set_status'):
-                self.detection.set_status(self.status)
+            if hasattr(self.inference, 'set_status'):
+                self.inference.set_status(self.status)
         elif event == 'progress':
             self.processed_through = int(payload.get('frame', 0))
             first = int(payload.get('compute_start', 1))
@@ -493,7 +493,7 @@ class PostprocessLabController(QObject):
         if 0 <= index < len(self.history):
             result = self.history[index]
             if self.same_video(result['video']):
-                self.detection.set_config(result['config'])
+                self.inference.set_config(result['config'])
                 self.cancel()
                 self.b = ResultReader(result)
                 self.source.install(self.b)
@@ -515,8 +515,8 @@ class PostprocessLabController(QObject):
             return rows
         except (OSError, ValueError, sqlite3.Error) as exc:
             self.status = tr('Cannot read preview: {v0}', v0=(exc))
-            if hasattr(self.detection, 'set_status'):
-                self.detection.set_status(self.status)
+            if hasattr(self.inference, 'set_status'):
+                self.inference.set_status(self.status)
             self.changed.emit()
             return []
 
@@ -622,7 +622,7 @@ class PostprocessLabController(QObject):
             self.changed.emit()
 
     def timeline_bands(self):
-        if not self.same_video(self.detection.raw_video):
+        if not self.same_video(self.inference.raw_video):
             return []
         bands = []
         if self.active():

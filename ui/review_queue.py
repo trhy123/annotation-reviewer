@@ -2,6 +2,8 @@
 from app.i18n import tr, TranslatedText, bind_text, bind_item_text
 from pathlib import Path
 import csv
+
+from core.boutlist_fields import annotation_file_columns
 import os
 import tempfile
 from PySide6.QtCore import Qt, QTimer, QSignalBlocker
@@ -52,7 +54,7 @@ def open_documents(window, annotation=None, video=None, *, manual_track=None, ra
 
 def resolve_target(row, boutlist=None, table=None):
     """Validate the source before opening it or committing a review."""
-    source = Path(row['detection_file']).resolve() if row.get('detection_file') else None
+    source = Path(row['annotation_file']).resolve() if row.get('annotation_file') else None
     video = row.get('origin_video_file')
     index, snapshot = None, None
     if boutlist is not None:
@@ -64,12 +66,12 @@ def resolve_target(row, boutlist=None, table=None):
             matches = [index for index, entry in table.iterrows() if bout_identifier(entry) == bout_id]
         else:
             matches = [index for index, entry in table.iterrows()
-                       if source and resolve_boutlist_path(entry.get('detection_file'), boutlist) == source]
+                       if source and resolve_boutlist_path(entry.get('annotation_file'), boutlist) == source]
         if len(matches) != 1:
             raise ValueError(f"Review target {bout_id or source} matches {len(matches)} rows in {boutlist}.")
         index = int(matches[0])
         snapshot = table.loc[index].to_dict()
-        expected = resolve_boutlist_path(snapshot.get('detection_file'), boutlist)
+        expected = resolve_boutlist_path(snapshot.get('annotation_file'), boutlist)
         if source is not None and source != expected:
             raise ValueError(f"Annotation file mismatch for {bout_id or source}.\nQueue: {source}\nBoutlist: {expected}")
         source = expected
@@ -183,7 +185,7 @@ class ReviewQueue(QDockWidget):
             values=[row.get('trial_id') or row.get('bout_id',''),f"{row['start_frame']}–{row['end_frame']}",
                 row.get('kind',''),row.get('reason',''),tr(STATUS_TEXT.get(row.get('status'),row.get('status','pending')),context='Review'),
                 tr(PHASE_TEXT.get(row.get('phase'),row.get('phase',''))),', '.join(map(str,target_ids(row))),
-                row.get('detection_file',''),row.get('origin_video_file','')]
+                row.get('annotation_file',''),row.get('origin_video_file','')]
             for j,value in enumerate(values):
                 item=QTableWidgetItem(str(value));item.setToolTip(str(value));self.table.setItem(i,j,item)
                 if isinstance(value, TranslatedText):
@@ -266,12 +268,19 @@ class ReviewQueue(QDockWidget):
             self.label.setText(tr('Save annotations in Reviewer before marking this item Fixed.'));return
         rows=[dict(row) for row in self.rows];rows[self.index]['status']=status
         if self.path is not None:
-            fields=list(dict.fromkeys(key for row in rows for key in row));temp=None
+            temp=None
             try:
+                with self.path.open(encoding='utf-8-sig', newline='') as source:
+                    original_fields = csv.DictReader(source).fieldnames or []
+                path_fields = annotation_file_columns(original_fields)
+                fields = list(dict.fromkeys(original_fields + [key for row in rows for key in row]))
+                if path_fields and 'annotation_file' not in path_fields:
+                    fields = [key for key in fields if key != 'annotation_file']
+                output_rows = ({**row, **dict.fromkeys(path_fields, row.get('annotation_file', ''))} for row in rows)
                 with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8-sig',newline='',dir=self.path.parent,
                         prefix=self.path.name+'.',suffix='.tmp',delete=False) as stream:
                     temp=Path(stream.name)
-                    writer=csv.DictWriter(stream,fieldnames=fields);writer.writeheader();writer.writerows(rows)
+                    writer=csv.DictWriter(stream,fieldnames=fields,extrasaction='ignore');writer.writeheader();writer.writerows(output_rows)
                 os.replace(temp,self.path)
             except OSError as exc:
                 QMessageBox.warning(self.host,tr('Cannot save review status'),tr(str(exc)));return

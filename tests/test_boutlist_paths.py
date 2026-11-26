@@ -22,6 +22,19 @@ class BoutlistPathTests(unittest.TestCase):
         self.enterContext(patch('ui.operations.file.SCRIPT_DIR', self.project))
 
 
+    def test_legacy_sync_settings_migrate_without_losing_custom_mapping(self):
+        from PySide6.QtCore import QSettings
+        from app.settings import migrate_annotation_file_settings
+        settings = QSettings(str(self.root/'settings.ini'), QSettings.IniFormat)
+        for suffix, value in (('order', 18), ('column', 'ResearchFile'), ('enabled', 1)):
+            settings.setValue('boutlist_sync/detection_file/' + suffix, value)
+        settings.setValue('boutlist_fields/detection_csv', 'detection_csv')
+        migrate_annotation_file_settings(settings)
+        self.assertEqual(settings.value('boutlist_sync/annotation_file/order'), 18)
+        self.assertEqual(settings.value('boutlist_sync/annotation_file/column'), 'ResearchFile')
+        self.assertEqual(settings.value('boutlist_fields/annotation_file'), 'annotation_file')
+        self.assertFalse(any('detection_' in key for key in settings.allKeys()))
+
     def test_path_modes_serialize_settings_and_boutlist_consistently(self):
         from PySide6.QtCore import QSettings
         from app.settings import OrderedSettings
@@ -33,7 +46,7 @@ class BoutlistPathTests(unittest.TestCase):
             settings.setValue('paths/last_csv_dir',str(path.parent))
             stored=Path(str(settings.value('paths/last_csv_dir')))
             self.assertEqual(stored.is_absolute(),mode==0)
-            value=boutlist_path_value('detection_file',str(path),self.boutlist,relative=mode==2)
+            value=boutlist_path_value('annotation_file',str(path),self.boutlist,relative=mode==2)
             self.assertEqual(Path(value).is_absolute(),mode!=2)
             self.assertEqual(resolve_boutlist_path(value,self.boutlist),path)
         settings.setValue('decoder/ffmpeg_path','ffmpeg')
@@ -58,8 +71,8 @@ class BoutlistPathTests(unittest.TestCase):
         value = os.path.relpath(target, self.project)
         with chdir(self.root):
             self.assertEqual(resolve_boutlist_path(value, self.boutlist), target)
-            expected = canonical_boutlist_value('detection_file', str(target), self.boutlist)
-            self.assertEqual(canonical_boutlist_value('detection_file', value, self.boutlist), expected)
+            expected = canonical_boutlist_value('annotation_file', str(target), self.boutlist)
+            self.assertEqual(canonical_boutlist_value('annotation_file', value, self.boutlist), expected)
             for method in (OperationsFileMixin.resolve_video_from_boutlist,
                            OperationsFileMixin.resolve_annotation_from_boutlist,
                            OperationsFileMixin.resolve_trk_from_boutlist):

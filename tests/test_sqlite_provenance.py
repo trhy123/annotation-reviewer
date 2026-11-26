@@ -8,7 +8,7 @@ import pandas as pd
 from core.annotation_import import csv_append_command, tag_loaded_sources, source_entries
 from core.annotation_store import ResultStore, metadata
 from core.reviewer_core import AnnotationSession
-from detection.raw_detection_cache import RawCacheWriter, read_metadata
+from inference.raw_inference_cache import RawCacheWriter, read_metadata
 from matching.manual_binding_model import ManualBindingModel
 
 
@@ -38,7 +38,7 @@ class SqliteProvenanceTests(unittest.TestCase):
         other, _ = self.project('other', 20)
         session = AnnotationSession(); session.load_annotation(first)
         before = session.working_df.copy(deep=True)
-        with self.assertRaisesRegex(ValueError, 'different raw detection source'):
+        with self.assertRaisesRegex(ValueError, 'different raw inference source'):
             csv_append_command(other, session.working_df,
                                raw_source_id=session.metadata['raw_source_id'])
         pd.testing.assert_frame_equal(session.working_df, before)

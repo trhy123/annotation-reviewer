@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pandas as pd
 from core.annotation_store import load_annotations, metadata as project_metadata, read_history
-from detection.detection_artifacts import create_run_directory, final_result_csvs, matching_results
+from inference.inference_artifacts import create_run_directory, final_result_files, matching_results
 from core.annotation_import import tag_loaded_sources, source_entries, remove_source_command, csv_append_command
 from core.reviewer_core import V5AnnotationSession
 from workers.csv_save import CsvSaveWorker
@@ -122,13 +122,13 @@ class ResultWorkflowTests(unittest.TestCase):
         first = create_run_directory(self.root / 'csv', video)
         second = create_run_directory(self.root / 'csv', video)
         self.assertNotEqual(first, second)
-        self.assertTrue(first.name.startswith('test_detections_'))
+        self.assertTrue(first.name.startswith('test_inference_'))
         final = first / (first.name + '.csv')
         final.write_bytes(self.csv.read_bytes())
         (first / (first.name + '.partial.csv')).write_bytes(self.csv.read_bytes())
         (first / (first.name + '.final.tmp.csv')).write_bytes(self.csv.read_bytes())
         final.with_suffix('.metadata.json').write_text(json.dumps({'video': str(video), 'state': 'complete'}))
-        self.assertEqual(final_result_csvs(first), [final])
+        self.assertEqual(final_result_files(first), [final])
         self.assertEqual(matching_results(video, [self.root / 'csv', self.root / 'csv']), [final])
         final.with_suffix('.metadata.json').write_text(json.dumps({'video': str(video), 'state': 'running'}))
-        self.assertEqual(final_result_csvs(first), [])
+        self.assertEqual(final_result_files(first), [])

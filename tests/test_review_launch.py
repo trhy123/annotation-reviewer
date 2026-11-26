@@ -14,7 +14,7 @@ from ui.review_queue import ReviewQueue, DEFAULT_QUEUE_WIDTH
 from core.annotation_store import ResultStore
 
 
-class DetectionLaunchTests(unittest.TestCase):
+class InferenceLaunchTests(unittest.TestCase):
     def test_main_command_validates_all_inputs_before_starting_worker(self):
         import json
         from app import inference_launch as cli
@@ -35,15 +35,15 @@ class DetectionLaunchTests(unittest.TestCase):
         from app import inference_launch as cli
         from PySide6.QtCore import QSettings
         from app.settings import write_postprocess_settings
-        from detection.detection_config import load_config,default_preset
+        from inference.inference_config import load_config,default_preset
         with tempfile.TemporaryDirectory() as folder,patch.dict(os.environ,{'ANNOTATION_REVIEWER_LAUNCH_CWD':folder}):
             root=Path(folder);(root/'lists').mkdir()
             for name in ('one.mp4','two.mp4','model.pt'):(root/name).touch()
             (root/'lists/videos.txt').write_text('../two.mp4\n../one.mp4\n',encoding='utf-8-sig')
             settings=QSettings(str(root/'settings.ini'),QSettings.IniFormat)
-            settings.setValue('detection/model_path',str(root/'model.pt'))
-            settings.setValue('detection/device','cpu');settings.setValue('detection/yolo_batch_size',3)
-            settings.setValue('detection/decode_backend','opencv')
+            settings.setValue('inference/model_path',str(root/'model.pt'))
+            settings.setValue('inference/device','cpu');settings.setValue('inference/yolo_batch_size',3)
+            settings.setValue('inference/decode_backend','opencv')
             config=load_config(default_preset());write_postprocess_settings(settings,config);settings.sync()
             worker=MagicMock();worker.__enter__.return_value=worker;worker.stdout=['started\n'];worker.wait.return_value=0
             with patch.object(cli,'SETTINGS_INI_PATH',root/'settings.ini'), \
@@ -63,19 +63,23 @@ class DetectionLaunchTests(unittest.TestCase):
             self.assertTrue(report['ok']);self.assertEqual(len(report['jobs']),2)
             self.assertTrue(all(Path(job['output']).is_relative_to((root/'results').resolve()) for job in report['jobs']))
 
-    def test_detect_dispatch_has_no_gui_or_inference_import(self):
+    def test_inference_and_legacy_detect_dispatch_has_no_gui_or_inference_import(self):
         import subprocess,sys
         code="""import sys
 from app.launch import main
-sys.argv=['Reviewer','detect','--help']
+sys.argv=['Reviewer',sys.argv[1],'--help']
 try:main()
 except SystemExit as result:assert result.code==0
 assert 'ui.window' not in sys.modules
 assert 'torch' not in sys.modules
 assert 'ultralytics' not in sys.modules
 """
-        result=subprocess.run([sys.executable,'-c',code],capture_output=True,text=True,timeout=30)
-        self.assertEqual(result.returncode,0,result.stderr);self.assertIn('--input-list',result.stdout)
+        for command in ('inference', 'detect'):
+            with self.subTest(command=command):
+                result = subprocess.run([sys.executable, '-c', code, command],
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn('--input-list', result.stdout)
 
 
 class ReviewLaunchTests(unittest.TestCase):
@@ -85,9 +89,10 @@ class ReviewLaunchTests(unittest.TestCase):
     def test_relative_queue_and_multiple_ids(self):
         with tempfile.TemporaryDirectory() as folder:
             p=Path(folder)/'queue.csv'
-            p.write_text('detection_file,start_frame,end_frame,track_id,other_track_id\ndata.sqlite,10,20,4,5.0\n',encoding='utf-8-sig')
+            same_file=(Path(folder)/'data.sqlite').resolve()
+            p.write_text(f'annotation_file,detection_file,start_frame,end_frame,track_id,other_track_id\ndata.sqlite,{same_file},10,20,4,5.0\n',encoding='utf-8-sig')
             rows=read_queue(p)
-            self.assertEqual(Path(rows[0]['detection_file']),(Path(folder)/'data.sqlite').resolve())
+            self.assertEqual(Path(rows[0]['annotation_file']),(Path(folder)/'data.sqlite').resolve())
             self.assertEqual(target_ids(rows[0]),[4,5])
 
     def test_explicit_boutlist_cli_path_and_row_default(self):
@@ -96,7 +101,7 @@ class ReviewLaunchTests(unittest.TestCase):
             args=launch_args(['--review-queue','queue.csv','--boutlist','new.csv'])
             self.assertEqual(args.boutlist,root/'new.csv')
             queue=root/'queue.csv'
-            queue.write_text('detection_file,bout_id,boutlist_path\ndata.sqlite,B1,row.csv\n',encoding='utf-8')
+            queue.write_text('annotation_file,bout_id,boutlist_path\ndata.sqlite,B1,row.csv\n',encoding='utf-8')
             row=read_queue(queue)[0]
             self.assertEqual(Path(row['boutlist_file']),root/'row.csv')
             self.assertEqual(row['bout_id'],'B1')
@@ -110,7 +115,7 @@ class ReviewLaunchTests(unittest.TestCase):
                     '--start','3','--end','5','--boutlist','new.csv']),'review')
                 attach.assert_called_once()
                 self.assertEqual(attach.call_args.kwargs['boutlist'],root/'new.csv')
-                self.assertEqual(attach.call_args.kwargs['target']['detection_file'],str(root/'a.sqlite'))
+                self.assertEqual(attach.call_args.kwargs['target']['annotation_file'],str(root/'a.sqlite'))
             with patch('PySide6.QtWidgets.QMessageBox.warning') as warning:
                 self.assertIsNone(install(SimpleNamespace(),['--annotation','a.sqlite','--boutlist','new.csv']))
                 self.assertIn('--review or --review-queue',warning.call_args.args[2])
@@ -159,7 +164,7 @@ class ReviewLaunchTests(unittest.TestCase):
             window.inference_ui.mount_cache.assert_called_once_with(cache)
             window.open_manual_track_with_metadata_dialog.assert_called_once_with(trk)
             queue=root/'queue.csv'
-            queue.write_text('detection_file,start_frame,end_frame,trk_file,raw_cache\n'
+            queue.write_text('annotation_file,start_frame,end_frame,trk_file,raw_cache\n'
                 'data.sqlite,3,5,manual.trk,raw.sqlite\ndata.sqlite,8,9,,\n',encoding='utf-8')
             rows=read_queue(queue)
             self.assertEqual(len(rows),2)
@@ -176,9 +181,9 @@ class ReviewLaunchTests(unittest.TestCase):
         from unittest.mock import Mock
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'bad.csv';previous=Mock();window=SimpleNamespace(external_review_queue=previous)
-            for body in ('wrong_header\nx\n','detection_file,start_frame\nx.sqlite,1.5\n',
-                         'detection_file,start_frame,end_frame\nx.sqlite,8,2\n',
-                         'detection_file,target_ids\nx.sqlite,nan\n'):
+            for body in ('wrong_header\nx\n','annotation_file,start_frame\nx.sqlite,1.5\n',
+                         'annotation_file,start_frame,end_frame\nx.sqlite,8,2\n',
+                         'annotation_file,target_ids\nx.sqlite,nan\n'):
                 path.write_text(body,encoding='utf-8')
                 with self.assertRaises(ValueError):open_review_queue(window,path)
                 previous.initial_jump.stop.assert_not_called()
@@ -235,7 +240,7 @@ class ReviewLaunchTests(unittest.TestCase):
                         self.assertEqual(dock.table.currentRow(),0)
                         self.assertEqual(dock.table.item(0,2).text(),'身份重连')
                         window.all_ids_check.setChecked(True);window.all_frames_check.setChecked(True)
-                        self.assertTrue(open_review_target(window,dict(detection_file=source,start_frame=7,end_frame=9,track_id=4)))
+                        self.assertTrue(open_review_target(window,dict(annotation_file=source,start_frame=7,end_frame=9,track_id=4)))
                         self.assertEqual(window.selected_track_ids,{4});self.assertEqual(window.range_edit.text(),'7-9')
                         self.assertFalse(window.all_ids_check.isChecked());self.assertFalse(window.all_frames_check.isChecked())
                         dock.table.setCurrentCell(1,0)
@@ -255,6 +260,7 @@ class ReviewLaunchTests(unittest.TestCase):
                         self.assertEqual(window.current_frame,10)
                         dock.seek_end();self.assertEqual(window.current_frame,15)
                         dock.mark('normal');self.assertEqual(read_queue(queue)[0]['status'],'normal')
+                        self.assertTrue(queue.read_text(encoding='utf-8-sig').startswith('detection_file,'))
                         self.assertEqual(dock.table.item(0,4).text(),'Normal')
                         self.assertEqual(dock.table.currentRow(),0)
                         self.assertEqual(window.current_frame,15)
@@ -270,7 +276,7 @@ class ReviewLaunchTests(unittest.TestCase):
                         failed.assert_called_once();failed.reset_mock()
                         different=root/'different.sqlite'
                         different.write_bytes(source.read_bytes())
-                        dock.rows[0]['detection_file']=str(different)
+                        dock.rows[0]['annotation_file']=str(different)
                         with patch.object(window,'confirm_save_if_dirty',return_value=False) as confirm:
                             dock.table.cellDoubleClicked.emit(0,0)
                             confirm.assert_called_once()
@@ -306,7 +312,7 @@ class ReviewLaunchTests(unittest.TestCase):
         from PySide6.QtCore import Qt
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder);queue=root/'queue.csv'
-            queue.write_text('detection_file,start_frame,end_frame\n',encoding='utf-8-sig')
+            queue.write_text('annotation_file,start_frame,end_frame\n',encoding='utf-8-sig')
             with patch('ui.window.SETTINGS_INI_PATH',root/'settings.ini'), \
                  patch('app.config.SETTINGS_INI_PATH',root/'settings.ini'), \
                  patch('ui.window.DEFAULT_RECOVERY_DIR',root/'recovery'), \

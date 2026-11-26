@@ -20,17 +20,17 @@ from PySide6.QtCore import QProcess, QSettings, QTimer, QPoint, QPointF, Qt
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 
-from detection.detection_config import load_config
+from inference.inference_config import load_config
 from ui.inference_dialogs import InferenceSettingsDialog
 from ui.inference_controller import (
     MAIN_PARAMETERS, add_batch_caches, prepare_batch,
 )
-from detection.raw_detection_cache import RawCacheWriter
+from inference.raw_inference_cache import RawCacheWriter
 from ui.inference_dialogs import BatchInferenceDialog
 from ui.window import MainWindow
 
 
-class DetectionHarness(QWidget):
+class InferenceHarness(QWidget):
     """Use the real Detection panel/process methods without unrelated video backends."""
     display_file_path = MainWindow.display_file_path
     _build_inference_panel = MainWindow._build_inference_panel
@@ -70,7 +70,7 @@ class DetectionHarness(QWidget):
         self.panel = self._build_inference_panel()
 
 
-class DetectionUITests(unittest.TestCase):
+class InferenceUITests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
@@ -83,7 +83,7 @@ class DetectionUITests(unittest.TestCase):
         self.directory = Path(self.temp.name)
         self.video = self.directory / "video.mp4"
         self.video.touch()
-        self.main = DetectionHarness(self.directory)
+        self.main = InferenceHarness(self.directory)
         self.ui = self.main.inference_ui
         self.cache = self.directory / "input.raw.sqlite"
         writer = RawCacheWriter(self.cache, {"video_path": str(self.video), "fps": 25,
@@ -211,7 +211,7 @@ class DetectionUITests(unittest.TestCase):
         self.main.inference_batch_wait_spin.setValue(.7)
         self.main.inference_show_frame_check.setChecked(False)
         dialog.use_settings()
-        restored = DetectionHarness(self.directory)
+        restored = InferenceHarness(self.directory)
         try:
             self.assertEqual(restored.inference_ui.effective_config()["preset"], "bee_hornet_revised")
             self.assertEqual(restored.inference_ui.effective_config()["parameters"]["MAX_INTERP_SECONDS"], .4)
@@ -286,7 +286,7 @@ class DetectionUITests(unittest.TestCase):
         self.main.load_inferred_annotations.assert_called_once_with(result)
 
     def test_default_label_generic_english_tip_and_alias(self):
-        from detection.detection_config import load_config
+        from inference.inference_config import load_config
         dialog = InferenceSettingsDialog(self.ui)
         self.assertEqual(dialog.scheme_combo.itemText(0), "General")
         self.assertNotIn("Revised", dialog.scheme_combo.toolTip())
@@ -329,15 +329,15 @@ class DetectionUITests(unittest.TestCase):
         self.assertLess(self.main.inference_status_scroll.height(), 70)
 
     def test_configured_worker_precedes_source_and_source_remains_available(self):
-        compiled = self.directory / "DetectionWorker.exe"
+        compiled = self.directory / "InferenceWorker.exe"
         compiled.touch()
-        self.main.settings.setValue("detection/worker_path", str(compiled))
+        self.main.settings.setValue("inference/worker_path", str(compiled))
         program, prefix = self.main.inference_worker_command()
         self.assertEqual(Path(program),compiled)
         self.assertEqual(prefix,[])
-        self.main.settings.remove('detection/worker_path')
+        self.main.settings.remove('inference/worker_path')
         program,prefix=self.main.inference_worker_command()
-        self.assertEqual(Path(prefix[0]).name, "detection_worker.py")
+        self.assertEqual(Path(prefix[0]).name, "inference_worker.py")
         self.assertEqual(program, sys.executable)
 
     def test_presets_reset_and_only_main_fields_preserve_hidden_parameters(self):
@@ -422,7 +422,7 @@ class DetectionUITests(unittest.TestCase):
             args = self.args(proc)
             outputs.append(args["--output-dir"])
             self.assertEqual(args["--preview-end"], "10")
-            self.assertTrue(Path(outputs[-1]).name.startswith("video_detections_"))
+            self.assertTrue(Path(outputs[-1]).name.startswith("video_inference_"))
             self.ui.replay_finished(proc, 0)
         self.assertNotEqual(*outputs)
 

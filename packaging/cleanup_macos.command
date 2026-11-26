@@ -30,18 +30,24 @@ add_if_exists() { [[ -e "$1" || -L "$1" ]] && TARGETS+=("$1") || true; }
 if [[ -n "$ROOT" ]]; then
   add_if_exists "$ROOT/settings.ini"
   add_if_exists "$ROOT/cache"
-  if [[ "$PRESETS" == 1 ]]; then add_if_exists "$ROOT/presets_detection"; fi
+  if [[ "$PRESETS" == 1 ]]; then
+  add_if_exists "$ROOT/presets_inference"
+  add_if_exists "$ROOT/presets_detection"
+fi
 fi
 USER_DATA="$HOME/Library/Application Support/AnnotationReviewer"
 add_if_exists "$USER_DATA/settings.ini"
 add_if_exists "$USER_DATA/cache"
 add_if_exists "$HOME/Library/Caches/AnnotationReviewer"
 add_if_exists "$HOME/Library/Logs/AnnotationReviewer/annotation_reviewer_startup_error.log"
-if [[ "$PRESETS" == 1 ]]; then add_if_exists "$USER_DATA/presets_detection"; fi
+if [[ "$PRESETS" == 1 ]]; then
+  add_if_exists "$USER_DATA/presets_inference"
+  add_if_exists "$USER_DATA/presets_detection"
+fi
 add_if_exists "${TMPDIR:-/tmp/}AnnotationReviewerGUI/pts"
 echo "Annotation Reviewer settings/cache reset"
 echo "Bundle: ${APP:-not supplied; cleaning system-generated files only}"
-echo 'Never removes the .app, models, projects, videos or detection_results.'
+echo 'Never removes the .app, models, projects, videos or inference output directories.'
 if [[ "$PRESETS" == 0 ]]; then echo 'Editable presets preserved; add --with-presets to remove.'; fi
 if ((${#TARGETS[@]} == 0)); then echo 'No matching files found.'; else
   for target in "${TARGETS[@]}"; do printf '  %s\n' "$target"; done

@@ -12,8 +12,8 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 
-import detection.detection_engine as engine
-from detection.detection_config import load_config
+import inference.inference_engine as engine
+from inference.inference_config import load_config
 
 
 def detection(x=200, y=120, cls=0, raw=10, conf=0.9):
@@ -343,7 +343,7 @@ class DefaultBaselineTests(unittest.TestCase):
         if result.returncode:
             raise unittest.SkipTest("Checkpoint 50ebf75 is unavailable")
         old = types.ModuleType("detection_engine_checkpoint")
-        old.__file__ = str(root / "detection_engine.py")
+        old.__file__ = str(root / "inference_engine.py")
         # Supply identical frame IDs/payloads, bypassing only the old input thread.
         # All checkpoint matching, lifecycle and postprocessing code is untouched.
         tree = ast.parse(result.stdout)

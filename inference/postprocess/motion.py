@@ -26,7 +26,7 @@ class MotionMixin:
             return cache.motion(self._processing_frame, frame)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         h, w = gray.shape[:2]
-        max_dim = max(int(os.environ.get("DETECTION_MOTION_MAX_DIM", "480") or 480), 120)
+        max_dim = max(int(os.environ.get("INFERENCE_MOTION_MAX_DIM", os.environ.get("DETECTION_MOTION_MAX_DIM", "480")) or 480), 120)
         scale = min(1.0, float(max_dim) / float(max(1, max(w, h))))
         if scale < 1.0:
             gray_small = cv2.resize(gray, (max(1, int(round(w * scale))), max(1, int(round(h * scale)))), interpolation=cv2.INTER_AREA)

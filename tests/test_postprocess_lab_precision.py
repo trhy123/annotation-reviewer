@@ -2,9 +2,9 @@ import unittest
 import json
 from pathlib import Path
 import numpy as np
-import detection.detection_engine as engine
-from detection.detection_config import load_config
-from test_detection_lifecycle import detection, run_frames
+import inference.inference_engine as engine
+from inference.inference_config import load_config
+from test_inference_lifecycle import detection, run_frames
 
 
 def precision_config(changes=None):

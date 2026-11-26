@@ -410,7 +410,7 @@ class BrowseWindowTests(unittest.TestCase):
     def test_open_current_row_recognized_from_directly_loaded_annotations_is_noop(self):
         window = self.window
         path = Path(self.temp.name)/'boutlist.csv'
-        path.write_text('trial_id,detection_file\n001,current.sqlite\n002,other.sqlite\n', encoding='utf-8-sig')
+        path.write_text('trial_id,annotation_file\n001,current.sqlite\n002,other.sqlite\n', encoding='utf-8-sig')
         window.session.annotation_path = path.parent/'current.sqlite'
         window.default_boutlist_edit.setText(str(path))
         with patch('ui.operations.file.QApplication.keyboardModifiers', return_value=Qt.KeyboardModifier.NoModifier):

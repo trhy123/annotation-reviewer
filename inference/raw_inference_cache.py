@@ -55,7 +55,7 @@ def _connect_read(path):
         connection = read_connection(path, timeout=10)
     try:
         if connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
-            raise ValueError("Not a supported upstream raw detection cache (CSV cannot be replayed).")
+            raise ValueError("Not a supported upstream raw inference cache (CSV cannot be replayed).")
         if not connection.execute("SELECT name FROM sqlite_master WHERE name='raw_detections'").fetchone():
             raise ValueError('This annotation database contains no upstream raw detections.')
     except Exception:

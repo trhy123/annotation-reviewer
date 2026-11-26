@@ -1,4 +1,4 @@
-"""Qt IPC client. Models are owned solely by the external DetectionWorker."""
+"""Qt IPC client. Models are owned solely by the external InferenceWorker."""
 import json
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
@@ -53,7 +53,7 @@ class YoloROIClient(QObject):
         proc.finished.connect(self.exited)
         proc.errorOccurred.connect(self.process_error)
         self.timeout.start(120000)
-        self.status.emit("YOLO loading in DetectionWorker; manual clicks remain available.")
+        self.status.emit("YOLO loading in InferenceWorker; manual clicks remain available.")
         self.busyChanged.emit(True)
         proc.start()
 
@@ -75,7 +75,7 @@ class YoloROIClient(QObject):
         request = self.inflight
         if self.classes is not None and request["class_name"].strip().casefold() not in self.classes:
             self.inflight = None
-            self.completed.emit(dict(request, box=None, error="Selected class is not present in the Detection model"))
+            self.completed.emit(dict(request, box=None, error="Selected class is not present in the loaded model"))
             self.busyChanged.emit(False)
             return
         payload = {key: request[key] for key in ("action", "path", "frame", "box", "class_name", "request_id")}
@@ -98,7 +98,7 @@ class YoloROIClient(QObject):
             event = payload.get("event")
             if event == "roi_ready":
                 if payload.get("protocol") != 1:
-                    self.fail("Unsupported DetectionWorker ROI protocol; update the worker.")
+                    self.fail("Unsupported InferenceWorker ROI protocol; update the worker.")
                     return
                 self.timeout.stop()
                 self.ready = True
@@ -116,7 +116,7 @@ class YoloROIClient(QObject):
                 self.send_latest()
                 self.busyChanged.emit(self.inflight is not None or self.pending is not None)
             elif event == "error":
-                self.fail(str(payload.get("error", "DetectionWorker failed")))
+                self.fail(str(payload.get("error", "InferenceWorker failed")))
                 return
 
     def read_errors(self):
@@ -127,14 +127,14 @@ class YoloROIClient(QObject):
             self.fail(self.process.errorString())
 
     def timed_out(self):
-        self.fail("DetectionWorker ROI request timed out; fixed boxes retained.")
+        self.fail("InferenceWorker ROI request timed out; fixed boxes retained.")
 
     def fail(self, message):
         self.status.emit("YOLO unavailable: " + message)
         self.stop_then()
 
     def stop_then(self, callback=None):
-        """Release the model before another detection job starts; never block Qt."""
+        """Release the model before another inference job starts; never block Qt."""
         self.cancel_pending()
         self.restart_spec = None
         self.ready = False

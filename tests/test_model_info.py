@@ -2,7 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from detection.model_info import checkpoint_metadata, prediction_options, rounded_imgsz
+from inference.model_info import checkpoint_metadata, prediction_options, rounded_imgsz
 
 
 class ModelInfoTests(unittest.TestCase):

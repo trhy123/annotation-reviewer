@@ -41,7 +41,7 @@ class IncrementalSaveUiTests(unittest.TestCase):
 
     def test_save_refreshes_existing_top_level_points_and_omits_self_path(self):
         with ResultStore(self.path) as store, store.db:
-            store.set_metadata({'capture_frame': 1, 'detection_file': 'previous.sqlite'})
+            store.set_metadata({'capture_frame': 1, 'annotation_file': 'previous.sqlite'})
         session = V5AnnotationSession()
         session.load_annotation(self.path)
         session.add_command(EditCommand('set_capture', {'capture_frame': 2}))
@@ -49,7 +49,7 @@ class IncrementalSaveUiTests(unittest.TestCase):
         _, metadata = load_annotations(self.path)
         self.assertEqual(metadata['capture_frame'], 2)
         self.assertEqual(metadata['info_points']['capture_frame'], 2)
-        self.assertNotIn('detection_file', metadata)
+        self.assertNotIn('annotation_file', metadata)
 
     def test_compact_existing_project_keeps_rows_and_clears_history_without_full_save(self):
         self.session.add_command(EditCommand('update_box', dict(track_id=1, ranges=[(1, 1)], box=dict(x=42.))))
@@ -224,7 +224,7 @@ class SaveButtonsTests(unittest.TestCase):
             root = Path(folder)
             project = root / 'result.sqlite'
             bouts = root / 'bouts.csv'
-            bouts.write_text('trial_id,detection_file,reviewer\n001,result.sqlite,\n', encoding='utf-8')
+            bouts.write_text('trial_id,annotation_file,reviewer\n001,result.sqlite,\n', encoding='utf-8')
             with ResultStore(project) as store:
                 store.save(rows())
             with SettingsRoundtripTests.window(self, root/'settings.ini') as window, \

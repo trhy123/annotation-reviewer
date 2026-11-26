@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 import pandas as pd
 from core.annotation_store import ResultStore, load_annotations, metadata, read_history, read_commands, is_result_database, COMPACT_COLUMNS
-from detection.raw_detection_cache import RawCacheWriter, RawCacheReader, read_metadata
+from inference.raw_inference_cache import RawCacheWriter, RawCacheReader, read_metadata
 from core.reviewer_core import AnnotationSession, EditCommand
 
 

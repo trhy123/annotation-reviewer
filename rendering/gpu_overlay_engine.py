@@ -4,7 +4,7 @@ from __future__ import annotations
 
 The distributable GUI uses retained OpenGL for accelerated preview/export and
 Qt/OpenCV CPU rendering as the reliable fallback. PyTorch is intentionally
-isolated in the external DetectionWorker bundle.
+isolated in the external InferenceWorker bundle.
 """
 
 from typing import Any

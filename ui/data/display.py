@@ -616,7 +616,7 @@ class DataDisplayMixin:
         self.overlay_gpu_trail_check.toggled.connect(lambda _checked: self.refresh_display())
         # The retained OpenGL renderer is the accelerated preview path. The old
         # PyTorch/OpenCV-CUDA raster compositor is intentionally removed from the
-        # distributable GUI so torch remains isolated in DetectionWorker.
+        # distributable GUI so torch remains isolated in InferenceWorker.
         self.overlay_render_mode_combo = QComboBox()
         self.overlay_render_mode_combo.addItems(["CPU"])
         self.overlay_render_mode_combo.setCurrentText("CPU")

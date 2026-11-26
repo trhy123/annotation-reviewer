@@ -2,9 +2,9 @@
 import unittest
 from unittest.mock import patch
 
-from detection.detection_config import load_config
-from detection.detection_engine import BeeBehaviorAnalyzer
-from test_detection_lifecycle import detection, run_frames
+from inference.inference_config import load_config
+from inference.inference_engine import BeeBehaviorAnalyzer
+from test_inference_lifecycle import detection, run_frames
 
 
 class ObservationContinuityTests(unittest.TestCase):

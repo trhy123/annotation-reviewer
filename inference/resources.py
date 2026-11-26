@@ -64,7 +64,7 @@ class SystemResources:
     def start(self):
         if self.thread is None or not self.thread.is_alive():
             self.stop.clear()
-            self.thread = threading.Thread(target=self.run, daemon=True, name="detection-resources")
+            self.thread = threading.Thread(target=self.run, daemon=True, name="inference-resources")
             self.thread.start()
 
     def run(self):

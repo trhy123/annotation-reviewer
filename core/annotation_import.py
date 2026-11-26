@@ -42,7 +42,7 @@ def csv_append_command(path, existing, *, raw_source_id=None):
     current_raw_source = raw_source_id or existing_metadata.get("raw_source_id")
     if incoming_raw_source:
         if incoming_raw_source != current_raw_source:
-            raise ValueError("This database uses a different raw detection source. "
+            raise ValueError("This database uses a different raw inference source. "
                              "Open each database separately; appending would lose its raw provenance.")
     rows = incoming.working_df.copy()
     if rows.empty:

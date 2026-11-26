@@ -659,7 +659,7 @@ Edge does not recognize semantic classes such as `bee` or `hornet`. Results may 
 
 ### 8.12.4 YOLO
 
-Uses the model, Device, Half, and other settings configured in Inference to perform inference on a local ROI through the external DetectionWorker. The model is loaded on demand and reused; full-video Inference does not need to be completed first.
+Uses the model, Device, Half, and other settings configured in Inference to perform inference on a local ROI through the external InferenceWorker. The model is loaded on demand and reused; full-video Inference does not need to be completed first.
 
 Procedure:
 
@@ -671,7 +671,7 @@ Procedure:
 
 Local candidates are first restricted to the same class; among candidates containing the initial point, those with nearer centers are preferred. The final result must still pass shared boundary checks. ROI inference uses its own local configuration; do not assume that every full-video Inference parameter applies individually to Assist. The template matching Score threshold also does not control YOLO confidence.
 
-YOLO supports devices available in the runtime; auto selects an available device in the detection environment and can use a GPU when CUDA is available. Half precision applies only on supported devices. Automatic template tracking itself still uses CPU/OpenCV; enabling GPU YOLO Assist does not turn template matching into a GPU algorithm.
+YOLO supports devices available in the runtime; auto selects an available device in the inference environment and can use a GPU when CUDA is available. Half precision applies only on supported devices. Automatic template tracking itself still uses CPU/OpenCV; enabling GPU YOLO Assist does not turn template matching into a GPU algorithm.
 
 ### 8.12.5 Asynchrony and Result Validity
 
@@ -681,7 +681,7 @@ After remarking the same frame, pausing, navigating, changing Assist, Finish, or
 
 ROI assistance is temporarily unavailable during full-video Inference, but manual initial boxes can still be recorded; the assistance model can be prepared again after full-video inference ends. After changing the model, device, or precision, the next assistance request prepares a worker using the new configuration.
 
-The external standalone DetectionWorker must support the ROI service interface. If an older standalone worker does not, the status line reports the issue and retains the initial box; this does not imply failure of the original manual mark.
+The external standalone InferenceWorker must support the ROI service interface. If an older standalone worker does not, the status line reports the issue and retains the initial box; this does not imply failure of the original manual mark.
 
 ## 8.13 Overwriting, Deletion, Undo, and Redo
 

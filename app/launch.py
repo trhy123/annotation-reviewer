@@ -63,9 +63,9 @@ def write_startup_error_log(exc: BaseException) -> Path:
 
 def main() -> int:
     mp.freeze_support()
-    if len(sys.argv)>1 and sys.argv[1]=='detect':
-        from app.inference_launch import main as detect
-        return detect(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] in {'inference', 'detect'}:
+        from app.inference_launch import main as run_inference
+        return run_inference(sys.argv[2:])
     # CI's cheap smoke test must not silently count as full GUI validation.
     if "--smoke-test" in sys.argv:
         return 0

@@ -4,9 +4,9 @@ import unittest
 from unittest.mock import patch
 
 import cv2
-import detection.detection_engine as engine
-from detection.raw_detection_cache import read_metadata
-import test_detection_cache_pipeline as fixtures
+import inference.inference_engine as engine
+from inference.raw_inference_cache import read_metadata
+import test_inference_cache_pipeline as fixtures
 
 
 class DecoderEOFTests(unittest.TestCase):

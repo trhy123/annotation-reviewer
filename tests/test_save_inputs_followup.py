@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton, QWidget
 from core.annotation_store import (ResultStore, annotation_writer, has_embedded_raw,
                                    load_annotations, metadata, reader)
 from core.reviewer_core import AnnotationSession
-from detection.raw_detection_cache import read_metadata
+from inference.raw_inference_cache import read_metadata
 from ui.inference_controller import InferenceUIController
 from ui.help_text import set_help
 from ui.operations.file import OperationsFileMixin

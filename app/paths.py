@@ -10,6 +10,11 @@ from pathlib import Path
 import sys
 
 
+INFERENCE_WORKER_NAME = "InferenceWorker"
+LEGACY_WORKER_NAME = "DetectionWorker"
+WORKER_NAMES = (INFERENCE_WORKER_NAME, LEGACY_WORKER_NAME)
+
+
 def is_packaged() -> bool:
     return bool(getattr(sys, "frozen", False)) or "__compiled__" in globals()
 
@@ -42,7 +47,7 @@ def bundled_binary_root() -> Path:
     compiled = globals().get("__compiled__")
     root = Path(compiled.containing_dir).resolve() if compiled is not None else packaged_executable().parent
     # Windows/Linux Workers share the GUI's portable runtime and settings.
-    return root.parent if root.name.casefold() == "detectionworker" else root
+    return root.parent if any(root.name.casefold() == name.casefold() for name in WORKER_NAMES) else root
 
 
 def bundled_resources_root() -> Path:
@@ -98,11 +103,12 @@ def bundled_candidate(value: str | Path) -> Path:
                 return bundle / "Contents" / "Helpers" / "media-runtime" / Path(*parts[1:])
             if parts[1] == "lib":
                 return bundle / "Contents" / "Frameworks" / "media-runtime" / Path(*parts[1:])
-        if parts[0] == "DetectionWorker":
-            return bundle / "Contents" / "Helpers" / "DetectionWorker.app" / "Contents" / "MacOS" / "DetectionWorker"
-    if bundle is None and path.parts and path.parts[0] in {"runtime", "DetectionWorker"}:
+        if parts[0] in WORKER_NAMES:
+            name = parts[0]
+            return bundle / "Contents" / "Helpers" / f"{name}.app" / "Contents" / "MacOS" / name
+    if bundle is None and path.parts and path.parts[0] in ("runtime", *WORKER_NAMES):
         return bundled_binary_root() / path
-    if path.parts and path.parts[0] == "presets_detection":
+    if path.parts and path.parts[0] == "presets_inference":
         return bundled_resources_root() / path
     return application_data_root() / path
 

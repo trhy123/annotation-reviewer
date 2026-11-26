@@ -20,7 +20,7 @@ Boutlist 是普通 CSV 表，每行组织一个需要审阅的 bout：视频、�
 **示例：**
 
 ```csv
-bout_id,origin_video_file,detection_file,analysis_start_frame,analysis_end_frame,capture_frame
+bout_id,origin_video_file,annotation_file,analysis_start_frame,analysis_end_frame,capture_frame
 trial01,E:/videos/clip01.MTS,E:/results/clip01_review.csv,100,1200,1185
 trial02,E:/videos/clip02.MP4,,1,950,930
 ```
@@ -55,7 +55,7 @@ Display → Boutlist fields 仅保留两个编辑入口、启用数量摘要及�
 | trial_id | 实验/试次标识 |
 | phase | 阶段信息 |
 | origin_video_file | 视频文件 |
-| detection_file | 自动或审阅标注 SQLite |
+| annotation_file | 自动或审阅标注 SQLite。已有 Boutlist 可继续使用旧列名 `detection_file` 或 `detection_csv`。 |
 | manual_track_file | 手工轨迹文件 |
 | trk_file | Tracker 工程来源 |
 

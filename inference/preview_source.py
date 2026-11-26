@@ -14,7 +14,7 @@ class PreviewSource:
         self._summary = {}
         self._tracks = {}
         self._frames = OrderedDict()
-        from detection.preview_edits import PreviewEdits
+        from inference.preview_edits import PreviewEdits
         self.edits = PreviewEdits(self)
 
     def invalidate(self):
@@ -71,7 +71,7 @@ class PreviewSource:
         return parts
 
     def signature(self):
-        return (str(self.lab.detection.raw_cache), self.revision, self.lab.view, tuple(self.segments()))
+        return (str(self.lab.inference.raw_cache), self.revision, self.lab.view, tuple(self.segments()))
 
     def segment(self, frame):
         return next((part for part in self.segments() if part[0] <= frame <= part[1]), None)
@@ -80,7 +80,7 @@ class PreviewSource:
         row = dict(row)
         track = row['track_id']
         raw = token is None
-        owner = str(self.lab.detection.raw_cache) if raw else token
+        owner = str(self.lab.inference.raw_cache) if raw else token
         identity = ('raw' if raw else 'post', owner, int(track))
         if raw and row.get('raw_track_id') is None:
             identity = ('untracked', owner, int(row['frame']), int(row['raw_det_index']))
@@ -103,14 +103,14 @@ class PreviewSource:
             return []
         token = part[2]
         if token is None:
-            from detection.raw_detection_cache import preview_frame
-            rows = preview_frame(self.lab.detection.raw_cache, frame)
+            from inference.raw_inference_cache import preview_frame
+            rows = preview_frame(self.lab.inference.raw_cache, frame)
         else:
             rows = self.readers[token].rows(frame)
         rows = [self.decorate(row, token) for row in rows]
         if self.lab.view == 'Changes' and token is not None:
-            from detection.raw_detection_cache import preview_frame
-            rows = self.compare(rows, [self.decorate(r,None) for r in preview_frame(self.lab.detection.raw_cache,frame)])
+            from inference.raw_inference_cache import preview_frame
+            rows = self.compare(rows, [self.decorate(r,None) for r in preview_frame(self.lab.inference.raw_cache,frame)])
         self._frames[key] = rows
         if len(self._frames) > 32:
             self._frames.popitem(last=False)
@@ -177,7 +177,7 @@ class PreviewSource:
         return names.get(str(cls), names.get(cls, str(cls))) if isinstance(names, dict) else names[cls] if 0 <= cls < len(names) else str(cls)
 
     def query(self, token, sql, args=()):
-        path = Path(token or self.lab.detection.raw_cache).resolve()
+        path = Path(token or self.lab.inference.raw_cache).resolve()
         db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)
         try:
             return db.execute(sql, args).fetchall()
@@ -210,7 +210,7 @@ class PreviewSource:
             sql = ('SELECT raw_track_id,class_id,MIN(frame),MAX(frame),COUNT(DISTINCT frame),MIN(x),MAX(x),MIN(y),MAX(y) FROM raw_detections WHERE frame BETWEEN ? AND ? AND raw_track_id IS NOT NULL GROUP BY raw_track_id,class_id' if raw else
                    "SELECT track_id,json_extract(data,'$.class'),MIN(frame),MAX(frame),COUNT(DISTINCT frame),MIN(json_extract(data,'$.x')),MAX(json_extract(data,'$.x')),MIN(json_extract(data,'$.y')),MAX(json_extract(data,'$.y')) FROM preview_rows WHERE frame BETWEEN ? AND ? GROUP BY track_id,json_extract(data,'$.class')")
             for track, cls, a, b, count, x_min, x_max, y_min, y_max in self.query(token, sql, (start, end)):
-                key = ('raw' if raw else 'post', str(self.lab.detection.raw_cache) if raw else token, int(track))
+                key = ('raw' if raw else 'post', str(self.lab.inference.raw_cache) if raw else token, int(track))
                 item = grouped.setdefault(key, dict(key=key, track=int(track), classes=set(), start=a, end=b, count=0,
                     Source='Raw' if raw else 'Postprocess', Run='' if raw else str(self.readers[token].result.get('request_id', ''))))
                 item['classes'].add(str(self.class_name(cls) if raw else cls))

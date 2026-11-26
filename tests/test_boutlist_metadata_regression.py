@@ -121,11 +121,11 @@ class BoutlistMetadataTests(unittest.TestCase):
             store.save(rows())
         table = self.root/'chosen.csv'
         default = self.root/'default.csv'
-        contents = 'bout_id,detection_file,capture_frame,nest_x_px,victim_id_at_capture,custom_review\nB1,source.sqlite,1,20,9,0\n'
+        contents = 'bout_id,annotation_file,capture_frame,nest_x_px,victim_id_at_capture,custom_review\nB1,source.sqlite,1,20,9,0\n'
         table.write_text(contents, encoding='utf-8')
         default.write_text(contents, encoding='utf-8')
         queue = self.root/'queue.csv'
-        queue.write_text('bout_id,detection_file,start_frame,boutlist_file\nB1,other.sqlite,1,default.csv\nB1,,2,default.csv\n',
+        queue.write_text('bout_id,annotation_file,start_frame,boutlist_file\nB1,other.sqlite,1,default.csv\nB1,,2,default.csv\n',
                          encoding='utf-8')
 
         def confirm(dialog):
@@ -181,7 +181,7 @@ class BoutlistMetadataTests(unittest.TestCase):
                 warning.assert_called_once()
                 table.write_bytes(saved_table)
 
-                queue.write_text('bout_id,detection_file,start_frame,boutlist_file\nB1,source.sqlite,1,default.csv\n',
+                queue.write_text('bout_id,annotation_file,start_frame,boutlist_file\nB1,source.sqlite,1,default.csv\n',
                                  encoding='utf-8')
                 standalone = open_review_queue(window, queue)
                 standalone.go(0)
@@ -214,20 +214,20 @@ class BoutlistMetadataTests(unittest.TestCase):
         actual = (self.root/'actual.sqlite').resolve()
         stale = self.root/'original.sqlite'
         with ResultStore(actual) as store:
-            store.save(rows(), metadata_values=dict(detection_file=str(stale), origin_video_file='old.mp4', trk_file='old.trk'))
+            store.save(rows(), metadata_values=dict(annotation_file=str(stale), origin_video_file='old.mp4', trk_file='old.trk'))
         table = self.root/'boutlist.csv'
         with table.open('w',encoding='utf-8',newline='') as stream:
             writer = csv.writer(stream)
-            writer.writerow(['bout_id','detection_file','origin_video_file','trk_file'])
+            writer.writerow(['bout_id','annotation_file','origin_video_file','trk_file'])
             writer.writerow(['B1',str(actual),'current.mp4','current.trk'])
         with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as w:
             w.session.load_annotation(actual)
             w._recovery_enabled = False
-            w._boutlist_field_mapping.update({key:key for key in ('detection_file','origin_video_file','trk_file')})
+            w._boutlist_field_mapping.update({key:key for key in ('annotation_file','origin_video_file','trk_file')})
             w.default_boutlist_edit.setText(str(table))
             w.verify_before_save_check.setChecked(False)
             w.use_relative_path_check.setCheckState(Qt.CheckState.Unchecked)
-            self.assertEqual(w.session.metadata['detection_file'], str(stale))
+            self.assertEqual(w.session.metadata['annotation_file'], str(stale))
             sync = w.prompt_update_boutlist_fields
             with patch.object(w, 'prompt_update_boutlist_fields', wraps=sync) as prompt, \
                  patch('ui.operations.file.QMessageBox.critical') as failed, \
@@ -240,16 +240,16 @@ class BoutlistMetadataTests(unittest.TestCase):
             failed.assert_not_called()
             saved.assert_called_once()
             from core.annotation_store import load_annotations
-            self.assertNotIn('detection_file', load_annotations(actual)[1])
-            self.assertEqual(prompt.call_args_list[0].args[0], {'detection_file':str(actual)})
-            self.assertFalse({'detection_file','origin_video_file','trk_file'} & prompt.call_args_list[-1].args[0].keys())
+            self.assertNotIn('annotation_file', load_annotations(actual)[1])
+            self.assertEqual(prompt.call_args_list[0].args[0], {'annotation_file':str(actual)})
+            self.assertFalse({'annotation_file','origin_video_file','trk_file'} & prompt.call_args_list[-1].args[0].keys())
             row = w.read_mapped_boutlist(table).iloc[0]
-            self.assertEqual([row[key] for key in ('detection_file','origin_video_file','trk_file')],
+            self.assertEqual([row[key] for key in ('annotation_file','origin_video_file','trk_file')],
                              [str(actual),'current.mp4','current.trk'])
 
     def test_explicit_review_boutlist_receives_metadata_writeback_only(self):
         old=self.root/'old.csv';new=self.root/'new.csv'
-        content=('bout_id,detection_file,capture_frame,nest_x_px,scale_calibration,scale_px_per_cm,notes\n'
+        content=('bout_id,annotation_file,capture_frame,nest_x_px,scale_calibration,scale_px_per_cm,notes\n'
                  'B-1,source.sqlite,10,20,"{\"\"type\"\":\"\"affine\"\"}",2,keep\n')
         old.write_text(content,encoding='utf-8-sig');new.write_text(content,encoding='utf-8-sig')
         original=old.read_bytes()
@@ -307,7 +307,7 @@ class BoutlistMetadataTests(unittest.TestCase):
         with ResultStore(annotation,finalize=True) as store:
             store.save(rows())
         path=self.root/'bouts.csv'
-        path.write_text('bout_id,detection_file\n001,\n002,result.sqlite\n',encoding='utf-8-sig')
+        path.write_text('bout_id,annotation_file\n001,\n002,result.sqlite\n',encoding='utf-8-sig')
         with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
             window.default_boutlist_edit.setText(str(path))
             window.selected_boutlist_path=path.resolve()
@@ -605,7 +605,7 @@ class BoutlistMetadataTests(unittest.TestCase):
         with ResultStore(path) as store:
             store.save(rows(), metadata_values={'info_points': {'bout_id': '00090071992547409931'}})
         bout = self.root / 'bouts.csv'
-        bout.write_text(f'Event,detection_file\n00090071992547409932,{path.name}\n', encoding='utf-8')
+        bout.write_text(f'Event,annotation_file\n00090071992547409932,{path.name}\n', encoding='utf-8')
         before = bout.read_bytes()
         with window_support.SettingsRoundtripTests.window(self, self.root / 'settings.ini') as w:
             w.default_boutlist_edit.setText(str(bout))
@@ -651,7 +651,7 @@ class BoutlistMetadataTests(unittest.TestCase):
         bout = self.root / 'bouts.csv'
         with bout.open('w', encoding='utf-8-sig', newline='') as stream:
             writer = csv.writer(stream)
-            writer.writerow(['trial_id', 'detection_file', 'scale_calibration', 'scale_px_per_cm'])
+            writer.writerow(['trial_id', 'annotation_file', 'scale_calibration', 'scale_px_per_cm'])
             writer.writerow(['trial1', path.name, json.dumps(incoming), '999'])
         with window_support.SettingsRoundtripTests.window(self, self.root / 'settings.ini') as window:
             window.default_boutlist_edit.setText(str(bout))
@@ -667,7 +667,7 @@ class BoutlistMetadataTests(unittest.TestCase):
 
     def test_open_row_stays_selected_after_external_reorder_and_main_window_sync(self):
         path=self.root/'bouts.csv'
-        path.write_text('bout_id,trial_id,origin_video_file,detection_file,review_notes\n'
+        path.write_text('bout_id,trial_id,origin_video_file,annotation_file,review_notes\n'
                         '001,001,first.mp4,first.sqlite,old\n002,002,second.mp4,second.sqlite,other\n',encoding='utf-8-sig')
         with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
             window.selected_boutlist_path=path.resolve()
@@ -679,7 +679,7 @@ class BoutlistMetadataTests(unittest.TestCase):
             window.boutlist_dialog=dialog
             try:
                 dialog.show();dialog.center_open_bout()
-                path.write_text('bout_id,trial_id,origin_video_file,detection_file,review_notes\n'
+                path.write_text('bout_id,trial_id,origin_video_file,annotation_file,review_notes\n'
                                 '002,002,second.mp4,second.sqlite,other\n001,001,first.mp4,first.sqlite,external\n',encoding='utf-8-sig')
                 dialog.check_external_changes()
                 self.assertEqual(window.selected_boutlist_row_index,1)
@@ -688,19 +688,19 @@ class BoutlistMetadataTests(unittest.TestCase):
                 self.assertTrue(dialog.table.selectionModel().isRowSelected(row))
                 self.assertEqual(dialog.table.item(row,4).foreground().color().getRgb()[:3],(165,70,45))
                 self.assertIsNone(dialog.table.item(row,0).data(Qt.ItemDataRole.ForegroundRole))
-                update_boutlist_cells_preserve_text(path,1,{'detection_file':'new.sqlite'})
+                update_boutlist_cells_preserve_text(path,1,{'annotation_file':'new.sqlite'})
                 window.refresh_boutlist_editor(path,trusted=True)
                 row=dialog.table.currentRow()
                 self.assertEqual(dialog.source_row(row),1)
                 self.assertEqual(dialog.table.item(row,3).text(),'new.sqlite')
-                self.assertEqual(editor.origins[(1,'detection_file')],'internal')
+                self.assertEqual(editor.origins[(1,'annotation_file')],'internal')
                 self.assertTrue(dialog.table.selectionModel().isRowSelected(row))
             finally:
                 dialog.close();dialog.deleteLater()
 
     def test_open_bout_brings_main_window_forward_including_current_row(self):
         path=self.root/'bouts.csv'
-        path.write_text('bout_id,origin_video_file,detection_file\n001,,\n002,,\n',encoding='utf-8-sig')
+        path.write_text('bout_id,origin_video_file,annotation_file\n001,,\n002,,\n',encoding='utf-8-sig')
         with window_support.SettingsRoundtripTests.window(self,self.root/'settings.ini') as window:
             window.selected_boutlist_path=path.resolve()
             window.selected_boutlist_row_index=0

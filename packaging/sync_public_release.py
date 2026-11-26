@@ -20,14 +20,30 @@ MANUAL_EN = 'docs/en/00_Annotation_Reviewer_User_Manual.md'
 ARCHIVE_NAME = re.compile(r'AnnotationReviewer-[A-Za-z0-9_.+-]+\.(?:zip|7z)(?:\.part-[0-9]+)?\Z')
 
 
-MANUAL_PDF = re.compile(
+MANUAL_PDF = re.compile(r'AnnotationReviewer_UserDocumentation_([0-9]{8})_(en|zh)\.pdf\Z')
+DATED_LEGACY_MANUAL_PDF = re.compile(
     r'Annotation\.Reviewer\.User\.Documentation\.(Chinese|English)\.version\.([0-9]{8})\.pdf\Z')
+MANUAL_LANGUAGES = {'en': 'English', 'zh': 'Chinese'}
 LEGACY_MANUAL_PDFS = {'AnnotationReviewer-Manual-en.pdf': 'English',
                       'AnnotationReviewer-Manual-zh.pdf': 'Chinese'}
 
 
+def manual_pdf_label(name):
+    match = MANUAL_PDF.fullmatch(name)
+    if match:
+        date, language = match.groups()
+        return f'{MANUAL_LANGUAGES[language]} user manual (PDF, {date})'
+    match = DATED_LEGACY_MANUAL_PDF.fullmatch(name)
+    if match:
+        language, date = match.groups()
+        return f'{language} user manual (PDF, {date})'
+    if name in LEGACY_MANUAL_PDFS:
+        return f'{LEGACY_MANUAL_PDFS[name]} user manual (PDF)'
+    return None
+
+
 def checked_asset(name):
-    return bool(ARCHIVE_NAME.fullmatch(name) or MANUAL_PDF.fullmatch(name) or name in LEGACY_MANUAL_PDFS)
+    return bool(ARCHIVE_NAME.fullmatch(name) or manual_pdf_label(name))
 
 
 def release_notes(repository, tag, assets, *, prerelease=False):
@@ -47,15 +63,9 @@ def release_notes(repository, tag, assets, *, prerelease=False):
     ]
     pdfs = []
     for name in sorted(assets, reverse=True):
-        match = MANUAL_PDF.fullmatch(name)
-        if match:
-            language, date = match.groups()
-            label = f'{language} user manual (PDF, {date})'
-        elif name in LEGACY_MANUAL_PDFS:
-            label = f'{LEGACY_MANUAL_PDFS[name]} user manual (PDF)'
-        else:
-            continue
-        pdfs.append(f'- [{label}]({home}/releases/download/{ref}/{name})')
+        label = manual_pdf_label(name)
+        if label:
+            pdfs.append(f'- [{label}]({home}/releases/download/{ref}/{name})')
     if pdfs:
         notes.extend(('', '#### Offline PDFs', '', *pdfs))
     notes.extend((
@@ -248,7 +258,7 @@ def prepare_assets(release, tag, folder):
     hashes = {}
     for name, item in assets.items():
         # A release can retain older PDFs that are outside its current manifest.
-        if name not in expected and (MANUAL_PDF.fullmatch(name) or name in LEGACY_MANUAL_PDFS):
+        if name not in expected and manual_pdf_label(name):
             continue
         path = folder / name
         digest = file_hash(path)

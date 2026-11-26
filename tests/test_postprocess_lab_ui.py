@@ -29,13 +29,13 @@ class LabUITests(unittest.TestCase):
         self.main.current_frame = 10
         self.main.show_frame = Mock()
         self.main.inference_output_edit = SimpleNamespace(text=lambda: str(self.root / 'csv'))
-        self.detection = QObject(self.main)
-        self.detection.main = self.main
-        self.detection.raw_cache = self.root / 'raw.sqlite'
-        self.detection.raw_video = self.video
-        self.detection.effective_config = lambda: {'preset': 'Default'}
-        self.detection.set_config = Mock()
-        self.lab = PostprocessLabController(self.detection)
+        self.inference = QObject(self.main)
+        self.inference.main = self.main
+        self.inference.raw_cache = self.root / 'raw.sqlite'
+        self.inference.raw_video = self.video
+        self.inference.effective_config = lambda: {'preset': 'Default'}
+        self.inference.set_config = Mock()
+        self.lab = PostprocessLabController(self.inference)
         self.lab.enabled = True
         self.lab.client.send = Mock()
         self.result = dict(event='result', request_id=1, video=str(self.video),
@@ -67,18 +67,18 @@ class LabUITests(unittest.TestCase):
 
     def test_mount_centers_on_current_frame_ignoring_old_absolute_interval(self):
         settings = self.main.settings
-        settings.setValue('detection/lab/interval_cache', str(self.detection.raw_cache))
-        settings.setValue('detection/lab/start', 301)
-        settings.setValue('detection/lab/end', 550)
+        settings.setValue('inference/lab/interval_cache', str(self.inference.raw_cache))
+        settings.setValue('inference/lab/start', 301)
+        settings.setValue('inference/lab/end', 550)
         with patch('ui.inference_controller.cache_metadata',
                    return_value={'last_frame': 1000, 'fps': 25}):
             self.lab.cache_changed()
         self.assertEqual((self.lab.start, self.lab.end), (1, 760))
-        self.assertEqual(int(settings.value('detection/lab/start')), 301)
+        self.assertEqual(int(settings.value('inference/lab/start')), 301)
         self.assertFalse(self.lab.debounce.isActive())
         self.assertEqual(self.lab.view, 'Raw')
         self.lab.client.send.assert_not_called()
-        self.detection.raw_cache = self.root / 'other.sqlite'
+        self.inference.raw_cache = self.root / 'other.sqlite'
         with patch('ui.inference_controller.cache_metadata',
                    return_value={'last_frame': 1000, 'fps': 25}):
             self.lab.cache_changed()
@@ -112,7 +112,7 @@ class LabUITests(unittest.TestCase):
 
     def test_clear_cache_resets_range_and_view(self):
         self.lab.last = 1000
-        self.detection.raw_cache = None
+        self.inference.raw_cache = None
         self.lab.cache_changed()
         self.assertFalse(self.lab.active())
         self.assertEqual((self.lab.start, self.lab.end, self.lab.last), (1, 1, 1))
@@ -166,7 +166,7 @@ class LabUITests(unittest.TestCase):
         self.assertIs(self.lab.a, self.lab.b)
         self.lab.recall(4)
         self.assertEqual(self.lab.b.result['request_id'], 2)
-        self.detection.set_config.assert_called_with(self.result['config'])
+        self.inference.set_config.assert_called_with(self.result['config'])
         self.assertEqual(self.lab.inspect(10, 20)['events'], [{'kind': 'matched'}])
         self.assertEqual(self.main.current_frame, 10)
         self.main.session.video_path = self.root / 'other.mp4'
@@ -192,7 +192,7 @@ class LabUITests(unittest.TestCase):
         self.lab.stale = True
         self.lab.last = 20
         raw = dict(frame=10, x=10, y=20, w=4, h=6, track_id=99, raw_track_id=99, raw_det_index=2)
-        with patch('detection.raw_detection_cache.preview_frame', return_value=[raw]):
+        with patch('inference.raw_inference_cache.preview_frame', return_value=[raw]):
             inspected = self.lab.inspect(10, 20)
         self.assertNotIn('events', inspected)
         self.assertEqual(inspected['Source'], 'Raw')

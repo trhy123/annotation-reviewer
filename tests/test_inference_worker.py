@@ -14,9 +14,9 @@ import types
 import unittest
 from unittest.mock import Mock, patch
 
-import detection.detection_worker as worker
-from detection.detection_config import load_config
-from detection.raw_detection_cache import RawCacheReader, RawCacheWriter, read_metadata
+import inference.inference_worker as worker
+from inference.inference_config import load_config
+from inference.raw_inference_cache import RawCacheReader, RawCacheWriter, read_metadata
 
 
 COLUMNS = ["frame", "track_id", "class", "detected", "is_first_frame", "is_last_frame"]
@@ -25,7 +25,7 @@ PAYLOAD = {"xywh": [[10, 20, 4, 6], [80, 30, 3, 5]], "cls": [0, 1],
 EMPTY = {"xywh": [], "cls": [], "conf": [], "id": None}
 
 
-class DetectionWorkerTests(unittest.TestCase):
+class InferenceWorkerTests(unittest.TestCase):
     def setUp(self):
         self.directory = TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -63,7 +63,7 @@ class DetectionWorkerTests(unittest.TestCase):
             def process_video(self, video_path, **kwargs):
                 test.process_kwargs = kwargs
                 test.engine_environment = {
-                    name: os.environ.get(name) for name in ("DETECTION_REID", "DETECTION_MOTION_MAX_DIM")
+                    name: os.environ.get(name) for name in ("INFERENCE_REID", "INFERENCE_MOTION_MAX_DIM")
                 }
                 writer = kwargs["raw_cache_writer"]
                 if writer is not None:
@@ -123,13 +123,13 @@ class DetectionWorkerTests(unittest.TestCase):
                 writer.writerows(rows)
 
         self.save_csv = Mock(side_effect=save_csv)
-        module = types.ModuleType("detection.detection_engine")
+        module = types.ModuleType("inference.inference_engine")
         module.BeeBehaviorAnalyzer = FakeAnalyzer
         module.CSV_COLUMN_ORDER = COLUMNS
         self.save_csv = Mock(side_effect=lambda rows, include_diagnostics=False: pd.DataFrame(rows, columns=COLUMNS))
         module._csv_dataframe = self.save_csv
         for patcher in (
-            patch.dict(sys.modules, {"detection.detection_engine": module, "detection.detection_engine": module}),
+            patch.dict(sys.modules, {"inference.inference_engine": module, "inference.inference_engine": module}),
             patch.dict(os.environ),
             patch.object(worker, "torch", None),
             patch.object(worker, "collect_provenance", return_value={"code": {"commit": "test-commit"},
@@ -372,7 +372,7 @@ class DetectionWorkerTests(unittest.TestCase):
         self.assertEqual(self.constructor_kwargs["model_path"], "")
         for key in ("decode_backend", "ffmpeg_path", "ffprobe_path", "ffmpeg_hwaccel", "ffmpeg_video_codec", "ffmpeg_threads"):
             self.assertEqual(self.process_kwargs[key], recorded[key])
-        self.assertEqual(self.engine_environment, {"DETECTION_REID": "1", "DETECTION_MOTION_MAX_DIM": "720"})
+        self.assertEqual(self.engine_environment, {"INFERENCE_REID": "1", "INFERENCE_MOTION_MAX_DIM": "720"})
         self.assertEqual(self.process_kwargs["scale_value"], 12.5)
         self.assertEqual(self.process_kwargs["preview_end"], 1)
         self.assertIsNone(self.process_kwargs["raw_cache_writer"])
@@ -387,7 +387,7 @@ class DetectionWorkerTests(unittest.TestCase):
         writer.add_frame(2, EMPTY)
         writer.finish()
         writer.close()
-        argv = ["detection.detection_worker", "--mode", "replay", "--raw-cache", str(cache),
+        argv = ["inference.inference_worker", "--mode", "replay", "--raw-cache", str(cache),
                 "--video", str(self.video), "--output-dir", str(self.args.output_dir),
                 "--model", str(self.root / "missing.pt"), "--device", "cuda:999"]
         with patch.object(sys, "argv", argv), \
@@ -401,18 +401,18 @@ class DetectionWorkerTests(unittest.TestCase):
     def test_cli_accepts_both_revised_preset_spellings(self):
         for preset in ("bee_hornet_revised", "bee-hornet-revised"):
             with self.subTest(preset=preset):
-                argv = ["detection.detection_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
+                argv = ["inference.inference_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
                         "--model", str(self.model), "--device", "cpu", "--preset", preset]
                 with patch.object(sys, "argv", argv):
                     self.assertEqual(worker.main(), 0)
                 self.assertEqual(self.constructor_kwargs["postprocess_config"], load_config("bee_hornet_revised"))
 
     def test_cli_rejects_unknown_preset_through_real_config_loader(self):
-        argv = ["detection.detection_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
+        argv = ["inference.inference_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
                 "--model", str(self.model), "--device", "cpu", "--preset", "not-a-preset"]
         with patch.object(sys, "argv", argv):
             self.assertEqual(worker.main(), 1)
-        self.assertIn("Unknown detection preset", self.event("error")["error"])
+        self.assertIn("Unknown inference preset", self.event("error")["error"])
         self.assertEqual(self.instances, [])
 
     def test_long_video_stem_is_shortened_for_artifact_names(self):
@@ -426,7 +426,7 @@ class DetectionWorkerTests(unittest.TestCase):
         overrides = {"modules": {next(iter(load_config()["modules"])): False}}
         override_path = self.root / "overrides.json"
         override_path.write_text(json.dumps(overrides), encoding="utf-8-sig")
-        argv = ["detection.detection_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
+        argv = ["inference.inference_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
                 "--model", str(self.model), "--device", "cpu", "--postprocess-config", str(override_path)]
         with patch.object(sys, "argv", argv):
             self.assertEqual(worker.main(), 0)
@@ -436,7 +436,7 @@ class DetectionWorkerTests(unittest.TestCase):
 
     def test_cli_reports_failure_with_complete_raw_and_failed_sidecar(self):
         self.failure = "postprocess"
-        argv = ["detection.detection_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
+        argv = ["inference.inference_worker", "--video", str(self.video), "--output-dir", str(self.args.output_dir),
                 "--model", str(self.model), "--device", "cpu"]
         with patch.object(sys, "argv", argv):
             self.assertEqual(worker.main(), 1)
@@ -466,7 +466,7 @@ class ProvenanceTests(unittest.TestCase):
             self.assertEqual(provenance["model"]["size_bytes"], 7)
             self.assertEqual(provenance["code"]["commit"], "verified-git-value")
             self.assertEqual(provenance["packages"]["ultralytics"], "1.2.3")
-        self.assertIn("detection/detection_worker.py", provenance["code"]["source_sha256"])
+        self.assertIn("inference/inference_worker.py", provenance["code"]["source_sha256"])
 
 
 if __name__ == "__main__":

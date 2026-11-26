@@ -1,20 +1,20 @@
 from datetime import date
-from detection.detection_config import load_config
+from inference.inference_config import load_config
 import os
 import time
 from pathlib import Path
 os.environ['KMP_DUPLICATE_LIB_OK'] = 'TRUE'
-from detection.postprocess.pipeline import FrameContext, run_frame, run_finalize
-from detection.postprocess.geometry import compute_iou, bbox_distance
-from detection.postprocess.appearance import AppearanceMixin
-from detection.postprocess.filtering import FilteringMixin
-from detection.postprocess.confidence import ConfidenceMixin
-from detection.postprocess.occlusion import OcclusionMixin
-from detection.postprocess.motion import MotionMixin
-from detection.postprocess.identity import IdentityMixin
-from detection.postprocess.relink import RelinkMixin
-from detection.postprocess.interpolation import InterpolationMixin
-from detection.postprocess.cleanup import CleanupMixin
+from inference.postprocess.pipeline import FrameContext, run_frame, run_finalize
+from inference.postprocess.geometry import compute_iou, bbox_distance
+from inference.postprocess.appearance import AppearanceMixin
+from inference.postprocess.filtering import FilteringMixin
+from inference.postprocess.confidence import ConfidenceMixin
+from inference.postprocess.occlusion import OcclusionMixin
+from inference.postprocess.motion import MotionMixin
+from inference.postprocess.identity import IdentityMixin
+from inference.postprocess.relink import RelinkMixin
+from inference.postprocess.interpolation import InterpolationMixin
+from inference.postprocess.cleanup import CleanupMixin
 import gc
 import traceback
 import atexit
@@ -27,7 +27,7 @@ import multiprocessing as mp
 import threading
 import shutil
 import subprocess
-from detection.raw_detection_cache import RawCacheReader
+from inference.raw_inference_cache import RawCacheReader
 from queue import Empty, Full, Queue
 import cv2
 import numpy as np
@@ -191,7 +191,7 @@ def _ffmpeg_rawvideo_format_args(hwaccel):
 ENGINE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJECT_DIR = os.path.dirname(os.path.dirname(ENGINE_DIR))
 MODEL_NAME = os.path.join("models", "yolo26s_20260616.pt")
-OUTPUT_FOLDER_NAME = "detection_results"
+OUTPUT_FOLDER_NAME = "inference_results"
 SCALE_FILE = os.path.join("models", "videoscale.csv")
 
 # YOLO inference
@@ -274,7 +274,7 @@ def _predict_process_worker_main(worker_idx, model_path, predict_kwargs, work_qu
             batch_idx, task_batch = item
             try:
                 frames = [entry[1] for entry in task_batch]
-                from detection.resources import predict_batches
+                from inference.resources import predict_batches
                 results = predict_batches(model, "predict", frames, predict_kwargs, limit=batch_limit, resized=resized)
                 payloads = [(int(fid), _result_to_payload(result)) for (fid, _frame), result in zip(task_batch, results)]
                 result_queue.put((int(batch_idx), payloads, None))
@@ -429,7 +429,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         if class_names is None:
             from core.class_catalog import load_class_catalog
             class_names = load_class_catalog()[0]
-        from detection.model_info import inference_class_names
+        from inference.model_info import inference_class_names
         class_names = inference_class_names(self.model, class_names)
         self.model_task = getattr(self.model, 'task', None)
         self.class_names = {int(key):str(value) for key,value in (class_names.items() if isinstance(class_names,dict) else enumerate(class_names))}
@@ -526,9 +526,9 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         show_progress=True,
         device=None,
         half=False,
-        yolo_batch_size=PERFORMANCE_DEFAULTS["detection/yolo_batch_size"],
+        yolo_batch_size=PERFORMANCE_DEFAULTS["inference/yolo_batch_size"],
         yolo_batch_wait_s=0.35,
-        yolo_predict_workers=PERFORMANCE_DEFAULTS["detection/predict_workers"],
+        yolo_predict_workers=PERFORMANCE_DEFAULTS["inference/predict_workers"],
         yolo_pipeline="track_batch",
         yolo_conf=YOLO_INPUT_CONF_THRESHOLD,
         yolo_iou=IOU_THRESHOLD,
@@ -542,7 +542,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
         ffprobe_path="ffprobe",
         ffmpeg_hwaccel="none",
         ffmpeg_video_codec="auto",
-        ffmpeg_threads=PERFORMANCE_DEFAULTS["detection/ffmpeg_threads"],
+        ffmpeg_threads=PERFORMANCE_DEFAULTS["inference/ffmpeg_threads"],
         progress_callback=None,
         stop_callback=None,
         raw_cache_writer=None,
@@ -565,7 +565,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
             self.model.predictor = None
         except Exception:
             pass
-        from detection.model_info import prediction_options
+        from inference.model_info import prediction_options
         upstream_options = prediction_options(self.model, yolo_nms, yolo_augment, yolo_agnostic_nms) if replay_cache is None and replay_source is None else {}
         video_name = os.path.splitext(os.path.basename(video_path))[0]
         if scale_value is None:
@@ -637,8 +637,8 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                 "decode_backend": str(decode_backend), "ffmpeg_path": str(ffmpeg_path),
                 "ffprobe_path": str(ffprobe_path), "ffmpeg_hwaccel": str(ffmpeg_hwaccel),
                 "ffmpeg_video_codec": str(ffmpeg_video_codec), "ffmpeg_threads": int(ffmpeg_threads),
-                "reid": os.environ.get("DETECTION_REID", "0"),
-                "motion_max_dim": os.environ.get("DETECTION_MOTION_MAX_DIM", "480"),
+                "reid": os.environ.get("INFERENCE_REID", os.environ.get("DETECTION_REID", "0")),
+                "motion_max_dim": os.environ.get("INFERENCE_MOTION_MAX_DIM", os.environ.get("DETECTION_MOTION_MAX_DIM", "480")),
             })
             raw_cache_writer.flush()
         self.frame_width = int(width)
@@ -672,10 +672,10 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
 
         def raise_if_stopped():
             if should_stop_processing():
-                raise KeyboardInterrupt("Detection stopped by user")
+                raise KeyboardInterrupt("Inference stopped by user")
 
-        profile_enabled = str(os.environ.get("DETECTION_PROFILE", "")).strip().lower() in {"1", "true", "yes", "on"}
-        reid_enabled = str(os.environ.get("DETECTION_REID", "0")).strip().lower() in {"1", "true", "yes", "on"}
+        profile_enabled = str(os.environ.get("INFERENCE_PROFILE", os.environ.get("DETECTION_PROFILE", ""))).strip().lower() in {"1", "true", "yes", "on"}
+        reid_enabled = str(os.environ.get("INFERENCE_REID", os.environ.get("DETECTION_REID", "0"))).strip().lower() in {"1", "true", "yes", "on"}
         profile_last = [time.perf_counter()]
 
         def profile_mark(stage, fid=None):
@@ -862,7 +862,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
             def run_yolo_batch(frames, model_obj=None):
                 raise_if_stopped()
                 model_for_call = model_obj if model_obj is not None else self.model
-                from detection.resources import predict_batches
+                from inference.resources import predict_batches
                 def resized(size):
                     nonlocal batch_size
                     batch_size = min(batch_size, size)
@@ -925,7 +925,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
                                 if stop_reader.is_set() and frame_queue.empty():
                                     break
 
-                reader = threading.Thread(target=reader_loop, name="detection-frame-reader", daemon=True)
+                reader = threading.Thread(target=reader_loop, name="inference-frame-reader", daemon=True)
                 reader.start()
                 batch = []
                 batch_started_at = 0.0
@@ -1353,7 +1353,7 @@ class BeeBehaviorAnalyzer(AppearanceMixin, FilteringMixin, ConfidenceMixin, Occl
 
         if int(locals().get("processed_frame_count", 0)) <= 0:
             raise RuntimeError(
-                "No frames were decoded for detection. "
+                "No frames were decoded for inference. "
                 f"decode_backend={locals().get('decode_mode', decode_backend)}, "
                 f"source_codec={locals().get('source_video_codec', '') or 'unknown'}, "
                 f"ffmpeg_hwaccel={locals().get('ffmpeg_hwaccel_use', ffmpeg_hwaccel)}, "
@@ -1492,7 +1492,7 @@ def _csv_dataframe(all_data, include_diagnostics=False):
 def process_video_to_project(analyzer, video_path, output_path, **options):
     """Batch entry point: commit raw input and materialized results in one file."""
     from core.annotation_store import ResultStore
-    from detection.raw_detection_cache import RawCacheWriter
+    from inference.raw_inference_cache import RawCacheWriter
     with ResultStore(output_path, exclusive=True) as store:
         raw = RawCacheWriter(output_path, connection=store.db)
         pending = []
@@ -1546,7 +1546,7 @@ def _analyze_worker_main(worker_idx, model_path, output_folder, jobs_queue, expo
                 if not os.path.exists(video_path):
                     raise FileNotFoundError(f"Video not found: {video_path}")
 
-                csv_path = os.path.join(output_folder, f"{Path(video_path).stem}_{output_stub}_detections.sqlite")
+                csv_path = os.path.join(output_folder, f"{Path(video_path).stem}_{output_stub}_annotations.sqlite")
                 all_data, frame_details, video_info = process_video_to_project(analyzer,
                     video_path, csv_path, scale_value=scale_value, job_tag=job_tag, show_progress=bool(LIVE_PROGRESS_WHEN_PARALLEL))
 
@@ -1811,7 +1811,7 @@ if __name__ == "__main__":
                 job_tag = f"[{idx}/{len(jobs)}]"
                 output_stub = _build_output_stub(idx)
                 try:
-                    csv_path = os.path.join(OUTPUT_FOLDER, f"{Path(video_path).stem}_{output_stub}_detections.sqlite")
+                    csv_path = os.path.join(OUTPUT_FOLDER, f"{Path(video_path).stem}_{output_stub}_annotations.sqlite")
                     all_data, frame_details, video_info = process_video_to_project(analyzer,
                         video_path, csv_path, scale_value=scale_value, job_tag=job_tag)
                     if ENABLE_VIDEO_EXPORT:

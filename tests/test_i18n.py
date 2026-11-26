@@ -184,7 +184,7 @@ class LanguageTests(unittest.TestCase):
         install(self.app,'zh_CN')
         with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
             source=Path(folder)/'data.sqlite';source.touch()
-            target=dict(detection_file=str(source),start_frame=1,end_frame=2,track_id=1,status='corrected',phase='baseline')
+            target=dict(annotation_file=str(source),start_frame=1,end_frame=2,track_id=1,status='corrected',phase='baseline')
             queue=ReviewQueue(w,None,target=target);queue.initial_jump.stop()
             self.assertEqual(queue.table.item(0,4).text(),'已修正')
             self.assertEqual(queue.rows[0]['status'],'corrected');queue.close()
@@ -348,7 +348,7 @@ class LanguageTests(unittest.TestCase):
         install(self.app,'en')
         with tempfile.TemporaryDirectory() as folder,fixtures.SettingsRoundtripTests.window(self,Path(folder)/'settings.ini') as w:
             source=Path(folder)/'data.sqlite';source.touch()
-            target=dict(detection_file=str(source),start_frame=1,end_frame=2,track_id=1,status='corrected',phase='baseline')
+            target=dict(annotation_file=str(source),start_frame=1,end_frame=2,track_id=1,status='corrected',phase='baseline')
             queue=ReviewQueue(w,None,target=target);queue.initial_jump.stop();queue.select_current_row()
             for locale,status,title in [('zh_CN','已修正','核验列表'),('en','Fixed','Review queue')]:
                 install(self.app,locale)

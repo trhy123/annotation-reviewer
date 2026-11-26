@@ -400,7 +400,8 @@ class OperationsMetadataMixin:
     def normalized_annotation_keys(self, path: Path, df: pd.DataFrame | None = None) -> set[str]:
         stem = path.stem
         keys = {path.name.lower(), stem.lower()}
-        for suffix in ["_detections_manual_merged", "_manual_merged", "_detections"]:
+        from inference.inference_artifacts import RESULT_SUFFIXES
+        for suffix in ("_detections_manual_merged", "_manual_merged", *RESULT_SUFFIXES):
             if stem.lower().endswith(suffix):
                 keys.add(stem[: -len(suffix)].lower())
         keys.add(infer_bout_id_from_annotation(path, df).lower())
@@ -420,16 +421,16 @@ class OperationsMetadataMixin:
         scored: list[tuple[int, dict[str, Any]]] = []
         for _, row in table.iterrows():
             score = 0
-            det = str(row.get("detection_file", "")).strip()
+            annotation_name = str(row.get("annotation_file", "")).strip()
             bout_id = bout_identifier(row)
-            if det:
-                det_path = Path(det)
-                det_keys = self.normalized_annotation_keys(det_path)
-                if annotation_path.name.lower() in det_keys or det_path.name.lower() == annotation_path.name.lower():
+            if annotation_name:
+                row_path = Path(annotation_name)
+                row_keys = self.normalized_annotation_keys(row_path)
+                if annotation_path.name.lower() in row_keys or row_path.name.lower() == annotation_path.name.lower():
                     score = max(score, 100)
-                if keys & det_keys:
+                if keys & row_keys:
                     score = max(score, 80)
-                if annotation_path.stem.lower().startswith(det_path.stem.lower()) or det_path.stem.lower().startswith(annotation_path.stem.lower()):
+                if annotation_path.stem.lower().startswith(row_path.stem.lower()) or row_path.stem.lower().startswith(annotation_path.stem.lower()):
                     score = max(score, 60)
             if bout_id and (bout_id.lower() in keys or bout_id_matches_filename(bout_id, infer_bout_id_from_annotation(annotation_path, df))):
                 score = max(score, 90)
@@ -1124,7 +1125,7 @@ class OperationsMetadataMixin:
                 if review_target is not None and review_target[1] is None:
                     # A standalone queue must not write to a row guessed by name.
                     from app.config import resolve_boutlist_path
-                    matches = [int(index) for index, value in table.get('detection_file', {}).items()
+                    matches = [int(index) for index, value in table.get('annotation_file', {}).items()
                                if resolve_boutlist_path(value, path) == review_source]
                     if len(matches) == 1:
                         row_idx = matches[0]

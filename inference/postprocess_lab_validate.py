@@ -15,13 +15,13 @@ import subprocess
 import sys
 import time
 
-from detection.detection_config import load_config
-from detection.postprocess_lab import ReplayService, media_executable, packed
-from detection.raw_detection_cache import read_metadata
+from inference.inference_config import load_config
+from inference.postprocess_lab import ReplayService, media_executable, packed
+from inference.raw_inference_cache import read_metadata
 
 
 def decode_eof(record):
-    from detection.detection_engine import (_auto_ffmpeg_codec, _auto_ffmpeg_hwaccel,
+    from inference.inference_engine import (_auto_ffmpeg_codec, _auto_ffmpeg_hwaccel,
         _ffmpeg_hwaccel_args, _ffmpeg_rawvideo_format_args, _hidden_subprocess_kwargs)
     started = time.perf_counter()
     metadata = read_metadata(record['raw_cache'])

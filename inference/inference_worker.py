@@ -8,7 +8,6 @@ import json
 import math
 import multiprocessing as mp
 import os
-import re
 import subprocess
 import sys
 import time
@@ -19,8 +18,9 @@ from pathlib import Path
 # Direct package-script and frozen entry; dependencies live at the application root.
 if not __package__ and not getattr(sys, "frozen", False):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from app.paths import application_data_root, macos_bundle
+from app.paths import WORKER_NAMES, application_data_root, macos_bundle
 from app.constants import PERFORMANCE_DEFAULTS
+from inference.inference_artifacts import clean_video_stem
 from typing import Any
 
 import pandas as pd
@@ -50,7 +50,7 @@ def application_directory() -> Path:
 
 
 PROJECT_DIR = application_directory()
-SUITE_ROOT_DIR = PROJECT_DIR.parent if PROJECT_DIR.name.lower() == "detectionworker" else PROJECT_DIR
+SUITE_ROOT_DIR = PROJECT_DIR.parent if PROJECT_DIR.name in WORKER_NAMES else PROJECT_DIR
 GUI_ROOT_DIR = SUITE_ROOT_DIR
 SCRIPT_DIR = SUITE_ROOT_DIR.parent
 SETTINGS_INI_PATH = next(
@@ -59,20 +59,15 @@ SETTINGS_INI_PATH = next(
 )
 
 
-def clean_video_stem_for_detection(path: Path) -> str:
-    stem = Path(path).stem
-    stem = re.sub(r"_gui(?:_\d{8}_\d{6})?", "", stem, flags=re.IGNORECASE)
-    stem = re.sub(r"_detections?(_.*)?$", "", stem, flags=re.IGNORECASE)
-    return stem or "annotations"
-
-
 def default_model_path() -> Path:
     try:
         import configparser
 
         config = configparser.ConfigParser()
-        config.read(SETTINGS_INI_PATH, encoding="utf-8")
-        value = config.get("detection", "model_path", fallback="")
+        config.read(SETTINGS_INI_PATH, encoding="utf-8-sig")
+        value = config.get("inference", "model_path", fallback=None)
+        if value is None:
+            value = config.get("detection", "model_path", fallback="")
         if value:
             path = Path(value)
             return path if path.is_absolute() else (SETTINGS_INI_PATH.parent / path).resolve()
@@ -128,7 +123,7 @@ def resolve_device(requested: str) -> tuple[str, bool]:
     if req in {"cpu", "-1"}:
         return "cpu", False
     if torch is None:
-        raise RuntimeError("PyTorch could not be imported by the detection worker.")
+        raise RuntimeError("PyTorch could not be imported by the inference worker.")
 
     def cuda_available() -> bool:
         try:
@@ -227,12 +222,12 @@ def collect_provenance(model: Path | None) -> dict[str, Any]:
                 digest.update(chunk)
         model_info.update(sha256=digest.hexdigest(), size_bytes=model.stat().st_size)
     sources = {}
-    for name in ("detection/detection_worker.py", "detection/detection_engine.py", "detection/raw_detection_cache.py", "detection/detection_config.py", "presets_detection/postprocess_schema.json", "detection/model_info.py", "detection/postprocess_lab.py", "media/video_frame_reader.py"):
-        source = (SUITE_ROOT_DIR if name.startswith("presets_detection/") else PROJECT_DIR) / name
+    for name in ("inference/inference_worker.py", "inference/inference_engine.py", "inference/raw_inference_cache.py", "inference/inference_config.py", "presets_inference/postprocess_schema.json", "inference/model_info.py", "inference/postprocess_lab.py", "media/video_frame_reader.py"):
+        source = (SUITE_ROOT_DIR if name.startswith("presets_inference/") else PROJECT_DIR) / name
         if source.is_file():
             sources[name] = hashlib.sha256(source.read_bytes()).hexdigest()
-    for source in sorted((PROJECT_DIR / 'detection/postprocess').glob('*.py')):
-        sources['detection/postprocess/'+source.name] = hashlib.sha256(source.read_bytes()).hexdigest()
+    for source in sorted((PROJECT_DIR / 'inference/postprocess').glob('*.py')):
+        sources['inference/postprocess/'+source.name] = hashlib.sha256(source.read_bytes()).hexdigest()
     return {
         "worker": worker_runtime_info(),
         "code": {"commit": git("rev-parse", "HEAD"), "upstream": git("remote", "get-url", "origin"),
@@ -245,9 +240,9 @@ def collect_provenance(model: Path | None) -> dict[str, Any]:
 def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     # Keep the device probe lightweight; import the full Ultralytics/scientific
     # stack only when inference actually starts.
-    from detection.detection_engine import BeeBehaviorAnalyzer, CSV_COLUMN_ORDER, _csv_dataframe
-    from detection.detection_config import load_config
-    from detection.raw_detection_cache import RawCacheWriter, read_metadata
+    from inference.inference_engine import BeeBehaviorAnalyzer, CSV_COLUMN_ORDER, _csv_dataframe
+    from inference.inference_config import load_config
+    from inference.raw_inference_cache import RawCacheWriter, read_metadata
 
     from core.annotation_store import ResultStore
 
@@ -279,8 +274,8 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
                 settings[name] = source_metadata[name]
         if "has_scale" in source_metadata:
             settings["scale"] = source_metadata["scale"] if source_metadata["has_scale"] else None
-    os.environ["DETECTION_MOTION_MAX_DIM"] = str(int(settings["motion_max_dim"] or 0))
-    os.environ["DETECTION_REID"] = "1" if str(settings["reid"]).strip().lower() in {"1", "true", "yes", "on"} else "0"
+    os.environ["INFERENCE_MOTION_MAX_DIM"] = str(int(settings["motion_max_dim"] or 0))
+    os.environ["INFERENCE_REID"] = "1" if str(settings["reid"]).strip().lower() in {"1", "true", "yes", "on"} else "0"
     if torch is not None and not replay:
         try:
             allow_tf32 = str(os.environ.get("ANNOTATION_REVIEWER_ALLOW_TF32", "1")).strip().lower() not in {"0", "false", "no", "off"}
@@ -294,7 +289,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     analyzer = None
     raw_writer = None
     last_emit = 0.0
-    from detection.resources import worker_resources
+    from inference.resources import worker_resources
     resource_peak = worker_resources(device, torch)
     initial_gpu_free = resource_peak.get('gpu_free')
     resource_sample_at = 0.
@@ -308,7 +303,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
     run_name = getattr(args, "run_name", None)
     if run_name and (Path(run_name).name != run_name or run_name != output_dir.name):
         raise ValueError("Run name must equal the output directory name.")
-    stub = output_dir / (run_name or f"{clean_video_stem_for_detection(args.video)[:60]}_detections_{stamp}")
+    stub = output_dir / (run_name or f"{clean_video_stem(args.video)[:60]}_inference_{stamp}")
     out_csv = Path(str(stub) + ".sqlite")
     raw_cache = out_csv
     result_store = ResultStore(out_csv, exclusive=True)
@@ -371,7 +366,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         if raw_writer is not None and raw_writer.metadata.get("state") != "complete":
             raw_writer.flush(state)
 
-    def append_detection_rows(rows: list[dict[str, Any]]) -> None:
+    def append_inference_rows(rows: list[dict[str, Any]]) -> None:
         nonlocal rows_written
         if raw_only or not rows:
             return
@@ -387,7 +382,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         nonlocal last_emit, last_seen_frame, paused_seconds, resource_sample_at, resource_snapshot, resource_peak, resource_warmed
         last_seen_frame = int(frame_id)
         if rows:
-            append_detection_rows(rows)
+            append_inference_rows(rows)
         if bool(args.emit_progress_rows) and not raw_only:
             preview_frames.append({"frame": int(frame_id), "rows": rows})
         state = read_control(args.control_file)
@@ -404,7 +399,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         if run_metadata["state"] == "paused":
             paused_seconds += time.perf_counter() - pause_started
         if state == "stop":
-            raise KeyboardInterrupt("Detection stopped by user")
+            raise KeyboardInterrupt("Inference stopped by user")
         if run_metadata["state"] == "paused":
             flush_raw("running")
             save_metadata("running")
@@ -510,7 +505,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
             stop_callback=should_stop,
         )
         if should_stop():
-            raise KeyboardInterrupt("Detection stopped by user")
+            raise KeyboardInterrupt("Inference stopped by user")
         if raw_writer is not None and raw_writer.metadata.get("state") in {"running", "paused"}:
             raw_writer.finish("complete")
         if not raw_only:
@@ -526,7 +521,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
         save_metadata("interrupted", rows=rows_written)
         emit("stopped", rows=rows_written, frame=int(last_seen_frame),
              preview_frames=list(preview_frames),
-             error="Detection stopped by user", **artifacts())
+             error="Inference stopped by user", **artifacts())
         return out_csv if result_store is not None else raw_cache
     except Exception as exc:
         flush_raw("failed")
@@ -547,7 +542,7 @@ def run_once(args: argparse.Namespace, device: str, half: bool) -> Path:
 
 def main() -> int:
     if '--lab-serve' in sys.argv:
-        from detection.postprocess_lab import serve
+        from inference.postprocess_lab import serve
         return serve()
     try:
         mp.freeze_support()
@@ -579,9 +574,9 @@ def main() -> int:
     parser.add_argument("--half", action="store_true")
     parser.add_argument("--control-file", default="")
     parser.add_argument("--progress-interval", type=float, default=0.25)
-    parser.add_argument("--yolo-batch-size", type=int, default=PERFORMANCE_DEFAULTS["detection/yolo_batch_size"])
+    parser.add_argument("--yolo-batch-size", type=int, default=PERFORMANCE_DEFAULTS["inference/yolo_batch_size"])
     parser.add_argument("--batch-wait", type=float, default=0.35)
-    parser.add_argument("--predict-workers", type=int, default=PERFORMANCE_DEFAULTS["detection/predict_workers"])
+    parser.add_argument("--predict-workers", type=int, default=PERFORMANCE_DEFAULTS["inference/predict_workers"])
     parser.add_argument("--pipeline", default="track_batch", choices=["track_batch", "predict_integrator", "process_integrator"])
     parser.add_argument("--partial-interval", type=float, default=2.0)
     parser.add_argument("--decode-backend", default="opencv", choices=["opencv", "ffmpeg"])
@@ -593,7 +588,7 @@ def main() -> int:
         choices=["none", "auto", "cuda", "d3d11va", "dxva2", "qsv", "videotoolbox", "vaapi"],
     )
     parser.add_argument("--ffmpeg-video-codec", default="auto")
-    parser.add_argument("--ffmpeg-threads", type=int, default=PERFORMANCE_DEFAULTS["detection/ffmpeg_threads"])
+    parser.add_argument("--ffmpeg-threads", type=int, default=PERFORMANCE_DEFAULTS["inference/ffmpeg_threads"])
     parser.add_argument("--motion-max-dim", type=int, default=480)
     parser.add_argument("--reid", default="0")
     parser.add_argument("--emit-progress-rows", action="store_true")
@@ -601,7 +596,7 @@ def main() -> int:
 
     if args.model_info:
         try:
-            from detection.model_info import read_model_metadata
+            from inference.model_info import read_model_metadata
             emit("model_info", **read_model_metadata(args.model))
             return 0
         except Exception as exc:
@@ -622,7 +617,7 @@ def main() -> int:
             model = YOLO(str(args.model))
             from core.class_catalog import load_class_catalog
             names = json.loads(args.class_names) if args.class_names else load_class_catalog()[0]
-            from detection.model_info import inference_class_names
+            from inference.model_info import inference_class_names
             serve_roi(model, sys.stdin, emit, device=device, half=bool(args.half and half_supported),
                       class_names=inference_class_names(model, names))
             return 0

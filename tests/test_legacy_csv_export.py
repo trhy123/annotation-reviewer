@@ -112,14 +112,16 @@ class LegacyCsvExportTests(unittest.TestCase):
                                   style={'fill': '#15899f', 'size': 18, 'symbol': '入口'})],
             'review_notes': '中文备注',
         }
-        self.session.metadata.update(detection_file='stale.sqlite', verify_types=[{'key': 'my_verdict'}], my_verdict='1')
+        self.session.metadata.update(annotation_file='stale.sqlite', detection_file='legacy.sqlite', verify_types=[{'key': 'my_verdict'}], my_verdict='1')
         self.session.base_df['source_annotation_path'] = ['clip_a.csv', 'clip_b.csv', 'clip_a.csv']
         self.session.rebuild()
         self.session.add_command(EditCommand('set_info_points', {'values': values}))
         self.session.add_command(EditCommand('set_info_events', {'events': [dict(type='alarm', start=1, end=2)]}))
         self.session.add_command(EditCommand('set_capture', {'capture_frame': 2}))
         saved = self.session.export_legacy_csv(self.output)[2]
-        self.assertNotIn('detection_file', json.loads(saved.read_text(encoding='utf-8')))
+        metadata = json.loads(saved.read_text(encoding='utf-8'))
+        self.assertNotIn('annotation_file', metadata)
+        self.assertNotIn('detection_file', metadata)
         standalone = self.root / 'standalone.csv'
         standalone.write_bytes(self.output.read_bytes())
         reopened = V5AnnotationSession()
@@ -171,7 +173,7 @@ class SaveFormatDialogTests(unittest.TestCase):
              patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(self.path.with_suffix('.csv')), 'Legacy CSV (*.csv)')) as choose:
             with self.assertRaisesRegex(RuntimeError, 'destination chosen'):
                 OperationsFileMixin.save_annotations_as(fake)
-        self.assertEqual(Path(choose.call_args.args[2]).name, 'result_detections_20261008_123456.sqlite')
+        self.assertEqual(Path(choose.call_args.args[2]).name, 'result_annotations_20261008_123456.sqlite')
         self.assertIn('Legacy CSV (*.csv)', choose.call_args.args[3])
         self.assertEqual(fake.chosen, str(self.path.with_suffix('.csv')))
 
@@ -193,7 +195,7 @@ class SaveFormatDialogTests(unittest.TestCase):
         with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(self.path), '')) as choose:
             with self.assertRaisesRegex(RuntimeError, 'destination chosen'):
                 OperationsFileMixin.save_current_annotations(fake)
-        self.assertEqual(Path(choose.call_args.args[2]).name, 'result_detections.sqlite')
+        self.assertEqual(Path(choose.call_args.args[2]).name, 'result_annotations.sqlite')
         self.assertNotIn('Legacy CSV', choose.call_args.args[3])
 
 

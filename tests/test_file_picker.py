@@ -150,7 +150,7 @@ class FilePickerTests(unittest.TestCase):
             selected, _ = get_open_file_name(None, 'Select', '../' + self.target.name, 'SQLite (*.sqlite)')
         self.assertEqual(Path(selected), self.target)
 
-    def test_detection_model_chooser_passes_the_existing_file(self):
+    def test_inference_model_chooser_passes_the_existing_file(self):
         main = SimpleNamespace(inference_model_edit=QLineEdit(str(self.target)), settings=Mock())
         with patch('ui.operations.inference.get_open_file_name', return_value=('', '')) as choose:
             OperationsInferenceMixin.choose_inference_model_file(main)

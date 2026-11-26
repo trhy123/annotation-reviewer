@@ -203,7 +203,7 @@ Annotation file statistics on the File page describe the currently selected anno
 
 The IDs page builds identity summaries on first viewing. Selection-only changes reuse statistics and cells, updating only highlights. For large multiselections, the upper-right information area summarizes counts without changing actual selections or batch-operation scope. Trail curves are prepared in background batches; time initial preparation separately from subsequent per-frame drawing.
 
-SQLite projects may temporarily use `-wal` and `-shm` auxiliary files during detection or save transactions. SQLite manages them. Connections close after directory matching and metadata reads, allowing auxiliary files with no remaining users to be removed automatically. Active writers or unfinished transactions retain the relevant files; do not delete WAL manually.
+SQLite projects may temporarily use `-wal` and `-shm` auxiliary files during inference or save transactions. SQLite manages them. Connections close after directory matching and metadata reads, allowing auxiliary files with no remaining users to be removed automatically. Active writers or unfinished transactions retain the relevant files; do not delete WAL manually.
 
 The default name when Save first selects a destination has no date/time; Save as includes date/time by default. Save settings saves configuration only and cannot replace annotation Save. See [Basic operations](01_Basic_Operations.md#15-saving-annotations-and-exporting-data-tables) for operations and CSV companion-file requirements, and [Undo and recovery](12_Undo_and_Recovery.md) for recovery and read-only history.
 

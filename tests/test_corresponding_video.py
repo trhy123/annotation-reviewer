@@ -49,7 +49,7 @@ class CorrespondingVideoUiTests(unittest.TestCase):
             root=Path(folder);video=root/'different.MTS';video.touch();ann=root/'renamed.csv'
             ann.write_text('frame,track_id,x,y,w,h,class,confidence,detected\\n'.replace('\\n','\n')+'1,1,10,10,4,4,bee,90,1\n')
             bout=root/'bouts.csv';bout.write_text('Detection,Video\nrenamed.csv,different.MTS\n')
-            w.default_boutlist_edit.setText(str(bout));w._boutlist_field_mapping.update(detection_file='Detection',origin_video_file='Video')
+            w.default_boutlist_edit.setText(str(bout));w._boutlist_field_mapping.update(annotation_file='Detection',origin_video_file='Video')
             with patch.object(w,'load_video') as load,patch.object(w,'show_frame'),patch('ui.operations.file.QMessageBox.critical') as error:
                 w.load_annotation(ann)
                 error.assert_not_called()

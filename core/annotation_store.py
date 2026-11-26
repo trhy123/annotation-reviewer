@@ -343,7 +343,7 @@ def empty_result_shell(path):
 def check_raw_identity(actual, expected):
     for key in ('created_at', 'video_fingerprint', 'provenance'):
         if key in (expected or {}) and actual.get(key) != expected[key]:
-            raise ValueError('The raw detection source does not match this annotation project ('+key+').')
+            raise ValueError('The raw inference source does not match this annotation project ('+key+').')
 
 
 def has_embedded_raw(path):
@@ -355,7 +355,7 @@ def has_embedded_raw(path):
 
 def resolve_raw_source(raw_path, annotation_path=None, *, project=None, expected=None):
     """Prefer embedded input; relocated caches must match stored provenance."""
-    from detection.raw_detection_cache import read_metadata
+    from inference.raw_inference_cache import read_metadata
     if has_embedded_raw(project):
         check_raw_identity(read_metadata(project), expected)
         return Path(project).resolve()
@@ -370,7 +370,7 @@ def resolve_raw_source(raw_path, annotation_path=None, *, project=None, expected
         if candidate.is_file():
             check_raw_identity(read_metadata(candidate), expected)
             return candidate.resolve()
-    raise FileNotFoundError('The raw detection cache was moved or is unavailable. Locate it or choose Save without raw in the annotation save dialog. Checked: '+', '.join(map(str, candidates)))
+    raise FileNotFoundError('The raw inference cache was moved or is unavailable. Locate it or choose Save without raw in the annotation save dialog. Checked: '+', '.join(map(str, candidates)))
 
 
 @contextlib.contextmanager
@@ -490,7 +490,7 @@ class ResultStore:
 
     def raw_source(self, path, source_metadata=None):
         path = Path(path).resolve()
-        from detection.raw_detection_cache import create_raw_tables, _connect_read, _metadata
+        from inference.raw_inference_cache import create_raw_tables, _connect_read, _metadata
         if path != self.path:
             if not self.db.execute("SELECT name FROM sqlite_master WHERE name='raw_detections'").fetchone():
                 with contextlib.closing(_connect_read(path)) as source:

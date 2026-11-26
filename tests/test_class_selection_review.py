@@ -29,7 +29,7 @@ class ClassConfigurationTests(unittest.TestCase):
             resources=bundle/'Contents/Resources';resources.mkdir(parents=True)
             (bundle/'Contents/Info.plist').write_text('test',encoding='utf-8')
             (resources/'settings.macos.ini').write_text('[classes]\n6=ant\n',encoding='utf-8')
-            worker=bundle/'Contents/Helpers/DetectionWorker.app/Contents/MacOS/DetectionWorker'
+            worker=bundle/'Contents/Helpers/InferenceWorker.app/Contents/MacOS/InferenceWorker'
             worker.parent.mkdir(parents=True);(worker.parent.parent/'Info.plist').write_text('test',encoding='utf-8')
             home=suite/'home';user_ini=home/'Library/Application Support/AnnotationReviewer/settings.ini'
             user_ini.parent.mkdir(parents=True);user_ini.write_text('[classes]\n8=wasp\n',encoding='utf-8')
@@ -97,7 +97,7 @@ class ClassConfigurationTests(unittest.TestCase):
             self.assertEqual(load_annotations(path)[0].groupby('track_id').size().to_dict(),{1:1,2:1,3:3,9:4})
 
     def test_engine_uses_configured_model_ids_instead_of_zero_and_one(self):
-        from detection.detection_engine import BeeBehaviorAnalyzer
+        from inference.inference_engine import BeeBehaviorAnalyzer
         analyzer = BeeBehaviorAnalyzer('',{},load_model=False,class_names={4:'hornet',7:'bee',10:'fish'})
         self.assertEqual((analyzer.bee_class_id,analyzer.hornet_class_id),(7,4))
         self.assertEqual([analyzer._class_label(i) for i in (4,7,10,99)],['hornet','bee','fish','99'])

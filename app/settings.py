@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
-from app.paths import bundled_binary_root
+from app.paths import INFERENCE_WORKER_NAME, LEGACY_WORKER_NAME, bundled_binary_root
 
 from PySide6.QtCore import QSettings
 
@@ -15,12 +15,57 @@ from PySide6.QtCore import QSettings
 _MEDIA_RUNTIME_DLL_HANDLES: list[object] = []
 
 
+def migrate_inference_settings(settings: QSettings) -> None:
+    """Use the inference section while preserving values from older INIs."""
+    legacy_prefix = 'detection/'
+    legacy_keys = [key for key in settings.allKeys() if key.startswith(legacy_prefix)]
+    if not legacy_keys:
+        return
+    for key in legacy_keys:
+        new_key = 'inference/' + key[len(legacy_prefix):]
+        if not settings.contains(new_key):
+            settings.setValue(new_key, settings.value(key))
+    settings.remove('detection')
+    worker_path = str(settings.value('inference/worker_path', '') or '').replace('\\', '/')
+    legacy_worker = f'{LEGACY_WORKER_NAME}/{LEGACY_WORKER_NAME}'
+    if worker_path.casefold() in (legacy_worker.casefold(), legacy_worker.casefold()+'.exe'):
+        suffix = Path(worker_path).suffix
+        settings.setValue('inference/worker_path', f'{INFERENCE_WORKER_NAME}/{INFERENCE_WORKER_NAME}{suffix}')
+
+
+def migrate_annotation_file_settings(settings: QSettings) -> None:
+    from core.boutlist_fields import ANNOTATION_FILE_COLUMNS
+
+    for alias in ANNOTATION_FILE_COLUMNS[1:]:
+        old = 'boutlist_sync/' + alias
+        new = 'boutlist_sync/annotation_file'
+        settings.beginGroup(old)
+        keys = settings.allKeys()
+        settings.endGroup()
+        for key in keys:
+            destination = new + '/' + key
+            if not settings.contains(destination):
+                value = settings.value(old + '/' + key)
+                if key == 'column' and value in ANNOTATION_FILE_COLUMNS:
+                    value = 'annotation_file'
+                settings.setValue(destination, value)
+        if keys:
+            settings.remove(old)
+        old = 'boutlist_fields/' + alias
+        new = 'boutlist_fields/annotation_file'
+        if settings.contains(old):
+            if not settings.contains(new):
+                value = settings.value(old)
+                settings.setValue(new, 'annotation_file' if value in ANNOTATION_FILE_COLUMNS else value)
+            settings.remove(old)
+
+
 def read_postprocess_settings(settings: QSettings) -> dict[str, Any] | None:
-    """Also accept a last legacy write from an older, still-running GUI."""
-    legacy = settings.value('detection/postprocess_config', '')
+    """Also accept the older JSON form of the postprocessing settings."""
+    legacy = settings.value('inference/postprocess_config', '')
     if legacy:
         return json.loads(str(legacy))
-    prefix = 'detection/postprocess/'
+    prefix = 'inference/postprocess/'
     keys = [key for key in settings.allKeys() if key.startswith(prefix)]
     if not keys:
         return None
@@ -37,21 +82,21 @@ def read_postprocess_settings(settings: QSettings) -> dict[str, Any] | None:
 
 
 def write_postprocess_settings(settings: QSettings, config: dict[str, Any]) -> None:
-    settings.remove('detection/postprocess')
+    settings.remove('inference/postprocess')
     def write(prefix, value):
         if isinstance(value, dict) and value:
             for key, item in value.items():
                 write(prefix+'/'+key, item)
         else:
             settings.setValue(prefix, json.dumps(value, ensure_ascii=False, separators=(',', ':')))
-    write('detection/postprocess', config)
-    settings.remove('detection/postprocess_config')
+    write('inference/postprocess', config)
+    settings.remove('inference/postprocess_config')
 
 
 def remove_transient_settings(settings: QSettings) -> None:
-    for key in ('detection/lab/interval_cache', 'detection/lab/start', 'detection/lab/end',
+    for key in ('inference/lab/interval_cache', 'inference/lab/start', 'inference/lab/end',
                 'export/range_text', 'export/range_start_end', 'save_csv/target_only',
-                'detection/raw_cache', 'camera/active_anchor'):
+                'inference/raw_cache', 'camera/active_anchor'):
         settings.remove(key)
 
 

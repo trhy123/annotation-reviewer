@@ -11,9 +11,42 @@ from app.paths import (application_data_root, bundled_binary_root, bundled_candi
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QComboBox, QFileDialog, QMessageBox
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QSettings, QTimer
 from app.constants import application_title
 from ui.window import MainWindow
+
+
+class InferenceUpgradeTests(unittest.TestCase):
+    def test_legacy_settings_are_migrated_without_overwriting_new_values(self):
+        from app.settings import migrate_inference_settings, read_postprocess_settings
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'settings.ini'
+            path.write_text(
+                '[detection]\nmodel_path=custom.pt\ndevice=cpu\nworker_path=DetectionWorker/DetectionWorker.exe\n'
+                'postprocess\\version=1\n\n[inference]\ndevice=cuda:0\n', encoding='utf-8-sig')
+            settings = QSettings(str(path), QSettings.IniFormat)
+            migrate_inference_settings(settings)
+            settings.sync()
+            self.assertEqual(settings.value('inference/model_path'), 'custom.pt')
+            self.assertEqual(settings.value('inference/worker_path'), 'InferenceWorker/InferenceWorker.exe')
+            self.assertEqual(settings.value('inference/device'), 'cuda:0')
+            self.assertEqual(read_postprocess_settings(settings), {'version': 1})
+            self.assertNotIn('detection', settings.childGroups())
+
+    def test_old_worker_still_launches_when_new_executable_is_missing(self):
+        from app.inference_launch import worker_command
+        exe_suffix = '.exe' if sys.platform == 'win32' else ''
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            override = QSettings(str(root/'settings.ini'), QSettings.IniFormat)
+            legacy = root/'DetectionWorker'/('DetectionWorker'+exe_suffix)
+            current = root/'InferenceWorker'/('InferenceWorker'+exe_suffix)
+            for candidate in (legacy,current):
+                candidate.parent.mkdir()
+            legacy.touch()
+            self.assertEqual(worker_command(override, root, packaged=True), (str(legacy), []))
+            current.touch()
+            self.assertEqual(worker_command(override, root, packaged=True), (str(current), []))
 
 
 class HelpResourceTests(unittest.TestCase):
@@ -117,15 +150,15 @@ class ApplicationPathsTest(unittest.TestCase):
             root = Path(tmp)
             custom = root/'custom worker.exe'
             custom.write_bytes(b'stub')
-            source = root/'detection/detection_worker.py'
+            source = root/'inference/inference_worker.py'
             source.parent.mkdir()
             source.write_text('# development worker', encoding='utf-8')
             settings = QSettings(str(root/'settings.ini'), QSettings.Format.IniFormat)
-            settings.setValue('detection/worker_path', str(custom))
+            settings.setValue('inference/worker_path', str(custom))
             owner = SimpleNamespace(settings=settings)
             with patch.object(inference, 'PROJECT_DIR', root), patch.object(inference, 'is_packaged', return_value=False):
                 self.assertEqual(inference.OperationsInferenceMixin.inference_worker_command(owner), (str(custom), []))
-                settings.remove('detection/worker_path')
+                settings.remove('inference/worker_path')
                 self.assertEqual(inference.OperationsInferenceMixin.inference_worker_command(owner), (sys.executable, [str(source)]))
 
     def test_portable_macos_startup_log_stays_beside_settings(self):
@@ -138,13 +171,13 @@ class ApplicationPathsTest(unittest.TestCase):
                 self.assertIn('test failure', path.read_text(encoding='utf-8'))
 
     def test_windows_linux_gui_and_worker_keep_the_portable_root(self):
-        from detection import detection_config
+        from inference import inference_config
         with tempfile.TemporaryDirectory() as tmp:
             suite = Path(tmp).resolve() / 'portable suite'
-            (suite / 'presets_detection').mkdir(parents=True)
+            (suite / 'presets_inference').mkdir(parents=True)
             custom = suite / 'custom tools/ffmpeg'
             for platform, suffix in (('win32', '.exe'), ('linux', '')):
-                for relative in ('Reviewer'+suffix, 'DetectionWorker/DetectionWorker'+suffix):
+                for relative in ('Reviewer'+suffix, 'InferenceWorker/InferenceWorker'+suffix):
                     with self.subTest(platform=platform, executable=relative), \
                          patch.object(sys, 'platform', platform), \
                          patch.object(sys, 'frozen', True, create=True), \
@@ -154,7 +187,7 @@ class ApplicationPathsTest(unittest.TestCase):
                         self.assertEqual(bundled_binary_root(), suite)
                         self.assertEqual(bundled_candidate('runtime/bin/ffmpeg'+suffix), suite/'runtime/bin'/('ffmpeg'+suffix))
                         self.assertEqual(bundled_candidate(custom), custom)
-                        self.assertEqual(detection_config._schema_path(), suite/'presets_detection/postprocess_schema.json')
+                        self.assertEqual(inference_config._schema_path(), suite/'presets_inference/postprocess_schema.json')
 
     def test_packaged_settings_template_remains_available_without_editable_ini(self):
         from app.paths import settings_template_path
@@ -164,7 +197,7 @@ class ApplicationPathsTest(unittest.TestCase):
             for platform,name,suffix in (('win32','windows','.exe'),('linux','linux','')):
                 template=internal/f'settings.{name}.ini'
                 template.write_text('[classes]\n3=ant\n',encoding='utf-8')
-                for relative in ('Reviewer'+suffix,'DetectionWorker/DetectionWorker'+suffix):
+                for relative in ('Reviewer'+suffix,'InferenceWorker/InferenceWorker'+suffix):
                     with self.subTest(platform=platform,executable=relative), \
                             patch.object(sys,'platform',platform),patch.object(sys,'frozen',True,create=True), \
                             patch.object(sys,'executable',str(suite/relative)):
@@ -213,7 +246,7 @@ class ApplicationPathsTest(unittest.TestCase):
                     for key, value in PERFORMANCE_DEFAULTS.items():
                         self.assertEqual(int(settings.value(key)), value, key)
                     for key, value in (('playback/render_mode', 'mpv_gl'), ('decoder/hwaccel', 'none'),
-                                       ('detection/half', '0'), ('display/overlay_preview_backend', 'OpenGL'),
+                                       ('inference/half', '0'), ('display/overlay_preview_backend', 'OpenGL'),
                                        ('display/overlay_gpu_text', '1')):
                         self.assertEqual(str(settings.value(key)), value)
 
@@ -222,7 +255,7 @@ class ApplicationPathsTest(unittest.TestCase):
         from app.constants import PERFORMANCE_DEFAULTS
         cfg = configparser.ConfigParser()
         cfg.read(Path(__file__).parents[1]/'settings.linux.ini', encoding='utf-8')
-        self.assertEqual(cfg['detection']['model_path'], 'models/model.pt')
+        self.assertEqual(cfg['inference']['model_path'], 'models/model.pt')
         for key, value in PERFORMANCE_DEFAULTS.items():
             section, field = key.split('/')
             self.assertEqual(cfg.getint(section, field), value)
@@ -270,24 +303,24 @@ class ApplicationPathsTest(unittest.TestCase):
                     self.assertEqual(setlocale.call_args_list[-1].args, (mpv.locale.LC_NUMERIC, 'C'))
                 renderer.handle = None
     def test_user_presets_do_not_override_the_bundled_schema(self):
-        from detection import detection_config as config
+        from inference import inference_config as config
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);resources=root/'resources';user=root/'user'
-            (resources/'presets_detection').mkdir(parents=True)
-            (user/'presets_detection').mkdir(parents=True)
-            (user/'presets_detection/custom.json').write_text('{}')
-            (user/'presets_detection/postprocess_schema.json').write_text('invalid user schema')
+            (resources/'presets_inference').mkdir(parents=True)
+            (user/'presets_inference').mkdir(parents=True)
+            (user/'presets_inference/custom.json').write_text('{}')
+            (user/'presets_inference/postprocess_schema.json').write_text('invalid user schema')
             with patch.object(config,'macos_bundle',return_value=root/'Reviewer.app'), \
                  patch.object(config,'bundled_resources_root',return_value=resources), \
                  patch.object(config,'application_data_root',return_value=user):
-                self.assertEqual(config.presets_directory(),user/'presets_detection')
-                self.assertEqual(config._schema_path(),resources/'presets_detection/postprocess_schema.json')
+                self.assertEqual(config.presets_directory(),user/'presets_inference')
+                self.assertEqual(config._schema_path(),resources/'presets_inference/postprocess_schema.json')
 
     def test_macos_template_limits_and_local_catalogs_survive_integration(self):
         import configparser
         cfg=configparser.ConfigParser();cfg.read(Path(__file__).parents[1]/'settings.macos.ini',encoding='utf-8')
-        for section,key,value in (('decoder','threads',4),('detection','ffmpeg_threads',4),
-                ('detection','predict_workers',2),('detection','yolo_batch_size',8),
+        for section,key,value in (('decoder','threads',4),('inference','ffmpeg_threads',4),
+                ('inference','predict_workers',2),('inference','yolo_batch_size',8),
                 ('playback','decode_queue_frames',48),('playback','decode_buffer_frames',64),
                 ('display','idle_layer_cache_mb',128),('display','overlay_packet_cache_mib',128)):
             self.assertEqual(cfg.getint(section,key),value)
@@ -323,16 +356,16 @@ class ApplicationPathsTest(unittest.TestCase):
                         app / "Contents" / "Helpers" / "media-runtime" / "bin" / "ffmpeg",
                     )
                     self.assertEqual(
-                        bundled_candidate("DetectionWorker/DetectionWorker"),
-                        app / "Contents" / "Helpers" / "DetectionWorker.app" / "Contents" / "MacOS" / "DetectionWorker",
+                        bundled_candidate("InferenceWorker/InferenceWorker"),
+                        app / "Contents" / "Helpers" / "InferenceWorker.app" / "Contents" / "MacOS" / "InferenceWorker",
                     )
                     self.assertEqual(
                         bundled_candidate("runtime/lib/libmpv.2.dylib"),
                         app / "Contents" / "Frameworks" / "media-runtime" / "lib" / "libmpv.2.dylib",
                     )
                     self.assertEqual(
-                        bundled_candidate("presets_detection/postprocess_schema.json"),
-                        app / "Contents" / "Resources" / "presets_detection" / "postprocess_schema.json",
+                        bundled_candidate("presets_inference/postprocess_schema.json"),
+                        app / "Contents" / "Resources" / "presets_inference" / "postprocess_schema.json",
                     )
                     self.assertEqual(
                         bundled_candidate("models/custom.pt"),
@@ -340,11 +373,11 @@ class ApplicationPathsTest(unittest.TestCase):
                     )
                     self.assertNotEqual(application_data_root(), app)
                     # The nested PyInstaller Worker must not accidentally use
-                    # DetectionWorker.app as its resource/configuration root.
-                    nested = app / "Contents" / "Helpers" / "DetectionWorker.app"
+                    # InferenceWorker.app as its resource/configuration root.
+                    nested = app / "Contents" / "Helpers" / "InferenceWorker.app"
                     (nested / "Contents" / "MacOS").mkdir(parents=True)
                     (nested / "Contents" / "Info.plist").write_text("test")
-                    nested_exe = nested / "Contents" / "MacOS" / "DetectionWorker"
+                    nested_exe = nested / "Contents" / "MacOS" / "InferenceWorker"
                     nested_exe.write_text("stub")
                     with patch.object(sys, "executable", str(nested_exe)):
                         self.assertEqual(macos_bundle(), app)

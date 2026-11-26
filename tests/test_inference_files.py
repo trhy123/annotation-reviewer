@@ -7,14 +7,14 @@ import pandas as pd
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
-from test_detection_ui import DetectionHarness
-from detection.raw_detection_cache import RawCacheWriter
+from test_inference_ui import InferenceHarness
+from inference.raw_inference_cache import RawCacheWriter
 from core.reviewer_core import read_boutlist, find_bout_metadata, bout_identifier
 from ui.window import MainWindow
 from app.config import update_boutlist_cells_preserve_text
 
 
-class DetectionFilesTests(unittest.TestCase):
+class AnnotationFileTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
@@ -24,29 +24,46 @@ class DetectionFilesTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.addCleanup(self.temp.cleanup)
 
-    def test_old_boutlist_alias_loads_and_writes_canonical_name(self):
+    def test_old_boutlist_alias_has_canonical_view_and_keeps_header(self):
         path = self.root / 'boutlist.csv'
         path.write_text('bout_id,detection_csv,note\n001,a.csv,0.010\n002,b.csv,0003\n')
         before = path.read_bytes()
         data = read_boutlist(path)
-        self.assertIn('detection_file', data)
+        self.assertIn('annotation_file', data)
         self.assertNotIn('detection_csv', data)
         self.assertEqual(path.read_bytes(), before)
-        update_boutlist_cells_preserve_text(path, 0, {'detection_file': 'cache.raw.sqlite'})
+        update_boutlist_cells_preserve_text(path, 0, {'annotation_file': 'cache.raw.sqlite'})
         data = read_boutlist(path)
-        self.assertEqual(data.detection_file.tolist(), ['cache.raw.sqlite', 'b.csv'])
+        self.assertEqual(data.annotation_file.tolist(), ['cache.raw.sqlite', 'b.csv'])
         self.assertEqual(data.note.tolist(), ['0.010', '0003'])
         self.assertEqual(data.bout_id.tolist(), ['001', '002'])
         update_boutlist_cells_preserve_text(path, 1, {'detection_csv': 'new.csv'})
-        self.assertEqual(read_boutlist(path).detection_file.iloc[1], 'new.csv')
+        self.assertEqual(read_boutlist(path).annotation_file.iloc[1], 'new.csv')
+        self.assertIn('detection_csv', read_boutlist(path, raw_columns=True).columns)
 
     def test_both_aliases_merge_empty_cells_and_reject_conflicts(self):
         path = self.root / 'boutlist.csv'
-        path.write_text('detection_file,detection_csv\na.csv,a.csv\n,b.csv\n')
-        self.assertEqual(read_boutlist(path).detection_file.tolist(), ['a.csv', 'b.csv'])
-        path.write_text('detection_file,detection_csv\na.csv,b.csv\n')
+        path.write_text('annotation_file,detection_file,detection_csv\na.csv,a.csv,a.csv\n,,b.csv\n')
+        self.assertEqual(read_boutlist(path).annotation_file.tolist(), ['a.csv', 'b.csv'])
+        mapping = {'annotation_file': 'annotation_file'}
+        self.assertEqual(read_boutlist(path, field_mapping=mapping).annotation_file.tolist(), ['a.csv', 'b.csv'])
+        update_boutlist_cells_preserve_text(path, 1, {'annotation_file': ''}, field_mapping=mapping)
+        physical = read_boutlist(path, raw_columns=True)
+        self.assertEqual(physical.columns.tolist(), ['annotation_file', 'detection_file', 'detection_csv'])
+        self.assertEqual(physical.iloc[1].tolist(), ['', '', ''])
+        path.write_text('annotation_file,detection_csv\na.csv,b.csv\n')
         with self.assertRaisesRegex(ValueError, 'Conflicting'):
             read_boutlist(path)
+
+    def test_legacy_boutlist_default_mapping_updates_the_existing_column(self):
+        path = self.root / 'boutlist.csv'
+        path.write_text('trial_id,detection_file,notes\n007,before.sqlite,0.0030\n')
+        mapping = {'annotation_file': 'annotation_file'}
+        self.assertEqual(read_boutlist(path, field_mapping=mapping).annotation_file.tolist(), ['before.sqlite'])
+        update_boutlist_cells_preserve_text(path, 0, {'annotation_file': 'after.sqlite'}, field_mapping=mapping)
+        raw = read_boutlist(path, raw_columns=True)
+        self.assertEqual(raw.columns.tolist(), ['trial_id', 'detection_file', 'notes'])
+        self.assertEqual(raw.iloc[0].tolist(), ['007', 'after.sqlite', '0.0030'])
 
     def test_identifier_alias_conflicts_are_reported(self):
         path = self.root / 'identifiers.csv'
@@ -57,7 +74,7 @@ class DetectionFilesTests(unittest.TestCase):
     def test_bout_and_trial_ids_match_without_using_row_order(self):
         for column in ('bout_id', 'trial_id'):
             path = self.root / f'{column}.csv'
-            path.write_text(f'{column},detection_file,phase\n'
+            path.write_text(f'{column},annotation_file,phase\n'
                             '1-M15H-09171616_b,,baseline\n'
                             '1-M15H-09171616,,stimulus\n', encoding='utf-8')
             table = read_boutlist(path)
@@ -67,9 +84,9 @@ class DetectionFilesTests(unittest.TestCase):
             self.assertEqual(result['phase'], 'stimulus')
             self.assertEqual(result['bout_id'], '1-M15H-09171616')
 
-    def test_explicit_detection_file_wins_over_inferred_identifier(self):
+    def test_explicit_annotation_file_wins_over_inferred_identifier(self):
         path = self.root / 'ambiguous.csv'
-        path.write_text('trial_id,detection_file,phase\n'
+        path.write_text('trial_id,annotation_file,phase\n'
                         '1-A,,baseline\n'
                         '1-B,1-A__50f_detections_20260927.csv,stimulus\n', encoding='utf-8')
         result = find_bout_metadata(self.root / '1-A__50f_detections_20260927.csv', boutlist_path=path)
@@ -88,7 +105,7 @@ class DetectionFilesTests(unittest.TestCase):
 
     def test_gui_finds_trial_id_and_selects_unique_row(self):
         path = self.root / 'boutlist.csv'
-        path.write_text('trial_id,detection_file,phase\n'
+        path.write_text('trial_id,annotation_file,phase\n'
                         '1-M15H-09171616_b,,baseline\n'
                         '1-M15H-09171616,,stimulus\n', encoding='utf-8')
         table = read_boutlist(path)
@@ -101,25 +118,25 @@ class DetectionFilesTests(unittest.TestCase):
         fake.normalized_annotation_keys = MethodType(MainWindow.normalized_annotation_keys, fake)
         annotation_path = self.root / '1-M15H-09171616__50f（00.01.56）AX60_detections_20260927_105628.csv'
         metadata = MainWindow.find_bout_metadata_for_annotation(fake, annotation_path, path)
-        self.assertEqual(metadata['bout_id'], '1-M15H-09171616')
+        self.assertEqual(metadata['trial_id'], '1-M15H-09171616')
         self.assertEqual(metadata['phase'], 'stimulus')
         self.assertEqual(MainWindow.locate_current_boutlist_row(fake, table), 1)
 
     def test_ambiguous_ids_do_not_pick_first_row(self):
         path = self.root / 'duplicate.csv'
-        path.write_text('trial_id,detection_file,phase\n1-A,,one\n1-A,,two\n', encoding='utf-8')
+        path.write_text('trial_id,annotation_file,phase\n1-A,,one\n1-A,,two\n', encoding='utf-8')
         result = find_bout_metadata(self.root / '1-A__50f_detections_20260927.csv', boutlist_path=path)
         self.assertEqual(result, {})
 
     def test_trail_id_is_not_a_bout_identifier(self):
         path = self.root / 'typo.csv'
-        path.write_text('trail_id,detection_file,phase\n1-A,,one\n', encoding='utf-8')
+        path.write_text('trail_id,annotation_file,phase\n1-A,,one\n', encoding='utf-8')
         self.assertEqual(bout_identifier(read_boutlist(path).iloc[0]), '')
         self.assertEqual(find_bout_metadata(self.root / '1-A__50f_detections.csv', boutlist_path=path), {})
 
     def test_explicit_selected_row_survives_duplicate_trial_id_updates(self):
         path = self.root / 'duplicate.csv'
-        path.write_text('trial_id,phase,detection_file\n1-A,before,old.csv\n1-A,after,old.csv\n', encoding='utf-8')
+        path.write_text('trial_id,phase,annotation_file\n1-A,before,old.csv\n1-A,after,old.csv\n', encoding='utf-8')
         table = read_boutlist(path)
         fake = SimpleNamespace(
             selected_boutlist_path=path.resolve(), selected_boutlist_row_index=1,
@@ -128,9 +145,9 @@ class DetectionFilesTests(unittest.TestCase):
             pending_bout_metadata=table.iloc[1].to_dict(),
         )
         self.assertEqual(MainWindow.locate_current_boutlist_row(fake, table), 1)
-        update_boutlist_cells_preserve_text(path, 1, {'detection_file': 'new.csv'})
+        update_boutlist_cells_preserve_text(path, 1, {'annotation_file': 'new.csv'})
         changed = read_boutlist(path)
-        self.assertEqual(changed.detection_file.tolist(), ['old.csv', 'new.csv'])
+        self.assertEqual(changed.annotation_file.tolist(), ['old.csv', 'new.csv'])
         self.assertIsNone(MainWindow.locate_current_boutlist_row(fake, changed))
         fake.selected_boutlist_row_snapshot = changed.iloc[1].to_dict()
         self.assertEqual(MainWindow.locate_current_boutlist_row(fake, changed), 1)
@@ -161,7 +178,7 @@ class DetectionFilesTests(unittest.TestCase):
 
     def test_boutlist_prompt_updates_selected_second_row_twice(self):
         path = self.root / 'duplicate_prompt.csv'
-        path.write_text('trial_id,phase,detection_file\n1-A,before,old.csv\n1-A,after,old.csv\n', encoding='utf-8')
+        path.write_text('trial_id,phase,annotation_file\n1-A,before,old.csv\n1-A,after,old.csv\n', encoding='utf-8')
         main = MainWindow()
         try:
             table = read_boutlist(path)
@@ -171,9 +188,9 @@ class DetectionFilesTests(unittest.TestCase):
             main.pending_bout_metadata = table.iloc[1].to_dict()
             main.use_relative_path_check.setCheckState(Qt.CheckState.Checked)
             with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
-                main.prompt_update_boutlist_fields({'detection_file': str(path.with_name('new.csv'))}, reason='Test')
-                main.prompt_update_boutlist_fields({'detection_file': str(path.with_name('newer.csv'))}, reason='Test')
-            self.assertEqual(read_boutlist(path).detection_file.tolist(), ['old.csv', 'newer.csv'])
+                main.prompt_update_boutlist_fields({'annotation_file': str(path.with_name('new.csv'))}, reason='Test')
+                main.prompt_update_boutlist_fields({'annotation_file': str(path.with_name('newer.csv'))}, reason='Test')
+            self.assertEqual(read_boutlist(path).annotation_file.tolist(), ['old.csv', 'newer.csv'])
         finally:
             main.session.dirty = False
             main._recovery_enabled = False
@@ -212,14 +229,14 @@ class DetectionFilesTests(unittest.TestCase):
         self.assertEqual(fake.selected_boutlist_path, path.resolve())
 
     def test_cache_not_restored_and_cross_video_mount_does_not_replace_annotations(self):
-        main = DetectionHarness(self.root)
+        main = InferenceHarness(self.root)
         try:
-            main.settings.setValue('detection/raw_cache', str(self.root / 'old.sqlite'))
+            main.settings.setValue('inference/raw_cache', str(self.root / 'old.sqlite'))
             main.settings.sync()
-            other = DetectionHarness(self.root)
+            other = InferenceHarness(self.root)
             try:
                 self.assertIsNone(other.inference_ui.raw_cache)
-                self.assertFalse(other.settings.contains('detection/raw_cache'))
+                self.assertFalse(other.settings.contains('inference/raw_cache'))
                 self.assertFalse(other.inference_ui.cache_btn.isChecked())
             finally:
                 other.close()

@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       build_windows_cuda:
-        description: Build Windows x64 with CUDA/CPU DetectionWorker
+        description: Build Windows x64 with CUDA/CPU InferenceWorker
         required: true
         default: true
         type: boolean
       build_windows_cpu:
-        description: Build Windows x64 with CPU-only DetectionWorker
+        description: Build Windows x64 with CPU-only InferenceWorker
         required: true
         default: false
         type: boolean
@@ -287,31 +287,30 @@ jobs:
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends \
-            pandoc texlive-xetex texlive-latex-extra texlive-lang-chinese texlive-fonts-recommended \
-            fonts-noto-cjk fonts-texgyre fonts-dejavu-core
+            pandoc texlive-xetex texlive-latex-extra texlive-lang-chinese texlive-fonts-recommended
       - name: Build manuals
         id: manuals
         run: |
           python docs/build/build_manual.py --pdf-dir release
           shopt -s nullglob
-          for language in English Chinese; do
-            files=(release/Annotation.Reviewer.User.Documentation."${language}".version.????????.pdf)
+          for language in en zh; do
+            files=(release/AnnotationReviewer_UserDocumentation_????????_"${language}".pdf)
             [[ ${#files[@]} -eq 1 && -s "${files[0]}" ]]
-            printf '%s=%s\n' "${language,,}" "${files[0]##*/}" >> "$GITHUB_OUTPUT"
+            printf '%s=%s\n' "${language}" "${files[0]##*/}" >> "$GITHUB_OUTPUT"
           done
       - name: Upload English manual PDF
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.manuals.outputs.english }}
-          path: release/${{ steps.manuals.outputs.english }}
+          name: ${{ steps.manuals.outputs.en }}
+          path: release/${{ steps.manuals.outputs.en }}
           archive: false
           if-no-files-found: error
           retention-days: 2
       - name: Upload Chinese manual PDF
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.manuals.outputs.chinese }}
-          path: release/${{ steps.manuals.outputs.chinese }}
+          name: ${{ steps.manuals.outputs.zh }}
+          path: release/${{ steps.manuals.outputs.zh }}
           archive: false
           if-no-files-found: error
           retention-days: 2
@@ -358,8 +357,8 @@ jobs:
           fi
 
           shopt -s nullglob
-          for language in English Chinese; do
-            files=(release-assets/Annotation.Reviewer.User.Documentation."${language}".version.????????.pdf)
+          for language in en zh; do
+            files=(release-assets/AnnotationReviewer_UserDocumentation_????????_"${language}".pdf)
             [[ ${#files[@]} -eq 1 && -s "${files[0]}" ]]
           done
 
@@ -382,7 +381,7 @@ jobs:
                  -o -name 'AnnotationReviewer-*.7z' \
                  -o -name 'AnnotationReviewer-*.zip.part-*' \
                  -o -name 'AnnotationReviewer-*.7z.part-*' \
-                 -o -name 'Annotation.Reviewer.User.Documentation.*.version.????????.pdf' \) \
+                 -o -name 'AnnotationReviewer_UserDocumentation_????????_??.pdf' \) \
               -printf '%P\n' | sort | xargs -r sha256sum > SHA256SUMS.txt
           )
 
@@ -450,7 +449,7 @@ jobs:
                  -o -name 'AnnotationReviewer-*.7z' \
                  -o -name 'AnnotationReviewer-*.zip.part-*' \
                  -o -name 'AnnotationReviewer-*.7z.part-*' \
-                 -o -name 'Annotation.Reviewer.User.Documentation.*.version.????????.pdf' \
+                 -o -name 'AnnotationReviewer_UserDocumentation_????????_??.pdf' \
                  -o -name 'SHA256SUMS.txt' \
                  -o -name 'REASSEMBLE_SPLIT_ARCHIVES.txt' \) \
               -print | sort

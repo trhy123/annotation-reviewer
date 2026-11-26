@@ -338,23 +338,23 @@ class RuntimeSettingsHudTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'settings.ini'
             s = QSettings(str(path), QSettings.IniFormat)
-            s.setValue('detection/postprocess_config', json.dumps(config))
+            s.setValue('inference/postprocess_config', json.dumps(config))
             self.assertEqual(read_postprocess_settings(s), config)
             write_postprocess_settings(s, config)
             s.sync()
             loaded = QSettings(str(path), QSettings.IniFormat)
             self.assertEqual(read_postprocess_settings(loaded), config)
-            self.assertFalse(loaded.contains('detection/postprocess_config'))
-            self.assertIn('postprocess/parameters/bins', [key.removeprefix('detection/') for key in loaded.allKeys()])
+            self.assertFalse(loaded.contains('inference/postprocess_config'))
+            self.assertIn('postprocess/parameters/bins', [key.removeprefix('inference/') for key in loaded.allKeys()])
             # A GUI started before migration may still write the old key.
             newer = {**config, 'preset': 'latest choice'}
-            loaded.setValue('detection/postprocess_config', json.dumps(newer))
+            loaded.setValue('inference/postprocess_config', json.dumps(newer))
             self.assertEqual(read_postprocess_settings(loaded), newer)
 
     def test_transient_values_removed_and_unrelated_preferences_preserved(self):
         with tempfile.TemporaryDirectory() as folder:
             s = QSettings(str(Path(folder)/'settings.ini'), QSettings.IniFormat)
-            keys = ('detection/lab/interval_cache', 'detection/lab/start', 'detection/lab/end',
+            keys = ('inference/lab/interval_cache', 'inference/lab/start', 'inference/lab/end',
                     'export/range_text', 'export/range_start_end', 'save_csv/target_only')
             for key in keys:
                 s.setValue(key, 'old video data')

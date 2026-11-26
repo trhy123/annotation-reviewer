@@ -1,9 +1,9 @@
 import copy
 import unittest
 from unittest.mock import Mock
-from detection.detection_config import load_config, list_presets
-from detection.postprocess.pipeline import validate_pipeline, run_frame
-from detection.detection_engine import BeeBehaviorAnalyzer
+from inference.inference_config import load_config, list_presets
+from inference.postprocess.pipeline import validate_pipeline, run_frame
+from inference.inference_engine import BeeBehaviorAnalyzer
 
 
 class PostprocessModulesTests(unittest.TestCase):
@@ -37,5 +37,5 @@ class PostprocessModulesTests(unittest.TestCase):
         ctx=object();run_frame(engine,ctx)
         self.assertEqual([c[0] for c in engine.method_calls],['_stage_'+stage for stage in config['pipeline']['frame']])
         self.assertTrue(all(c[1]==(ctx,) for c in engine.method_calls))
-        self.assertEqual(BeeBehaviorAnalyzer._try_general_relink.__module__,'detection.postprocess.relink')
-        self.assertEqual(BeeBehaviorAnalyzer._retrofit_interpolation_sequence.__module__,'detection.postprocess.interpolation')
+        self.assertEqual(BeeBehaviorAnalyzer._try_general_relink.__module__,'inference.postprocess.relink')
+        self.assertEqual(BeeBehaviorAnalyzer._retrofit_interpolation_sequence.__module__,'inference.postprocess.interpolation')

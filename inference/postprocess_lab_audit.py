@@ -7,6 +7,8 @@ import argparse
 from collections import Counter, defaultdict
 import contextlib
 import csv
+
+from core.boutlist_fields import annotation_file_value
 import hashlib
 import json
 from pathlib import Path
@@ -17,7 +19,7 @@ import time
 import numpy as np
 import pandas as pd
 
-from detection.raw_detection_cache import _connect_read, _metadata
+from inference.raw_inference_cache import _connect_read, _metadata
 from core.annotation_store import is_result_database, load_annotations, metadata as project_metadata
 
 
@@ -141,10 +143,10 @@ def audit(boutlist, output):
     for number, (video, bout_rows) in enumerate(sorted(videos.items()), 1):
         record = dict(video=video, bout_rows=len(bout_rows))
         try:
-            csvs = {r['detection_file'] for r in bout_rows if r.get('detection_file')}
-            if len(csvs) != 1:
-                raise ValueError(f'Expected one reviewed result per video, found {len(csvs)}')
-            reviewed_path = Path(next(iter(csvs)))
+            annotation_paths = {path for row in bout_rows if (path := annotation_file_value(row))}
+            if len(annotation_paths) != 1:
+                raise ValueError(f'Expected one reviewed result per video, found {len(annotation_paths)}')
+            reviewed_path = Path(next(iter(annotation_paths)))
             if not reviewed_path.is_absolute():
                 bases = (Path(boutlist).parent, Path(boutlist).parent/'annotation-reviewer-main')
                 resolved = [(base/reviewed_path).resolve() for base in bases]
@@ -221,6 +223,6 @@ if __name__ == '__main__':
     parser.add_argument('--output', required=True)
     args = parser.parse_args()
     destination = Path(args.output)
-    if destination.name.lower() != 'detection.postprocess_lab' and 'detection.postprocess_lab' not in [p.name.lower() for p in destination.parents]:
+    if destination.name.lower() != 'inference.postprocess_lab' and 'inference.postprocess_lab' not in [p.name.lower() for p in destination.parents]:
         parser.error('Output must be in the independent postprocess_lab directory.')
     audit(args.boutlist, destination / time.strftime('audit-%Y%m%d-%H%M%S'))

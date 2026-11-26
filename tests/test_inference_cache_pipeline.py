@@ -7,8 +7,8 @@ import cv2
 import numpy as np
 import pandas as pd
 
-import detection.detection_engine as engine
-from detection.raw_detection_cache import RawCacheWriter, RawCacheReader, read_metadata
+import inference.inference_engine as engine
+from inference.raw_inference_cache import RawCacheWriter, RawCacheReader, read_metadata
 
 
 class SequenceModel:

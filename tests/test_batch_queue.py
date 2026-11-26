@@ -8,7 +8,7 @@ from PySide6.QtCore import QItemSelectionModel, QProcess
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
-from test_detection_ui import DetectionHarness
+from test_inference_ui import InferenceHarness
 from ui.inference_dialogs import BatchInferenceDialog
 from ui.tables import table_row_for_source_index
 
@@ -21,7 +21,7 @@ class BatchQueueTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        self.main = DetectionHarness(self.root)
+        self.main = InferenceHarness(self.root)
         self.batch = BatchInferenceDialog(self.main)
         self.batch.auto_parallel_check.setChecked(False)
         self.batch.parallel_spin.setValue(2)
@@ -122,7 +122,7 @@ class BatchQueueTests(unittest.TestCase):
 
     def test_auto_measures_before_admitting_and_uses_selected_gpu(self):
         import time
-        from detection.resources import admission_limit, gpu_uuid
+        from inference.resources import admission_limit, gpu_uuid
         self.assertEqual(gpu_uuid('GPU-0840A652'), gpu_uuid('0840a652'))
         gib=1<<30;profile=("model",)
         resources=dict(sampled=time.monotonic(), ram_total=64*gib, ram_free=48*gib,
@@ -137,7 +137,7 @@ class BatchQueueTests(unittest.TestCase):
         self.assertEqual(admission_limit(4,[dict(warmed=True)],profile,measured,resources),1)
 
     def test_oom_retry_halves_batches_without_losing_or_reordering_frames(self):
-        from detection.resources import predict_batches
+        from inference.resources import predict_batches
         class Model:
             predictor=None
             calls=[]

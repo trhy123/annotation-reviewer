@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 import test_mixed_preview as fixtures
-from detection.raw_detection_cache import RawCacheReader, read_metadata, preview_frame
+from inference.raw_inference_cache import RawCacheReader, read_metadata, preview_frame
 
 
 class EditStoreTests(unittest.TestCase):
@@ -11,7 +11,7 @@ class EditStoreTests(unittest.TestCase):
     result = fixtures.MixedSourceTests.result
 
     def test_deleted_ordinal_is_not_reused_after_restart(self):
-        from detection.preview_edits import PreviewEdits
+        from inference.preview_edits import PreviewEdits
         row = preview_frame(self.raw,5)[0]
         self.source.edits.replace(None,{5:[]},'delete')
         self.source.edits = PreviewEdits(self.source)

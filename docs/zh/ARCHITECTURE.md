@@ -15,8 +15,8 @@
 | `python -m app.launch` | 调用 `main()`，创建 QApplication、MainWindow，进入 Qt 事件循环 |
 | `start_annotation_reviewer.bat` | 切换到项目根目录并启动上述模块；优先 PATH 中的 pythonw |
 | `ui/window.py::MainWindow` | 持有窗口状态，装配页面和控制器，管理生命周期 |
-| `detection/detection_worker.py` | 独立检测进程，包含设备探测、推理、缓存/重放和 ROI 服务入口 |
-| `packaging/build_release.py` | 从真实入口构建 GUI 与 DetectionWorker，组装媒体资源和配置 |
+| `inference/inference_worker.py` | 独立推理进程，包含设备探测、缓存/重放和 ROI 服务入口 |
+| `packaging/build_release.py` | 从真实入口构建 GUI 与 InferenceWorker，组装媒体资源和配置 |
 
 `app/constants.py::application_title()` 统一窗口基本标题。源码实例用 `os.getpid()` 标识；载入文件和 dirty 状态由 `ui/operations/file.py::update_window_title()` 追加。窗口标题不可用来决定数据身份或业务模式。
 
@@ -25,10 +25,10 @@
 ### 2.2 路径与共享资源
 
 - 源码设置根由 `app/config.py` 的应用目录解析确定，`settings.ini` 为现行设置文件。
-- 源码预设在根目录 `presets_detection/`。算法默认值与类型 schema 位于 `presets_detection/postprocess_schema.json`，GUI 与 Worker 共用外置文件，不列入预设菜单。
-- 发布套件只有一份根目录 `presets_detection/`。`detection_config.presets_directory()` 从 GUI、DetectionWorker 或 macOS 应用路径解析到同一套件根。
-- schema 与用户可调整预设均为套件根 `presets_detection/` 资源。不要重新把 GUI 与 Worker 的预设各复制一份到其 `_internal`。
-- Windows/Linux 的 Worker 位于套件 `DetectionWorker/`；macOS GUI 可位于 `.app/Contents/MacOS`。路径修改必须测试这些结构。
+- 源码预设在根目录 `presets_inference/`。算法默认值与类型 schema 位于 `presets_inference/postprocess_schema.json`，GUI 与 Worker 共用外置文件，不列入预设菜单。
+- 发布套件只有一份根目录 `presets_inference/`。`inference_config.presets_directory()` 从 GUI、InferenceWorker 或 macOS 应用路径解析到同一套件根。
+- schema 与用户可调整预设均为套件根 `presets_inference/` 资源。不要重新把 GUI 与 Worker 的预设各复制一份到其 `_internal`。
+- Windows/Linux 的 Worker 位于套件 `InferenceWorker/`；macOS GUI 可位于 `.app/Contents/MacOS`。路径修改必须测试这些结构。
 - 模型、媒体工具、输出和缓存路径通过现有配置解析；不能随某个模块移动而改用该模块目录作为全局根。
 
 ## 3. 修改入口索引
@@ -50,8 +50,8 @@
 | 操作暂存 | `ui/operations/stash.py` | `core/operation_stash.py`, `ui/timeline.py` |
 | Tracking 页面与控制 | `ui/operations/tracking.py`, `ui/tracking_controller.py` | `tracking/` |
 | Trajectory 页面 | `ui/operations/trajectory.py` | `tracking/trajectory_edit.py`, `trajectory_worker.py` |
-| Inference 页面/参数窗口 | `ui/operations/inference.py`, `ui/inference_controller.py`, `ui/inference_dialogs.py` | `detection/detection_config.py` |
-| 后处理试验 | `ui/postprocess_lab.py` | `detection/postprocess_lab.py` 及服务/评估模块 |
+| Inference 页面/参数窗口 | `ui/operations/inference.py`, `ui/inference_controller.py`, `ui/inference_dialogs.py` | `inference/inference_config.py` |
+| 后处理试验 | `ui/postprocess_lab.py` | `inference/postprocess_lab.py` 及服务/评估模块 |
 | Match 对齐与审阅 | `ui/operations/match.py`, `binding_actions.py` | `matching/manual_track_matching.py`, `manual_binding_model.py` |
 | Camera | `ui/operations/camera.py` | `tracking/camera_tracking.py`, `ui/tracking_controller.py` |
 | Scale | `ui/operations/scale.py` | `core/scale_calibration.py` |
@@ -93,13 +93,13 @@ UI 调用 core、matching、tracking、media、rendering 和 workers。后台算
 
 `workers/` 包含 SQLite 保存、视频导出、匹配和解码任务。输入应为快照或任务数据，输出通过已有信号/队列发布；不能从工作线程读取正在变化的控件值。
 
-模型推理由独立 DetectionWorker 承载。GUI 不为读取模型信息或预览配置直接导入 torch/ultralytics。ROI Assist 与全视频推理需要遵循现有互斥/排队规则，避免无意中在同一设备加载多份模型。
+模型推理由独立 InferenceWorker 承载。GUI 不为读取模型信息或预览配置直接导入 torch/ultralytics。ROI Assist 与全视频推理需要遵循现有互斥/排队规则，避免无意中在同一设备加载多份模型。
 
 ### 4.2 Inference 后处理模块
 
-`detection/detection_engine.py` 保留模型推理、解码、视频生命周期与结果输出；`detection/postprocess/` 按职责提供 appearance、filtering、confidence、motion、identity、relink、occlusion、interpolation、cleanup 算法 mixin。它们共享一个 BeeBehaviorAnalyzer 的轨迹状态，不建立独立状态副本，也不反向导入引擎。geometry 提供无状态框几何计算。
+`inference/inference_engine.py` 保留模型推理、解码、视频生命周期与结果输出；`inference/postprocess/` 按职责提供 appearance、filtering、confidence、motion、identity、relink、occlusion、interpolation、cleanup 算法 mixin。它们共享一个 BeeBehaviorAnalyzer 的轨迹状态，不建立独立状态副本，也不反向导入引擎。geometry 提供无状态框几何计算。
 
-pipeline.py 使用单帧 FrameContext 调度各阶段，阶段输出供后续阶段使用。`presets_detection/*.json` 的 pipeline.frame/relink/finalize 保存顺序，并写入有效配置快照。frame/finalize 的依赖顺序必须保持；relink 可排列恢复策略优先级。新增阶段须同步注册、依赖校验、预设与测试。参数及功能开关仍由配置控制。
+pipeline.py 使用单帧 FrameContext 调度各阶段，阶段输出供后续阶段使用。`presets_inference/*.json` 的 pipeline.frame/relink/finalize 保存顺序，并写入有效配置快照。frame/finalize 的依赖顺序必须保持；relink 可排列恢复策略优先级。新增阶段须同步注册、依赖校验、预设与测试。参数及功能开关仍由配置控制。
 
 调整算法后运行生命周期、双置信度、raw cache replay、后处理试验、历史输出对照测试。Worker 来源哈希包含 postprocess 下的源码。GUI 只导入轻量 pipeline 配置校验，不因参数窗口加载模型。
 
@@ -139,7 +139,7 @@ Operation Stash 按视频保存自动操作输入记录和手工草稿，持久�
 
 ### 5.4 元数据契约
 
-当前标注文件路径来自打开的文件或保存目标。保存时清理库内旧的 detection_file 元数据，各行的 source_annotation_path 继续记录导入来源。Boutlist 的对应列通过字段映射设置。
+当前标注文件路径来自打开的文件或保存目标。保存时清理库内指向自身的标注路径元数据及其旧字段，各行的 source_annotation_path 继续记录导入来源。Boutlist 的对应列通过字段映射设置。
 
 `info_points`、`info_events`、`scale_calibration`、Camera 数据、手工绑定数据和位置来源是文件契约，不是 Python 模块名称。事件使用统一起止帧结构；点事件 start=end。
 
@@ -175,9 +175,9 @@ ResultStore 使用单写者 WAL/FULL 事务。普通 Save 通过 Session 的 UID
 
 另存不存在的新文件时，可信基线使用 SQLite backup 克隆，再应用脏行事务；prepare_save 记录 _save_clone_source 与预期版本，ResultStore.copied_source 确认实际复制来源。源版本改变或目标抢先出现时拒绝发布，不能把稀疏快照写到空库或其他库。raw、审计与命令归档随完整数据库复制。首次导入、来源字段升级、片段导出、Undo/Redo 重建、Camera 全表变化和未跟踪的外部物化修改使用完整比较回退。未变化的命令归档不重复复制或编码；变化的 History payload 仍可能较大，不能宣称整个保存过程严格只与脏行数有关。重开后的 history_commands 保持只读。现有内容寻址 pickle 恢复机制保留，恢复后首次保存使用完整比较。
 
-Save/Ctrl+S 写回当前 SQLite；CSV 输入首次保存需要选择 SQLite。Save as/Ctrl+Shift+S 默认名带日期时间，可选择新 SQLite 或 Legacy CSV；Save 默认名不追加时间。CSV 仅作兼容导出，不切换当前工作库、不清除脏状态、不回写 boutlist detection_file。CSV 输出公开字段、首行 compact JSON、metadata.json 与只读 edit_log，不带 raw/命令归档/行审计。范围设置同时作用于 Save 和 Save as：Save 按范围同步当前最终工作表，Save as 输出独立片段并禁止覆盖当前库。片段内帧号保持不变，raw 与历史保留来源覆盖。export_frame_range 记录已保存范围，后续取消范围设置须完整物化，不能沿用裁剪前的增量基线。source_annotation_path 保留每行来源，旧库首次保存允许全量升级该字段。人工新增/插值行不继承模板 raw 行引用；绑定对齐改变结果帧时用 raw_frame 保留原始观测帧。不同 raw_source_id 的项目不允许追加，防止外来 raw ordinal 误指当前 raw；没有可验证 raw 身份的旧 CSV 追加保留 legacy_raw_det_index/legacy_raw_frame 诊断，但不建立当前 raw 行关联。额外列名不能仅大小写不同，保存会明确拒绝并保持原库。
+Save/Ctrl+S 写回当前 SQLite；CSV 输入首次保存需要选择 SQLite。Save as/Ctrl+Shift+S 默认名带日期时间，可选择新 SQLite 或 Legacy CSV；Save 默认名不追加时间。CSV 仅作兼容导出，不切换当前工作库、不清除脏状态、不回写 Boutlist annotation_file。CSV 输出公开字段、首行 compact JSON、metadata.json 与只读 edit_log，不带 raw/命令归档/行审计。范围设置同时作用于 Save 和 Save as：Save 按范围同步当前最终工作表，Save as 输出独立片段并禁止覆盖当前库。片段内帧号保持不变，raw 与历史保留来源覆盖。export_frame_range 记录已保存范围，后续取消范围设置须完整物化，不能沿用裁剪前的增量基线。source_annotation_path 保留每行来源，旧库首次保存允许全量升级该字段。人工新增/插值行不继承模板 raw 行引用；绑定对齐改变结果帧时用 raw_frame 保留原始观测帧。不同 raw_source_id 的项目不允许追加，防止外来 raw ordinal 误指当前 raw；没有可验证 raw 身份的旧 CSV 追加保留 legacy_raw_det_index/legacy_raw_frame 诊断，但不建立当前 raw 行关联。额外列名不能仅大小写不同，保存会明确拒绝并保持原库。
 
-DetectionWorker 与批量入口使用同一个数据库连接写 raw 与 reviewed；raw_metadata 的 state 描述推理缓存，metadata 的 state 描述处理结果。先提交 raw 批次，再提交引用该批次的工作行；允许中断时 raw 比 reviewed 超前，不允许 reviewed 引用未提交 raw。Raw only 使用同样的工程格式，has_reviewed=false 时走只读 raw 预览；正常打开 reviewed 不可切换为 raw 预览。暂停/中断先提交 pending rows 再发布事件，最终清理以一个结果事务替换被修正行。raw_det_index 与 frame 对应 raw 中的 det_index；插值/人工新增不伪造 raw 来源索引。GUI 通过 prepare_save 冻结所需行，AnnotationSaveWorker 在后台线程写出，维持当前 snapshotReady 协议。命令参数含 DataFrame、数组、整数键和元组时使用 JSON 类型编码，禁止将 pickle 作为 SQLite 的载入协议。history_commands 归档参数及撤销状态，不重新注入当前撤销栈。另存新文件通过 SQLite backup 继承 raw 和审计记录后同步工作表；旧独立 raw 导入只复制一次，事务失败不得留下半份 raw。CSV 保留为兼容输入/导出，Boutlist 和外部手工轨迹格式不在结果格式迁移范围。检测启动配置及控制文件位于系统临时目录，结果配置存储于库内 metadata。
+InferenceWorker 与批量入口使用同一个数据库连接写 raw 与 reviewed；raw_metadata 的 state 描述推理缓存，metadata 的 state 描述处理结果。先提交 raw 批次，再提交引用该批次的工作行；允许中断时 raw 比 reviewed 超前，不允许 reviewed 引用未提交 raw。Raw only 使用同样的工程格式，has_reviewed=false 时走只读 raw 预览；正常打开 reviewed 不可切换为 raw 预览。暂停/中断先提交 pending rows 再发布事件，最终清理以一个结果事务替换被修正行。raw_det_index 与 frame 对应 raw 中的 det_index；插值/人工新增不伪造 raw 来源索引。GUI 通过 prepare_save 冻结所需行，AnnotationSaveWorker 在后台线程写出，维持当前 snapshotReady 协议。命令参数含 DataFrame、数组、整数键和元组时使用 JSON 类型编码，禁止将 pickle 作为 SQLite 的载入协议。history_commands 归档参数及撤销状态，不重新注入当前撤销栈。另存新文件通过 SQLite backup 继承 raw 和审计记录后同步工作表；旧独立 raw 导入只复制一次，事务失败不得留下半份 raw。CSV 保留为兼容输入/导出，Boutlist 和外部手工轨迹格式不在结果格式迁移范围。Inference 的启动配置及控制文件位于系统临时目录，结果配置存储于库内 metadata。
 
 界面保存会清除旧命令归档。复选框从未选、半选到全选依次对应可跨会话撤销的完整保存、保留摘要和审计的普通保存、精简保存。完整保存将带格式版本的压缩 JSON 撤销状态写入 `history_undo`，与结果行一起提交。标注快照按稳定行 UID 保存与已提交行的差异。重新打开时，匹配数据库修订后恢复原有会话命令、手工轨迹和视野撤销栈。不能恢复的命令摘要以灰色显示。
 
@@ -282,7 +282,7 @@ File 面板在激活时更新。Inference 信息计数来自所选磁盘文件�
 
 ## 12. 文案、提示与手册维护
 
-通用说明性 tooltip 和动态提示模板集中在 `ui/help_text.py`，页面使用 `help_message()` 和 `set_help()` 引用。预设专属参数说明保留在 `presets_detection/*.json` 的 `tips` 字典中，由 `detection.detection_config.preset_tip()` 读取；缺失、空白、类型无效或文件读取失败时显示 `--`，不使用内置解释替代。输入内容 tooltip 可在控件内部直接更新。
+通用说明性 tooltip 和动态提示模板集中在 `ui/help_text.py`，页面使用 `help_message()` 和 `set_help()` 引用。预设专属参数说明保留在 `presets_inference/*.json` 的 `tips` 字典中，由 `inference.inference_config.preset_tip()` 读取；缺失、空白、类型无效或文件读取失败时显示 `--`，不使用内置解释替代。输入内容 tooltip 可在控件内部直接更新。
 
 规则：标签解释含义，输入框/下拉框只显示当前内容，按钮/复选框解释动作；表格参数名解释参数，数值单元格显示值。`bind_label_help()` 只绑定现有相邻控件，不改变布局；特殊布局应显式绑定。状态原文、异常详情、文件路径等内容提示可复用对应内容，不再复制一份固定说明。
 
@@ -290,7 +290,7 @@ File 面板在激活时更新。Inference 信息计数来自所选磁盘文件�
 
 新增设置时同步：语义说明、值的单位与范围、生效时点、保存位置、所属手册、测试。手册文件按 00–15 编号，内部使用章节号和多级大纲；删除旧文件后更新所有链接，不保留重复版本入口。
 
-各章节手册文件可一键合并：运行 `python docs/build/build_manual.py --docs docs/zh --output "AnnotationReviewer操作手册.md"`，将指定目录中从 `00_*.md` 至连续编号的最后一章合并。英文版使用 `python docs/build/build_manual.py --docs docs/en --output "AnnotationReviewer_User_Manual.md"`。未指定 `--docs` 时交互询问分册目录，未指定 `--output` 时询问输出文件（回车采用默认值）；目录或编号分册不存在时报错且不写入输出。脚本校验文件/标题编号和链接，按当前完整标题生成 GitHub 风格锚点并重写跨文件链接；复制分册内资源；分册外的项目资源按项目根目录解析并链接到原文件。保留代码区内容。生成文件不作为编辑源稿。
+使用 `python docs/build/build_manual.py --md-dir path/to/output` 合并双语手册，生成带日期的 Markdown 文件。合并单种语言时使用 `--docs` 和 `--output`。目录或编号分册不存在时报错且不写入输出。脚本校验文件/标题编号和链接，按当前完整标题生成 GitHub 风格锚点并重写跨文件链接；复制分册内资源；分册外的项目资源按项目根目录解析并链接到原文件。保留代码区内容。生成文件不作为编辑源稿。
 
 ## 13. 验证矩阵与运行命令
 
@@ -299,10 +299,10 @@ File 面板在激活时更新。Inference 信息计数来自所选磁盘文件�
 从项目根目录、具备依赖的环境运行：
 
 ```text
-python -m compileall -q app core ui workers media rendering matching tracking detection
+python -m compileall -q app core ui workers media rendering matching tracking inference
 python -m app.launch --smoke-test
 python -m unittest discover -s tests -v
-python detection/detection_worker.py --probe-device --device cpu
+python inference/inference_worker.py --probe-device --device cpu
 ```
 
 `--smoke-test` 验证入口导入，不等于打开真实视频完成全部操作。无显示环境可使用 `QT_QPA_PLATFORM=offscreen`；不要据此声称验证了 OpenGL/mpv 驱动。
@@ -328,9 +328,9 @@ python detection/detection_worker.py --probe-device --device cpu
 
 ### 14.1 目录与配置模式
 
-`.app` 内包含 GUI、Python／Qt 依赖、嵌套 `DetectionWorker.app`、FFmpeg、FFprobe 和 libmpv。可执行程序位于 `Contents/MacOS` 与 `Contents/Helpers`，共享库位于 `Contents/Frameworks`，内置模板、Schema 和许可证位于 `Contents/Resources`。无需外置 runtime，也不向签名 Bundle 内写入用户配置。
+`.app` 内包含 GUI、Python／Qt 依赖、嵌套 `InferenceWorker.app`、FFmpeg、FFprobe 和 libmpv。可执行程序位于 `Contents/MacOS` 与 `Contents/Helpers`，共享库位于 `Contents/Frameworks`，内置模板、Schema 和许可证位于 `Contents/Resources`。无需外置 runtime，也不向签名 Bundle 内写入用户配置。
 
-绿色版 ZIP 同时提供 `.app` 同级的 `settings.ini`、`presets_detection/`、`models/`、`cache/` 和清理工具。两种运行方式如下：
+绿色版 ZIP 同时提供 `.app` 同级的 `settings.ini`、`presets_inference/`、`models/`、`cache/` 和清理工具。两种运行方式如下：
 
 | 使用方式 | 配置和相对路径基准 |
 | --- | --- |
@@ -339,7 +339,7 @@ python detection/detection_worker.py --probe-device --device cpu
 
 同级配置优先于已有的用户目录配置。显式配置的缓存路径优先；未指定时，系统模式使用 `~/Library/Caches/AnnotationReviewer/`。启动错误日志在绿色版目录内；系统模式使用 `~/Library/Logs/AnnotationReviewer/`。程序只按需建立模型或结果的目标目录，不附带模型权重和研究数据。
 
-找不到或无法读取有效配置时，GUI 在创建主窗口之前提示查找 INI，显示目标路径，并将用户选定的配置复制到该处；也可明确选择当前平台默认模板或取消启动。GUI 和嵌套 DetectionWorker 的类别读取共用上述目录，并从 `Contents/Resources/settings.macos.ini` 回退，不再在 `Contents/MacOS` 或 Windows 模板中寻找类别定义。调用文件与核验参数见[基础操作](01_基础操作说明.md#135-核验列表与跳转接口)。
+找不到或无法读取有效配置时，GUI 在创建主窗口之前提示查找 INI，显示目标路径，并将用户选定的配置复制到该处；也可明确选择当前平台默认模板或取消启动。GUI 和嵌套 InferenceWorker 的类别读取共用上述目录，并从 `Contents/Resources/settings.macos.ini` 回退，不再在 `Contents/MacOS` 或 Windows 模板中寻找类别定义。调用文件与核验参数见[基础操作](01_基础操作说明.md#135-核验列表与跳转接口)。
 
 外部可编辑预设与 Bundle 内只读 Schema 分开。GUI 和嵌套 Worker 使用同一模式，不受启动工作目录影响。路径测试覆盖整目录搬迁、单独移动 `.app`、同级配置优先，以及 Windows/Linux 绿色版和 Nuitka standalone 路径；macOS Bundle 路径逻辑不用于其他平台。
 

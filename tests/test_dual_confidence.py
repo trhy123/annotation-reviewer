@@ -3,10 +3,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
-from detection.detection_config import load_config
-from detection.detection_config import preset_tip
-from detection.detection_engine import BeeBehaviorAnalyzer
-from test_detection_lifecycle import detection, run_frames
+from inference.inference_config import load_config
+from inference.inference_config import preset_tip
+from inference.inference_engine import BeeBehaviorAnalyzer
+from test_inference_lifecycle import detection, run_frames
 
 
 def config(enabled=True):
@@ -124,6 +124,6 @@ class DualConfidenceTests(unittest.TestCase):
         self.assertEqual(preset_tip('unknown', 'dual_confidence'), '--')
 
     def test_compatibility_import_is_same_module(self):
-        import detection.detection_engine as detection_engine
-        import detection.detection_engine as implementation
-        self.assertIs(detection_engine, implementation)
+        import inference.inference_engine as inference_engine
+        import inference.inference_engine as implementation
+        self.assertIs(inference_engine, implementation)

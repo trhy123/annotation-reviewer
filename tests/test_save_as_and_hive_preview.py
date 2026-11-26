@@ -15,7 +15,7 @@ from core.annotation_import import tag_loaded_sources
 from core.annotation_store import (ResultStore, SaveRevisionConflict, _row_digest, load_annotations,
                                    packed, reader, read_commands, scalar)
 from core.reviewer_core import EditCommand, V5AnnotationSession
-from detection.raw_detection_cache import RawCacheWriter, read_metadata
+from inference.raw_inference_cache import RawCacheWriter, read_metadata
 import test_annotation_store as store_fixtures
 import test_edit_interaction_followup as ui_fixtures
 

@@ -142,7 +142,7 @@ class PreviewEditing:
                 w.anchor_a.get('track_id') if method == 'command_interpolate' and changed and w.anchor_a else None)
             if target is not None:
                 identity = ('raw' if new_token is None else 'post',
-                    str(self.lab.detection.raw_cache) if new_token is None else new_token,int(target))
+                    str(self.lab.inference.raw_cache) if new_token is None else new_token,int(target))
                 self.lab.focus_key = identity
                 self.lab._selected_keys = {identity}
                 w.id_edit.setText(str(target))
@@ -241,7 +241,7 @@ class PreviewEditing:
             if op == 'set_id' and commands:
                 track = commands[-1].params.get('new_id', commands[-1].params.get('target_id'))
                 self.lab.focus_key = ('raw' if new_token is None else 'post',
-                    str(self.lab.detection.raw_cache) if new_token is None else new_token,int(track))
+                    str(self.lab.inference.raw_cache) if new_token is None else new_token,int(track))
                 w.id_edit.blockSignals(True)
                 w.id_edit.setText(str(track))
                 w.id_edit.blockSignals(False)
@@ -266,8 +266,8 @@ class PreviewEditing:
     def save(self, path=None):
         """Normal annotation result, with mixed-source IDs explicitly namespaced."""
         from core.annotation_store import ResultStore
-        from detection.raw_detection_cache import read_metadata
-        from detection.preview_edits import dumps
+        from inference.raw_inference_cache import read_metadata
+        from inference.preview_edits import dumps
         from uuid import uuid4
         try:
             if self.lab.active_id is not None:
@@ -278,7 +278,7 @@ class PreviewEditing:
             if not path:
                 return
             target = Path(path).resolve().with_suffix('.sqlite')
-            protected = {Path(self.lab.detection.raw_cache).resolve(), *(Path(t).resolve() for t in self.source.readers)}
+            protected = {Path(self.lab.inference.raw_cache).resolve(), *(Path(t).resolve() for t in self.source.readers)}
             if self.window.session.annotation_path:
                 protected.add(Path(self.window.session.annotation_path).resolve())
             if target in protected:
@@ -318,15 +318,15 @@ class PreviewEditing:
                     history = [dict(op=label,frames=ranges_to_text(contiguous_ranges(sorted(after))),
                         details='Raw' if token is None else 'Postprocess',time='',ids='',seq=i+1)
                         for i,(token,before,after,label) in enumerate(self.source.edits.undo_stack)]
-                    store.save(frame, metadata_values=metadata, history=history, raw_cache=self.lab.detection.raw_cache,
-                               raw_metadata=read_metadata(self.lab.detection.raw_cache),kind='review')
+                    store.save(frame, metadata_values=metadata, history=history, raw_cache=self.lab.inference.raw_cache,
+                               raw_metadata=read_metadata(self.lab.inference.raw_cache),kind='review')
                 temp.replace(target)
             finally:
                 if temp.exists():
                     temp.unlink()
             target.with_suffix('.postprocess.json').write_text(dumps(metadata),encoding='utf-8')
-            self.lab.detection.result_path = target
-            self.lab.detection.result_video = str(self.window.session.video_path)
+            self.lab.inference.result_path = target
+            self.lab.inference.result_video = str(self.window.session.video_path)
             self.refresh(f'Saved preview annotations: {target.name}. Load result to review normally.')
             return target
         except (OSError, ValueError, sqlite3.Error) as exc:

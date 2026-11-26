@@ -7,7 +7,7 @@ import unittest
 from core.annotation_store import (ResultStore, annotation_writer, load_annotations,
                                    empty_result_shell, resolve_raw_source, metadata)
 from core.reviewer_core import AnnotationSession, EditCommand
-from detection.raw_detection_cache import RawCacheReader, read_metadata
+from inference.raw_inference_cache import RawCacheReader, read_metadata
 from workers.annotation_save import SaveCancelled, SaveGate
 import test_annotation_store as fixtures
 
@@ -42,7 +42,7 @@ class SavePathSafetyTests(unittest.TestCase):
         session.load_annotation(csv)
         session.metadata['raw_cache'] = str(self.root/'missing.raw.sqlite')
         session.dirty = True
-        with self.assertRaisesRegex(FileNotFoundError,'raw detection cache'):
+        with self.assertRaisesRegex(FileNotFoundError,'raw inference cache'):
             session.save_edited_as(self.path)
         self.assertFalse(self.path.exists())
         self.assertTrue(session.dirty)

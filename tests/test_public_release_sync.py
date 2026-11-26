@@ -261,8 +261,8 @@ class PublicReleaseSyncTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
     def test_sync_uploads_both_verified_manual_pdfs(self):
-        manual_names = [f'Annotation.Reviewer.User.Documentation.{language}.version.20261124.pdf'
-                        for language in ('English', 'Chinese')]
+        manual_names = [f'AnnotationReviewer_UserDocumentation_20261124_{language}.pdf'
+                        for language in ('en', 'zh')]
         for name in manual_names:
             self.source_assets[name] = (f'%PDF-1.5 {name}').encode()
         self.source_assets['SHA256SUMS.txt'] = ''.join(

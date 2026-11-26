@@ -22,9 +22,9 @@ SCALE_CALIBRATION_COLUMN = "scale_calibration"
 # Shared code fallbacks. Platform INI templates and existing user settings win.
 PERFORMANCE_DEFAULTS = {
     "decoder/threads": 4,
-    "detection/ffmpeg_threads": 4,
-    "detection/predict_workers": 2,
-    "detection/yolo_batch_size": 8,
+    "inference/ffmpeg_threads": 4,
+    "inference/predict_workers": 2,
+    "inference/yolo_batch_size": 8,
     "playback/decode_queue_frames": 48,
     "playback/decode_buffer_frames": 64,
     "display/idle_layer_cache_mb": 128,

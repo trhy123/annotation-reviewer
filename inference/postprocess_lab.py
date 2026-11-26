@@ -22,8 +22,8 @@ import cv2
 import numpy as np
 import pandas as pd
 
-from detection.detection_config import load_config
-from detection.raw_detection_cache import RawCacheReader, read_metadata
+from inference.inference_config import load_config
+from inference.raw_inference_cache import RawCacheReader, read_metadata
 from media.video_frame_reader import OrdinalVideoCapture
 
 
@@ -207,7 +207,7 @@ class ReplayInputs:
                 self.payloads[frame]['xywh'] = self.payloads[frame]['xywh'].reshape((-1, 4))
         finally:
             reader.close()
-        from detection.detection_engine import _auto_ffmpeg_codec, _auto_ffmpeg_hwaccel, _ffmpeg_hwaccel_args
+        from inference.inference_engine import _auto_ffmpeg_codec, _auto_ffmpeg_hwaccel, _ffmpeg_hwaccel_args
         m = self.metadata
         ffmpeg = media_executable(m.get('ffmpeg_path'), 'ffmpeg')
         ffprobe = media_executable(m.get('ffprobe_path'), 'ffprobe')
@@ -277,8 +277,8 @@ class ReplayService:
         self.progress_path = None
 
     def run(self, request, cancelled=lambda: False, progress=lambda _: None):
-        from detection.detection_engine import BeeBehaviorAnalyzer, _csv_dataframe
-        from detection.detection_worker import collect_provenance
+        from inference.inference_engine import BeeBehaviorAnalyzer, _csv_dataframe
+        from inference.inference_worker import collect_provenance
         started = time.perf_counter()
         if self.provenance is None:
             self.provenance = collect_provenance(None)
@@ -339,8 +339,8 @@ class ReplayService:
                     start=start,end=min(frame,end),config=config,config_hash=signature(config),mode=mode,
                     video=str(inputs.video),provisional=True))
         # Existing opt-in upstream feature settings belong to the cache.
-        old_reid = os.environ.get('DETECTION_REID')
-        os.environ['DETECTION_REID'] = str(inputs.metadata.get('reid', '0'))
+        old_reid = os.environ.get('INFERENCE_REID')
+        os.environ['INFERENCE_REID'] = str(inputs.metadata.get('reid', '0'))
         analyzer = BeeBehaviorAnalyzer('', {}, load_model=False, postprocess_config=config,
             class_names=inputs.metadata.get('class_names'),
             bee_class_id=inputs.metadata.get('bee_class_id'), hornet_class_id=inputs.metadata.get('hornet_class_id'))
@@ -357,9 +357,9 @@ class ReplayService:
             if progress_db is not None:
                 progress_db.close()
             if old_reid is None:
-                os.environ.pop('DETECTION_REID', None)
+                os.environ.pop('INFERENCE_REID', None)
             else:
-                os.environ['DETECTION_REID'] = old_reid
+                os.environ['INFERENCE_REID'] = old_reid
         if cancelled():
             raise KeyboardInterrupt('Superseded preview')
         processed = time.perf_counter()
@@ -430,7 +430,7 @@ class ReplayService:
 def serve():
     """One compute owner; stdin reader can cancel a running request immediately."""
     # Finish native-library initialization before accepting protocol requests.
-    import detection.detection_engine as detection_engine  # noqa: F401
+    import inference.inference_engine as inference_engine  # noqa: F401
     for stream in (sys.stdin, sys.stdout):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8')

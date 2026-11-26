@@ -1,6 +1,6 @@
 """Opt-in, bounded real-video Default regression; run with unittest, not pytest.
 
-Set DETECTION_REAL_REGRESSION=1. All generated artifacts stay in a new directory
+Set INFERENCE_REAL_REGRESSION=1. All generated artifacts stay in a new directory
 under tests/.real-regression; the source video and historical engine are read-only.
 """
 import hashlib
@@ -84,22 +84,22 @@ class KnownSequenceModel:
         return results
 
 
-@unittest.skipUnless(os.environ.get("DETECTION_REAL_REGRESSION") == "1",
-                     "Set DETECTION_REAL_REGRESSION=1 to run local real-video inference")
+@unittest.skipUnless(os.environ.get("INFERENCE_REAL_REGRESSION", os.environ.get("DETECTION_REAL_REGRESSION")) == "1",
+                     "Set INFERENCE_REAL_REGRESSION=1 to run local real-video inference")
 class RealDefaultRegressionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import cv2
-        import detection.detection_engine as engine
-        from detection.raw_detection_cache import RawCacheWriter
+        import inference.inference_engine as engine
+        from inference.raw_inference_cache import RawCacheWriter
         import torch
         import ultralytics
 
         cls.engine = engine
-        cls.video = Path(os.environ.get("DETECTION_TEST_VIDEO", str(DEFAULT_VIDEO)))
-        cls.model_path = Path(os.environ.get("DETECTION_TEST_MODEL", str(DEFAULT_MODEL)))
-        cls.count = int(os.environ.get("DETECTION_TEST_FRAMES", "24"))
-        cls.start = int(os.environ.get("DETECTION_TEST_START", "100"))
+        cls.video = Path(os.environ.get("INFERENCE_TEST_VIDEO", os.environ.get("DETECTION_TEST_VIDEO", str(DEFAULT_VIDEO))))
+        cls.model_path = Path(os.environ.get("INFERENCE_TEST_MODEL", os.environ.get("DETECTION_TEST_MODEL", str(DEFAULT_MODEL))))
+        cls.count = int(os.environ.get("INFERENCE_TEST_FRAMES", os.environ.get("DETECTION_TEST_FRAMES", "24")))
+        cls.start = int(os.environ.get("INFERENCE_TEST_START", os.environ.get("DETECTION_TEST_START", "100")))
         if not 15 <= cls.count <= 40 or cls.start < 0:
             raise ValueError("Require 15..40 frames and a nonnegative zero-based start")
         for path in (cls.video, cls.model_path):
@@ -112,12 +112,12 @@ class RealDefaultRegressionTests(unittest.TestCase):
         cls.clip = cls.work / "sample.mp4"
         cls.cache = cls.work / "normal.sqlite"
         cls.source_hashes = {str(p.relative_to(ROOT)): digest(p) for p in (
-            ROOT / "detection/detection_engine.py", ROOT / "detection/detection_config.py",
-            ROOT / "detection/raw_detection_cache.py", ROOT / "presets_detection/postprocess_schema.json", ROOT / "tests/fixtures/legacy_postprocess.json", *(ROOT / "detection/postprocess").glob("*.py"))}
+            ROOT / "inference/inference_engine.py", ROOT / "inference/inference_config.py",
+            ROOT / "inference/raw_inference_cache.py", ROOT / "presets_inference/postprocess_schema.json", ROOT / "tests/fixtures/legacy_postprocess.json", *(ROOT / "inference/postprocess").glob("*.py"))}
         historical_source = subprocess.check_output(
             ["git", "show", "50ebf75:detection_engine.py"], cwd=ROOT).decode("utf-8-sig")
         cls.baseline = types.ModuleType("Default_50ebf75")
-        cls.baseline.__file__ = str(ROOT / "detection_engine.py")
+        cls.baseline.__file__ = str(ROOT / "inference_engine.py")
         exec(compile(historical_source, "50ebf75:detection_engine.py", "exec"), cls.baseline.__dict__)
 
         cap = cv2.VideoCapture(str(cls.video))
@@ -227,7 +227,7 @@ class RealDefaultRegressionTests(unittest.TestCase):
         self.assert_output_equal(baseline, self.normal, "baseline_vs_normal_real_yolo")
 
     def test_normal_raw_cache_replay_exactly_matches_normal_Default(self):
-        from detection.raw_detection_cache import RawCacheReader
+        from inference.raw_inference_cache import RawCacheReader
         reader = RawCacheReader(self.cache)
         try:
             entries = list(reader.frames())
@@ -239,7 +239,7 @@ class RealDefaultRegressionTests(unittest.TestCase):
         self.assert_output_equal(self.normal, self.replay(self.cache), "normal_vs_cache_replay")
 
     def test_raw_only_known_sequence_cache_replays_to_normal_Default(self):
-        from detection.raw_detection_cache import RawCacheWriter
+        from inference.raw_inference_cache import RawCacheWriter
         cache = self.work / "raw-only.sqlite"
         writer = RawCacheWriter(cache)
         try:
@@ -253,10 +253,10 @@ class RealDefaultRegressionTests(unittest.TestCase):
 
     def test_worker_cli_three_modes_and_final_sqlite_replay(self):
         import pandas as pd
-        from detection.raw_detection_cache import read_metadata
+        from inference.raw_inference_cache import read_metadata
 
         def worker(mode, cache=None):
-            command = [sys.executable, str(ROOT / "detection" / "detection_worker.py"), "--mode", mode,
+            command = [sys.executable, str(ROOT / "inference" / "inference_worker.py"), "--mode", mode,
                        "--video", str(self.clip), "--output-dir", str(self.work / "cli"),
                        "--postprocess-config", str(ROOT / "tests/fixtures/legacy_postprocess.json"), "--device", "cuda:0", "--batch-wait", "0"]
             command += ["--raw-cache", str(cache)] if cache else ["--model", str(self.model_path)]

@@ -15,7 +15,7 @@ import re
 import shutil
 import sys
 from app.constants import SCALE_CALIBRATION_COLUMN, PERFORMANCE_DEFAULTS
-from app.paths import application_data_root, bundled_binary_root, bundled_candidate, bundled_resources_root, macos_bundle, macos_legacy_suite_root, settings_template_path
+from app.paths import INFERENCE_WORKER_NAME, application_data_root, bundled_binary_root, bundled_candidate, bundled_resources_root, macos_bundle, macos_legacy_suite_root, settings_template_path
 
 
 def boutlist_text_value(value: Any) -> str:
@@ -68,7 +68,7 @@ BOOLEAN_BOUTLIST_FIELDS = {'camera_motion', 'trk_reverse'}
 
 
 BOUTLIST_PATH_FIELDS = {
-    "detection_file",
+    "annotation_file",
     "origin_video_file",
     "manual_track_file",
     "trk_file",
@@ -323,27 +323,19 @@ def update_boutlist_cells_preserve_text(path: Path, row_idx: int, updates: dict[
         rows = list(reader)
     if row_idx < 0 or row_idx >= len(rows):
         raise IndexError(f"boutlist row index out of range: {row_idx}")
+    from core.boutlist_fields import ANNOTATION_FILE_COLUMNS, annotation_file_columns, annotation_file_value, mapped_updates
     if field_mapping is not None:
-        from core.boutlist_fields import mapped_updates
         updates = mapped_updates({key: boutlist_field_text(key, value) for key, value in updates.items()}, field_mapping)
-    if field_mapping is None and ("detection_csv" in updates or "detection_file" in updates):
-        updates = dict(updates)
-        old_update = updates.pop("detection_csv", None)
-        if old_update is not None:
-            if "detection_file" in updates and updates["detection_file"] != old_update:
-                raise ValueError("Conflicting annotation file updates.")
-            updates["detection_file"] = old_update
-        if "detection_csv" in fieldnames:
+    elif any(key in updates for key in ANNOTATION_FILE_COLUMNS):
+        path_value = annotation_file_value(updates)
+        updates = {key: value for key, value in updates.items() if key not in ANNOTATION_FILE_COLUMNS}
+        updates['annotation_file'] = path_value
+    columns = annotation_file_columns(fieldnames, field_mapping)
+    if columns and 'annotation_file' in updates:
+        if len(columns) > 1:
             for row in rows:
-                old, new = row.get("detection_csv", ""), row.get("detection_file", "")
-                if old.strip() and new.strip() and old.strip() != new.strip():
-                    raise ValueError("Conflicting detection_file and detection_csv values in boutlist.")
-                row["detection_file"] = new if new.strip() else old
-                row.pop("detection_csv", None)
-            if "detection_file" not in fieldnames:
-                fieldnames[fieldnames.index("detection_csv")] = "detection_file"
-            else:
-                fieldnames.remove("detection_csv")
+                annotation_file_value(row, columns)
+        updates.update(dict.fromkeys(columns, updates.pop('annotation_file')))
     for key in updates:
         if key not in fieldnames:
             if key == SCALE_CALIBRATION_COLUMN and "scale_px_per_cm" in fieldnames:
@@ -384,7 +376,7 @@ DEFAULT_COMMAND_PANEL_HEIGHT = 250
 DEFAULT_BOUTLIST_CONFIG = "boutlist.csv"
 
 
-DEFAULT_INFERENCE_OUTPUT_CONFIG = "detection_results"
+DEFAULT_INFERENCE_OUTPUT_CONFIG = "inference_results"
 
 
 DEFAULT_MODEL_CONFIG = "models/model.pt"
@@ -421,7 +413,7 @@ def resolve_config_path(value: Any, fallback: Path) -> Path:
 
 PATH_SETTING_KEYS = frozenset({
     'decoder/ffmpeg_path', 'decoder/ffprobe_path', 'playback/libmpv_path',
-    'detection/model_path', 'detection/output_dir', 'detection/worker_path', 'detection/worker_python',
+    'inference/model_path', 'inference/output_dir', 'inference/worker_path', 'inference/worker_python',
     'export/ffmpeg_path',
 })
 
@@ -514,9 +506,9 @@ def _initialize_macos_user_files() -> None:
     if macos_bundle() is None:
         return
     PROJECT_DIR.mkdir(parents=True, exist_ok=True)
-    presets = PROJECT_DIR / "presets_detection"
-    bundled_presets = bundled_resources_root() / "presets_detection"
-    if not presets.exists() and bundled_presets.is_dir():
+    presets = PROJECT_DIR / "presets_inference"
+    bundled_presets = bundled_resources_root() / "presets_inference"
+    if not presets.exists() and not (PROJECT_DIR / "presets_detection").is_dir() and bundled_presets.is_dir():
         shutil.copytree(bundled_presets, presets, ignore=shutil.ignore_patterns("postprocess_schema.json"))
     if SETTINGS_INI_PATH.exists():
         return
@@ -524,11 +516,13 @@ def _initialize_macos_user_files() -> None:
     old_ini = legacy_root / "settings.ini" if legacy_root else None
     if old_ini is not None and old_ini.is_file():
         shutil.copy2(old_ini, SETTINGS_INI_PATH)
+        from app.settings import migrate_inference_settings
         migrated = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+        migrate_inference_settings(migrated)
         # Keep old user-selected paths pointing to their ORIGINAL portable root.
         # Bundled helper paths remain symbolic so the .app can be relocated.
         for key in (
-            "detection/model_path", "detection/output_dir",
+            "inference/model_path", "inference/output_dir",
             "paths/default_boutlist", "paths/last_video_dir",
             "paths/last_csv_dir", "paths/last_model_dir",
             "paths/last_save_dir", "paths/last_export_dir",
@@ -546,7 +540,7 @@ def _initialize_macos_user_files() -> None:
             ("decoder/ffprobe_path", "runtime/bin/ffprobe"),
             ("export/ffmpeg_path", "runtime/bin/ffmpeg"),
             ("playback/libmpv_path", "runtime/lib/libmpv.2.dylib"),
-            ("detection/worker_path", "DetectionWorker/DetectionWorker"),
+            ("inference/worker_path", f"{INFERENCE_WORKER_NAME}/{INFERENCE_WORKER_NAME}"),
         ):
             old_value = str(migrated.value(key, "") or "").strip()
             if not old_value:
@@ -561,6 +555,7 @@ def _initialize_macos_user_files() -> None:
 def ensure_settings_ini() -> None:
     # Source checkouts keep only platform templates. The compiled release already
     # contains its selected template under the active name ``settings.ini``.
+    from app.settings import migrate_annotation_file_settings, migrate_inference_settings, order_settings_ini
     _initialize_macos_user_files()
     if not SETTINGS_INI_PATH.exists():
         template = platform_settings_template_path()
@@ -568,6 +563,8 @@ def ensure_settings_ini() -> None:
             SETTINGS_INI_PATH.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(template, SETTINGS_INI_PATH)
     settings = QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+    migrate_inference_settings(settings)
+    migrate_annotation_file_settings(settings)
     if 'classes' not in settings.childGroups():
         template = QSettings(str(platform_settings_template_path()), QSettings.Format.IniFormat)
         for group in ('classes', 'id_groups'):
@@ -582,31 +579,31 @@ def ensure_settings_ini() -> None:
         "paths/relative_paths": "2",
         "review/verify_before_save": "1",
         "paths/last_video_dir": ".",
-        "paths/last_csv_dir": "detection_results",
-        "paths/last_trk_dir": "detection_results",
+        "paths/last_csv_dir": DEFAULT_INFERENCE_OUTPUT_CONFIG,
+        "paths/last_trk_dir": DEFAULT_INFERENCE_OUTPUT_CONFIG,
         "paths/last_boutlist_dir": ".",
         "paths/last_model_dir": "models",
         "paths/last_save_dir": ".",
         "paths/last_export_dir": ".",
-        "detection/output_dir": DEFAULT_INFERENCE_OUTPUT_CONFIG,
-        "detection/model_path": DEFAULT_MODEL_CONFIG,
-        "detection/worker_path": "DetectionWorker/DetectionWorker.exe" if sys.platform == "win32" else "DetectionWorker/DetectionWorker",
-        "detection/python_executable": "",
-        "detection/device": "auto",
-        "detection/half": "0",
-        "detection/progress_interval": "0.25",
-        "detection/partial_interval": "2.0",
-        "detection/parallel_jobs": "1",
-        "detection/auto_parallel_jobs": "0",
-        "detection/output_same_video_folder": "0",
-        "detection/batch_wait_s": "0.10",
-        "detection/pipeline": "track_batch",
-        "detection/show_frame": "1",
-        "detection/decode_backend": "ffmpeg",
-        "detection/ffmpeg_hwaccel": "none",
-        "detection/ffmpeg_video_codec": "auto",
-        "detection/motion_max_dim": "480",
-        "detection/reid": "0",
+        "inference/output_dir": DEFAULT_INFERENCE_OUTPUT_CONFIG,
+        "inference/model_path": DEFAULT_MODEL_CONFIG,
+        "inference/worker_path": f"{INFERENCE_WORKER_NAME}/{INFERENCE_WORKER_NAME}" + (".exe" if sys.platform == "win32" else ""),
+        "inference/python_executable": "",
+        "inference/device": "auto",
+        "inference/half": "0",
+        "inference/progress_interval": "0.25",
+        "inference/partial_interval": "2.0",
+        "inference/parallel_jobs": "1",
+        "inference/auto_parallel_jobs": "0",
+        "inference/output_same_video_folder": "0",
+        "inference/batch_wait_s": "0.10",
+        "inference/pipeline": "track_batch",
+        "inference/show_frame": "1",
+        "inference/decode_backend": "ffmpeg",
+        "inference/ffmpeg_hwaccel": "none",
+        "inference/ffmpeg_video_codec": "auto",
+        "inference/motion_max_dim": "480",
+        "inference/reid": "0",
         "playback/default_speed": "1",
         "playback/loop": "1",
         "playback/display_timer_ms": "4",
@@ -777,7 +774,6 @@ def ensure_settings_ini() -> None:
         if settings.value(key, None) is None:
             settings.setValue(key, value)
     settings.sync()
-    from app.settings import order_settings_ini
     order_settings_ini(SETTINGS_INI_PATH)
 
 

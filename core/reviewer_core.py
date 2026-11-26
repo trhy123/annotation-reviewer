@@ -379,11 +379,8 @@ def infer_bout_id_from_annotation(annotation_path: Path, df: pd.DataFrame | None
                 values = values[values.ne("")]
                 if not values.empty:
                     return values.iloc[0]
-    stem = annotation_path.stem
-    for suffix in ["_detections_manual_merged", "_detections"]:
-        if suffix in stem:
-            return stem.split(suffix)[0]
-    return stem
+    from inference.inference_artifacts import RESULT_SUFFIX_PATTERN
+    return re.split(RESULT_SUFFIX_PATTERN + r"(?:_|$)", annotation_path.stem, maxsplit=1, flags=re.IGNORECASE)[0]
 
 
 def bout_identifier(row: Any) -> str:
@@ -398,9 +395,10 @@ def bout_identifier(row: Any) -> str:
 def bout_id_matches_filename(identifier: str, filename_id: str) -> bool:
     if not identifier or not filename_id:
         return False
+    from inference.inference_artifacts import RESULT_SUFFIXES
     return filename_id == identifier or any(
         filename_id.startswith(identifier + separator)
-        for separator in ("__", "_detections", ".")
+        for separator in ("__", ".", *RESULT_SUFFIXES)
     )
 
 
@@ -432,16 +430,9 @@ def read_boutlist(path: Path = DEFAULT_BOUTLIST_PATH, *, field_mapping=None, raw
         conflicts = values.apply(lambda column: column.ne("") & column.ne(first))
         if conflicts.any(axis=None):
             raise ValueError("Conflicting bout_id and trial_id values in boutlist.")
-    if field_mapping is None and "detection_csv" in df.columns:
-        if "detection_file" in df.columns:
-            old = df["detection_csv"].str.strip()
-            new = df["detection_file"].str.strip()
-            if (old.ne("") & new.ne("") & old.ne(new)).any():
-                raise ValueError("Conflicting detection_file and detection_csv values in boutlist.")
-            df["detection_file"] = new.mask(new.eq(""), old)
-            df = df.drop(columns=["detection_csv"])
-        else:
-            df = df.rename(columns={"detection_csv": "detection_file"})
+    if field_mapping is None:
+        from core.boutlist_fields import annotation_file_columns, canonical_annotation_columns
+        df = canonical_annotation_columns(df, annotation_file_columns(df))
     df.attrs["source_path"] = str(path.resolve())
     return df
 
@@ -456,11 +447,11 @@ def find_bout_metadata(annotation_path: Path, df: pd.DataFrame | None = None, bo
     source_stem = annotation_stem.replace("_manual_merged", "")
     bout_id = infer_bout_id_from_annotation(annotation_path, df)
 
-    # Prefer an explicit detection file to an inferred ID; never use row order
+    # Prefer an explicit annotation file to an inferred ID; never use row order
     # to resolve an ambiguous match.
-    if "detection_file" in boutlist.columns:
-        det = boutlist["detection_file"].astype(str).map(lambda value: Path(value).name)
-        exact = boutlist[det.isin((annotation_name, source_name))]
+    if "annotation_file" in boutlist.columns:
+        names = boutlist["annotation_file"].astype(str).map(lambda value: Path(value).name)
+        exact = boutlist[names.isin((annotation_name, source_name))]
         if len(exact) == 1:
             row = exact.iloc[0].to_dict()
             row["bout_id"] = bout_identifier(row)
@@ -2132,7 +2123,7 @@ class AnnotationSession:
         """Export rows and metadata without history or a change of working store."""
         import os
         from core.annotation_store import COMPACT_COLUMNS, STORAGE_METADATA, packed, row_video_columns
-        from core.boutlist_fields import annotation_metadata_without_verification
+        from core.boutlist_fields import ANNOTATION_FILE_COLUMNS, annotation_metadata_without_verification
         from media.video_timeline import has_picture_refs
 
         if getattr(self, 'save_mode', 'full') == 'delta':
@@ -2159,7 +2150,8 @@ class AnnotationSession:
         }}
         self.update_saved_marker_metadata(values)
         values = annotation_metadata_without_verification(values, self._annotation_verification_fields(values))
-        values.pop('detection_file', None)
+        for field in ANNOTATION_FILE_COLUMNS:
+            values.pop(field, None)
         video = self.video_info()
         source_video = video['video_path'] or self.metadata.get('video') or self.metadata.get('origin_video_file') or self.metadata.get('info_video', {}).get('video_path', '')
         if source_video and not Path(source_video).is_absolute() and self.annotation_path:
@@ -2296,12 +2288,13 @@ class AnnotationSession:
         from core.annotation_store import COMPACT_COLUMNS
         values = {k: v for k, v in self.metadata.items() if k not in COMPACT_COLUMNS | {'columns', 'json_columns', 'json_value_columns'}}
         self.update_saved_marker_metadata(values)
-        from core.boutlist_fields import annotation_metadata_without_verification, is_verification_log_entry, point_command_without_verification
+        from core.boutlist_fields import ANNOTATION_FILE_COLUMNS, annotation_metadata_without_verification, is_verification_log_entry, point_command_without_verification
         verification_fields = self._annotation_verification_fields(values)
         values = annotation_metadata_without_verification(values, verification_fields)
         # The open/save path is authoritative even when a project was copied.
-        values.pop('detection_file', None)
-        remove_metadata = verification_fields | {'verify_types', 'detection_file', 'markers', 'marker_types'}
+        for field in ANNOTATION_FILE_COLUMNS:
+            values.pop(field, None)
+        remove_metadata = verification_fields | {'verify_types', 'markers', 'marker_types', *ANNOTATION_FILE_COLUMNS}
         points = values['info_points']
         values.update(hive_x_px=points.get('hive_x_px'), hive_y_px=points.get('hive_y_px'))
         values.update(video=video['video_path'], origin_video_file=video['video_path'],

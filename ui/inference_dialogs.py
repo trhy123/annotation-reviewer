@@ -64,7 +64,7 @@ class BatchInferenceDialog(QDialog):
         self.completed_indices: set[int] = set()
         self.stop_requested = False
         self.started_at = 0.0
-        from detection.resources import SystemResources
+        from inference.resources import SystemResources
         self.resource_monitor = SystemResources()
         self.measured_resources = {}
         self.gpu_resource_samples = {}
@@ -108,7 +108,7 @@ class BatchInferenceDialog(QDialog):
         row = QHBoxLayout()
         self.add_btn = QPushButton(tr("Add videos"))
         self.clear_btn = QPushButton(tr("Remove"))
-        self.out_dir_edit = QLineEdit(self.main.display_file_path(resolve_config_path(self.main.settings.value("detection/output_dir", DEFAULT_INFERENCE_OUTPUT_CONFIG), INFERENCE_RESULTS_DIR)))
+        self.out_dir_edit = QLineEdit(self.main.display_file_path(resolve_config_path(self.main.settings.value("inference/output_dir", DEFAULT_INFERENCE_OUTPUT_CONFIG), INFERENCE_RESULTS_DIR)))
         self.browse_btn = QPushButton(tr("Choose"))
         self.start_btn = QPushButton(tr("Start processing"))
         self.delay_btn = QPushButton(tr("Delay"))
@@ -117,12 +117,12 @@ class BatchInferenceDialog(QDialog):
         self.parallel_spin = SimpleIntEdit()
         self.parallel_spin.setRange(1, 64)
         self.parallel_spin.setFixedWidth(42)
-        self.parallel_spin.setValue(max(1, safe_int(self.main.settings.value("detection/parallel_jobs", "2"), 2) or 2))
+        self.parallel_spin.setValue(max(1, safe_int(self.main.settings.value("inference/parallel_jobs", "2"), 2) or 2))
         self.auto_parallel_check = QCheckBox(tr("Auto"))
         self.auto_parallel_check.setToolTip(tr("Jobs is an upper limit. Auto measures one job at a time through warm-up, reserves its peak RAM / selected-GPU memory before admitting another, and reduces Batch on GPU OOM. Batch=1 can still fail if the model does not fit."))
-        self.auto_parallel_check.setChecked(str(self.main.settings.value("detection/auto_parallel_jobs", "0")).lower() not in {"0", "false", "no"})
+        self.auto_parallel_check.setChecked(str(self.main.settings.value("inference/auto_parallel_jobs", "0")).lower() not in {"0", "false", "no"})
         self.same_folder_check = QCheckBox(tr("Output beside video"))
-        self.same_folder_check.setChecked(str(self.main.settings.value("detection/output_same_video_folder", "0")).lower() not in {"0", "false", "no"})
+        self.same_folder_check.setChecked(str(self.main.settings.value("inference/output_same_video_folder", "0")).lower() not in {"0", "false", "no"})
         self.stop_btn.setEnabled(False)
         self.add_btn.clicked.connect(self.add_videos)
         self.clear_btn.clicked.connect(self.clear_jobs)
@@ -143,9 +143,9 @@ class BatchInferenceDialog(QDialog):
         set_help(self.pause_btn, help_message('inference_dialogs.pause_btn'))
         set_help(self.stop_btn, help_message('inference_dialogs.stop_btn'))
         self.same_folder_check.toggled.connect(self.sync_output_controls)
-        self.parallel_spin.valueChanged.connect(lambda v: self.main.settings.setValue("detection/parallel_jobs", int(v)))
+        self.parallel_spin.valueChanged.connect(lambda v: self.main.settings.setValue("inference/parallel_jobs", int(v)))
         self.auto_parallel_check.toggled.connect(self.handle_auto_parallel_changed)
-        self.same_folder_check.toggled.connect(lambda checked: self.main.settings.setValue("detection/output_same_video_folder", int(checked)))
+        self.same_folder_check.toggled.connect(lambda checked: self.main.settings.setValue("inference/output_same_video_folder", int(checked)))
         row.addWidget(self.add_btn)
         row.addWidget(self.clear_btn)
         row.addWidget(QLabel(tr("Results folder")))
@@ -317,14 +317,14 @@ class BatchInferenceDialog(QDialog):
         self.browse_btn.setEnabled(not same_folder)
 
     def handle_auto_parallel_changed(self, checked: bool) -> None:
-        self.main.settings.setValue("detection/auto_parallel_jobs", int(checked))
+        self.main.settings.setValue("inference/auto_parallel_jobs", int(checked))
         self.parallel_spin.setEnabled(True)
 
     def choose_output_dir(self) -> None:
         path = QFileDialog.getExistingDirectory(self, tr("Choose inference output folder"), str(resolve_config_path(self.out_dir_edit.text(), INFERENCE_RESULTS_DIR)))
         if path:
             self.out_dir_edit.setText(self.main.display_file_path(path))
-            self.main.settings.setValue("detection/output_dir", config_path_value(path))
+            self.main.settings.setValue("inference/output_dir", config_path_value(path))
             self.main.settings.sync()
 
     def refresh_table(self) -> None:
@@ -432,15 +432,15 @@ class BatchInferenceDialog(QDialog):
 
     def resource_profile(self):
         return tuple(str(self.main.settings.value(key, "")) for key in (
-            "detection/model_path", "detection/device", "detection/half",
-            "detection/yolo_imgsz", "detection/pipeline", "detection/predict_workers",
-            "detection/yolo_batch_size"))
+            "inference/model_path", "inference/device", "inference/half",
+            "inference/yolo_imgsz", "inference/pipeline", "inference/predict_workers",
+            "inference/yolo_batch_size"))
 
     def max_parallel_jobs(self) -> int:
         configured = max(1, int(self.parallel_spin.value()))
         if not self.auto_parallel_check.isChecked():
             return max(1, min(configured, len(self.paths) if self.paths else 1))
-        from detection.resources import admission_limit
+        from inference.resources import admission_limit
         self.resource_monitor.start()
         active = [self.jobs[index] for index in self.active_processes.values()]
         snapshot = dict(self.resource_monitor.data)
@@ -619,7 +619,7 @@ class InferenceSizeSpinBox(QSpinBox):
         self.editingFinished.connect(self.snap)
 
     def snap(self):
-        from detection.model_info import rounded_imgsz
+        from inference.model_info import rounded_imgsz
         self.setValue(rounded_imgsz(self.value()))
 
 
@@ -655,7 +655,7 @@ class InferenceSettingsDialog(QDialog):
         # An unowned top-level window gets its own Windows taskbar entry.
         super().__init__(None)
         controller.main.destroyed.connect(self.close)
-        from detection.detection_config import list_presets
+        from inference.inference_config import list_presets
         self.controller = controller
         self.lab = controller.lab
         self._finished = False
@@ -665,11 +665,11 @@ class InferenceSettingsDialog(QDialog):
         self.opening_readers = (self.lab.a, self.lab.b)
         self.opening_raw = getattr(controller.main, '_raw_preview_cache', None)
         self.opening_binding = (controller.raw_cache, controller.raw_video)
-        self.opening_view_setting = controller.main.settings.value('detection/lab/view', None)
+        self.opening_view_setting = controller.main.settings.value('inference/lab/view', None)
         self.opening_lab_settings = {key: controller.main.settings.value(key) for key in
-                                     controller.main.settings.allKeys() if key.startswith('detection/lab/')}
+                                     controller.main.settings.allKeys() if key.startswith('inference/lab/')}
         self.opening_result = (controller.result_path, controller.result_video)
-        self.opening_conf_floor = controller.main.settings.value('detection/yolo_conf', None)
+        self.opening_conf_floor = controller.main.settings.value('inference/yolo_conf', None)
         self.opening_conf_value = controller.main.inference_yolo_conf.value()
         controller.draft_config = controller.effective_config()
         self.setWindowTitle(tr("Postprocess settings"))
@@ -757,24 +757,24 @@ class InferenceSettingsDialog(QDialog):
         layout.addWidget(self.info)
         edits = QHBoxLayout()
         self.raw_btn = QPushButton(tr('Raw / Mixed'))
-        set_help(self.raw_btn, help_message('detection.preview.raw_mixed'))
+        set_help(self.raw_btn, help_message('inference.preview.raw_mixed'))
         self.raw_btn.clicked.connect(lambda: self.lab.select_view('Mixed' if self.lab.view == 'Raw' else 'Raw'))
         edits.addWidget(self.raw_btn)
         self.changes_btn = QPushButton(tr('Changes'))
-        set_help(self.changes_btn, help_message('detection.preview.changes'))
+        set_help(self.changes_btn, help_message('inference.preview.changes'))
         self.changes_btn.clicked.connect(lambda: self.lab.select_view('Changes'))
         edits.addWidget(self.changes_btn)
         from ui.preview_editing import PreviewEditing
         self.save_preview_btn = QPushButton(tr('Save preview'))
-        set_help(self.save_preview_btn, help_message('detection.preview.save'))
+        set_help(self.save_preview_btn, help_message('inference.preview.save'))
         self.save_preview_btn.clicked.connect(lambda: PreviewEditing(self.lab).save())
         edits.addWidget(self.save_preview_btn)
         self.apply_raw_btn = QPushButton(tr('Apply to Raw'))
-        set_help(self.apply_raw_btn, help_message('detection.preview.apply_raw'))
+        set_help(self.apply_raw_btn, help_message('inference.preview.apply_raw'))
         self.apply_raw_btn.clicked.connect(lambda: PreviewEditing(self.lab).apply_to_raw())
         edits.addWidget(self.apply_raw_btn)
         self.reprocess_btn = QPushButton(tr('Reprocess range'))
-        set_help(self.reprocess_btn, help_message('detection.preview.reprocess'))
+        set_help(self.reprocess_btn, help_message('inference.preview.reprocess'))
         self.reprocess_btn.clicked.connect(self.lab.reprocess_ranges)
         edits.addWidget(self.reprocess_btn)
         layout.addLayout(edits)
@@ -820,7 +820,7 @@ class InferenceSettingsDialog(QDialog):
         protect_inputs(self, value_tips=True)
 
     def populate(self, config):
-        from detection.detection_config import preset_tip
+        from inference.inference_config import preset_tip
         self.base_config = copy.deepcopy(config)
         self.editors = {}
         self.reference_editors = {}
@@ -881,7 +881,7 @@ class InferenceSettingsDialog(QDialog):
         self.render_scheme()
 
     def effective_config(self):
-        from detection.detection_config import load_config
+        from inference.inference_config import load_config
         result = copy.deepcopy(self.base_config)
         result['confidence_policy'] = 'dual_stream_v1'
         for (group, key), (editor, original, _row) in self.editors.items():
@@ -954,7 +954,7 @@ class InferenceSettingsDialog(QDialog):
         self.compare_scheme()
 
     def compare_scheme(self, *_):
-        from detection.detection_config import load_config
+        from inference.inference_config import load_config
         value = self.scheme_combo.currentData()
         if isinstance(value, (tuple, list)):
             self.scheme = copy.deepcopy(self.lab.trials[int(value[1])]['config'])
@@ -963,7 +963,7 @@ class InferenceSettingsDialog(QDialog):
         self.render_scheme()
 
     def use_scheme(self):
-        from detection.detection_config import load_config
+        from inference.inference_config import load_config
         try:
             self.scheme = load_config(overrides=self.scheme)
         except ValueError as exc:
@@ -983,7 +983,7 @@ class InferenceSettingsDialog(QDialog):
             QMessageBox.warning(self, tr('Settings'), tr(str(exc)))
 
     def load_preset(self):
-        from detection.detection_config import load_config
+        from inference.inference_config import load_config
         path, _ = get_open_file_name(self, tr('Open settings snapshot'), '', 'JSON (*.json)')
         if path:
             try:
@@ -1058,9 +1058,9 @@ class InferenceSettingsDialog(QDialog):
         self.controller.set_config(config)
         settings = self.controller.main.settings
         for name in ('before_seconds', 'after_seconds', 'enabled'):
-            settings.setValue('detection/lab/' + name, getattr(self.lab, name))
-        settings.setValue('detection/lab/view', self.lab.view if self.lab.view in ('Raw', 'Mixed', 'Changes') else 'Mixed')
-        settings.remove('detection/lab/loop')
+            settings.setValue('inference/lab/' + name, getattr(self.lab, name))
+        settings.setValue('inference/lab/view', self.lab.view if self.lab.view in ('Raw', 'Mixed', 'Changes') else 'Mixed')
+        settings.remove('inference/lab/loop')
         settings.sync()
         self.accept()
 
@@ -1097,17 +1097,17 @@ class InferenceSettingsDialog(QDialog):
             floor.setValue(self.opening_conf_value)
             floor.blockSignals(False)
             if self.opening_conf_floor is None:
-                settings.remove('detection/yolo_conf')
+                settings.remove('inference/yolo_conf')
             else:
-                settings.setValue('detection/yolo_conf', self.opening_conf_floor)
+                settings.setValue('inference/yolo_conf', self.opening_conf_floor)
             if same_binding:
-                settings.remove('detection/lab')
+                settings.remove('inference/lab')
                 for key, value in self.opening_lab_settings.items():
                     settings.setValue(key, value)
                 if self.opening_view_setting is None:
-                    settings.remove('detection/lab/view')
+                    settings.remove('inference/lab/view')
                 else:
-                    settings.setValue('detection/lab/view', self.opening_view_setting)
+                    settings.setValue('inference/lab/view', self.opening_view_setting)
             settings.sync()
             self.lab.refresh()
         super().reject()

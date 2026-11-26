@@ -18,7 +18,7 @@ def open_review_queue(window, path, index=0, boutlist=None):
 
 
 def open_review_target(window, target, boutlist=None):
-    """Open one target mapping (detection_file, frames and IDs) on the GUI thread."""
+    """Open one target mapping (annotation_file, frames and IDs) on the GUI thread."""
     from core.review_queue import normalize_target
     from ui.review_queue import navigate_target
     return navigate_target(window, normalize_target(target, Path.cwd()), boutlist)
@@ -74,7 +74,7 @@ def install(window, argv):
         if args.review:
             from core.review_queue import normalize_target
             from ui.review_queue import open_review_queue as attach
-            target=normalize_target(dict(detection_file=args.annotation,origin_video_file=args.video,
+            target=normalize_target(dict(annotation_file=args.annotation,origin_video_file=args.video,
                 manual_track_file=args.manual_track,raw_cache=args.raw_cache,
                 start_frame=args.start,end_frame=args.end,target_ids=args.ids),Path.cwd())
             return attach(window,None,target=target,boutlist=args.boutlist)

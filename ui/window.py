@@ -400,7 +400,7 @@ class MainWindow(
         self.annotation_save_revision = -1
         self.annotation_save_snapshot_pending = False
         self._undo_focus_snapshots: dict[QWidget, tuple[str, str, dict[str, Any]]] = {}
-        self.inference_output_dir = resolve_config_path(self.settings.value("detection/output_dir", DEFAULT_INFERENCE_OUTPUT_CONFIG), INFERENCE_RESULTS_DIR)
+        self.inference_output_dir = resolve_config_path(self.settings.value("inference/output_dir", DEFAULT_INFERENCE_OUTPUT_CONFIG), INFERENCE_RESULTS_DIR)
         self.batch_dialog: BatchInferenceDialog | None = None
         self.track_table_dirty = True
         self.selected_track_ids: set[int] = set()

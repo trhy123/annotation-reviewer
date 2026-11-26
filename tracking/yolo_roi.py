@@ -1,4 +1,4 @@
-"""ROI inference in DetectionWorker only; importing this module loads no model."""
+"""ROI inference in InferenceWorker only; importing this module loads no model."""
 import math
 
 import cv2

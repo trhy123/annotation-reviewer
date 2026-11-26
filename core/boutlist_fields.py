@@ -5,13 +5,46 @@ from ast import literal_eval
 from app.constants import OBSOLETE_REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_KEYS
 
 POINT_METADATA_COLUMNS = (REVIEWER_METADATA_COLUMN, OBSOLETE_REVIEWER_METADATA_COLUMN)
+ANNOTATION_FILE_COLUMNS = ('annotation_file', 'detection_file', 'detection_csv')
+
+
+def annotation_file_value(row, columns=ANNOTATION_FILE_COLUMNS):
+    """Read equivalent path fields from a legacy row or queue entry."""
+    values = list(dict.fromkeys(str(row.get(column) or '').strip() for column in columns))
+    values = [value for value in values if value]
+    if len(values) > 1:
+        raise ValueError('Conflicting annotation file column values.')
+    return values[0] if values else ''
+
+
+def annotation_file_columns(columns, mapping=None):
+    if mapping is not None and mapping.get('annotation_file', 'annotation_file') != 'annotation_file':
+        return ()
+    other_columns = {value for key, value in (mapping or {}).items() if key != 'annotation_file'}
+    return tuple(column for column in ANNOTATION_FILE_COLUMNS if column in columns and column not in other_columns)
+
+
+def canonical_annotation_columns(table, columns):
+    if not columns:
+        return table
+    primary, *aliases = columns
+    result = table.drop(columns=aliases).rename(columns={primary: 'annotation_file'})
+    if aliases:
+        value = table[primary]
+        for alias in aliases:
+            current, alternate = value.str.strip(), table[alias].str.strip()
+            if (current.ne('') & alternate.ne('') & current.ne(alternate)).any():
+                raise ValueError('Conflicting annotation file column values.')
+            value = value.mask(current.eq(''), table[alias])
+        result['annotation_file'] = value
+    return result
 
 BOUTLIST_FIELDS = (
     'bout_id', 'trial_id', 'phase', 'victim_id_at_capture',
     'captor_id_at_capture', 'resolution_width', 'resolution_height', 'video_width',
     'video_height', 'fps', 'analysis_start_frame', 'analysis_end_frame',
     'capture_frame', 'nest_x_px', 'nest_y_px', 'hive_reference_frame',
-    'scale_px_per_cm', 'scale_calibration', 'detection_file', 'origin_video_file',
+    'scale_px_per_cm', 'scale_calibration', 'annotation_file', 'origin_video_file',
     'camera_motion', 'camera_anchor_keyframes', 'trk_file', 'manual_track_file',
     'trk_capture_frame', 'trk_video_reference', 'frame_offset', 'x_offset', 'y_offset',
     'trk_align_first_frame', 'trk_align_last_frame', 'trk_reverse', 'trk_fps',
@@ -20,7 +53,7 @@ BOUTLIST_FIELDS = (
 
 
 # Initial mapping follows the supplied tethered bout list. Unlisted items are opt-in.
-_DEFAULT_COLUMNS = set('trial_id phase origin_video_file detection_file fps analysis_start_frame analysis_end_frame capture_frame nest_x_px nest_y_px scale_px_per_cm scale_calibration camera_motion'.split())
+_DEFAULT_COLUMNS = set('trial_id phase origin_video_file annotation_file fps analysis_start_frame analysis_end_frame capture_frame nest_x_px nest_y_px scale_px_per_cm scale_calibration camera_motion'.split())
 DEFAULT_MAPPING = {key: key if key in _DEFAULT_COLUMNS else '' for key in BOUTLIST_FIELDS}
 JSON_FIELDS = {'scale_calibration', 'info_points', 'info_events', 'camera_anchor_keyframes'}
 
@@ -52,8 +85,11 @@ def mapping_from_catalog(sync_fields, verification):
 def canonical_columns(table, mapping):
     """Build a canonical view without modifying the source CSV or its cell spelling."""
     mapping = validate_mapping(mapping)
+    table = canonical_annotation_columns(table, annotation_file_columns(table, mapping))
     names = {column: key for key, column in mapping.items() if column and column in table}
-    result = table.drop(columns=[key for key in mapping if key in table and key not in names]).rename(columns=names).copy()
+    known = (*mapping, *ANNOTATION_FILE_COLUMNS)
+    hidden = [key for key in dict.fromkeys(known) if key in table and key not in names]
+    result = table.drop(columns=hidden).rename(columns=names).copy()
     identifiers = [key for key in ('bout_id', 'trial_id') if key in result]
     if len(identifiers) > 1:
         values = result[identifiers].apply(lambda column: column.str.strip())

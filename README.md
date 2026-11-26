@@ -4,7 +4,7 @@ English | [中文](README_zh.md)
 
 ![Annotation Reviewer interface](packaging/AnnotationReviewerUI_view1.png)
 
-A cross-platform Qt application for reviewing video annotations, with a separately packaged YOLO `DetectionWorker`. It supports video playback, annotation display and editing, manual-trajectory alignment and matching, model inference, and annotated-video export. Each video has one SQLite annotation file containing raw data, final annotations, metadata, and command history. Existing CSV files can be imported. Save updates the current SQLite file; Save as adds a timestamp by default and can write SQLite or export a compatible CSV file.
+A cross-platform Qt application for reviewing video annotations, with a separately packaged YOLO `InferenceWorker`. It supports video playback, annotation display and editing, manual-trajectory alignment and matching, model inference, and annotated-video export. Each video has one SQLite annotation file containing raw data, final annotations, metadata, and command history. Existing CSV files can be imported. Save updates the current SQLite file; Save as adds a timestamp by default and can write SQLite or export a compatible CSV file.
 
 ## Main Features
 
@@ -15,7 +15,7 @@ A cross-platform Qt application for reviewing video annotations, with a separate
 - Opening files through startup arguments, or jumping to a segment and selecting IDs from a review queue or target arguments; neither requires a Boutlist. See the [navigation interface](docs/en/01_Basic_Operations.md#135-review-queue-and-navigation-interface)
 - Spatial and temporal alignment and binding of manual and automatic trajectories
 - Command history, recovery files, and cache management
-- Loading Ultralytics YOLO `.pt` models through the independent `DetectionWorker`
+- Loading Ultralytics YOLO `.pt` models through the independent `InferenceWorker`
 - CPU, NVIDIA CUDA, and Apple Silicon MPS inference
 - Annotated-video export through FFmpeg
 
@@ -27,10 +27,10 @@ Windows and Linux use a portable folder with sibling components:
 AnnotationReviewer-<platform>/
 ├─ AnnotationReviewer.exe / AnnotationReviewer  # Main application
 ├─ _internal/                                   # Main application libraries
-├─ DetectionWorker/                             # Inference executable and libraries
+├─ InferenceWorker/                             # Inference executable and libraries
 ├─ runtime/{bin,lib,licenses}/                  # FFmpeg, FFprobe, and libmpv
 ├─ settings.ini                                 # User configuration
-├─ presets_detection/                           # Inference postprocessing presets
+├─ presets_inference/                           # Inference postprocessing presets
 ├─ translations/                                # UI language files
 ├─ cache/{overlay_layers,pts,recovery}/         # Caches and recovery data
 └─ models/                                      # Model weights
@@ -42,11 +42,11 @@ The macOS portable package contains all executable dependencies inside the `.app
 AnnotationReviewer-macos-<arch>/
 ├─ AnnotationReviewer.app/Contents/
 │  ├─ MacOS/AnnotationReviewer
-│  ├─ Helpers/{DetectionWorker.app,media-runtime/bin/}
+│  ├─ Helpers/{InferenceWorker.app,media-runtime/bin/}
 │  ├─ Frameworks/                               # Python, Qt, media-runtime/lib, etc.
 │  └─ Resources/                                # Default configuration, presets, licenses
 ├─ settings.ini                                 # User configuration
-├─ presets_detection/                           # Inference postprocessing presets
+├─ presets_inference/                           # Inference postprocessing presets
 ├─ translations/                                # UI language files
 ├─ cache/{overlay_layers,pts,recovery}/         # Caches and recovery data
 ├─ models/                                      # Model weights
@@ -57,7 +57,7 @@ AnnotationReviewer-macos-<arch>/
 
 See [macOS packaging and diagnostics](docs/en/ARCHITECTURE.md#14-macos-portable-packaging-diagnostics-and-signing).
 
-The GUI does not bundle PyTorch, Ultralytics, or scikit-image; model inference runs in `DetectionWorker`. The GUI uses SciPy for trajectory interpolation and smoothing. Starting or stopping inference, or a GPU-memory error in the worker, therefore does not directly bring down the GUI process.
+The GUI does not bundle PyTorch, Ultralytics, or scikit-image; model inference runs in `InferenceWorker`. The GUI uses SciPy for trajectory interpolation and smoothing. Starting or stopping inference, or a GPU-memory error in the worker, therefore does not directly bring down the GUI process.
 
 Architecture and backend boundaries are described in the [English architecture guide](docs/en/ARCHITECTURE.md) and [Chinese architecture guide](docs/zh/ARCHITECTURE.md).
 
@@ -76,11 +76,11 @@ The former `mpv_native` embedded-window mode is not a supported release mode.
 - `OpenGL`: high-performance previews.
 - `Qt/OpenCV CPU`: a fallback that does not require CUDA.
 
-The release GUI does not bundle PyTorch. “CUDA” in the Windows CUDA package means that `DetectionWorker` can use CUDA for YOLO inference.
+The release GUI does not bundle PyTorch. “CUDA” in the Windows CUDA package means that `InferenceWorker` can use CUDA for YOLO inference.
 
 ### OpenCV
 
-The GUI and DetectionWorker use `opencv-python-headless` on Windows, macOS, and Linux. It provides video reading, color conversion, resizing, geometric transforms, and CPU image processing. Qt supplies application windows, so OpenCV's separate window components are unnecessary.
+The GUI and InferenceWorker use `opencv-python-headless` on Windows, macOS, and Linux. It provides video reading, color conversion, resizing, geometric transforms, and CPU image processing. Qt supplies application windows, so OpenCV's separate window components are unnecessary.
 
 ## Shared Media Runtime
 
@@ -152,7 +152,7 @@ Requirements: 64-bit Python 3.12 and 7-Zip.
 packaging\build_release.cmd
 ```
 
-The default build includes a CUDA/CPU-compatible DetectionWorker and the published shared media runtime. To build a CPU-only Worker:
+The default build includes a CUDA/CPU-compatible InferenceWorker and the published shared media runtime. To build a CPU-only Worker:
 
 ```powershell
 .\packaging\build_release.ps1 -WorkerFlavor cpu
@@ -208,7 +208,7 @@ For local builds, pass `python packaging/build_release.py --release-tag 0.55 --a
 
 There are no maintained 32-bit, Windows 7, Windows 8.1, or separate macOS 12 builds.
 
-The public build workflow includes path and configuration tests for Windows, macOS, and Ubuntu 22.04/24.04. Clear all platform-build selections to run only source checks. Post-build checks verify GUI imports, the Worker JSON protocol, and media dependency loading from another working directory. Linux media-runtime checks also run without `LD_LIBRARY_PATH`. These checks do not replace real-desktop testing of playback, precise seeking, detection, export, and saving.
+The public build workflow includes path and configuration tests for Windows, macOS, and Ubuntu 22.04/24.04. Clear all platform-build selections to run only source checks. Post-build checks verify GUI imports, the Worker JSON protocol, and media dependency loading from another working directory. Linux media-runtime checks also run without `LD_LIBRARY_PATH`. These checks do not replace real-desktop testing of playback, precise seeking, inference, export, and saving.
 
 ## Languages and Documentation
 

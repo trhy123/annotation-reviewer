@@ -46,7 +46,7 @@ This manual describes the inputs, operating procedures, practical effects, algor
 - Hover over labels for explanations and over input fields to view their current contents; buttons and checkboxes describe their actions.
 - Percentage match scores, model confidence, geometric residuals, and position sources are different measures.
 - Interpolation, smoothing, redistribution, and position holding rely on assumptions. Visually smooth results alone do not establish more accurate reconstruction of actual motion.
-- Save original videos, detection outputs, and manually reviewed results separately. Recovery snapshots support recovery and do not replace formal results.
+- Save original videos, inference outputs, and manually reviewed results separately. Recovery snapshots support recovery and do not replace formal results.
 
 ## 0.5 Task-Based Reference
 

@@ -77,13 +77,13 @@ class ResultFileLifecycleTests(unittest.TestCase):
                 store.save(fixtures.rows())
 
     def test_directory_discovery_does_not_leave_sidecars_beside_every_project(self):
-        from detection.detection_artifacts import final_result_csvs, matching_results
+        from inference.inference_artifacts import final_result_files, matching_results
         from core.annotation_store import metadata
         paths = [self.root/f'video{i}_detections.sqlite' for i in range(4)]
         for path in paths:
             with ResultStore(path) as store:
                 store.save(fixtures.rows(), metadata_values={'state':'complete', 'has_reviewed':True, 'video':'video0.mp4'})
-        self.assertEqual(len(final_result_csvs(self.root)), 4)
+        self.assertEqual(len(final_result_files(self.root)), 4)
         matching_results(self.root/'video0.mp4', [self.root])
         for path in paths:
             metadata(path)

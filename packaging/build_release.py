@@ -20,7 +20,7 @@ from typing import Iterable
 from urllib.parse import quote
 
 APP_NAME = "AnnotationReviewer"
-WORKER_NAME = "DetectionWorker"
+WORKER_NAME = "InferenceWorker"
 PYTHON_MINOR = (3, 12)
 DEFAULT_TORCH_VERSION = "2.11.0"
 DEFAULT_TORCHVISION_VERSION = "0.26.0"
@@ -48,12 +48,12 @@ GUI_INTERNAL_MODULES = (
     "core.session_recovery",
     "ui.inference_controller",
     "ui.postprocess_lab",
-    "detection.detection_config",
-    "detection.raw_detection_cache",
+    "inference.inference_config",
+    "inference.raw_inference_cache",
     "core.annotation_import",
     "core.annotation_store",
     "workers.annotation_save",
-    "detection.detection_artifacts",
+    "inference.inference_artifacts",
 )
 
 MEDIA_RUNTIME_REPO = "trhy123/annotation-reviewer-media-runtime"
@@ -179,7 +179,7 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
         "--runtime-hook", PACKAGING_ROOT / "hooks" / "runtime-gui.py",
         "--add-data", f"{APP_ICON}{os.pathsep}packaging",
         "--add-data", f"{ROOT / ('settings.'+host_os()+'.ini')}{os.pathsep}.",
-        "--collect-submodules", "detection",
+        "--collect-submodules", "inference",
         "--hidden-import", "PySide6.QtOpenGL", "--hidden-import", "PySide6.QtOpenGLWidgets",
         "--exclude-module", "torch", "--exclude-module", "torchvision",
         "--exclude-module", "ultralytics", "--exclude-module", "skimage",
@@ -220,7 +220,7 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
         "--additional-hooks-dir", PACKAGING_ROOT / "hooks",
         "--runtime-hook", PACKAGING_ROOT / "hooks" / "runtime-worker.py",
         "--collect-data", "ultralytics",
-        "--collect-submodules", "detection",
+        "--collect-submodules", "inference",
         "--hidden-import", "skimage.metrics", "--hidden-import", "scipy.optimize",
         "--hidden-import", "matplotlib.backends.backend_agg",
         "--hidden-import", "ultralytics.trackers", "--hidden-import", "ultralytics.models.yolo",
@@ -235,7 +235,7 @@ def pyinstaller_worker(py: Path, build_root: Path) -> Path:
     ]
     if not APP_ICON.is_file():
         raise RuntimeError(f"Application icon is missing: {APP_ICON}")
-    args.append(ROOT / "detection" / "detection_worker.py")
+    args.append(ROOT / "inference" / "inference_worker.py")
     run(args, log=build_root / "worker-build.log")
     # macOS must embed a signable bundle: raw PyInstaller onedir trees contain
     # unsigned .py/data files and are invalid inside Contents/Helpers.
@@ -583,7 +583,7 @@ def validate_suite(suite: Path, target: str, *, media_runtime: bool = True) -> N
             if isinstance(payload, dict) and payload.get("event") == "device_probe" and payload.get("ok"):
                 probe_ok = True
         if result.returncode or not probe_ok:
-            raise RuntimeError(f"DetectionWorker device_probe failed (exit {result.returncode}): {result.stderr[-2000:]}")
+            raise RuntimeError(f"InferenceWorker device_probe failed (exit {result.returncode}): {result.stderr[-2000:]}")
         if media_runtime:
             suffix = ".exe" if target == "windows" else ""
             for name in ("ffmpeg", "ffprobe"):
@@ -592,7 +592,7 @@ def validate_suite(suite: Path, target: str, *, media_runtime: bool = True) -> N
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build separate self-contained GUI and DetectionWorker bundles.")
+    parser = argparse.ArgumentParser(description="Build separate self-contained GUI and InferenceWorker bundles.")
     parser.add_argument("--target", choices=["current", "windows", "macos", "linux"], default="current")
     parser.add_argument("--arch", choices=["amd64", "arm64"], default=None)
     parser.add_argument("--worker-flavor", choices=["auto", "cuda", "cpu", "native"], default="auto")
@@ -689,7 +689,7 @@ def main() -> int:
     # optional source-check runner must not block this build.
     run([gui_py, "-m", "unittest", "discover", "-s", "tests", "-p", "test_help_and_resources.py", "-v"])
     run([worker_py, "-c", "import torch,torchvision,ultralytics,cv2,skimage,scipy; print(torch.__version__, torch.version.cuda)"])
-    run([worker_py, ROOT / "detection" / "detection_worker.py", "--probe-device", "--device", "cpu"])
+    run([worker_py, ROOT / "inference" / "inference_worker.py", "--probe-device", "--device", "cpu"])
 
     started = time.perf_counter()
     gui_bundle = pyinstaller_gui(gui_py, build_root)
@@ -708,11 +708,11 @@ def main() -> int:
         resources.mkdir(parents=True, exist_ok=True)
         helpers.mkdir(parents=True, exist_ok=True)
         shutil.copytree(worker_bundle, helpers / f"{WORKER_NAME}.app", symlinks=True)
-        shutil.copytree(ROOT / "presets_detection", resources / "presets_detection")
+        shutil.copytree(ROOT / "presets_inference", resources / "presets_inference")
     else:
         copy_tree_contents(gui_bundle, suite)
         shutil.copytree(worker_bundle, suite / WORKER_NAME, symlinks=True)
-    shutil.copytree(ROOT / "presets_detection", suite / "presets_detection")
+    shutil.copytree(ROOT / "presets_inference", suite / "presets_inference")
     shutil.copytree(ROOT / "translations", suite / "translations")
     # macOS keeps an immutable template inside Resources and an editable sibling
     # settings.ini for portable use. Windows/Linux retain their onedir layout.
@@ -782,7 +782,7 @@ def main() -> int:
         gui_exe = mac_bin / APP_NAME
     else:
         (suite / "models").mkdir(exist_ok=True)
-        (suite / "detection_results").mkdir(exist_ok=True)
+        (suite / "inference_results").mkdir(exist_ok=True)
         (suite / "runtime").mkdir(exist_ok=True)
         worker_exe = suite / WORKER_NAME / (f"{WORKER_NAME}.exe" if target == "windows" else WORKER_NAME)
         gui_exe = suite / (f"{APP_NAME}.exe" if target == "windows" else APP_NAME)

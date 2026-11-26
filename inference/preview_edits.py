@@ -6,7 +6,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from detection.raw_detection_cache import metadata_table, read_metadata, preview_frame
+from inference.raw_inference_cache import metadata_table, read_metadata, preview_frame
 
 
 def clean(value):
@@ -35,7 +35,7 @@ class PreviewEdits:
 
     def frame_rows(self, token, frame):
         if token is None:
-            return preview_frame(self.source.lab.detection.raw_cache, frame)
+            return preview_frame(self.source.lab.inference.raw_cache, frame)
         return self.source.readers[token].rows(frame)
 
     def writable_result(self, token):
@@ -112,7 +112,7 @@ class PreviewEdits:
         # refer to it. Retain a per-frame high-water mark across undo and restart.
         watermarks = {}
         if raw:
-            with closing(sqlite3.connect(self.source.lab.detection.raw_cache)) as lookup:
+            with closing(sqlite3.connect(self.source.lab.inference.raw_cache)) as lookup:
                 if lookup.execute("SELECT 1 FROM sqlite_master WHERE name='raw_edit_ordinals'").fetchone():
                     watermarks = dict(lookup.execute('SELECT frame,next_index FROM raw_edit_ordinals'))
         after = {int(f): self.normalize(rows, raw, max(watermarks.get(int(f),0),
@@ -127,12 +127,12 @@ class PreviewEdits:
             return token, set()
         before, after = ({f: mapping[f] for f in changed} for mapping in (before, after))
         if raw:
-            metadata = read_metadata(self.source.lab.detection.raw_cache)
+            metadata = read_metadata(self.source.lab.inference.raw_cache)
             if metadata.get('state') in ('running', 'paused'):
                 raise ValueError('Stop inference before editing its Raw cache.')
         elif record:
             token = self.writable_result(token)
-        path = token or self.source.lab.detection.raw_cache
+        path = token or self.source.lab.inference.raw_cache
         db = sqlite3.connect(path, timeout=10)
         try:
             with db:

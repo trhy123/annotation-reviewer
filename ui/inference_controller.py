@@ -8,7 +8,7 @@ import copy
 import json
 import sqlite3
 import tempfile
-from detection.detection_artifacts import create_run_directory
+from inference.inference_artifacts import create_run_directory
 from pathlib import Path
 from shiboken6 import isValid
 
@@ -25,12 +25,12 @@ def temporary_worker_file(text, suffix):
     with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', prefix='annotation-reviewer-', suffix=suffix, delete=False) as file:
         file.write(text)
         return Path(file.name)
-from detection.detection_config import default_preset
+from inference.inference_config import default_preset
 MAIN_PARAMETERS = ("MAIN_DET_CONF_THRESHOLD", "LOW_DET_CONF_THRESHOLD", "LOW_CONF_MAX_SECONDS", "MAX_LOST_SECONDS", "RETRIEVAL_WINDOW_SECONDS", "DORMANT_STATIC_SECONDS",
                    "MAX_INTERP_SECONDS", "MAX_DROP_INTERP_SECONDS", "STATIC_RELINK_DIST_FACTOR",
                    "STATIC_MAX_DISPLACEMENT_FACTOR", "HORNET_IDENTITY_MEMORY_SECONDS",
                    "HORNET_POSITION_HOLD_SECONDS", "ASSIGNMENT_AMBIGUITY_MARGIN", "ADJACENT_RESIDUAL_FACTOR")
-CACHE_FILTER = "Raw detection cache (*.sqlite *.sqlite3 *.db);;All files (*)"
+CACHE_FILTER = "Raw inference cache (*.sqlite *.sqlite3 *.db);;All files (*)"
 MODEL_INFO_TIMEOUT_MS = 45000
 
 
@@ -67,7 +67,7 @@ def input_label(text, widget):
 def protect_inputs(root, *, value_tips=False):
     guard = NoWheelInputs(root)
     guard.value_tips = value_tips
-    root._detection_wheel_guard = guard
+    root._inference_wheel_guard = guard
     for widget in [root, *root.findChildren(QWidget)]:
         if isinstance(widget, (QComboBox, QAbstractSpinBox, QLineEdit, QCheckBox)):
             if value_tips or bool(widget.property('inferenceValueTip')):
@@ -110,7 +110,7 @@ def mode_combo(parent=None, mode="raw-postprocess"):
 
 
 def cache_metadata(path):
-    from detection.raw_detection_cache import read_metadata
+    from inference.raw_inference_cache import read_metadata
 
     metadata = read_metadata(path)
     if not metadata.get("video_path"):
@@ -150,17 +150,17 @@ class InferenceUIController(QObject):
         from ui.postprocess_lab import PostprocessLabController
         self.lab = PostprocessLabController(self)
         # A cache is a video-scoped input, never an application preference.
-        main.settings.remove("detection/raw_cache")
+        main.settings.remove("inference/raw_cache")
         main.settings.sync()
 
     def restore_config(self):
-        from detection.detection_config import load_config
+        from inference.inference_config import load_config
         from app.settings import read_postprocess_settings, write_postprocess_settings
         try:
             values = read_postprocess_settings(self.main.settings)
-            preset = values["preset"] if values else str(self.main.settings.value("detection/preset", default_preset()))
+            preset = values["preset"] if values else str(self.main.settings.value("inference/preset", default_preset()))
             self.config = load_config(preset, overrides=values)
-            if self.main.settings.contains('detection/postprocess_config'):
+            if self.main.settings.contains('inference/postprocess_config'):
                 write_postprocess_settings(self.main.settings, self.config)
         except (ValueError, TypeError, KeyError):
             self.config = load_config()
@@ -176,11 +176,11 @@ class InferenceUIController(QObject):
     def set_config(self, config):
         changed = self.config != config
         self.config = copy.deepcopy(config)
-        self.main.settings.setValue("detection/preset", config["preset"])
+        self.main.settings.setValue("inference/preset", config["preset"])
         from app.settings import write_postprocess_settings
         write_postprocess_settings(self.main.settings, config)
         if config.get('confidence_policy') == 'dual_stream_v1':
-            self.main.settings.setValue('detection/yolo_conf', config['parameters']['LOW_DET_CONF_THRESHOLD'])
+            self.main.settings.setValue('inference/yolo_conf', config['parameters']['LOW_DET_CONF_THRESHOLD'])
         self.main.settings.sync()
         self.sync_confidence_controls(config)
         if changed and hasattr(self, 'lab') and (self.lab.b is None or self.lab.b.result.get('config') != config):
@@ -326,12 +326,12 @@ class InferenceUIController(QObject):
             else:
                 signal, getter = widget.editingFinished, widget.text
             def persist(*_, field=key, value=getter):
-                self.main.settings.setValue("detection/" + field, value())
+                self.main.settings.setValue("inference/" + field, value())
                 self.main.settings.sync()
             signal.connect(persist)
 
     def effective_config(self):
-        from detection.detection_config import load_config
+        from inference.inference_config import load_config
 
         return copy.deepcopy(self.config) if self.config is not None else load_config()
 
@@ -366,7 +366,7 @@ class InferenceUIController(QObject):
             if answer == QMessageBox.StandardButton.Cancel:
                 self.cache_btn.setChecked(self.raw_cache is not None)
                 return
-        path, _ = get_open_file_name(self.main, tr("Choose upstream raw detection cache"), str(self.raw_cache or ""), CACHE_FILTER)
+        path, _ = get_open_file_name(self.main, tr("Choose upstream raw inference cache"), str(self.raw_cache or ""), CACHE_FILTER)
         if path:
             self.mount_cache(path)
         self.cache_btn.setChecked(self.raw_cache is not None)
@@ -381,7 +381,7 @@ class InferenceUIController(QObject):
             video = Path(metadata["video_path"]).resolve()
             current = self.main.session.video_path
             if current is not None and Path(current).resolve() != video:
-                from detection.detection_artifacts import identical_video_content
+                from inference.inference_artifacts import identical_video_content
                 if identical_video_content(current, video):
                     video = Path(current).resolve()
                     metadata = dict(metadata, video_path=str(video))
@@ -596,7 +596,7 @@ class InferenceUIController(QObject):
                             "last_frame": payload.get("last_frame", payload.get("frame", "?"))}
                 if event in {"paused", "done", "stopped"}:
                     try:
-                        from detection.raw_detection_cache import read_metadata
+                        from inference.raw_inference_cache import read_metadata
                         metadata.update(read_metadata(self.raw_cache))
                     except (OSError, ValueError, sqlite3.Error):
                         pass  # The next event/cache selection can refresh metadata after a worker error.
@@ -708,9 +708,9 @@ class InferenceUIController(QObject):
 def install_batch_controls(dialog):
     row = QHBoxLayout()
     dialog.mode_combo = mode_combo(dialog, str(dialog.main.settings.value(
-        "detection/batch_mode", dialog.main.inference_mode_combo.currentData())))
+        "inference/batch_mode", dialog.main.inference_mode_combo.currentData())))
     def save_mode(*_):
-        dialog.main.settings.setValue("detection/batch_mode", dialog.mode_combo.currentData())
+        dialog.main.settings.setValue("inference/batch_mode", dialog.mode_combo.currentData())
         dialog.main.settings.sync()
     dialog.mode_combo.currentIndexChanged.connect(save_mode)
     row.addWidget(QLabel(tr("Mode:")))
@@ -721,7 +721,7 @@ def install_batch_controls(dialog):
     dialog.add_btn.setText(tr("Add caches" if dialog.mode_combo.currentData() == "replay" else "Add videos"))
     protect_inputs(dialog)
     dialog.out_dir_edit.editingFinished.connect(lambda: (
-        dialog.main.settings.setValue("detection/output_dir", dialog.out_dir_edit.text()),
+        dialog.main.settings.setValue("inference/output_dir", dialog.out_dir_edit.text()),
         dialog.main.settings.sync()))
 
 

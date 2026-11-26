@@ -1,5 +1,5 @@
-"""Per-instance detection postprocessing presets (no shared mutable defaults)."""
-from detection.postprocess.pipeline import validate_pipeline
+"""Per-instance inference postprocessing presets (no shared mutable defaults)."""
+from inference.postprocess.pipeline import validate_pipeline
 import copy
 import json
 import math
@@ -18,12 +18,12 @@ def _key(value):
 def _bundled_presets_directory() -> Path:
     """Immutable schema/default presets, available before QApplication exists."""
     if macos_bundle() is not None:
-        return bundled_resources_root() / "presets_detection"
+        return bundled_resources_root() / "presets_inference"
     if not is_packaged():
-        return RESOURCE_DIR / "presets_detection"
-    candidates = [bundled_resources_root() / "presets_detection"]
+        return RESOURCE_DIR / "presets_inference"
+    candidates = [bundled_resources_root() / "presets_inference"]
     if getattr(sys, "_MEIPASS", None):
-        candidates.append(Path(sys._MEIPASS) / "presets_detection")
+        candidates.append(Path(sys._MEIPASS) / "presets_inference")
     return next((path for path in candidates if path.is_dir()), candidates[0])
 
 
@@ -32,11 +32,11 @@ def presets_directory() -> Path:
 
     This function is called during imports, before app.config has initialized
     the writable Application Support directory. Never require user-data setup
-    simply to import detection.detection_config.
+    simply to import the inference configuration.
     """
     bundle = macos_bundle()
     if bundle is not None:
-        user_presets = application_data_root() / "presets_detection"
+        user_presets = application_data_root() / "presets_inference"
         if user_presets.is_dir() and any(
             p.name != "postprocess_schema.json" for p in user_presets.glob("*.json")
         ):
@@ -63,11 +63,19 @@ LEGACY_KEYS = {
 }
 
 
+def _preset_files():
+    # Older portable installs may still carry custom presets under the old name.
+    names = {}
+    for directory in (presets_directory(), application_data_root() / "presets_detection"):
+        for path in directory.glob("*.json"):
+            if path.name != "postprocess_schema.json":
+                names.setdefault(path.name.casefold(), path)
+    return sorted(names.values())
+
+
 def list_presets():
     result = []
-    for path in sorted(presets_directory().glob("*.json")):
-        if path.name == "postprocess_schema.json":
-            continue
+    for path in _preset_files():
         value = json.loads(path.read_text(encoding="utf-8-sig"))
         result.append((value["preset"], value["preset"], path, value))
     return sorted(result, key=lambda entry: (not bool(entry[3].get('default')), entry[0].casefold()))
@@ -76,7 +84,7 @@ def list_presets():
 def preset_tip(preset, key):
     """Read preset-owned help; missing, blank or unreadable help has no fallback."""
     try:
-        paths = sorted(presets_directory().glob('*.json'))
+        paths = _preset_files()
     except OSError:
         return '--'
     for path in paths:
@@ -120,7 +128,7 @@ def load_config(preset=None, overrides=None):
                 all(set(schema[group]) - set(overrides.get(group, {})) <=
                     (set(schema[group]) - set(LEGACY_KEYS[group])) for group in ("modules", "parameters")))
     if match is None and not complete:
-        raise ValueError(f"Unknown detection preset: {preset}")
+        raise ValueError(f"Unknown inference preset: {preset}")
     config = copy.deepcopy(schema)
     config["preset"] = name
     # A saved snapshot must not inherit new same-name preset behavior.
@@ -137,7 +145,7 @@ def load_config(preset=None, overrides=None):
         if unknown:
             raise ValueError(f"Unknown config fields: {sorted(unknown)}")
         if overrides.get("version", 1) != 1:
-            raise ValueError("Unsupported detection config version")
+            raise ValueError("Unsupported inference config version")
         config['confidence_policy'] = overrides.get('confidence_policy', config['confidence_policy'])
         if config['confidence_policy'] not in ('legacy', 'dual_stream_v1'):
             raise ValueError('Unsupported confidence policy')

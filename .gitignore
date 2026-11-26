@@ -1,6 +1,6 @@
 .build-envs/
-build-output/
 release/
+/docs/build/.tools/
 __pycache__/
 .pytest_cache/
 .pycache/
@@ -11,7 +11,7 @@ __pycache__/
 *.onnx
 runtime/
 cache/
-detection_results/
+inference_results/
 settings.ini
 annotation_reviewer_startup_error.log
 tests/.real-regression/

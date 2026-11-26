@@ -15,8 +15,8 @@ import types
 import numpy as np
 import pandas as pd
 
-from detection.detection_config import load_config
-from detection.postprocess_lab import ReplayService, packed, signature
+from inference.inference_config import load_config
+from inference.postprocess_lab import ReplayService, packed, signature
 
 
 def result_rows(result):
@@ -25,7 +25,7 @@ def result_rows(result):
 
 
 def benchmark(record, output, start, end, preset='baseline', repeats=5, compare=False):
-    import detection.detection_engine as engine
+    import inference.inference_engine as engine
     config = load_config(record['config']['preset'], record['config']) if preset == 'baseline' else load_config(preset)
     output = Path(output) / time.strftime('benchmark-%Y%m%d-%H%M%S')
     output.mkdir(parents=True, exist_ok=False)
@@ -52,7 +52,7 @@ def benchmark(record, output, start, end, preset='baseline', repeats=5, compare=
             source = subprocess.check_output(['git', '-c', f'safe.directory={Path(__file__).parent.as_posix()}',
                 'show', '559dc2b:detection_engine.py'], cwd=Path(__file__).parent).decode('utf-8-sig')
             old = types.ModuleType('pre_lab_engine')
-            old.__file__ = str(Path(engine.__file__).parent.parent / 'detection_engine.py')
+            old.__file__ = str(Path(engine.__file__).parent.parent / 'inference_engine.py')
             exec(compile(source, '559dc2b:detection_engine.py', 'exec'), old.__dict__)
             metadata = service.inputs.metadata
             options = {key: metadata[key] for key in ('decode_backend','ffmpeg_path','ffprobe_path',

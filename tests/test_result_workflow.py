@@ -11,13 +11,13 @@ import pandas as pd
 from core.annotation_store import load_annotations, metadata, read_history, read_commands
 from core.reviewer_core import V5AnnotationSession
 from workers.annotation_save import AnnotationSaveWorker
-import test_detection_cache_pipeline as fixtures
+import test_inference_cache_pipeline as fixtures
 import test_settings_roundtrip
 
 
 class ResultWorkflowTests(unittest.TestCase):
     def test_actual_inference_and_batch_entry_write_one_self_contained_project(self):
-        from detection.raw_detection_cache import RawCacheReader
+        from inference.raw_inference_cache import RawCacheReader
         fixture=fixtures.CachePipelineTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
         result=fixture.root/'project.sqlite'
         analyzer=fixture.analyzer();self.addCleanup(analyzer.close)
@@ -42,7 +42,7 @@ class ResultWorkflowTests(unittest.TestCase):
         self.assertEqual(load_annotations(copy)[0].loc[lambda d:d['_review_uid'].eq(uid),'x'].iloc[0],55)
 
     def test_actual_replay_and_review_worker_roundtrip(self):
-        from detection.detection_worker import run_once
+        from inference.inference_worker import run_once
         fixture=fixtures.CachePipelineTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
         with contextlib.redirect_stdout(io.StringIO()):fixture.run_capture()
         args=argparse.Namespace(video=fixture.video,model=Path('unused.pt'),output_dir=fixture.root/'results',
@@ -50,7 +50,7 @@ class ResultWorkflowTests(unittest.TestCase):
             scale=None,motion_max_dim=480,reid='0',control_file='',progress_interval=0.5,emit_progress_rows=True,
             decode_backend='opencv',ffmpeg_path='ffmpeg',ffprobe_path='ffprobe',ffmpeg_hwaccel='none',
             ffmpeg_video_codec='auto',ffmpeg_threads=0,yolo_batch_size=1,batch_wait=0.35,predict_workers=1,pipeline='track_batch')
-        with patch('detection.detection_worker.collect_provenance',return_value={}),patch('detection.detection_worker.emit'),contextlib.redirect_stdout(io.StringIO()):
+        with patch('inference.inference_worker.collect_provenance',return_value={}),patch('inference.inference_worker.emit'),contextlib.redirect_stdout(io.StringIO()):
             result=run_once(args,'cpu',False)
         data,meta=load_annotations(result)
         self.assertEqual(meta['state'],'complete');self.assertEqual(meta['video'],str(fixture.video.resolve()))

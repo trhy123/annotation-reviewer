@@ -906,11 +906,11 @@ def help_message(key, **values):
 
 
 TEXT.update({
-    'detection.preview.raw_mixed': 'Compare Raw with loaded postprocess results. Completed ranges remain loaded.',
-    'detection.preview.changes': 'Ignore ID renumbering. Unchanged overlays fade to 30%; discarded Raw boxes are black.',
-    'detection.preview.save': 'Save the displayed Raw/Mixed/Trial source as a normal annotation database; review data stays unchanged.',
-    'detection.preview.apply_raw': 'Copy manual box/class edits, additions and deletions to Raw. Stable ID renumbering is not copied.',
-    'detection.preview.reprocess': 'Recompute loaded ranges containing directly edited Raw frames, using each range\'s config and preceding context.',
+    'inference.preview.raw_mixed': 'Compare Raw with loaded postprocess results. Completed ranges remain loaded.',
+    'inference.preview.changes': 'Ignore ID renumbering. Unchanged overlays fade to 30%; discarded Raw boxes are black.',
+    'inference.preview.save': 'Save the displayed Raw/Mixed/Trial source as a normal annotation database; review data stays unchanged.',
+    'inference.preview.apply_raw': 'Copy manual box/class edits, additions and deletions to Raw. Stable ID renumbering is not copied.',
+    'inference.preview.reprocess': 'Recompute loaded ranges containing directly edited Raw frames, using each range\'s config and preceding context.',
     'types.marker_types': 'Choose the marker fields and their styles. Save settings applies the changes.',
     'display.hud.frame': 'Show the current decoded frame number and total frame count in the fixed HUD. Video export uses the same setting.',
     'display.hud.time': 'Show the elapsed time and total duration of the source video in the HUD. Video export uses the same setting.',

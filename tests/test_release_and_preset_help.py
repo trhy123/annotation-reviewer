@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from detection.detection_config import preset_tip
+from inference.inference_config import preset_tip
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('release_builder', ROOT/'packaging/build_release.py')
@@ -19,7 +19,7 @@ spec.loader.exec_module(builder)
 
 class PresetHelpTests(unittest.TestCase):
     def test_file_edits_and_invalid_values_have_no_builtin_fallback(self):
-        with tempfile.TemporaryDirectory() as folder, patch('detection.detection_config.presets_directory', return_value=Path(folder)):
+        with tempfile.TemporaryDirectory() as folder, patch('inference.inference_config.presets_directory', return_value=Path(folder)):
             path = Path(folder)/'custom.json'
             for value, expected in [(' Custom help ', 'Custom help'), ('', '--'), ('  ', '--'), (None, '--'), (42, '--')]:
                 path.write_text(json.dumps({'preset':'General', 'aliases':['Default'], 'tips':{'dual_confidence':value}}), encoding='utf-8')
@@ -137,7 +137,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn('-${{ env.AR_RELEASE_TAG }}.', upload['name'])
             self.assertEqual(upload['path'], 'release/'+upload['name'])
         manuals = {upload['name']: upload['path'] for upload in uploads['manual-pdfs']}
-        names = ['${{ steps.manuals.outputs.' + language + ' }}' for language in ('english', 'chinese')]
+        names = ['${{ steps.manuals.outputs.' + language + ' }}' for language in ('en', 'zh')]
         self.assertEqual(manuals, {name: 'release/'+name for name in names})
         self.assertIn('manual-pdfs', workflow['jobs']['publish-release']['needs'])
 

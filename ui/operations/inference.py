@@ -73,7 +73,7 @@ class OperationsInferenceMixin:
         dl.setContentsMargins(4, 1, 2, 0)
         dl.setHorizontalSpacing(5)
         dl.setVerticalSpacing(3)
-        self.inference_model_edit = QLineEdit(self.display_file_path(resolve_config_path(self.settings.value("detection/model_path", DEFAULT_MODEL_CONFIG), DEFAULT_MODEL_PATH)))
+        self.inference_model_edit = QLineEdit(self.display_file_path(resolve_config_path(self.settings.value("inference/model_path", DEFAULT_MODEL_CONFIG), DEFAULT_MODEL_PATH)))
         self.inference_model_browse_btn = QPushButton(tr("Browse"))
         self.inference_model_browse_btn.clicked.connect(self.choose_inference_model_file)
         self.inference_output_edit = QLineEdit(self.display_file_path(self.inference_output_dir))
@@ -85,30 +85,30 @@ class OperationsInferenceMixin:
         else:
             inference_devices.insert(1, "cuda")
         self.inference_device_combo.addItems(inference_devices)
-        device = str(self.settings.value("detection/device", "auto")).strip().lower()
+        device = str(self.settings.value("inference/device", "auto")).strip().lower()
         self.inference_device_combo.setCurrentText(device if device in inference_devices else "auto")
         self.inference_pipeline_combo = QComboBox()
         self.inference_pipeline_combo.addItems(["track_batch", "predict_integrator", "process_integrator"])
-        pipeline = str(self.settings.value("detection/pipeline", "track_batch"))
+        pipeline = str(self.settings.value("inference/pipeline", "track_batch"))
         if pipeline in {"track_batch", "predict_integrator", "process_integrator"}:
             self.inference_pipeline_combo.setCurrentText(pipeline)
         self.inference_half_check = QCheckBox(tr("half"))
-        self.inference_half_check.setChecked(str(self.settings.value("detection/half", "0")).lower() not in {"0", "false", "no"})
+        self.inference_half_check.setChecked(str(self.settings.value("inference/half", "0")).lower() not in {"0", "false", "no"})
         self.inference_show_frame_check = QCheckBox(tr("Follow progress"))
-        self.inference_show_frame_check.setChecked(str(self.settings.value("detection/show_frame", "0")).lower() not in {"0", "false", "no"})
+        self.inference_show_frame_check.setChecked(str(self.settings.value("inference/show_frame", "0")).lower() not in {"0", "false", "no"})
         self.inference_batch_size_spin = SimpleIntEdit()
         self.inference_batch_size_spin.setRange(1, 65536)
-        self.inference_batch_size_spin.setValue(max(1, safe_int(self.settings.value("detection/yolo_batch_size", PERFORMANCE_DEFAULTS["detection/yolo_batch_size"]), PERFORMANCE_DEFAULTS["detection/yolo_batch_size"]) or PERFORMANCE_DEFAULTS["detection/yolo_batch_size"]))
+        self.inference_batch_size_spin.setValue(max(1, safe_int(self.settings.value("inference/yolo_batch_size", PERFORMANCE_DEFAULTS["inference/yolo_batch_size"]), PERFORMANCE_DEFAULTS["inference/yolo_batch_size"]) or PERFORMANCE_DEFAULTS["inference/yolo_batch_size"]))
         set_help(self.inference_batch_size_spin, help_message('operations.inference.inference_batch_size_spin'))
         self.inference_batch_wait_spin = SimpleFloatEdit()
         self.inference_batch_wait_spin.setRange(0.0, 10.0)
         self.inference_batch_wait_spin.setDecimals(2)
         self.inference_batch_wait_spin.setSingleStep(0.05)
-        self.inference_batch_wait_spin.setValue(max(0.0, safe_float(self.settings.value("detection/batch_wait_s", "0.35"), 0.35)))
+        self.inference_batch_wait_spin.setValue(max(0.0, safe_float(self.settings.value("inference/batch_wait_s", "0.35"), 0.35)))
         set_help(self.inference_batch_wait_spin, help_message('operations.inference.inference_batch_wait_spin'))
         self.inference_predict_workers_spin = SimpleIntEdit()
         self.inference_predict_workers_spin.setRange(1, 64)
-        self.inference_predict_workers_spin.setValue(max(1, safe_int(self.settings.value("detection/predict_workers", PERFORMANCE_DEFAULTS["detection/predict_workers"]), PERFORMANCE_DEFAULTS["detection/predict_workers"]) or PERFORMANCE_DEFAULTS["detection/predict_workers"]))
+        self.inference_predict_workers_spin.setValue(max(1, safe_int(self.settings.value("inference/predict_workers", PERFORMANCE_DEFAULTS["inference/predict_workers"]), PERFORMANCE_DEFAULTS["inference/predict_workers"]) or PERFORMANCE_DEFAULTS["inference/predict_workers"]))
         set_help(self.inference_predict_workers_spin, help_message('operations.inference.inference_predict_workers_spin'))
         self.inference_batch_btn = QPushButton(tr("Batch"))
         self.inference_start_btn = QPushButton(tr("Start"))
@@ -137,7 +137,7 @@ class OperationsInferenceMixin:
         self.inference_yolo_conf.setRange(0, 1)
         self.inference_yolo_conf.setDecimals(4)
         self.inference_yolo_conf.setSingleStep(.01)
-        self.inference_yolo_conf.setValue(float(self.settings.value('detection/yolo_conf', .10)))
+        self.inference_yolo_conf.setValue(float(self.settings.value('inference/yolo_conf', .10)))
         set_help(self.inference_yolo_conf, help_message('operations.inference.inference_yolo_conf'))
         self.inference_main_conf = CompactDoubleSpinBox()
         self.inference_main_conf.setRange(0, 1)
@@ -148,27 +148,27 @@ class OperationsInferenceMixin:
         self.inference_yolo_iou.setRange(0, 1)
         self.inference_yolo_iou.setDecimals(4)
         self.inference_yolo_iou.setSingleStep(.01)
-        self.inference_yolo_iou.setValue(float(self.settings.value('detection/yolo_iou', .45)))
+        self.inference_yolo_iou.setValue(float(self.settings.value('inference/yolo_iou', .45)))
         set_help(self.inference_yolo_iou, help_message('operations.inference.inference_yolo_iou'))
         self.inference_yolo_imgsz = InferenceSizeSpinBox()
-        self.inference_yolo_imgsz.setValue(int(self.settings.value('detection/yolo_imgsz', 640)))
+        self.inference_yolo_imgsz.setValue(int(self.settings.value('inference/yolo_imgsz', 640)))
         self.inference_yolo_imgsz.snap()
         set_help(self.inference_yolo_imgsz, help_message('operations.inference.inference_yolo_imgsz'))
         self.inference_yolo_max_det = QSpinBox()
         self.inference_yolo_max_det.setRange(1, 100000)
-        self.inference_yolo_max_det.setValue(int(self.settings.value('detection/yolo_max_det', 500)))
+        self.inference_yolo_max_det.setValue(int(self.settings.value('inference/yolo_max_det', 500)))
         set_help(self.inference_yolo_max_det, help_message('operations.inference.inference_yolo_max_det'))
         self.inference_yolo_nms = QComboBox()
         self.inference_yolo_nms.addItem("Auto (None)", "auto")
         self.inference_yolo_nms.addItem("True", "true")
         self.inference_yolo_nms.addItem("False", "false")
-        self.inference_yolo_nms.setCurrentIndex(max(0, self.inference_yolo_nms.findData(str(self.settings.value('detection/yolo_nms', 'auto')))))
+        self.inference_yolo_nms.setCurrentIndex(max(0, self.inference_yolo_nms.findData(str(self.settings.value('inference/yolo_nms', 'auto')))))
         set_help(self.inference_yolo_nms, help_message('operations.inference.inference_yolo_nms'))
         self.inference_yolo_augment = QCheckBox(tr("Augment"))
-        self.inference_yolo_augment.setChecked(str(self.settings.value('detection/yolo_augment', 'false')).lower() in ('true', '1'))
+        self.inference_yolo_augment.setChecked(str(self.settings.value('inference/yolo_augment', 'false')).lower() in ('true', '1'))
         set_help(self.inference_yolo_augment, help_message('operations.inference.inference_yolo_augment'))
         self.inference_yolo_agnostic_nms = QCheckBox(tr("Agnostic NMS"))
-        self.inference_yolo_agnostic_nms.setChecked(str(self.settings.value('detection/yolo_agnostic_nms', 'false')).lower() in ('true', '1'))
+        self.inference_yolo_agnostic_nms.setChecked(str(self.settings.value('inference/yolo_agnostic_nms', 'false')).lower() in ('true', '1'))
         set_help(self.inference_yolo_agnostic_nms, help_message('operations.inference.inference_yolo_agnostic_nms'))
         il.addWidget(input_label(tr("Image size:"), self.inference_yolo_imgsz), 2, 0, alignment=Qt.AlignRight)
         il.addWidget(self.inference_yolo_imgsz, 2, 1)
@@ -205,7 +205,7 @@ class OperationsInferenceMixin:
         dl.setRowStretch(4, 1)
         self.inference_ui = InferenceUIController(self, InferenceSettingsDialog)
         controller = self.inference_ui
-        self.inference_mode_combo = mode_combo(self, str(self.settings.value("detection/mode", "raw-postprocess")))
+        self.inference_mode_combo = mode_combo(self, str(self.settings.value("inference/mode", "raw-postprocess")))
         self.inference_settings_btn = QPushButton(tr("Settings"))
         set_help(self.inference_settings_btn, help_message('operations.inference.inference_settings_btn'))
         self.inference_settings_btn.clicked.connect(controller.open_settings)
@@ -264,7 +264,7 @@ class OperationsInferenceMixin:
             set_help(self.inference_predict_workers_spin, help_message('operations.inference.inference_predict_workers_spin_4'))
 
     def choose_inference_model_file(self) -> None:
-        current = resolve_config_path(self.inference_model_edit.text().strip() or self.settings.value("detection/model_path", DEFAULT_MODEL_CONFIG), DEFAULT_MODEL_PATH)
+        current = resolve_config_path(self.inference_model_edit.text().strip() or self.settings.value("inference/model_path", DEFAULT_MODEL_CONFIG), DEFAULT_MODEL_PATH)
         start_dir = str(current if current.is_file() else current.parent if current.parent.exists() else resolve_config_path(self.settings.value("paths/last_model_dir", "models"), DEFAULT_MODEL_PATH.parent))
         path, _ = get_open_file_name(
             self,
@@ -274,7 +274,7 @@ class OperationsInferenceMixin:
         )
         if path:
             self.inference_model_edit.setText(self.display_file_path(path))
-            self.settings.setValue("detection/model_path", config_path_value(path))
+            self.settings.setValue("inference/model_path", config_path_value(path))
             self.remember_dir("paths/last_model_dir", path)
             self.settings.sync()
 
@@ -283,7 +283,7 @@ class OperationsInferenceMixin:
         if path:
             self.inference_output_edit.setText(self.display_file_path(path))
             self.inference_output_dir = Path(path)
-            self.settings.setValue("detection/output_dir", config_path_value(path))
+            self.settings.setValue("inference/output_dir", config_path_value(path))
             self.remember_dir("paths/last_save_dir", path)
 
     def inference_worker_command(self) -> tuple[str, list[str]]:
@@ -301,9 +301,9 @@ class OperationsInferenceMixin:
                 **hidden_subprocess_kwargs(),
             )
         except subprocess.TimeoutExpired:
-            return False, "", f"DetectionWorker device probe timed out after {timeout_s:g}s"
+            return False, "", f"InferenceWorker device probe timed out after {timeout_s:g}s"
         except Exception as exc:
-            return False, "", f"DetectionWorker device probe failed to start: {exc}"
+            return False, "", f"InferenceWorker device probe failed to start: {exc}"
         lines = [line.strip() for line in (result.stdout or "").splitlines() if line.strip().startswith("{")]
         try:
             payload = json.loads(lines[-1]) if lines else {}
@@ -328,7 +328,7 @@ class OperationsInferenceMixin:
         answer = QMessageBox.question(
             self,
             tr("Requested inference device unavailable"),
-            tr('DetectionWorker cannot use {v0}:\n{v1}\n\nFall back to CPU for this run?', v0=(requested), v1=(detail)),
+            tr('InferenceWorker cannot use {v0}:\n{v1}\n\nFall back to CPU for this run?', v0=(requested), v1=(detail)),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -340,7 +340,7 @@ class OperationsInferenceMixin:
             return None
         if hasattr(self, "inference_device_combo"):
             self.inference_device_combo.setCurrentText("cpu")
-        self.settings.setValue("detection/device", "cpu")
+        self.settings.setValue("inference/device", "cpu")
         return resolved or "cpu"
 
     def start_single_inference(self) -> None:
@@ -362,27 +362,27 @@ class OperationsInferenceMixin:
             return None
         video_path, output_dir, mode_args, mode = prepared
         output_dir.mkdir(parents=True, exist_ok=True)
-        self.settings.setValue("detection/output_dir", config_path_value(output_dir.parent))
+        self.settings.setValue("inference/output_dir", config_path_value(output_dir.parent))
         if hasattr(self, "inference_model_edit"):
-            self.settings.setValue("detection/model_path", config_path_value(self.inference_model_edit.text().strip()))
+            self.settings.setValue("inference/model_path", config_path_value(self.inference_model_edit.text().strip()))
         launch_device = "cpu" if mode == "replay" else self.resolve_inference_device_for_launch()
         if launch_device is None:
             Path(mode_args[mode_args.index('--postprocess-config') + 1]).unlink(missing_ok=True)
             return None
         if mode != "replay" and hasattr(self, "inference_device_combo"):
-            self.settings.setValue("detection/device", self.inference_device_combo.currentText())
+            self.settings.setValue("inference/device", self.inference_device_combo.currentText())
         if hasattr(self, "inference_pipeline_combo"):
-            self.settings.setValue("detection/pipeline", self.inference_pipeline_combo.currentText())
+            self.settings.setValue("inference/pipeline", self.inference_pipeline_combo.currentText())
         if hasattr(self, "inference_half_check"):
-            self.settings.setValue("detection/half", int(self.inference_half_check.isChecked()))
+            self.settings.setValue("inference/half", int(self.inference_half_check.isChecked()))
         if hasattr(self, "inference_show_frame_check"):
-            self.settings.setValue("detection/show_frame", int(self.inference_show_frame_check.isChecked()))
+            self.settings.setValue("inference/show_frame", int(self.inference_show_frame_check.isChecked()))
         if hasattr(self, "inference_batch_size_spin"):
-            self.settings.setValue("detection/yolo_batch_size", int(self.inference_batch_size_spin.value()))
+            self.settings.setValue("inference/yolo_batch_size", int(self.inference_batch_size_spin.value()))
         if hasattr(self, "inference_batch_wait_spin"):
-            self.settings.setValue("detection/batch_wait_s", f"{float(self.inference_batch_wait_spin.value()):.2f}")
+            self.settings.setValue("inference/batch_wait_s", f"{float(self.inference_batch_wait_spin.value()):.2f}")
         if hasattr(self, "inference_predict_workers_spin"):
-            self.settings.setValue("detection/predict_workers", int(self.inference_predict_workers_spin.value()))
+            self.settings.setValue("inference/predict_workers", int(self.inference_predict_workers_spin.value()))
         self.settings.sync()
         control = temporary_worker_file('run', '.ctl')
         proc = QProcess(self)
@@ -420,17 +420,17 @@ class OperationsInferenceMixin:
             "--control-file",
             str(control),
             "--progress-interval",
-            str(self.settings.value("detection/progress_interval", "0.25")),
+            str(self.settings.value("inference/progress_interval", "0.25")),
             "--partial-interval",
-            str(self.settings.value("detection/partial_interval", "2.0")),
+            str(self.settings.value("inference/partial_interval", "2.0")),
             "--yolo-batch-size",
-            str(self.settings.value("detection/yolo_batch_size", PERFORMANCE_DEFAULTS["detection/yolo_batch_size"])),
+            str(self.settings.value("inference/yolo_batch_size", PERFORMANCE_DEFAULTS["inference/yolo_batch_size"])),
             "--batch-wait",
-            str(self.settings.value("detection/batch_wait_s", "0.10")),
+            str(self.settings.value("inference/batch_wait_s", "0.10")),
             "--predict-workers",
-            str(self.settings.value("detection/predict_workers", PERFORMANCE_DEFAULTS["detection/predict_workers"])),
+            str(self.settings.value("inference/predict_workers", PERFORMANCE_DEFAULTS["inference/predict_workers"])),
             "--pipeline",
-            str(self.settings.value("detection/pipeline", "track_batch")),
+            str(self.settings.value("inference/pipeline", "track_batch")),
             "--yolo-conf", str(self.inference_yolo_conf.value()),
             "--yolo-iou", str(self.inference_yolo_iou.value()),
             "--yolo-imgsz", str(self.inference_yolo_imgsz.value()),
@@ -440,21 +440,21 @@ class OperationsInferenceMixin:
             *(['--yolo-augment'] if self.inference_yolo_augment.isChecked() else []),
             *(['--yolo-agnostic-nms'] if self.inference_yolo_agnostic_nms.isChecked() else []),
             "--decode-backend",
-            str(self.settings.value("detection/decode_backend", "ffmpeg")),
+            str(self.settings.value("inference/decode_backend", "ffmpeg")),
             "--ffmpeg-path",
             str(self.settings.value("decoder/ffmpeg_path", "ffmpeg")),
             "--ffprobe-path",
             str(self.settings.value("decoder/ffprobe_path", "ffprobe")),
             "--ffmpeg-hwaccel",
-            str(self.settings.value("detection/ffmpeg_hwaccel", "none")),
+            str(self.settings.value("inference/ffmpeg_hwaccel", "none")),
             "--ffmpeg-video-codec",
-            str(self.settings.value("detection/ffmpeg_video_codec", "auto")),
+            str(self.settings.value("inference/ffmpeg_video_codec", "auto")),
             "--ffmpeg-threads",
-            str(self.settings.value("detection/ffmpeg_threads", PERFORMANCE_DEFAULTS["detection/ffmpeg_threads"])),
+            str(self.settings.value("inference/ffmpeg_threads", PERFORMANCE_DEFAULTS["inference/ffmpeg_threads"])),
             "--motion-max-dim",
-            str(self.settings.value("detection/motion_max_dim", "480")),
+            str(self.settings.value("inference/motion_max_dim", "480")),
             "--reid",
-            str(self.settings.value("detection/reid", "0")),
+            str(self.settings.value("inference/reid", "0")),
         ]
         if batch_dialog is not None and batch_dialog.auto_parallel_check.isChecked() and batch_dialog.adaptive_batch_limit:
             batch_index = args.index("--yolo-batch-size")+1

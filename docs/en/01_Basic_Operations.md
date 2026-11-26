@@ -4,7 +4,7 @@
 
 ## 1.1 Scope and Input Preparation
 
-Annotation Reviewer is used to view videos and frame-by-frame annotations, correct identities, positions, and trajectories, and record segment events and spatial calibration. Videos, automatic annotation SQLite files, manual Tracker trajectories, and raw detection caches are separate sources; opening one does not mean that the others have been matched or aligned.
+Annotation Reviewer is used to view videos and frame-by-frame annotations, correct identities, positions, and trajectories, and record segment events and spatial calibration. Videos, automatic annotation SQLite files, manual Tracker trajectories, and raw inference caches are separate sources; opening one does not mean that the others have been matched or aligned.
 
 When preparing files, retain the original videos and annotation files. Use separate filenames for manually reviewed results. Check the actual loaded paths in File rather than identifying a segment solely by similar filenames in the window.
 
@@ -28,13 +28,13 @@ The source-build window title includes the process PID, for example `Annotation 
 
 ### 1.2.2 Running a Release Package
 
-Run the main application in the release package. Inference tasks are executed by a separate DetectionWorker; retain the dependency directories, presets, media runtime, and inference subprocess alongside the main executable. The `presets_detection/` directory in the release package root is the shared preset source for the GUI and Worker.
+Run the main application in the release package. Inference tasks are executed by a separate InferenceWorker; retain the dependency directories, presets, media runtime, and inference subprocess alongside the main executable. The `presets_inference/` directory in the release package root is the shared preset source for the GUI and Worker.
 
 ### 1.2.3 Locating the Configuration File
 
 The configuration file is named **settings.ini**. If it cannot be found or read at startup, or lacks a usable class configuration, the application first displays the expected path and the options **Locate settings.ini…**, **Use defaults**, and **Cancel**. The selected INI file is copied to the displayed path and takes effect before the main window reads Class and other settings; the original remains unchanged. Use defaults uses the template bundled for the current platform, and Cancel cancels startup. An existing unusable configuration is backed up before replacement.
 
-On macOS, `settings.ini` alongside the `.app` still takes priority; if absent, `~/Library/Application Support/AnnotationReviewer/settings.ini` is used. The location dialog explicitly displays the destination used for this launch and does not write configuration inside the `.app`. The GUI and DetectionWorker share this path and the platform template inside the Bundle. After selecting a configuration from another location, relative model, cache, and output paths are still interpreted relative to the destination configuration directory.
+On macOS, `settings.ini` alongside the `.app` still takes priority; if absent, `~/Library/Application Support/AnnotationReviewer/settings.ini` is used. The location dialog explicitly displays the destination used for this launch and does not write configuration inside the `.app`. The GUI and InferenceWorker share this path and the platform template inside the Bundle. After selecting a configuration from another location, relative model, cache, and output paths are still interpreted relative to the destination configuration directory.
 
 | Run Mode | Configuration Location and Handling When Missing |
 | --- | --- |
@@ -42,7 +42,7 @@ On macOS, `settings.ini` alongside the `.app` still takes priority; if absent, `
 | Windows / Linux portable package | `settings.ini` alongside the main executable; if missing, prompts for a file and copies it to the executable directory, without automatically reading Roaming or Linux user configuration directories |
 | macOS compiled package | A configuration alongside the `.app` takes priority; otherwise uses the Application Support directory above, and if still missing, prompts for a file and copies it to that user directory |
 
-The DetectionWorker subdirectory is not a separate configuration location. Use defaults adopts the class definitions in the platform template; locate the original configuration to retain the original project's classes and groups. When the configuration is missing, a file must be located, defaults selected, or startup canceled; the application does not silently adopt another project's configuration.
+The InferenceWorker subdirectory is not a separate configuration location. Use defaults adopts the class definitions in the platform template; locate the original configuration to retain the original project's classes and groups. When the configuration is missing, a file must be located, defaults selected, or startup canceled; the application does not silently adopt another project's configuration.
 
 ## 1.3 Opening Files
 
@@ -74,7 +74,7 @@ Reviewer --annotation "data/annotations.sqlite" --video "data/video.mp4" --manua
 
 Annotations, video, and `.trk` files may appear in any order, and any one type may be supplied on its own. When both annotations and video are explicitly specified, they are used directly without requiring Boutlist or using it to locate or replace files. When only one file is supplied, the normal corresponding-file settings still determine whether a corresponding file is found automatically. Relative arguments are resolved against the working directory at invocation; quote paths containing spaces. The general Windows startup script `start_annotation_reviewer.bat` remains available and accepts exactly the same parameters.
 
-Use `--manual-track` (alias `--trk`) for manual trajectories; the `.trk` and manual trajectory CSV / TXT / TSV formats available through the normal opening interface are supported. Manual trajectory CSV and annotation CSV share the same extension, so their roles must be specified explicitly using parameters. Opening follows the normal manual trajectory metadata confirmation dialog: check frame rate, reversal, alignment, and spatial settings rather than automatically assuming they match the video. `--raw-cache` mounts a raw detection SQLite file and uses its video matching checks; a raw cache is not treated as a manually reviewed result.
+Use `--manual-track` (alias `--trk`) for manual trajectories; the `.trk` and manual trajectory CSV / TXT / TSV formats available through the normal opening interface are supported. Manual trajectory CSV and annotation CSV share the same extension, so their roles must be specified explicitly using parameters. Opening follows the normal manual trajectory metadata confirmation dialog: check frame rate, reversal, alignment, and spatial settings rather than automatically assuming they match the video. `--raw-cache` mounts a raw inference SQLite file and uses its video matching checks; a raw cache is not treated as a manually reviewed result.
 
 ```text
 Reviewer --video "data/video.mp4" --manual-track "data/manual.csv"
@@ -140,7 +140,7 @@ A full path can also be specified, for example `--review-queue "E:\annotation_re
 Reviewer --review-queue "data/review_queue.csv" --boutlist "data/field_boutlist.csv"
 ```
 
-Reviewer treats the specified Boutlist as open and matches each queue entry to a unique row using its bout ID. The queue can omit `detection_file` when the matched Boutlist row provides it. If both tables specify a file, the paths must resolve to the same annotation. Unmatched entries and file conflicts are disabled in gray. Hover over the row for the reason.
+Reviewer treats the specified Boutlist as open and matches each queue entry to a unique row using its bout ID. The queue can omit `annotation_file` when the matched Boutlist row provides it. If both tables specify a file, the paths must resolve to the same annotation. Unmatched entries and file conflicts are disabled in gray. Hover over the row for the reason.
 
 With an explicit `--boutlist`, **Save** also synchronizes changed Markers fields such as Capture, Victim and nest coordinates, and verifies that the annotation file still matches the chosen row. **Verify** and **Verify review status before saving** are also available when the queue opens from annotation paths alone. In that case, verification fields can be written if exactly one row in the configured Boutlist resolves to the open annotation file. Otherwise the dialog explains why they cannot be saved. Normal / Fixed / Pending stay in the queue CSV; verification answers stay in the Boutlist.
 
@@ -160,7 +160,7 @@ Reviewer --annotation "data/annotations.sqlite" --video "data/video.mp4" --trk "
 | `--annotation PATH` | Opens annotation SQLite / CSV |
 | `--video PATH` | Opens a video |
 | `--manual-track PATH` / `--trk PATH` | Opens manual trajectories |
-| `--raw-cache PATH` | Mounts a raw detection cache |
+| `--raw-cache PATH` | Mounts a raw inference cache |
 | `--review-queue PATH` | Opens the complete review queue; cannot be combined with direct file arguments |
 | `--boutlist PATH` | Opens and binds the specified Boutlist for queue or direct-target review |
 | `--review-index N` | Initial list entry, with indices starting at 0 |
@@ -176,7 +176,7 @@ Reviewer --annotation "data/annotations.sqlite" --video "data/video.mp4" --trk "
 
 **CSV Format and Programmatic Calls**
 
-A standalone queue needs `detection_file` (`annotation_file` is also supported). With a Boutlist, an entry can supply a bout ID and use the annotation path from its matched row.
+A standalone queue needs `annotation_file`. Existing queues can use the old `detection_file` or `detection_csv` headers. With a Boutlist, an entry can supply a bout ID and use the annotation path from its matched row.
 
 | Field | Contents |
 |---|---|
@@ -185,7 +185,7 @@ A standalone queue needs `detection_file` (`annotation_file` is also supported).
 | `kind`, `reason` | Chinese kind and specific reason for verification |
 | `phase`, `status` | Phase and verification status |
 | `track_id`, `other_track_id`, `target_ids` | IDs to select; `target_ids` accepts comma, semicolon, or space separators |
-| `detection_file`, `origin_video_file` | Annotation and video paths, absolute or relative to the CSV |
+| `annotation_file`, `origin_video_file` | Annotation and video paths, absolute or relative to the CSV |
 | `manual_track_file` (or `trk_file`), `raw_cache` | Optional manual trajectory and raw cache paths, also resolved relative to the CSV |
 
 CSV uses UTF-8 and supports a BOM. Extra columns are preserved when reading and writing back. The application does not automatically translate English reasons in arbitrary older lists; new lists should enter `kind` and `reason` directly in Chinese.
@@ -204,7 +204,7 @@ To navigate directly to a target from the current application without a queue pa
 ```python
 from app.review_launch import open_review_target
 opened = open_review_target(window, {
-    "detection_file": "data/annotations.sqlite",
+    "annotation_file": "data/annotations.sqlite",
     "origin_video_file": "data/video.mp4",
     "start_frame": 100,
     "end_frame": 150,
@@ -304,7 +304,7 @@ With segment output selected, Save synchronizes the current result database's fi
 
 **Example:** With Start=1, End=112, and a 248-frame video, selecting this option and clicking Save retains only frame=1–112 in the current database's final annotations; annotations for frames 113–248 remain in the current in-memory session. Unchecking the option and saving again before closing saves the complete current in-memory working table. After reopening the segment database, unchecking the option cannot restore unloaded annotations outside the range. Original detections and row-level save history provide provenance and are not automatically injected into working annotations.
 
-The data-area table is a viewing and selection interface. Save / Save as saves the current working annotations rather than exporting the currently highlighted table cells. The working table and original raw data are saved in separate tables; raw rows are not mixed into working annotations. A loaded project or the detection cache for the same current video is included in the SQLite annotation file at save time; explicitly Load result in Inference first when postprocessed results are required.
+The data-area table is a viewing and selection interface. Save / Save as saves the current working annotations rather than exporting the currently highlighted table cells. The working table and original raw data are saved in separate tables; raw rows are not mixed into working annotations. A loaded project or the inference cache for the same current video is included in the SQLite annotation file at save time; explicitly Load result in Inference first when postprocessed results are required.
 
 `info_points`, `info_events`, `scale_calibration`, and similar fields store analysis metadata. The complete Scale JSON is saved in the annotation file; Boutlist can write back both a short scale summary and the complete JSON according to field mappings. Do not retain only x/y while deleting identity and source fields and then treat the file as a complete reviewed project.
 

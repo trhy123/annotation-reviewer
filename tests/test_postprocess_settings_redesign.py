@@ -5,10 +5,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-import test_detection_ui as ui
-import test_detection_lifecycle as lifecycle
-from detection.detection_config import load_config
-from detection.detection_engine import BeeBehaviorAnalyzer
+import test_inference_ui as ui
+import test_inference_lifecycle as lifecycle
+from inference.inference_config import load_config
+from inference.inference_engine import BeeBehaviorAnalyzer
 from PySide6.QtWidgets import QApplication, QLabel
 
 
@@ -19,7 +19,7 @@ class SettingsRedesignTests(unittest.TestCase):
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
-        self.main = ui.DetectionHarness(Path(self.temp.name))
+        self.main = ui.InferenceHarness(Path(self.temp.name))
         self.controller = self.main.inference_ui
 
     def tearDown(self):
@@ -63,7 +63,7 @@ class SettingsRedesignTests(unittest.TestCase):
         self.assertEqual([self.main.inference_tabs.tabText(i) for i in range(2)], ['Control', 'Inference'])
         for key, value in [('conf', .23), ('iou', .67), ('imgsz', 960), ('max_det', 750)]:
             getattr(self.main, 'inference_yolo_' + key).setValue(value)
-            self.assertEqual(float(self.main.settings.value('detection/yolo_' + key)), value)
+            self.assertEqual(float(self.main.settings.value('inference/yolo_' + key)), value)
 
     def test_dual_confidence_controls_apply_cancel_and_thresholds(self):
         old = self.controller.effective_config()
@@ -167,9 +167,9 @@ class SettingsRedesignTests(unittest.TestCase):
         self.main.set_background_progress = Mock()
         lab = self.controller.lab
         lab.loading_notice('Updating preview… 50%')
-        self.main.set_background_progress.assert_called_once_with('detection-preview','Updating preview… 50%')
+        self.main.set_background_progress.assert_called_once_with('inference-preview','Updating preview… 50%')
         lab.cancel()
-        self.main.set_background_progress.assert_called_with('detection-preview',None)
+        self.main.set_background_progress.assert_called_with('inference-preview',None)
 
     def test_before_after_uses_fixed_anchor_and_clamps(self):
         lab = self.controller.lab

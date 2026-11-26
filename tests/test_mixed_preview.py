@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
-from detection.raw_detection_cache import RawCacheWriter
-from detection.preview_source import PreviewSource
+from inference.raw_inference_cache import RawCacheWriter
+from inference.preview_source import PreviewSource
 from ui.postprocess_lab import ResultReader
 
 
@@ -24,7 +24,7 @@ class MixedSourceTests(unittest.TestCase):
             writer.add_frame(frame, {'xywh': [[frame, 10, 4, 6]], 'cls': [0], 'conf': [.9], 'id': [7]})
         writer.finish()
         writer.close()
-        self.lab = SimpleNamespace(detection=SimpleNamespace(raw_cache=self.raw), last=20, view='Mixed',
+        self.lab = SimpleNamespace(inference=SimpleNamespace(raw_cache=self.raw), last=20, view='Mixed',
             metadata={'class_names': {'0': 'bee'}}, selected_reader=lambda: None)
         self.source = PreviewSource(self.lab)
 
@@ -197,8 +197,8 @@ class MixedWindowTests(unittest.TestCase):
         self.window.session.set_video_info(video, fps=25, total_frames=20, width=640, height=480)
         self.window.current_frame = 5
         self.lab = self.window.inference_ui.lab
-        self.lab.detection.raw_cache = self.fixture.raw
-        self.lab.detection.raw_video = video
+        self.lab.inference.raw_cache = self.fixture.raw
+        self.lab.inference.raw_video = video
         self.lab.enabled = True
         self.lab.view = 'Mixed'
         self.lab.last = 20

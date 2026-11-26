@@ -15,8 +15,8 @@ This project is a Python/PySide6 desktop application. The interface supports Eng
 | `python -m app.launch` | Calls `main()`, creates QApplication and MainWindow, and enters the Qt event loop |
 | `start_annotation_reviewer.bat` | Changes to the project root and launches the module above, preferring pythonw on PATH |
 | `ui/window.py::MainWindow` | Holds window state, assembles pages and controllers, and manages the lifecycle |
-| `detection/detection_worker.py` | Independent detection process with device probing, inference, cache/replay, and ROI service entry points |
-| `packaging/build_release.py` | Builds the GUI and DetectionWorker from their actual entry points and assembles media resources and configuration |
+| `inference/inference_worker.py` | Independent inference process with device probing, cache/replay, and ROI service entry points |
+| `packaging/build_release.py` | Builds the GUI and InferenceWorker from their actual entry points and assembles media resources and configuration |
 
 `app/constants.py::application_title()` centralizes the base window title. Source instances are identified by `os.getpid()`; `ui/operations/file.py::update_window_title()` appends loaded-file and dirty-state information. Do not use window titles to determine data identity or operating mode.
 
@@ -25,10 +25,10 @@ This project is a Python/PySide6 desktop application. The interface supports Eng
 ### 2.2 Paths and Shared Resources
 
 - The source configuration root is determined by application-directory resolution in `app/config.py`; `settings.ini` is the current settings file.
-- Source presets are in the root `presets_detection/` directory. Algorithm defaults and the type schema are in `presets_detection/postprocess_schema.json`; the GUI and Worker share this external file, which is excluded from the preset menu.
-- A release suite has only one root `presets_detection/` directory. `detection_config.presets_directory()` resolves the same suite root from GUI, DetectionWorker, or macOS application paths.
-- The schema and user-editable presets are suite-root `presets_detection/` resources. Do not copy separate GUI and Worker presets back into their respective `_internal` directories.
-- On Windows/Linux, the Worker is in the suite's `DetectionWorker/` directory; the macOS GUI may be in `.app/Contents/MacOS`. Test these layouts when changing paths.
+- Source presets are in the root `presets_inference/` directory. Algorithm defaults and the type schema are in `presets_inference/postprocess_schema.json`; the GUI and Worker share this external file, which is excluded from the preset menu.
+- A release suite has only one root `presets_inference/` directory. `inference_config.presets_directory()` resolves the same suite root from GUI, InferenceWorker, or macOS application paths.
+- The schema and user-editable presets are suite-root `presets_inference/` resources. Do not copy separate GUI and Worker presets back into their respective `_internal` directories.
+- On Windows/Linux, the Worker is in the suite's `InferenceWorker/` directory; the macOS GUI may be in `.app/Contents/MacOS`. Test these layouts when changing paths.
 - Model, media-tool, output, and cache paths use the existing configuration resolution. Moving a module must not make its directory the new global root.
 
 ## 3. Modification Entry Point Index
@@ -50,8 +50,8 @@ This project is a Python/PySide6 desktop application. The interface supports Eng
 | Operation staging | `ui/operations/stash.py` | `core/operation_stash.py`, `ui/timeline.py` |
 | Tracking page and control | `ui/operations/tracking.py`, `ui/tracking_controller.py` | `tracking/` |
 | Trajectory page | `ui/operations/trajectory.py` | `tracking/trajectory_edit.py`, `trajectory_worker.py` |
-| Inference page/parameter window | `ui/operations/inference.py`, `ui/inference_controller.py`, `ui/inference_dialogs.py` | `detection/detection_config.py` |
-| Postprocessing experiments | `ui/postprocess_lab.py` | `detection/postprocess_lab.py` and service/evaluation modules |
+| Inference page/parameter window | `ui/operations/inference.py`, `ui/inference_controller.py`, `ui/inference_dialogs.py` | `inference/inference_config.py` |
+| Postprocessing experiments | `ui/postprocess_lab.py` | `inference/postprocess_lab.py` and service/evaluation modules |
 | Match alignment and review | `ui/operations/match.py`, `binding_actions.py` | `matching/manual_track_matching.py`, `manual_binding_model.py` |
 | Camera | `ui/operations/camera.py` | `tracking/camera_tracking.py`, `ui/tracking_controller.py` |
 | Scale | `ui/operations/scale.py` | `core/scale_calibration.py` |
@@ -93,13 +93,13 @@ UI calls core, matching, tracking, media, rendering, and workers. Background alg
 
 `workers/` contains SQLite saving, video export, matching, and decoding tasks. Inputs should be snapshots or task data, with outputs published through existing signals/queues; worker threads must not read changing widget values.
 
-Model inference runs in the independent DetectionWorker. The GUI must not import torch/ultralytics directly to read model information or preview configuration. ROI Assist and full-video inference follow existing mutual-exclusion/queuing rules to avoid unintentionally loading multiple models on one device.
+Model inference runs in the independent InferenceWorker. The GUI must not import torch/ultralytics directly to read model information or preview configuration. ROI Assist and full-video inference follow existing mutual-exclusion/queuing rules to avoid unintentionally loading multiple models on one device.
 
 ### 4.2 Inference Postprocessing Modules
 
-`detection/detection_engine.py` retains model inference, decoding, video lifecycle, and result output. `detection/postprocess/` provides appearance, filtering, confidence, motion, identity, relink, occlusion, interpolation, and cleanup algorithm mixins by responsibility. They share one BeeBehaviorAnalyzer trajectory state, without independent copies or reverse imports of the engine. geometry supplies stateless box geometry calculations.
+`inference/inference_engine.py` retains model inference, decoding, video lifecycle, and result output. `inference/postprocess/` provides appearance, filtering, confidence, motion, identity, relink, occlusion, interpolation, and cleanup algorithm mixins by responsibility. They share one BeeBehaviorAnalyzer trajectory state, without independent copies or reverse imports of the engine. geometry supplies stateless box geometry calculations.
 
-pipeline.py schedules stages through a per-frame FrameContext, and later stages consume earlier outputs. pipeline.frame/relink/finalize in `presets_detection/*.json` stores execution order, also written to effective configuration snapshots. Preserve dependency order for frame/finalize; relink can order recovery-strategy priorities. New stages require coordinated registration, dependency validation, presets, and tests. Configuration still controls parameters and feature toggles.
+pipeline.py schedules stages through a per-frame FrameContext, and later stages consume earlier outputs. pipeline.frame/relink/finalize in `presets_inference/*.json` stores execution order, also written to effective configuration snapshots. Preserve dependency order for frame/finalize; relink can order recovery-strategy priorities. New stages require coordinated registration, dependency validation, presets, and tests. Configuration still controls parameters and feature toggles.
 
 After algorithm changes, run lifecycle, dual-confidence, raw cache replay, postprocessing experiment, and historical-output comparison tests. Worker source hashes include postprocess source code. The GUI imports lightweight pipeline configuration validation only; opening the parameter window must not load a model.
 
@@ -139,7 +139,7 @@ The stash table locates entries by stable draft keys; sorted display row numbers
 
 ### 5.4 Metadata Contracts
 
-The opened or selected destination supplies the current annotation path. Saving removes any legacy detection_file metadata from the annotation file. Per-row source_annotation_path preserves the source of imported rows. The Boutlist field is configured separately.
+The opened or selected destination supplies the current annotation path. Saving removes self-referential annotation path metadata, including legacy keys. Per-row source_annotation_path preserves the source of imported rows. The Boutlist field is configured separately.
 
 `info_points`, `info_events`, `scale_calibration`, Camera data, manual binding data, and position sources are file contracts rather than Python module names. Events share a start/end frame structure; point events use start=end.
 
@@ -175,9 +175,9 @@ ResultStore uses single-writer WAL/FULL transactions. Ordinary Save freezes adde
 
 For Save as to a nonexistent new file, a trusted baseline is cloned with SQLite backup before applying the dirty-row transaction. prepare_save records _save_clone_source and the expected version, and ResultStore.copied_source confirms the actual source copied. Reject publication if the source version changes or a target appears first; do not write sparse snapshots into an empty or unrelated database. Raw data, audits, and command archives travel with the full database copy. Initial import, provenance-field upgrades, segment export, Undo/Redo rebuilds, whole-table Camera changes, and untracked external materialized changes fall back to full comparison. Unchanged command archives are not copied or encoded repeatedly; changed History payloads can still be large, so do not claim the entire save process scales strictly with dirty-row count. Reopened history_commands remain read-only. Existing content-addressed pickle recovery is retained, with full comparison on the first save after recovery.
 
-Save/Ctrl+S writes back to current SQLite; first save from CSV requires selecting SQLite. Save as/Ctrl+Shift+S adds date/time to the default name and offers new SQLite or Legacy CSV; Save does not append time by default. CSV is compatibility export only: it neither switches the working database, clears dirty state, nor writes back Boutlist detection_file. CSV includes public fields, first-line compact JSON, metadata.json, and read-only edit_log, without raw data, command archives, or row audits. Range settings affect both Save and Save as: Save synchronizes the current final working table to the range; Save as outputs an independent segment and cannot overwrite the current database. Segment frame numbers remain unchanged, and raw/history retain source coverage. export_frame_range records the saved range; later removing the range restriction requires full materialization rather than reuse of the pre-crop incremental baseline. source_annotation_path retains per-row provenance, with a full first-save upgrade allowed for legacy databases. Manually added/interpolated rows do not inherit raw-row references from templates; binding alignment uses raw_frame to retain the original observation frame when the result frame changes. Projects with different raw_source_id values cannot be appended, preventing foreign raw ordinals from pointing into current raw data. Appended legacy CSV without verifiable raw identity retains legacy_raw_det_index/legacy_raw_frame diagnostics without current raw-row links. Additional column names must not differ only by case; saving explicitly rejects such names and preserves the original database.
+Save/Ctrl+S writes back to current SQLite; first save from CSV requires selecting SQLite. Save as/Ctrl+Shift+S adds date/time to the default name and offers new SQLite or Legacy CSV; Save does not append time by default. CSV is compatibility export only: it neither switches the working database, clears dirty state, nor writes back Boutlist annotation_file. CSV includes public fields, first-line compact JSON, metadata.json, and read-only edit_log, without raw data, command archives, or row audits. Range settings affect both Save and Save as: Save synchronizes the current final working table to the range; Save as outputs an independent segment and cannot overwrite the current database. Segment frame numbers remain unchanged, and raw/history retain source coverage. export_frame_range records the saved range; later removing the range restriction requires full materialization rather than reuse of the pre-crop incremental baseline. source_annotation_path retains per-row provenance, with a full first-save upgrade allowed for legacy databases. Manually added/interpolated rows do not inherit raw-row references from templates; binding alignment uses raw_frame to retain the original observation frame when the result frame changes. Projects with different raw_source_id values cannot be appended, preventing foreign raw ordinals from pointing into current raw data. Appended legacy CSV without verifiable raw identity retains legacy_raw_det_index/legacy_raw_frame diagnostics without current raw-row links. Additional column names must not differ only by case; saving explicitly rejects such names and preserves the original database.
 
-DetectionWorker and batch entry points write raw and reviewed data through the same database connection; raw_metadata state describes the inference cache, while metadata state describes processing results. Commit each raw batch before working rows referencing it. On interruption, raw may be ahead of reviewed, but reviewed must not reference uncommitted raw data. Raw only uses the same project format and opens read-only raw preview when has_reviewed=false; normal reviewed loading must not switch to raw preview. Pause/interruption commits pending rows before publishing events, and final cleanup replaces corrected rows within one result transaction. raw_det_index and frame correspond to raw det_index; interpolation/manual additions do not fabricate raw source indices. The GUI freezes required rows through prepare_save, and AnnotationSaveWorker writes them in a background thread using the existing snapshotReady protocol. Command parameters containing DataFrames, arrays, integer keys, and tuples use JSON type encoding; pickle is prohibited as a SQLite loading protocol. history_commands archives parameters and undo states without reinjecting the current undo stack. Save as inherits raw and audit records through SQLite backup before synchronizing the working table; legacy independent raw imports copy only once, and transaction failure must not leave partial raw data. CSV remains compatible input/export; Boutlist and external manual trajectory formats are outside result-format migration. Inference launch configuration and control files reside in the system temporary directory, while result configuration is stored in database metadata.
+InferenceWorker and batch entry points write raw and reviewed data through the same database connection; raw_metadata state describes the inference cache, while metadata state describes processing results. Commit each raw batch before working rows referencing it. On interruption, raw may be ahead of reviewed, but reviewed must not reference uncommitted raw data. Raw only uses the same project format and opens read-only raw preview when has_reviewed=false; normal reviewed loading must not switch to raw preview. Pause/interruption commits pending rows before publishing events, and final cleanup replaces corrected rows within one result transaction. raw_det_index and frame correspond to raw det_index; interpolation/manual additions do not fabricate raw source indices. The GUI freezes required rows through prepare_save, and AnnotationSaveWorker writes them in a background thread using the existing snapshotReady protocol. Command parameters containing DataFrames, arrays, integer keys, and tuples use JSON type encoding; pickle is prohibited as a SQLite loading protocol. history_commands archives parameters and undo states without reinjecting the current undo stack. Save as inherits raw and audit records through SQLite backup before synchronizing the working table; legacy independent raw imports copy only once, and transaction failure must not leave partial raw data. CSV remains compatible input/export; Boutlist and external manual trajectory formats are outside result-format migration. Inference launch configuration and control files reside in the system temporary directory, while result configuration is stored in database metadata.
 
 GUI saves clear the legacy command archive. The three checkbox states select full save with Undo/Redo, ordinary save with summaries and audits, and compact save. Full saves write a versioned, compressed JSON replay state to `history_undo` in the same transaction as the result rows. Annotation snapshots store differences against the committed rows by stable UID. Session commands, manual trajectory and camera snapshots use the existing undo engine on reopen. Archives require the matching database revision. Unrecoverable summaries appear in gray.
 
@@ -282,7 +282,7 @@ Only completed thumbnail images for the same video, index version, and dimension
 
 ## 12. UI Text, Tooltips, and Manual Maintenance
 
-General explanatory tooltips and dynamic message templates are centralized in `ui/help_text.py`; pages reference them through `help_message()` and `set_help()`. Preset-specific parameter descriptions remain in the `tips` dictionaries of `presets_detection/*.json`, read by `detection.detection_config.preset_tip()`. Missing, blank, invalid-type, or unreadable entries display `--` rather than built-in replacement explanations. Input-content tooltips may update directly inside widgets.
+General explanatory tooltips and dynamic message templates are centralized in `ui/help_text.py`; pages reference them through `help_message()` and `set_help()`. Preset-specific parameter descriptions remain in the `tips` dictionaries of `presets_inference/*.json`, read by `inference.inference_config.preset_tip()`. Missing, blank, invalid-type, or unreadable entries display `--` rather than built-in replacement explanations. Input-content tooltips may update directly inside widgets.
 
 Rules: labels explain meaning; input fields/dropdowns show current contents only; buttons/checkboxes explain actions. Table parameter names explain parameters, while numeric cells show values. `bind_label_help()` binds existing adjacent widgets without changing layout; special layouts require explicit binding. Content tooltips for original statuses, exception details, and paths may reuse those contents rather than duplicate fixed explanations.
 
@@ -290,7 +290,7 @@ Rules: labels explain meaning; input fields/dropdowns show current contents only
 
 When adding settings, update semantic explanations, units/ranges, activation timing, storage locations, relevant manuals, and tests together. Manual files use 00–15 prefixes with chapter numbers and multilevel outlines internally; after deleting old files, update all links rather than retaining duplicate version entry points.
 
-Chapter manuals can be merged in one command: `python docs/build/build_manual.py --docs docs/zh --output "AnnotationReviewer操作手册.md"` merges the selected folder from `00_*.md` through the final consecutive chapter. For English, use `python docs/build/build_manual.py --docs docs/en --output "AnnotationReviewer_User_Manual.md"`. Missing `--docs` prompts for the chapter folder; missing `--output` prompts for the output file with a default. Missing folders or chapters report an error without writing output. The script validates file/heading numbering and links, creates GitHub-style anchors from current complete titles, rewrites cross-file links, copies chapter-local assets, links external project resources to their actual files relative to the output instead of copying them into `_assets/_project`, and preserves code regions. Generated files are not editing sources.
+Run `python docs/build/build_manual.py --md-dir path/to/output` to merge both languages into dated Markdown files. Use `--docs` and `--output` for one language. Missing folders or chapters report an error without writing output. The script validates file/heading numbering and links, creates GitHub-style anchors from current complete titles, rewrites cross-file links, copies chapter-local assets, links external project resources to their actual files relative to the output instead of copying them into `_assets/_project`, and preserves code regions. Generated files are not editing sources.
 
 ## 13. Validation Matrix and Commands
 
@@ -299,10 +299,10 @@ Chapter manuals can be merged in one command: `python docs/build/build_manual.py
 Run from the project root in an environment with the required dependencies:
 
 ```text
-python -m compileall -q app core ui workers media rendering matching tracking detection
+python -m compileall -q app core ui workers media rendering matching tracking inference
 python -m app.launch --smoke-test
 python -m unittest discover -s tests -v
-python detection/detection_worker.py --probe-device --device cpu
+python inference/inference_worker.py --probe-device --device cpu
 ```
 
 `--smoke-test` validates entry-point imports; it does not open a real video and complete every operation. Use `QT_QPA_PLATFORM=offscreen` in a headless environment, but do not claim that this validates OpenGL/mpv drivers.
@@ -328,9 +328,9 @@ Some historical comparison tests depend on reference commits in the current Git 
 
 ### 14.1 Directory Layout and Configuration Modes
 
-The `.app` contains the GUI, Python/Qt dependencies, nested `DetectionWorker.app`, FFmpeg, FFprobe, and libmpv. Executables reside in `Contents/MacOS` and `Contents/Helpers`, shared libraries in `Contents/Frameworks`, and built-in templates, Schema, and licenses in `Contents/Resources`. No external runtime is required, and user configuration is not written inside the signed Bundle.
+The `.app` contains the GUI, Python/Qt dependencies, nested `InferenceWorker.app`, FFmpeg, FFprobe, and libmpv. Executables reside in `Contents/MacOS` and `Contents/Helpers`, shared libraries in `Contents/Frameworks`, and built-in templates, Schema, and licenses in `Contents/Resources`. No external runtime is required, and user configuration is not written inside the signed Bundle.
 
-The portable ZIP also supplies `settings.ini`, `presets_detection/`, `models/`, `cache/`, and cleanup tools beside the `.app`. Two operating modes are supported:
+The portable ZIP also supplies `settings.ini`, `presets_inference/`, `models/`, `cache/`, and cleanup tools beside the `.app`. Two operating modes are supported:
 
 | Usage | Configuration and relative-path base |
 | --- | --- |
@@ -339,7 +339,7 @@ The portable ZIP also supplies `settings.ini`, `presets_detection/`, `models/`, 
 
 Adjacent configuration takes precedence over existing user-directory configuration. Explicit cache paths take precedence; otherwise, system mode uses `~/Library/Caches/AnnotationReviewer/`. Startup error logs go in the portable directory, or `~/Library/Logs/AnnotationReviewer/` in system mode. The application creates model or result destination directories only as needed and does not include model weights or research data.
 
-If valid configuration is missing or unreadable, the GUI prompts to locate an INI before creating the main window, displays the target path, and copies the selected configuration there. Users may explicitly choose the current platform's default template or cancel startup instead. The GUI and nested DetectionWorker share the configuration directories above for class loading and fall back to `Contents/Resources/settings.macos.ini`, rather than searching `Contents/MacOS` or Windows templates for class definitions. See [Basic Operations](01_Basic_Operations.md#135-review-queue-and-navigation-interface) for file-opening and review arguments.
+If valid configuration is missing or unreadable, the GUI prompts to locate an INI before creating the main window, displays the target path, and copies the selected configuration there. Users may explicitly choose the current platform's default template or cancel startup instead. The GUI and nested InferenceWorker share the configuration directories above for class loading and fall back to `Contents/Resources/settings.macos.ini`, rather than searching `Contents/MacOS` or Windows templates for class definitions. See [Basic Operations](01_Basic_Operations.md#135-review-queue-and-navigation-interface) for file-opening and review arguments.
 
 External editable presets are separate from the read-only Schema inside the Bundle. The GUI and nested Worker use the same mode regardless of launch working directory. Path tests cover moving the entire directory, moving only the `.app`, adjacent-configuration priority, Windows/Linux portable suites, and Nuitka standalone layouts; macOS Bundle path logic does not apply to other platforms.
 
@@ -357,7 +357,7 @@ Signing, notarization, and dependency validation are centralized in `packaging/b
 python packaging/build_release.py --validate-suite "/path/AnnotationReviewer.app"
 ```
 
-This check does not create the main window or replace desktop acceptance. `--smoke-test` checks the entry point only and does not establish GUI, video, or OpenGL availability. After downloading, test Finder launch, Gatekeeper, playback, frame-by-frame positioning, CPU/MPS detection, export, and saving on an actual Mac. Linux likewise requires actual Ubuntu 22.04/24.04 desktop acceptance; offscreen tests cannot replace it.
+This check does not create the main window or replace desktop acceptance. `--smoke-test` checks the entry point only and does not establish GUI, video, or OpenGL availability. After downloading, test Finder launch, Gatekeeper, playback, frame-by-frame positioning, CPU/MPS inference, export, and saving on an actual Mac. Linux likewise requires actual Ubuntu 22.04/24.04 desktop acceptance; offscreen tests cannot replace it.
 
 On an actual Mac, also check the system version, download quarantine attribute, and LaunchServices startup:
 
@@ -404,7 +404,7 @@ bash cleanup_macos.command --app "./AnnotationReviewer.app"
 bash cleanup_macos.command --app "./AnnotationReviewer.app" --apply --reset-portable
 ```
 
-Actual deletion requires entering `DELETE`. The tool does not delete the `.app`, models, videos, or detection results; editable presets are retained by default and included in cleanup only with explicit `--with-presets`.
+Actual deletion requires entering `DELETE`. The tool does not delete the `.app`, models, videos, or inference results; editable presets are retained by default and included in cleanup only with explicit `--with-presets`.
 
 ## 15. Change Discipline
 

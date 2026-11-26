@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 
-from detection.detection_artifacts import clean_video_stem
+from inference.inference_artifacts import clean_video_stem
 
 VIDEO_SUFFIXES = {'.avi', '.mp4', '.mov', '.mkv', '.wmv', '.m4v', '.mts', '.m2ts',
                   '.ts', '.mpg', '.mpeg', '.webm', '.flv', '.asf', '.3gp', '.vob'}
