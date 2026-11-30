@@ -57,7 +57,7 @@ Decoder → Render GPU requests an OS rendering preference. On Windows choose Au
 
 **HW accel** and **FFmpeg device** apply to FFmpeg playback, including reverse. **mpv HW** and **mpv device** apply to libmpv forward playback. Select `none` for software decoding. Auto reports the active decoder in parentheses and can fall back to software silently. Explicit decoder selection exposes device selection where the API supports it. On Windows, selecting a D3D11VA device in mpv requires the bundled runtime with the D3D11 copy-back device option. Changing the API resets its device to Auto. Apply restarts preview decoding at the current position.
 
-**Sound** enables audio in continuous forward playback with either video backend. The adjacent field sets volume from 0 to 100 percent. Speed changes preserve pitch. Pause, frame steps, seeking and reverse playback are silent. Sound is off by default. Save Decoder settings to keep the preference.
+**Sound** enables audio in continuous forward playback with either video backend. Both use the selected libmpv library for audio output. The adjacent field sets volume from 0 to 100 percent. Speed changes preserve pitch. Pause, frame steps, seeking and reverse playback are silent. Sound is off by default. Save Decoder settings to keep the preference.
 
 ### 14.2.4 Color and HDR preview
 

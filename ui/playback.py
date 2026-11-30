@@ -75,6 +75,8 @@ class PlaybackMixin:
             self.seek_thumbnail.reset()
         if self.mpv_gl_renderer is not None:
             self.stop_mpv_gl_player()
+        else:
+            self.preview_audio.close()
         if self.session.video_path is not None:
             self.apply_render_mode(restart=True)
             if was_playing:
@@ -83,7 +85,7 @@ class PlaybackMixin:
     def set_playback_state(self, state: PlaybackState) -> None:
         previous = getattr(self, "playback_state", None)
         self.playback_state = state
-        if hasattr(self, "preview_audio_check"):
+        if previous != state and hasattr(self, "preview_audio_check"):
             self.preview_audio.configure()
         preview = getattr(self, 'seek_thumbnail', None)
         if preview is not None and state != PlaybackState.PAUSED:

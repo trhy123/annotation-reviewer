@@ -114,6 +114,8 @@ class PlaybackAudio:
             if not math.isfinite(audio_pts) and not self.playing:
                 # The audio-only player still needs to finish opening the file.
                 return
+            if not self.playing and self.player.get_string_property("current-ao") == "null":
+                raise RuntimeError("No audio output device")
             index = w.active_video_pts_index()
             start = self.player.get_double_property("demuxer-start-time")
             if index is not None and index.raw_pts and math.isfinite(start):

@@ -121,38 +121,29 @@ class LibMpvOpenGLRenderer:
         self.handle = ctypes.c_void_p(self.lib.mpv_create())
         if not self.handle:
             raise LibMpvError("mpv_create failed")
-        self.set_option_string("terminal", "no")
-        self.set_option_string("msg-level", "all=no")
-        self.set_option_string("config", "no")
-        self.set_option_string("vo", "libmpv")
-        self.set_option_string("aid", "no")
-        # Qt owns presentation; do not block its GUI thread waiting inside render().
-        self.set_option_string("video-timing-offset", "0")
-        self.set_option_string("hwdec", "auto-safe")
         from media.color import mpv_color_options
-        options = {**mpv_color_options(), **(options or {})}
-        # The portable runtime's explicit D3D11 device option is applied
-        # after initialization, once the loaded library can report support.
+        options = {
+            "terminal": "no", "msg-level": "all=no", "config": "no", "vo": "libmpv",
+            "aid": "no", "hwdec": "auto-safe",
+            # Qt owns presentation. Do not wait inside render().
+            "video-timing-offset": "0",
+            **mpv_color_options(), **(options or {}),
+            "idle": "yes", "keep-open": "yes", "pause": "yes",
+        }
+        # This option is provided by the patched portable runtime.
         device = options.pop("d3d11-decode-device", "")
-        for name, value in options.items():
-            self.set_option_string(name, str(value))
-        self.set_option_string("idle", "yes")
-        self.set_option_string("keep-open", "yes")
-        self.set_option_string("pause", "yes")
-        rc = self.lib.mpv_initialize(self.handle)
-        if rc < 0:
-            message = self.error_string(rc)
-            self.close()
-            raise LibMpvError(f"mpv_initialize failed: {message}")
-        if device:
-            try:
+        try:
+            for name, value in options.items():
+                self.set_option_string(name, str(value))
+            self.check(self.lib.mpv_initialize(self.handle), "mpv_initialize")
+            if device:
                 self.set_option_string("d3d11-decode-device", device)
-            except LibMpvError:
-                self.close()
-                raise
-        if self.get_string_property("options/hdr-reference-white"):
-            from media.color import SDR_REFERENCE_WHITE
-            self.set_option_string("hdr-reference-white", str(int(SDR_REFERENCE_WHITE)))
+            if self.get_string_property("options/hdr-reference-white"):
+                from media.color import SDR_REFERENCE_WHITE
+                self.set_option_string("hdr-reference-white", str(int(SDR_REFERENCE_WHITE)))
+        except LibMpvError:
+            self.close()
+            raise
 
     def _setup_api(self) -> None:
         self.lib.mpv_create.restype = ctypes.c_void_p
