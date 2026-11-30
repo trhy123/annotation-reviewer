@@ -15,6 +15,7 @@
     "Play audio during continuous forward playback, with pitch correction at different speeds.": "连续正放时播放声音，倍速播放保持音调。",
     "Preview audio unavailable in the selected libmpv runtime.": "所选 libmpv 运行库无法播放预览声音。",
     "Preview volume (0–100%)": "预览音量（0–100%）",
+    "NVENC unavailable. Export is using libx264.": "NVENC 不可用，本次导出使用 libx264。",
     "Save Decoder settings and restart to change OpenGL mode.": "请保存 Decoder 设置并重启，以切换 OpenGL 模式。",
     "Unsaved changes ({count})": "未保存项（{count}）",
     "Item": "项目",

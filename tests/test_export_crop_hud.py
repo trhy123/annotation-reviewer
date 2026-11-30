@@ -158,9 +158,12 @@ class ExportCropHudTests(unittest.TestCase):
                            show_ids=False, frame_rect=(20, 20, 99, 59), hud=dict(
                                frame=dict(font_size=10, color=(255, 0, 0), outline_width=0, position='L, T, 1'),
                                scale=False, counts=False, events=False, camera=False))
-            export_annotated_video(source, df, dict(width=160, height=120, fps=25, total_frames=2),
-                                   target, ffmpeg_path=ffmpeg, encoder='libx264', preset='ultrafast',
-                                   quality=0, display_options=options)
+            warnings = []
+            with patch('rendering.reviewer_render._probe_nvenc', return_value=None):
+                export_annotated_video(source, df, dict(width=160, height=120, fps=25, total_frames=2),
+                                       target, ffmpeg_path=ffmpeg, encoder='h264_nvenc', preset='p1',
+                                       quality=0, display_options=options, warning_callback=warnings.append)
+            self.assertIn('NVENC unavailable. Export is using libx264.', warnings)
             capture = cv2.VideoCapture(str(target))
             ok, frame = capture.read()
             capture.release()

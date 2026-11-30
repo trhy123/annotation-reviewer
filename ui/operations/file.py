@@ -5,7 +5,7 @@ from ui.help_text import help_message, set_help, input_value_tip
 from app.constants import application_title
 from PySide6.QtCore import QEventLoop, QThread
 from PySide6.QtCore import QTimer
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Slot
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 from PySide6.QtWidgets import QCheckBox
@@ -2885,7 +2885,7 @@ class OperationsFileMixin:
 
         thread.started.connect(worker.run)
         progress.cancelRequested.connect(worker.cancel)
-        worker.warning.connect(self.report_trail_shader_status, Qt.ConnectionType.QueuedConnection)
+        worker.warning.connect(self.report_video_export_warning, Qt.ConnectionType.QueuedConnection)
         worker.progress.connect(
             relay.accept_progress,
             Qt.ConnectionType.QueuedConnection,
@@ -2909,3 +2909,12 @@ class OperationsFileMixin:
         thread.finished.connect(cleanup_export)
         thread.finished.connect(thread.deleteLater)
         thread.start()
+
+    @Slot(str)
+    def report_video_export_warning(self, message: str) -> None:
+        if message.startswith("NVENC "):
+            self.statusBar().showMessage(tr(message), 10000)
+            if self.export_progress_dialog is not None:
+                self.export_progress_dialog.title_label.setText(tr(message))
+        else:
+            self.report_trail_shader_status(message)

@@ -3180,6 +3180,33 @@ def ffmpeg_quality_args(encoder_name: str, quality: int) -> list[str]:
     return ["-crf", str(qv)]
 
 
+def _probe_nvenc(ffmpeg: str, encoder: str, encoder_args: list[str], width: int, height: int, fps: float):
+    # On some Windows drivers NVENC works with D3D11 frames even when
+    # opening a CUDA context inside FFmpeg fails.
+    candidates = [([], [])]
+    if os.name == "nt":
+        candidates.insert(0, (
+            ["-init_hw_device", "d3d11va=nvenc:,vendor_id=0x10de", "-filter_hw_device", "nvenc"],
+            ["format=nv12", "hwupload"],
+        ))
+    for device, filters in candidates:
+        scale = f"scale={width + width % 2}:{height + height % 2}"
+        format_args = [] if filters else ["-pix_fmt", "yuv420p"]
+        cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", *device,
+               "-f", "rawvideo", "-pixel_format", "bgr24", "-video_size", "2x2", "-framerate", str(fps),
+               "-i", "-", "-frames:v", "1", "-c:v", encoder, *encoder_args,
+               "-vf", ",".join([scale, *filters]),
+               *format_args, "-f", "null", "-"]
+        try:
+            result = subprocess.run(cmd, input=bytes(2 * 2 * 3), stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, timeout=5, **_hidden_subprocess_kwargs())
+            if result.returncode == 0:
+                return device, filters
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return None
+
+
 def _camera_motion_matrix(motion: dict[str, Any] | None) -> np.ndarray:
     if not motion:
         return np.eye(3, dtype=float)
@@ -3563,12 +3590,28 @@ def export_annotated_video(
     if preset_text:
         encoder_args.extend(["-preset", preset_text])
     encoder_args.extend(ffmpeg_quality_args(encoder_name, int(quality)))
+    device_args = []
+    filters = ['pad=ceil(iw/2)*2:ceil(ih/2)*2'] if bounds[2] % 2 or bounds[3] % 2 else []
+    pixel_format_args = ["-pix_fmt", "yuv420p"]
+    if encoder_name.endswith("_nvenc"):
+        nvenc = _probe_nvenc(ffmpeg_exe, encoder_name, encoder_args, bounds[2], bounds[3], fps)
+        if nvenc is None:
+            if warning_callback:
+                warning_callback("NVENC unavailable. Export is using libx264.")
+            encoder_name = "libx264"
+            encoder_args = ["-preset", "veryfast", *ffmpeg_quality_args(encoder_name, int(quality))]
+        else:
+            device_args, hardware_filters = nvenc
+            if hardware_filters:
+                filters.extend(hardware_filters)
+                pixel_format_args = []
     ffmpeg_cmd = [
         ffmpeg_exe,
         "-y",
         "-hide_banner",
         "-loglevel",
         "error",
+        *device_args,
         "-f",
         "rawvideo",
         "-pix_fmt",
@@ -3585,9 +3628,8 @@ def export_annotated_video(
         "-threads",
         "0",
         *encoder_args,
-        *(['-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2'] if bounds[2]%2 or bounds[3]%2 else []),
-        "-pix_fmt",
-        "yuv420p",
+        *(["-vf", ",".join(filters)] if filters else []),
+        *pixel_format_args,
         str(output_path),
     ]
     try:

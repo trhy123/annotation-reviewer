@@ -400,6 +400,8 @@ The time range and image selection belong only to the current video session and 
 
 Canceling export does not undo annotation edits, but intermediate output from a canceled export must not be treated as a successful file. The video encoder and Overlay rendering backend operate separately: using a hardware encoder does not imply that boxes and trajectories are rendered by the GPU.
 
+An export configured for NVENC tests hardware encoding before rendering. Windows tries D3D11 upload first. If NVENC cannot start, the export uses libx264 and the progress window shows the fallback.
+
 ## 1.7 Check Order for Common Problems
 
 - **Boxes appear misaligned with the image:** First check image identity frame by frame, video–CSV pairing, and index status, then inspect the Camera coordinate transform; do not begin by translating all boxes globally.
