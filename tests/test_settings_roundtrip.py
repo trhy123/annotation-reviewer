@@ -280,6 +280,55 @@ class SettingsRoundtripTests(unittest.TestCase):
             self.assertEqual(w.inference_device_combo.currentText(),'auto')
             self.assertEqual(w.inference_device_combo.displayText('auto'),'auto (cpu)')
 
+    def test_mpv_fallback_reports_the_applied_decode_mode(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as folder, self.window(Path(folder) / "settings.ini") as w:
+            w.session.video_path = Path(folder) / "video.mp4"
+            renderer = Mock(dll_path="libmpv-test.dll")
+            properties = {"hwdec": "no", "mpv-version": "test"}
+            renderer.get_string_property.side_effect = lambda key: properties.get(key, "")
+            w.mpv_gl_renderer = renderer
+            renderer.active_video_decoder.return_value = "no"
+            try:
+                with patch.object(w, "native_playback_enabled", return_value=True), \
+                        patch.object(w, "show_decode_fallback") as notice:
+                    w.refresh_auto_choices()
+                    notice.assert_not_called()
+                    properties["hwdec"] = "auto-safe"
+                    renderer.active_video_decoder.return_value = ""
+                    w.refresh_auto_choices()
+                    notice.assert_not_called()
+                    renderer.active_video_decoder.return_value = "no"
+                    w.refresh_auto_choices()
+                    notice.assert_not_called()
+                    self.assertEqual(w.native_hwaccel_combo.displayText("auto"), "auto (software)")
+                    properties["hwdec"] = "d3d11va-copy"
+                    w.refresh_auto_choices()
+                    self.assertEqual(notice.call_args.args[:3], (w.session.video_path, "mpv", "d3d11va-copy"))
+                    self.assertIn("libmpv-test.dll", notice.call_args.args[3])
+            finally:
+                w.mpv_gl_renderer = None
+                w.session.video_path = None
+
+    def test_decoder_audio_controls_can_be_saved_in_both_video_modes(self):
+        from PySide6.QtCore import QSettings
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "settings.ini"
+            with self.window(path) as w:
+                self.assertFalse(w.preview_volume_spin.isEnabled())
+                for mode in ("cpu_frames", "mpv_gl"):
+                    w.render_mode_combo.setCurrentText(mode)
+                    w.preview_audio_check.setChecked(True)
+                    self.assertTrue(w.preview_volume_spin.isEnabled())
+                    self.assertTrue(w.libmpv_path_edit.isEnabled())
+                w.preview_volume_spin.setValue(37)
+                w.opengl_mode_combo.setCurrentText("Qt raster")
+                w.save_display_settings(scope="Decoder")
+            settings = QSettings(str(path), QSettings.IniFormat)
+            self.assertEqual(int(settings.value("decoder/preview_audio")), 1)
+            self.assertEqual(int(settings.value("decoder/volume_percent")), 37)
+            self.assertEqual(settings.value("decoder/opengl_mode"), "qt raster")
+
     def test_events_preview_close_cancel_and_order_roundtrip(self):
         from ui.type_settings import show_event_types
         from PySide6.QtGui import QColor

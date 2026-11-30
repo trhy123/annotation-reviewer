@@ -205,6 +205,8 @@ class TimelineMixin:
         camera_snapshot = remap_snapshot(controller.camera_snapshot) if controller.camera_anchor is not None else None
         was_playing = self.playback_resume_intent()
         pending_frame = self.exact_paused_pending_frame
+        if pending_frame is None:
+            pending_frame = self.mpv_gl_pending_frame
         target = mapper(book.reference(pending_frame)) if pending_frame is not None else frame
         # Resolve/replay into a detached session before publishing any state.
         prepared = copy.copy(self.session)
@@ -288,6 +290,8 @@ class TimelineMixin:
         controller.failure = failure
         controller.manual_recovery_frame = None
         self.cancel_exact_paused_request(clear_visible=False)
+        self.clear_mpv_gl_pending_seek()
+        self.mpv_gl_resume_after_seek = False
         self.exact_paused_decoder.reset()
         self.stop_decode_worker()
         self.browse_history.reconcile(mapper)
@@ -329,7 +333,10 @@ class TimelineMixin:
         self.after_model_changed("Frame index ready; preview edits reconciled.", history_ops=set())
         self.set_navigation_widgets_to_frame(frame)
         self.set_playback_state(PlaybackState.PAUSED)
-        if target != frame:
+        if pending_frame is not None:
+            self.mpv_gl_resume_after_seek = (
+                was_playing and self.native_playback_enabled() and not self.playback_preserves_every_frame()
+            )
             self.request_exact_paused_frame(target, update_panels=True, step_seek=False,
                 source='index-ready', return_state=PlaybackState.PLAYING if was_playing else PlaybackState.PAUSED)
         elif was_playing:

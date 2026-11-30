@@ -44,13 +44,15 @@ def windows_fault_module(pid):
         return ""
 
 
-def check_opengl(folder, platform):
+def check_opengl(folder, platform=None, options=None):
     """Use the same executable, Qt platform and adapter as the real canvas."""
     trace = folder / "gl-probe"
     with trace.open("ab") as errors:
         try:
-            process = subprocess.Popen([*_gui_command(), PROBE_FLAG, str(trace)], stderr=errors,
-                                       env=dict(os.environ, QT_QPA_PLATFORM=platform))
+            environment = dict(os.environ, **(options or {}))
+            if platform:
+                environment["QT_QPA_PLATFORM"] = platform
+            process = subprocess.Popen([*_gui_command(), PROBE_FLAG, str(trace)], stderr=errors, env=environment)
         except OSError as exc:
             return f"OpenGL drawing probe could not start. {exc}"
         try:

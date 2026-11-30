@@ -375,12 +375,12 @@ class DataDisplayMixin:
             hwaccel_items += ["videotoolbox"]
         else:
             hwaccel_items += ["cuda", "vaapi", "qsv"]
-        self.decoder_hwaccel_combo.addItems(["none"] if self.raster_only else hwaccel_items)
+        self.decoder_hwaccel_combo.addItems(["none"] if self.software_decode_only else hwaccel_items)
         hwaccel = str(self.settings.value("decoder/hwaccel", "none"))
         if hwaccel in hwaccel_items:
             self.decoder_hwaccel_combo.setCurrentText(hwaccel)
         self.decoder_codec_combo = ResolvedComboBox()
-        self.decoder_codec_combo.addItems(["auto"] if self.raster_only else ["auto", "cuda_auto", "h264_cuvid", "hevc_cuvid", "av1_cuvid", "vp9_cuvid", "qsv_auto", "h264_qsv", "hevc_qsv", "mpeg2_qsv", "vp9_qsv"])
+        self.decoder_codec_combo.addItems(["auto"] if self.software_decode_only else ["auto", "cuda_auto", "h264_cuvid", "hevc_cuvid", "av1_cuvid", "vp9_cuvid", "qsv_auto", "h264_qsv", "hevc_qsv", "mpeg2_qsv", "vp9_qsv"])
         codec = str(self.settings.value("decoder/video_codec", "auto"))
         if self.decoder_codec_combo.findText(codec) >= 0:
             self.decoder_codec_combo.setCurrentText(codec)
@@ -468,7 +468,7 @@ class DataDisplayMixin:
         self.native_device_combo = QComboBox()
         self.native_device_combo.setEditable(True)
         configure_decoder_combo(self.native_device_combo)
-        self.native_device_combo.setToolTip(tr("Select a native hardware API first. Device selection is available for D3D11VA, DXVA2, CUDA and VAAPI; Auto / VideoToolbox remain system-managed."))
+        self.native_device_combo.setToolTip(tr("Select an explicit mpv hardware decoder to choose a device. D3D11VA device selection requires the portable runtime."))
         self.decoder_device_combo.setToolTip(tr("FFmpeg device: Auto or an API-specific adapter index / device path. Changing hardware API resets the device to Auto. Select an explicit API before choosing a device."))
         self.render_gpu_combo = ResolvedComboBox()
         configure_decoder_combo(self.render_gpu_combo)
@@ -481,7 +481,7 @@ class DataDisplayMixin:
             self.render_gpu_combo.addItem("Secondary GPU", "1")
         self.render_gpu_combo.setToolTip(tr("Save Decoder settings and restart to change the rendering GPU. Windows uses a per-executable preference (source runs share Python); the OS / driver makes the final choice. macOS manages GPU selection."))
         self.decoder_device_apply = QPushButton(tr("Apply"))
-        self.decoder_device_apply.clicked.connect(self.reload_preview_decoders)
+        self.decoder_device_apply.clicked.connect(self.apply_decoder_settings)
         self.decoder_hwaccel_combo.currentTextChanged.connect(lambda _value:self.reload_decoder_devices())
         self.gpu_status_label = QLabel()
         self.gpu_status_label.setWordWrap(True)
@@ -490,11 +490,28 @@ class DataDisplayMixin:
         decoder.addWidget(QLabel(tr("FFmpeg device:")), 7, 2, alignment=Qt.AlignRight)
         decoder.addWidget(self.decoder_device_combo, 7, 3)
         decoder.addWidget(self.decoder_device_apply, 7, 4, 2, 1)
-        decoder.addWidget(QLabel(tr("Native HW:")), 8, 0)
+        decoder.addWidget(QLabel(tr("mpv HW:")), 8, 0)
         decoder.addWidget(self.native_hwaccel_combo, 8, 1)
-        decoder.addWidget(QLabel(tr("Native device:")), 8, 2, alignment=Qt.AlignRight)
+        decoder.addWidget(QLabel(tr("mpv device:")), 8, 2, alignment=Qt.AlignRight)
         decoder.addWidget(self.native_device_combo, 8, 3)
-        decoder.addWidget(self.gpu_status_label, 9, 0, 1, 5)
+        self.opengl_mode_combo = ResolvedComboBox()
+        self.opengl_mode_combo.addItems(["Auto", "Hardware", "Software", "Qt raster"]
+                                        if sys.platform != "darwin" else ["Auto", "Hardware", "Qt raster"])
+        configure_decoder_combo(self.opengl_mode_combo)
+        self.opengl_mode_combo.setToolTip(tr("Auto chooses a working OpenGL renderer or Qt raster. Save and restart to switch OpenGL implementations."))
+        self.opengl_mode_combo.currentTextChanged.connect(self.sync_display_control_states)
+        self.preview_audio_check = QCheckBox(tr("Sound"))
+        self.preview_audio_check.setToolTip(tr("Play audio during continuous forward playback, with pitch correction at different speeds."))
+        self.preview_volume_spin = SimpleIntEdit()
+        self.preview_volume_spin.setRange(0, 100)
+        self.preview_volume_spin.setToolTip(tr("Preview volume (0–100%)"))
+        self.preview_audio_check.toggled.connect(self.preview_audio_changed)
+        decoder.addWidget(QLabel(tr("OpenGL:")), 9, 0)
+        decoder.addWidget(self.opengl_mode_combo, 9, 1)
+        decoder.addWidget(self.preview_audio_check, 9, 2)
+        decoder.addWidget(self.preview_volume_spin, 9, 3)
+        decoder.addWidget(QLabel(tr("%")), 9, 4)
+        decoder.addWidget(self.gpu_status_label, 10, 0, 1, 5)
         self.indexes_btn = QPushButton(tr("Indexes…"))
         self.indexes_btn.clicked.connect(self.open_video_indexes)
         decoder.addWidget(self.indexes_btn, 6, 4)
@@ -1000,6 +1017,8 @@ class DataDisplayMixin:
     def preview_decoder_options(self):
         return dict(backend=self.decoder_backend_combo.currentText(),
                     hwaccel=self.decoder_hwaccel_combo.currentText(),
+                    ffmpeg_path=self.decoder_ffmpeg_edit.text(),
+                    ffprobe_path=self.decoder_ffprobe_edit.text(),
                     video_codec=self.decoder_codec_combo.currentText(),
                     device=self.decoder_device_value(), threads=self.decoder_threads_spin.value(),
                     report_hw_fallback=self.decoder_fallback_queue.put)
@@ -1017,15 +1036,36 @@ class DataDisplayMixin:
         combo.clear()
         combo.addItem("Auto", "auto")
         hw = self.native_hwaccel_combo.currentText() if native else self.decoder_hwaccel_combo.currentText()
-        for device, name in decode_devices(hw):
+        devices = decode_devices(hw) if not (native and hw in ("qsv", "dxva2")) else []
+        for device, name in devices:
             combo.addItem(device+": "+name, device)
         selected = combo.findData(str(value))
         if selected >= 0:
             combo.setCurrentIndex(selected)
         else:
             combo.setEditText(str(value))
-        combo.setEnabled(hw in ('d3d11va', 'dxva2', 'cuda', 'vaapi', 'qsv') and (not native or hw != 'qsv'))
+        self.update_decoder_device_states()
         combo.blockSignals(False)
+
+    def update_decoder_device_states(self):
+        native = self.render_mode() == "mpv_gl" and not self.raster_only
+        hw = self.native_hwaccel_combo.currentText()
+        renderer = self.mpv_gl_renderer
+        supported = hw in ("cuda", "vaapi") or (hw == "d3d11va" and (
+            renderer is None or renderer.get_string_property("option-info/d3d11-decode-device/type")))
+        self.native_device_combo.setEnabled(native and bool(supported))
+        self.decoder_device_combo.setEnabled(
+            not self.software_decode_only and self.decoder_backend_combo.currentText() == "ffmpeg"
+            and self.decoder_hwaccel_combo.currentText() in ("d3d11va", "dxva2", "cuda", "vaapi", "qsv"))
+
+    def preview_audio_changed(self, *_args):
+        self.preview_audio.configure()
+        self.sync_display_control_states()
+
+    def apply_decoder_settings(self):
+        self.reload_preview_decoders()
+        if self.opengl_mode_combo.currentText().lower() != self.startup_opengl_mode:
+            self.statusBar().showMessage(tr("Save Decoder settings and restart to change OpenGL mode."), 6000)
 
     def open_video_indexes(self):
         from ui.video_index_dialog import VideoIndexDialog
@@ -1050,33 +1090,49 @@ class DataDisplayMixin:
             combo.setResolution('auto', preview)
         actual = getattr(canvas, "render_gpu_name", "") or tr("pending")
         self.render_gpu_combo.setResolution("Auto", actual)
-        info = getattr(self, "decoder_runtime_info", (None, {}))[1]
-        native = getattr(self, "mpv_gl_renderer", None) if self.native_playback_enabled() else None
-        hw = native.get_string_property("hwdec-current") if native is not None else info.get("hwaccel", "")
-        if native is not None and hw == "no" and self.native_hwaccel_combo.currentText() != "none":
-            path = self.session.video_path
-            if path and Path(native.get_string_property("path")) == Path(path):
-                self.show_decode_fallback(path, "mpv", self.native_hwaccel_combo.currentText(),
-                                          tr("mpv reports that this video is using software decoding."))
-        self.native_hwaccel_combo.setResolution("auto", (hw or tr("pending")) if native is not None else tr("not in use"))
+        path = self.session.video_path
+        request = (str(path), self.decoder_hwaccel_combo.currentText(), self.decoder_codec_combo.currentText())
+        runtime_request, info = getattr(self, "decoder_runtime_info", (None, {}))
+        if runtime_request != request or self.decoder_backend_combo.currentText() != "ffmpeg":
+            info = {}
+        native = self.mpv_gl_renderer if self.native_playback_enabled() else None
+        hw = native.active_video_decoder(path) if native is not None else info.get("hwaccel", "")
+        if native is not None and hw == "no":
+            requested_hw = native.get_string_property("hwdec")
+            if requested_hw and requested_hw != "no" and not requested_hw.startswith("auto"):
+                self.show_decode_fallback(path, "mpv", requested_hw,
+                    tr("mpv reports that this video is using software decoding.")
+                    + "\n" + tr("Runtime library: {path} ({version})", path=native.dll_path,
+                                 version=native.get_string_property("mpv-version")))
+        hw_label = tr("software") if hw in ("no", "none") else hw
+        native_status = (hw_label or tr("pending")) if native is not None else (
+            tr("no video") if path is None else tr("not in use"))
+        self.native_hwaccel_combo.setResolution("auto", native_status)
         device = info.get("device") or tr("Auto (not reported)")
         if native is not None:
             from media.gpu import decode_devices
             api = {"d3d11va-copy":"d3d11va", "dxva2-copy":"dxva2", "nvdec-copy":"cuda"}.get(hw, hw)
-            selected = self.decoder_device_value(native=True)
+            option = {"d3d11va-copy": "d3d11-decode-device", "nvdec-copy": "cuda-decode-device",
+                      "nvdec": "cuda-decode-device", "vaapi-copy": "vaapi-device"}.get(hw)
+            selected = native.get_string_property("options/" + option) if option else ""
+            selected = selected or "auto"
             device = dict(decode_devices(api)).get(selected, selected) if selected != "auto" else tr("Auto (not reported)")
-        self.gpu_status_label.setText(tr("Active render: {v0} · Decode: {v1} / {v2}", v0=actual, v1=hw or "?", v2=device))
+        self.gpu_status_label.setText(tr("Active render: {v0} · Decode: {v1} / {v2}", v0=actual, v1=hw_label or "?", v2=device))
+        from media.gpu import software_opengl
+        gl_mode = ("Qt raster" if self.raster_only else "Software" if software_opengl(actual)
+                   else actual.split("/")[0] if getattr(canvas, "render_gpu_name", "") else "pending")
+        self.opengl_mode_combo.setResolution("auto", gl_mode)
+        self.update_decoder_device_states()
         self.color_controls.refresh_info()
-        path = getattr(getattr(self, 'session', None), 'video_path', None)
-        requested = (str(path), self.decoder_hwaccel_combo.currentText(), self.decoder_codec_combo.currentText())
-        runtime_request, info = getattr(self, 'decoder_runtime_info', (None, {}))
         inactive = self.decoder_backend_combo.currentText() != 'ffmpeg' or self.native_playback_enabled()
         for combo, field, choices in ((self.decoder_hwaccel_combo, 'hwaccel', ('auto',)),
                                        (self.decoder_codec_combo, 'codec', ('auto', 'cuda_auto', 'qsv_auto'))):
             for choice in choices:
                 detail = 'no video' if path is None else 'not in use' if inactive or combo.currentText() != choice else 'pending'
-                if path is not None and not inactive and combo.currentText() == choice and runtime_request == requested:
+                if path is not None and not inactive and combo.currentText() == choice:
                     detail = info.get(field, 'pending')
+                    if field == 'hwaccel' and detail == 'none':
+                        detail = 'software'
                 combo.setResolution(choice, detail)
 
     def reload_language_choices(self, language):
@@ -1542,6 +1598,13 @@ class DataDisplayMixin:
             self.save_target_only_check.setChecked(self.setting_bool('display/save_target_only', False))
             self.use_relative_path_check.setCheckState(Qt.CheckState(max(0, min(2, safe_int(s.value('paths/relative_paths', 2), 2)))))
             self.render_gpu_combo.setCurrentIndex(max(0, self.render_gpu_combo.findData(str(s.value('decoder/render_gpu', 'auto')))))
+            gl_mode = str(s.value("decoder/opengl_mode", "auto")).lower()
+            index = next((i for i in range(self.opengl_mode_combo.count())
+                          if self.opengl_mode_combo.itemText(i).lower() == gl_mode), 0)
+            self.opengl_mode_combo.setCurrentIndex(index)
+            self.preview_volume_spin.setValue(safe_int(s.value("decoder/volume_percent", 100), 100))
+            self.preview_audio_check.setChecked(self.setting_bool("decoder/preview_audio", False))
+            self.preview_audio.configure()
             index = self.language_combo.findData(str(s.value('ui/language', 'en')))
             self.language_combo.setCurrentIndex(index if index >= 0 else self.language_combo.findData('en'))
             self.theme_combo.setCurrentIndex(max(0,self.theme_combo.findData(str(s.value('ui/theme','system')))))
@@ -1899,6 +1962,9 @@ class DataDisplayMixin:
             "decoder/native_device": self.decoder_device_value(native=True),
             "decoder/device": self.decoder_device_value(),
             "decoder/render_gpu": self.render_gpu_combo.currentData(),
+            "decoder/opengl_mode": self.opengl_mode_combo.currentText().lower(),
+            "decoder/preview_audio": int(self.preview_audio_check.isChecked()),
+            "decoder/volume_percent": self.preview_volume_spin.value(),
             "decoder/backend": self.decoder_backend_combo.currentText(),
             "decoder/hwaccel": self.decoder_hwaccel_combo.currentText(),
             "decoder/video_codec": self.decoder_codec_combo.currentText(),
@@ -1998,7 +2064,10 @@ class DataDisplayMixin:
         values.update(catalog_settings(self.boutlist_sync_table.definitions(),'boutlist_sync'))
         if self.raster_only:
             # The recovery choices are temporary, even when saving another group.
-            for key in ("playback/render_mode", "display/overlay_preview_backend", "decoder/hwaccel", "decoder/video_codec", "decoder/device"):
+            for key in ("playback/render_mode", "display/overlay_preview_backend"):
+                values.pop(key, None)
+        if self.software_decode_only:
+            for key in ("decoder/hwaccel", "decoder/video_codec", "decoder/device"):
                 values.pop(key, None)
         from app.config import format_settings_path, is_path_setting
         relative = self.use_relative_path_check.checkState() != Qt.CheckState.Unchecked
@@ -2479,19 +2548,23 @@ class DataDisplayMixin:
         if hasattr(self, "render_mode_combo"):
             self.render_mode_combo.setEnabled(not expanded_canvas)
         render_mode = self.render_mode_combo.currentText().strip().lower() if hasattr(self, "render_mode_combo") else "cpu_frames"
-        cpu_frames = render_mode == "cpu_frames"
         mpv_gl = render_mode == "mpv_gl"
         backend = self.decoder_backend_combo.currentText().strip().lower() if hasattr(self, "decoder_backend_combo") else "opencv"
-        ffmpeg_backend = cpu_frames and backend == "ffmpeg"
-        self.decoder_backend_combo.setEnabled(cpu_frames)
-        self.decoder_hwaccel_combo.setEnabled(ffmpeg_backend)
-        self.decoder_codec_combo.setEnabled(ffmpeg_backend)
+        ffmpeg_backend = backend == "ffmpeg"
+        self.decoder_backend_combo.setEnabled(True)
+        self.decoder_hwaccel_combo.setEnabled(ffmpeg_backend and not self.software_decode_only)
+        self.decoder_codec_combo.setEnabled(ffmpeg_backend and not self.software_decode_only)
         self.decoder_threads_spin.setEnabled(ffmpeg_backend)
         self.decoder_seek_combo.setEnabled(ffmpeg_backend)
         self.decoder_ffmpeg_edit.setEnabled(ffmpeg_backend)
         self.decoder_ffmpeg_browse_btn.setEnabled(ffmpeg_backend)
-        self.libmpv_path_edit.setEnabled(mpv_gl)
-        self.libmpv_path_browse_btn.setEnabled(mpv_gl)
+        self.native_hwaccel_combo.setEnabled(mpv_gl and not self.raster_only)
+        use_libmpv = mpv_gl or self.preview_audio_check.isChecked()
+        self.libmpv_path_edit.setEnabled(use_libmpv)
+        self.libmpv_path_browse_btn.setEnabled(use_libmpv)
+        self.render_gpu_combo.setEnabled(
+            self.opengl_mode_combo.currentText() in ("Auto", "Hardware") and self.render_gpu_combo.count() > 1)
+        self.update_decoder_device_states()
         self.sync_reverse_playback_state()
 
     def seek_preview_options_changed(self, _value=None):

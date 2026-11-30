@@ -9,6 +9,36 @@ from app import launch, startup_guard
 
 
 class StartupGuardTests(unittest.TestCase):
+    def test_windows_gui_fault_log_does_not_walk_background_threads(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(sys, "argv", ["reviewer", startup_guard.CHILD_FLAG, tmp, ""]), \
+                patch.object(launch, "_run_window", return_value=0), \
+                patch.object(launch.faulthandler, "enable") as enable, \
+                patch.object(launch.faulthandler, "disable"):
+            self.assertEqual(launch.main(), 0)
+        self.assertEqual(enable.call_args.kwargs, {"all_threads": os.name != "nt"})
+
+    def test_mpv_update_is_queued_and_discarded_after_renderer_changes(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        from ui.video_canvas import RasterVideoCanvas
+
+        app = QApplication.instance() or QApplication([])
+        canvas = RasterVideoCanvas()
+        renderer = object()
+        canvas.mpv_gl_renderer = renderer
+        presented = []
+        canvas.mpvFrameReady.connect(lambda: presented.append(canvas.mpv_ready_serial))
+        canvas.mpvUpdateRequested.emit(renderer)
+        self.assertEqual(presented, [])
+        app.processEvents()
+        self.assertEqual(presented, [1])
+        canvas.mpvUpdateRequested.emit(renderer)
+        canvas.mpv_gl_renderer = None
+        app.processEvents()
+        self.assertEqual(presented, [1])
+        canvas.close()
+
     def test_native_exit_keeps_arguments_and_log_for_one_raster_retry(self):
         child = """
 import os, sys

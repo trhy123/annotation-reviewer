@@ -68,7 +68,7 @@ def _probe_opengl():
     from PySide6.QtGui import QColor, QPainter
     from PySide6.QtOpenGLWidgets import QOpenGLWidget
     from PySide6.QtWidgets import QApplication
-    from media.gpu import render_gpu_name
+    from media.gpu import render_gpu_name, software_opengl
 
     class Canvas(QOpenGLWidget):
         def paintGL(self):
@@ -89,28 +89,47 @@ def _probe_opengl():
     canvas.makeCurrent()
     renderer = render_gpu_name(canvas.context())
     canvas.doneCurrent()
-    if os.environ.get("QT_OPENGL", "").lower() != "software" and not os.environ.get("LIBGL_ALWAYS_SOFTWARE"):
-        if any(name in renderer.lower() for name in ("llvmpipe", "softpipe", "gdi generic", "swiftshader", "software rasterizer")):
-            raise RuntimeError(f"Qt selected a software OpenGL renderer: {renderer}")
+    if os.environ.get("AR_REQUIRE_HARDWARE_GL") and (not renderer or software_opengl(renderer)):
+        raise RuntimeError(f"Hardware OpenGL was requested. Qt renderer: {renderer or 'unavailable'}")
+    if os.environ.get("AR_REQUIRE_SOFTWARE_GL") and not software_opengl(renderer):
+        raise RuntimeError(f"Software OpenGL was requested. Qt renderer: {renderer or 'unavailable'}")
     canvas.close()
     return 0
 
 
 def _run_window(folder, previous_failure):
     from app import native_logging as _native_logging
-    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtCore import QSettings
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication, QMessageBox
     from app.config import SETTINGS_INI_PATH, ensure_startup_settings
     from app.i18n import install as install_language, tr
-    from media.gpu import prepare_render_environment
+    from media.gpu import opengl_environment, prepare_render_environment
     from ui.window import MainWindow
 
     set_windows_app_user_model_id()
-    prepare_render_environment(QSettings(str(SETTINGS_INI_PATH), QSettings.IniFormat))
-    if previous_failure:
-        QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseSoftwareOpenGL)
+    config = QSettings(str(SETTINGS_INI_PATH), QSettings.IniFormat)
+    prepare_render_environment(config)
+    mode = str(config.value("decoder/opengl_mode", "auto")).lower()
     stage = folder / "stage"
+    stage.write_text("Probing OpenGL", encoding="utf-8")
+    raster_only = mode == "qt raster"
+    if not previous_failure and not raster_only:
+        options = opengl_environment(mode)
+        problem = startup_guard.check_opengl(folder, options=options)
+        if problem and mode == "auto":
+            software = opengl_environment("software")
+            if software and not startup_guard.check_opengl(folder, options=software):
+                options = software
+                problem = ""
+        if problem:
+            log = str(write_startup_error_log(RuntimeError(problem)))
+            if mode == "auto":
+                raster_only = True
+            else:
+                previous_failure = log
+        else:
+            os.environ.update(options)
     stage.write_text(startup_guard.QT_STAGE, encoding="utf-8")
     app = QApplication(sys.argv)
     stage.write_text("Checking settings", encoding="utf-8")
@@ -118,13 +137,13 @@ def _run_window(folder, previous_failure):
     if not ensure_startup_settings():
         return 0
     install_language(app)
-    if previous_failure:
-        problem = (folder / "reason").read_text(encoding="utf-8")
-    else:
-        problem = startup_guard.check_opengl(folder, app.platformName())
-        if problem:
-            previous_failure = str(write_startup_error_log(RuntimeError(problem)))
-    if previous_failure:
+    if previous_failure and mode == "auto":
+        raster_only = True
+        (folder / "raster").touch()
+    elif previous_failure:
+        reason = folder / "reason"
+        if reason.exists():
+            problem = reason.read_text(encoding="utf-8")
         if QMessageBox.warning(None, tr("Graphics startup failed"),
                                tr("{reason}\n\nOpen with the Qt raster canvas and software decoding for this session?\n\nDetails: {path}",
                                   reason=problem.splitlines()[0], path=previous_failure),
@@ -132,14 +151,15 @@ def _run_window(folder, previous_failure):
                                QMessageBox.StandardButton.Yes) != QMessageBox.StandardButton.Yes:
             return 0
         (folder / "raster").touch()
+        raster_only = True
     icon_path = application_icon_path()
     if icon_path is not None:
         app.setWindowIcon(QIcon(str(icon_path)))
     stage.write_text("Building the main window", encoding="utf-8")
-    window = MainWindow(raster_only=bool(previous_failure))
-    stage.write_text("First raster paint" if previous_failure else startup_guard.GRAPHICS_STAGE, encoding="utf-8")
+    window = MainWindow(raster_only=raster_only)
+    stage.write_text("First raster paint" if raster_only else startup_guard.GRAPHICS_STAGE, encoding="utf-8")
     window.show()
-    if not previous_failure and not window.canvas.isValid():
+    if not raster_only and not window.canvas.isValid():
         raise RuntimeError("Qt could not create an OpenGL context for the video canvas.")
     stage.write_text(startup_guard.FILES_STAGE, encoding="utf-8")
     from app.review_launch import install
@@ -152,9 +172,12 @@ def _run_window(folder, previous_failure):
 
 def main() -> int:
     mp.freeze_support()
+    # On Windows, handled native exceptions can invoke faulthandler while
+    # other Python threads are still running. Avoid walking their live stacks.
+    dump_all_threads = os.name != "nt"
     if sys.argv[1:2] == [startup_guard.PROBE_FLAG]:
         with Path(sys.argv[2]).open("a", encoding="utf-8") as trace:
-            faulthandler.enable(trace)
+            faulthandler.enable(trace, all_threads=dump_all_threads)
             try:
                 return _probe_opengl()
             except Exception:
@@ -166,7 +189,7 @@ def main() -> int:
         folder, previous_failure = Path(sys.argv[2]), sys.argv[3]
         del sys.argv[1:4]
         with (folder / "trace").open("a", encoding="utf-8", buffering=1) as trace:
-            faulthandler.enable(trace)
+            faulthandler.enable(trace, all_threads=dump_all_threads)
             try:
                 return _run_window(folder, previous_failure)
             except BaseException:

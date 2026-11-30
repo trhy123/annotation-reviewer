@@ -125,18 +125,31 @@ class LibMpvOpenGLRenderer:
         self.set_option_string("msg-level", "all=no")
         self.set_option_string("config", "no")
         self.set_option_string("vo", "libmpv")
+        self.set_option_string("aid", "no")
         # Qt owns presentation; do not block its GUI thread waiting inside render().
         self.set_option_string("video-timing-offset", "0")
         self.set_option_string("hwdec", "auto-safe")
         from media.color import mpv_color_options
-        for name, value in {**mpv_color_options(), **(options or {})}.items():
+        options = {**mpv_color_options(), **(options or {})}
+        # The portable runtime's explicit D3D11 device option is applied
+        # after initialization, once the loaded library can report support.
+        device = options.pop("d3d11-decode-device", "")
+        for name, value in options.items():
             self.set_option_string(name, str(value))
         self.set_option_string("idle", "yes")
         self.set_option_string("keep-open", "yes")
         self.set_option_string("pause", "yes")
         rc = self.lib.mpv_initialize(self.handle)
         if rc < 0:
-            raise LibMpvError(f"mpv_initialize failed: {self.error_string(rc)}")
+            message = self.error_string(rc)
+            self.close()
+            raise LibMpvError(f"mpv_initialize failed: {message}")
+        if device:
+            try:
+                self.set_option_string("d3d11-decode-device", device)
+            except LibMpvError:
+                self.close()
+                raise
         if self.get_string_property("options/hdr-reference-white"):
             from media.color import SDR_REFERENCE_WHITE
             self.set_option_string("hdr-reference-white", str(int(SDR_REFERENCE_WHITE)))
@@ -224,6 +237,17 @@ class LibMpvOpenGLRenderer:
         if int(rc) < 0:
             return None
         return bool(flag.value)
+
+    def active_video_decoder(self, path: Path | None) -> str:
+        """Report decoding only after the requested file has configured video output."""
+        if path is None:
+            return ""
+        current_path = self.get_string_property("path")
+        if (not current_path or Path(current_path) != Path(path)
+                or self.get_flag_property("seeking") is not False
+                or not self.get_string_property("video-out-params/pixelformat")):
+            return ""
+        return self.get_string_property("hwdec-current")
 
     def command(self, *args: str) -> None:
         encoded = [str(arg).encode("utf-8") for arg in args]

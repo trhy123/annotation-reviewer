@@ -636,6 +636,25 @@ class TimelineGuiTests(unittest.TestCase):
         no_drop.assert_not_called()
         display.assert_called_once_with(26, update_panels=False)
 
+    def test_cpu_correct_speed_warmup_advances_from_the_visible_first_frame(self):
+        w = self.window
+        w.current_frame = 1
+        w.decode_start_frame = 1
+        w.decode_queue.forward_warmup = True
+        w.play_next_due_time = .001
+        frame = np.zeros((8, 8, 3), np.uint8)
+        w.decode_queue.put((1, frame))
+        w.decode_queue.put((2, frame))
+        w.set_playback_state(PlaybackState.PLAYING)
+        with (
+            patch.object(w, 'native_playback_enabled', return_value=False),
+            patch.object(w, 'playback_frame_policy', return_value='speed'),
+            patch.object(w, 'show_frame') as display,
+        ):
+            w.advance_playback()
+        self.assertFalse(w.decode_queue.forward_warmup)
+        display.assert_called_once_with(2, update_panels=False)
+
     def test_play_while_seek_pending_preserves_requested_target(self):
         w = self.window
         w.current_frame = 1
@@ -647,6 +666,24 @@ class TimelineGuiTests(unittest.TestCase):
         self.assertEqual(w.exact_paused_pending_frame, 60)
         self.assertEqual(w.exact_paused_return_state, PlaybackState.PLAYING)
         start.assert_not_called()
+
+    def test_index_completion_preserves_play_during_a_native_seek(self):
+        w = self.window
+        w.mpv_gl_pending_frame = 60
+        w.mpv_gl_pending_return_state = PlaybackState.PLAYING
+        w.mpv_gl_resume_after_seek = True
+        w.set_playback_state(PlaybackState.SEEKING)
+        with (
+            patch.object(w, 'native_playback_enabled', return_value=True),
+            patch.object(w, 'playback_preserves_every_frame', return_value=False),
+            patch.object(w, 'request_exact_paused_frame') as request,
+            patch.object(w, 'show_frame'),
+        ):
+            w.reconcile_picture_timeline(self.book, self.index)
+        self.assertIsNone(w.mpv_gl_pending_frame)
+        self.assertTrue(w.mpv_gl_resume_after_seek)
+        request.assert_called_once_with(41, update_panels=True, step_seek=False,
+                                        source='index-ready', return_state=PlaybackState.PLAYING)
 
     def test_step_burst_accumulates_from_inflight_target_and_only_decodes_latest(self):
         w=self.window;w.exact_paused_pending_frame=61

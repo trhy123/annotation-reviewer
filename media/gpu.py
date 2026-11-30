@@ -123,6 +123,23 @@ def prepare_render_environment(settings):
             os.environ["DRI_PRIME"] = value
 
 
+def opengl_environment(mode):
+    if mode == "software":
+        if sys.platform == "win32":
+            return {"QT_OPENGL": "software", "AR_REQUIRE_SOFTWARE_GL": "1"}
+        if sys.platform.startswith("linux"):
+            return {"LIBGL_ALWAYS_SOFTWARE": "1", "AR_REQUIRE_SOFTWARE_GL": "1"}
+    if mode == "hardware":
+        return {"QT_OPENGL": "desktop", "AR_REQUIRE_HARDWARE_GL": "1"}
+    return {}
+
+
+def software_opengl(renderer):
+    return any(name in renderer.lower() for name in (
+        "llvmpipe", "softpipe", "gdi generic", "swiftshader", "software rasterizer", "swrast",
+    ))
+
+
 def render_gpu_name(context):
     if context is None:
         return ""
@@ -143,10 +160,8 @@ def mpv_device_options(hw, device):
              "vaapi":"vaapi-copy", "videotoolbox":"videotoolbox"}
     result = {"hwdec":names.get(hw, "auto-safe")}
     if device and device != "auto":
-        if hw in ("d3d11va", "dxva2"):
-            name = dict(windows_adapters()).get(str(device))
-            if name:
-                result["d3d11-adapter"] = name
+        if hw == "d3d11va" and str(device) in dict(windows_adapters()):
+            result["d3d11-decode-device"] = str(device)
         elif hw == "cuda":
             result["cuda-decode-device"] = str(device)
         elif hw == "vaapi":

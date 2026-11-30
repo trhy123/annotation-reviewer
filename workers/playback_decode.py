@@ -134,7 +134,7 @@ class Playback_DecodeMixin:
             capture.cache_bytes = 0
             capture.cache_refs.clear()
         capture.runtime_request = (str(video_path), hwaccel, requested_codec)
-        capture.report_hw_fallback = self.decoder_fallback_queue.put
+        capture.report_hw_fallback = self.decoder_fallback_queue.put if hwaccel != "auto" else None
         if not stop.is_set():
             self.decode_capture = capture
         try:

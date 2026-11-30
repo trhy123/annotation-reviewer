@@ -6,6 +6,7 @@ from PySide6.QtCore import QRectF
 from PySide6.QtCore import QTimer
 from PySide6.QtCore import Qt
 from PySide6.QtCore import Signal
+from PySide6.QtCore import Slot
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QFont
 from PySide6.QtGui import QFontMetricsF
@@ -65,6 +66,7 @@ class _VideoCanvasMixin:
     scalePointDragged = Signal(int, int, float, float)
     scalePointDragFinished = Signal(int, int, float, float)
     viewChanged = Signal()
+    mpvUpdateRequested = Signal(object)
     mpvFrameReady = Signal()
     mpvFrameStaged = Signal(int, int)
     glOverlayFailed = Signal(str)
@@ -81,7 +83,7 @@ class _VideoCanvasMixin:
         self.setAutoFillBackground(False)
         self.mpv_ready_serial = 0
         self.defer_mpv_repaint = False
-        self.mpvFrameReady.connect(self.handle_mpv_frame_ready)
+        self.mpvUpdateRequested.connect(self.handle_mpv_frame_ready, Qt.ConnectionType.QueuedConnection)
         self.mpv_gl_renderer: LibMpvOpenGLRenderer | None = None
         self.mpv_gl_last_error = ""
         # Exact paused navigation renders into a retained staging FBO before
@@ -1056,14 +1058,14 @@ class _VideoCanvasMixin:
             if native_painting:
                 painter.endNativePainting()
 
-    def handle_mpv_frame_ready(self) -> None:
-        self.mpv_ready_serial += 1
-        # MainWindow chooses the direct playback or exact retained-seek path.
-        # This callback only records that libmpv requested a redraw.
-        if self.native_video_mode:
+    @Slot(object)
+    def handle_mpv_frame_ready(self, renderer: LibMpvOpenGLRenderer) -> None:
+        if self.mpv_gl_renderer is not renderer:
             return
-        if not self.defer_mpv_repaint:
+        self.mpv_ready_serial += 1
+        if not self.native_video_mode and not self.defer_mpv_repaint:
             self.update()
+        self.mpvFrameReady.emit()
 
     def set_defer_mpv_repaint(self, enabled: bool, *, request_update: bool = True) -> None:
         self.defer_mpv_repaint = bool(enabled)
@@ -1094,7 +1096,8 @@ class _VideoCanvasMixin:
 
     def prepare_mpv_gl_renderer(self, renderer: LibMpvOpenGLRenderer) -> None:
         self.set_mpv_gl_renderer(renderer)
-        renderer.set_update_callback(lambda: self.mpvFrameReady.emit())
+        # The native callback may run on any thread, including inside a libmpv call.
+        renderer.set_update_callback(lambda: self.mpvUpdateRequested.emit(renderer))
         self.makeCurrent()
         try:
             renderer.ensure_render_context()

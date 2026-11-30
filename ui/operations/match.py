@@ -931,22 +931,18 @@ class OperationsMatchMixin:
         self.manual_local_match_thread = thread
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.finished.connect(
-            self.handle_local_manual_match_finished,
-            Qt.ConnectionType.QueuedConnection,
-        )
-        worker.failed.connect(
-            self.handle_local_manual_match_failed,
-            Qt.ConnectionType.QueuedConnection,
-        )
+        worker.finished.connect(lambda generation, matches, names, frames: QTimer.singleShot(
+            0, self, lambda: self.handle_local_manual_match_finished(generation, matches, names, frames)))
+        worker.failed.connect(lambda generation, message: QTimer.singleShot(
+            0, self, lambda: self.handle_local_manual_match_failed(generation, message)))
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
         worker.canceled.connect(thread.quit)
         worker.canceled.connect(worker.deleteLater)
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(lambda: QTimer.singleShot(0, self, self.cleanup_local_manual_match))
         thread.finished.connect(thread.deleteLater)
-        thread.finished.connect(self.cleanup_local_manual_match)
         thread.start()
 
     @Slot(int, object, object, object)
@@ -1048,16 +1044,20 @@ class OperationsMatchMixin:
         self._manual_prepare_context = (Path(path), dict(meta), bool(quiet), bool(update_alignment))
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.finished.connect(self.handle_manual_prepare_finished, Qt.ConnectionType.QueuedConnection)
-        worker.failed.connect(self.handle_manual_prepare_failed, Qt.ConnectionType.QueuedConnection)
+        # Use the window as the Qt context: the handlers are defined on a
+        # Python mixin, and PySide may otherwise dispatch them on the worker.
+        worker.finished.connect(lambda bundle: QTimer.singleShot(
+            0, self, lambda: self.handle_manual_prepare_finished(bundle)))
+        worker.failed.connect(lambda message: QTimer.singleShot(
+            0, self, lambda: self.handle_manual_prepare_failed(message)))
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
         worker.canceled.connect(thread.quit)
         worker.canceled.connect(worker.deleteLater)
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(lambda: QTimer.singleShot(0, self, self.cleanup_manual_worker))
         thread.finished.connect(thread.deleteLater)
-        thread.finished.connect(self.cleanup_manual_worker)
         thread.start()
         self.sync_manual_match_button_state()
 
@@ -1157,16 +1157,18 @@ class OperationsMatchMixin:
         self._manual_match_context["_source_annotation_revision"] = int(self._annotation_revision)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
-        worker.finished.connect(self.handle_manual_match_finished, Qt.ConnectionType.QueuedConnection)
-        worker.failed.connect(self.handle_manual_match_failed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(lambda bundle, matches, points: QTimer.singleShot(
+            0, self, lambda: self.handle_manual_match_finished(bundle, matches, points)))
+        worker.failed.connect(lambda message: QTimer.singleShot(
+            0, self, lambda: self.handle_manual_match_failed(message)))
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
         worker.canceled.connect(thread.quit)
         worker.canceled.connect(worker.deleteLater)
         worker.finished.connect(worker.deleteLater)
         worker.failed.connect(worker.deleteLater)
+        thread.finished.connect(lambda: QTimer.singleShot(0, self, self.cleanup_manual_worker))
         thread.finished.connect(thread.deleteLater)
-        thread.finished.connect(self.cleanup_manual_worker)
         thread.start()
 
         self.sync_manual_match_button_state()

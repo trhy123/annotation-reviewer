@@ -25,7 +25,7 @@ from ui.help_text import help_message
 
 class PlaybackMixin:
     def show_decode_fallback(self, path, backend, requested, reason):
-        if self._closing or str(self.session.video_path) != str(path):
+        if self._closing or str(self.session.video_path) != str(path) or requested.lower() == "auto":
             return
         key = (str(path), backend, requested)
         if key in self._decoder_fallback_notices:
@@ -57,6 +57,13 @@ class PlaybackMixin:
         if isinstance(self.cap, OrdinalVideoCapture):
             from media.color import color_settings
             self.cap._stop_pipe()
+            ffmpeg = resolve_ffmpeg_executable(options["ffmpeg_path"])
+            ffprobe = resolve_ffprobe_executable(options["ffprobe_path"], ffmpeg or "ffmpeg")
+            if ffmpeg:
+                self.cap.ffmpeg = ffmpeg
+            if ffprobe and ffprobe != self.cap.ffprobe:
+                self.cap.ffprobe = ffprobe
+                self.cap.color_metadata_ready = False
             self.cap.color_settings = color_settings()
             self.cap.prepare_color()
             apply_preview_decoder(self.cap, options)
@@ -76,6 +83,8 @@ class PlaybackMixin:
     def set_playback_state(self, state: PlaybackState) -> None:
         previous = getattr(self, "playback_state", None)
         self.playback_state = state
+        if hasattr(self, "preview_audio_check"):
+            self.preview_audio.configure()
         preview = getattr(self, 'seek_thumbnail', None)
         if preview is not None and state != PlaybackState.PAUSED:
             preview.worker.allow_background(False)
@@ -430,6 +439,7 @@ class PlaybackMixin:
             return
         if getattr(self, "_loading_display_settings", False):
             return
+        self.preview_audio.pause()
         running = self.playback_is_running()
         self.reverse_playback_warmup = bool(running and self.reverse_playback_active())
         self.stop_decode_worker()
@@ -467,6 +477,7 @@ class PlaybackMixin:
         return resolve_libmpv_library(expand_portable_path(text))
 
     def stop_mpv_gl_player(self) -> None:
+        self.preview_audio.close()
         if hasattr(self, "exact_paused_generation"):
             self.cancel_exact_paused_request(clear_visible=True)
         self.mpv_gl_resume_after_seek = False
@@ -1057,6 +1068,7 @@ class PlaybackMixin:
                 self.start_decode_worker(frame_i + 1)
 
     def begin_timeline_seek(self) -> None:
+        self.preview_audio.pause()
         self.browse_history.begin_scrub()
         if hasattr(self, 'tracking_controller'):
             self.tracking_controller.navigation()
@@ -1109,6 +1121,7 @@ class PlaybackMixin:
         browse: bool = True,
     ) -> None:
         if self._closing:return
+        self.preview_audio.pause()
         lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None:
             lab.navigated(frame)
@@ -1158,6 +1171,7 @@ class PlaybackMixin:
 
     @browse_navigation(step=False)
     def sync_video_to_frame(self, frame: int, *, update_panels: bool = True, browse: bool = True) -> None:
+        self.preview_audio.pause()
         lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None:
             lab.navigated(frame)
@@ -1299,6 +1313,9 @@ class PlaybackMixin:
             # Prepare the first picture before letting the clock advance. A
             # new decoder can otherwise be redirected before finishing its seek.
             target = int(self.decode_start_frame)
+            if target == int(self.current_frame):
+                # The playback queue only returns frames past the displayed one.
+                target += direction
         elif realtime:
             elapsed = max(0.0, now - float(self.play_start_time or now))
             start_pts = self.frame_to_video_pts(int(self.play_start_frame))

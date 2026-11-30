@@ -22,6 +22,7 @@ class MpvTimeOriginTests(unittest.TestCase):
             LibMpvOpenGLRenderer('libmpv')
         option.assert_any_call('video-timing-offset', '0')
         option.assert_any_call('hdr-reference-white', '203')
+        option.assert_any_call('aid', 'no')
 
     def test_transport_seek_preroll_resets_for_other_files(self):
         renderer = Mock()
@@ -29,6 +30,25 @@ class MpvTimeOriginTests(unittest.TestCase):
         renderer.set_double_property.assert_called_with('hr-seek-demuxer-offset', 1.0)
         LibMpvOpenGLRenderer.loadfile(renderer, Path('sample.mp4'))
         renderer.set_double_property.assert_called_with('hr-seek-demuxer-offset', 0.0)
+
+    def test_decode_status_waits_for_current_video_output(self):
+        renderer = Mock()
+        properties = {"path": "sample.mp4", "hwdec-current": "no", "video-out-params/pixelformat": ""}
+        renderer.get_string_property.side_effect = properties.get
+        renderer.get_flag_property.return_value = False
+        check = lambda: LibMpvOpenGLRenderer.active_video_decoder(renderer, Path("sample.mp4"))
+        self.assertEqual(check(), "")
+        properties["video-out-params/pixelformat"] = "nv12"
+        properties["path"] = "old.mp4"
+        self.assertEqual(check(), "")
+        properties["path"] = "sample.mp4"
+        renderer.get_flag_property.return_value = True
+        self.assertEqual(check(), "")
+        renderer.get_flag_property.return_value = False
+        properties["hwdec-current"] = "d3d11va-copy"
+        self.assertEqual(check(), "d3d11va-copy")
+        properties["hwdec-current"] = "no"
+        self.assertEqual(check(), "no")
 
     def make_player(self, first, start):
         index = VideoPtsIndex('sample', tuple(i / 25 for i in range(100)), 25, True,

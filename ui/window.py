@@ -171,6 +171,8 @@ class MainWindow(
         self._decoder_fallback_notices = set()
         self.setAcceptDrops(True)
         self.session = V5AnnotationSession()
+        from ui.playback_audio import PlaybackAudio
+        self.preview_audio = PlaybackAudio(self)
         self._opened_annotation_paths = set()
         self.cap: cv2.VideoCapture | None = None
         self.mpv_gl_renderer: LibMpvOpenGLRenderer | None = None
@@ -188,6 +190,8 @@ class MainWindow(
         ensure_settings_ini()
         from app.settings import OrderedSettings,apply_ui_theme
         self.settings = OrderedSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat)
+        self.startup_opengl_mode = str(self.settings.value("decoder/opengl_mode", "auto")).lower()
+        self.software_decode_only = raster_only and self.startup_opengl_mode != "qt raster"
         apply_ui_theme(QApplication.instance(),str(self.settings.value('ui/theme','system')))
         from core.class_catalog import load_class_catalog
         self.model_class_names, self.id_class_groups = load_class_catalog(self.settings.fileName())
@@ -511,7 +515,7 @@ class MainWindow(
                 int(generation), int(frame_id), frame, str(error)
             )
         )
-        self.exactPausedFrameReady.connect(self.handle_exact_paused_frame_ready)
+        self.exactPausedFrameReady.connect(self.handle_exact_paused_frame_ready, Qt.ConnectionType.QueuedConnection)
         self.mpv_gl_present_generation = 0
         self.mpv_gl_live_stage_token = 0
         self.mpv_gl_live_stage_frame: int | None = None

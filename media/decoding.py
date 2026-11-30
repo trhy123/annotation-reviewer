@@ -32,7 +32,7 @@ def apply_preview_decoder(capture, options=None):
         options = {key:settings.value("decoder/"+key, default) for key, default in
                    (("backend","ffmpeg"), ("hwaccel","none"), ("video_codec","auto"),
                     ("device","auto"), ("threads",PERFORMANCE_DEFAULTS["decoder/threads"]))}
-    capture.report_hw_fallback = options.get("report_hw_fallback")
+    capture.report_hw_fallback = options.get("report_hw_fallback") if options.get("hwaccel") != "auto" else None
     capture.software_fallback = False
     capture._reported_hw_fallback = False
     capture._pending_hw_fallback = None
@@ -60,8 +60,10 @@ def open_video_capture(path: Path | str, *, preview=True) -> cv2.VideoCapture:
     path_text = str(path)
     cap = None
     settings=QSettings(str(SETTINGS_INI_PATH),QSettings.Format.IniFormat)
-    ffmpeg=resolve_ffmpeg_executable(str(settings.value('decoder/ffmpeg_path','ffmpeg')))
-    ffprobe=resolve_ffprobe_executable(str(settings.value('decoder/ffprobe_path','ffprobe')),ffmpeg or 'ffmpeg')
+    options = _preview_decoder_options or {}
+    ffmpeg = resolve_ffmpeg_executable(options.get("ffmpeg_path", str(settings.value("decoder/ffmpeg_path", "ffmpeg"))))
+    ffprobe = resolve_ffprobe_executable(options.get("ffprobe_path", str(settings.value("decoder/ffprobe_path", "ffprobe"))),
+                                        ffmpeg or "ffmpeg")
     try:
         use_ffmpeg = str(QSettings(str(SETTINGS_INI_PATH), QSettings.Format.IniFormat).value("playback/use_ffmpeg_backend", "1")).lower() not in {"0", "false", "no"}
     except Exception:
@@ -83,7 +85,7 @@ def open_video_capture(path: Path | str, *, preview=True) -> cv2.VideoCapture:
     except Exception:
         pass
     if isinstance(cap, OrdinalVideoCapture) and preview:
-        apply_preview_decoder(cap)
+        apply_preview_decoder(cap, options or None)
     return cap
 
 
