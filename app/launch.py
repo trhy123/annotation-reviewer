@@ -1,18 +1,18 @@
 from __future__ import annotations
-from app import native_logging as _native_logging
-from PySide6.QtGui import QIcon
-from PySide6.QtWidgets import QApplication
-from PySide6.QtWidgets import QMessageBox
 from pathlib import Path
 import ctypes
-import ctypes.util
+from datetime import datetime
+import faulthandler
 import multiprocessing as mp
 import os
 import sys
+import tempfile
 import traceback
-from app.config import PROJECT_DIR
-from app.paths import macos_bundle
+from app.paths import application_data_root, macos_bundle
 from app.constants import APP_ICON_FILENAME, APP_USER_MODEL_ID
+from app import startup_guard
+
+PROJECT_DIR = application_data_root()
 
 
 def application_icon_path() -> Path | None:
@@ -44,80 +44,155 @@ def set_windows_app_user_model_id() -> None:
         pass
 
 
-def write_startup_error_log(exc: BaseException) -> Path:
+def write_startup_error_log(exc: BaseException) -> Path | str:
     """Persist startup failures outside the signed macOS application bundle."""
     bundle = macos_bundle()
     base = (Path.home() / "Library" / "Logs" / "AnnotationReviewer") if bundle and PROJECT_DIR != bundle.parent else PROJECT_DIR
-    path = base / "annotation_reviewer_startup_error.log"
-    try:
-        base.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            "Annotation Reviewer startup failed\n\n"
-            + "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
-            encoding="utf-8",
-        )
-    except Exception:
-        pass
-    return path
+    record = (f"\n[{datetime.now().astimezone().isoformat(timespec='seconds')}] Annotation Reviewer\n"
+              + "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)))
+    for use_temp in (False, True):
+        try:
+            directory = Path(tempfile.gettempdir()) / "AnnotationReviewer" if use_temp else base
+            directory.mkdir(parents=True, exist_ok=True)
+            path = directory / "annotation_reviewer_startup_error.log"
+            with path.open("a", encoding="utf-8") as output:
+                output.write(record)
+            return path
+        except OSError as error:
+            if use_temp:
+                return f"Unable to write the startup log. {error}"
+
+
+def _probe_opengl():
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QPainter
+    from PySide6.QtOpenGLWidgets import QOpenGLWidget
+    from PySide6.QtWidgets import QApplication
+    from media.gpu import render_gpu_name
+
+    class Canvas(QOpenGLWidget):
+        def paintGL(self):
+            with QPainter(self) as painter:
+                painter.fillRect(self.rect(), QColor(0, 255, 0))
+
+    app = QApplication([sys.argv[0]])
+    canvas = Canvas()
+    canvas.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+    canvas.resize(32, 32)
+    canvas.show()
+    image = canvas.grabFramebuffer()
+    if not canvas.isValid() or image.isNull():
+        raise RuntimeError("Qt could not create an OpenGL framebuffer.")
+    pixel = image.pixelColor(image.rect().center())
+    if pixel.green() < 240 or max(pixel.red(), pixel.blue()) > 15:
+        raise RuntimeError("Qt could not paint and read back an OpenGL framebuffer.")
+    canvas.makeCurrent()
+    renderer = render_gpu_name(canvas.context())
+    canvas.doneCurrent()
+    if os.environ.get("QT_OPENGL", "").lower() != "software" and not os.environ.get("LIBGL_ALWAYS_SOFTWARE"):
+        if any(name in renderer.lower() for name in ("llvmpipe", "softpipe", "gdi generic", "swiftshader", "software rasterizer")):
+            raise RuntimeError(f"Qt selected a software OpenGL renderer: {renderer}")
+    canvas.close()
+    return 0
+
+
+def _run_window(folder, previous_failure):
+    from app import native_logging as _native_logging
+    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtGui import QIcon
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from app.config import SETTINGS_INI_PATH, ensure_startup_settings
+    from app.i18n import install as install_language, tr
+    from media.gpu import prepare_render_environment
+    from ui.window import MainWindow
+
+    set_windows_app_user_model_id()
+    prepare_render_environment(QSettings(str(SETTINGS_INI_PATH), QSettings.IniFormat))
+    if previous_failure:
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseSoftwareOpenGL)
+    stage = folder / "stage"
+    stage.write_text(startup_guard.QT_STAGE, encoding="utf-8")
+    app = QApplication(sys.argv)
+    stage.write_text("Checking settings", encoding="utf-8")
+    install_language(app)
+    if not ensure_startup_settings():
+        return 0
+    install_language(app)
+    if previous_failure:
+        problem = (folder / "reason").read_text(encoding="utf-8")
+    else:
+        problem = startup_guard.check_opengl(folder, app.platformName())
+        if problem:
+            previous_failure = str(write_startup_error_log(RuntimeError(problem)))
+    if previous_failure:
+        if QMessageBox.warning(None, tr("Graphics startup failed"),
+                               tr("{reason}\n\nOpen with the Qt raster canvas and software decoding for this session?\n\nDetails: {path}",
+                                  reason=problem.splitlines()[0], path=previous_failure),
+                               QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                               QMessageBox.StandardButton.Yes) != QMessageBox.StandardButton.Yes:
+            return 0
+        (folder / "raster").touch()
+    icon_path = application_icon_path()
+    if icon_path is not None:
+        app.setWindowIcon(QIcon(str(icon_path)))
+    stage.write_text("Building the main window", encoding="utf-8")
+    window = MainWindow(raster_only=bool(previous_failure))
+    stage.write_text("First raster paint" if previous_failure else startup_guard.GRAPHICS_STAGE, encoding="utf-8")
+    window.show()
+    if not previous_failure and not window.canvas.isValid():
+        raise RuntimeError("Qt could not create an OpenGL context for the video canvas.")
+    stage.write_text(startup_guard.FILES_STAGE, encoding="utf-8")
+    from app.review_launch import install
+    install(window, app.arguments()[1:])
+    if app._reviewer_language_error:
+        window.statusBar().showMessage(app._reviewer_language_error, 12000)
+    stage.write_text(startup_guard.READY, encoding="utf-8")
+    return app.exec()
 
 
 def main() -> int:
     mp.freeze_support()
-    if len(sys.argv) > 1 and sys.argv[1] in {'inference', 'detect'}:
-        from app.inference_launch import main as run_inference
-        return run_inference(sys.argv[2:])
-    # CI's cheap smoke test must not silently count as full GUI validation.
-    if "--smoke-test" in sys.argv:
-        return 0
-    if "--diagnose" in sys.argv:
-        from app.diagnostics import diagnose
-        return diagnose()
-    app = None
+    if sys.argv[1:2] == [startup_guard.PROBE_FLAG]:
+        with Path(sys.argv[2]).open("a", encoding="utf-8") as trace:
+            faulthandler.enable(trace)
+            try:
+                return _probe_opengl()
+            except Exception:
+                traceback.print_exc(file=trace)
+                return 1
+            finally:
+                faulthandler.disable()
+    if sys.argv[1:2] == [startup_guard.CHILD_FLAG]:
+        folder, previous_failure = Path(sys.argv[2]), sys.argv[3]
+        del sys.argv[1:4]
+        with (folder / "trace").open("a", encoding="utf-8", buffering=1) as trace:
+            faulthandler.enable(trace)
+            try:
+                return _run_window(folder, previous_failure)
+            except BaseException:
+                traceback.print_exc(file=trace)
+                return 1
+            finally:
+                faulthandler.disable()
     try:
-        from ui.window import MainWindow
+        if sys.argv[1:2] in (['inference'], ['detect']):
+            from app.inference_launch import main as run_inference
+            return run_inference(sys.argv[2:])
+        if "--smoke-test" in sys.argv:
+            return 0
+        if "--diagnose" in sys.argv:
+            from app.diagnostics import diagnose
+            return diagnose()
         if "--verify-gui-imports" in sys.argv:
-            # Checks the real startup import chain (including packaged
-            # schemas) without constructing a GUI in GitHub's CI runner.
+            from ui.window import MainWindow
             print("GUI startup imports verified", flush=True)
             return 0
-        set_windows_app_user_model_id()
-        from media.gpu import prepare_render_environment
-        from PySide6.QtCore import QSettings
-        from app.config import SETTINGS_INI_PATH
-        prepare_render_environment(QSettings(str(SETTINGS_INI_PATH), QSettings.IniFormat))
-        app = QApplication(sys.argv)
-        from app.i18n import install as install_language
-        install_language(app)
-        from app.config import ensure_startup_settings
-        if not ensure_startup_settings():return 0
-        install_language(app)
-        app_icon = QIcon()
-        icon_path = application_icon_path()
-        if icon_path is not None:
-            app_icon = QIcon(str(icon_path))
-            if not app_icon.isNull():
-                app.setWindowIcon(app_icon)
-        window = MainWindow()
-        if not app_icon.isNull():
-            window.setWindowIcon(app_icon)
-        window.show()
-        from app.review_launch import install
-        install(window, app.arguments()[1:])
-        if app._reviewer_language_error:
-            window.statusBar().showMessage(app._reviewer_language_error, 12000)
-        return app.exec()
+        return startup_guard.supervise(sys.argv[1:], write_startup_error_log)
+    except SystemExit:
+        raise
     except BaseException as exc:
         log_path = write_startup_error_log(exc)
-        message = f"Annotation Reviewer could not start.\n\n{type(exc).__name__}: {exc}\n\nDetails: {log_path}"
-        if app is not None:
-            try:
-                QMessageBox.critical(None, "Annotation Reviewer startup failed", message)
-            except Exception:
-                print(message, file=sys.stderr)
-                traceback.print_exc()
-        else:
-            print(message, file=sys.stderr)
-            traceback.print_exc()
+        startup_guard.show_failure(f"Annotation Reviewer startup failed.\n\n{type(exc).__name__}: {exc}\n\nDetails: {log_path}")
         return 1
 
 

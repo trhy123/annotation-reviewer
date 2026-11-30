@@ -375,12 +375,12 @@ class DataDisplayMixin:
             hwaccel_items += ["videotoolbox"]
         else:
             hwaccel_items += ["cuda", "vaapi", "qsv"]
-        self.decoder_hwaccel_combo.addItems(hwaccel_items)
+        self.decoder_hwaccel_combo.addItems(["none"] if self.raster_only else hwaccel_items)
         hwaccel = str(self.settings.value("decoder/hwaccel", "none"))
         if hwaccel in hwaccel_items:
             self.decoder_hwaccel_combo.setCurrentText(hwaccel)
         self.decoder_codec_combo = ResolvedComboBox()
-        self.decoder_codec_combo.addItems(["auto", "cuda_auto", "h264_cuvid", "hevc_cuvid", "av1_cuvid", "vp9_cuvid", "qsv_auto", "h264_qsv", "hevc_qsv", "mpeg2_qsv", "vp9_qsv"])
+        self.decoder_codec_combo.addItems(["auto"] if self.raster_only else ["auto", "cuda_auto", "h264_cuvid", "hevc_cuvid", "av1_cuvid", "vp9_cuvid", "qsv_auto", "h264_qsv", "hevc_qsv", "mpeg2_qsv", "vp9_qsv"])
         codec = str(self.settings.value("decoder/video_codec", "auto"))
         if self.decoder_codec_combo.findText(codec) >= 0:
             self.decoder_codec_combo.setCurrentText(codec)
@@ -409,7 +409,7 @@ class DataDisplayMixin:
         if seek_mode in {"fast", "accurate"}:
             self.decoder_seek_combo.setCurrentText(seek_mode)
         self.render_mode_combo = QComboBox()
-        render_modes = ["cpu_frames", "mpv_gl"]
+        render_modes = ["cpu_frames"] if self.raster_only else ["cpu_frames", "mpv_gl"]
         self.render_mode_combo.addItems(render_modes)
         render_mode = str(self.settings.value("playback/render_mode", "mpv_gl"))
         if render_mode in render_modes:
@@ -519,7 +519,7 @@ class DataDisplayMixin:
         overlay.setHorizontalSpacing(6)
         overlay.setVerticalSpacing(4)
         self.overlay_preview_backend_combo = ResolvedComboBox()
-        self.overlay_preview_backend_combo.addItems(["Auto", "OpenGL", "Qt raster"])
+        self.overlay_preview_backend_combo.addItems(["Qt raster"] if self.raster_only else ["Auto", "OpenGL", "Qt raster"])
         preview_backend = str(
             self.settings.value("display/overlay_preview_backend", "OpenGL")
         ).strip()
@@ -1001,7 +1001,8 @@ class DataDisplayMixin:
         return dict(backend=self.decoder_backend_combo.currentText(),
                     hwaccel=self.decoder_hwaccel_combo.currentText(),
                     video_codec=self.decoder_codec_combo.currentText(),
-                    device=self.decoder_device_value(), threads=self.decoder_threads_spin.value())
+                    device=self.decoder_device_value(), threads=self.decoder_threads_spin.value(),
+                    report_hw_fallback=self.decoder_fallback_queue.put)
 
     def decoder_device_value(self, *, native=False):
         combo = self.native_device_combo if native else self.decoder_device_combo
@@ -1035,6 +1036,9 @@ class DataDisplayMixin:
         dialog.raise_()
 
     def refresh_auto_choices(self, *_args) -> None:
+        while not self.decoder_fallback_queue.empty():
+            path, requested, reason = self.decoder_fallback_queue.get_nowait()
+            self.show_decode_fallback(path, "FFmpeg", requested, reason)
         canvas = getattr(self, 'canvas', None)
         if getattr(self, 'overlay_gl_disabled_for_session', False):
             preview = 'Qt raster'
@@ -1049,6 +1053,11 @@ class DataDisplayMixin:
         info = getattr(self, "decoder_runtime_info", (None, {}))[1]
         native = getattr(self, "mpv_gl_renderer", None) if self.native_playback_enabled() else None
         hw = native.get_string_property("hwdec-current") if native is not None else info.get("hwaccel", "")
+        if native is not None and hw == "no" and self.native_hwaccel_combo.currentText() != "none":
+            path = self.session.video_path
+            if path and Path(native.get_string_property("path")) == Path(path):
+                self.show_decode_fallback(path, "mpv", self.native_hwaccel_combo.currentText(),
+                                          tr("mpv reports that this video is using software decoding."))
         self.native_hwaccel_combo.setResolution("auto", (hw or tr("pending")) if native is not None else tr("not in use"))
         device = info.get("device") or tr("Auto (not reported)")
         if native is not None:
@@ -1987,6 +1996,10 @@ class DataDisplayMixin:
         values.update(catalog_settings(event_table.definitions() if event_table is not None else self.event_types,'event_types'))
         values.update(catalog_settings(self.verify_types_table.definitions(),'verify_types'))
         values.update(catalog_settings(self.boutlist_sync_table.definitions(),'boutlist_sync'))
+        if self.raster_only:
+            # The recovery choices are temporary, even when saving another group.
+            for key in ("playback/render_mode", "display/overlay_preview_backend", "decoder/hwaccel", "decoder/video_codec", "decoder/device"):
+                values.pop(key, None)
         from app.config import format_settings_path, is_path_setting
         relative = self.use_relative_path_check.checkState() != Qt.CheckState.Unchecked
         return {key: format_settings_path(value, relative=relative) if is_path_setting(key) else value

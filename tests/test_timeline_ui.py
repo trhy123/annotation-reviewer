@@ -678,6 +678,19 @@ class TimelineGuiTests(unittest.TestCase):
             reset.assert_not_called();schedule.assert_called_once()
         w.timer.stop();w.set_playback_state(PlaybackState.PAUSED)
 
+    def test_play_during_paused_cpu_seek_starts_the_worker_at_the_confirmed_picture(self):
+        w = self.window
+        w.set_playback_state(PlaybackState.SEEKING)
+        w.exact_paused_generation = 10
+        w.exact_paused_pending_frame = 31
+        w.toggle_play()
+        with patch.object(w, 'mpv_gl_playback_enabled', return_value=False), patch.object(w, 'show_frame'), \
+                patch.object(w, 'start_decode_worker') as start:
+            w.handle_exact_paused_frame_ready(10, 31, np.zeros((8, 8, 3), np.uint8), '')
+            start.assert_called_once_with(32)
+            self.assertEqual(w.play_start_frame, 31)
+        w.timer.stop(); w.set_playback_state(PlaybackState.PAUSED)
+
     def test_restarted_playback_worker_cannot_clear_the_old_cancellation(self):
         w=self.window;started=[Event(),Event()];release=Event();stops=[];outputs=[]
         def decode(path,start,maximum,stop,output,*options):

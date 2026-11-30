@@ -291,6 +291,8 @@ class Edit_CommandsMixin:
                 self.canvas.invalidate_gl_static_overlay()
         if ops & {"set_scale", "set_scale_calibration"}:
             self.update_marker_table()
+            if not self.scale_edit_active:
+                self.set_scale_field_text(self.current_committed_scale_calibration())
             if hasattr(self, "canvas"):
                 self.canvas.invalidate_gl_static_overlay()
             self.refresh_scale_bar_overlay()

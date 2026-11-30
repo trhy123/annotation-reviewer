@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QHBoxLayout
 from PySide6.QtWidgets import QHeaderView
-from ui.widgets import QPushButton
+from ui.widgets import QComboBox, QDialog, QMessageBox, QPushButton
 from ui.widgets import QTableWidget
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
@@ -20,7 +20,7 @@ from core.reviewer_core import display_track_id
 from core.reviewer_core import ranges_to_text
 from core.reviewer_core import safe_int
 from core.undo_archive import SESSION_FIELDS, STACKS
-from core.boutlist_fields import is_verification_log_entry
+from core.boutlist_fields import annotation_metadata_with_points, is_verification_log_entry
 from typing import Any
 from media.video_timeline import get_video_timeline
 import copy
@@ -29,9 +29,10 @@ import pandas as pd
 import re
 import time
 from ui.tables import TABLE_ROW_PAYLOAD_ROLE, PreserveForegroundDelegate, apply_table_item_alignment, schedule_configured_table_sort
+from ui.data.pending_changes import PendingChangesMixin, action_fields, command_key, event_key, internal_history_command
 
 
-class DataHistoryMixin:
+class DataHistoryMixin(PendingChangesMixin):
     def _build_history_tab(self) -> QWidget:
         widget = QWidget()
         layout = QVBoxLayout(widget)
@@ -44,6 +45,10 @@ class DataHistoryMixin:
         btn_row.addWidget(self.history_undo_btn)
         btn_row.addWidget(self.history_redo_btn)
         btn_row.addStretch(1)
+        self.history_pending_btn = QPushButton(tr("Unsaved changes ({count})", count=0))
+        self.history_pending_btn.setEnabled(False)
+        self.history_pending_btn.clicked.connect(self.show_pending_changes)
+        btn_row.addWidget(self.history_pending_btn)
         layout.addLayout(btn_row)
         self.history_table = QTableWidget()
         self.history_table.setItemDelegate(PreserveForegroundDelegate(self.history_table))
@@ -179,16 +184,16 @@ class DataHistoryMixin:
                 "undone": False,
             }
         )
-        if len(self.manual_history_entries) > 1000:
-            self.manual_history_entries = self.manual_history_entries[-1000:]
         self._history_table_dirty = True
+        if op in {"manual_bind", "manual_finalize", "manual_recheck", "manual_reopen"}:
+            self.update_window_title()
         if (
             hasattr(self, "tabs")
             and hasattr(self, "history_table")
             and self.tabs.currentWidget() is self.history_table.parentWidget()
         ):
             self.update_history_table()
-        QTimer.singleShot(400, lambda: self.schedule_recovery_snapshot(f"history:{op}"))
+        QTimer.singleShot(400, self, lambda: self.schedule_recovery_snapshot(f"history:{op}"))
 
     def mark_latest_history_state(self, kind: str, *, undone: bool) -> None:
         entries = getattr(self, "manual_history_entries", [])
@@ -221,6 +226,153 @@ class DataHistoryMixin:
 
     def refresh_history_table(self) -> None:
         self.update_history_table()
+
+    def pending_action_row(self, action):
+        if isinstance(action, EditCommand):
+            return dict(time=action.created_at, op=self.command_history_op_label(action),
+                        ids=self.command_history_ids(action), frames=self.command_history_frames(action),
+                        details=self.command_history_details_text(action))
+        return dict(action)
+
+    def show_pending_changes(self):
+        from PySide6.QtCore import QSignalBlocker
+
+        if (dialog := getattr(self, "_pending_changes_dialog", None)) is not None:
+            dialog.raise_()
+            dialog.activateWindow()
+            return
+        dialog = self._pending_changes_dialog = QDialog(self)
+        dialog.setWindowTitle(tr("Unsaved edits"))
+        layout = QVBoxLayout(dialog)
+        table = QTableWidget(0, 5, dialog)
+        table.setHorizontalHeaderLabels([tr(label) for label in ("Time", "Op", "IDs", "Frames", "Details")])
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        table.horizontalHeader().setStretchLastSection(True)
+        for column, width in enumerate((138, 135, 75, 100)):
+            table.setColumnWidth(column, width)
+        table.setWordWrap(False)
+        layout.addWidget(table)
+        buttons = QHBoxLayout()
+        undo = QPushButton(tr("Undo"), dialog)
+        redo = QPushButton(tr("Redo"), dialog)
+        undo_to = QPushButton(tr("Undo to selection"), dialog)
+        restore = QPushButton(tr("Restore saved value"), dialog)
+        close = QPushButton(tr("Close"), dialog)
+        for button in (undo, redo, undo_to):
+            buttons.addWidget(button)
+        restore_items = QComboBox(dialog)
+        restore_items.setMinimumContentsLength(12)
+        restore_items.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        buttons.addWidget(restore_items, 1)
+        buttons.addWidget(restore)
+        buttons.addWidget(close)
+        layout.addLayout(buttons)
+        session = self.session
+        role = Qt.ItemDataRole.UserRole
+
+        rows = []
+
+        def selected_row():
+            item = table.item(table.currentRow(), 0)
+            return rows[item.data(role)] if item is not None and item.isSelected() else None
+
+        def update_buttons():
+            row = selected_row()
+            selected = restore_items.currentData()
+            with QSignalBlocker(restore_items):
+                restore_items.clear()
+                for key in row.get("_restore_items", ()) if row else ():
+                    item = self._pending_restore_items[key]
+                    restore_items.addItem(item.description(), key)
+                    restore_items.setItemData(restore_items.count() - 1, item.description(), Qt.ItemDataRole.ToolTipRole)
+                if (index := restore_items.findData(selected)) >= 0:
+                    restore_items.setCurrentIndex(index)
+            restore_items.setEnabled(bool(restore_items.count()))
+            restore.setEnabled(bool(restore_items.count()))
+            undo_to.setEnabled(bool(row and not row.get("readonly") and not row.get("undone")))
+
+        def refresh():
+            nonlocal rows
+            if session is not self.session:
+                dialog.reject()
+                return
+            selected = selected_row()
+            history, available = self.collect_history_rows()
+            rows = [row for row in history if row.get("pending")]
+            can_undo, can_redo = self.history_direction_available(available)
+            undo.setEnabled(can_undo)
+            redo.setEnabled(can_redo)
+            with QSignalBlocker(table):
+                table.clearContents()
+                table.setRowCount(len(rows))
+                table.setCurrentCell(-1, -1)
+                for row, entry in enumerate(rows):
+                    values = [entry.get(name, "") for name in ("time", "op", "ids", "frames", "details")]
+                    for column, value in enumerate(values):
+                        item = QTableWidgetItem(value)
+                        item.setToolTip(value)
+                        if column == 0:
+                            item.setData(role, row)
+                        if entry.get("undone"):
+                            font = item.font()
+                            font.setStrikeOut(True)
+                            item.setFont(font)
+                        table.setItem(row, column, item)
+                    if entry == selected:
+                        table.setCurrentCell(row, 0)
+            update_buttons()
+
+        def restore_selected():
+            if (key := restore_items.currentData()) is not None:
+                self.revert_pending_item(key)
+                refresh()
+
+        def move_history(*, redo=False, to_selection=False):
+            count = 1
+            if to_selection:
+                if (row := selected_row()) is None:
+                    return
+                # Target committed History. A local draft may have its own undo stack.
+                if self.tracking_controller.buffer is not None or self._continuous_steps or self._continuous_redo_steps:
+                    self.statusBar().showMessage(tr("Finish or cancel the current draft before undoing to a History entry."), 5000)
+                    return
+                history, _ = self.collect_history_rows()
+                if row not in history or row.get("readonly") or row.get("undone"):
+                    return refresh()
+                span = self.history_span(history, row, redo=False)
+                count = sum(entry["_action_count"] for entry in span)
+                if count > 1:
+                    details = "\n".join(" · ".join(str(entry[name]) for name in ("op", "ids", "frames") if entry.get(name))
+                                        for entry in span)
+                    if QMessageBox.question(dialog, tr("Undo to selection"),
+                            tr("Undo {count} steps, including the following History entries?", count=count) + "\n\n" + details,
+                            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                            QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                        return
+                    if self.session is not session or history != self.collect_history_rows()[0]:
+                        return refresh()
+            self.move_edit_history(redo=redo, count=count)
+            refresh()
+
+        def finished(_result):
+            self._pending_changes_dialog = None
+            self._refresh_pending_changes_dialog = None
+            dialog.deleteLater()
+
+        self._refresh_pending_changes_dialog = refresh
+        table.itemSelectionChanged.connect(update_buttons)
+        restore.clicked.connect(restore_selected)
+        undo.clicked.connect(lambda: move_history())
+        redo.clicked.connect(lambda: move_history(redo=True))
+        undo_to.clicked.connect(lambda: move_history(to_selection=True))
+        close.clicked.connect(dialog.reject)
+        dialog.finished.connect(finished)
+        refresh()
+        dialog.resize(850, 300)
+        dialog.show()
 
     @staticmethod
     def edit_log_path_for_csv(annotation_path: Path) -> Path:
@@ -298,7 +450,10 @@ class DataHistoryMixin:
             display = str(command.params.get("display", "") or "").strip()
             cal_type = str(command.params.get("scale_type", "") or "").strip()
             suffix = f" ({cal_type})" if cal_type else ""
-            return f"{command.created_at} Scale calibration{suffix}: {display} px/cm".strip()
+            text = f"{command.created_at} Scale calibration{suffix}: {display} px/cm".strip()
+            return f"{text} | {tr(command.note)}" if command.note else text
+        if command.op == "binding_delta" and not command.params.get("import_source_csv"):
+            return f"{command.created_at} {command.op}: {command.note}".rstrip()
         if 'filter_query' in command.params or command.op in ('tracking_session', 'binding_delta'):
             return command.describe()
         # Human-readable history may outlive the reversible command. Keep
@@ -314,7 +469,8 @@ class DataHistoryMixin:
                 summary[key] = {name: field for name, field in value.items() if isinstance(field, scalars)}
             elif isinstance(value, (dict, list, tuple, set, pd.DataFrame, pd.Series)):
                 summary[key] = f"{len(value)} item(s)"
-        return replace(command, params=summary).describe()
+        text = replace(command, params=summary).describe()
+        return f"{text} | {tr(command.note)}" if command.note else text
 
     def history_entries_for_log(self) -> list[dict[str, Any]]:
         fields = ("time", "op", "ids", "frames", "details", "undone")
@@ -376,11 +532,34 @@ class DataHistoryMixin:
     def restore_saved_undo_data(session, state, path: Path) -> None:
         from core.annotation_import import tag_loaded_sources
 
+        # The current document comes from the saved metadata. The archive holds the replay base.
+        saved_fields = annotation_metadata_with_points(session.annotation_metadata)
+        saved_keys = set(saved_fields)
+        fields = dict(state['session_fields'])
+        for key, name in (
+            ('analysis_start_frame', 'working_analysis_start_frame'),
+            ('analysis_end_frame', 'working_analysis_end_frame'),
+            ('capture_frame', 'working_capture_frame'),
+            ('nest_x_px', 'working_hive_x_px'),
+            ('nest_y_px', 'working_hive_y_px'),
+            ('info_events', 'working_info_events'),
+        ):
+            if key in saved_keys:
+                fields[name] = getattr(session, name)
+        if saved_keys & {'scale_calibration', 'scale_px_per_cm'}:
+            fields.update(scale_calibration=session.scale_calibration, scale_px_per_cm=session.scale_px_per_cm)
+        name_keys = {'bout_id', 'trial_id'}
+        if saved_keys & name_keys:
+            saved_keys.update(name_keys)
+        fields['working_info_points'] = {
+            **{key: value for key, value in fields['working_info_points'].items() if key not in saved_keys},
+            **{key: value for key, value in session.working_info_points.items() if key in saved_fields},
+        }
         session.base_df = state['base_df']
         session.working_df = state['working_df']
         session.commands = state['commands']
         session.redo_commands = state['redo_commands']
-        for name, value in state['session_fields'].items():
+        for name, value in fields.items():
             setattr(session, name, value)
         tag_loaded_sources(session, path)
         session.rebuild_indexes()
@@ -403,25 +582,7 @@ class DataHistoryMixin:
         if (camera := state['camera_state']) is not None:
             self.restore_camera_state(camera, from_file=True)
         if points is not None:
-            from app.config import boutlist_values_equal
-            current = self.current_marker_boutlist_fields()
-            changed = {key for key in points
-                       if not boutlist_values_equal(key, current.get(key), points[key])}
-            fields = (
-                ('set_window', {'start_frame': 'analysis_start_frame', 'end_frame': 'analysis_end_frame'}),
-                ('set_capture', {'capture_frame': 'capture_frame'}),
-                ('set_hive', {'x': 'nest_x_px', 'y': 'nest_y_px', 'frame': 'hive_reference_frame'}),
-                ('set_scale_calibration', {'scale_calibration': 'scale_calibration', 'scale_px_per_cm': 'scale_px_per_cm'}),
-            )
-            for op, names in fields:
-                if changed.intersection(names.values()):
-                    self.session.add_command(EditCommand(
-                        op, {name: points.get(key, current.get(key)) for name, key in names.items()}, note='Opened bout metadata',
-                    ))
-            extras = {key: points[key] for key in ('victim_id_at_capture', 'captor_id_at_capture', 'review_notes', 'bout_id', 'trial_id')
-                      if key in changed}
-            if extras:
-                self.session.add_command(EditCommand('set_info_points', {'values': extras}, note='Opened bout metadata'))
+            self.apply_bout_metadata_commands(points)
         self.session._restored_undo_history = True
 
     def snapshot_history_steps(self, name):
@@ -445,6 +606,9 @@ class DataHistoryMixin:
     def update_history_table(self) -> None:
         lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
         if lab is not None and lab.active():
+            if (dialog := getattr(self, "_pending_changes_dialog", None)) is not None:
+                dialog.reject()
+            self.history_pending_btn.setEnabled(False)
             entries = lab.source.edits.undo_stack
             self.history_table.setRowCount(len(entries))
             for i,(token,before,after,label) in enumerate(entries):
@@ -459,6 +623,13 @@ class DataHistoryMixin:
             return
         if not hasattr(self, "history_table"):
             return
+        rows, available = self.collect_history_rows()
+        self._history_rows = rows
+        self.render_history_rows(rows, available)
+
+    def collect_history_rows(self):
+        _, pending_history, fields, reason = self.pending_project_changes()
+        shown = {}
         rows: list[dict[str, Any]] = []
         for entry in getattr(self, "prior_history_entries", []):
             row = dict(entry)
@@ -472,7 +643,7 @@ class DataHistoryMixin:
             # user-facing manual_bind/unbind/reject event.  Their descriptions
             # can contain thousands of serialized rows and must not become a
             # second visible/undoable-looking History entry.
-            if str(command.op) == "binding_delta" or command.params.get('_manual_history_owner'):
+            if internal_history_command(command):
                 continue
             rows.append(
                 {
@@ -485,8 +656,10 @@ class DataHistoryMixin:
                     "source": "command",
                     "seq": 0,
                     "history_order": command.history_order,
+                    "pending": command_key(command) in pending_history,
                 }
             )
+            shown[command_key(command)] = rows[-1]
         available = {entry['seq'] for name in STACKS for _snapshot, entry in self.snapshot_history_steps(name)}
         for entry in getattr(self, "manual_history_entries", []):
             rows.append(
@@ -501,10 +674,12 @@ class DataHistoryMixin:
                     "source": "event",
                     "seq": safe_int(entry.get("seq"), 0) or 0,
                     "history_order": entry.get("history_order", 0),
+                    "pending": event_key(entry) in pending_history,
                 }
             )
+            shown[event_key(entry)] = rows[-1]
         for command in reversed(self.session.redo_commands):
-            if str(command.op) == "binding_delta" or command.params.get('_manual_history_owner'):
+            if internal_history_command(command):
                 continue
             rows.append(
                 {
@@ -517,39 +692,70 @@ class DataHistoryMixin:
                     "source": "command",
                     "seq": 0,
                     "history_order": command.history_order,
+                    "pending": command_key(command) in pending_history,
                 }
             )
+            shown[command_key(command)] = rows[-1]
+        for key, action in pending_history.items():
+            if key not in shown:
+                row = self.pending_action_row(action)
+                row.update(source="pending", pending=True, readonly=True,
+                           undone=key in getattr(self.session, "_saved_project_state", ({},))[0])
+                rows.append(row)
+                shown[key] = row
+        by_field = {}
+        for key in sorted(pending_history, key=lambda key: shown[key].get("history_order", 0), reverse=True):
+            for name in action_fields(pending_history[key]) or ():
+                by_field.setdefault(name, shown[key])
+        self._pending_restore_items = self.pending_restore_items(fields)
+        for item in self._pending_restore_items.values():
+            if (row := by_field.get(item.field)) is None:
+                row = by_field[item.field] = dict(source="pending", pending=True, readonly=True,
+                                                  op=tr(item.field), details="")
+                rows.append(row)
+            row.setdefault("_restore_items", []).append(item.key)
+        for row in rows:
+            if items := row.get("_restore_items"):
+                summary = (self._pending_restore_items[items[0]].description() if len(items) == 1
+                           else tr("{count} unsaved values", count=len(items)))
+                row["details"] = " | ".join(filter(None, (row["details"], summary)))
+        if reason:
+            rows.append(dict(source="pending", pending=True, readonly=True, op=tr("Annotation"), details=tr(reason)))
         consolidated: list[dict[str, Any]] = []
-        command_groups: dict[tuple[str, str, str, bool], dict[str, Any]] = {}
+        rows.sort(key=lambda item: (item.get("source") == "pending" and not item.get("time"),
+                                    str(item.get("time", "")), int(item.get("history_order", 0)),
+                                    int(item.get("seq", 0))), reverse=True)
+        group_key = None
         for entry in rows:
             if entry.get("source") != "command":
                 entry["_action_count"] = 1
                 consolidated.append(entry)
+                group_key = None
                 continue
-            key = (str(entry.get("time", "")), str(entry.get("op", "")), str(entry.get("frames", "")), bool(entry.get("undone", False)))
-            group = command_groups.get(key)
-            if group is None:
+            key = (str(entry.get("time", "")), str(entry.get("op", "")), str(entry.get("frames", "")),
+                   bool(entry.get("undone", False)), bool(entry.get("pending", False)))
+            if group_key != key:
                 group = dict(entry)
                 group["_id_parts"] = [part.strip() for part in str(entry.get("ids", "")).split(",") if part.strip()]
                 group["_details"] = [str(entry.get("details", ""))]
                 group["_action_count"] = 1
-                command_groups[key] = group
+                group_key = key
                 consolidated.append(group)
             else:
                 group["_id_parts"].extend(part.strip() for part in str(entry.get("ids", "")).split(",") if part.strip())
                 group["_details"].append(str(entry.get("details", "")))
                 group["_action_count"] = int(group.get("_action_count", 1)) + 1
+                group.setdefault("_restore_items", []).extend(entry.get("_restore_items", ()))
         for entry in consolidated:
             if "_id_parts" in entry:
                 entry["ids"] = ", ".join(dict.fromkeys(entry.pop("_id_parts")))
                 details = list(dict.fromkeys(entry.pop("_details")))
                 entry["details"] = " | ".join(details)
-        rows = consolidated
-        rows.sort(key=lambda item: (str(item.get("time", "")), int(item.get("history_order", 0)),
-                                    int(item.get("seq", 0))), reverse=True)
-        for default_rank, entry in enumerate(rows):
+        for default_rank, entry in enumerate(consolidated):
             entry["_default_rank"] = int(default_rank)
-        self._history_rows = [dict(entry) for entry in rows]
+        return consolidated, available
+
+    def render_history_rows(self, rows, available):
         self.history_expanded_rows = {row for row in self.history_expanded_rows if row < len(rows)}
         previous_blocked = self.history_table.blockSignals(True)
         self.history_table.setUpdatesEnabled(False)
@@ -567,16 +773,20 @@ class DataHistoryMixin:
                 ]
                 undone = bool(entry.get("undone", False))
                 readonly = bool(entry.get("readonly", False))
+                unsaved = bool(entry.get("pending", False))
+                if unsaved:
+                    values[1] = f"{values[1]} *".strip()
                 for col, value in enumerate(values):
                     item = QTableWidgetItem(value)
                     item.setToolTip(tr(value))
                     item.setData(TABLE_ROW_PAYLOAD_ROLE, dict(entry))
                     apply_table_item_alignment(item, self.history_table.horizontalHeaderItem(col).text() if self.history_table.horizontalHeaderItem(col) else "")
-                    if readonly:
+                    if readonly and not unsaved:
                         item.setForeground(QColor(145, 145, 145))
-                    if undone:
+                    if undone or (unsaved and col == 1):
                         font = item.font()
-                        font.setStrikeOut(True)
+                        font.setStrikeOut(undone)
+                        font.setBold(unsaved and col == 1)
                         item.setFont(font)
                     self.history_table.setItem(row, col, item)
                 if row in self.history_expanded_rows:
@@ -595,10 +805,17 @@ class DataHistoryMixin:
         if callable(restore_callback):
             QTimer.singleShot(0, restore_callback)
         self._history_table_dirty = False
-        self.history_undo_btn.setEnabled(bool(self.session.commands) or any(
-            entry['seq'] in available and not entry.get('undone') for entry in self.manual_history_entries))
-        self.history_redo_btn.setEnabled(bool(self.session.redo_commands) or any(
-            entry['seq'] in available and entry.get('undone') for entry in self.manual_history_entries))
+        can_undo, can_redo = self.history_direction_available(available)
+        self.history_undo_btn.setEnabled(can_undo)
+        self.history_redo_btn.setEnabled(can_redo)
+
+    def history_direction_available(self, available):
+        return (
+            bool(self.session.commands) or any(entry["seq"] in available and not entry.get("undone")
+                                               for entry in self.manual_history_entries),
+            bool(self.session.redo_commands) or any(entry["seq"] in available and entry.get("undone")
+                                                    for entry in self.manual_history_entries),
+        )
 
     def history_cell_clicked(self, row: int, column: int) -> None:
         if column != 5:
@@ -693,6 +910,11 @@ class DataHistoryMixin:
             snapshot['_picture_session_commands'] = copy.deepcopy(self.session.commands)
         return snapshot
 
+    def match_metadata_undo_snapshot(self):
+        return {"_match_metadata": self.current_manual_boutlist_fields(),
+                "active_history_seqs": {entry["seq"] for entry in self.manual_history_entries
+                                        if entry.get("kind") == "manual" and not entry.get("undone")}}
+
     def restore_manual_state(self, snapshot: dict[str, Any]) -> None:
         if hasattr(self,'filter_controller'):
             self.filter_controller.invalidate()
@@ -700,6 +922,13 @@ class DataHistoryMixin:
         for entry in self.manual_history_entries:
             if str(entry.get("kind", "manual")) == "manual":
                 entry["undone"] = int(entry.get("seq", 0)) not in active_history_seqs
+        if "_match_metadata" in snapshot:
+            self.apply_match_metadata(snapshot["_match_metadata"])
+            self.session.mark_metadata_dirty()
+            if self.manual_bundle is not None:
+                self.preview_manual_alignment_from_controls()
+            self.update_window_title()
+            return
         if "manual_bundle" in snapshot:
             self.manual_bundle = copy.deepcopy(snapshot.get("manual_bundle"))
             self._manual_bundle_metadata_key = snapshot.get('_manual_bundle_metadata_key')
@@ -891,7 +1120,7 @@ class DataHistoryMixin:
             self.camera_anchor_count_combo.blockSignals(False)
         controls = snapshot.get("camera_controls", {})
         if controls:
-            if "marker" in controls:
+            if "marker" in controls and not from_file:
                 self.set_camera_marker_state(controls["marker"])
             for widget_name, key in [
                 ("camera_motion_enable_check", "enabled"),
@@ -900,6 +1129,8 @@ class DataHistoryMixin:
                 ("camera_motion_threshold_spin", "threshold"),
                 ("camera_motion_hud_scale_spin", "hud_scale"),
             ]:
+                if from_file and key in {"hud", "lock"}:
+                    continue
                 widget = getattr(self, widget_name, None)
                 if widget is not None and key in controls:
                     self.set_widget_value_quietly(widget, controls.get(key))
@@ -954,30 +1185,22 @@ class DataHistoryMixin:
                 break
         if not isinstance(payload, dict):
             return 1
-        target_rank = safe_int(payload.get("_default_rank"), None)
-        if target_rank is None:
-            return 1
-        rows = list(getattr(self, "_history_rows", []))
+        span = self.history_span(getattr(self, "_history_rows", ()), payload, redo=redo)
+        return max(1, sum(entry["_action_count"] for entry in span))
+
+    @staticmethod
+    def history_span(rows, target, *, redo):
+        rank = target["_default_rank"]
         if redo:
-            selected = [
+            return [
                 entry
                 for entry in rows
                 if not bool(entry.get("readonly", False))
                 and bool(entry.get("undone", False))
-                and int(entry.get("_default_rank", -1)) >= int(target_rank)
+                and entry["_default_rank"] >= rank
             ]
-        else:
-            selected = [
-                entry
-                for entry in rows
-                if not bool(entry.get("readonly", False))
-                and not bool(entry.get("undone", False))
-                and int(entry.get("_default_rank", 10**9)) <= int(target_rank)
-            ]
-        return max(
-            1,
-            sum(max(1, int(entry.get("_action_count", 1))) for entry in selected),
-        )
+        return [entry for entry in rows if not entry.get("readonly") and not entry.get("undone")
+                and entry["_default_rank"] <= rank]
 
     def _undo_once(self) -> bool:
         candidates: list[tuple[str, int, int, str]] = []
@@ -993,7 +1216,7 @@ class DataHistoryMixin:
         if latest_kind == "manual" and self.manual_undo_stack:
             snapshot = self.manual_undo_stack.pop()
             self.manual_redo_stack.append(
-                self.manual_state_snapshot(
+                self.match_metadata_undo_snapshot() if "_match_metadata" in snapshot else self.manual_state_snapshot(
                     include_session_replay_state="session_base_df" in snapshot,
                     binding_only=(
                         str(snapshot.get("_snapshot_scope", "manual"))
@@ -1002,6 +1225,7 @@ class DataHistoryMixin:
                 )
             )
             self.restore_manual_state(snapshot)
+            self.update_window_title()
             self.statusBar().showMessage(tr("Undo: manual trajectory edit"))
             self.update_history_table()
             return True
@@ -1038,7 +1262,7 @@ class DataHistoryMixin:
         if next_kind == "manual" and self.manual_redo_stack:
             snapshot = self.manual_redo_stack.pop()
             self.manual_undo_stack.append(
-                self.manual_state_snapshot(
+                self.match_metadata_undo_snapshot() if "_match_metadata" in snapshot else self.manual_state_snapshot(
                     include_session_replay_state="session_base_df" in snapshot,
                     binding_only=(
                         str(snapshot.get("_snapshot_scope", "manual"))
@@ -1047,6 +1271,7 @@ class DataHistoryMixin:
                 )
             )
             self.restore_manual_state(snapshot)
+            self.update_window_title()
             self.statusBar().showMessage(tr("Redo: manual trajectory edit"))
             self.update_history_table()
             return True
@@ -1075,7 +1300,7 @@ class DataHistoryMixin:
     def redo(self) -> None:
         self.move_edit_history(redo=True)
 
-    def move_edit_history(self, *, redo: bool) -> None:
+    def move_edit_history(self, *, redo: bool, count=None) -> None:
         if self.annotation_commit_busy() or not self.require_video_index():
             return
         lab = getattr(getattr(self, 'inference_ui', None), 'lab', None)
@@ -1088,7 +1313,8 @@ class DataHistoryMixin:
             return
         if not self.finish_tracking():
             return
-        count = self.history_selected_step_count(redo=redo)
+        if count is None:
+            count = self.history_selected_step_count(redo=redo)
         self.begin_processing(tr("Redoing changes..." if redo else "Undoing changes..."))
         try:
             direction = 'redo' if redo else 'undo'

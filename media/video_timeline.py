@@ -270,7 +270,7 @@ def resolve_picture_refs(params, mapper):
     return result
 
 
-def reconcile_session(session, timeline, index):
+def reconcile_session(session, timeline, index, *, replay=False):
     """Prepare all History replacements before mutation, then replay once.
 
     Replaying range/interpolation commands recomputes their frame-dependent
@@ -312,8 +312,7 @@ def reconcile_session(session, timeline, index):
             if command.op == 'tracking_session':
                 params['_picture_rebase'] = True
             replacements.append((command, command.params, params))
-    if not replacements and getattr(session, '_restored_undo_history', False):
-        # The archive already contains the committed rows in decoded order.
+    if not replacements and not replay:
         return mapper
     was_dirty = session.dirty
     try:

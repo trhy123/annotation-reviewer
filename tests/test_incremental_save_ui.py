@@ -51,6 +51,15 @@ class IncrementalSaveUiTests(unittest.TestCase):
         self.assertEqual(metadata['info_points']['capture_frame'], 2)
         self.assertNotIn('annotation_file', metadata)
 
+    def test_metadata_only_save_records_legacy_origin_explicitly(self):
+        with ResultStore(self.path) as store, store.db:
+            store.set_metadata({'nest_x_px': 27, 'nest_y_px': 12, 'hive_reference_frame': 2})
+        self.session.load_annotation(self.path)
+        self.session.add_command(EditCommand('set_capture', {'capture_frame': 3}))
+        self.session.save_edited_as(self.path)
+        _, metadata = load_annotations(self.path)
+        self.assertEqual(metadata['info_points']['axis_origin'], dict(x=27, y=12, frame=2))
+
     def test_compact_existing_project_keeps_rows_and_clears_history_without_full_save(self):
         self.session.add_command(EditCommand('update_box', dict(track_id=1, ranges=[(1, 1)], box=dict(x=42.))))
         self.session.save_edited_as(self.path)
@@ -212,6 +221,199 @@ class SaveButtonsTests(unittest.TestCase):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from PySide6.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
+
+    def wait_for_save(self, window):
+        from PySide6.QtCore import QEventLoop, QTimer
+
+        if window.annotation_save_thread is not None:
+            loop = QEventLoop()
+            timeout = QTimer()
+            timeout.setSingleShot(True)
+            timeout.timeout.connect(loop.quit)
+            window.annotation_save_thread.finished.connect(loop.quit)
+            timeout.start(10000)
+            loop.exec()
+        self.app.processEvents()
+        self.assertIsNone(window.annotation_save_thread)
+
+    def test_file_name_only_edit_saves_and_reopens(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QMessageBox
+        from test_settings_roundtrip import SettingsRoundtripTests
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = root / 'named.sqlite'
+            with ResultStore(project) as store:
+                store.save(rows(), metadata_values={'bout_id': 'previous'})
+            with SettingsRoundtripTests.window(self, root / 'settings.ini') as window, \
+                 patch.object(window, 'configured_boutlist_path', return_value=None), \
+                 patch.object(window, 'prompt_update_boutlist_fields'), \
+                 patch.object(window, 'schedule_recovery_snapshot'), \
+                 patch.object(window, 'schedule_overlay_snapshot_rebuild'), \
+                 patch('ui.operations.file.QMessageBox.information'), \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                window.session.boutlist_path = root / 'no-boutlist.csv'
+                window.verify_before_save_check.setChecked(False)
+                window._boutlist_field_mapping['bout_id'] = 'bout_id'
+                window.load_annotation(project, auto_open_video=False)
+                window.command_mode_tabs.setCurrentWidget(window.file_tab_widget)
+                self.assertEqual(window.unit_name_label.text(), 'bout_id:')
+                for mode in (Qt.CheckState.Unchecked, Qt.CheckState.PartiallyChecked, Qt.CheckState.Checked):
+                    with self.subTest(mode=mode):
+                        name = f'00012345678901234567890{mode.value}'
+                        window.unit_name_edit.setText(name)
+                        window.unit_name_apply_btn.click()
+                        self.assertTrue(window.session.dirty)
+                        window.compact_save_check.setCheckState(mode)
+                        window.save_current_annotations()
+                        self.wait_for_save(window)
+                        saved_rows, metadata = load_annotations(project)
+                        self.assertEqual(saved_rows.frame.tolist(), rows().frame.tolist())
+                        self.assertEqual(metadata['bout_id'], name)
+                        self.assertEqual(metadata['info_points']['bout_id'], name)
+
+                        # Keep the annotation's name when its Boutlist entry still has the old one.
+                        with patch('ui.operations.metadata.QMessageBox.question', return_value=QMessageBox.No):
+                            window.load_annotation(project, {'bout_id': 'previous'}, auto_open_video=False)
+                        failed.assert_not_called()
+                        self.assertEqual(window.unit_name_edit.text(), name)
+                        self.assertIn(name, window.windowTitle())
+
+    def test_standalone_marker_edits_survive_save_and_reopen(self):
+        from PySide6.QtCore import Qt
+        from core.markers import HIVE_REFERENCE, default_marker_types, marker_coordinate, marker_value
+        from test_settings_roundtrip import SettingsRoundtripTests
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = root / 'result.sqlite'
+            with ResultStore(project) as store:
+                store.save(rows(), metadata_values={
+                    'info_points': {'hive_x_px': 12, 'hive_y_px': 14, 'hive_reference_frame': 1},
+                    'info_video': {'total_frames': 3},
+                })
+            with SettingsRoundtripTests.window(self, root / 'settings.ini') as window, \
+                 patch.object(window, 'configured_boutlist_path', return_value=None), \
+                 patch.object(window, 'prompt_update_boutlist_fields'), \
+                 patch.object(window, 'schedule_recovery_snapshot'), \
+                 patch.object(window, 'schedule_overlay_snapshot_rebuild'), \
+                 patch('ui.operations.file.QMessageBox.information'), \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                window.session.boutlist_path = root / 'no-boutlist.csv'
+                window.verify_before_save_check.setChecked(False)
+                window.marker_types = default_marker_types() + [
+                    dict(key='checkpoint', name='', kind='frame', tip='', enabled=True, style={}),
+                ]
+                window.load_annotation(project, auto_open_video=False)
+                expected_origin = dict(x=-7, y=26, frame=2)
+                expected_hive = dict(x=3, y=18, frame=1)
+                changes = (
+                    (Qt.CheckState.Unchecked, 'origin', expected_origin),
+                    (Qt.CheckState.PartiallyChecked, 'hive', expected_hive),
+                    (Qt.CheckState.Checked, 'checkpoint', 3),
+                    (Qt.CheckState.Unchecked, 'review_notes', 'Checked the clip'),
+                )
+                for mode, key, value in changes:
+                    with self.subTest(marker=key, mode=mode):
+                        definition = next(row for row in window.marker_definitions() if row['key'] == key)
+                        window.apply_marker_value(definition, value)
+                        self.assertTrue(window.session.dirty)
+                        window.compact_save_check.setCheckState(mode)
+                        window.save_current_annotations()
+                        self.wait_for_save(window)
+                        failed.assert_not_called()
+                        saved_rows, metadata = load_annotations(project)
+                        self.assertEqual(len(saved_rows), 3)
+                        self.assertEqual(metadata['info_points']['axis_origin'], expected_origin)
+                        points = metadata['info_points']
+                        self.assertEqual(points.get(key, points['markers'].get(key)), value)
+
+                        # The file's definitions must survive a change in the global defaults.
+                        window.marker_types = default_marker_types()
+                        window.load_annotation(project, auto_open_video=False)
+                        failed.assert_not_called()
+                        self.assertTrue(any(row['key'] == 'checkpoint' for row in window.marker_definitions()))
+                        self.assertEqual(marker_coordinate(window.session, 'origin'), expected_origin)
+                        self.assertEqual(marker_value(window.session, key), value)
+                        if key == 'origin':
+                            self.assertEqual(marker_value(window.session, 'hive'), HIVE_REFERENCE)
+                        else:
+                            self.assertEqual(marker_coordinate(window.session, 'hive'), expected_hive)
+
+    def test_scale_only_edit_saves_and_updates_readout_on_reopen_and_undo(self):
+        from PySide6.QtCore import Qt
+        from test_settings_roundtrip import SettingsRoundtripTests
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = root / 'scale.sqlite'
+            with ResultStore(project) as store:
+                store.save(rows(), metadata_values={'scale_calibration': 12})
+            with SettingsRoundtripTests.window(self, root / 'settings.ini') as window, \
+                 patch.object(window, 'configured_boutlist_path', return_value=None), \
+                 patch.object(window, 'prompt_update_boutlist_fields'), \
+                 patch.object(window, 'schedule_recovery_snapshot'), \
+                 patch.object(window, 'schedule_overlay_snapshot_rebuild'), \
+                 patch('ui.operations.file.QMessageBox.information'), \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                window.session.boutlist_path = root / 'no-boutlist.csv'
+                window.verify_before_save_check.setChecked(False)
+                window.compact_save_check.setCheckState(Qt.CheckState.Unchecked)
+                window.load_annotation(project, auto_open_video=False)
+                self.assertEqual(window.point_scale_edit.text(), '12')
+                window.begin_scale_edit()
+                window.point_scale_edit.setText('16.25')
+                window.scale_text_edited('16.25')
+                self.assertTrue(window.apply_scale_edit())
+                window.save_current_annotations()
+                self.wait_for_save(window)
+                saved = load_annotations(project)[1]
+                self.assertEqual(saved['scale_calibration'], 16.25)
+                self.assertEqual(saved['info_points']['scale_px_per_cm'], 16.25)
+                window.load_annotation(project, auto_open_video=False)
+                self.assertEqual(window.point_scale_edit.text(), '16.25')
+                window.undo()
+                self.assertEqual(window.point_scale_edit.text(), '12')
+                failed.assert_not_called()
+
+    def test_reopen_prefers_saved_metadata_over_legacy_rows_and_undo(self):
+        from test_settings_roundtrip import SettingsRoundtripTests
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            project = root / 'legacy.sqlite'
+            legacy_rows = rows().assign(capture_frame=1, analysis_end_frame=3, scale_px_per_cm=12)
+            with ResultStore(project) as store:
+                store.save(legacy_rows, metadata_values={
+                    'bout_id': 'previous', 'capture_frame': 1, 'analysis_end_frame': 3, 'scale_calibration': 12,
+                })
+            with SettingsRoundtripTests.window(self, root / 'settings.ini') as window, \
+                 patch.object(window, 'configured_boutlist_path', return_value=None), \
+                 patch.object(window, 'schedule_recovery_snapshot'), \
+                 patch.object(window, 'schedule_overlay_snapshot_rebuild'), \
+                 patch('ui.operations.file.QMessageBox.critical') as failed:
+                window.session.boutlist_path = root / 'no-boutlist.csv'
+                window.load_annotation(project, auto_open_video=False)
+                window.session.add_command(EditCommand('set_capture', {'capture_frame': 2}))
+                older_undo = window.capture_saved_undo_state()
+                name = '0012345678901234567890'
+                # The row-level fields predate the project's current metadata.
+                new_metadata = {
+                    'bout_id': name, 'capture_frame': 3, 'analysis_end_frame': None, 'scale_px_per_cm': 16.25,
+                }
+                for archive in (None, older_undo):
+                    with self.subTest(has_archive=archive is not None):
+                        with ResultStore(project) as store:
+                            store.save(legacy_rows, metadata_values={**new_metadata, 'info_points': new_metadata,
+                                                                    'scale_calibration': None}, undo_state=archive)
+                        window.load_annotation(project, auto_open_video=False)
+                        failed.assert_not_called()
+                        self.assertEqual(bool(getattr(window.session, '_restored_undo_history', False)), archive is not None)
+                        self.assertEqual(window.point_scale_edit.text(), '16.25')
+                        self.assertEqual(window.session.working_capture_frame, 3)
+                        self.assertIsNone(window.session.working_analysis_end_frame)
+                        self.assertIn(name, window.windowTitle())
 
     def test_confirmed_save_verification_updates_only_boutlist_for_sqlite_and_csv(self):
         import json
@@ -396,7 +598,7 @@ class SaveButtonsTests(unittest.TestCase):
                 self.assertIsNone(window.annotation_save_thread)
                 failed.assert_not_called()
                 shutil.copyfile(result, copied)
-                with patch.object(window, 'resolve_metadata_conflicts', side_effect=lambda saved, bout: {**saved, **bout}):
+                with patch.object(window, 'resolve_metadata_conflicts', side_effect=lambda saved, bout, **_: {**saved, **bout}):
                     window.load_annotation(copied, {'analysis_start_frame': 2},
                                     auto_open_video=False, preserve_manual=False)
                 failed.assert_not_called()

@@ -53,7 +53,8 @@ def qt_message_filter(mode, context, message: str) -> None:
     text = str(message)
     if is_suppressed_native_warning(text):
         return
-    sys.stderr.write(text + "\n")
+    if sys.stderr is not None:
+        sys.stderr.write(text + "\n")
 
 
 qInstallMessageHandler(qt_message_filter)

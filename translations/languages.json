@@ -6,7 +6,7 @@
   "validation_version": 1,
   "validation": {
     "zh_CN": {
-      "sha256": "963a866986fc278e21b0ef0eb694c4a44c86ce30082c2d8eabab6c63ba5f1d4b",
+      "sha256": "5bdbebde8cb047148507b77ce4d945975a62e8b4d23ef25ecbb82e0d291ce8cd",
       "valid": true,
       "name": "简体中文"
     }

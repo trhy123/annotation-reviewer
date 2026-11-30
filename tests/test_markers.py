@@ -211,6 +211,58 @@ class MarkerTests(unittest.TestCase):
         self.assertIsNone(w.canvas.axis_preview_point)
         self.assertIsNone(marker_coordinate(w.session, 'origin'))
 
+    def test_origin_grid_follows_hover_pick_and_cancel_in_both_canvas_modes(self):
+        import numpy as np
+        from PySide6.QtCore import QSignalBlocker
+        w = self.select_marker('origin')
+        original = dict(x=31, y=22, frame=1)
+        w.session.working_info_points['axis_origin'] = original.copy()
+        w.session.scale_calibration = w.session.scale_px_per_cm = 10.
+        w.camera_motion_keyframes = {1: [(10, 20)], 9: [(42, 36)]}
+        w.camera_motion_enable_check.setChecked(True)
+        w.metric_grid_size_spin.setValue(2.)
+        w.metric_grid_check.setChecked(True)
+        image = np.zeros((100, 200, 3), dtype=np.uint8)
+
+        def check_intersection(expected):
+            vertical, horizontal = [], []
+            for line in w.canvas.metric_grid_overlay:
+                a, b = [w.canvas._metric_grid_transform.map(QPointF(*p)) for p in (line[0], line[-1])]
+                if abs(a.x() - b.x()) < 1e-6:
+                    vertical.append(a.x())
+                if abs(a.y() - b.y()) < 1e-6:
+                    horizontal.append(a.y())
+            self.assertTrue(w.canvas.metric_grid_overlay_visible)
+            self.assertTrue(any(abs(x - expected[0]) < 1e-6 for x in vertical))
+            self.assertTrue(any(abs(y - expected[1]) < 1e-6 for y in horizontal))
+
+        for expanded in (False, True):
+            with QSignalBlocker(w.camera_canvas_expand_check):
+                w.camera_canvas_expand_check.setChecked(expanded)
+            w.show_frame(5, update_panels=False, frame_override=image)
+            self.select_marker('origin')
+            w.set_selected_marker()
+            w.preview_marker_origin(57., 39.)
+            w.update_marker_preview()
+            self.assertEqual(w.canvas.axis_preview_point, w.canvas.source_to_display_float(57., 39.))
+            check_intersection(w.canvas.axis_preview_point)
+            w.metric_grid_check.setChecked(False)
+            w.pick_marker(76., 52.)
+            w.preview_marker_origin(98., 77.)
+            self.assertFalse(w.canvas.metric_grid_overlay_visible)
+            w.metric_grid_check.setChecked(True)
+            self.assertEqual(w.canvas.axis_preview_point, w.canvas.source_to_display_float(76., 52.))
+            check_intersection(w.canvas.axis_preview_point)
+            w.show_frame(6, update_panels=False, frame_override=image)
+            self.assertIsNone(w.canvas.axis_preview_point)
+            check_intersection(w.canvas.axis_origin_point)
+            w.show_frame(5, update_panels=False, frame_override=image)
+            check_intersection(w.canvas.axis_preview_point)
+            w.clear_marker_draft()
+            self.assertIsNone(w.canvas.axis_preview_point)
+            self.assertEqual(marker_coordinate(w.session, 'origin'), original)
+            check_intersection(w.canvas.axis_origin_point)
+
     def test_start_and_end_set_or_clear_only_the_named_boundary(self):
         for title, field in (('Start', 'start_frame'), ('End', 'end_frame')):
             w = self.select_marker('analysis_' + field)

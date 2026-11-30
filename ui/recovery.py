@@ -526,6 +526,8 @@ class RecoveryMixin:
                 self.load_video(Path(video_path), refresh=False, auto_open_csv=False)
             self.session = restored_session
             self.session.invalidate_incremental_save()
+            if not hasattr(self.session, "_saved_project_state"):
+                self.session._recovered_without_saved_state = True
             continuous = payload.get('continuous_edit_state')
             if isinstance(continuous, dict):
                 continuous = copy.deepcopy(continuous)

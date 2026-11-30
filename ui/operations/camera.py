@@ -93,6 +93,8 @@ class OperationsCameraMixin:
         self.camera_motion_marker_check.stateChanged.connect(self.camera_anchor_display_changed)
         self.camera_motion_threshold_spin.valueChanged.connect(lambda _value: self.camera_settings_changed(recompute=True))
         self.camera_motion_hud_scale_spin.valueChanged.connect(lambda _value: self.camera_settings_changed(recompute=False))
+        self.camera_motion_threshold_spin.textEdited.connect(lambda: self.mark_camera_motion_modified("Camera threshold changed", geometry=False))
+        self.camera_motion_hud_scale_spin.textEdited.connect(lambda: self.mark_camera_motion_modified("Camera HUD scale changed", geometry=False))
 
         layout.addWidget(self.camera_motion_enable_check, 0, 0)
         layout.addWidget(self.camera_motion_marker_check, 0, 1)
@@ -179,13 +181,36 @@ class OperationsCameraMixin:
             self.active_camera_anchor_index = 0
             self.selected_camera_anchor_index = None
             self.set_widget_value_quietly(self.camera_active_anchor_combo, "")
-            self.set_widget_value_quietly(self.camera_motion_threshold_spin, max(0, safe_int(self.settings.value("camera/threshold_px", "1"), 1) or 0))
-            self.set_widget_value_quietly(self.camera_motion_hud_scale_spin, max(0.001, safe_float(self.settings.value("camera/hud_scale", "1.0"), 1.0)))
+            self.load_camera_numeric_defaults()
         finally:
             self._loading_camera_settings = False
         self._camera_enable_committed_state = bool(
             self.camera_motion_enable_check.isChecked()
         )
+
+    def load_camera_numeric_defaults(self):
+        self.set_widget_value_quietly(self.camera_motion_threshold_spin,
+                                     safe_int(self.settings.value("camera/threshold_px", "1"), 1))
+        self.set_widget_value_quietly(self.camera_motion_hud_scale_spin,
+                                     safe_float(self.settings.value("camera/hud_scale", "1.0"), 1.0))
+
+    def reset_project_camera_controls(self):
+        self.load_camera_numeric_defaults()
+        self.set_widget_value_quietly(self.camera_motion_enable_check, False)
+        self._camera_enable_committed_state = False
+        self.camera_motion_keyframes = {}
+        self.camera_motion_by_frame = {}
+        self._camera_picture_refs = {}
+        self._camera_timeline_base = {}
+        self._camera_timeline_last = {}
+        self.camera_anchor_count = max(1, min(8, safe_int(self.settings.value("camera/anchor_count", 1), 1) or 1))
+        self.active_camera_anchor_index = 0
+        self.selected_camera_anchor_index = None
+        self.set_widget_value_quietly(self.camera_anchor_count_combo, str(self.camera_anchor_count))
+        self.set_widget_value_quietly(self.camera_active_anchor_combo, "")
+        self.set_widget_value_quietly(self.camera_anchor_lock_check, False)
+        self.canvas.set_camera_anchor_lock(False)
+        self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
 
     def set_camera_marker_state(self, value) -> None:
         value = str(value).strip().lower()
@@ -220,7 +245,7 @@ class OperationsCameraMixin:
         previous = bool(
             getattr(self, "_camera_enable_committed_state", not enabled)
         )
-        if enabled != previous and self.session.working_df is not None and not self.session.working_df.empty:
+        if enabled != previous and (self.session.annotation_path or not self.session.working_df.empty):
             snapshot = self.camera_state_snapshot(include_session_df=False)
             snapshot.setdefault("camera_controls", {})["enabled"] = previous
             self.camera_undo_stack.append(snapshot)
@@ -251,11 +276,12 @@ class OperationsCameraMixin:
         target = bool(enabled)
         current = bool(self.camera_motion_enable_check.isChecked())
         previous = current if previous_enabled is None else bool(previous_enabled)
+        record_change = record_change and bool(self.session.annotation_path or not self.session.working_df.empty)
         if target == current and not record_change:
             self._camera_enable_committed_state = target
             self.sync_camera_motion_controls()
             return
-        if record_change and self.session.working_df is not None and not self.session.working_df.empty:
+        if record_change:
             snapshot = self.camera_state_snapshot(include_session_df=False)
             snapshot.setdefault("camera_controls", {})["enabled"] = previous
             self.camera_undo_stack.append(snapshot)
@@ -264,7 +290,7 @@ class OperationsCameraMixin:
         self._camera_enable_committed_state = target
         self.sync_camera_motion_controls()
         self.refresh_display()
-        if record_change and self.session.working_df is not None and not self.session.working_df.empty:
+        if record_change:
             self.add_history_event(
                 "camera_control",
                 f"Camera motion enabled: {int(previous)} -> {int(target)} ({reason})",
@@ -272,7 +298,7 @@ class OperationsCameraMixin:
             )
             self.mark_camera_motion_modified(reason)
 
-    def mark_camera_motion_modified(self, reason: str = "Camera anchors changed") -> None:
+    def mark_camera_motion_modified(self, reason: str = "Camera anchors changed", *, geometry: bool = True) -> None:
         """Mark camera data dirty without rewriting the full annotation table."""
         book = get_video_timeline(self.session.video_path)
         if book is not None and not book.active and hasattr(self, '_camera_timeline_last'):
@@ -280,13 +306,16 @@ class OperationsCameraMixin:
                 if points != self._camera_timeline_last.get(frame):
                     self._camera_picture_refs[frame] = book.reference(frame)
             self._camera_timeline_last = copy.deepcopy(self.camera_motion_keyframes)
-        if self.session.working_df is None or self.session.working_df.empty:
+        if not self.session.annotation_path and (self.session.working_df is None or self.session.working_df.empty):
             return
-        self.session.invalidate_incremental_save()
-        self.session.dirty = True
+        if geometry:
+            self.session.invalidate_incremental_save()
+        else:
+            self.session.mark_metadata_dirty()
         self.update_window_title()
-        self.statusBar().showMessage(tr('{v0}. Save annotations to persist it.', v0=(reason)), 4000)
-        QTimer.singleShot(400, lambda: self.schedule_recovery_snapshot("camera-changed"))
+        message = tr('{v0}. Save annotations to persist it.', v0=tr(reason)) if self.session.dirty else tr(reason)
+        self.statusBar().showMessage(message, 4000)
+        QTimer.singleShot(400, self, lambda: self.schedule_recovery_snapshot("camera-changed"))
 
     def camera_anchor_colors(self) -> list[tuple[int, int, int]]:
         return [
@@ -323,6 +352,7 @@ class OperationsCameraMixin:
 
     def set_camera_anchor_count_from_ui(self, text: str) -> None:
         count = max(1, safe_int(text, 1) or 1)
+        changed = count != self.camera_anchor_count
         self.camera_anchor_count = count
         self.active_camera_anchor_index = min(max(0, int(self.active_camera_anchor_index)), count - 1)
         if self.selected_camera_anchor_index is not None and int(self.selected_camera_anchor_index) >= count:
@@ -333,7 +363,7 @@ class OperationsCameraMixin:
             )
         self.sync_camera_motion_controls()
         self.recompute_camera_motion_from_keyframes(refresh=True)
-        if self.camera_motion_keyframes:
+        if changed:
             self.mark_camera_motion_modified("Camera anchor count changed")
 
     def set_active_camera_anchor_from_ui(self, text: str) -> None:
@@ -713,22 +743,16 @@ class OperationsCameraMixin:
         self,
         boutlist_camera_motion: Any = None,
         compact_override: dict | None = None,
+        *,
+        resolved_enable: Any = None,
+        use_legacy_motion: bool = True,
     ) -> None:
         self.camera_motion_by_frame = {}
         self.camera_motion_keyframes = {}
+        self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
         df = self.session.working_df
         required = {"frame", "camera_motion_dx", "camera_motion_dy"}
-        if df is None or df.empty:
-            if hasattr(self, "camera_motion_status_label"):
-                self.camera_motion_status_label.setText(tr("No camera motion keyframes"))
-                self.update_camera_motion_table()
-            return
-        has_motion_columns = required.issubset(set(df.columns))
-        frame_col = (
-            pd.to_numeric(df["frame"], errors="coerce")
-            if "frame" in df.columns
-            else pd.Series(np.nan, index=df.index, dtype=float)
-        )
+        has_motion_columns = use_legacy_motion and required.issubset(df.columns)
         h_cols = [f"camera_motion_h{r}{c}" for r in range(3) for c in range(3)]
         has_h = set(h_cols).issubset(set(df.columns))
         keyframe_col = "camera_motion_keyframe"
@@ -752,6 +776,12 @@ class OperationsCameraMixin:
                 if not isinstance(payload, dict):
                     continue
                 if "keyframes" in payload:
+                    for key, widget, convert in (
+                        ('threshold', self.camera_motion_threshold_spin, safe_int),
+                        ('hud_scale', self.camera_motion_hud_scale_spin, safe_float),
+                    ):
+                        if (value := convert(payload.get(key), None)) is not None:
+                            self.set_widget_value_quietly(widget, value)
                     if "enabled" in payload:
                         stored_enabled = bool(payload.get("enabled"))
                     parsed_count = safe_int(payload.get("anchor_count"), None)
@@ -788,6 +818,7 @@ class OperationsCameraMixin:
         motion_columns = ['camera_motion_dx', 'camera_motion_dy', 'camera_motion_model'] + (h_cols if has_h else [])
         motion_source = pd.DataFrame()
         if has_motion_columns and not self.camera_motion_keyframes:
+            frame_col = pd.to_numeric(df["frame"], errors="coerce")
             motion_source = df.loc[:, [col for col in motion_columns if col in df]].assign(_frame_num=frame_col)
             motion_source = motion_source.dropna(subset=['_frame_num']).drop_duplicates('_frame_num').sort_values('_frame_num')
         for row in motion_source.to_dict('records'):
@@ -834,6 +865,10 @@ class OperationsCameraMixin:
                         points.append((int(round(float(x))), int(round(float(y)))))
                 if points:
                     self.camera_motion_keyframes[fid] = points
+        if stored_anchor_count is not None:
+            self.camera_anchor_count = stored_anchor_count
+            if hasattr(self, "camera_anchor_count_combo"):
+                self.set_widget_value_quietly(self.camera_anchor_count_combo, str(stored_anchor_count))
         if self.camera_motion_keyframes:
             max_count = max((len(points) for points in self.camera_motion_keyframes.values()), default=0)
             desired_count = max(int(max_count), int(stored_anchor_count or 0))
@@ -857,29 +892,15 @@ class OperationsCameraMixin:
                 return value.strip().lower() in {"1", "true", "yes", "on", "enabled"}
             return bool(safe_int(value, 0) or 0)
 
-        has_anchor_info = bool(self.camera_motion_keyframes)
+        has_motion = bool(self.camera_motion_keyframes or self.camera_motion_by_frame)
         boutlist_enabled = optional_bool(boutlist_camera_motion)
         selected_enabled: bool
         record_enable_change = False
         previous_enable_state: bool | None = None
         reason = "Camera state loaded"
-        if not has_anchor_info:
-            selected_enabled = False
-            # A bout without anchors must never inherit an enabled checkbox
-            # from settings or the previously opened bout. If either the live
-            # UI or a persisted source still says enabled, disabling it is a
-            # real bout-owned edit and must remain undoable/saveable.
-            previous_enable_state = any(
-                value is True
-                for value in (
-                    bool(self.camera_motion_enable_check.isChecked()),
-                    stored_enabled,
-                    boutlist_enabled,
-                )
-            )
-            record_enable_change = bool(previous_enable_state)
-            reason = "No Camera anchors are stored for this bout; Camera motion disabled"
-        elif stored_enabled is not None and boutlist_enabled is not None and stored_enabled != boutlist_enabled:
+        if resolved_enable is not None:
+            selected_enabled = bool(optional_bool(resolved_enable))
+        elif has_motion and stored_enabled is not None and boutlist_enabled is not None and stored_enabled != boutlist_enabled:
             answer = QMessageBox.question(
                 self,
                 tr("Camera motion state conflict"),
@@ -894,12 +915,12 @@ class OperationsCameraMixin:
         elif stored_enabled is not None:
             selected_enabled = bool(stored_enabled)
         elif boutlist_enabled is not None:
-            selected_enabled = bool(boutlist_enabled)
-            record_enable_change = True
-            previous_enable_state = bool(self.camera_motion_enable_check.isChecked())
+            selected_enabled = boutlist_enabled
+            record_enable_change = selected_enabled
+            previous_enable_state = False
             reason = "Camera enable state imported from boutlist"
         else:
-            selected_enabled = bool(self.camera_motion_enable_check.isChecked())
+            selected_enabled = has_motion and self.setting_bool("camera/enabled", False)
         self.apply_loaded_camera_enable_state(
             selected_enabled,
             record_change=record_enable_change,
@@ -1386,7 +1407,10 @@ class OperationsCameraMixin:
             return
         self.push_camera_undo(include_session_df=bool(legacy_columns))
         old_frames = sorted(int(value) for value in self.camera_motion_keyframes)
-        self.add_history_event("camera_clear", "Clear all camera keyframes", ids=", ".join(f"Anchor {i + 1}" for i in range(int(self.camera_anchor_count))), frames=ranges_to_text(contiguous_ranges(old_frames)), kind="camera")
+        op = "camera_clear_legacy" if not old_frames and self.camera_motion_by_frame else "camera_clear"
+        self.add_history_event(op, "Clear all camera keyframes and motion vectors",
+                               ids=", ".join(f"Anchor {i + 1}" for i in range(int(self.camera_anchor_count))),
+                               frames=ranges_to_text(contiguous_ranges(old_frames)), kind="camera")
         self.camera_motion_keyframes = {}
         self.camera_motion_by_frame = {}
         self.invalidate_camera_motion_interpolator(invalidate_canvas=True)
@@ -2121,14 +2145,11 @@ class OperationsCameraMixin:
             if not str(col).startswith("camera_motion_") and not str(col).startswith("camera_anchor")
         ]
 
-    def camera_save_payload(self) -> dict[str, Any]:
-        """Capture compact Camera state; the save worker expands frame motion."""
+    def compact_camera_state(self) -> dict[str, Any]:
         camera_enabled = bool(
             hasattr(self, "camera_motion_enable_check")
             and self.camera_motion_enable_check.isChecked()
         )
-        if self.camera_motion_keyframes:
-            self.compile_camera_motion_interpolator()
         compact_keyframes: dict[str, list[list[int] | None]] = {}
         for frame, points in sorted(self.camera_motion_keyframes.items()):
             slots = self.camera_point_slots(points)[:8]
@@ -2140,11 +2161,19 @@ class OperationsCameraMixin:
                 else [int(round(point[0])), int(round(point[1]))]
                 for point in slots
             ]
-        compact_payload = {
+        return {
             "enabled": camera_enabled,
             "anchor_count": int(self.camera_anchor_count),
+            "threshold": self.camera_motion_threshold(),
+            "hud_scale": self.camera_motion_hud_scale(),
             "keyframes": compact_keyframes,
         }
+
+    def camera_save_payload(self) -> dict[str, Any]:
+        """Capture compact Camera state; the save worker expands frame motion."""
+        if self.camera_motion_keyframes:
+            self.compile_camera_motion_interpolator()
+        compact_payload = self.compact_camera_state()
         keyframes_text = json.dumps(
             compact_payload,
             ensure_ascii=True,
@@ -2153,7 +2182,7 @@ class OperationsCameraMixin:
         return {
             # This flag controls whether per-frame dx/dy columns are emitted.
             "enabled": bool(self.camera_motion_keyframes),
-            "camera_enabled": camera_enabled,
+            "camera_enabled": compact_payload["enabled"],
             "motion_by_frame": {},
             "anchor_count": int(self.camera_anchor_count),
             "keyframes": {

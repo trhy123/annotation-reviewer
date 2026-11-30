@@ -48,9 +48,13 @@ class ReleaseTests(unittest.TestCase):
                     dist=Path(args[args.index('--distpath')+1])
                     (dist/(builder.APP_NAME+('.app' if target=='macos' else ''))).mkdir()
                 with self.subTest(target=target),patch.object(builder,'host_os',return_value=target), \
+                        patch.dict(os.environ, {'SystemRoot': str(Path(folder)/'Windows')}), \
                         patch.object(builder,'run',side_effect=create_bundle) as run:
                     builder.pyinstaller_gui(Path(sys.executable),build)
                     command=run.call_args.args[0]
+                    if target == 'windows':
+                        self.assertEqual(run.call_args.kwargs['env']['PATH'].split(os.pathsep)[0],
+                                         str(Path(folder)/'Windows'/'System32'))
                     self.assertIn(f'{ROOT / ("settings."+target+".ini")}{os.pathsep}.',command)
                     self.assertFalse(any('translations' in str(command[i+1]) for i, arg in enumerate(command) if arg == '--add-data'))
                     self.assertTrue((ROOT/f'settings.{target}.ini').is_file())

@@ -164,8 +164,11 @@ class MainWindow(
 
     exactPausedFrameReady = Signal(int, int, object, str)
 
-    def __init__(self):
+    def __init__(self, *, raster_only=False):
         super().__init__()
+        self.raster_only = raster_only
+        self.decoder_fallback_queue = queue.SimpleQueue()
+        self._decoder_fallback_notices = set()
         self.setAcceptDrops(True)
         self.session = V5AnnotationSession()
         self._opened_annotation_paths = set()
@@ -275,7 +278,7 @@ class MainWindow(
         self.overlay_packet_last_frame: int | None = None
         self._profiler_last_jit_packet_signature: tuple[Any, ...] | None = None
         self.overlay_gl_error_dialog_active = False
-        self.overlay_gl_disabled_for_session = False
+        self.overlay_gl_disabled_for_session = raster_only
         self.video_gl_error_dialog_active = False
         self.overlaySnapshotLayerReady.connect(self.accept_overlay_snapshot_layer)
         self.overlaySnapshotLayerFailed.connect(self.handle_overlay_snapshot_layer_failure)
@@ -530,6 +533,7 @@ class MainWindow(
         self.video_pts_poll_timer.timeout.connect(self.poll_video_pts_index)
         self.picking_marker_key = None
         self._marker_draft = None
+        self._marker_origin_preview = None
         self.picking_avoid_color = False
         self.anchor_a: dict[str, Any] | None = None
         self.anchor_b: dict[str, Any] | None = None
@@ -587,6 +591,7 @@ class MainWindow(
         self._scale_drag_active = False
         self._closing = False
         self._build_ui()
+        self.session._saved_project_state = self.capture_project_state(frozen=True)
         self._scale_drag_preview_timer = QTimer(self)
         self._scale_drag_preview_timer.setSingleShot(True)
         self._scale_drag_preview_timer.setInterval(40)
@@ -1028,7 +1033,7 @@ class MainWindow(
             self.overlay_snapshot_executor.shutdown(wait=False, cancel_futures=True)
         if hasattr(self, "video_pts_poll_timer"):
             self.video_pts_poll_timer.stop()
-        if hasattr(self, "canvas") and hasattr(self.canvas, 'gl_overlay_renderer'):
+        if not self.raster_only and hasattr(self, "canvas") and hasattr(self.canvas, 'gl_overlay_renderer'):
             try:
                 self.canvas.makeCurrent()
                 self.canvas.gl_overlay_renderer.destroy()

@@ -1,6 +1,6 @@
 from app.i18n import tr
 from PySide6.QtWidgets import QWidget, QStackedLayout
-from ui.video_canvas import ZoomVideoCanvas
+from ui.video_canvas import RasterVideoCanvas, ZoomVideoCanvas
 
 
 class VideoAreaMixin:
@@ -9,7 +9,7 @@ class VideoAreaMixin:
         self.video_stack = QStackedLayout(self.video_container)
         self.video_stack.setStackingMode(QStackedLayout.StackingMode.StackAll)
         self.video_stack.setContentsMargins(0, 0, 0, 0)
-        self.canvas = ZoomVideoCanvas()
+        self.canvas = RasterVideoCanvas() if self.raster_only else ZoomVideoCanvas()
         self.canvas.mouseVideoMoved.connect(self.update_mouse_coord)
         self.canvas.mouseVideoClicked.connect(self.handle_canvas_click)
         self.canvas.mouseVideoDoubleClicked.connect(self.handle_preview_double_click)

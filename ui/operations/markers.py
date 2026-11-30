@@ -282,6 +282,7 @@ class OperationsMarkersMixin:
         if self._marker_draft is None and self.canvas.axis_preview_point is None:
             return
         self._marker_draft = None
+        self.set_marker_origin_preview(None)
         self.update_marker_preview()
         self.update_marker_table()
 
@@ -293,7 +294,7 @@ class OperationsMarkersMixin:
         self.canvas.marker_pick_active = False
         self.canvas.allow_outside_click = False
         self.canvas.marker_preview = None
-        self.canvas.set_axis_preview_point(None)
+        self.set_marker_origin_preview(None)
         self.canvas.update()
         self.update_marker_table()
 
@@ -313,20 +314,27 @@ class OperationsMarkersMixin:
 
     def preview_marker_origin(self, x, y):
         if self.picking_marker_key == 'origin' and self._marker_draft is None:
-            self.canvas.set_axis_preview_point(self.canvas.source_to_display_float(x, y))
+            self.set_marker_origin_preview((x, y, int(self.current_frame)))
+
+    def set_marker_origin_preview(self, point):
+        changed = self._marker_origin_preview != point
+        self._marker_origin_preview = point
+        self.canvas.set_axis_preview_point(self.canvas.source_to_display_float(*point[:2]) if point else None)
+        if changed:
+            self.refresh_metric_grid_overlay()
 
     def update_marker_preview(self):
         previous = self.canvas.marker_preview
         self.canvas.marker_preview = None
-        if isinstance(self._marker_draft, dict) and self._marker_draft['frame'] == self.current_frame:
+        if self.picking_marker_key == 'origin':
+            point = self._marker_origin_preview
+            if self._marker_draft is not None:
+                point = (self._marker_draft['x'], self._marker_draft['y'], self._marker_draft['frame'])
+            self.set_marker_origin_preview(point if point and point[2] == self.current_frame else None)
+        elif isinstance(self._marker_draft, dict) and self._marker_draft['frame'] == self.current_frame:
             row = next(row for row in self.visible_markers() if row['key'] == self.picking_marker_key)
             point = self.canvas.source_to_display_float(self._marker_draft['x'], self._marker_draft['y'])
-            if self.picking_marker_key == 'origin':
-                self.canvas.set_axis_preview_point(point)
-            else:
-                self.canvas.marker_preview = point, clean_marker_style('coordinate', row.get('style') or {})
-        elif self.picking_marker_key == 'origin':
-            self.canvas.set_axis_preview_point(None)
+            self.canvas.marker_preview = point, clean_marker_style('coordinate', row.get('style') or {})
         if previous != self.canvas.marker_preview:
             self.canvas.update()
 

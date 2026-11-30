@@ -39,6 +39,11 @@ def canonical_annotation_columns(table, columns):
         result['annotation_file'] = value
     return result
 
+MATCH_ALIGNMENT_FIELDS = (
+    'trk_capture_frame', 'trk_video_reference', 'trk_align_first_frame', 'trk_align_last_frame',
+    'trk_reverse', 'trk_fps', 'frame_offset', 'x_offset', 'y_offset',
+)
+
 BOUTLIST_FIELDS = (
     'bout_id', 'trial_id', 'phase', 'victim_id_at_capture',
     'captor_id_at_capture', 'resolution_width', 'resolution_height', 'video_width',
@@ -122,6 +127,17 @@ def point_values(value):
         except ValueError:
             return None
     return value if isinstance(value, dict) else None
+
+
+def annotation_metadata_with_points(metadata):
+    """Use the annotation's embedded marker values over legacy top-level copies."""
+    points = (point_values(metadata.get(REVIEWER_METADATA_COLUMN))
+              or point_values(metadata.get(OBSOLETE_REVIEWER_METADATA_COLUMN)) or {})
+    result = {**metadata, **points}
+    for axis in ('x', 'y'):
+        if f'hive_{axis}_px' in result:
+            result[f'nest_{axis}_px'] = result[f'hive_{axis}_px']
+    return result
 
 
 def nonstandard_point_fields(metadata):

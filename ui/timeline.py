@@ -210,12 +210,14 @@ class TimelineMixin:
         prepared = copy.copy(self.session)
         prepared.commands = copy.deepcopy(self.session.commands)
         prepared.redo_commands = copy.deepcopy(self.session.redo_commands)
-        reconcile_session(prepared, book, index)
+        reconcile_session(prepared, book, index, replay=bool(self._continuous_steps))
         steps = reconcile_staged_steps(prepared, self._continuous_steps, book, mapper)
-        shadow = copy.copy(prepared)
-        shadow.working_df = prepared.working_df.copy()
-        shadow.rebuild_indexes()
-        redo = reconcile_staged_steps(shadow, list(reversed(self._continuous_redo_steps)), book, mapper)
+        redo = []
+        if self._continuous_redo_steps:
+            shadow = copy.copy(prepared)
+            shadow.working_df = prepared.working_df.copy()
+            shadow.rebuild_indexes()
+            redo = reconcile_staged_steps(shadow, list(reversed(self._continuous_redo_steps)), book, mapper)
         continuous_frames = {mapper(book.reference(f)) for f in self._continuous_change_frames}
         continuous_preview = {mapper(book.reference(f)): box
             for f, box in self._continuous_draw_preview_by_frame.items()}
@@ -324,7 +326,7 @@ class TimelineMixin:
             field.blockSignals(True)
             field.setValue(value) if value is not None else field.clear()
             field.blockSignals(False)
-        self.after_model_changed("Frame index ready; preview edits reconciled.")
+        self.after_model_changed("Frame index ready; preview edits reconciled.", history_ops=set())
         self.set_navigation_widgets_to_frame(frame)
         self.set_playback_state(PlaybackState.PAUSED)
         if target != frame:

@@ -1726,7 +1726,7 @@ class ReviewerInputStateTests(unittest.TestCase):
         )
         self.assertEqual(self.window.camera_motion_table.columnCount(), 3)
 
-    def test_camera_without_anchor_persists_only_disabled_enable_state(self) -> None:
+    def test_camera_without_anchors_persists_settings_without_motion_rows(self) -> None:
         self.window.session.working_df = pd.DataFrame(
             {
                 "frame": [1],
@@ -1739,6 +1739,8 @@ class ReviewerInputStateTests(unittest.TestCase):
         self.window.session.base_df = self.window.session.working_df.copy()
         self.window.session.original_columns = list(self.window.session.working_df.columns)
         self.window.set_widget_value_quietly(self.window.camera_motion_enable_check, False)
+        self.window.set_widget_value_quietly(self.window.camera_motion_threshold_spin, 3)
+        self.window.set_widget_value_quietly(self.window.camera_motion_hud_scale_spin, 0.2)
 
         self.window.sync_camera_motion_columns_for_save()
 
@@ -1751,7 +1753,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             json.loads(
                 self.window.session.working_df.loc[0, "camera_anchor_keyframes"]
             ),
-            {"enabled": False, "anchor_count": 1, "keyframes": {}},
+            {"enabled": False, "anchor_count": 1, "threshold": 3, "hud_scale": 0.2, "keyframes": {}},
         )
         self.assertIn("camera_anchor_keyframes", self.window.session.original_columns)
         self.assertNotIn("camera_motion_dx", self.window.session.original_columns)
@@ -2035,7 +2037,7 @@ class ReviewerInputStateTests(unittest.TestCase):
             self.window.camera_undo_stack[-1]["camera_controls"]["enabled"]
         )
 
-    def test_bout_without_anchors_disables_inherited_enable_and_marks_dirty(self) -> None:
+    def test_bout_without_anchors_disables_inherited_enable_without_editing(self) -> None:
         payload = {
             "enabled": False,
             "anchor_count": 1,
@@ -2061,11 +2063,8 @@ class ReviewerInputStateTests(unittest.TestCase):
         )
 
         self.assertFalse(self.window.camera_motion_enable_check.isChecked())
-        self.assertTrue(self.window.session.dirty)
-        self.assertTrue(self.window.camera_undo_stack)
-        self.assertTrue(
-            self.window.camera_undo_stack[-1]["camera_controls"]["enabled"]
-        )
+        self.assertFalse(self.window.session.dirty)
+        self.assertFalse(self.window.camera_undo_stack)
 
     def test_camera_enable_boutlist_field_is_compared_as_integer(self) -> None:
         self.assertEqual(

@@ -2071,6 +2071,8 @@ class OperationsEditMixin:
                         after=self.continuous_snapshot(tid, ranges, auto_target),
                         commands=list(commands), manual=bool(changed_manual), frame=self.current_frame,
                         added_frames=list(missing_frames)))
+                    if len(self._continuous_steps) == 1:
+                        self.update_window_title()
                     self._continuous_redo_steps.clear()
                     self._continuous_change_manual_changed |= bool(
                         changed_manual
@@ -2318,6 +2320,8 @@ class OperationsEditMixin:
         target.append(step)
         self._continuous_change_manual_changed = any(item['manual'] for item in self._continuous_steps)
         self.session.dirty = saved['dirty'] if not self._continuous_steps else True
+        if len(self._continuous_steps) == int(redo):
+            self.update_window_title()
         self.filter_controller.invalidate()
         self._continuous_draw_preview_by_frame.pop(step['frame'], None)
         self._vector_trails_frame_cache_key = None

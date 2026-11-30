@@ -548,11 +548,16 @@ class OperationsFileMixin:
         return {}
 
     def manual_track_defaults_for_path(self, path: Path) -> dict[str, Any]:
+        from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
+
         defaults = dict(self.session.metadata)
         bout_meta = self.find_bout_metadata_for_manual_path(Path(path))
         has_bout_meta = bool(bout_meta)
         if bout_meta:
             defaults.update(bout_meta)
+        project_alignment = {key: self.session.metadata[key] for key in MATCH_ALIGNMENT_FIELDS
+                             if self.session.annotation_path is not None and key in self.session.metadata}
+        defaults.update(project_alignment)
         defaults.setdefault("fps", self.session.fps)
         defaults.setdefault("scale_px_per_cm", self.session.scale_px_per_cm)
         if safe_int(self.session.width, None):
@@ -571,7 +576,10 @@ class OperationsFileMixin:
             inferred = infer_manual_track_metadata(Path(path), infer_defaults)
             for key, value in inferred.items():
                 existing = defaults.get(key, "")
-                if (not has_bout_meta and key in {"trk_reverse", "trk_capture_frame", "trk_align_first_frame", "trk_align_last_frame", "trk_fps"}) or existing is None or str(existing).strip() == "":
+                if key not in project_alignment and (
+                    (not has_bout_meta and key in {"trk_reverse", "trk_capture_frame", "trk_align_first_frame", "trk_align_last_frame", "trk_fps"})
+                    or existing is None or str(existing).strip() == ""
+                ):
                     defaults[key] = value
         except Exception as exc:
             QMessageBox.warning(self, tr("Manual track metadata"), tr('Could not infer metadata from this track file before opening:\n{v0}\n\nYou can still enter timing values manually.', v0=(exc)))
@@ -722,7 +730,9 @@ class OperationsFileMixin:
                 trk_path = self.resolve_trk_from_boutlist(str(row.get("manual_track_file", "")).strip(), path)
                 restored_track = self.manual_track_path if getattr(self.session, '_restored_undo_history', False) else None
                 if trk_path and trk_path.exists() and (restored_track is None or restored_track.resolve() != trk_path.resolve()):
-                    self.load_manual_track(trk_path, metadata_override=row.to_dict(), quiet=True)
+                    track_metadata = row.to_dict()
+                    track_metadata.update(self.saved_match_metadata())
+                    self.load_manual_track(trk_path, metadata_override=track_metadata, quiet=True)
             elif annotation_name:
                 QMessageBox.warning(self, tr("Annotation file not found"), tr('Could not find annotation file: {v0}', v0=(annotation_name)))
             self._bout_is_open=True
@@ -788,6 +798,7 @@ class OperationsFileMixin:
                 reason=tr('Sync name'), notify_no_changes=True)
 
     def update_window_title(self) -> None:
+        self.refresh_pending_project_state()
         label = ""
         meta = {**self.session.metadata, **self.session.working_info_points}
         bout_id = bout_identifier(meta)
@@ -1146,6 +1157,8 @@ class OperationsFileMixin:
         return True
 
     def current_marker_boutlist_fields(self) -> dict[str, Any]:
+        from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
+
         scale = calibration_mean_scale(
             getattr(self.session, 'scale_calibration', None),
             getattr(self.session, "scale_px_per_cm", math.nan),
@@ -1186,6 +1199,8 @@ class OperationsFileMixin:
             if (column and key not in fields and key not in verification
                     and key not in BOUTLIST_PATH_FIELDS and key in self.session.metadata):
                 fields[key] = self.session.metadata[key]
+        for key in MATCH_ALIGNMENT_FIELDS:
+            fields.pop(key, None)
         return fields
 
     def choose_ffmpeg_path(self) -> None:
@@ -1376,13 +1391,14 @@ class OperationsFileMixin:
                 loaded.annotation_classes = tuple(sorted({str(value).strip() for value in classes.unique()
                                                           if pd.notna(value) and str(value).strip()}))
                 annotation_meta = self.infer_unique_metadata_from_loaded_annotation(session=loaded)
-                bout_meta = self.essential_metadata_from_mapping(
-                    metadata_override if metadata_override is not None
-                    else self.find_bout_metadata_for_annotation(path, loaded.boutlist_path, session=loaded))
-                return annotation_meta, bout_meta
+                bout_record = (metadata_override if metadata_override is not None
+                               else self.find_bout_metadata_for_annotation(path, loaded.boutlist_path, session=loaded))
+                return annotation_meta, bout_record
 
-            annotation_meta, bout_meta = self.wait_document_load(DocumentLoadJob(read), generation)
-            resolved_meta = self.resolve_metadata_conflicts(annotation_meta, bout_meta)
+            annotation_meta, bout_record = self.wait_document_load(DocumentLoadJob(read), generation)
+            bout_meta = self.essential_metadata_from_mapping(bout_record)
+            alternative_meta = {}
+            resolved_meta = self.resolve_metadata_conflicts(annotation_meta, bout_meta, alternatives=alternative_meta)
             name_fields = ('bout_id', 'trial_id')
             loaded._unit_name_boutlist_fields = tuple(key for key in name_fields if key in bout_meta)
             bout_fields = set(bout_meta).difference(name_fields)
@@ -1406,17 +1422,18 @@ class OperationsFileMixin:
                 for name in missing:classes[max(classes,default=-1)+1]=name
                 apply_classes(self,classes)
             def prepare_loaded(cancelled):
-                if any(loaded.metadata.get(key) != value for key, value in resolved_meta.items()):
-                    loaded.metadata.update(resolved_meta)
+                if undo_state is None and any(loaded.metadata.get(key) != value for key, value in annotation_meta.items()):
+                    loaded.metadata.update(annotation_meta)
                     loaded._load_metadata_values()
-                    if undo_state is None:
-                        loaded.rebuild()
+                    loaded.rebuild()
+                    loaded.dirty = False
                 if cancelled():
                     raise InterruptedError('Loading cancelled.')
                 if undo_state is None:
                     tag_loaded_sources(loaded, path)
                 else:
                     self.restore_saved_undo_data(loaded, undo_state, path)
+                    loaded.metadata.update(annotation_meta)
                 sources = source_entries(loaded.working_df)
                 if not loaded.working_df.empty:
                     groups = tuple((key, tuple(names)) for key, names in self.id_class_groups)
@@ -1427,6 +1444,10 @@ class OperationsFileMixin:
             sources = self.wait_document_load(DocumentLoadJob(prepare_loaded), generation)
             loaded._document_generation=getattr(self.session,'_document_generation',0)+1
             self.clear_cross_file_undo_history()
+            if (dialog := getattr(self, '_metadata_conflict_dialog', None)) is not None:
+                dialog.reject()
+            self._manual_prepare_context = None
+            self._manual_match_context = None
             self.session=loaded
             self._opened_annotation_paths.add(path)
             for name in ('_ids_table_refresh_key','_ids_table_data_key','_ids_summary_key','_track_table_refresh_key'):
@@ -1459,7 +1480,7 @@ class OperationsFileMixin:
                 self.manual_binding_model.reconcile_working_state(
                     self.session.working_df
                 )
-                self.manual_metadata = {**dict(self.session.metadata), **dict(self.manual_metadata)}
+                self.manual_metadata = dict(self.session.metadata)
                 self._manual_rows_cache_key = None
                 self._manual_rows_cache = pd.DataFrame()
                 self.update_manual_match_summary()
@@ -1467,13 +1488,6 @@ class OperationsFileMixin:
             else:
                 self.clear_manual_track_state()
                 self.manual_metadata = dict(self.session.metadata)
-            self.load_camera_motion_from_working_df(
-                compact_override=resolved_meta.get('camera_anchor_keyframes'),
-                boutlist_camera_motion=(metadata_override or {}).get("camera_motion")
-                if metadata_override is not None
-                else None
-            )
-            self.set_manual_metadata_controls(self.manual_metadata)
             self.update_history_table()
             self.clear_selection()
             self.persistent_trails_text_changed(None)
@@ -1483,9 +1497,29 @@ class OperationsFileMixin:
                 video_note = f'| Corresponding video lookup failed: {exc}'
             if generation!=getattr(self,'_document_load_generation',0):
                 return
+            self.reset_project_camera_controls()
+            self.set_manual_alignment_controls(ManualAlignment())
+            self.set_manual_metadata_controls(self.manual_metadata)
             if undo_state is not None:
-                self.restore_saved_undo_state(undo_state, path, points=undo_point_overrides, data_prepared=True)
-                self.update_history_table()
+                self.restore_saved_undo_state(undo_state, path, data_prepared=True)
+            from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
+            match_meta = {key: annotation_meta[key] for key in MATCH_ALIGNMENT_FIELDS if key in annotation_meta}
+            self.apply_match_metadata(match_meta)
+            if undo_state is None or not undo_state['camera_state'] or (
+                    {'camera_motion', 'camera_anchor_keyframes'} & annotation_meta.keys()):
+                self.load_camera_motion_from_working_df(
+                    compact_override=annotation_meta.get('camera_anchor_keyframes'),
+                    resolved_enable=annotation_meta.get('camera_motion'),
+                )
+            if not self._camera_picture_refs:
+                self._camera_timeline_base = copy.deepcopy(self.camera_motion_keyframes)
+                self._camera_timeline_last = copy.deepcopy(self.camera_motion_keyframes)
+            self._undo_focus_snapshots.update({widget: (record[0], self.undo_widget_text(widget), {})
+                                               for widget, record in self._undo_focus_snapshots.items()})
+            loaded._saved_project_state = self.capture_project_state(frozen=True)
+            if undo_point_overrides:
+                self.apply_confirmed_bout_metadata(undo_point_overrides, reason="Imported from Boutlist", refresh=False)
+            self.update_history_table()
             self.cache_loaded_ids_summary(loaded)
             index = self.video_pts_index
             if (index is not None and index.exact and self.session.video_path is not None
@@ -1494,12 +1528,14 @@ class OperationsFileMixin:
                 self.session.video_frame_count_verified = True
                 self.session.video_duration_seconds = index.frame_to_pts(index.frame_count) + 1/max(1., self.session.fps)
             self.refresh_bounds()
+            self.finish_scale_edit_ui()
             self.schedule_overlay_snapshot_rebuild("Annotation loaded")
             self.show_frame(max(1, min(self.current_frame, self.session.max_frame)), update_panels=True)
             self.update_marker_table()
             self.update_info_events_table()
             self.update_window_title()
             self.statusBar().showMessage(tr('Loaded annotations: {v0} | {v1} {v2}', v0=(path.name), v1=(self.metadata_summary()), v2=(video_note)))
+            self.show_metadata_conflicts(resolved_meta, alternative_meta, annotation_meta, {**bout_record, **bout_meta})
             QTimer.singleShot(250, lambda: self.schedule_recovery_snapshot("csv-loaded") if isValid(self) else None)
         except InterruptedError:
             return
@@ -1622,6 +1658,8 @@ class OperationsFileMixin:
             field.blockSignals(False)
 
     def reset_loaded_bout_state(self, *, refresh_ui: bool = True, preserve_browse: bool = False, clear_drafts: bool = False) -> None:
+        if (dialog := getattr(self, '_metadata_conflict_dialog', None)) is not None:
+            dialog.reject()
         """Clear every Bout-owned state without changing application settings."""
         if hasattr(self,'operation_input_history'):
             self.operation_input_history.flush();self.operation_input_history.before.clear()
@@ -1723,11 +1761,8 @@ class OperationsFileMixin:
         self.set_manual_metadata_controls({})
         self.set_manual_alignment_controls(ManualAlignment())
         self.clear_cross_file_undo_history()
-        self.camera_motion_keyframes = {}
-        self.camera_motion_by_frame = {}
-        self.camera_anchor_count = 1
-        self.active_camera_anchor_index = 0
-        self.selected_camera_anchor_index = None
+        self.reset_project_camera_controls()
+        self.session._saved_project_state = self.capture_project_state(frozen=True)
         self.id_color_overrides.clear()
         self.manual_id_color_overrides.clear()
         self.persistent_trail_ids.clear()
@@ -1922,6 +1957,8 @@ class OperationsFileMixin:
             return
         if not self.confirm_save_if_dirty("closing the annotation"):
             return
+        if (dialog := getattr(self, '_metadata_conflict_dialog', None)) is not None:
+            dialog.reject()
         video_path = self.session.video_path
         fps = self.session.fps
         total_frames = self.session.total_frames
@@ -1964,6 +2001,14 @@ class OperationsFileMixin:
         self.session.metadata.update(video_metadata)
         for field_name, value in session_metadata_fields.items():
             setattr(self.session, field_name, value)
+        self.clear_cross_file_undo_history()
+        self.reset_project_camera_controls()
+        self.sync_camera_motion_controls()
+        self.update_camera_motion_table()
+        self.manual_metadata = {}
+        self.set_manual_metadata_controls({})
+        self.set_manual_alignment_controls(ManualAlignment())
+        self.session._saved_project_state = self.capture_project_state(frozen=True)
         self.manual_binding_model.clear()
         self.manual_match_df = pd.DataFrame()
         self.manual_match_overrides = {}
@@ -2346,6 +2391,8 @@ class OperationsFileMixin:
             scale_calibration_text = compact_scale_json(scale_payload) if scale_payload is not None else ""
             camera_payload = self.camera_save_payload()
             saving_session = self.session
+            match_fields = self.saved_match_metadata()
+            saved_project_state = self.capture_project_state(frozen=True)
             saving_document = getattr(saving_session, '_document_generation', 0)
             save_source = copy.copy(saving_session)
             save_source._save_command_signatures = {}
@@ -2365,7 +2412,8 @@ class OperationsFileMixin:
             event_types = copy.deepcopy(list(self.event_type_map().values()))
             save_revision = int(self._annotation_revision)
             review_submission=getattr(self,"_review_submission",None)
-            saved_point_fields=copy.deepcopy(self.current_marker_boutlist_fields())
+            saved_point_fields = copy.deepcopy(self.current_marker_boutlist_fields())
+            saved_point_fields.update(match_fields)
             QApplication.processEvents()
             save_gate.check()
             self._review_submission = None
@@ -2407,6 +2455,8 @@ class OperationsFileMixin:
                 'manual_binding_ignored_ranges': json.loads(encode_ignored_frame_ranges(binding_model.ignored_frames) or '{}'),
                 'manual_binding_manual_only_ranges': json.loads(encode_ignored_frame_ranges(binding_model.manual_only_frames) or '{}'),
                 'event_types': event_types,
+                **match_fields,
+                'camera_motion': int(camera_payload['camera_enabled']),
             }
             session_snapshot.metadata.update(raw_choice)
             return session_snapshot
@@ -2495,18 +2545,8 @@ class OperationsFileMixin:
                     ),
                 )
             ]
-            if self.manual_bundle is not None or self.manual_track_path is not None:
-                prompts.append(
-                    lambda: self.prompt_update_boutlist_fields(
-                        self.current_manual_boutlist_fields(),
-                        reason=(
-                            "The Match Alignment values differ from the boutlist. "
-                            "Update them?"
-                        ),
-                    )
-                )
             prompts.append(lambda:self.prompt_update_boutlist_fields(saved_point_fields,
-                reason="The saved marker values differ from the Boutlist. Update them?",include_empty=True))
+                 reason="The saved annotation metadata differs from the Boutlist. Update it?",include_empty=True))
 
             def run_prompt(index: int = 0) -> None:
                 if not isValid(self):
@@ -2568,13 +2608,12 @@ class OperationsFileMixin:
                 saving_session._save_command_signatures[save_token] = save_source._save_command_signatures[save_token]
                 saving_session.mark_saved(save_token, session_snapshot.saved_store_revision, Path(result[0]))
                 saving_session.metadata.update(raw_choice)
+                if not saving_session.dirty:
+                    saving_session.metadata.update(match_fields)
                 saving_session.metadata['export_frame_range'] = list(frame_range) if frame_range else None
                 if raw_choice.get('raw_cache'):
                     saving_session.metadata.update(raw_cache=str(Path(result[0]).resolve()), raw_storage='embedded')
-                if int(self._annotation_revision) != int(save_revision):
-                    if not saving_session.dirty:
-                        saving_session.invalidate_incremental_save()
-                    saving_session.dirty = True
+                saving_session._saved_project_state = saved_project_state
             self.update_window_title()
             finish_save_ui()
             thread.quit()

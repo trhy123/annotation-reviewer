@@ -112,7 +112,9 @@ def navigate_target(window, row, boutlist=None, *, resolved=None):
     if path is not None and (getattr(window, 'selected_boutlist_path', None) != path
             or getattr(window, 'selected_boutlist_row_index', None) != index
             or not hasattr(window.session, 'review_queue_saved_points')):
-        window.session.review_queue_saved_points = window.current_marker_boutlist_fields()
+        window.session.review_queue_saved_points = {
+            **window.current_marker_boutlist_fields(), **window.current_manual_boutlist_fields(),
+        }
     window.session.review_queue_target = (dict(row), path)
     if path is not None:
         window.session.boutlist_path = path

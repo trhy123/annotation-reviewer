@@ -24,6 +24,23 @@ from ui.help_text import help_message
 
 
 class PlaybackMixin:
+    def show_decode_fallback(self, path, backend, requested, reason):
+        if self._closing or str(self.session.video_path) != str(path):
+            return
+        key = (str(path), backend, requested)
+        if key in self._decoder_fallback_notices:
+            return
+        self._decoder_fallback_notices.add(key)
+        notice = QMessageBox(self)
+        notice.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        notice.setModal(False)
+        notice.setIcon(QMessageBox.Icon.Warning)
+        notice.setWindowTitle(tr("Hardware decoding unavailable"))
+        notice.setText(tr("{backend} could not use hardware decoding ({requested}) for {file}. Falling back to software decoding.",
+                          backend=backend, requested=requested, file=Path(path).name))
+        notice.setDetailedText(str(reason))
+        notice.show()
+
     def reload_preview_decoders(self):
         """Discard images from the previous color/device policy, preserving position."""
         from media.decoding import configure_preview_decoder, apply_preview_decoder
@@ -509,13 +526,11 @@ class PlaybackMixin:
                 return True
             except Exception as exc:
                 self.stop_mpv_gl_player()
-                QMessageBox.warning(self, tr("libmpv failed"), tr('Could not load video with libmpv:\n{v0}', v0=(exc)))
+                self.offer_cpu_playback(tr('Could not load video with libmpv:\n{v0}', v0=(exc)))
                 return False
         dll_path = self.resolve_libmpv_path()
         if not dll_path:
-            QMessageBox.warning(
-                self,
-                tr("libmpv not found"),
+            self.offer_cpu_playback(
                 tr("Render=mpv_gl needs the native libmpv shared library for this platform.\n\n"
                 "Set playback/libmpv_path in settings.ini or choose the library in Settings."),
             )
@@ -538,8 +553,20 @@ class PlaybackMixin:
             return True
         except Exception as exc:
             self.stop_mpv_gl_player()
-            QMessageBox.warning(self, tr("libmpv failed"), tr('Could not start mpv_gl playback:\n{v0}', v0=(exc)))
+            self.offer_cpu_playback(tr('Could not start mpv_gl playback:\n{v0}', v0=(exc)))
             return False
+
+    def offer_cpu_playback(self, reason):
+        self.set_playback_state(PlaybackState.PAUSED)
+        if QMessageBox.question(self, tr("libmpv failed"),
+                                reason + tr("\n\nSwitch to cpu_frames with software decoding?"),
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                QMessageBox.StandardButton.Yes) == QMessageBox.StandardButton.Yes:
+            self.set_widget_value_quietly(self.render_mode_combo, "cpu_frames")
+            self.set_widget_value_quietly(self.decoder_hwaccel_combo, "none")
+            self.set_widget_value_quietly(self.decoder_codec_combo, "auto")
+            self.reload_preview_decoders()
+            self.sync_display_control_states()
 
     def show_canvas_surface(self) -> None:
         if not hasattr(self, "canvas") or not hasattr(self, "video_stack"):
@@ -1277,6 +1304,10 @@ class PlaybackMixin:
             start_pts = self.frame_to_video_pts(int(self.play_start_frame))
             target_pts = start_pts + direction * elapsed * self.playback_speed()
             target = self.video_pts_to_frame(target_pts, nearest=False)
+            # The reverse clock crosses timestamps from above. A timer waking
+            # just after a deadline must present that frame, even with uneven PTS.
+            if reverse and target < self.session.max_frame and target_pts > self.frame_to_video_pts(target) + 1e-9:
+                target += 1
             if not reverse and target_pts >= self.frame_to_video_pts(self.session.max_frame) + self.playback_interval_sec() * self.playback_speed():
                 target = self.session.max_frame + 1
             elif reverse and target_pts < self.frame_to_video_pts(1) - self.playback_interval_sec() * self.playback_speed():

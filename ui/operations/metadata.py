@@ -1,16 +1,19 @@
 from __future__ import annotations
 from app.i18n import tr
 from ui.help_text import help_message, set_help
-from PySide6.QtCore import QItemSelectionModel
+from PySide6.QtCore import QItemSelectionModel, QSignalBlocker
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QPalette
 from core.type_catalog import review_value
-from PySide6.QtWidgets import QLineEdit, QComboBox, QFormLayout
+from PySide6.QtWidgets import QAbstractItemView, QLineEdit, QComboBox, QFormLayout, QHBoxLayout
+from shiboken6 import isValid
+from ui.tables import HorizontalScrollTable
 from ui.widgets import QCheckBox
 from ui.widgets import QDialog
 from ui.widgets import QDialogButtonBox
 from ui.widgets import QLabel
 from ui.widgets import QMessageBox
+from ui.widgets import QPushButton
 from PySide6.QtWidgets import QTableWidgetItem
 from PySide6.QtWidgets import QVBoxLayout
 from matching.manual_track_matching import DEFAULT_VIDEO_REFERENCE, ManualAlignment, normalize_video_reference
@@ -33,8 +36,9 @@ from typing import Iterable
 import json
 import math
 import pandas as pd
-from app.config import boutlist_field_text, boutlist_text_value, boutlist_values_equal
+from app.config import boutlist_field_text, boutlist_text_value, boutlist_values_equal, canonical_boutlist_value
 from app.constants import INFO_EVENTS_COLUMN, OBSOLETE_REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_COLUMN, REVIEWER_METADATA_KEYS, SCALE_CALIBRATION_COLUMN
+from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS, annotation_metadata_with_points
 
 
 class OperationsMetadataMixin:
@@ -296,6 +300,20 @@ class OperationsMetadataMixin:
             "y_offset": int(self.match_dy_spin.value()),
         }
 
+    def saved_match_metadata(self):
+        defaults = dict.fromkeys(MATCH_ALIGNMENT_FIELDS, 0)
+        defaults.update(trk_capture_frame=None, trk_video_reference=DEFAULT_VIDEO_REFERENCE)
+        known = self.session.metadata.keys() | self.manual_metadata.keys()
+        return {key: value for key, value in self.current_manual_boutlist_fields().items()
+                if key in known or value != defaults[key]}
+
+    def apply_match_metadata(self, fields, *, reset_offsets=False):
+        metadata = {**self.manual_metadata, **fields}
+        self.set_manual_metadata_controls(metadata)
+        alignment = ManualAlignment() if reset_offsets else self.current_manual_alignment()
+        self.set_manual_alignment_controls(self.manual_alignment_with_metadata_overrides(alignment, fields))
+        self.manual_metadata = self.manual_metadata_from_controls(metadata)
+
     def sync_manual_metadata_to_boutlist(self) -> None:
         if self.manual_bundle is None and self.manual_track_path is None:
             QMessageBox.information(self, tr("No manual track"), tr("Load a manual track file first."))
@@ -371,31 +389,7 @@ class OperationsMetadataMixin:
             except ValueError as exc:
                 QMessageBox.warning(self, tr('Video alignment reference'), tr(str(exc)))
                 return
-            self.commit_info_points({'trk_video_reference': incoming['trk_video_reference']},
-                                    note='Set video alignment reference', sync=False)
-        incoming = {**current, **incoming}
-        self.set_manual_metadata_controls(incoming)
-        self.set_manual_alignment_controls(
-            ManualAlignment(
-                frame_shift=int(incoming["frame_offset"]),
-                dx_px=float(incoming["x_offset"]),
-                dy_px=float(incoming["y_offset"]),
-            )
-        )
-        self.manual_metadata = self.manual_metadata_from_controls(
-            {
-                **dict(self.session.metadata),
-                **dict(self.manual_metadata),
-                **incoming,
-            }
-        )
-        if self.manual_bundle is not None:
-            self.preview_manual_alignment_from_controls()
-        else:
-            self.statusBar().showMessage(
-                tr("Loaded manual-track Alignment values from boutlist."),
-                5000,
-            )
+        self.apply_confirmed_bout_metadata(incoming, reason="Imported from Boutlist")
 
     def normalized_annotation_keys(self, path: Path, df: pd.DataFrame | None = None) -> set[str]:
         stem = path.stem
@@ -445,7 +439,8 @@ class OperationsMetadataMixin:
     def infer_unique_metadata_from_loaded_annotation(self, *, session=None) -> dict[str, Any]:
         session = self.session if session is None else session
         df = session.working_df
-        stored = self.essential_metadata_from_mapping(getattr(session, 'annotation_metadata', {}))
+        stored_fields = annotation_metadata_with_points(getattr(session, 'annotation_metadata', {}))
+        stored = self.essential_metadata_from_mapping(stored_fields, annotation=True)
         if df is None or df.empty:
             return stored
         compact: dict[str, Any] = {}
@@ -523,8 +518,7 @@ class OperationsMetadataMixin:
                     names = names[names.ne('')].unique()
                     if len(names) == 1:
                         stored[key] = names[0]
-        if compact:
-            return {**stored, **compact}
+        inferred = {key: value for key, value in compact.items() if key not in stored_fields}
         candidates = {
             "analysis_start_frame": ["analysis_start_frame", "start_frame"],
             "analysis_end_frame": ["analysis_end_frame", "end_frame"],
@@ -534,8 +528,9 @@ class OperationsMetadataMixin:
             "hive_reference_frame": ["hive_reference_frame"],
             "scale_px_per_cm": ["scale_px_per_cm"],
         }
-        out: dict[str, Any] = {}
         for key, columns in candidates.items():
+            if key in stored_fields or key in inferred:
+                continue
             for col in columns:
                 if col not in df.columns:
                     continue
@@ -549,12 +544,12 @@ class OperationsMetadataMixin:
                 unique = sorted({float(v) for v in numeric.tolist() if math.isfinite(float(v))})
                 if len(unique) == 1:
                     value = unique[0]
-                    out[key] = int(round(value)) if math.isclose(value, round(value), abs_tol=1e-9) else float(value)
+                    inferred[key] = int(round(value)) if math.isclose(value, round(value), abs_tol=1e-9) else float(value)
                     break
-        return {**stored, **out}
+        return {**inferred, **stored}
 
     @staticmethod
-    def essential_metadata_from_mapping(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    def essential_metadata_from_mapping(metadata: dict[str, Any] | None, *, annotation=False) -> dict[str, Any]:
         from core.boutlist_fields import JSON_FIELDS
         source = dict(metadata or {})
         for key in JSON_FIELDS:
@@ -568,6 +563,9 @@ class OperationsMetadataMixin:
             for key, value in points.items():
                 if source.get(key) in (None, ''):
                     source[key] = value
+        anchors = source.get('camera_anchor_keyframes')
+        if isinstance(anchors, dict) and 'enabled' in anchors and (annotation or source.get('camera_motion') in (None, '')):
+            source['camera_motion'] = canonical_boutlist_value('camera_motion', anchors['enabled'])
         name = bout_identifier(points if isinstance(points, dict) else {}) or bout_identifier(source)
         return {
             key: value
@@ -583,11 +581,14 @@ class OperationsMetadataMixin:
                 "scale_calibration": source.get("scale_calibration"),
                 "info_events": source.get("info_events"),
                 "camera_anchor_keyframes": source.get("camera_anchor_keyframes"),
+                "camera_motion": source.get("camera_motion"),
+                **{key: source[key] for key in MATCH_ALIGNMENT_FIELDS if key in source},
+                **{key: source[key] for key in ('markers', 'axis_origin') if isinstance(source.get(key), dict)},
                 "victim_id_at_capture": source.get("victim_id_at_capture"),
                 "captor_id_at_capture": source.get("captor_id_at_capture"),
                 "review_notes": source.get("review_notes"),
             }.items()
-            if value is not None and str(value).strip() != ""
+            if (value is not None and str(value).strip() != "") or (annotation and key in MATCH_ALIGNMENT_FIELDS)
         }
 
     def verification_keys(self):
@@ -610,6 +611,11 @@ class OperationsMetadataMixin:
         from core.markers import default_marker_types
 
         points = self.session.annotation_markers()
+        if hasattr(self, 'match_video_reference_edit'):
+            reference = self.match_video_reference_edit.reference.strip() or DEFAULT_VIDEO_REFERENCE
+            if ('trk_video_reference' in points or 'trk_video_reference' in self.session.metadata
+                    or reference != DEFAULT_VIDEO_REFERENCE):
+                points['trk_video_reference'] = reference
         if 'marker_types' not in points and self.marker_types != default_marker_types():
             points['marker_types'] = self.marker_types
         payload = {key: value for key, value in points.items() if value is not None}
@@ -732,7 +738,8 @@ class OperationsMetadataMixin:
             return {}
         return {'scale_calibration': calibration_to_json_value(calibration), 'scale_px_per_cm': scale}
 
-    def resolve_metadata_conflicts(self, annotation_meta: dict[str, Any], override: dict[str, Any] | None) -> dict[str, Any]:
+    def resolve_metadata_conflicts(self, annotation_meta: dict[str, Any], override: dict[str, Any] | None,
+                                   *, alternatives=None) -> dict[str, Any]:
         resolved = dict(annotation_meta)
         if not override:
             return resolved
@@ -745,46 +752,39 @@ class OperationsMetadataMixin:
         comparison = dict(annotation_meta)
         if current_calibration is not None:
             comparison['scale_calibration'] = calibration_to_json_value(current_calibration)
+        current_camera = annotation_meta.get('camera_anchor_keyframes')
+        incoming_camera = override_clean.get('camera_anchor_keyframes')
+        if (isinstance(current_camera, dict) and 'keyframes' in current_camera
+                and isinstance(incoming_camera, dict) and 'keyframes' in incoming_camera):
+            # Camera Enable is resolved separately. Older tables may only store anchors.
+            override_clean['camera_anchor_keyframes'] = {
+                **current_camera, **incoming_camera, 'enabled': current_camera.get('enabled', False),
+            }
         name_keys = ('bout_id', 'trial_id')
         current_name = bout_identifier(annotation_meta)
         boutlist_name = bout_identifier(override_clean)
         name_fields = [key for key in name_keys if key in resolved or key in override_clean]
-        mapping = getattr(self, '_boutlist_field_mapping', {})
-        name_column = next((mapping[key] for key in name_fields if mapping.get(key) and key in override_clean),
-                           tr('Name'))
         for key in name_keys:
             override_clean.pop(key, None)
         name_conflict = bool(current_name and boutlist_name and current_name != boutlist_name)
-        conflicts = []
+        conflicts = {}
         for key, value in list(override_clean.items()):
             if key == 'scale_px_per_cm' or key not in comparison:
                 continue
-            a = boutlist_field_text(key, comparison.get(key))
-            b = boutlist_field_text(key, value)
             if boutlist_values_equal(key, comparison.get(key), value):
                 # Keep the annotation's original precision when values agree.
                 override_clean.pop(key, None)
                 if key == 'scale_calibration':
                     override_clean.pop('scale_px_per_cm', None)
-            elif a and b:
-                conflicts.append((key, a, b))
-        if conflicts or name_conflict:
-            differences = [(name_column, current_name, boutlist_name), *conflicts] if name_conflict else conflicts
-            lines = "\n".join(f"{key}: Annotation={csv_value}, boutlist={bout_value}" for key, csv_value, bout_value in differences)
-            answer = QMessageBox.question(
-                self,
-                tr("Metadata conflict"),
-                tr('Annotation metadata and boutlist metadata differ.\n\n{v0}\n\nUse boutlist values? Choose No to keep annotation values.', v0=(lines)),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer == QMessageBox.StandardButton.No:
-                if name_conflict:
-                    boutlist_name = current_name
-                for key, _csv_value, _bout_value in conflicts:
-                    override_clean.pop(key, None)
-                    if key == 'scale_calibration':
-                        override_clean.pop('scale_px_per_cm', None)
+            elif boutlist_field_text(key, comparison[key]) or key in MATCH_ALIGNMENT_FIELDS:
+                conflicts[key] = override_clean.pop(key)
+                if key == 'scale_calibration':
+                    conflicts['scale_px_per_cm'] = override_clean.pop('scale_px_per_cm')
+        if name_conflict:
+            conflicts.update(dict.fromkeys(name_fields, boutlist_name))
+            boutlist_name = current_name
+        if alternatives is not None:
+            alternatives.update(conflicts)
         resolved.update(override_clean)
         if name := boutlist_name or current_name:
             resolved.update(dict.fromkeys(name_fields, name))
@@ -792,6 +792,242 @@ class OperationsMetadataMixin:
         if isinstance(calibration, dict):
             resolved['scale_px_per_cm'] = calibration_mean_scale(calibration)
         return resolved
+
+    def show_metadata_conflicts(self, resolved, conflicts, annotation_meta, boutlist_meta):
+        if not conflicts:
+            return
+        from core.annotation_store import STORAGE_METADATA
+
+        session = self.session
+        annotation = annotation_metadata_with_points(session.annotation_metadata)
+        annotation = {key: value for key, value in annotation.items()
+                      if key not in STORAGE_METADATA and not key.startswith('_')}
+        annotation.update(annotation_meta)
+        for fields in (annotation, boutlist_meta):
+            name = bout_identifier(fields)
+            if name:
+                for key in ('bout_id', 'trial_id'):
+                    if key in conflicts:
+                        fields.setdefault(key, name)
+        if (previous := getattr(self, '_metadata_conflict_dialog', None)) is not None:
+            previous.close()
+        dialog = QDialog(self)
+        self._metadata_conflict_dialog = dialog
+        dialog.setWindowTitle(tr('Metadata conflict'))
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        layout = QVBoxLayout(dialog)
+        source_row = QHBoxLayout()
+        layout.addLayout(source_row)
+        source = QComboBox(dialog)
+        source.addItem(tr('Annotation file'))
+        source.addItem(tr('Boutlist'))
+        source_row.addWidget(source, 1)
+        preview = QPushButton(tr('Preview'), dialog)
+        revert = QPushButton(tr('Revert preview'), dialog)
+        revert.setEnabled(False)
+        confirm = QPushButton(tr('Confirm'), dialog)
+        source_row.addWidget(preview)
+        source_row.addWidget(revert)
+        source_row.addWidget(confirm)
+        keys = list(dict.fromkeys((*conflicts, *annotation, *boutlist_meta)))
+        values = HorizontalScrollTable(2, len(keys), dialog)
+        values.setVerticalHeaderLabels([tr('Annotation file'), tr('Boutlist')])
+        values.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        values.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        values.setWordWrap(False)
+        values.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        values.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        values.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        conflict_color = QColor('#ff7373' if values.palette().color(QPalette.ColorRole.Base).lightness() < 128
+                                else '#b91c1c')
+        for column, key in enumerate(keys):
+            left, right = annotation.get(key), boutlist_meta.get(key)
+            header = QTableWidgetItem(self._boutlist_field_mapping.get(key) or key)
+            header.setToolTip(key)
+            values.setHorizontalHeaderItem(column, header)
+            items = [header]
+            for row, value in enumerate((left, right)):
+                text = boutlist_field_text(key, value) or '—'
+                item = QTableWidgetItem(text)
+                item.setToolTip(text)
+                values.setItem(row, column, item)
+                items.append(item)
+            if key in conflicts and not boutlist_values_equal(key, left, right):
+                for item in items:
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                    item.setForeground(conflict_color)
+        values.resizeColumnsToContents()
+        for column in range(len(keys)):
+            values.setColumnWidth(column, min(300, values.columnWidth(column)))
+        values.setFixedHeight(values.horizontalHeader().sizeHint().height()
+                              + sum(values.rowHeight(row) for row in range(values.rowCount()))
+                              + values.horizontalScrollBar().sizeHint().height() + 2 * values.frameWidth())
+        layout.addWidget(values)
+        applying = False
+        preview_changes = {}
+
+        def can_apply():
+            if self.session is not session:
+                dialog.reject()
+                return False
+            if (applying or self.annotation_commit_busy() or self.manual_worker_running()
+                    or getattr(self, '_manual_prepare_context', None) is not None):
+                self.statusBar().showMessage(tr('Wait for the current operation to finish.'), 4000)
+                return False
+            return True
+
+        def apply_choice(*, close=False):
+            nonlocal applying
+            if not can_apply():
+                return
+            fields = conflicts if source.currentIndex() == 1 else {key: resolved.get(key) for key in conflicts}
+            applying = True
+            try:
+                if not close:
+                    _, before = self.capture_project_state(frozen=True)
+                reason = "Imported from Boutlist" if source.currentIndex() == 1 else "Restored annotation file metadata"
+                self.apply_confirmed_bout_metadata(fields, reason=reason)
+                if close and isValid(dialog):
+                    dialog.accept()
+                elif isValid(dialog):
+                    _, after = self.capture_project_state(frozen=True)
+                    for key in before.keys() | after.keys():
+                        old, new = before.get(key), after.get(key)
+                        if old == new:
+                            continue
+                        initial, last = preview_changes.get(key, (old, old))
+                        initial = initial if old == last else old
+                        if initial == new:
+                            preview_changes.pop(key, None)
+                        else:
+                            preview_changes[key] = (initial, new)
+                    revert.setEnabled(bool(preview_changes))
+            finally:
+                applying = False
+
+        def revert_preview():
+            nonlocal applying
+            if not can_apply():
+                return
+            _, current = self.capture_project_state()
+            stale = {key for key, (_before, after) in preview_changes.items() if current.get(key) != after}
+            # Keep related values together when a field was edited outside this dialog.
+            for group in (
+                {"analysis_start_frame", "analysis_end_frame"},
+                {"capture_frame", "trk_capture_frame", "trk_video_reference"},
+                {"camera_anchor_keyframes", "camera_anchor_count"},
+                {"nest_x_px", "nest_y_px", "hive_reference_frame", "axis_origin", "markers"},
+            ):
+                if stale & group:
+                    stale.update(group)
+            restore = {key: before for key, (before, _after) in preview_changes.items() if key not in stale}
+            applying = True
+            try:
+                if restore:
+                    self.restore_project_fields(restore, reason="Reverted metadata preview")
+                preview_changes.clear()
+                revert.setEnabled(False)
+            finally:
+                applying = False
+            if stale:
+                self.statusBar().showMessage(tr("Kept fields changed after the preview."), 5000)
+
+        def clear_dialog(_result):
+            if self._metadata_conflict_dialog is dialog:
+                self._metadata_conflict_dialog = None
+
+        preview.clicked.connect(lambda: apply_choice())
+        revert.clicked.connect(revert_preview)
+        confirm.clicked.connect(lambda: apply_choice(close=True))
+        dialog.finished.connect(clear_dialog)
+        dialog.resize(660, dialog.sizeHint().height())
+        dialog.show()
+
+    def apply_bout_metadata_commands(self, points, *, reason="Imported from Boutlist"):
+        """Apply project metadata without importing Boutlist-only fields into history."""
+        current = self.current_marker_boutlist_fields()
+        current.update(self.session.working_info_points)
+        changed = {key for key, value in points.items()
+                   if not boutlist_values_equal(key, current.get(key), value)}
+        commands = []
+        for op, names in (
+            ('set_window', {'start_frame': 'analysis_start_frame', 'end_frame': 'analysis_end_frame'}),
+            ('set_capture', {'capture_frame': 'capture_frame'}),
+            ('set_hive', {'x': 'nest_x_px', 'y': 'nest_y_px', 'frame': 'hive_reference_frame'}),
+            ('set_scale_calibration', {'scale_calibration': 'scale_calibration', 'scale_px_per_cm': 'scale_px_per_cm'}),
+            ('set_info_events', {'events': 'info_events'}),
+        ):
+            if changed.intersection(names.values()):
+                commands.append(EditCommand(op, {name: points.get(key, current.get(key)) for name, key in names.items()},
+                                            note=reason))
+        extras = {key: points[key] for key in ('victim_id_at_capture', 'captor_id_at_capture', 'review_notes',
+                                              'bout_id', 'trial_id', 'axis_origin', 'markers', 'marker_types', 'trk_video_reference')
+                  if key in changed}
+        if extras:
+            commands.append(EditCommand('set_info_points', {'values': extras}, note=reason))
+        for command in commands:
+            self.session.add_command(command)
+        return {command.op for command in commands}
+
+    def apply_confirmed_bout_metadata(self, fields, *, reason="Imported from Boutlist", refresh=True,
+                                      preserve_legacy_camera=False):
+        session = self.session
+        before_match = self.current_manual_boutlist_fields()
+        timing = self.manual_timing_key(self.manual_metadata_from_controls(self.manual_metadata))
+        previous_capture = session.working_capture_frame
+        ops = self.apply_bout_metadata_commands(fields, reason=reason)
+        if 'set_capture' in ops:
+            self.preserve_manual_capture_alignment(previous_capture)
+        current_match = self.current_manual_boutlist_fields()
+        match = {key: fields[key] for key in MATCH_ALIGNMENT_FIELDS
+                 if key in fields and not boutlist_values_equal(key, fields[key], current_match.get(key))}
+        if match:
+            self.manual_undo_stack.append(self.match_metadata_undo_snapshot())
+            self.manual_redo_stack.clear()
+            self.apply_match_metadata(match)
+            after = self.current_manual_boutlist_fields()
+            if after != current_match:
+                session.mark_metadata_dirty()
+                details = ', '.join(f"{key}: {current_match[key]} → {after[key]}" for key in match)
+                self.add_history_event('match_metadata', f"{tr(reason)} | {details}")
+        if 'camera_anchor_keyframes' in fields:
+            previous = self.camera_state_snapshot(include_session_df=False)
+            camera = fields['camera_anchor_keyframes']
+            enabled = fields.get('camera_motion', self.camera_motion_enable_check.isChecked())
+            self.load_camera_motion_from_working_df(compact_override=camera, resolved_enable=enabled,
+                                                   use_legacy_motion=preserve_legacy_camera)
+            current = self.camera_state_snapshot(include_session_df=False)
+            if any(previous[key] != current[key] for key in ('camera_motion_keyframes', 'camera_anchor_count', 'camera_controls')):
+                self.camera_undo_stack.append(previous)
+                self.camera_redo_stack.clear()
+                self.add_history_event('camera_control', tr(reason), kind='camera')
+                self.mark_camera_motion_modified()
+        elif 'camera_motion' in fields:
+            enabled = self.metadata_bool(fields['camera_motion'])
+            self.apply_loaded_camera_enable_state(
+                enabled, record_change=enabled != self.camera_motion_enable_check.isChecked(),
+                reason=tr(reason))
+        if refresh and self.manual_bundle is not None and self.manual_track_path is not None and (
+            self.current_manual_boutlist_fields() != before_match
+            or self.manual_timing_key(self.manual_metadata_from_controls(self.manual_metadata)) != timing
+        ):
+            self.preview_manual_alignment_from_controls()
+        if not refresh:
+            return
+        if ops or session.dirty:
+            self._annotation_revision += 1
+            self.refresh_bounds()
+            self.set_scale_field_text(self.current_committed_scale_calibration())
+            self.update_marker_table()
+            self.update_info_events_table()
+            self.update_history_table()
+            self.update_window_title()
+            self.update_file_panel()
+            self.refresh_display()
+            self.schedule_recovery_snapshot('metadata')
+        self.statusBar().showMessage(tr('Metadata selection applied.'), 5000)
 
     def commit_info_points(self, values: dict[str, Any], *, note: str, sync=True) -> bool:
         current = dict(getattr(self.session, "working_info_points", {}) or {})
@@ -812,9 +1048,10 @@ class OperationsMetadataMixin:
     def normalized_info_events(self) -> list[dict[str, Any]]:
         return self.compact_session_events()
 
-    def commit_info_events(self, events: list[dict[str, Any]], *, note: str) -> bool:
+    def commit_info_events(self, events: list[dict[str, Any]], *, note: str, edited_indices=None) -> bool:
         normalized: list[dict[str, Any]] = []
-        for event in events:
+        normalized_by_index = {}
+        for index, event in enumerate(events):
             event_type = str(event.get("type", "")).strip()
             start = safe_int(event.get("start"), None)
             end = safe_int(event.get("end"), None)
@@ -824,7 +1061,9 @@ class OperationsMetadataMixin:
             end = max(1, min(int(end), int(self.session.max_frame)))
             if start > end:
                 start, end = end, start
-            normalized.append({"type": event_type, "start": start, "end": end})
+            record = {"type": event_type, "start": start, "end": end}
+            normalized.append(record)
+            normalized_by_index[index] = record
         normalized.sort(
             key=lambda event: (
                 int(event["start"]),
@@ -853,6 +1092,12 @@ class OperationsMetadataMixin:
             for items in changes.values() for event in items])
         command = EditCommand("set_info_events", {"events": normalized, "ranges":ranges,
             "_event_changes":changes}, note=note)
+        if edited_indices is not None:
+            command.params["_event_replacements"] = [
+                (previous[index], normalized_by_index[index]) for index in edited_indices
+                if index < len(previous) and index in normalized_by_index
+                and previous[index] != normalized_by_index[index]
+            ]
         self.session.add_command(command)
         self.after_lightweight_metadata_changed(note, command)
         return True
@@ -922,14 +1167,15 @@ class OperationsMetadataMixin:
         )
         if active_columns != self._info_event_bold_columns:
             active_set = set(active_columns)
-            for column in range(table.columnCount()):
-                active = column in active_set
-                for row in range(table.rowCount()):
-                    item = table.item(row, column)
-                    if item is not None:
-                        font = item.font()
-                        font.setBold(active)
-                        item.setFont(font)
+            with QSignalBlocker(table):
+                for column in range(table.columnCount()):
+                    active = column in active_set
+                    for row in range(table.rowCount()):
+                        item = table.item(row, column)
+                        if item is not None:
+                            font = item.font()
+                            font.setBold(active)
+                            item.setFont(font)
             self._info_event_bold_columns = active_columns
         if not center or not events:
             return
@@ -1036,7 +1282,7 @@ class OperationsMetadataMixin:
                 self.update_info_events_table(preserve_columns=[column])
                 return
             events[column]["start"], events[column]["end"] = ranges[0]
-        self.commit_info_events(events, note="Edit information event")
+        self.commit_info_events(events, note="Edit information event", edited_indices=(column,))
 
     def info_event_type_changed(self, _index: int) -> None:
         columns = self.selected_info_event_columns()
@@ -1047,7 +1293,7 @@ class OperationsMetadataMixin:
         for column in columns:
             if 0 <= column < len(events):
                 events[column]["type"] = event_type
-        self.commit_info_events(events, note="Change information event type")
+        self.commit_info_events(events, note="Change information event type", edited_indices=columns)
 
     def set_selected_info_event_boundary(self, which: str) -> None:
         columns = self.selected_info_event_columns()
@@ -1067,7 +1313,7 @@ class OperationsMetadataMixin:
                     start = min(int(events[column]["start"]), int(events[column]["end"]))
                     end = max(int(events[column]["start"]), int(events[column]["end"]))
                     selected_keys.append((str(events[column]["type"]), start, end))
-        if not self.commit_info_events(events, note=f"Set information event {which}"):
+        if not self.commit_info_events(events, note=f"Set information event {which}", edited_indices=columns):
             return
         if which == "end":
             self.info_events_table.clearSelection()

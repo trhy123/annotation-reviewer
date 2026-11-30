@@ -28,6 +28,8 @@ The source-build window title includes the process PID, for example `Annotation 
 
 ### 1.2.2 Running a Release Package
 
+At startup, a separate process paints and reads back a small OpenGL image. If the graphics test fails or times out, the dialog offers a software canvas and software video decoding for this session. The next normal launch tests the graphics driver again. Startup failures are recorded in `annotation_reviewer_startup_error.log` in the application folder. The dialog shows the actual log path, including when the application folder is read-only.
+
 Run the main application in the release package. Inference tasks are executed by a separate InferenceWorker; retain the dependency directories, presets, media runtime, and inference subprocess alongside the main executable. The `presets_inference/` directory in the release package root is the shared preset source for the GUI and Worker.
 
 ### 1.2.3 Locating the Configuration File
@@ -90,6 +92,8 @@ On macOS, the system `open` command can also be used with the same parameter nam
 3. Check the video, annotation file, and manual trajectory paths; unavailable sources may remain empty.
 4. Check Start, End, Capture, manual trajectory alignment, and the scale summary.
 5. If multiple candidate records refer to the same file, explicitly select the current bout; do not synchronize metadata from another row to the current segment.
+
+If the metadata in the annotation file is inconsistent with that in the boutlist, a **Metadata conflict** window will pop up, where you can select a source and click **Preview** to apply its conflicting values to the working annotation. **Revert preview** restores the values changed by this window and keeps fields you edited separately afterward. **Confirm** applies the selected source and closes the window. Closing the window with × keeps the values currently in use.
 
 See [Creating and Using Boutlist](13_Creating_and_Using_a_Boutlist.md) for field formats, example tables, and synchronization procedures.
 
@@ -286,7 +290,15 @@ Main-window buttons, checkboxes, and noneditable drop-downs do not consume the s
 
 Finish in Tracking, Apply in Trajectory, and Apply in Scale commit the current operation to working data; they do not directly complete a SQLite save. History records committed operations; recovery snapshots support recovery after interruption and likewise do not replace formal output.
 
-### 1.5.2 Saving Procedure
+### 1.5.2 View unsaved changes
+
+**History → Unsaved changes (n)** shows the pending rows from History. In History, a bold asterisk in the Time column marks these rows. One row can represent several edits or values, and the count includes the items in those rows. Values imported from Boutlist are pending until the annotation is saved. A recovery snapshot without a saved baseline can show a summary of recovered changes.
+
+- Use **Undo** or **Redo** in the window to move one step in the same sequence as the main History. For an older edit, select its row and click **Undo to selection**. The confirmation lists the selected edit and any later steps that will also be undone.
+- To restore only one item, select its row, choose the field, marker, event interval, or anchor at the specified frame in the list below the table, and click **Restore saved value**. The entry shows the saved → current value. When values depend on one another, the program indicates which related value also needs to be restored. These restorations change working data and enter History.
+- Closing the window keeps the current edits. When the working annotation returns to its saved state, the title asterisk and the File tab’s **To be saved** marker clear.
+
+### 1.5.3 Saving Procedure
 
 1. Complete the current edit: use Finish/Cancel in Tracking, Apply/Discard in Trajectory, and Apply or cancel in Scale; end Continuous editing.
 2. Check keyframes, both trajectory ends, identity transitions, and metadata.
@@ -296,7 +308,7 @@ Finish in Tracking, Apply in Trajectory, and Apply in Scale commit the current o
 6. If prompted to write back to Boutlist, check the record and fields before choosing; this is separate from writing the annotation SQLite file.
 7. Reopen the output and spot-check keyframes and metadata.
 
-### 1.5.3 SQLite Output Scope and Contents
+### 1.5.4 SQLite Output Scope and Contents
 
 A full save outputs working annotations and their metadata. Output limited to Start–End includes both endpoints and preserves original video frame numbers; for example, output for 1000–1200 still starts at frame=1000. Working data outside the range is not removed from the session as a result.
 
@@ -308,7 +320,7 @@ The data-area table is a viewing and selection interface. Save / Save as saves t
 
 `info_points`, `info_events`, `scale_calibration`, and similar fields store analysis metadata. The complete Scale JSON is saved in the annotation file; Boutlist can write back both a short scale summary and the complete JSON according to field mappings. Do not retain only x/y while deleting identity and source fields and then treat the file as a complete reviewed project.
 
-### 1.5.4 Result Databases and Incremental Saving
+### 1.5.5 Result Databases and Incremental Saving
 
 Each video uses one SQLite annotation file containing final working annotations, metadata, and operation records; original raw detections, when available, are embedded in the same file. Working annotations can be fully saved and edited without raw data, but Inference postprocessing cannot be rerun from them. When raw data is already embedded in the project, saving as or moving the result does not require an external raw cache, result JSON, or `_edit_log.txt`.
 
@@ -354,7 +366,7 @@ All three modes retain the current in-memory Undo/Redo stack and follow the exis
 
 Legacy CSV can be opened, appended, or used to replace a source. After importing, save as `.sqlite` to complete conversion; the original CSV is retained. To retain both a full database and a segment, use Save as to output a separate database; segments always retain original frame numbers.
 
-### 1.5.5 Legacy CSV Compatibility Export
+### 1.5.6 Legacy CSV Compatibility Export
 
 Legacy CSV in Save as outputs a UTF-8 BOM frame-by-frame result table with annotation fields and required metadata. Video information and Markers, Events, Scale, and Camera JSON are written to the first row and to a same-name `.metadata.json` file. A CSV with annotation rows can be reopened from its embedded JSON alone. Keep the sidecar for an empty table. Range export includes both endpoints and preserves original frame numbers.
 

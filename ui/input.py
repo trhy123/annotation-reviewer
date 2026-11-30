@@ -157,7 +157,12 @@ class InputMixin:
         if isinstance(obj, QWidget) and obj in getattr(self, "_undo_focus_snapshots", {}):
             if event.type() == QEvent.Type.FocusIn:
                 kind = self._undo_focus_snapshots[obj][0]
-                snapshot = self.manual_state_snapshot() if kind == "manual" else self.camera_state_snapshot()
+                if kind == "match":
+                    snapshot = self.match_metadata_undo_snapshot()
+                elif kind == "manual":
+                    snapshot = self.manual_state_snapshot()
+                else:
+                    snapshot = self.camera_state_snapshot(include_session_df=False)
                 self._undo_focus_snapshots[obj] = (kind, self.undo_widget_text(obj), snapshot)
             elif event.type() == QEvent.Type.FocusOut:
                 self.commit_focus_undo_if_changed(obj)
@@ -175,7 +180,7 @@ class InputMixin:
         return ""
 
     def register_focus_undo_widget(self, widget: QWidget, kind: str) -> None:
-        if kind not in {"manual", "camera"}:
+        if kind not in {"manual", "camera", "match"}:
             return
         self._undo_focus_snapshots[widget] = (kind, self.undo_widget_text(widget), {})
         widget.installEventFilter(self)
@@ -188,7 +193,14 @@ class InputMixin:
         new_text = self.undo_widget_text(widget)
         if new_text == old_text or not snapshot:
             return
-        if kind == "manual" and self.manual_bundle is not None:
+        if kind == "match" and (self.session.annotation_path or not self.session.working_df.empty):
+            if snapshot["_match_metadata"] == self.current_manual_boutlist_fields():
+                return
+            self.manual_undo_stack.append(snapshot)
+            self.manual_redo_stack.clear()
+            self.add_history_event("match_metadata", f"{self.undo_widget_history_name(widget)}: {old_text} → {new_text}")
+            self.update_window_title()
+        elif kind == "manual" and self.manual_bundle is not None:
             self.manual_undo_stack.append(copy.deepcopy(snapshot))
             self.manual_redo_stack.clear()
             history_ids, history_frames = self.manual_control_history_context(

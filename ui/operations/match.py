@@ -125,6 +125,10 @@ class OperationsMatchMixin:
         for widget in [self.match_dx_spin, self.match_dy_spin]:
             widget.setRange(-100000, 100000)
             widget.setSingleStep(1)
+        for widget in (self.match_trk_capture_spin, self.match_trk_first_spin, self.match_trk_last_spin,
+                       self.match_trk_fps_spin, self.match_shift_spin, self.match_dx_spin, self.match_dy_spin):
+            widget.textEdited.connect(self.mark_match_metadata_edited)
+        self.match_trk_reverse_check.clicked.connect(self.mark_match_metadata_edited)
 
         self.match_reprepare_btn = QPushButton(tr("Auto set offset"))
         self.match_apply_offset_btn = QPushButton(tr("Preview"))
@@ -250,11 +254,16 @@ class OperationsMatchMixin:
             self.match_shift_spin,
             self.match_dx_spin,
             self.match_dy_spin,
-            self.match_bind_range_edit,
-            self.match_bind_ids_edit,
         ]:
+            self.register_focus_undo_widget(widget, "match")
+        for widget in (self.match_bind_range_edit, self.match_bind_ids_edit):
             self.register_focus_undo_widget(widget, "manual")
         return panel
+
+    def mark_match_metadata_edited(self, *_args) -> None:
+        if self.session.annotation_path or not self.session.working_df.empty:
+            self.session.mark_metadata_dirty()
+            self.update_window_title()
 
     def current_manual_alignment(self) -> ManualAlignment:
         return ManualAlignment(
@@ -1113,6 +1122,7 @@ class OperationsMatchMixin:
         self.update_manual_tables()
         self.persistent_trails_text_changed(None)
         self.refresh_display()
+        self.update_window_title()
         msg = (
             f"Loaded manual tracks: {Path(path).name}; "
             f"raw points shown; shift={bundle.alignment.frame_shift}, dx={bundle.alignment.dx_px:.1f}, dy={bundle.alignment.dy_px:.1f}. Run Match to bind boxes."
@@ -1287,7 +1297,7 @@ class OperationsMatchMixin:
         meta = self.manual_metadata_from_controls(meta)
         try:
             frame = resolve_video_alignment_frame(meta)
-            if frame is not None and self.session.video_frame_count_verified and frame > self.session.total_frames:
+            if frame is not None and getattr(self.session, 'video_frame_count_verified', False) and frame > self.session.total_frames:
                 raise ValueError('The marker frame is outside the video.')
         except ValueError as exc:
             QMessageBox.warning(self, tr('Video alignment reference'), tr(str(exc)))

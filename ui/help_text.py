@@ -1,7 +1,7 @@
 """English control help shared by the assembled pages. Keys are widget attributes."""
 from app.i18n import tr, bind_text, bind_item_text, bound_text, join_text
 from PySide6.QtCore import Qt, QObject, QEvent
-from PySide6.QtWidgets import (QWidget, QLabel, QLineEdit, QComboBox, QAbstractSpinBox,
+from PySide6.QtWidgets import (QWidget, QLayout, QLabel, QLineEdit, QComboBox, QAbstractSpinBox, QAbstractItemView, QListView,
                               QAbstractButton, QCheckBox, QGridLayout, QFormLayout,
                               QBoxLayout, QStackedWidget, QToolTip)
 
@@ -25,8 +25,13 @@ class ComboContentTips(QObject):
 
 def combo_content_tips(combo):
     if not hasattr(combo, '_content_tip_filter'):
+        view = combo.view()
+        if not isinstance(view, QAbstractItemView):
+            # PySide can return a stale layout-item wrapper when a window is reopened.
+            view = QListView()
+            combo.setView(view)
         combo._content_tip_filter = ComboContentTips(combo)
-        combo.view().viewport().installEventFilter(combo._content_tip_filter)
+        view.viewport().installEventFilter(combo._content_tip_filter)
 
 
 def input_value_tip(widget):
@@ -69,17 +74,22 @@ def set_help(widget, text):
 
 def bind_label_help(root):
     """Connect adjacent label/input groups in the existing layouts; never change geometry."""
+    # Keep the live layouts owned by this window. Qt layout items also wrap
+    # spacers and private controls, especially when a window is reopened.
+    layouts = {owner: layout for layout in root.findChildren(QLayout)
+               if isinstance(owner := layout.parent(), QWidget)}
     def descriptions(widget):
-        if widget is None:
+        if not isinstance(widget, QWidget):
             return []
         if isinstance(widget, (QLineEdit, QComboBox, QAbstractSpinBox)):
             return [bound_text(widget,'helpText',widget.property('helpText') or '')]
         if isinstance(widget, QStackedWidget):
             return [value for index in range(widget.count())
                     for value in descriptions(widget.widget(index))]
-        if widget.layout():
-            return [value for index in range(widget.layout().count())
-                    for value in descriptions(widget.layout().itemAt(index).widget())]
+        layout = layouts.get(widget)
+        if layout is not None:
+            return [value for index in range(layout.count())
+                    for value in descriptions(layout.itemAt(index).widget())]
         return []
 
     def connect_row(items):
@@ -122,8 +132,9 @@ def bind_label_help(root):
     for widget in [root, *root.findChildren(QWidget)]:
         if isinstance(widget, QComboBox):
             combo_content_tips(widget)
-        if widget.layout():
-            visit(widget.layout())
+        layout = layouts.get(widget)
+        if layout is not None:
+            visit(layout)
 
 WINDOW_HELP = {
     'seg_first_btn': 'Seek to the first frame of the selected continuous ID segment. Shortcut: [.',

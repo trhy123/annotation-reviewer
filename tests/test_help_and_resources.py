@@ -138,9 +138,9 @@ class ApplicationPathsTest(unittest.TestCase):
 
     def test_cancelled_settings_prompt_prevents_constructing_main_window(self):
         from app import launch
-        with patch.object(sys,'argv',['Reviewer']),patch('app.config.ensure_startup_settings',return_value=False), \
-                patch.object(launch,'QApplication'),patch('ui.window.MainWindow') as window:
-            self.assertEqual(launch.main(),0)
+        with tempfile.TemporaryDirectory() as folder, patch.object(sys,'argv',['Reviewer']),patch('app.config.ensure_startup_settings',return_value=False), \
+                patch('PySide6.QtWidgets.QApplication'),patch('ui.window.MainWindow') as window:
+            self.assertEqual(launch._run_window(Path(folder), ""),0)
         window.assert_not_called()
 
     def test_explicit_worker_overrides_the_development_worker(self):

@@ -924,6 +924,8 @@ class Playback_SeekMixin:
             return
         update_panels = bool(self.exact_paused_update_panels)
         return_state = self.exact_paused_return_state
+        resuming_seek = self.playback_state in (PlaybackState.SEEKING, PlaybackState.STEPPING) or (
+            frame_id == self.play_start_frame and self.decode_stop.is_set())
         self.exact_paused_pending_frame = None
         if error or frame is None:
             if isinstance(self.cap, OrdinalVideoCapture):
@@ -1002,7 +1004,7 @@ class Playback_SeekMixin:
             )
         if return_state == PlaybackState.PLAYING:
             if not self.mpv_gl_playback_enabled() or self.reverse_playback_active():
-                if self.playback_preserves_every_frame() or not self.reverse_playback_active():
+                if self.playback_preserves_every_frame() or resuming_seek:
                     self.reset_playback_clock(int(frame_id))
                 else:
                     self.schedule_next_playback_tick()

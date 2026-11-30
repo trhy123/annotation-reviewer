@@ -1757,6 +1757,65 @@ def axis_pixel_for_offset_cm(value: Any, origin_coord_px: float, target_cm: floa
     return float((lo+hi)/2)
 
 
+def axis_ticks(calibration, origin: float, fixed: float, extent: float, step_cm: float, *, horizontal: bool) -> list[tuple[float, float]]:
+    """Locate all visible ticks on one image axis, evaluating each trial in a batch."""
+    scalar = isinstance(calibration, (int, float))
+    if scalar:
+        first_cm, last_cm = -origin / calibration, (extent - origin) / calibration
+    else:
+        first_cm = axis_offset_cm(calibration, origin, 0., fixed, horizontal=horizontal)
+        last_cm = axis_offset_cm(calibration, origin, extent, fixed, horizontal=horizontal)
+    if not (math.isfinite(first_cm) and math.isfinite(last_cm)):
+        return []
+    first = math.ceil(min(first_cm, last_cm) / step_cm)
+    last = math.floor(max(first_cm, last_cm) / step_cm)
+    # Near a projective horizon the metric extent can greatly exceed the image resolution.
+    capacity = max(1, math.ceil(extent) + 1)
+    stride = max(1, (last - first + capacity) // capacity)
+    indices = range(-(-first // stride) * stride, last + 1, stride)
+    sign = 1 if horizontal else -1
+    if scalar:
+        return [(origin + n * step_cm * calibration, sign * n * step_cm) for n in indices if n]
+
+    targets = np.asarray([n * step_cm for n in indices if n], dtype=float)
+    if not targets.size:
+        return []
+    # Match the single-tick solver's brackets, including when the origin is off screen.
+    lo = np.where(targets > 0, max(0., origin), 0.)
+    hi = np.where(targets < 0, min(extent, origin), extent)
+    lo_cm = np.where(lo == origin, 0., first_cm)
+    hi_cm = np.where(hi == origin, 0., last_cm)
+    valid = (lo <= hi) & (targets >= np.minimum(lo_cm, hi_cm)) & (targets <= np.maximum(lo_cm, hi_cm))
+    targets, lo, hi, lo_cm, hi_cm = (a[valid] for a in (targets, lo, hi, lo_cm, hi_cm))
+    if not targets.size:
+        return []
+    axis = 0 if horizontal else 1
+    origin_xy = (origin, fixed) if horizontal else (fixed, origin)
+    matrix_model = calibration.get("matrix_px_to_cm") is not None
+    points = np.full((len(targets), 2), float(fixed))
+    for iteration in range(38):
+        # Interpolation converges quickly on smooth rulers. Bisection bounds the
+        # remaining error even on a steep local scale field.
+        if iteration < 6:
+            fraction = np.divide(targets - lo_cm, hi_cm - lo_cm, out=np.full_like(lo, .5), where=lo_cm != hi_cm)
+            pos = lo + np.clip(fraction, 0., 1.) * (hi - lo)
+        else:
+            pos = (lo + hi) * .5
+        points[:, axis] = pos
+        metric = pixels_to_metric(calibration, points, origin_px=origin_xy, samples=36)
+        distances = (np.copysign(np.hypot(metric[:, 0], metric[:, 1]), pos - origin)
+                     if matrix_model else metric[:, axis])
+        done = np.abs(distances - targets) <= 1e-7
+        finite = np.isfinite(distances)
+        if np.all(done | ~finite):
+            break
+        same_side = (distances < targets) == (lo_cm < targets)
+        lo, lo_cm = np.where(done | same_side, pos, lo), np.where(done | same_side, distances, lo_cm)
+        hi, hi_cm = np.where(done | ~same_side, pos, hi), np.where(done | ~same_side, distances, hi_cm)
+        lo[~finite] = hi[~finite] = np.nan
+    return [(float(p), float(sign * t)) for p, t in zip(pos[finite], targets[finite])]
+
+
 def axis_distance_cm(value: Any, x: float, y: float, target_coord_px: float, *, horizontal: bool, samples: int = 36) -> float:
     d = axis_offset_cm(value, x if horizontal else y, target_coord_px, y if horizontal else x, horizontal=horizontal, samples=samples)
     return abs(float(d)) if math.isfinite(d) else math.nan
@@ -1838,7 +1897,7 @@ def grid_polylines(
         xs = np.arange(math.ceil(xmin / step) * step, math.floor(xmax / step) * step + step * 0.5, step)
         ys = np.arange(math.ceil(ymin / step) * step, math.floor(ymax / step) * step + step * 0.5, step)
 
-    n = max(2, int(samples))
+    n = 2 if isinstance(cal, (int, float)) else max(2, int(samples))
     metric_lines: list[np.ndarray] = []
     y_samples = np.linspace(ymin, ymax, n)
     x_samples = np.linspace(xmin, xmax, n)

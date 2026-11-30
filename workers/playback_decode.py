@@ -134,6 +134,7 @@ class Playback_DecodeMixin:
             capture.cache_bytes = 0
             capture.cache_refs.clear()
         capture.runtime_request = (str(video_path), hwaccel, requested_codec)
+        capture.report_hw_fallback = self.decoder_fallback_queue.put
         if not stop.is_set():
             self.decode_capture = capture
         try:
@@ -192,20 +193,32 @@ class Playback_DecodeMixin:
                 if not reserved:
                     return
             try:
-                if getattr(output, 'realtime', False):
+                realtime = getattr(output, 'realtime', False)
+                if realtime:
                     requested = max(1, min(max_frame, int(getattr(output, 'latest_target', end))))
                     if (requested-end)*direction > 0:
                         end = requested
-                count = min(8, self.decode_reverse_chunk_frames) if initial else self.decode_reverse_chunk_frames
-                if getattr(output, 'realtime', False):
-                    count = min(count, 12)
-                begin = max(1, end-int(count)+1) if direction < 0 else end
+                begin = end
                 if direction < 0:
                     index = getattr(capture, 'index', None)
                     timeline = getattr(capture, 'timeline', None)
                     if index is None and timeline is not None and timeline.active:
                         index = timeline.future.result()
                     keys = index.keyframes if index is not None else ()
+                    count = self.decode_reverse_chunk_frames
+                    if initial:
+                        count = min(count, 8)
+                    elif realtime:
+                        # Publish a short block after a jump. While playing from
+                        # buffered pictures, avoid decoding the same GOP for each
+                        # 12-frame slice. Keep partial long GOPs within the lead.
+                        lead = requested - end
+                        key = bisect.bisect_right(keys, end) - 1
+                        span = end - keys[key] + 1 if key >= 0 else 0
+                        if lead > 0 and 0 < span <= count:
+                            lead = span
+                        count = min(count, max(12, lead))
+                    begin = max(1, end - count + 1)
                     key = bisect.bisect_left(keys, begin)
                     if key < len(keys) and keys[key] <= end:
                         begin = keys[key]

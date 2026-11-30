@@ -32,7 +32,13 @@ def apply_preview_decoder(capture, options=None):
         options = {key:settings.value("decoder/"+key, default) for key, default in
                    (("backend","ffmpeg"), ("hwaccel","none"), ("video_codec","auto"),
                     ("device","auto"), ("threads",PERFORMANCE_DEFAULTS["decoder/threads"]))}
+    capture.report_hw_fallback = options.get("report_hw_fallback")
+    capture.software_fallback = False
+    capture._reported_hw_fallback = False
+    capture._pending_hw_fallback = None
     if options.get("backend") != "ffmpeg" or not capture.ffmpeg:
+        capture.input_args = []
+        capture.output_filter = ""
         capture.prefer_ffmpeg = capture.managed_color
         return
     hw = str(options.get("hwaccel","none"))

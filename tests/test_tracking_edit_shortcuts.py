@@ -407,6 +407,31 @@ class TrackingEditShortcutTests(unittest.TestCase):
             self.assertLessEqual(take.call_args.args[0],95)
             self.assertEqual(w.play_start_time,10.)
 
+    def test_reverse_clock_just_past_each_pts_displays_each_due_frame(self):
+        from media.mpv import PlaybackState
+        from media.video_pts_index import VideoPtsIndex
+        w = self.w
+        w.session.video_path = Path('reverse-clock.mp4')
+        w.session.total_frames = 5
+        w.video_pts_index = VideoPtsIndex(str(w.session.video_path), (0., .04, .11, .15, .22), 25., True)
+        w.set_widget_value_quietly(w.render_mode_combo, 'cpu_frames')
+        w.set_widget_value_quietly(w.reverse_play_check, True)
+        w.set_widget_value_quietly(w.playback_no_drop_check, False)
+        w.set_widget_value_quietly(w.speed_combo, '1')
+        w.set_playback_state(PlaybackState.PLAYING)
+        w.current_frame = w.play_start_frame = 5
+        w.play_start_time = w.play_next_due_time = 10.
+        w.reverse_playback_warmup = False
+        image = np.zeros((10, 20, 3), np.uint8)
+        def present(frame, **kwargs):
+            w.current_frame = frame
+        with patch.object(w, 'show_frame', side_effect=present), \
+                patch.object(w, 'take_decoded_frame_at_or_before', side_effect=lambda frame, **kw: (frame, image)):
+            for now, expected in ((10.072, 4), (10.112, 3), (10.145, 3), (10.182, 2), (10.222, 1)):
+                with patch('ui.playback.time.perf_counter', return_value=now):
+                    w.advance_playback()
+                self.assertEqual(w.current_frame, expected)
+
     def test_cpu_correct_speed_holds_timestamp_gaps_and_uses_pts_deadlines(self):
         from media.mpv import PlaybackState
         from media.video_pts_index import VideoPtsIndex

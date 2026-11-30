@@ -23,8 +23,7 @@ import pandas as pd
 
 from core.reviewer_core import display_track_id, safe_float, safe_int
 from core.scale_calibration import (
-    axis_offset_cm,
-    axis_pixel_for_offset_cm,
+    axis_ticks,
     calibration_local_scale,
     calibration_mean_scale,
     normalize_calibration,
@@ -2526,49 +2525,11 @@ def _metric_axis_ticks_for_video(
         if float(candidate) * local >= max(1.0, float(tick_min_spacing_px)):
             step_cm = float(candidate)
             break
-    if not isinstance(calibration, dict):
-        step_px = step_cm * float(calibration)
-        if step_px <= 0:
-            return step_cm, [], []
-        n_left = int(math.ceil((0.0 - origin_x) / step_px))
-        n_right = int(math.floor((float(width_px) - origin_x) / step_px))
-        x_ticks = [(origin_x + n * step_px, n * step_cm) for n in range(n_left, n_right + 1) if n != 0]
-        n_top = int(math.ceil((0.0 - origin_y) / step_px))
-        n_bottom = int(math.floor((float(height_px) - origin_y) / step_px))
-        y_ticks = [(origin_y + n * step_px, -n * step_cm) for n in range(n_top, n_bottom + 1) if n != 0]
-        return step_cm, x_ticks, y_ticks
-
-    left_cm = axis_offset_cm(calibration, origin_x, 0.0, origin_y, horizontal=True)
-    right_cm = axis_offset_cm(calibration, origin_x, float(width_px), origin_y, horizontal=True)
-    top_down_cm = axis_offset_cm(calibration, origin_y, 0.0, origin_x, horizontal=False)
-    bottom_down_cm = axis_offset_cm(calibration, origin_y, float(height_px), origin_x, horizontal=False)
-    x_ticks: list[tuple[float, float]] = []
-    y_ticks: list[tuple[float, float]] = []
-    if math.isfinite(left_cm) and math.isfinite(right_cm):
-        n_min = int(math.ceil(min(left_cm, right_cm) / step_cm))
-        n_max = int(math.floor(max(left_cm, right_cm) / step_cm))
-        for n in range(n_min, n_max + 1):
-            if n == 0:
-                continue
-            target = float(n * step_cm)
-            px = axis_pixel_for_offset_cm(
-                calibration, origin_x, target, origin_y, 0.0, float(width_px), horizontal=True
-            )
-            if math.isfinite(px):
-                x_ticks.append((float(px), target))
-    if math.isfinite(top_down_cm) and math.isfinite(bottom_down_cm):
-        n_min = int(math.ceil(min(top_down_cm, bottom_down_cm) / step_cm))
-        n_max = int(math.floor(max(top_down_cm, bottom_down_cm) / step_cm))
-        for n in range(n_min, n_max + 1):
-            if n == 0:
-                continue
-            down_target = float(n * step_cm)
-            py = axis_pixel_for_offset_cm(
-                calibration, origin_y, down_target, origin_x, 0.0, float(height_px), horizontal=False
-            )
-            if math.isfinite(py):
-                y_ticks.append((float(py), -down_target))
-    return step_cm, x_ticks, y_ticks
+    return (
+        step_cm,
+        axis_ticks(calibration, origin_x, origin_y, width_px, step_cm, horizontal=True),
+        axis_ticks(calibration, origin_y, origin_x, height_px, step_cm, horizontal=False),
+    )
 
 
 def _draw_display_axes(frame: np.ndarray, video_info: dict[str, Any], options: dict[str, Any]) -> None:

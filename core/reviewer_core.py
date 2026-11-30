@@ -788,7 +788,8 @@ class AnnotationSession:
         path = Path(annotation_path)
         from core.annotation_store import COMPACT_COLUMNS, SQLITE_SUFFIXES, load_annotations
         from core.boutlist_fields import (BOUTLIST_FIELDS, POINT_METADATA_COLUMNS,
-                                         annotation_metadata_without_verification, nonstandard_point_fields,
+                                         annotation_metadata_with_points, annotation_metadata_without_verification,
+                                         nonstandard_point_fields,
                                          verification_field_names)
         stored_metadata = {}
         legacy_metadata = {}
@@ -843,7 +844,12 @@ class AnnotationSession:
         self.metadata = annotation_metadata_without_verification(
             {key: value for key, value in bout_metadata.items() if key in BOUTLIST_FIELDS}, fields
         )
-        self.metadata.update(self.annotation_metadata)
+        self.metadata = annotation_metadata_with_points(self.metadata)
+        saved_fields = annotation_metadata_with_points(self.annotation_metadata)
+        if {'scale_calibration', 'scale_px_per_cm'} & saved_fields.keys():
+            self.metadata.pop('scale_calibration', None)
+            self.metadata.pop('scale_px_per_cm', None)
+        self.metadata.update(saved_fields)
         video_info = self.metadata.get('info_video') or self.metadata.get('video_info') or {}
         if isinstance(video_info, dict):
             self.fps = safe_float(video_info.get('fps'), self.fps)
@@ -851,12 +857,6 @@ class AnnotationSession:
             size = video_info.get('size') or [self.width, self.height]
             self.width = safe_int(video_info.get('width', size[0]), self.width)
             self.height = safe_int(video_info.get('height', size[1]), self.height)
-        points = self.metadata.get('info_points') or self.metadata.get('annotation_reviewer_metadata')
-        if isinstance(points, dict):
-            self.metadata.update(points)
-            for axis in ('x', 'y'):
-                if f'hive_{axis}_px' in self.metadata:
-                    self.metadata[f'nest_{axis}_px'] = self.metadata[f'hive_{axis}_px']
         self.persisted_history = []
         self.persisted_commands = []
         if stored_metadata:
@@ -872,6 +872,8 @@ class AnnotationSession:
         self.rebuild()
         checkpoint()
         self._save_generation = self._saved_generation = 0
+        self.__dict__.pop('_saved_project_state', None)
+        self.__dict__.pop('_recovered_without_saved_state', None)
         self._dirty_uids = {}
         self._deleted_uids = {}
         self._full_save_generation = 0
@@ -956,6 +958,7 @@ class AnnotationSession:
 
         points = standard_points(self.working_info_points)
         hive = marker_coordinate(self, 'hive') or {}
+        origin = marker_coordinate(self, 'origin')
         points.update(
             analysis_start_frame=self.working_analysis_start_frame,
             analysis_end_frame=self.working_analysis_end_frame,
@@ -964,8 +967,8 @@ class AnnotationSession:
             hive_reference_frame=hive.get('frame'),
             scale_px_per_cm=self.scale_px_per_cm,
         )
-        if 'markers' in points:
-            points['axis_origin'] = marker_coordinate(self, 'origin')
+        if origin is not None or 'markers' in points:
+            points['axis_origin'] = origin
         return points
 
     def video_info(self) -> dict[str, Any]:
@@ -1566,6 +1569,10 @@ class AnnotationSession:
                 self.scale_calibration = float(scale)
             return out
         if op == "set_scale_calibration":
+            if params.get("scale_calibration") is None and params.get("scale_px_per_cm", 0) is None:
+                self.scale_px_per_cm = 0.0
+                self.scale_calibration = None
+                return out
             calibration = normalize_calibration(params.get("scale_calibration"), params.get("scale_px_per_cm"))
             scale = calibration_mean_scale(calibration, params.get("scale_px_per_cm"))
             if math.isfinite(scale) and scale > 0:
@@ -3144,11 +3151,7 @@ class IndexedAnnotationSession(AnnotationSession):
             return True
         if op == "set_scale_calibration":
             self.mark_metadata_dirty()
-            calibration = normalize_calibration(params.get("scale_calibration"), params.get("scale_px_per_cm"))
-            scale = calibration_mean_scale(calibration, params.get("scale_px_per_cm"))
-            if math.isfinite(scale) and scale > 0:
-                self.scale_px_per_cm = float(scale)
-                self.scale_calibration = copy_scale_calibration(calibration)
+            self._apply_command(self.working_df.iloc[:0], command, in_place=True)
             self._recompute_geometry(self.working_df.index)
             return True
         if op in {"set_info_points", "set_info_events"}:

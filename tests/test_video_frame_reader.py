@@ -17,6 +17,15 @@ from media.video_pts_index import VideoPtsIndex,load_or_build_video_pts_index,_h
 
 
 class OrdinalDecoderTests(unittest.TestCase):
+    def test_qimage_owns_its_pixels_at_odd_width(self):
+        from ui.image_helpers import bgr_to_qimage
+        bgr = np.zeros((2, 10, 3), np.uint8)[:, ::2]
+        bgr[1, 4] = [7, 19, 203]
+        image = bgr_to_qimage(bgr)
+        bgr[:] = 255
+        self.assertEqual(image.pixelColor(4, 1).getRgb(), (203, 19, 7, 255))
+        self.assertEqual(image.pixelColor(4, 0).getRgb(), (0, 0, 0, 255))
+
     def test_color_tags_and_manual_overrides_control_sdr_and_hdr(self):
         from media.color import source_color, ffmpeg_color_filter, mpv_color_options
         hdr=dict(width=3840,height=2160,pix_fmt="yuv420p10le",color_space="bt2020nc",
@@ -112,6 +121,34 @@ class OrdinalDecoderTests(unittest.TestCase):
             self.assertLessEqual(len(block),12)
             rest.extend(f for f,_ in block)
         self.assertEqual(rest,list(range(20,0,-1)))
+
+    def test_realtime_reverse_prefetch_reuses_each_keyframe_within_budget(self):
+        import queue
+        import threading
+        from workers.playback_decode import Playback_DecodeMixin
+
+        class Capture:
+            index = SimpleNamespace(keyframes=(1, 31, 61, 91))
+
+            def set(self, prop, position):
+                self.frame = position
+
+            def read(self):
+                self.frame += 1
+                return True, self.frame
+
+        for budget in (7, 32):
+            worker = Playback_DecodeMixin()
+            worker.decode_reverse_chunk_frames = budget
+            output = worker.decode_queue = queue.Queue()
+            output.realtime = True
+            output.latest_target = 96
+            worker.stream_decoded_frames(Capture(), 96, 96, threading.Event(), output, -1)
+            blocks = list(output.queue)
+            self.assertEqual([n for block in blocks for n, image in block], list(range(96, 0, -1)))
+            self.assertLessEqual(max(map(len, blocks)), budget)
+            if budget == 32:
+                self.assertEqual(list(map(len, blocks)), [6, 30, 30, 30])
 
     def test_reverse_budget_is_reclamped_at_every_start_and_does_not_fill_the_budget(self):
         import queue
@@ -386,6 +423,8 @@ class OrdinalDecoderTests(unittest.TestCase):
         reader = OrdinalVideoCapture(self.path, prefer_ffmpeg=True, input_args=[
             "-hwaccel","d3d11va","-hwaccel_output_format","d3d11","-c:v","hevc_cuvid","-threads","4"],
             output_filter="hwdownload,format=nv12|p010le,format=bgr24,")
+        reported = []
+        reader.report_hw_fallback = reported.append
         original = reader._start_pipe
         def start(*args, **kwargs):
             if not reader.software_fallback:
@@ -398,6 +437,8 @@ class OrdinalDecoderTests(unittest.TestCase):
             self.assertTrue(reader.software_fallback)
             self.assertEqual(reader.cv_position, 0)
             self.assertEqual(reader.input_args, ["-threads","4"])
+            reader.read_frame(32)
+            self.assertEqual(reported, [(str(self.path), "hevc_cuvid", "hardware unavailable")])
         finally:
             reader.release()
 

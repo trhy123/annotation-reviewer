@@ -10,13 +10,13 @@ from unittest.mock import Mock, patch
 
 import pandas as pd
 from PySide6.QtCore import Qt,QTimer
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QComboBox, QDialog, QMessageBox, QPushButton, QTableWidget
 from app.config import boutlist_values_equal, update_boutlist_cells_preserve_text
 from core.annotation_store import ResultStore
 from core.boutlist_edit import BoutlistEditor
 from core.boutlist_fields import canonical_columns, validate_mapping
 from core.reviewer_core import V5AnnotationSession, read_boutlist
-from core.scale_calibration import calibration_mean_scale, calibration_to_json_value, normalize_calibration
+from core.scale_calibration import calibration_display_text, calibration_mean_scale, calibration_to_json_value, normalize_calibration
 from ui.boutlist_dialog import BoutSelectDialog
 from ui.operations.file import OperationsFileMixin
 from ui.operations.metadata import OperationsMetadataMixin
@@ -477,14 +477,14 @@ class BoutlistMetadataTests(unittest.TestCase):
         return SimpleNamespace(incoming_boutlist_scale=OperationsMetadataMixin.incoming_boutlist_scale)
 
     def resolve(self, annotation, bout, answer=QMessageBox.StandardButton.Yes):
-        with patch('ui.operations.metadata.QMessageBox.question', return_value=answer) as question:
-            result = OperationsMetadataMixin.resolve_metadata_conflicts(self.engine(), annotation, bout)
-        return result, question
+        alternatives = {}
+        result = OperationsMetadataMixin.resolve_metadata_conflicts(self.engine(), annotation, bout, alternatives=alternatives)
+        return ({**result, **alternatives} if answer == QMessageBox.StandardButton.Yes else result), alternatives
 
     def test_precision_only_differences_do_not_prompt_or_reduce_saved_precision(self):
         result, question = self.resolve({'scale_px_per_cm': 23.2643016312, 'nest_x_px': 814},
                                         {'scale_px_per_cm': '23.264302', 'nest_x_px': '814.0'})
-        question.assert_not_called()
+        self.assertFalse(question)
         self.assertEqual(result['scale_px_per_cm'], 23.2643016312)
         self.assertTrue(boutlist_values_equal('trk_fps', '29.97000001', 29.97))
         self.assertFalse(boutlist_values_equal('trk_fps', 29.97, 30))
@@ -504,23 +504,22 @@ class BoutlistMetadataTests(unittest.TestCase):
     def test_bare_scalar_cannot_replace_complete_scale_or_trigger_its_conflict(self):
         model = spatial_scale()
         result, question = self.resolve({'scale_calibration': model, 'scale_px_per_cm': 15.0}, {'scale_px_per_cm': 99.0})
-        question.assert_not_called()
+        self.assertFalse(question)
         self.assertEqual(result['scale_calibration'], model)
         self.assertEqual(result['scale_px_per_cm'], calibration_mean_scale(normalize_calibration(model)))
         # Even accepting an unrelated conflict cannot replace the scale model.
         result, question = self.resolve({'scale_calibration': model, 'capture_frame': 1},
                                         {'scale_px_per_cm': 99.0, 'capture_frame': 2})
-        question.assert_called_once()
+        self.assertEqual(set(question), {'capture_frame'})
         self.assertEqual(result['capture_frame'], 2)
         self.assertEqual(result['scale_calibration'], model)
-        self.assertNotIn('scale_px_per_cm', question.call_args.args[2])
 
     def test_complete_bout_scale_is_compared_and_can_be_chosen_or_kept(self):
         original = spatial_scale()
         incoming = spatial_scale(0.08)
         result, question = self.resolve({'scale_calibration': original, 'scale_px_per_cm': 15},
                                         {'scale_calibration': incoming, 'scale_px_per_cm': 999})
-        question.assert_called_once()
+        self.assertIn('scale_calibration', question)
         self.assertEqual(result['scale_calibration']['matrix_px_to_cm'], incoming['matrix_px_to_cm'])
         self.assertEqual(result['scale_px_per_cm'], 15)
         result, question = self.resolve({'scale_calibration': original, 'scale_px_per_cm': 15},
@@ -611,18 +610,20 @@ class BoutlistMetadataTests(unittest.TestCase):
             w.default_boutlist_edit.setText(str(bout))
             w._boutlist_field_mapping['trial_id'] = 'Event'
             w.command_mode_tabs.setCurrentWidget(w.file_tab_widget)
-            with patch('ui.operations.metadata.QMessageBox.question') as question, \
-                 patch('ui.operations.file.QMessageBox.critical') as failed, \
+            with patch('ui.operations.file.QMessageBox.critical') as failed, \
                  patch.object(w, 'schedule_overlay_snapshot_rebuild'), patch.object(w, 'show_frame'):
-                for answer, name in ((QMessageBox.StandardButton.No, '00090071992547409931'),
-                                     (QMessageBox.StandardButton.Yes, '00090071992547409932')):
-                    with self.subTest(answer=answer):
-                        question.reset_mock()
-                        question.return_value = answer
+                for choice, name in enumerate(('00090071992547409931', '00090071992547409932')):
+                    with self.subTest(choice=choice):
                         w.load_annotation(path, auto_open_video=False)
                         failed.assert_not_called()
-                        question.assert_called_once()
-                        self.assertIn('Event: Annotation=00090071992547409931', question.call_args.args[2])
+                        dialog = w._metadata_conflict_dialog
+                        self.assertFalse(dialog.isModal())
+                        dialog.findChild(QComboBox).setCurrentIndex(choice)
+                        buttons = {button.text(): button for button in dialog.findChildren(QPushButton)}
+                        table = dialog.findChild(QTableWidget)
+                        column = next(i for i in range(table.columnCount()) if table.horizontalHeaderItem(i).text() == 'Event')
+                        self.assertEqual(table.item(choice, column).text(), name)
+                        buttons['Confirm'].click()
                         self.assertEqual(w.unit_name_edit.text(), name)
                         self.assertEqual(w.unit_name_label.text(), 'Event:')
                         self.assertIn(name, w.windowTitle())
@@ -642,6 +643,8 @@ class BoutlistMetadataTests(unittest.TestCase):
             question.assert_not_called()
             self.assertEqual(window.session.scale_calibration['matrix_px_to_cm'], model['matrix_px_to_cm'])
             self.assertEqual(window.session.scale_px_per_cm, 15)
+            self.assertEqual(window.point_scale_edit.text(), calibration_display_text(model))
+            self.assertTrue(window.point_scale_edit.isReadOnly())
 
     def test_window_load_compares_complete_boutlist_scale_when_opened_directly(self):
         path = self.root / 'trial1.sqlite'
@@ -656,14 +659,124 @@ class BoutlistMetadataTests(unittest.TestCase):
         with window_support.SettingsRoundtripTests.window(self, self.root / 'settings.ini') as window:
             window.default_boutlist_edit.setText(str(bout))
             window._boutlist_field_mapping['scale_calibration'] = 'scale_calibration'
-            with patch('ui.operations.metadata.QMessageBox.question', return_value=QMessageBox.StandardButton.No) as question, \
-                 patch('ui.operations.file.QMessageBox.critical') as failed, \
+            with patch('ui.operations.file.QMessageBox.critical') as failed, \
                  patch.object(window, 'schedule_overlay_snapshot_rebuild'), patch.object(window, 'show_frame'):
                 window.load_annotation(path, auto_open_video=False)
             failed.assert_not_called()
-            question.assert_called_once()
+            self.assertIsNotNone(window._metadata_conflict_dialog)
+            window._metadata_conflict_dialog.reject()
             self.assertEqual(window.session.scale_calibration['matrix_px_to_cm'], original['matrix_px_to_cm'])
             self.assertEqual(window.session.scale_px_per_cm, 15)
+
+    def test_conflict_preview_confirm_and_save_use_one_snapshot(self):
+        from PySide6.QtTest import QTest
+        from core.annotation_store import metadata
+
+        path = self.root / 'conflict.sqlite'
+        bout = self.root / 'bouts.csv'
+        export = self.root / 'export.csv'
+        old_camera = dict(enabled=False, anchor_count=1, keyframes={'1': [[10, 20]]}, threshold=1)
+        new_camera = dict(enabled=True, anchor_count=1, keyframes={'1': [[50, 20]]}, threshold=3)
+        old_events = [dict(type='old', start=1, end=2)]
+        new_events = [dict(type='new', start=1, end=3)]
+        with ResultStore(path) as store:
+            store.save(rows(), metadata_values=dict(trk_capture_frame=85, frame_offset=-2, analysis_start_frame=1,
+                review_notes='From annotation only', info_events=old_events, camera_anchor_keyframes=old_camera))
+        with bout.open('w', encoding='utf-8', newline='') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(['annotation_file', 'trk_capture_frame', 'frame_offset', 'analysis_start_frame',
+                             'batch_tag', 'info_events', 'camera_anchor_keyframes'])
+            writer.writerow([path.name, 8244, 7, 1, 'From Boutlist only', json.dumps(new_events), json.dumps(new_camera)])
+        with window_support.SettingsRoundtripTests.window(self, self.root / 'settings.ini') as w, \
+                patch.object(w, 'schedule_recovery_snapshot'), patch.object(w, 'prompt_update_boutlist_fields') as sync, \
+                patch('ui.operations.file.QMessageBox.critical') as failed, \
+                patch('ui.operations.file.QMessageBox.information') as saved:
+            w.default_boutlist_edit.setText(str(bout))
+            w._boutlist_field_mapping.update({key: key for key in
+                ('annotation_file', 'trk_capture_frame', 'frame_offset', 'info_events', 'camera_anchor_keyframes')})
+            w.verify_before_save_check.setChecked(False)
+            w.load_annotation(path, auto_open_video=False)
+            failed.assert_not_called()
+            dialog = w._metadata_conflict_dialog
+            self.assertIsNotNone(dialog)
+            self.assertFalse(dialog.isModal())
+            choices = dialog.findChild(QComboBox)
+            table = dialog.findChild(QTableWidget)
+            buttons = {button.text(): button for button in dialog.findChildren(QPushButton)}
+            columns = {table.horizontalHeaderItem(i).text(): i for i in range(table.columnCount())}
+            self.assertEqual([table.verticalHeaderItem(i).text() for i in range(table.rowCount())],
+                             ['Annotation file', 'Boutlist'])
+            capture = columns['trk_capture_frame']
+            table_values = ['85', '8244']
+            header = table.horizontalHeaderItem(capture)
+            for item in (header, table.item(0, capture), table.item(1, capture)):
+                self.assertTrue(item.font().bold())
+                self.assertGreater(item.foreground().color().red(), item.foreground().color().green())
+            for row in range(2):
+                item = table.item(row, columns['analysis_start_frame'])
+                self.assertEqual(item.text(), '1')
+                self.assertFalse(item.font().bold())
+            self.assertEqual(table.item(0, columns['review_notes']).text(), 'From annotation only')
+            self.assertEqual(table.item(1, columns['review_notes']).text(), '—')
+            self.assertEqual(table.item(0, columns['batch_tag']).text(), '—')
+            self.assertEqual(table.item(1, columns['batch_tag']).text(), 'From Boutlist only')
+            for choice, value in ((1, 8244), (0, 85), (1, 8244)):
+                choices.setCurrentIndex(choice)
+                self.assertEqual([table.item(row, capture).text() for row in range(2)], table_values)
+                buttons['Preview'].click()
+                self.assertTrue(dialog.isVisible())
+                self.assertEqual(w.match_trk_capture_spin.value(), value)
+                self.assertEqual(w.session.working_info_events, new_events if choice else old_events)
+                self.assertEqual(w.camera_motion_keyframes, {1: [(50 if choice else 10, 20)]})
+            w.commit_info_points({'review_notes': 'Edited outside the conflict dialog'}, note='Change notes', sync=False)
+            buttons['Revert preview'].click()
+            self.assertFalse(buttons['Revert preview'].isEnabled())
+            self.assertEqual(w.match_trk_capture_spin.value(), 85)
+            self.assertEqual(w.match_shift_spin.value(), -2)
+            self.assertEqual(w.session.working_info_events, old_events)
+            self.assertEqual(w.camera_motion_keyframes, {1: [(10, 20)]})
+            self.assertEqual(w.session.working_info_points['review_notes'], 'Edited outside the conflict dialog')
+            self.assertEqual(set(w.pending_project_changes()[2]), {'review_notes'})
+            buttons['Preview'].click()
+            choices.setCurrentIndex(0)
+            dialog.close()
+            self.assertIsNone(w._metadata_conflict_dialog)
+            self.assertEqual(w.match_trk_capture_spin.value(), 8244)
+            self.assertEqual(w.match_shift_spin.value(), 7)
+            self.assertTrue(w.camera_motion_enable_check.isChecked())
+            self.assertEqual(w.camera_motion_keyframes, {1: [(50, 20)]})
+            self.assertEqual(w.camera_motion_threshold(), 3)
+            self.assertEqual(w.session.working_info_events, new_events)
+
+            def wait_saved():
+                deadline = time.monotonic() + 10
+                while (not saved.called or w.annotation_save_thread is not None) and time.monotonic() < deadline:
+                    QTest.qWait(10)
+                failed.assert_not_called()
+                saved.assert_called_once()
+                saved.reset_mock()
+
+            w.save_current_annotations()
+            wait_saved()
+            values = metadata(path)
+            self.assertEqual(values['trk_capture_frame'], 8244)
+            self.assertEqual(values['frame_offset'], 7)
+            self.assertEqual(values['info_events'], new_events)
+            self.assertEqual(values['camera_anchor_keyframes']['keyframes'], new_camera['keyframes'])
+            self.assertEqual([call.args[0]['trk_capture_frame'] for call in sync.call_args_list
+                              if 'trk_capture_frame' in call.args[0]], [8244])
+            w.load_annotation(path, auto_open_video=False)
+            self.assertIsNone(w._metadata_conflict_dialog)
+            self.assertEqual(w.match_trk_capture_spin.value(), 8244)
+            self.assertEqual(w.camera_motion_threshold(), 3)
+            w.match_trk_capture_spin.clear()
+            with patch('ui.operations.file.QFileDialog.getSaveFileName', return_value=(str(export), 'Legacy CSV (*.csv)')):
+                w.save_annotations_as()
+                wait_saved()
+            exported = json.loads(export.with_suffix('.metadata.json').read_text(encoding='utf-8-sig'))
+            self.assertIsNone(exported['trk_capture_frame'])
+            self.assertEqual(exported['info_events'], new_events)
+            self.assertEqual(exported['camera_anchor_keyframes'], values['camera_anchor_keyframes'])
 
     def test_open_row_stays_selected_after_external_reorder_and_main_window_sync(self):
         path=self.root/'bouts.csv'

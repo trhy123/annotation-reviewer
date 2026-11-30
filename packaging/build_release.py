@@ -192,7 +192,13 @@ def pyinstaller_gui(py: Path, build_root: Path) -> Path:
     for module_name in GUI_INTERNAL_MODULES:
         args.extend(["--hidden-import", module_name])
     args.append(ROOT / "app" / "launch.py")
-    run(args, log=build_root / "gui-build.log")
+    env = None
+    if host_os() == "windows":
+        # Qt imports the Windows ICU API. A same-named ICU DLL from e.g.
+        # Anaconda on the build machine's PATH can export different symbols.
+        system32 = Path(os.environ["SystemRoot"]) / "System32"
+        env = dict(os.environ, PATH=os.pathsep.join((str(system32), os.environ.get("PATH", ""))))
+    run(args, log=build_root / "gui-build.log", env=env)
     if host_os() == "macos":
         candidates = list(dist.glob(f"{APP_NAME}.app")) + list(dist.glob("*.app"))
         if not candidates:

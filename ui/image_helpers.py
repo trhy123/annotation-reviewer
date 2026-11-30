@@ -5,6 +5,8 @@ import numpy as np
 
 
 def bgr_to_qimage(frame_bgr: np.ndarray) -> QImage:
-    rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-    h, w = rgb.shape[:2]
-    return QImage(rgb.data, w, h, int(rgb.strides[0]), QImage.Format.Format_RGB888).copy()
+    h, w = frame_bgr.shape[:2]
+    image = QImage(w, h, QImage.Format.Format_RGB888)
+    rgb = np.ndarray((h, w, 3), dtype=np.uint8, buffer=image.bits(), strides=(image.bytesPerLine(), 3, 1))
+    cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB, dst=rgb)
+    return image

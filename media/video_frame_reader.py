@@ -6,13 +6,14 @@ back to counting pictures from the start. No new binary dependency is needed.
 Each reader belongs to one decode thread. Returned images are immutable inputs.
 """
 import bisect
+import os
 import queue
 import re
 import shutil
 import subprocess
 import sys
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from pathlib import Path
 from app.paths import bundled_binary_root, bundled_candidate
 
@@ -32,6 +33,39 @@ def _media_executable(name):
         candidate=root/'runtime'/'bin'/filename
         if candidate.is_file():return str(candidate)
     return shutil.which(name)
+
+
+def _start_rawvideo_process(command):
+    options = dict(stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, **_hidden_subprocess_kwargs())
+    if sys.platform != 'win32':
+        return subprocess.Popen(command, stdout=subprocess.PIPE, **options)
+
+    # A single UHD BGR picture is ~24 MiB. A larger pipe lets FFmpeg and the
+    # reader transfer it without waking each other for every few KiB.
+    import _winapi
+    import msvcrt
+    try:
+        read_handle, write_handle = _winapi.CreatePipe(None, 1024 * 1024)
+    except OSError:
+        return subprocess.Popen(command, stdout=subprocess.PIPE, **options)
+    try:
+        read_fd = msvcrt.open_osfhandle(read_handle, os.O_RDONLY | os.O_BINARY)
+        read_handle = None  # the descriptor now owns this handle
+        reader = os.fdopen(read_fd, 'rb')
+        try:
+            write_fd = msvcrt.open_osfhandle(write_handle, os.O_WRONLY | os.O_BINARY)
+            write_handle = None
+            with os.fdopen(write_fd, 'wb') as writer:
+                process = subprocess.Popen(command, stdout=writer, **options)
+        except BaseException:
+            reader.close()
+            raise
+    finally:
+        for handle in (read_handle, write_handle):
+            if handle is not None:
+                _winapi.CloseHandle(handle)
+    process.stdout = reader
+    return process
 
 
 class OrdinalVideoCapture:
@@ -58,6 +92,9 @@ class OrdinalVideoCapture:
         self.cancelled = cancelled
         self.fallback_reason = ''
         self.software_fallback = False
+        self.report_hw_fallback = None
+        self._reported_hw_fallback = False
+        self._pending_hw_fallback = None
         self.color_scale_options = None
         from media.color import color_settings
         self.color_settings = color_settings()
@@ -125,6 +162,9 @@ class OrdinalVideoCapture:
                 self.fallback_reason = f'Timestamp index unavailable; sequential decoding: {exc}'
 
     def _remember(self, frame, image):
+        if self._pending_hw_fallback:
+            self._notify_hw_fallback(*self._pending_hw_fallback)
+            self._pending_hw_fallback = None
         previous = self.cache.pop(frame, None)
         if previous is not None:
             self.cache_bytes -= previous.nbytes
@@ -221,8 +261,10 @@ class OrdinalVideoCapture:
             match = re.search(r'Using auto hwaccel type (\w+)', line, re.I)
             if match:
                 info['hwaccel'] = match[1].lower()
+                info.pop('hw_warning', None)
             elif 'disabled' in line.lower():
                 info['hwaccel'] = 'none'
+                info['hw_warning'] = line.strip()
         if 'Stream #' in line and '->' in line:
             match = re.search(r'\b(\w+)\s*\(([^()]+)\)\s*->', line)
             if match:
@@ -231,6 +273,8 @@ class OrdinalVideoCapture:
                     info['hwaccel'] = 'cuda'
                 elif info['codec'].endswith('_qsv'):
                     info['hwaccel'] = 'qsv'
+                if info.get('hwaccel') not in (None, 'none'):
+                    info.pop('hw_warning', None)
 
     def _start_pipe(self, frame, *, seek_margin=.05, preview=False):
         self._stop_pipe()
@@ -259,7 +303,8 @@ class OrdinalVideoCapture:
             start = (self.index.raw_pts[anchor-1] + .000001 if short_seek
                      else max(0., self.index.frame_to_pts(anchor)-seek_margin) if anchor <= frame else 0.)
             target_pts = self.index.raw_pts[frame-1]
-        command = [self.ffmpeg, '-hide_banner', '-loglevel', 'verbose', '-copyts']
+        command = [self.ffmpeg, '-hide_banner', '-loglevel', 'level+verbose', '-copyts']
+        self._pipe_errors = errors = deque(maxlen=4)
         hw = self.input_args[self.input_args.index('-hwaccel')+1] if '-hwaccel' in self.input_args else 'none'
         info = dict(hwaccel='none' if hw == 'auto' else hw)
         if hw in ('d3d11va', 'dxva2', 'cuda', 'vaapi'):
@@ -300,14 +345,15 @@ class OrdinalVideoCapture:
         command += self.input_args + ['-i', self.path, '-map', '0:v:0', '-an', '-sn', '-dn',
             '-vf', filters, '-fps_mode', 'passthrough', '-threads', '1',
             '-pix_fmt', 'bgr24', '-f', 'rawvideo', 'pipe:1']
-        self.process = process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, **_hidden_subprocess_kwargs())
+        self.process = process = _start_rawvideo_process(command)
         self.stamps = stamps = queue.Queue()
         def drain():
             time_base = None
             try:
                 for raw in process.stderr:
                     line = raw.decode('utf-8', errors='replace')
+                    if any(level in line for level in ('[error]', '[fatal]', '[panic]')):
+                        errors.append(line.strip()[:512])
                     self._note_decoder_log(line, info)
                     if 'showinfo' not in line:
                         continue
@@ -332,7 +378,8 @@ class OrdinalVideoCapture:
             # every tiny pipe transfer. Bound each read and avoid a second copy.
             count = self.process.stdout.readinto(view[offset:offset+1024*1024])
             if not count:
-                raise EOFError('End of decoded stream')
+                detail = '\n'.join(getattr(self, '_pipe_errors', ()))
+                raise EOFError(detail or 'End of decoded stream')
             offset += count
         stamp = self.stamps.get(timeout=10)
         if stamp is None:
@@ -356,9 +403,46 @@ class OrdinalVideoCapture:
                 raise RuntimeError('Decoder skipped or repeated an indexed picture')
         self.pipe_position = ordinal
         self.decoder_info = dict(self._pipe_decoder_info)
+        if self.decoder_info.get('hw_warning'):
+            self._notify_hw_fallback('auto', self.decoder_info['hw_warning'])
         image.setflags(write=False)
         self._remember(ordinal, image)
         return ordinal, image
+
+    def _notify_hw_fallback(self, requested, reason):
+        if self.report_hw_fallback and not self._reported_hw_fallback:
+            self._reported_hw_fallback = True
+            self.report_hw_fallback((self.path, requested, reason))
+
+    def _retry_with_software(self, error):
+        if self.software_fallback:
+            return False
+        args = iter(self.input_args)
+        software_args = []
+        requested = ''
+        for arg in args:
+            if arg == '-hwaccel':
+                requested = next(args)
+            elif arg in ('-hwaccel_output_format', '-hwaccel_device'):
+                next(args)
+            elif arg == '-c:v':
+                codec = next(args)
+                if codec.endswith(('_cuvid', '_qsv')):
+                    requested = codec
+                else:
+                    software_args.extend((arg, codec))
+            else:
+                software_args.append(arg)
+        if requested in ('', 'none'):
+            return False
+        self._stop_pipe()
+        self.input_args = software_args
+        if self.output_filter.startswith('hwdownload,'):
+            self.output_filter = ','.join(self.output_filter.split(',')[2:])
+        self.software_fallback = True
+        self.fallback_reason = f'Hardware decode unavailable; retrying in software: {error}'
+        self._pending_hw_fallback = (requested, error)
+        return True
 
     def read_frame(self, frame):
         if self.cancelled is not None and self.cancelled():
@@ -371,7 +455,14 @@ class OrdinalVideoCapture:
             self._stop_pipe()
         if self.timeline is not None:
             if not self.timeline.active:
-                return self._preview_frame(frame)
+                try:
+                    return self._preview_frame(frame)
+                except InterruptedError:
+                    raise
+                except (EOFError, OSError, RuntimeError) as exc:
+                    if not self._pipe_preview or not self._retry_with_software(str(exc)):
+                        raise
+                    return self._preview_frame(frame)
             if self.timeline_epoch != self.timeline.epoch:
                 self._stop_pipe()
                 self.cache.clear()
@@ -431,23 +522,7 @@ class OrdinalVideoCapture:
                     last_error = str(exc)
                     self.seek_margin = 1.
                     self._stop_pipe()
-            if not self.software_fallback and any(arg in self.input_args for arg in ('-hwaccel', '-c:v')):
-                self.software_fallback = True
-                args = iter(self.input_args)
-                software_args = []
-                for arg in args:
-                    if arg in {'-hwaccel', '-hwaccel_output_format', '-hwaccel_device'}:
-                        next(args, None)
-                    elif arg == '-c:v':
-                        codec = next(args, '')
-                        if not codec.endswith(('_cuvid', '_qsv')):
-                            software_args.extend((arg, codec))
-                    else:
-                        software_args.append(arg)
-                self.input_args = software_args
-                if self.output_filter.startswith('hwdownload,'):
-                    self.output_filter = ','.join(self.output_filter.split(',')[2:])
-                self.fallback_reason = f'Hardware decode unavailable; using FFmpeg software decoding: {last_error}'
+            if self._retry_with_software(last_error):
                 return self.read_frame(frame)
             self.fallback_reason = f'Verified seek failed; sequential decoding: {last_error}'
         # Counting from the beginning is slower, but cannot silently return a

@@ -33,7 +33,6 @@ import copy
 import math
 import numpy as np
 from ui.widgets import QLineEdit
-from core.camera_geometry import transform_points_homography
 
 
 class OperationsScaleMixin:
@@ -99,23 +98,33 @@ class OperationsScaleMixin:
     def scale_calibration_for_display(self, calibration, frame_id):
         if not isinstance(calibration, dict) or not calibration.get('lines'):
             return calibration
-        expanded = self.camera_expanded_canvas_enabled()
-        key = (id(calibration), int(frame_id), expanded, self.camera_canvas_signature())
+        space = calibration.get('space', 'source')
+        lines = calibration['lines']
+        reference = int(lines[0].get('reference_frame', frame_id))
+        if space == 'camera_canvas':
+            canvas = None if self.camera_expanded_canvas_enabled() else self.camera_canvas_matrix_for_frame(frame_id)
+            matrix = np.eye(3) if canvas is None else np.linalg.inv(canvas)
+        else:
+            matrix = self.camera_reference_matrix(reference, frame_id)
+        key = (self.camera_canvas_signature(), reference, matrix.tobytes())
         cached = getattr(self, '_scale_display_calibration_cache', None)
         if cached is not None and cached[0] == key and cached[1] is calibration:
             return cached[2]
-        space = calibration.get('space', 'source')
-        lines = self.scale_lines_at_reference(calibration['lines']) if space == 'source' else copy.deepcopy(calibration['lines'])
-        reference = int(lines[0].get('reference_frame', frame_id))
-        if space == 'camera_canvas':
-            matrix = np.eye(3) if expanded else np.linalg.inv(self.camera_canvas_matrix_for_frame(frame_id))
-        else:
-            matrix = self.camera_reference_matrix(reference, frame_id)
-        for line in lines:
-            line['points'] = [list(self.camera_canvas_transform_point(matrix, x, y)) for x, y in line['points']]
+        common_reference = space == 'camera_canvas' or all(
+            line.get('reference_frame', reference) == reference for line in lines)
+        if not common_reference:
+            lines = self.scale_lines_at_reference(lines)
+        lines = [dict(line, points=[list(self.camera_canvas_transform_point(matrix, x, y)) for x, y in line['points']])
+                 for line in lines]
         if 'matrix_px_to_cm' in calibration:
             result = dict(calibration, lines=lines, space='source',
                           matrix_px_to_cm=(np.asarray(calibration['matrix_px_to_cm']) @ np.linalg.inv(matrix)).tolist())
+        elif (common_reference
+              and np.allclose(matrix[2], [0., 0., 1.], rtol=0., atol=1e-12)
+              and np.allclose(matrix[:2, :2].T @ matrix[:2, :2], np.eye(2), rtol=0., atol=1e-10)):
+            # Rigid motion preserves ruler lengths and angles. Local evaluation
+            # uses the transformed endpoints, including the new ruler direction.
+            result = dict(calibration, lines=lines, space='source')
         else:
             result = derive_calibration(lines, calibration_mean_scale(calibration),
                                         constraints=calibration_constraints(calibration))
@@ -1249,15 +1258,18 @@ class OperationsScaleMixin:
                     return
         self.handle_canvas_confirm_requested()
 
-    def metric_grid_origin_in_scale_space(self, calibration: Any) -> tuple[float, float]:
+    def metric_grid_origin_in_scale_space(self, calibration: Any, point=None) -> tuple[float, float]:
         """Return the requested Metric-grid node origin in calibration pixel space."""
         space = str(calibration.get("space", "source") if isinstance(calibration, dict) else "source")
-        point = self.marker_reference_point('origin')
+        if point is None:
+            point = self.marker_reference_point('origin')
         if point is None:
             return 0.0, 0.0
         x, y, frame = point
         if space == "camera_canvas":
-            mapped = self.source_point_to_camera_canvas(x, y, frame)
+            mapped = self.source_point_to_camera_canvas(x, y, frame if self.camera_motion_enable_check.isChecked() else self.current_frame)
+        elif not self.camera_motion_enable_check.isChecked():
+            return x, y
         else:
             mapped = self.camera_canvas_transform_point(
                 self.camera_reference_matrix(frame, self.scale_reference_frame(), expanded=False), x, y)
@@ -1296,7 +1308,8 @@ class OperationsScaleMixin:
         else:
             width = float(self.session.width or 1)
             height = float(self.session.height or 1)
-        origin = self.metric_grid_origin_in_scale_space(calibration)
+        origin = self.metric_grid_origin_in_scale_space(calibration, self._marker_origin_preview)
+        samples = 9 if preview or (self._marker_origin_preview and self._marker_draft is None) else 33
         grid_cm = max(1.0e-6, float(self.metric_grid_size_spin.value()))
         payload = calibration_to_json_value(calibration, mean)
         cache_key = (
@@ -1304,7 +1317,7 @@ class OperationsScaleMixin:
             round(width, 6), round(height, 6),
             round(float(origin[0]), 6), round(float(origin[1]), 6),
             round(grid_cm, 9),
-            9 if preview else 33,
+            samples,
         )
         if cache_key in self._metric_grid_cache:
             lines = self._metric_grid_cache[cache_key]
@@ -1317,7 +1330,7 @@ class OperationsScaleMixin:
                     height,
                     origin_px=origin,
                     grid_cm=grid_cm,
-                    samples=9 if preview else 33,
+                    samples=samples,
                 )
             except Exception:
                 lines = []
@@ -1335,7 +1348,8 @@ class OperationsScaleMixin:
         }
         frame = int(self.current_frame)
         if space != 'camera_canvas':
-            matrix = self.camera_reference_matrix(self.scale_reference_frame(), frame)
+            matrix = (self.camera_reference_matrix(self.scale_reference_frame(), frame)
+                      if self.camera_motion_enable_check.isChecked() else np.eye(3))
         elif self.camera_expanded_canvas_enabled():
             matrix = np.eye(3)
         else:
@@ -1347,15 +1361,8 @@ class OperationsScaleMixin:
         display_key = (cache_key, matrix.tobytes() if matrix is not None else None, tuple(style.items()))
         if self.canvas.metric_grid_overlay_visible and getattr(self, '_metric_grid_display_key', None) == display_key:
             return
-        display_lines = []
-        if lines and matrix is not None:
-            points = transform_points_homography([point for line in lines for point in line], matrix)
-            for mapped in np.split(points, np.cumsum([len(line) for line in lines[:-1]])):
-                valid = mapped[np.isfinite(mapped).all(axis=1)]
-                if len(valid) >= 2:
-                    display_lines.append(valid.tolist())
         self._metric_grid_display_key = display_key
-        self.canvas.set_metric_grid_overlay(display_lines, visible=bool(display_lines), style=style)
+        self.canvas.set_metric_grid_overlay(lines, visible=matrix is not None, style=style, transform=matrix)
 
     def refresh_scale_bar_overlay(self, *, interactive: bool = False) -> None:
         if not hasattr(self, "canvas"):

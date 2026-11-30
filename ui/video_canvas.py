@@ -12,7 +12,9 @@ from PySide6.QtGui import QFontMetricsF
 from PySide6.QtGui import QImage
 from PySide6.QtGui import QOpenGLContext
 from PySide6.QtGui import QPainter
+from PySide6.QtGui import QPainterPath
 from PySide6.QtGui import QPen
+from PySide6.QtGui import QTransform
 from rendering.marker_symbols import draw_coordinate_marker
 from PySide6.QtGui import QPolygonF
 from PySide6.QtOpenGL import QOpenGLFramebufferObject
@@ -29,8 +31,7 @@ from core.reviewer_core import safe_int
 from rendering.reviewer_render import track_color
 from rendering.class_counts import count_classes
 from rendering.trail_styles import wave_points
-from core.scale_calibration import axis_offset_cm
-from core.scale_calibration import axis_pixel_for_offset_cm
+from core.scale_calibration import axis_ticks
 from core.scale_calibration import calibration_local_scale
 from core.scale_calibration import calibration_mean_scale
 from core.scale_calibration import calibration_to_json_value
@@ -46,7 +47,7 @@ from media.mpv import LibMpvOpenGLRenderer
 from rendering.frame_state import CompositeFrameState
 
 
-class ZoomVideoCanvas(QOpenGLWidget):
+class _VideoCanvasMixin:
     mouseVideoMoved = Signal(int, int)
     mouseVideoClicked = Signal(int, int, bool, bool)
     mouseVideoDoubleClicked = Signal(int, int)
@@ -166,6 +167,8 @@ class ZoomVideoCanvas(QOpenGLWidget):
         self.scale_bar_overlay_visible = False
         self.scale_angle_overlay: list[dict[str, Any]] = []
         self.metric_grid_overlay: list[list[list[float]]] = []
+        self._metric_grid_path = QPainterPath()
+        self._metric_grid_transform = QTransform()
         self.metric_grid_overlay_visible = False
         self.metric_grid_style: dict[str, Any] = {}
         self.overlay_geometry_rasterized = False
@@ -2059,48 +2062,11 @@ class ZoomVideoCanvas(QOpenGLWidget):
         if not math.isfinite(local) or local <= 0:
             return math.nan, [], []
         step_cm = self.nice_cm_step(local * max(1.0e-9, self.display_scale()))
-        if not isinstance(calibration, dict):
-            step_px = step_cm * float(calibration)
-            n_left = int(math.ceil((0.0 - hx) / step_px))
-            n_right = int(math.floor((float(width) - hx) / step_px))
-            x_ticks = [(hx + n * step_px, n * step_cm) for n in range(n_left, n_right + 1) if n != 0]
-            n_top = int(math.ceil((0.0 - hy) / step_px))
-            n_bottom = int(math.floor((float(height) - hy) / step_px))
-            # Image Y increases downward; displayed experimental Y increases upward.
-            y_ticks = [(hy + n * step_px, -n * step_cm) for n in range(n_top, n_bottom + 1) if n != 0]
-            return step_cm, x_ticks, y_ticks
-
-        left_cm = axis_offset_cm(calibration, hx, 0.0, hy, horizontal=True)
-        right_cm = axis_offset_cm(calibration, hx, float(width), hy, horizontal=True)
-        top_down_cm = axis_offset_cm(calibration, hy, 0.0, hx, horizontal=False)
-        bottom_down_cm = axis_offset_cm(calibration, hy, float(height), hx, horizontal=False)
-        x_ticks: list[tuple[float, float]] = []
-        y_ticks: list[tuple[float, float]] = []
-        if math.isfinite(left_cm) and math.isfinite(right_cm):
-            n_left = int(math.ceil(min(left_cm, right_cm) / step_cm))
-            n_right = int(math.floor(max(left_cm, right_cm) / step_cm))
-            for n in range(n_left, n_right + 1):
-                if n == 0:
-                    continue
-                target = float(n * step_cm)
-                px = axis_pixel_for_offset_cm(
-                    calibration, hx, target, hy, 0.0, float(width), horizontal=True
-                )
-                if math.isfinite(px):
-                    x_ticks.append((float(px), target))
-        if math.isfinite(top_down_cm) and math.isfinite(bottom_down_cm):
-            n_min = int(math.ceil(min(top_down_cm, bottom_down_cm) / step_cm))
-            n_max = int(math.floor(max(top_down_cm, bottom_down_cm) / step_cm))
-            for n in range(n_min, n_max + 1):
-                if n == 0:
-                    continue
-                down_target = float(n * step_cm)
-                py = axis_pixel_for_offset_cm(
-                    calibration, hy, down_target, hx, 0.0, float(height), horizontal=False
-                )
-                if math.isfinite(py):
-                    y_ticks.append((float(py), -down_target))
-        return step_cm, x_ticks, y_ticks
+        return (
+            step_cm,
+            axis_ticks(calibration, hx, hy, width, step_cm, horizontal=True),
+            axis_ticks(calibration, hy, hx, height, step_cm, horizontal=False),
+        )
 
     def set_scale_bar_overlay(
         self,
@@ -2120,13 +2086,19 @@ class ZoomVideoCanvas(QOpenGLWidget):
         *,
         visible: bool,
         style: dict[str, Any] | None = None,
+        transform: np.ndarray | None = None,
     ) -> None:
-        self.metric_grid_overlay = [
-            [[float(p[0]), float(p[1])] for p in line if isinstance(p, (list, tuple)) and len(p) >= 2]
-            for line in list(polylines or [])
-        ]
-        self.metric_grid_overlay = [line for line in self.metric_grid_overlay if len(line) >= 2]
-        self.metric_grid_overlay_visible = bool(visible and self.metric_grid_overlay)
+        if polylines is not self.metric_grid_overlay:
+            self.metric_grid_overlay = polylines or []
+            path = QPainterPath()
+            for line in self.metric_grid_overlay:
+                if len(line) >= 2:
+                    path.moveTo(*line[0])
+                    for point in line[1:]:
+                        path.lineTo(*point)
+            self._metric_grid_path = path
+        self._metric_grid_transform = QTransform(*transform.T.flat) if transform is not None else QTransform()
+        self.metric_grid_overlay_visible = visible and not self._metric_grid_path.isEmpty()
         self.metric_grid_style = dict(style or {})
         self.update()
 
@@ -2151,17 +2123,15 @@ class ZoomVideoCanvas(QOpenGLWidget):
             "dash-dot": Qt.PenStyle.DashDotLine,
             "dashdot": Qt.PenStyle.DashDotLine,
         }.get(name, Qt.PenStyle.SolidLine)
-        for raw_line in self.metric_grid_overlay:
-            pts = [self.video_to_widget_float(float(p[0]), float(p[1])) for p in raw_line]
-            if len(pts) < 2:
-                continue
-            if outline > 0:
-                painter.setPen(QPen(QColor(0, 0, 0, color.alpha()), width + 2.0 * outline, pen_style))
-                for a, b in zip(pts[:-1], pts[1:]):
-                    painter.drawLine(a, b)
-            painter.setPen(QPen(color, width, pen_style))
-            for a, b in zip(pts[:-1], pts[1:]):
-                painter.drawLine(a, b)
+        self._update_rects()
+        view = QTransform()
+        view.translate(self._draw_rect.x(), self._draw_rect.y())
+        view.scale(self._draw_rect.width() / self._image.width(), self._draw_rect.height() / self._image.height())
+        # Transform the geometry only. Zoom and camera motion must not scale the pen or its dashes.
+        path = (self._metric_grid_transform * view).map(self._metric_grid_path)
+        if outline > 0:
+            painter.strokePath(path, QPen(QColor(0, 0, 0, color.alpha()), width + 2.0 * outline, pen_style))
+        painter.strokePath(path, QPen(color, width, pen_style))
 
     def draw_scale_bar_overlay(self, painter: QPainter) -> None:
         if not self.scale_bar_overlay_visible or self._image is None:
@@ -2431,7 +2401,7 @@ class ZoomVideoCanvas(QOpenGLWidget):
         cy = self._base_rect.center().y() + self.pan.y()
         self._draw_rect = QRectF(cx - draw_w / 2.0, cy - draw_h / 2.0, draw_w, draw_h)
 
-    def paintGL(self) -> None:  # noqa: N802
+    def paint_canvas(self) -> None:
         native_render_error: Exception | None = None
         painter = QPainter(self)
         native_backend = bool(self.native_video_mode and self.mpv_gl_renderer is not None)
@@ -2827,3 +2797,26 @@ class ZoomVideoCanvas(QOpenGLWidget):
             step = 10 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
             self.wheelFrame.emit(-step if delta > 0 else step)
         event.accept()
+
+
+class ZoomVideoCanvas(_VideoCanvasMixin, QOpenGLWidget):
+    """Video and annotations composited into the OpenGL window surface."""
+
+    def paintGL(self):
+        self.paint_canvas()
+
+
+class RasterVideoCanvas(_VideoCanvasMixin, QWidget):
+    """A regular QWidget keeps the entire window independent of OpenGL."""
+    frameSwapped = Signal()
+    render_gpu_name = "Qt raster (CPU)"
+
+    def paintEvent(self, event):
+        self.paint_canvas()
+        self.frameSwapped.emit()
+
+    def isValid(self):
+        return True
+
+    def refresh_gl_static_overlay_packet(self, *, force=False):
+        return False

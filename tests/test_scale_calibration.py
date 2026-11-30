@@ -5,6 +5,9 @@ import math
 import numpy as np
 
 from core.scale_calibration import (
+    axis_offset_cm,
+    axis_pixel_for_offset_cm,
+    axis_ticks,
     calibration_constraints,
     calibration_diagnostics,
     calibration_display_text,
@@ -25,6 +28,31 @@ def test_scalar_backward_compatibility() -> None:
     assert calibration_type(cal) == "uniform"
     assert calibration_display_text(cal) == "25.986"
     assert calibration_to_json_value(cal) == 25.986
+
+
+def test_batch_ticks_match_independent_single_tick_inversion():
+    line = {"id": "L1", "points": [[25, 15], [25, 105], [25, 185]],
+            "lengths_cm": [{"segment": 0, "cm": 10}, {"segment": 1, "cm": 10}]}
+    models = [
+        10., derive_calibration([line]),
+        derive_calibration([line, {"id": "L2", "points": [[35, 45], [142, 86]], "length_cm": 17}]),
+        normalize_calibration({"type": "affine", "matrix": [[.12, .01, -3], [-.02, .09, 1], [0, 0, 1]]}),
+        normalize_calibration({"type": "homography", "matrix": [[.1, .02, -3], [.01, .1, 0], [.001, -.0002, 1]]}),
+    ]
+    assert {calibration_type(m) for m in models} == {"uniform", "projective_1d", "local_field", "affine", "homography"}
+    for model in models:
+        for horizontal in (True, False):
+            for origin in (-14., 73., 212.):
+                fixed, extent, step = 65., 200., 2.
+                bounds = [axis_offset_cm(model, origin, edge, fixed, horizontal=horizontal) for edge in (0., extent)]
+                expected = []
+                for n in range(math.ceil(min(bounds) / step), math.floor(max(bounds) / step) + 1):
+                    if n:
+                        px = axis_pixel_for_offset_cm(model, origin, n * step, fixed, 0., extent, horizontal=horizontal)
+                        if math.isfinite(px):
+                            expected.append((px, (n if horizontal else -n) * step))
+                actual = axis_ticks(model, origin, fixed, extent, step, horizontal=horizontal)
+                np.testing.assert_allclose(actual, expected, rtol=0, atol=2e-5)
 
 
 def test_two_point_line_is_uniform_and_preserves_sparse_geometry() -> None:
