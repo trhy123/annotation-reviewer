@@ -13,6 +13,9 @@ import time
 from media.decoding import auto_ffmpeg_codec, auto_ffmpeg_hwaccel, ffmpeg_hwaccel_args, ffmpeg_rawvideo_format_args, open_video_capture, resolve_ffmpeg_executable, resolve_ffprobe_executable
 
 
+MAX_REVERSE_BLOCK_FRAMES = 256
+
+
 class Playback_DecodeMixin:
     def read_video_frame(self, frame_id: int, *, sequential_skip: bool = False) -> np.ndarray | None:
         frame_id = self.navigation_frame(frame_id)
@@ -206,22 +209,17 @@ class Playback_DecodeMixin:
                         index = timeline.future.result()
                     keys = index.keyframes if index is not None else ()
                     count = self.decode_reverse_chunk_frames
-                    if initial:
-                        count = min(count, 8)
-                    elif realtime:
-                        # Publish a short block after a jump. While playing from
-                        # buffered pictures, avoid decoding the same GOP for each
-                        # 12-frame slice. Keep partial long GOPs within the lead.
-                        lead = requested - end
-                        key = bisect.bisect_right(keys, end) - 1
-                        span = end - keys[key] + 1 if key >= 0 else 0
-                        if lead > 0 and 0 < span <= count:
-                            lead = span
-                        count = min(count, max(12, lead))
+                    prefill = getattr(output, 'reverse_start_frames', None) if initial else None
+                    if prefill is not None:
+                        # Give the decoder time to fill its next block before the
+                        # play clock starts. Keep the whole range even when the
+                        # seek landed just after a keyframe.
+                        count = min(count, prefill)
                     begin = max(1, end - count + 1)
-                    key = bisect.bisect_left(keys, begin)
-                    if key < len(keys) and keys[key] <= end:
-                        begin = keys[key]
+                    if prefill is None:
+                        key = bisect.bisect_left(keys, begin)
+                        if key < len(keys) and keys[key] <= end:
+                            begin = keys[key]
                 limit = end if direction < 0 else int(max_frame)
                 decoding_started = time.perf_counter()
                 capture.set(cv2.CAP_PROP_POS_FRAMES, begin-1)
@@ -309,9 +307,10 @@ class Playback_DecodeMixin:
         self.decode_reverse_configured_mib = int(configured)
         self.decode_budget_sample_at = 0.
         self.decode_reverse_memory_budget = max(3*frame_bytes, budget)
-        self.decode_reverse_chunk_frames = max(1, min(64, self.decode_reverse_memory_budget//(3*frame_bytes)))
+        self.decode_reverse_chunk_frames = max(1, min(MAX_REVERSE_BLOCK_FRAMES, self.decode_reverse_memory_budget//(3*frame_bytes)))
         fps = safe_float(getattr(self.session, 'fps', 25.), 25.)
-        self.decode_catchup_frames = max(8, min(32, int(fps*.5))) if math.isfinite(fps) and fps > 0 else 24
+        valid_fps = math.isfinite(fps) and fps > 0
+        self.decode_catchup_frames = max(8, min(32, int(fps*.5))) if valid_fps else 24
         self.decode_direction = -1 if direction < 0 else 1
         self.decode_queue = queue.Queue(maxsize=queue_frames)
         if direction < 0:
@@ -321,6 +320,9 @@ class Playback_DecodeMixin:
             self.decode_queue.reverse_slots = threading.BoundedSemaphore(3)
             self.decode_queue.reverse_block_active = False
             self.decode_active_buffer_limit = self.decode_reverse_chunk_frames
+            frame_rate = fps if valid_fps else 25.
+            speed = getattr(self, 'playback_speed', lambda: 1.)()
+            self.decode_queue.reverse_start_frames = max(8, math.ceil(min(MAX_REVERSE_BLOCK_FRAMES, frame_rate * speed * .75)))
         self.decode_queue.produced = False
         self.decode_queue.realtime = not getattr(self, 'playback_preserves_every_frame', lambda: True)()
         self.decode_queue.forward_warmup = self.decode_queue.realtime and direction > 0
@@ -346,7 +348,7 @@ class Playback_DecodeMixin:
             frame_bytes = max(1, int(self.session.width or 1)*int(self.session.height or 1)*3)
             budget = reverse_budget(getattr(self, 'decode_reverse_configured_mib', 0))
             self.decode_reverse_memory_budget = max(3*frame_bytes, budget)
-            self.decode_reverse_chunk_frames = max(1, min(64, self.decode_reverse_memory_budget//(3*frame_bytes)))
+            self.decode_reverse_chunk_frames = max(1, min(MAX_REVERSE_BLOCK_FRAMES, self.decode_reverse_memory_budget//(3*frame_bytes)))
             total, available = memory_status()
             if available < memory_reserve(total):
                 self.frame_cache.clear()

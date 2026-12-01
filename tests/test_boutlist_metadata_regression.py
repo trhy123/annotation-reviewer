@@ -668,6 +668,37 @@ class BoutlistMetadataTests(unittest.TestCase):
             self.assertEqual(window.session.scale_calibration['matrix_px_to_cm'], original['matrix_px_to_cm'])
             self.assertEqual(window.session.scale_px_per_cm, 15)
 
+    def test_boutlist_alignment_defaults_do_not_dirty_legacy_files(self):
+        from core.annotation_store import metadata
+
+        inherited = self.root / 'legacy.sqlite'
+        explicit = self.root / 'explicit.sqlite'
+        for path, fields in ((inherited, {}), (explicit, {'frame_offset': 0})):
+            with ResultStore(path) as store:
+                store.save(rows(), metadata_values=fields)
+        with window_support.SettingsRoundtripTests.window(self, self.root / 'settings.ini') as w, \
+                patch('ui.operations.file.QMessageBox.critical') as failed:
+            row = {'frame_offset': 3, 'trk_fps': 50}
+            w.load_annotation(inherited, metadata_override=row, auto_open_video=False)
+            self.assertEqual(w.match_shift_spin.value(), 3)
+            self.assertEqual(w.match_trk_fps_spin.value(), 50)
+            self.assertFalse(w.session.dirty)
+            self.assertFalse(w.pending_project_changes()[2])
+            self.assertIsNone(getattr(w, '_metadata_conflict_dialog', None))
+            self.assertNotIn('frame_offset', metadata(inherited))
+
+            w.load_annotation(explicit, metadata_override=row, auto_open_video=False)
+            self.assertFalse(w.session.dirty)
+            self.assertEqual(w.match_shift_spin.value(), 0)
+            self.assertIsNotNone(w._metadata_conflict_dialog)
+            w._metadata_conflict_dialog.reject()
+            w.apply_confirmed_bout_metadata({'frame_offset': 3})
+            self.assertEqual(w.pending_project_changes()[2], {'frame_offset': (0, 3)})
+            history, _ = w.collect_history_rows()
+            details = next(item['details'] for item in history if item.get('pending') and item['op'] == 'match_metadata')
+            self.assertEqual(details.count('frame_offset: 0 → 3'), 1)
+            failed.assert_not_called()
+
     def test_conflict_preview_confirm_and_save_use_one_snapshot(self):
         from PySide6.QtTest import QTest
         from core.annotation_store import metadata

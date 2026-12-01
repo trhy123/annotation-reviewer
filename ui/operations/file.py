@@ -1399,6 +1399,9 @@ class OperationsFileMixin:
             bout_meta = self.essential_metadata_from_mapping(bout_record)
             alternative_meta = {}
             resolved_meta = self.resolve_metadata_conflicts(annotation_meta, bout_meta, alternatives=alternative_meta)
+            from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
+            inherited_alignment = {key: resolved_meta[key] for key in MATCH_ALIGNMENT_FIELDS
+                                   if key not in annotation_meta and key in resolved_meta}
             name_fields = ('bout_id', 'trial_id')
             loaded._unit_name_boutlist_fields = tuple(key for key in name_fields if key in bout_meta)
             bout_fields = set(bout_meta).difference(name_fields)
@@ -1407,7 +1410,8 @@ class OperationsFileMixin:
                 bout_fields.update(name_fields)
             undo_point_overrides = {
                 key: value for key, value in resolved_meta.items()
-                if key in bout_fields and not boutlist_values_equal(key, annotation_meta.get(key), value)
+                if key in bout_fields and key not in inherited_alignment
+                and not boutlist_values_equal(key, annotation_meta.get(key), value)
             }
             undo_state = loaded.loaded_undo_state
             loaded.loaded_undo_state = None
@@ -1502,8 +1506,10 @@ class OperationsFileMixin:
             self.set_manual_metadata_controls(self.manual_metadata)
             if undo_state is not None:
                 self.restore_saved_undo_state(undo_state, path, data_prepared=True)
-            from core.boutlist_fields import MATCH_ALIGNMENT_FIELDS
             match_meta = {key: annotation_meta[key] for key in MATCH_ALIGNMENT_FIELDS if key in annotation_meta}
+            # Legacy files may keep their alignment only in the Boutlist.
+            # Load those defaults before recording the project's clean state.
+            match_meta.update(inherited_alignment)
             self.apply_match_metadata(match_meta)
             if undo_state is None or not undo_state['camera_state'] or (
                     {'camera_motion', 'camera_anchor_keyframes'} & annotation_meta.keys()):

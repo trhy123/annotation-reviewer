@@ -718,7 +718,8 @@ class DataHistoryMixin(PendingChangesMixin):
             if items := row.get("_restore_items"):
                 summary = (self._pending_restore_items[items[0]].description() if len(items) == 1
                            else tr("{count} unsaved values", count=len(items)))
-                row["details"] = " | ".join(filter(None, (row["details"], summary)))
+                if summary not in row["details"].split(" | "):
+                    row["details"] = " | ".join(filter(None, (row["details"], summary)))
         if reason:
             rows.append(dict(source="pending", pending=True, readonly=True, op=tr("Annotation"), details=tr(reason)))
         consolidated: list[dict[str, Any]] = []

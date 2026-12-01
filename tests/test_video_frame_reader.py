@@ -95,13 +95,13 @@ class OrdinalDecoderTests(unittest.TestCase):
             self.assertTrue(np.all(image==frame))
         self.assertEqual(frames,[1,2,3,150,151,152])
 
-    def test_reverse_start_is_small_and_latest_target_skips_obsolete_blocks(self):
+    def test_reverse_prefills_then_skips_obsolete_blocks_without_tiny_slices(self):
         import queue
         import threading
         from workers.playback_decode import Playback_DecodeMixin
         worker=Playback_DecodeMixin();worker.decode_reverse_chunk_frames=64
         class Output(queue.Queue):
-            realtime=True;latest_target=80
+            realtime=True;latest_target=80;reverse_start_frames=8
             def put(self, block, **kwargs):
                 super().put(block,**kwargs)
                 self.latest_target=20
@@ -115,12 +115,8 @@ class OrdinalDecoderTests(unittest.TestCase):
         worker.stream_decoded_frames(Capture(),80,80,threading.Event(),output,-1)
         first=output.get_nowait()
         self.assertEqual([f for f,_ in first],list(range(80,72,-1)))
-        rest=[]
-        while not output.empty():
-            block=output.get_nowait()
-            self.assertLessEqual(len(block),12)
-            rest.extend(f for f,_ in block)
-        self.assertEqual(rest,list(range(20,0,-1)))
+        self.assertEqual([f for f,_ in output.get_nowait()],list(range(20,0,-1)))
+        self.assertTrue(output.empty())
 
     def test_realtime_reverse_prefetch_reuses_each_keyframe_within_budget(self):
         import queue
@@ -143,12 +139,13 @@ class OrdinalDecoderTests(unittest.TestCase):
             output = worker.decode_queue = queue.Queue()
             output.realtime = True
             output.latest_target = 96
+            output.reverse_start_frames = 8
             worker.stream_decoded_frames(Capture(), 96, 96, threading.Event(), output, -1)
             blocks = list(output.queue)
             self.assertEqual([n for block in blocks for n, image in block], list(range(96, 0, -1)))
             self.assertLessEqual(max(map(len, blocks)), budget)
             if budget == 32:
-                self.assertEqual(list(map(len, blocks)), [6, 30, 30, 30])
+                self.assertEqual(list(map(len, blocks)), [8, 28, 30, 30])
 
     def test_reverse_budget_is_reclamped_at_every_start_and_does_not_fill_the_budget(self):
         import queue
@@ -162,7 +159,9 @@ class OrdinalDecoderTests(unittest.TestCase):
             worker.start_decode_worker(9000,direction=-1)
             self.assertLess(worker.decode_reverse_memory_budget,2*1024**3)
             self.assertGreater(worker.decode_reverse_memory_budget,1024**3)
-            self.assertLessEqual(worker.decode_reverse_chunk_frames,64)
+            self.assertLessEqual(3 * worker.decode_reverse_chunk_frames * 3840 * 2160 * 3,
+                                 worker.decode_reverse_memory_budget)
+            self.assertEqual(worker.decode_queue.reverse_start_frames, 38)
         with patch.object(worker,'stop_decode_worker'),patch('workers.playback_decode.threading.Thread'), \
              patch('psutil.virtual_memory',return_value=SimpleNamespace(available=1024**3)):
             worker.start_decode_worker(9000,direction=-1)

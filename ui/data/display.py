@@ -3,7 +3,7 @@ from PySide6.QtWidgets import QCheckBox as _I18nNativeQCheckBox
 from app.i18n import tr
 from app.constants import PERFORMANCE_DEFAULTS
 from ui.help_text import help_message, set_help
-from PySide6.QtCore import Qt, QTimer, QSettings
+from PySide6.QtCore import Qt, QProcess, QTimer, QSettings
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import QApplication, QAbstractButton, QLineEdit as QtLineEdit, QComboBox as QtComboBox
@@ -15,7 +15,7 @@ from ui.widgets import QGroupBox
 from PySide6.QtWidgets import QHBoxLayout
 from ui.widgets import QLabel
 from PySide6.QtWidgets import QMessageBox
-from ui.widgets import QPushButton
+from ui.widgets import QPushButton, QToolButton
 from PySide6.QtWidgets import QScrollArea
 from PySide6.QtWidgets import QSizePolicy
 from PySide6.QtWidgets import QVBoxLayout
@@ -364,6 +364,7 @@ class DataDisplayMixin:
         decoder.setVerticalSpacing(4)
         self.decoder_backend_combo = QComboBox()
         self.decoder_backend_combo.addItems(["opencv", "ffmpeg"])
+        self.decoder_backend_combo.setToolTip(tr("Decoder for cpu_frames, reverse playback, and exact frame reads. mpv handles native forward playback."))
         backend = str(self.settings.value("decoder/backend", "ffmpeg"))
         if backend in {"opencv", "ffmpeg"}:
             self.decoder_backend_combo.setCurrentText(backend)
@@ -405,6 +406,8 @@ class DataDisplayMixin:
         self.decoder_ffprobe_browse_btn.clicked.connect(self.choose_ffprobe_path)
         self.decoder_seek_combo = QComboBox()
         self.decoder_seek_combo.addItems(["fast", "accurate"])
+        self.decoder_seek_combo.setEnabled(False)
+        self.decoder_seek_combo.setToolTip(tr("Frame seeking is managed by the timestamp index."))
         seek_mode = str(self.settings.value("decoder/ffmpeg_seek", "fast"))
         if seek_mode in {"fast", "accurate"}:
             self.decoder_seek_combo.setCurrentText(seek_mode)
@@ -430,37 +433,11 @@ class DataDisplayMixin:
         self.libmpv_path_edit = QLineEdit(str(self.settings.value("playback/libmpv_path", "")))
         self.libmpv_path_browse_btn = QPushButton(tr("Browse"))
         self.libmpv_path_browse_btn.clicked.connect(self.choose_libmpv_path)
-        decoder.addWidget(QLabel(tr("Render:")), 0, 0)
-        decoder.addWidget(self.render_mode_combo, 0, 1)
-        decoder.addWidget(QLabel(tr("Backend:")), 0, 2)
-        decoder.addWidget(self.decoder_backend_combo, 0, 3, 1, 2)
-        decoder.addWidget(QLabel(tr("HW accel:")), 1, 0)
-        decoder.addWidget(self.decoder_hwaccel_combo, 1, 1)
-        decoder.addWidget(QLabel(tr("Codec:")), 1, 2)
-        decoder.addWidget(self.decoder_codec_combo, 1, 3, 1, 2)
-        decoder.addWidget(QLabel(tr("Threads:")),2, 0)
-        decoder.addWidget(self.decoder_threads_spin, 2, 1)
-        decoder.addWidget(QLabel(tr("Seek:")), 2, 2)
-        decoder.addWidget(self.decoder_seek_combo, 2, 3, 1, 2)
-        decoder.addWidget(QLabel(tr("FFmpeg:")), 3, 0)
-        decoder.addWidget(self.decoder_ffmpeg_edit, 3, 1, 1, 3)
-        decoder.addWidget(self.decoder_ffmpeg_browse_btn, 3, 4)
-        decoder.addWidget(QLabel(tr("FFprobe:")), 4, 0)
-        decoder.addWidget(self.decoder_ffprobe_edit, 4, 1, 1, 3)
-        decoder.addWidget(self.decoder_ffprobe_browse_btn, 4, 4)
-        decoder.addWidget(QLabel(tr("libmpv library:")), 5, 0)
-        decoder.addWidget(self.libmpv_path_edit, 5, 1, 1, 3)
-        decoder.addWidget(self.libmpv_path_browse_btn, 5, 4)
-        decoder.addWidget(QLabel(tr("Index workers:")), 6, 0)
-        decoder.addWidget(self.decoder_index_workers_spin, 6, 1)
-        decoder.addWidget(QLabel(tr("Reverse MiB:")), 6, 2)
-        decoder.addWidget(self.decoder_reverse_cache_spin, 6, 3)
-
         self.native_hwaccel_combo = ResolvedComboBox()
         self.native_hwaccel_combo.addItems(["auto"]+[value for value in hwaccel_items if value not in ("auto", "qsv")])
         self.native_hwaccel_combo.setCurrentText(str(self.settings.value("decoder/native_hwaccel", "auto")))
         configure_decoder_combo(self.native_hwaccel_combo)
-        self.native_hwaccel_combo.setToolTip(tr("Hardware API for native libmpv forward playback. HW accel above controls FFmpeg / reverse decoding. Auto keeps libmpv's safe automatic selection."))
+        self.native_hwaccel_combo.setToolTip(tr("Hardware API for libmpv forward playback. Auto keeps libmpv's safe automatic selection."))
         self.native_hwaccel_combo.currentTextChanged.connect(lambda _value:self.reload_decoder_devices(native=True))
         self.decoder_device_combo = QComboBox()
         self.decoder_device_combo.setEditable(True)
@@ -485,15 +462,6 @@ class DataDisplayMixin:
         self.decoder_hwaccel_combo.currentTextChanged.connect(lambda _value:self.reload_decoder_devices())
         self.gpu_status_label = QLabel()
         self.gpu_status_label.setWordWrap(True)
-        decoder.addWidget(QLabel(tr("Render GPU:")), 7, 0)
-        decoder.addWidget(self.render_gpu_combo, 7, 1)
-        decoder.addWidget(QLabel(tr("FFmpeg device:")), 7, 2, alignment=Qt.AlignRight)
-        decoder.addWidget(self.decoder_device_combo, 7, 3)
-        decoder.addWidget(self.decoder_device_apply, 7, 4, 2, 1)
-        decoder.addWidget(QLabel(tr("mpv HW:")), 8, 0)
-        decoder.addWidget(self.native_hwaccel_combo, 8, 1)
-        decoder.addWidget(QLabel(tr("mpv device:")), 8, 2, alignment=Qt.AlignRight)
-        decoder.addWidget(self.native_device_combo, 8, 3)
         self.opengl_mode_combo = ResolvedComboBox()
         self.opengl_mode_combo.addItems(["Auto", "Hardware", "Software", "Qt raster"]
                                         if sys.platform != "darwin" else ["Auto", "Hardware", "Qt raster"])
@@ -506,15 +474,79 @@ class DataDisplayMixin:
         self.preview_volume_spin.setRange(0, 100)
         self.preview_volume_spin.setToolTip(tr("Preview volume (0–100%)"))
         self.preview_audio_check.toggled.connect(self.preview_audio_changed)
-        decoder.addWidget(QLabel(tr("OpenGL:")), 9, 0)
-        decoder.addWidget(self.opengl_mode_combo, 9, 1)
-        decoder.addWidget(self.preview_audio_check, 9, 2)
-        decoder.addWidget(self.preview_volume_spin, 9, 3)
-        decoder.addWidget(QLabel(tr("%")), 9, 4)
-        decoder.addWidget(self.gpu_status_label, 10, 0, 1, 5)
         self.indexes_btn = QPushButton(tr("Indexes…"))
         self.indexes_btn.clicked.connect(self.open_video_indexes)
+
+        decoder.addWidget(QLabel(tr("Render:")), 0, 0)
+        decoder.addWidget(self.render_mode_combo, 0, 1)
+        decoder.addWidget(self.preview_audio_check, 0, 2)
+        decoder.addWidget(self.preview_volume_spin, 0, 3)
+        decoder.addWidget(QLabel("%"), 0, 4)
+        decoder.addWidget(QLabel(tr("OpenGL*")), 1, 0)
+        decoder.addWidget(self.opengl_mode_combo, 1, 1)
+        decoder.addWidget(QLabel(tr("Render GPU*")), 1, 2)
+        decoder.addWidget(self.render_gpu_combo, 1, 3, 1, 2)
+        graphics_restart_note = QLabel(tr("* Save settings and restart to switch."))
+        graphics_restart_note.setWordWrap(True)
+        decoder.addWidget(graphics_restart_note, 2, 0, 1, 5)
+        decoder.addWidget(QLabel(tr("mpv (forward):")), 3, 0)
+        decoder.addWidget(self.native_hwaccel_combo, 3, 1)
+        decoder.addWidget(QLabel(tr("Device:")), 3, 2)
+        decoder.addWidget(self.native_device_combo, 3, 3)
+        decoder.addWidget(QLabel(tr("FFmpeg\n(CPU / reverse)")), 4, 0)
+        self.decoder_hwaccel_combo.setToolTip(tr("FFmpeg hardware decoding for cpu_frames and reverse playback."))
+        decoder.addWidget(self.decoder_hwaccel_combo, 4, 1)
+        decoder.addWidget(QLabel(tr("Device:")), 4, 2)
+        decoder.addWidget(self.decoder_device_combo, 4, 3)
+        decoder.addWidget(self.decoder_device_apply, 3, 4, 2, 1)
+        decoder.addWidget(self.gpu_status_label, 5, 0, 1, 5)
+        decoder.addWidget(QLabel(tr("Reverse MiB:")), 6, 0)
+        decoder.addWidget(self.decoder_reverse_cache_spin, 6, 1)
+        decoder.addWidget(QLabel(tr("Index workers:")), 6, 2)
+        decoder.addWidget(self.decoder_index_workers_spin, 6, 3)
         decoder.addWidget(self.indexes_btn, 6, 4)
+        for column in (1, 3):
+            decoder.setColumnStretch(column, 1)
+
+        self.decoder_advanced_button = QToolButton()
+        self.decoder_advanced_button.setText(tr("Advanced"))
+        self.decoder_advanced_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.decoder_advanced_button.setArrowType(Qt.ArrowType.RightArrow)
+        self.decoder_advanced_button.setCheckable(True)
+        self.decoder_advanced_panel = QWidget()
+        self.decoder_advanced_panel.hide()
+        advanced = QGridLayout(self.decoder_advanced_panel)
+        advanced.setContentsMargins(0, 0, 0, 0)
+        advanced.setHorizontalSpacing(5)
+        advanced.setVerticalSpacing(4)
+        advanced.addWidget(QLabel(tr("Frame backend:")), 0, 0)
+        advanced.addWidget(self.decoder_backend_combo, 0, 1)
+        seek_label = QLabel(tr("Seek:"))
+        seek_label.setEnabled(False)
+        seek_label.setToolTip(self.decoder_seek_combo.toolTip())
+        advanced.addWidget(seek_label, 0, 2)
+        advanced.addWidget(self.decoder_seek_combo, 0, 3, 1, 2)
+        advanced.addWidget(QLabel(tr("Threads:")), 1, 0)
+        advanced.addWidget(self.decoder_threads_spin, 1, 1)
+        advanced.addWidget(QLabel(tr("Codec:")), 1, 2)
+        advanced.addWidget(self.decoder_codec_combo, 1, 3, 1, 2)
+        for row, (label, path, browse) in enumerate((
+            ("FFmpeg:", self.decoder_ffmpeg_edit, self.decoder_ffmpeg_browse_btn),
+            ("FFprobe:", self.decoder_ffprobe_edit, self.decoder_ffprobe_browse_btn),
+            ("libmpv library:", self.libmpv_path_edit, self.libmpv_path_browse_btn),
+        ), start=2):
+            advanced.addWidget(QLabel(tr(label)), row, 0)
+            advanced.addWidget(path, row, 1, 1, 3)
+            advanced.addWidget(browse, row, 4)
+        advanced.setColumnStretch(1, 1)
+        advanced.setColumnStretch(3, 1)
+        self.decoder_versions_label = QLabel()
+        self.decoder_versions_label.setWordWrap(True)
+        self._decoder_versions = {}
+        advanced.addWidget(self.decoder_versions_label, 5, 0, 1, 5)
+        self.decoder_advanced_button.toggled.connect(self.toggle_decoder_advanced)
+        decoder.addWidget(self.decoder_advanced_button, 7, 0, 1, 2, Qt.AlignLeft)
+        decoder.addWidget(self.decoder_advanced_panel, 8, 0, 1, 5)
         from ui.color_settings import ColorControls
         self.color_controls = ColorControls(self)
 
@@ -1064,8 +1096,55 @@ class DataDisplayMixin:
 
     def apply_decoder_settings(self):
         self.reload_preview_decoders()
+        if self.decoder_advanced_button.isChecked():
+            self.probe_decoder_versions()
         if self.opengl_mode_combo.currentText().lower() != self.startup_opengl_mode:
             self.statusBar().showMessage(tr("Save Decoder settings and restart to change OpenGL mode."), 6000)
+
+    def toggle_decoder_advanced(self, expanded):
+        self.decoder_advanced_button.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+        self.decoder_advanced_panel.setVisible(expanded)
+        if expanded:
+            self.probe_decoder_versions()
+
+    def probe_decoder_versions(self):
+        from media.decoding import resolve_ffmpeg_executable, resolve_ffprobe_executable
+
+        ffmpeg = resolve_ffmpeg_executable(self.decoder_ffmpeg_edit.text())
+        ffprobe = resolve_ffprobe_executable(self.decoder_ffprobe_edit.text(), ffmpeg)
+        versions = self._decoder_versions = {}
+
+        def finished(name, process, code):
+            if versions is self._decoder_versions:
+                words = bytes(process.readAllStandardOutput()).decode("utf-8", errors="replace").split()
+                versions[name] = words[2] if code == 0 and words[1:2] == ["version"] and len(words) > 2 else ""
+                self.update_decoder_version_text()
+            process.deleteLater()
+
+        for name, executable in (("FFmpeg", ffmpeg), ("FFprobe", ffprobe)):
+            versions[name] = None if executable else ""
+            if not executable:
+                continue
+            process = QProcess(self.decoder_advanced_panel)
+            timeout = QTimer(process)
+            timeout.setSingleShot(True)
+            timeout.timeout.connect(process.kill)
+            process.finished.connect(lambda code, _status, n=name, p=process: finished(n, p, code))
+            process.errorOccurred.connect(lambda error, n=name, p=process:
+                finished(n, p, -1) if error == QProcess.ProcessError.FailedToStart else None)
+            process.start(str(executable), ["-version"])
+            timeout.start(4000)
+        self.update_decoder_version_text()
+
+    def update_decoder_version_text(self):
+        renderer = self.mpv_gl_renderer or self.preview_audio.player
+        versions = dict(self._decoder_versions)
+        versions["libmpv"] = (renderer.get_string_property("mpv-version") or tr("not reported")
+                              if renderer is not None else tr("not loaded"))
+        text = " · ".join(f"{name} {version or tr('unavailable' if version == '' else 'pending')}"
+                          for name, version in versions.items())
+        if self.decoder_versions_label.text() != text:
+            self.decoder_versions_label.setText(text)
 
     def open_video_indexes(self):
         from ui.video_index_dialog import VideoIndexDialog
@@ -1088,7 +1167,8 @@ class DataDisplayMixin:
             preview = 'pending'
         for combo in (self.overlay_preview_backend_combo, self.overlay_export_backend_combo):
             combo.setResolution('auto', preview)
-        actual = getattr(canvas, "render_gpu_name", "") or tr("pending")
+        renderer_name = getattr(canvas, "render_gpu_name", "")
+        actual = renderer_name or ("Qt raster" if self.raster_only else tr("pending"))
         self.render_gpu_combo.setResolution("Auto", actual)
         path = self.session.video_path
         request = (str(path), self.decoder_hwaccel_combo.currentText(), self.decoder_codec_combo.currentText())
@@ -1117,11 +1197,25 @@ class DataDisplayMixin:
             selected = native.get_string_property("options/" + option) if option else ""
             selected = selected or "auto"
             device = dict(decode_devices(api)).get(selected, selected) if selected != "auto" else tr("Auto (not reported)")
-        self.gpu_status_label.setText(tr("Active render: {v0} · Decode: {v1} / {v2}", v0=actual, v1=hw_label or "?", v2=device))
+        active_decoder = hw_label or tr("pending")
+        if device != tr("Auto (not reported)"):
+            active_decoder += f" / {device}"
+        elif hw not in ("", "none", "no"):
+            active_decoder += f" / {tr('device not reported')}"
+        mpv_status = active_decoder if native is not None else native_status
+        ffmpeg_status = (tr("no video") if path is None else tr("not in use") if native is not None
+                         else active_decoder if self.decoder_backend_combo.currentText() == "ffmpeg" else "OpenCV")
+        self.gpu_status_label.setText(tr("Active render: {render}\nmpv: {mpv} · FFmpeg: {ffmpeg}",
+                                         render=actual, mpv=mpv_status, ffmpeg=ffmpeg_status))
         from media.gpu import software_opengl
-        gl_mode = ("Qt raster" if self.raster_only else "Software" if software_opengl(actual)
-                   else actual.split("/")[0] if getattr(canvas, "render_gpu_name", "") else "pending")
+        using_software_gl = software_opengl(renderer_name)
+        hardware = renderer_name.split("/")[0] if not using_software_gl else ""
+        gl_mode = ("Qt raster" if self.raster_only else "Software" if using_software_gl
+                   else hardware or "pending")
         self.opengl_mode_combo.setResolution("auto", gl_mode)
+        self.opengl_mode_combo.setResolution("hardware", hardware)
+        if self.decoder_advanced_button.isChecked():
+            self.update_decoder_version_text()
         self.update_decoder_device_states()
         self.color_controls.refresh_info()
         inactive = self.decoder_backend_combo.currentText() != 'ffmpeg' or self.native_playback_enabled()
@@ -2551,11 +2645,9 @@ class DataDisplayMixin:
         mpv_gl = render_mode == "mpv_gl"
         backend = self.decoder_backend_combo.currentText().strip().lower() if hasattr(self, "decoder_backend_combo") else "opencv"
         ffmpeg_backend = backend == "ffmpeg"
-        self.decoder_backend_combo.setEnabled(True)
         self.decoder_hwaccel_combo.setEnabled(ffmpeg_backend and not self.software_decode_only)
         self.decoder_codec_combo.setEnabled(ffmpeg_backend and not self.software_decode_only)
         self.decoder_threads_spin.setEnabled(ffmpeg_backend)
-        self.decoder_seek_combo.setEnabled(ffmpeg_backend)
         self.decoder_ffmpeg_edit.setEnabled(ffmpeg_backend)
         self.decoder_ffmpeg_browse_btn.setEnabled(ffmpeg_backend)
         self.native_hwaccel_combo.setEnabled(mpv_gl and not self.raster_only)

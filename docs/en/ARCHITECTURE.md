@@ -197,6 +197,10 @@ Playback and exact paused seeking use different scheduling. Paused seeking must 
 
 mpv time-pos requires the correct time origin and image-index mapping. Any time-conversion change requires regression checks for PTS intervals, nonzero start times, forward/backward seeking, reverse playback, and reopening saved results.
 
+In both presentation modes, `workers/playback_decode.py` decodes reverse blocks forward and delivers their pictures in descending order. After a seek, the first block targets about 0.75 seconds at the selected speed, subject to the memory budget. For example, 50 fps at 2× targets 75 pictures. The playback clock starts when the first buffered picture is presented. While that block is displayed, the worker prepares the preceding block. Later blocks are capped at 256 pictures and start at a keyframe within the block range when possible, avoiding repeated decoding of long GOPs.
+
+A semaphore bounds the total of active, queued, and decoding blocks to three. All three share the `Reverse MiB` budget. With 0 (Auto), the limit is the smaller of 4 GiB and one eighth of available RAM after the system reserve. Playback samples memory pressure once a second and sizes upcoming blocks accordingly. When diagnosing stutter, check whether the ready queue repeatedly empties and whether measured decode throughput can sustain the requested playback rate. Additional buffering can absorb short interruptions when throughput is sufficient.
+
 ## 7. Coordinate Chain
 
 | Space | Contents |

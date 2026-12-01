@@ -316,12 +316,24 @@ class SettingsRoundtripTests(unittest.TestCase):
             path = Path(folder) / "settings.ini"
             with self.window(path) as w:
                 self.assertFalse(w.preview_volume_spin.isEnabled())
+                w.decoder_backend_combo.setCurrentText("ffmpeg")
                 for mode in ("cpu_frames", "mpv_gl"):
                     w.render_mode_combo.setCurrentText(mode)
                     w.preview_audio_check.setChecked(True)
                     self.assertTrue(w.preview_volume_spin.isEnabled())
                     self.assertTrue(w.libmpv_path_edit.isEnabled())
+                    self.assertTrue(w.decoder_backend_combo.isEnabled())
+                    self.assertTrue(w.decoder_threads_spin.isEnabled())
+                    self.assertFalse(w.decoder_seek_combo.isEnabled())
+                w.decoder_backend_combo.setCurrentText("opencv")
+                self.assertFalse(w.decoder_threads_spin.isEnabled())
+                self.assertFalse(w.decoder_hwaccel_combo.isEnabled())
+                w.decoder_backend_combo.setCurrentText("ffmpeg")
                 w.preview_volume_spin.setValue(37)
+                w.canvas.render_gpu_name = "NVIDIA GeForce RTX 5090/PCIe/SSE2"
+                w.refresh_auto_choices()
+                self.assertEqual(w.opengl_mode_combo.displayText("Hardware"),
+                                 "Hardware (NVIDIA GeForce RTX 5090)")
                 w.opengl_mode_combo.setCurrentText("Qt raster")
                 w.save_display_settings(scope="Decoder")
             settings = QSettings(str(path), QSettings.IniFormat)
